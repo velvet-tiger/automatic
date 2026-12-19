@@ -9,8 +9,13 @@
 //! like their terminal, they also run in read-only and archived projects.
 //! Each write checks, right before it runs, that the folder is trusted for
 //! git actions with the repository's current fingerprint
-//! ([`GitRepo::for_writes`]). One write runs per project at a time, and
-//! [`git_cancel`] stops it. No lock is held while git runs.
+//! ([`GitRepo::for_writes`]). One write runs per project at a time,
+//! network actions included, and [`git_cancel`] stops it. No lock is held
+//! while git runs.
+//!
+//! Fetch, pull and push report git's progress to the window as
+//! [`GIT_PROGRESS_EVENT`] events. A remote change made here keeps the
+//! folder's git trust when it changed nothing else ([`keep_trust`]).
 
 use crate::core::git_ops::branches::Branches;
 use crate::core::git_ops::diff::{DiffSource, GitFileDiff};
@@ -22,12 +27,15 @@ use crate::core::git_ops::tags::TagInfo;
 use crate::core::git_ops::fingerprint::GitTrustScan;
 use crate::core::git_ops::write::branches::{DeleteOutcome, StartPoint, SwitchChanges};
 use crate::core::git_ops::write::changes::{AmendInfo, CommitResult};
+use crate::core::git_ops::write::network::{FetchTarget, PullOutcome, PushOutcome, PushRequest};
+use crate::core::git_ops::write::progress::{ProgressSink, ProgressUpdate};
+use crate::core::git_ops::write::remotes::RemoteChange;
 use crate::core::git_ops::write::{CancelFlag, WriteRepo};
 use crate::core::git_ops::GitRepo;
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Open the repository of the registered project `project`.
 fn open_project_repo(project: &str) -> Result<Option<GitRepo>, String> {
@@ -385,6 +393,155 @@ pub async fn git_create_tag(project: String, name: String, target: Option<String
 #[tauri::command]
 pub async fn git_delete_tag(project: String, name: String) -> Result<(), String> {
     write_repo(project, move |w| w.delete_tag(&name)).await
+}
+
+/// The event a network action's progress goes out as.
+pub const GIT_PROGRESS_EVENT: &str = "git-progress";
+
+/// One progress event: the project as the window named it, and the step.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitProgressEvent<'a> {
+    project: &'a str,
+    #[serde(flatten)]
+    update: &'a ProgressUpdate,
+}
+
+/// Sends a network action's progress to the window.
+struct WindowProgress {
+    app: tauri::AppHandle,
+    project: String,
+}
+
+impl ProgressSink for WindowProgress {
+    fn report(&self, update: &ProgressUpdate) {
+        use tauri::Emitter;
+        let event = GitProgressEvent {
+            project: &self.project,
+            update,
+        };
+        if let Err(e) = self.app.emit(GIT_PROGRESS_EVENT, event) {
+            eprintln!("[automatic] could not report git progress: {}", e);
+        }
+    }
+}
+
+fn progress_for(app: tauri::AppHandle, project: &str) -> Arc<dyn ProgressSink> {
+    Arc::new(WindowProgress {
+        app,
+        project: project.to_string(),
+    })
+}
+
+/// Fetch every remote, or `remote` alone, and prune remote branches that
+/// are gone there.
+#[tauri::command]
+pub async fn git_fetch(app: tauri::AppHandle, project: String, remote: Option<String>) -> Result<(), String> {
+    let target = FetchTarget::parse(remote.as_deref())?;
+    let progress = progress_for(app, &project);
+    write_repo(project, move |w| w.fetch(&target, &progress)).await
+}
+
+/// Fast-forward the current branch to its upstream, after fetching it.
+#[tauri::command]
+pub async fn git_pull(app: tauri::AppHandle, project: String) -> Result<PullOutcome, String> {
+    let progress = progress_for(app, &project);
+    write_repo(project, move |w| w.pull(&progress)).await
+}
+
+/// Push `branch` (the current one when `None`) to `remote` (its upstream
+/// or the default when `None`). `track` sets the upstream. `expected`
+/// replaces the remote branch only while it is at that commit, after a
+/// rejected push named it.
+#[tauri::command]
+pub async fn git_push(
+    app: tauri::AppHandle,
+    project: String,
+    branch: Option<String>,
+    remote: Option<String>,
+    track: bool,
+    expected: Option<String>,
+) -> Result<PushOutcome, String> {
+    let request = PushRequest {
+        branch,
+        remote,
+        track,
+        expected,
+    };
+    let progress = progress_for(app, &project);
+    write_repo(project, move |w| w.push(&request, &progress)).await
+}
+
+/// Push tag `name` alone to `remote`, or to the default remote.
+#[tauri::command]
+pub async fn git_push_tag(
+    app: tauri::AppHandle,
+    project: String,
+    name: String,
+    remote: Option<String>,
+) -> Result<PushOutcome, String> {
+    let progress = progress_for(app, &project);
+    write_repo(project, move |w| w.push_tag(&name, remote.as_deref(), &progress)).await
+}
+
+/// Delete tag `name` on `remote`. The tag here stays.
+#[tauri::command]
+pub async fn git_delete_remote_tag(
+    app: tauri::AppHandle,
+    project: String,
+    name: String,
+    remote: String,
+) -> Result<PushOutcome, String> {
+    let progress = progress_for(app, &project);
+    write_repo(project, move |w| w.delete_remote_tag(&name, &remote, &progress)).await
+}
+
+/// Keep `folder`'s git trust after a remote change the user made here,
+/// when it changed nothing but that remote: record the new fingerprint in
+/// place of the one it replaced. Otherwise the folder needs trust again.
+/// Returns whether the trust was kept.
+fn keep_trust(store: &TrustStore, folder: &std::path::Path, change: &RemoteChange) -> Result<bool, String> {
+    match &change.after {
+        Some(after) => store.replace_git_fingerprint(folder, &change.before, after),
+        None => Ok(false),
+    }
+}
+
+/// Run a remote change, then keep the folder's trust when [`keep_trust`]
+/// allows it.
+async fn change_remote<F>(project: String, change: F) -> Result<(), String>
+where
+    F: FnOnce(&WriteRepo<'_>) -> Result<RemoteChange, String> + Send + 'static,
+{
+    let store = TrustStore::default_location()?;
+    write_repo(project, move |w| {
+        let made = change(w)?;
+        keep_trust(&store, w.repo().dir(), &made).map(|_| ())
+    })
+    .await
+}
+
+/// Add remote `name` at `url`.
+#[tauri::command]
+pub async fn git_add_remote(project: String, name: String, url: String) -> Result<(), String> {
+    change_remote(project, move |w| w.add_remote(&name, &url)).await
+}
+
+/// Set remote `name`'s addresses. `push_url` `None` pushes where it fetches.
+#[tauri::command]
+pub async fn git_set_remote_urls(project: String, name: String, url: String, push_url: Option<String>) -> Result<(), String> {
+    change_remote(project, move |w| w.set_remote_urls(&name, &url, push_url.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn git_rename_remote(project: String, from: String, to: String) -> Result<(), String> {
+    change_remote(project, move |w| w.rename_remote(&from, &to)).await
+}
+
+/// Remove remote `name` and its remote branches here.
+#[tauri::command]
+pub async fn git_remove_remote(project: String, name: String) -> Result<(), String> {
+    change_remote(project, move |w| w.remove_remote(&name)).await
 }
 
 #[cfg(test)]

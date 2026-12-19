@@ -821,6 +821,35 @@ impl TrustStore {
         self.save(&next)
     }
 
+    /// Record `after` as `folder`'s git fingerprint, but only while the
+    /// trusted one is still `before`. For a change the user made through
+    /// the Git area itself, such as a new remote address, so their own edit
+    /// does not ask for trust again. Returns whether it was recorded. When
+    /// the record holds anything else, such as a fingerprint another
+    /// change already replaced, nothing changes and the folder needs trust
+    /// again as usual.
+    pub fn replace_git_fingerprint(&self, folder: &Path, before: &str, after: &str) -> Result<bool, String> {
+        let folder = canonical(folder)?;
+        let _changing = lock_changes();
+        let current = self.load()?;
+        if !current.git_trusted(&folder, before) {
+            return Ok(false);
+        }
+        if before == after {
+            return Ok(true);
+        }
+        let mut next = current.clone();
+        next.git.insert(
+            folder.to_string_lossy().into_owned(),
+            GitTrustRecord {
+                fingerprint: after.to_string(),
+                trusted_at: chrono::Utc::now().to_rfc3339(),
+            },
+        );
+        self.save(&next)?;
+        Ok(true)
+    }
+
     /// Whether `folder` is trusted for git actions with exactly
     /// `git_fingerprint`.
     pub fn is_git_trusted(&self, folder: &Path, git_fingerprint: &str) -> Result<bool, String> {
@@ -900,6 +929,27 @@ mod tests {
         store.forget(&folder).unwrap();
         assert!(!store.is_trusted(&folder).unwrap());
         assert!(!store.git_recorded(&folder).unwrap());
+    }
+
+    #[test]
+    fn a_fingerprint_is_replaced_only_while_the_trusted_one_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("project");
+        fs::create_dir_all(folder.join(".git")).unwrap();
+        let store = TrustStore::at(tmp.path().join("trusted-folders.json"));
+        // Never trusted: nothing is recorded.
+        assert!(!store.replace_git_fingerprint(&folder, "fp1", "fp2").unwrap());
+        assert!(!store.git_recorded(&folder).unwrap());
+
+        let shown = settings_fingerprint(&fs::canonicalize(&folder).unwrap());
+        store.trust_git(&folder, Some(&shown), "fp1").unwrap();
+        assert!(store.replace_git_fingerprint(&folder, "fp1", "fp2").unwrap());
+        assert!(store.is_git_trusted(&folder, "fp2").unwrap());
+        // The record moved on, so a replace that expected the old one does
+        // nothing.
+        assert!(!store.replace_git_fingerprint(&folder, "fp1", "fp3").unwrap());
+        assert!(store.is_git_trusted(&folder, "fp2").unwrap());
+        assert!(!store.is_git_trusted(&folder, "fp3").unwrap());
     }
 
     #[test]

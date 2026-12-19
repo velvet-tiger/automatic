@@ -477,6 +477,78 @@ pub(crate) fn check_git_merges(
 /// Check the git first with [`check_git_writes`]. Callers pass every value
 /// from a user after `--end-of-options` or `--`.
 pub(crate) fn trusted_write_command(git: &GitInstall, dir: &Path, extra: &[(String, String)]) -> Command {
+    let mut command = trusted_base(git);
+    command
+        .env("GIT_ALLOW_PROTOCOL", "none")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .arg("--no-pager")
+        .args(["-c", "core.editor=false"])
+        .args(["-c", "sequence.editor=false"])
+        .args(["-c", "protocol.allow=never"])
+        .arg("-C")
+        .arg(git_dir_arg(dir));
+    set_config_entries(&mut command, extra);
+    command
+}
+
+/// The transports a network action in the Git area may use. Never `ext`,
+/// which runs a command, or `fd`. `GIT_ALLOW_PROTOCOL` beats every
+/// `protocol.*.allow` setting, so a repository cannot turn them back on.
+pub(crate) const NETWORK_PROTOCOLS: &str = "https:http:ssh:git:file";
+
+/// A `git` command for a network action the user started in the Git area
+/// (fetch, pull, push), in a folder they trusted for git actions.
+///
+/// Like [`trusted_write_command`], it keeps the user's config, hooks and
+/// credential helpers, so `pre-push` and their SSH setup run as in their
+/// terminal, and it cuts off a calling git process and every editor. It
+/// differs in what reaches the network:
+///
+/// - only [`NETWORK_PROTOCOLS`] may be used, whatever the config says;
+/// - a partial clone may fetch the objects it lacks, from the same
+///   remotes, under the same limit;
+/// - git never asks on a terminal (`GIT_TERMINAL_PROMPT=0`), and no askpass
+///   program the app inherited runs: `GIT_ASKPASS` and `SSH_ASKPASS` are
+///   removed. The caller also runs git with no controlling terminal, so
+///   SSH cannot ask either. A prompt then fails, and the caller says how
+///   to sign in from a terminal.
+///
+/// `extra` are `GIT_CONFIG_*` entries set on top. Callers pass every value
+/// from a user after `--end-of-options` or `--`, and never a credential.
+pub(crate) fn trusted_network_command(git: &GitInstall, dir: &Path, extra: &[(String, String)]) -> Command {
+    let mut command = trusted_base(git);
+    command
+        .env("GIT_ALLOW_PROTOCOL", NETWORK_PROTOCOLS)
+        .env_remove("GIT_NO_LAZY_FETCH")
+        .env_remove("GIT_ASKPASS")
+        .env_remove("SSH_ASKPASS")
+        .env_remove("SSH_ASKPASS_REQUIRE")
+        .arg("--no-pager")
+        .args(["-c", "core.editor=false"])
+        .args(["-c", "sequence.editor=false"])
+        .arg("-C")
+        .arg(git_dir_arg(dir));
+    set_config_entries(&mut command, extra);
+    command
+}
+
+/// [`trusted_network_command`] with every hook off, as
+/// [`trusted_write_command_without_hooks`] has. For the part of a pull
+/// that updates the working tree.
+pub(crate) fn trusted_network_command_without_hooks(
+    git: &GitInstall,
+    dir: &Path,
+    config: &RepoConfig,
+    extra: &[(String, String)],
+) -> Result<Command, String> {
+    let mut settings = no_hook_settings(git, config)?;
+    settings.extend(extra.iter().cloned());
+    Ok(trusted_network_command(git, dir, &settings))
+}
+
+/// git with the caller cut off, no editor and no terminal prompt: what
+/// every trusted builder shares.
+fn trusted_base(git: &GitInstall) -> Command {
     let mut command = Command::new(&git.path);
     hide_console_window(&mut command);
     for variable in CALLER_VARIABLES {
@@ -486,15 +558,12 @@ pub(crate) fn trusted_write_command(git: &GitInstall, dir: &Path, extra: &[(Stri
         .env_remove("GIT_CONFIG_COUNT")
         .env("GIT_EDITOR", "false")
         .env("GIT_SEQUENCE_EDITOR", "false")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ALLOW_PROTOCOL", "none")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .arg("--no-pager")
-        .args(["-c", "core.editor=false"])
-        .args(["-c", "sequence.editor=false"])
-        .args(["-c", "protocol.allow=never"])
-        .arg("-C")
-        .arg(git_dir_arg(dir));
+        .env("GIT_TERMINAL_PROMPT", "0");
+    command
+}
+
+/// Set `extra` as `GIT_CONFIG_*` entries on `command`.
+fn set_config_entries(command: &mut Command, extra: &[(String, String)]) {
     if !extra.is_empty() {
         command.env("GIT_CONFIG_COUNT", extra.len().to_string());
         for (index, (key, value)) in extra.iter().enumerate() {
@@ -503,7 +572,6 @@ pub(crate) fn trusted_write_command(git: &GitInstall, dir: &Path, extra: &[(Stri
                 .env(format!("GIT_CONFIG_VALUE_{index}"), value);
         }
     }
-    command
 }
 
 /// [`trusted_write_command`] with every hook turned off, as
@@ -1414,6 +1482,36 @@ fn is_executable_file(path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn network_actions_allow_only_plain_transports_and_never_prompt() {
+        let Some(git) = git_install() else { return };
+        let command = trusted_network_command(git, Path::new("/repo"), &[]);
+        let removed = |name: &str| command.get_envs().any(|(k, v)| k == name && v.is_none());
+        let set = |name: &str| {
+            command
+                .get_envs()
+                .find(|(k, _)| *k == name)
+                .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        for variable in CALLER_VARIABLES {
+            assert!(removed(variable), "{} is removed", variable);
+        }
+        for variable in ["GIT_CONFIG_COUNT", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "GIT_NO_LAZY_FETCH"] {
+            assert!(removed(variable), "{} is removed", variable);
+        }
+        assert_eq!(set("GIT_ALLOW_PROTOCOL").as_deref(), Some("https:http:ssh:git:file"));
+        assert!(!NETWORK_PROTOCOLS.split(':').any(|p| p == "ext" || p == "fd"));
+        assert_eq!(set("GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
+        assert_eq!(set("GIT_EDITOR").as_deref(), Some("false"));
+        let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            args,
+            ["--no-pager", "-c", "core.editor=false", "-c", "sequence.editor=false", "-C", "/repo"]
+        );
+        let quiet = trusted_network_command_without_hooks(git, Path::new("/repo"), &RepoConfig::default(), &[]).unwrap();
+        assert!(quiet.get_envs().any(|(k, v)| k == "GIT_CONFIG_KEY_0" && v == Some(OsStr::new("core.hooksPath"))));
+    }
 
     #[test]
     fn trusted_writes_keep_user_config_but_cut_off_callers_and_editors() {

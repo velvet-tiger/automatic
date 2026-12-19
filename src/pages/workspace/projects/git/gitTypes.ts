@@ -182,6 +182,32 @@ export interface AmendInfo {
 /** What a plain branch delete did. */
 export type DeleteOutcome = "deleted" | "notMerged";
 
+/** What a pull did. It only fast-forwards. */
+export type PullOutcome =
+  | { kind: "updated"; from: string; to: string; commits: number }
+  | { kind: "upToDate" }
+  | { kind: "diverged"; upstream: string; ahead: number; behind: number };
+
+/** A commit on a remote that a replacing push would remove. */
+export interface RemoteCommit {
+  hash: string;
+  subject: string;
+  author: string;
+}
+
+/** What a push did, or what it needs to go on. */
+export type PushOutcome =
+  | { kind: "pushed"; remote: string; target: string; setUpstream: boolean }
+  | { kind: "chooseRemote"; remotes: string[] }
+  | { kind: "rejected"; remote: string; target: string; expected: string; commits: RemoteCommit[]; total: number };
+
+/** One step of a running fetch, pull or push, from the `git-progress` event. */
+export interface GitProgress {
+  phase: string;
+  /** 0 to 100, or null for a step git counts without a total. */
+  percent: number | null;
+}
+
 // ── Checks ────────────────────────────────────────────────────────────────────
 
 const ENTRY_KINDS: readonly EntryKind[] = ["added", "modified", "deleted", "renamed", "copied", "typeChanged", "untracked", "conflicted"];
@@ -490,4 +516,39 @@ export function parseText(value: unknown): string {
 /** A reply with nothing in it. */
 export function parseNothing(): null {
   return null;
+}
+
+/** `git_pull`'s reply. */
+export function parsePullOutcome(value: unknown): PullOutcome {
+  const v = record(value, "pull");
+  const kind = oneOf(v.kind, ["updated", "upToDate", "diverged"] as const, "pull outcome");
+  if (kind === "updated") return { kind, from: text(v.from, "old commit"), to: text(v.to, "new commit"), commits: count(v.commits, "pulled commits") };
+  if (kind === "diverged") return { kind, upstream: text(v.upstream, "upstream"), ahead: count(v.ahead, "commits here"), behind: count(v.behind, "commits there") };
+  return { kind };
+}
+
+/** `git_push`'s and the tag pushes' reply. */
+export function parsePushOutcome(value: unknown): PushOutcome {
+  const v = record(value, "push");
+  const kind = oneOf(v.kind, ["pushed", "chooseRemote", "rejected"] as const, "push outcome");
+  if (kind === "pushed") return { kind, remote: text(v.remote, "remote"), target: text(v.target, "pushed branch"), setUpstream: flag(v.setUpstream, "set upstream") };
+  if (kind === "chooseRemote") return { kind, remotes: texts(v.remotes, "remotes") };
+  return {
+    kind,
+    remote: text(v.remote, "remote"),
+    target: text(v.target, "remote branch"),
+    expected: text(v.expected, "remote commit"),
+    commits: list(v.commits, "remote commits", (item) => {
+      const c = record(item, "remote commit");
+      return { hash: text(c.hash, "hash"), subject: text(c.subject, "subject"), author: text(c.author, "author") };
+    }),
+    total: count(v.total, "remote commit count"),
+  };
+}
+
+/** A `git-progress` event's payload for `project`, or null when it is for another project or malformed. */
+export function parseGitProgress(value: unknown, project: string): GitProgress | null {
+  if (!isFields(value) || value.project !== project || typeof value.phase !== "string") return null;
+  const percent = typeof value.percent === "number" && value.percent >= 0 && value.percent <= 100 ? Math.round(value.percent) : null;
+  return { phase: value.phase, percent };
 }

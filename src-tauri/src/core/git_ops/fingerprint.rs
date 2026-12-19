@@ -94,6 +94,75 @@ pub struct GitTrustScan {
     /// user defines. Writes turn them off, as a second guard.
     #[serde(skip)]
     pub(crate) submodule_only_filters: Vec<String>,
+    /// What the fingerprint was made from, so a change can be checked
+    /// against it ([`GitTrustScan::same_except_remote`]).
+    #[serde(skip)]
+    pub(crate) parts: ScanParts,
+}
+
+/// The settings and hooks a fingerprint is made from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ScanParts {
+    settings: Vec<ScopedSetting>,
+    hooks: Vec<HookFile>,
+    hooks_truncated: bool,
+}
+
+/// The remote a change in the Git area touched, for
+/// [`GitTrustScan::same_except_remote`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChangedRemote<'a> {
+    /// Its addresses were added or changed.
+    Addresses(&'a str),
+    /// It was renamed: git moves every setting of `from` to `to`.
+    Renamed { from: &'a str, to: &'a str },
+    /// It was removed, with all its settings.
+    Removed(&'a str),
+}
+
+impl GitTrustScan {
+    /// Whether `after` differs from this scan only by the change to the
+    /// repository's own remote that `changed` names: its addresses
+    /// (`remote.<name>.url` and `remote.<name>.pushurl`), its name, or its
+    /// removal. Hooks, submodules and every other setting must match
+    /// exactly. For a remote change the user made through the Git area,
+    /// which then keeps the folder's trust.
+    pub(crate) fn same_except_remote(&self, after: &GitTrustScan, changed: ChangedRemote<'_>) -> bool {
+        if self.untrustable.is_some() || after.untrustable.is_some() {
+            return false;
+        }
+        let local = |s: &ScopedSetting| s.scope == "local";
+        let is_address = |s: &ScopedSetting, name: &str| {
+            local(s) && (s.key == format!("remote.{name}.url") || s.key == format!("remote.{name}.pushurl"))
+        };
+        let name = match changed {
+            ChangedRemote::Addresses(name) | ChangedRemote::Removed(name) => name,
+            ChangedRemote::Renamed { to, .. } => to,
+        };
+        let before: Vec<ScopedSetting> = self
+            .parts
+            .settings
+            .iter()
+            .filter_map(|s| {
+                let mut s = s.clone();
+                match changed {
+                    ChangedRemote::Renamed { from, to } if local(&s) => {
+                        if let Some(rest) = s.key.strip_prefix(&format!("remote.{from}.")) {
+                            s.key = format!("remote.{to}.{rest}");
+                        }
+                    }
+                    ChangedRemote::Removed(gone) if local(&s) && s.key.starts_with(&format!("remote.{gone}.")) => {
+                        return None;
+                    }
+                    _ => {}
+                }
+                (!is_address(&s, name)).then_some(s)
+            })
+            .collect();
+        let now: Vec<ScopedSetting> = after.parts.settings.iter().filter(|s| !is_address(s, name)).cloned().collect();
+        fingerprint(&before, &self.parts.hooks, self.parts.hooks_truncated)
+            == fingerprint(&now, &after.parts.hooks, after.parts.hooks_truncated)
+    }
 }
 
 /// A setting as `git config --show-scope -z` printed it.
@@ -467,6 +536,11 @@ impl GitRepo {
             gitlinks: find.gitlinks,
             fingerprint: fingerprint(&settings, &hooks, hooks_truncated),
             submodule_only_filters: submodule_only_filters.into_iter().collect(),
+            parts: ScanParts {
+                settings,
+                hooks,
+                hooks_truncated,
+            },
         })
     }
 

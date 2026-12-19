@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { canCommit, commitLabel, discardPreview, displayKey, localNameFor, refNameProblem, trustSummary } from "./writeLogic";
+import {
+  canCommit,
+  commitLabel,
+  discardPreview,
+  displayKey,
+  localNameFor,
+  progressText,
+  pullBlocked,
+  pullNotice,
+  pushingText,
+  pushLabel,
+  refNameProblem,
+  remoteUrlProblem,
+  trustSummary,
+} from "./writeLogic";
 
 describe("trustSummary", () => {
   const setting = (name: string, submodule: string | null = null) => ({ kind: "setting" as const, name, detail: "x", submodule });
@@ -52,5 +66,38 @@ describe("action rules", () => {
       expect(refNameProblem(bad)).not.toBeNull();
     }
     expect(refNameProblem("feature/x-1")).toBeNull();
+  });
+});
+
+describe("network rules", () => {
+  it("labels Push with the count to push and names the push while it runs", () => {
+    expect(pushLabel({ ahead: 2, upstream: "origin/main" })).toBe("Push 2");
+    expect(pushLabel({ ahead: 0, upstream: "origin/main" })).toBe("Push");
+    expect(pushLabel({ ahead: null, upstream: null })).toBe("Push");
+    expect(pushingText({ ahead: 1, upstream: "origin/main", branch: "main" })).toBe("Pushing 1 commit to origin/main");
+    expect(pushingText({ ahead: null, upstream: null, branch: "feature" })).toBe("Pushing feature");
+  });
+
+  it("says why Pull is off", () => {
+    expect(pullBlocked({ branch: null, upstream: null, upstreamGone: false })).toBe("HEAD is not on a branch");
+    expect(pullBlocked({ branch: "main", upstream: "origin/main", upstreamGone: true })).toMatch(/gone/);
+    expect(pullBlocked({ branch: "main", upstream: "origin/main", upstreamGone: false })).toBeNull();
+  });
+
+  it("words each pull outcome and progress step", () => {
+    expect(pullNotice({ kind: "upToDate" })).toBe("Already up to date.");
+    expect(pullNotice({ kind: "updated", from: "a", to: "b", commits: 1 })).toBe("Pulled 1 commit.");
+    expect(progressText({ phase: "Writing objects", percent: 62 })).toBe("Writing objects 62%");
+    expect(progressText({ phase: "Enumerating objects", percent: null })).toBe("Enumerating objects");
+    expect(progressText(null)).toBeNull();
+  });
+
+  it("refuses remote addresses that run programs or hold credentials, as the engine does", () => {
+    for (const ok of ["git@github.com:o/r.git", "https://github.com/o/r.git", "ssh://git@host:22/r", "/srv/r.git", "../r", "file:///srv/r"]) {
+      expect(remoteUrlProblem(ok)).toBeNull();
+    }
+    for (const bad of ["", "ext::sh -c x", "fd::7", "-uhelp", "ftp://h/r", "https://u:p@h/r", "https://tok@h/r", "ssh://git:pw@h/r", "a\nb"]) {
+      expect(remoteUrlProblem(bad)).not.toBeNull();
+    }
   });
 });

@@ -1,6 +1,6 @@
 //! Git actions the user starts in the Git area: stage, unstage, discard,
-//! commit, branches, stashes and tags. Local only: nothing here reaches the
-//! network.
+//! commit, branches, stashes and tags, which stay local, and fetch, pull,
+//! push and remote changes ([`network`], [`remotes`]).
 //!
 //! A write runs only in a folder the user trusted for git actions, and only
 //! while the repository still matches the fingerprint they saw
@@ -16,13 +16,23 @@
 //! fails with a clear message and is not retried. A write can be cancelled,
 //! which stops git and every process it started, hooks included.
 //!
+//! Local writes run with every transport refused, so they never reach the
+//! network, not even a partial clone's lazy fetch. Only the network actions
+//! run through [`WriteRepo::run_network`], which allows the plain
+//! transports, never asks for a password and reports git's progress.
+//!
 //! Each action is a query (a read) and an apply (a write), kept apart.
 
 pub mod branches;
 pub mod changes;
+pub mod network;
+pub mod progress;
+pub mod remotes;
 pub mod stash;
 pub mod tags;
 
+#[cfg(test)]
+mod network_tests;
 #[cfg(test)]
 mod tests;
 
@@ -31,12 +41,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::fingerprint::WritePaths;
+use super::fingerprint::{GitTrustScan, WritePaths};
 use super::GitRepo;
 use crate::core::git_guard::{
-    check_git_commits, check_git_writes, trusted_write_command, trusted_write_command_without_hooks,
+    check_git_commits, check_git_writes, trusted_network_command, trusted_network_command_without_hooks,
+    trusted_write_command, trusted_write_command_without_hooks,
 };
-use crate::core::remote_sources::{run_git_capped_watched, CappedOutput};
+use crate::core::remote_sources::{run_git_capped_watched, run_git_network, CappedOutput, StderrTap};
+use progress::{hide_url_credentials, ProgressReader, ProgressSink};
 
 /// Ends the "Update git to ..." sentence when git is too old.
 const PURPOSE: &str = "use git actions in the Git area";
@@ -45,6 +57,10 @@ const PURPOSE: &str = "use git actions in the Git area";
 pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// Bytes of output one write may print. Hook output past this is dropped.
 pub(crate) const MAX_WRITE_OUTPUT: usize = 1024 * 1024;
+/// A network action that takes longer is stopped. A first fetch of a large
+/// repository on a slow link can take this long; the user can cancel
+/// sooner.
+pub(crate) const NETWORK_LIMIT: Duration = Duration::from_secs(60 * 60);
 
 /// The refusal for a folder that is not trusted for git actions, or whose
 /// git settings changed since it was trusted.
@@ -79,6 +95,9 @@ pub struct WriteRepo<'a> {
     cancel: CancelFlag,
     /// `GIT_CONFIG_*` entries every write gets. See [`submodule_guards`].
     extra: Vec<(String, String)>,
+    /// The trust scan that matched the user's trust, right before this
+    /// write. A remote change compares it with the scan after.
+    scan: GitTrustScan,
 }
 
 /// Settings that keep a submodule's own programs from running during a
@@ -127,14 +146,13 @@ impl GitRepo {
         if !trusted(&scan.fingerprint)? {
             return Err(UNTRUSTED.to_string());
         }
+        let extra = submodule_guards(scan.submodules.max(scan.gitlinks), &scan.submodule_only_filters);
         Ok(WriteRepo {
             repo: self,
             paths: self.write_paths()?,
             cancel,
-            extra: submodule_guards(
-                scan.submodules.max(scan.gitlinks),
-                &scan.submodule_only_filters,
-            ),
+            extra,
+            scan,
         })
     }
 }
@@ -259,6 +277,99 @@ impl WriteRepo<'_> {
             return Err(format!("git {} failed and printed nothing.", what));
         }
         Err(format!("git {} failed:\n{}", what, printed))
+    }
+}
+
+/// What a network action printed, and whether git succeeded. Every URL
+/// in it has lost its user name and password.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct NetRun {
+    pub(crate) success: bool,
+    pub(crate) stdout: String,
+    /// git's error output without its progress lines.
+    pub(crate) stderr: String,
+}
+
+impl NetRun {
+    /// Both outputs, error output first, trimmed, for an error message.
+    pub(crate) fn printed(&self) -> String {
+        [self.stderr.trim(), self.stdout.trim()]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+impl WriteRepo<'_> {
+    /// Run one network action: git with `args` through the trusted network
+    /// builder, with no controlling terminal, reporting `--progress` lines
+    /// to `progress`. `kind` decides hooks and the lock check as for
+    /// [`WriteRepo::run`]: [`Kind::Refs`] keeps hooks such as `pre-push`,
+    /// and [`Kind::Tree`] turns them off for the step of a pull that
+    /// updates the working tree.
+    ///
+    /// Fails when git cannot start, when the user cancels, at
+    /// [`NETWORK_LIMIT`] and when git prints too much. A git failure is
+    /// returned as a [`NetRun`] for the caller to read.
+    pub(crate) fn run_network(
+        &self,
+        args: &[OsString],
+        what: &str,
+        kind: Kind,
+        progress: &Arc<dyn ProgressSink>,
+    ) -> Result<NetRun, String> {
+        let lock = self.paths.git_dir.join("index.lock");
+        if kind != Kind::Refs && lock.exists() {
+            return Err(locked_message(&lock));
+        }
+        if self.cancel.is_cancelled() {
+            return Err(cancelled(what));
+        }
+        let mut command = match kind {
+            Kind::Tree => trusted_network_command_without_hooks(
+                &self.repo.install,
+                &self.repo.dir,
+                &self.repo.config,
+                &self.extra,
+            )?,
+            Kind::Index | Kind::Refs => {
+                trusted_network_command(&self.repo.install, &self.repo.dir, &self.extra)
+            }
+        };
+        command.args(args);
+        let reader = Arc::new(std::sync::Mutex::new(ProgressReader::new(Arc::clone(progress))));
+        let fed = Arc::clone(&reader);
+        let tap: StderrTap = Box::new(move |bytes: &[u8]| {
+            fed.lock().unwrap_or_else(|e| e.into_inner()).feed(bytes);
+        });
+        let label = self.repo.dir.display().to_string();
+        let cancel = self.cancel.clone();
+        let mut watch = || cancel.is_cancelled().then(|| cancelled(what));
+        let output = match run_git_network(
+            &mut command,
+            NETWORK_LIMIT,
+            MAX_WRITE_OUTPUT,
+            what,
+            &label,
+            &mut watch,
+            tap,
+        )? {
+            CappedOutput::Output(output) => output,
+            CappedOutput::TooLarge => {
+                return Err(format!(
+                    "git {} printed more than {} MB, so Automatic stopped it. Run it in a terminal.",
+                    what,
+                    MAX_WRITE_OUTPUT / (1024 * 1024)
+                ))
+            }
+        };
+        let stderr = reader.lock().unwrap_or_else(|e| e.into_inner()).finish();
+        Ok(NetRun {
+            success: output.status.success(),
+            stdout: hide_url_credentials(&String::from_utf8_lossy(&output.stdout)),
+            stderr: hide_url_credentials(&stderr),
+        })
     }
 }
 

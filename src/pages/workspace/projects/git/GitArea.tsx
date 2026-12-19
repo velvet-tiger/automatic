@@ -1,9 +1,11 @@
 import { useCallback, useState } from "react";
-import { AlertCircle, GitBranch, Loader2, SquareTerminal, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, GitBranch, Loader2, SquareTerminal, X } from "lucide-react";
 import { useOptionalTerminal } from "../../../../components/terminal/TerminalContext";
 import ChangesTab from "./ChangesTab";
 import HistoryTab from "./HistoryTab";
-import { BranchesTab, RemotesTab, StashesTab, TagsTab } from "./RefTabs";
+import { BranchesTab, StashesTab, TagsTab } from "./RefTabs";
+import { RemotesTab } from "./RemotesTab";
+import { HeaderActions, PushFlowProvider, PushPanel } from "./NetworkActions";
 import { parseGitStatus, parseGitTrust, type GitStatus } from "./gitTypes";
 import type { GitLinks } from "./links";
 import { branchText, changeCount, fetchedText, GIT_TABS, operationText, REFRESH_INTERVAL_MS, type GitTab } from "./logic";
@@ -12,7 +14,7 @@ import { readValue, useGitRead } from "./useGitRead";
 import { useRefreshTick } from "./useRefreshTick";
 import { GitWriteProvider, useGitWrite } from "./useGitWrite";
 import { TrustNotice } from "./TrustNotice";
-import { hasChanges } from "./writeLogic";
+import { hasChanges, progressText } from "./writeLogic";
 
 /**
  * A project's Git area: the repository's branch and upstream, and tabs for
@@ -57,12 +59,14 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
   const changes = changeCount(status);
   return (
     <GitWriteProvider project={projectKey} canWrite={trust?.trusted === true} dirty={hasChanges(status)} onChanged={bump}>
+      <PushFlowProvider>
       <div className="flex-1 min-w-0 h-full flex flex-col bg-bg-base">
         <RepoHeader status={status} />
         {read.status === "failed" && <ErrorLine>Could not refresh the repository: {read.error}</ErrorLine>}
         {trustRead.status === "failed" && <ErrorLine>Could not check whether this folder is trusted: {trustRead.error}</ErrorLine>}
         {trust !== null && !trust.trusted && <TrustNotice project={projectKey} trust={trust} onTrusted={bump} />}
         <ActionStatus />
+        <PushPanel />
         {status.operation !== null && (
           <div className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base">
             <AlertCircle size={13} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
@@ -97,20 +101,45 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
           {tab === "tags" && <TagsTab projectKey={projectKey} tick={tick} />}
         </div>
       </div>
+      </PushFlowProvider>
     </GitWriteProvider>
   );
 }
 
-/** The git action running now, with Cancel, and the last one that failed. */
+/**
+ * The git action running now, with its progress for a fetch, pull or push
+ * and Cancel; the last one that failed; or the line the last one left.
+ */
 function ActionStatus() {
   const write = useGitWrite();
   if (write.running !== null) {
+    const step = progressText(write.progress);
+    const percent = write.progress?.percent ?? null;
     return (
       <div role="status" className="mx-4 mt-3 flex items-center gap-2 rounded-lg border border-brand/40 bg-brand/10 px-3 py-2 text-[12px] text-text-base">
         <Loader2 size={13} className="animate-spin text-brand" aria-hidden="true" />
-        <span className="flex-1">{write.running}…</span>
+        <span className="flex-1 min-w-0">
+          <b className="font-medium">{write.running}</b>
+          {step !== null ? <span className="text-text-muted"> · {step}</span> : "…"}
+          {percent !== null && (
+            <span role="progressbar" aria-label={write.progress?.phase} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} className="mt-1.5 block h-1 rounded-full bg-bg-input overflow-hidden">
+              <span className="block h-full bg-brand" style={{ width: `${percent}%` }} />
+            </span>
+          )}
+        </span>
         <button type="button" onClick={write.cancel} className="h-6 px-2 rounded-md border border-border-strong/50 text-[11px] text-text-base hover:bg-surface-hover">
           Cancel
+        </button>
+      </div>
+    );
+  }
+  if (write.error === null && write.notice !== null) {
+    return (
+      <div role="status" className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-border-strong/40 bg-bg-input px-3 py-2 text-[12px] text-text-base">
+        <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-success" aria-hidden="true" />
+        <span className="flex-1 min-w-0">{write.notice}</span>
+        <button type="button" onClick={() => write.setNotice(null)} aria-label="Dismiss" className="shrink-0 text-text-muted hover:text-text-base">
+          <X size={13} aria-hidden="true" />
         </button>
       </div>
     );
@@ -127,7 +156,7 @@ function ActionStatus() {
   );
 }
 
-/** The branch, its upstream with what there is to push and pull, the last fetch, and a Terminal button. */
+/** The branch, its upstream with what there is to push and pull, the last fetch, Fetch, Pull, Push and Terminal. */
 function RepoHeader({ status }: { status: GitStatus }) {
   const terminal = useOptionalTerminal();
   return (
@@ -154,6 +183,7 @@ function RepoHeader({ status }: { status: GitStatus }) {
       )}
       <span className="text-[11px] text-text-muted">{fetchedText(status.lastFetchSecs, Date.now())}</span>
       <span className="flex-1" />
+      <HeaderActions status={status} />
       {terminal !== null && (
         <button
           type="button"

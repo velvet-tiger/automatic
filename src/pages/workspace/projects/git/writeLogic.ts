@@ -5,7 +5,7 @@
  */
 
 import type { DiffBody } from "../../../utilities/agent-sessions/changes/changes";
-import type { GitStatus, GitTrustItem, RemoteBranch } from "./gitTypes";
+import type { GitProgress, GitStatus, GitTrustItem, PullOutcome, PushOutcome, RemoteBranch } from "./gitTypes";
 
 /** The reason every git action control gives while the folder is not trusted. */
 export const UNTRUSTED_REASON = "Trust this folder to use git actions";
@@ -113,5 +113,78 @@ export function refNameProblem(name: string): string | null {
   if (/[\s~^:?*[\\\x00-\x1f\x7f]/.test(n) || n.includes("..") || n.includes("@{") || n === "@") return "A name cannot hold spaces, .., @{ or ~ ^ : ? * [ \\";
   if (n.endsWith("/") || n.endsWith(".") || n.endsWith(".lock")) return "A name cannot end with /, . or .lock";
   if (n.split("/").some((part) => part === "" || part.startsWith(".") || part.endsWith(".lock"))) return "Each part of a name must not be empty or start with .";
+  return null;
+}
+
+/** "1 commit" or "3 commits". */
+export function commitsText(n: number): string {
+  return n === 1 ? "1 commit" : `${n} commits`;
+}
+
+/** The header Push button's label: the count to push, when there is one. */
+export function pushLabel(status: Pick<GitStatus, "ahead" | "upstream">): string {
+  const ahead = status.upstream === null ? 0 : (status.ahead ?? 0);
+  return ahead > 0 ? `Push ${ahead}` : "Push";
+}
+
+/** What the running notice says while the header push runs, such as "Pushing 2 commits to origin/main". */
+export function pushingText(status: Pick<GitStatus, "ahead" | "upstream" | "branch">): string {
+  const ahead = status.ahead ?? 0;
+  if (status.upstream !== null && ahead > 0) return `Pushing ${commitsText(ahead)} to ${status.upstream}`;
+  if (status.upstream !== null) return `Pushing to ${status.upstream}`;
+  return `Pushing ${status.branch ?? "the branch"}`;
+}
+
+/** Why Pull is off, or null when it can run. */
+export function pullBlocked(status: Pick<GitStatus, "branch" | "upstream" | "upstreamGone">): string | null {
+  if (status.branch === null) return "HEAD is not on a branch";
+  if (status.upstream === null) return "This branch has no upstream. Push it first to set one.";
+  if (status.upstreamGone) return "The upstream branch is gone from the remote";
+  return null;
+}
+
+/** The line a pull leaves. */
+export function pullNotice(outcome: PullOutcome): string {
+  switch (outcome.kind) {
+    case "updated":
+      return `Pulled ${commitsText(outcome.commits)}.`;
+    case "upToDate":
+      return "Already up to date.";
+    case "diverged":
+      return `Pull can only fast-forward, and both sides have changed: this branch has ${commitsText(outcome.ahead)} that ${outcome.upstream} lacks, and ${outcome.upstream} has ${commitsText(outcome.behind)} this branch lacks. Nothing was changed.`;
+  }
+}
+
+/** The line a finished push leaves. `branch` is the local branch, when one was pushed. */
+export function pushedNotice(outcome: Extract<PushOutcome, { kind: "pushed" }>, branch: string | null): string {
+  const tracks = outcome.setUpstream && branch !== null ? ` ${branch} now tracks it.` : "";
+  return `Pushed to ${outcome.remote}/${outcome.target}.${tracks}`;
+}
+
+/** A progress step as the running notice shows it, such as "Writing objects 62%". */
+export function progressText(progress: GitProgress | null): string | null {
+  if (progress === null) return null;
+  return progress.percent === null ? progress.phase : `${progress.phase} ${progress.percent}%`;
+}
+
+/**
+ * Why a remote address will be refused, or null when it is fine. Mirrors
+ * the engine's check, so the form says so before git does.
+ */
+export function remoteUrlProblem(url: string): string | null {
+  const u = url.trim();
+  if (u === "") return "Enter the remote's address";
+  if (u.startsWith("-") || /[\x00-\x1f\x7f]/.test(u)) return "That address is not one git can use safely";
+  const scheme = u.indexOf("://");
+  const helper = u.indexOf("::");
+  if (helper >= 0 && (scheme < 0 || helper < scheme)) return "Use an https, ssh or file address. Remote helper addresses run a program.";
+  if (scheme < 0) return null;
+  const name = u.slice(0, scheme).toLowerCase();
+  if (!["https", "http", "ssh", "git", "file", "git+ssh", "ssh+git"].includes(name)) return `Use an https, http, ssh, git or file address, not ${name}://`;
+  const authority = u.slice(scheme + 3).split(/[/?#]/)[0];
+  const at = authority.lastIndexOf("@");
+  if (at >= 0 && (authority.slice(0, at).includes(":") || name === "https" || name === "http")) {
+    return "Remove the user name or password from the address. A credential helper keeps them safely.";
+  }
   return null;
 }

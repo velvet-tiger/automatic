@@ -64,6 +64,79 @@ pub fn check_tag(name: &str) -> Result<(), String> {
     check_new_ref_name(name, "tag")
 }
 
+/// A remote's name, for a new remote or one to change. git takes a name
+/// that makes a valid ref under `refs/remotes/`, so the rules are the same
+/// as for a branch. See [`check_new_ref_name`].
+pub fn check_remote_name(name: &str) -> Result<(), String> {
+    if name.chars().count() > 100 {
+        return Err("A remote's name must be at most 100 characters".into());
+    }
+    check_new_ref_name(name, "remote")
+}
+
+/// The longest remote address the Git area takes, in characters.
+pub const MAX_URL_CHARS: usize = 2048;
+
+/// The schemes a remote address may use. They match the transports
+/// network actions allow (`git_guard::NETWORK_PROTOCOLS`).
+const URL_SCHEMES: [&str; 7] = ["https", "http", "ssh", "git", "file", "git+ssh", "ssh+git"];
+
+/// A remote address the user typed, trimmed. Refuses:
+///
+/// - anything git could read as an option (a leading `-`), and control
+///   characters;
+/// - a remote helper address (`<helper>::<address>`), which runs a program,
+///   such as `ext::sh -c ...` or `fd::`. Network actions refuse those
+///   transports too;
+/// - a scheme other than https, http, ssh, git and file;
+/// - an address with a password in it, or with any user name for http and
+///   https, where the name is often a token. A credential helper keeps
+///   those safely instead.
+///
+/// Plain paths and the scp-like `user@host:path` form are taken.
+pub fn check_remote_url(url: &str) -> Result<String, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("Enter the remote's address".into());
+    }
+    if url.chars().count() > MAX_URL_CHARS {
+        return Err(format!("A remote address must be at most {MAX_URL_CHARS} characters"));
+    }
+    if url.starts_with('-') || url.chars().any(|c| c.is_control()) {
+        return Err("That address is not one git can use safely".into());
+    }
+    let scheme_end = url.find("://");
+    let helper = url.find("::");
+    if helper.is_some() && scheme_end.map_or(true, |s| helper < Some(s)) {
+        return Err(
+            "Automatic does not use remote helper addresses (name::address), because they run a program. \
+             Use an https, ssh or file address."
+                .into(),
+        );
+    }
+    let Some(scheme_end) = scheme_end else {
+        return Ok(url.to_string());
+    };
+    let scheme = url[..scheme_end].to_ascii_lowercase();
+    if !URL_SCHEMES.contains(&scheme.as_str()) {
+        return Err(format!(
+            "Automatic uses https, http, ssh, git and file addresses, not {scheme}://"
+        ));
+    }
+    let rest = &url[scheme_end + 3..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if let Some((userinfo, _)) = authority.rsplit_once('@') {
+        if userinfo.contains(':') || scheme == "https" || scheme == "http" {
+            return Err(
+                "This address has a user name or password in it. Remove them and use a credential helper, \
+                 which keeps them safely, such as the one Git for Windows or your keychain provides."
+                    .into(),
+            );
+        }
+    }
+    Ok(url.to_string())
+}
+
 /// A commit or tag message: some text that is not only white space, at
 /// most [`MAX_MESSAGE_BYTES`], with no NUL. Lines may start with `-` and
 /// the text may hold line breaks: it goes to git in a file, never as an
@@ -193,6 +266,52 @@ mod tests {
         }
         assert!(check_new_branch("feature/x-1").is_ok());
         assert!(check_tag("v1.2.0").is_ok());
+    }
+
+    #[test]
+    fn remote_names_follow_the_ref_rules() {
+        for bad in ["-x", "a b", "a..b", "", "a:b", ".a", "a/", "a.lock"] {
+            assert!(check_remote_name(bad).is_err(), "{:?}", bad);
+        }
+        assert!(check_remote_name("upstream").is_ok());
+        assert!(check_remote_name("team/fork").is_ok());
+        assert!(check_remote_name(&"a".repeat(101)).is_err());
+    }
+
+    #[test]
+    fn remote_addresses_that_run_programs_or_hold_credentials_are_refused() {
+        for good in [
+            "git@github.com:o/r.git",
+            "https://github.com/o/r.git",
+            "ssh://git@host:22/r.git",
+            "file:///srv/r.git",
+            "/srv/r.git",
+            "../sibling",
+            "C:\\repos\\r",
+        ] {
+            assert!(check_remote_url(good).is_ok(), "{:?}", good);
+        }
+        assert_eq!(check_remote_url("  /srv/r.git ").unwrap(), "/srv/r.git");
+        for bad in [
+            "ext::sh -c touch% /tmp/x",
+            "EXT::sh",
+            "fd::7",
+            "codecommit::us-east-1://r",
+            "-uhelp",
+            "--upload-pack=touch /tmp/x",
+            "https://github.com/o/r\nx",
+            "ftp://host/r",
+            "javascript://x",
+            "https://user:token@github.com/o/r.git",
+            "https://ghp_token@github.com/o/r.git",
+            "ssh://git:pass@host/r",
+            "",
+        ] {
+            assert!(check_remote_url(bad).is_err(), "{:?}", bad);
+        }
+        let err = check_remote_url("https://me:tok@github.com/o/r").unwrap_err();
+        assert!(err.contains("credential helper"), "{}", err);
+        assert!(!err.contains("tok"), "the error never repeats the secret");
     }
 
     #[test]

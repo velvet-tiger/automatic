@@ -1245,7 +1245,7 @@ pub(crate) fn run_git_watched(
     repo: &str,
     watch: &mut dyn FnMut() -> Option<String>,
 ) -> Result<std::process::Output, String> {
-    match run_git_inner(command, limit, what, repo, watch, None)? {
+    match run_git_inner(command, limit, what, repo, watch, None, Launch::Group)? {
         CappedOutput::Output(output) => Ok(output),
         // Unreachable without a cap; reported plainly all the same.
         CappedOutput::TooLarge => Err(format!("git {} for {} printed too much output", what, repo)),
@@ -1269,7 +1269,7 @@ pub(crate) fn run_git_capped(
     what: &str,
     repo: &str,
 ) -> Result<CappedOutput, String> {
-    run_git_inner(command, limit, what, repo, &mut || None, Some(max_stdout))
+    run_git_inner(command, limit, what, repo, &mut || None, Some(max_stdout), Launch::Group)
 }
 
 /// [`run_git_capped`] that also calls `watch` while git runs, as
@@ -1282,7 +1282,38 @@ pub(crate) fn run_git_capped_watched(
     repo: &str,
     watch: &mut dyn FnMut() -> Option<String>,
 ) -> Result<CappedOutput, String> {
-    run_git_inner(command, limit, what, repo, watch, Some(max_stdout))
+    run_git_inner(command, limit, what, repo, watch, Some(max_stdout), Launch::Group)
+}
+
+/// Called on git's error output as it arrives, chunk by chunk, before any
+/// cap. For progress that must keep flowing however much git prints.
+pub(crate) type StderrTap = Box<dyn FnMut(&[u8]) + Send>;
+
+/// [`run_git_capped_watched`] for a network action the user started: git
+/// runs in a session of its own with no controlling terminal, so neither
+/// git nor SSH can stop to ask on the terminal the app was started from
+/// (a prompt there would hang until the limit). Every chunk git prints on
+/// its error output also goes to `tap`. The process group is still the
+/// session's, so a cancel stops git, SSH and any hook.
+pub(crate) fn run_git_network(
+    command: &mut Command,
+    limit: Duration,
+    max_stdout: usize,
+    what: &str,
+    repo: &str,
+    watch: &mut dyn FnMut() -> Option<String>,
+    tap: StderrTap,
+) -> Result<CappedOutput, String> {
+    run_git_inner(command, limit, what, repo, watch, Some(max_stdout), Launch::Session(tap))
+}
+
+/// How git is started.
+enum Launch {
+    /// In a process group of its own.
+    Group,
+    /// In a session of its own, with no controlling terminal, with its
+    /// error output also sent to the tap.
+    Session(StderrTap),
 }
 
 fn run_git_inner(
@@ -1292,13 +1323,25 @@ fn run_git_inner(
     repo: &str,
     watch: &mut dyn FnMut() -> Option<String>,
     stdout_cap: Option<usize>,
+    launch: Launch,
 ) -> Result<CappedOutput, String> {
-    #[cfg(unix)]
-    {
-        // git hands the network to a child process, which must die with it.
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+    let tap = match launch {
+        Launch::Group => {
+            #[cfg(unix)]
+            {
+                // git hands the network to a child process, which must die with it.
+                use std::os::unix::process::CommandExt;
+                command.process_group(0);
+            }
+            None
+        }
+        Launch::Session(tap) => {
+            // A new session is a new process group too, so the kill below
+            // reaches everything git started.
+            crate::spawn_safe::attach_setsid(command);
+            Some(tap)
+        }
+    };
     crate::core::git_guard::hide_console_window(command);
     // No terminal is attached, so a prompt could only sit until the limit.
     let mut child = command
@@ -1310,8 +1353,8 @@ fn run_git_inner(
         .map_err(|e| format!("Failed to run git {} for {}: {}", what, repo, e))?;
 
     // Drain both pipes as it runs, or git blocks once one fills up.
-    let stdout = drain_pipe(child.stdout.take(), stdout_cap);
-    let stderr = drain_pipe(child.stderr.take(), Some(MAX_STDERR));
+    let stdout = drain_pipe(child.stdout.take(), stdout_cap, None);
+    let stderr = drain_pipe(child.stderr.take(), Some(MAX_STDERR), tap);
 
     let started = Instant::now();
     let status = loop {
@@ -1410,7 +1453,12 @@ impl DrainedPipe {
 
 /// Read `pipe` on its own thread. Past `cap` bytes the rest is read and
 /// dropped, so git never blocks on a full pipe, and the overflow is flagged.
-fn drain_pipe<R: std::io::Read + Send + 'static>(pipe: Option<R>, cap: Option<usize>) -> DrainedPipe {
+/// Every chunk also goes to `tap`, before the cap.
+fn drain_pipe<R: std::io::Read + Send + 'static>(
+    pipe: Option<R>,
+    cap: Option<usize>,
+    mut tap: Option<StderrTap>,
+) -> DrainedPipe {
     let bytes = Arc::new(Mutex::new(Vec::new()));
     let over = Arc::new(AtomicBool::new(false));
     let (closed_tx, closed) = mpsc::channel();
@@ -1422,6 +1470,9 @@ fn drain_pipe<R: std::io::Read + Send + 'static>(pipe: Option<R>, cap: Option<us
         // A read error ends the output: what came before it is still the
         // best report of what git said.
         while let Ok(read @ 1..) = pipe.read(&mut chunk) {
+            if let Some(tap) = tap.as_mut() {
+                tap(&chunk[..read]);
+            }
             let mut kept = sink.lock().unwrap_or_else(|e| e.into_inner());
             let room = cap.map_or(read, |cap| cap.saturating_sub(kept.len()).min(read));
             kept.extend_from_slice(&chunk[..room]);

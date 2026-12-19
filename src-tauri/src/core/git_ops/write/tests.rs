@@ -13,7 +13,7 @@ use crate::core::git_guard::git_available;
 use crate::core::git_ops::GitRepo;
 
 /// Run git in `dir` and return its trimmed output. Panics when git fails.
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -30,7 +30,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-fn commit_file(dir: &Path, file: &str, text: &str) -> String {
+pub(super) fn commit_file(dir: &Path, file: &str, text: &str) -> String {
     std::fs::write(dir.join(file), text).unwrap();
     git(dir, &["add", file]);
     git(
@@ -49,7 +49,7 @@ fn commit_file(dir: &Path, file: &str, text: &str) -> String {
 /// A repository on `main` with one commit of `a.txt`, its own identity,
 /// signing off and the default hooks folder whatever the user's config
 /// says. Returns the temp dir and the repository's canonical path.
-fn repo() -> (tempfile::TempDir, PathBuf) {
+pub(super) fn repo() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap().join("app");
     std::fs::create_dir_all(&root).unwrap();
@@ -67,17 +67,17 @@ fn repo() -> (tempfile::TempDir, PathBuf) {
     (tmp, root)
 }
 
-fn open(dir: &Path) -> GitRepo {
+pub(super) fn open(dir: &Path) -> GitRepo {
     GitRepo::open(dir).unwrap().expect("a repository")
 }
 
 /// `repo` opened for writes as a trusted folder.
-fn trusted(repo: &GitRepo) -> WriteRepo<'_> {
+pub(super) fn trusted(repo: &GitRepo) -> WriteRepo<'_> {
     repo.for_writes(|_| Ok(true), CancelFlag::default())
         .expect("trusted")
 }
 
-fn log_subjects(dir: &Path) -> Vec<String> {
+pub(super) fn log_subjects(dir: &Path) -> Vec<String> {
     git(dir, &["log", "--format=%s"])
         .lines()
         .map(str::to_string)
@@ -1320,7 +1320,7 @@ fn git_files_git_would_read_differently_cannot_be_trusted() {
 
 /// The source of every `git_ops` file, without comment lines.
 fn sources() -> Vec<(&'static str, String)> {
-    let files: [(&str, &str); 16] = [
+    let files: [(&str, &str); 19] = [
         ("mod.rs", include_str!("../mod.rs")),
         ("run.rs", include_str!("../run.rs")),
         ("branches.rs", include_str!("../branches.rs")),
@@ -1337,6 +1337,9 @@ fn sources() -> Vec<(&'static str, String)> {
         ("write/branches.rs", include_str!("branches.rs")),
         ("write/stash.rs", include_str!("stash.rs")),
         ("write/tags.rs", include_str!("tags.rs")),
+        ("write/network.rs", include_str!("network.rs")),
+        ("write/remotes.rs", include_str!("remotes.rs")),
+        ("write/progress.rs", include_str!("progress.rs")),
     ];
     files
         .iter()
@@ -1409,12 +1412,26 @@ fn every_write_goes_through_the_write_builder_and_every_read_through_git_guard()
     // reset and commit on the index, and branch and tag refs.
     assert_eq!(
         count("Kind::Index"),
-        [("write/mod.rs", 1), ("write/changes.rs", 3)]
+        [("write/mod.rs", 2), ("write/changes.rs", 3)]
     );
     assert_eq!(
         files("Kind::Refs"),
-        ["write/mod.rs", "write/branches.rs", "write/tags.rs"]
+        ["write/mod.rs", "write/branches.rs", "write/tags.rs", "write/network.rs", "write/remotes.rs"]
     );
+    // Network actions: the network builder is called once, in
+    // `WriteRepo::run_network`, with its own runner, and only the network
+    // actions use it. Remote changes are local writes.
+    assert_eq!(count("trusted_network_command("), [("write/mod.rs", 1)]);
+    assert_eq!(count("trusted_network_command_without_hooks("), [("write/mod.rs", 1)]);
+    assert_eq!(count("run_git_network("), [("write/mod.rs", 1)]);
+    assert_eq!(files("self.run_network("), ["write/network.rs"]);
+    assert_eq!(files("self.run("), ["write/changes.rs", "write/branches.rs", "write/stash.rs", "write/tags.rs", "write/remotes.rs"]);
+    // A network action never forces plainly, pushes every tag, or mirrors.
+    for (name, code) in all.iter().filter(|(n, _)| ["write/network.rs", "write/remotes.rs"].contains(n)) {
+        for banned in ["\"--force\"", "\"-f\"", "\"--tags\"", "\"--mirror\""] {
+            assert!(!code.contains(banned), "{} in {}", banned, name);
+        }
+    }
     // `WriteRepo` is only made in `for_writes`, after the trust check.
     assert_eq!(count("WriteRepo {"), [("write/mod.rs", 1)]);
     assert_eq!(count("fn for_writes("), [("write/mod.rs", 1)]);

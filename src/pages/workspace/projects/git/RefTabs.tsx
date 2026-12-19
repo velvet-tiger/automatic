@@ -4,6 +4,7 @@ import {
   parseBranches,
   parseDeleteOutcome,
   parseNothing,
+  parsePushOutcome,
   parseRemotes,
   parseStashes,
   parseTags,
@@ -22,14 +23,13 @@ import { isoAgo, shortHash, trackText } from "./logic";
 import { Box, EmptyLine, Pill, ReadView, SectionHead } from "./parts";
 import { useGitRead } from "./useGitRead";
 import { sessionForBranch, type GitLinks } from "./links";
+import { RemotePicker, usePushFlow } from "./NetworkActions";
 
-/** A row in a list box. */
-function Row({ children, title }: { children: ReactNode; title?: string }) {
-  return (
-    <li title={title} className="flex items-center gap-2 px-3 py-2 text-[12px] border-b border-border-strong/40 last:border-b-0">
-      {children}
-    </li>
-  );
+/** The names of the repository's remotes, read with the tab. Empty until read. */
+function useRemoteNames(projectKey: string, tick: number): string[] {
+  const read = useGitRead("git_remotes", { project: projectKey }, parseRemotes, projectKey, tick);
+  const value = read.status === "loaded" ? read.value : read.status === "failed" ? read.last : null;
+  return (value ?? []).map((r) => r.name);
 }
 
 function Sub({ children }: { children: ReactNode }) {
@@ -39,7 +39,8 @@ function Sub({ children }: { children: ReactNode }) {
 /** The Branches tab: local branches with their tracking state and actions, then remote branches by remote. */
 export function BranchesTab({ projectKey, status, tick, links }: { projectKey: string; status: GitStatus; tick: number; links: GitLinks }) {
   const read = useGitRead("git_branches", { project: projectKey }, parseBranches, projectKey, tick);
-  return <ReadView read={read} what="the branches">{(branches) => <BranchLists branches={branches} status={status} links={links} />}</ReadView>;
+  const remotes = useRemoteNames(projectKey, tick);
+  return <ReadView read={read} what="the branches">{(branches) => <BranchLists branches={branches} status={status} links={links} remotes={remotes} />}</ReadView>;
 }
 
 const LINK_BUTTON =
@@ -55,7 +56,7 @@ export function byRemote(branches: readonly RemoteBranch[]): [string, RemoteBran
 /** What a local branch row shows below it: a form or a question. */
 type BranchPanel = { kind: "rename" } | { kind: "delete" } | { kind: "switch" } | null;
 
-function BranchLists({ branches, status, links }: { branches: Branches; status: GitStatus; links: GitLinks }) {
+function BranchLists({ branches, status, links, remotes }: { branches: Branches; status: GitStatus; links: GitLinks; remotes: string[] }) {
   const write = useGitWrite();
   const now = Date.now();
   const [creating, setCreating] = useState(false);
@@ -81,7 +82,7 @@ function BranchLists({ branches, status, links }: { branches: Branches; status: 
         <Box>
           <ul aria-label="Local branches">
             {branches.local.map((branch) => (
-              <LocalBranchRow key={branch.fullRef} branch={branch} status={status} links={links} now={now} />
+              <LocalBranchRow key={branch.fullRef} branch={branch} status={status} links={links} now={now} remotes={remotes} />
             ))}
           </ul>
         </Box>
@@ -126,8 +127,9 @@ function BranchLists({ branches, status, links }: { branches: Branches; status: 
   );
 }
 
-function LocalBranchRow({ branch, status, links, now }: { branch: LocalBranch; status: GitStatus; links: GitLinks; now: number }) {
+function LocalBranchRow({ branch, status, links, now, remotes }: { branch: LocalBranch; status: GitStatus; links: GitLinks; now: number; remotes: string[] }) {
   const write = useGitWrite();
+  const flow = usePushFlow();
   const { copied, copy } = useCopy();
   const [panel, setPanel] = useState<BranchPanel>(null);
   const elsewhere = branch.worktree !== null;
@@ -146,6 +148,11 @@ function LocalBranchRow({ branch, status, links, now }: { branch: LocalBranch; s
 
   const items = [
     ...(!branch.current && !elsewhere ? [{ label: "Switch to this branch", onSelect: askSwitch, write: true }] : []),
+    ...remotes.map((remote) => ({
+      label: `Push and track ${remote}`,
+      onSelect: () => flow.push({ branch: branch.name, remote, track: true, label: `Pushing ${branch.name} to ${remote}` }),
+      write: true,
+    })),
     ...(!elsewhere ? [{ label: "Rename…", onSelect: () => setPanel({ kind: "rename" }), write: true }] : []),
     { label: copied === branch.name ? "Copied" : "Copy name", onSelect: () => copy(branch.name) },
     ...(!branch.current && !elsewhere ? [{ label: branch.merged ? "Delete" : "Delete…", onSelect: askDelete, write: true, danger: true }] : []),
@@ -283,49 +290,6 @@ function OpenSessionButton({ branch, worktree, links }: { branch: string; worktr
   );
 }
 
-/** The Remotes tab: each remote's addresses, and the GitHub repository it names. */
-export function RemotesTab({ projectKey, tick, links }: { projectKey: string; tick: number; links: GitLinks }) {
-  const read = useGitRead("git_remotes", { project: projectKey }, parseRemotes, projectKey, tick);
-  return (
-    <ReadView read={read} what="the remotes">
-      {(remotes) =>
-        remotes.length === 0 ? (
-          <EmptyLine>This repository has no remotes.</EmptyLine>
-        ) : (
-          <div className="overflow-y-auto custom-scrollbar h-full pr-1">
-            <SectionHead label="Remotes" note={remotes.length} />
-            <Box>
-              <ul aria-label="Remotes">
-                {remotes.map((remote) => (
-                  <Row key={remote.name}>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate">
-                        <span className="font-mono text-text-base">{remote.name}</span>
-                        {remote.fetchUrl !== null && <span className="text-text-muted"> · {remote.fetchUrl}</span>}
-                      </span>
-                      {remote.pushUrl !== null && <span className="block truncate text-[11px] text-text-muted">Pushes to {remote.pushUrl}</span>}
-                    </span>
-                    {remote.github !== null && (
-                      <Pill tone="info" title={`${remote.github.owner}/${remote.github.name} on GitHub`}>
-                        GitHub
-                      </Pill>
-                    )}
-                    {remote.github !== null && links.openPulls !== undefined && (
-                      <button type="button" onClick={links.openPulls} className={LINK_BUTTON}>
-                        Pull requests
-                      </button>
-                    )}
-                  </Row>
-                ))}
-              </ul>
-            </Box>
-          </div>
-        )
-      }
-    </ReadView>
-  );
-}
-
 /** The Stashes tab: every stash, newest first, with the branch it was made on, and stash actions. */
 export function StashesTab({ projectKey, status, tick }: { projectKey: string; status: GitStatus; tick: number }) {
   const read = useGitRead("git_stashes", { project: projectKey }, parseStashes, projectKey, tick);
@@ -447,6 +411,7 @@ function StashRow({ stash }: { stash: StashEntry }) {
 /** The Tags tab: every tag, newest first, with New tag and delete. */
 export function TagsTab({ projectKey, tick }: { projectKey: string; tick: number }) {
   const read = useGitRead("git_tags", { project: projectKey }, parseTags, projectKey, tick);
+  const remotes = useRemoteNames(projectKey, tick);
   const [creating, setCreating] = useState(false);
   return (
     <div className="overflow-y-auto custom-scrollbar h-full pr-1">
@@ -465,7 +430,7 @@ export function TagsTab({ projectKey, tick }: { projectKey: string; tick: number
             <Box>
               <ul aria-label="Tags">
                 {tags.map((tag) => (
-                  <TagRow key={tag.name} tag={tag} />
+                  <TagRow key={tag.name} tag={tag} remotes={remotes} />
                 ))}
               </ul>
             </Box>
@@ -516,11 +481,34 @@ export function NewTagForm({ target, onDone }: { target: string | null; onDone: 
   );
 }
 
-function TagRow({ tag }: { tag: TagInfo }) {
+/** What a tag row shows below it: a delete question, or a remote to push or delete on. */
+type TagPanel = { kind: "delete" } | { kind: "push"; remotes: string[]; remote: string } | { kind: "deleteRemote"; remote: string } | null;
+
+function TagRow({ tag, remotes }: { tag: TagInfo; remotes: string[] }) {
   const write = useGitWrite();
   const { copied, copy } = useCopy();
-  const [deleting, setDeleting] = useState(false);
+  const [panel, setPanel] = useState<TagPanel>(null);
   const now = Date.now();
+  const push = (remote: string | null) =>
+    void write.run(`Pushing tag ${tag.name}`, "git_push_tag", { name: tag.name, remote }, parsePushOutcome).then((r) => {
+      if (!r.ok) return;
+      if (r.value.kind === "chooseRemote") setPanel({ kind: "push", remotes: r.value.remotes, remote: r.value.remotes[0] ?? "" });
+      else if (r.value.kind === "pushed") {
+        setPanel(null);
+        write.setNotice(`Pushed tag ${tag.name} to ${r.value.remote}.`);
+      }
+    });
+  const deleteRemote = (remote: string) =>
+    void write.run(`Deleting tag ${tag.name} on ${remote}`, "git_delete_remote_tag", { name: tag.name, remote }, parsePushOutcome).then((r) => {
+      if (!r.ok) return;
+      setPanel(null);
+      write.setNotice(`Deleted tag ${tag.name} on ${remote}. The tag here stays.`);
+    });
+  const defaultRemote = remotes.includes("origin") ? "origin" : (remotes[0] ?? "");
+  const items = [
+    { label: copied === tag.name ? "Copied" : "Copy name", onSelect: () => copy(tag.name) },
+    ...(remotes.length > 0 ? [{ label: "Delete on remote…", onSelect: () => setPanel({ kind: "deleteRemote", remote: defaultRemote }), write: true, danger: true }] : []),
+  ];
   return (
     <li title={tag.subject} className="border-b border-border-strong/40 last:border-b-0">
       <div className="flex items-center gap-2 px-3 py-2 text-[12px]">
@@ -530,22 +518,46 @@ function TagRow({ tag }: { tag: TagInfo }) {
           {tag.annotated ? "annotated" : "lightweight"} · {isoAgo(tag.date, now)}
         </Sub>
         <span className="font-mono text-[11px] text-text-muted">{shortHash(tag.target)}</span>
-        <button type="button" onClick={() => copy(tag.name)} className={LINK_BUTTON}>
-          {copied === tag.name ? "Copied" : "Copy"}
-        </button>
-        <ActionButton tone="danger" onClick={() => setDeleting(true)} label={`Delete tag ${tag.name}`}>
+        {remotes.length > 0 && (
+          <ActionButton onClick={() => push(null)} label={`Push tag ${tag.name}`}>
+            Push tag
+          </ActionButton>
+        )}
+        <ActionButton tone="danger" onClick={() => setPanel({ kind: "delete" })} label={`Delete tag ${tag.name}`}>
           Delete…
         </ActionButton>
+        <RowMenu label={`More for tag ${tag.name}`} items={items} />
       </div>
-      {deleting && (
+      {panel?.kind === "push" && (
+        <div role="alertdialog" aria-label={`Push tag ${tag.name}`} className="m-2 flex items-center gap-2 flex-wrap rounded-md border border-border-strong/40 bg-bg-sidebar p-3 text-[12px]">
+          <span className="flex-1 text-text-base">Which remote should the tag go to?</span>
+          <RemotePicker remotes={panel.remotes} value={panel.remote} onChange={(remote) => setPanel({ ...panel, remote })} />
+          <button type="button" onClick={() => setPanel(null)} className={LINK_BUTTON}>
+            Cancel
+          </button>
+          <ActionButton tone="primary" onClick={() => push(panel.remote)} disabled={panel.remote === ""}>
+            Push tag
+          </ActionButton>
+        </div>
+      )}
+      {panel?.kind === "delete" && (
         <ConfirmPanel
           label={`Delete tag ${tag.name}`}
           confirm="Delete tag"
-          onCancel={() => setDeleting(false)}
-          onConfirm={() => void write.run(`Deleting tag ${tag.name}`, "git_delete_tag", { name: tag.name }, parseNothing).then((r) => r.ok && setDeleting(false))}
+          onCancel={() => setPanel(null)}
+          onConfirm={() => void write.run(`Deleting tag ${tag.name}`, "git_delete_tag", { name: tag.name }, parseNothing).then((r) => r.ok && setPanel(null))}
         >
           <p className="text-text-base">
             Delete the tag <span className="font-mono">{tag.name}</span> here? A copy already pushed to a remote stays there.
+          </p>
+        </ConfirmPanel>
+      )}
+      {panel?.kind === "deleteRemote" && (
+        <ConfirmPanel label={`Delete tag ${tag.name} on a remote`} confirm={`Delete on ${panel.remote}`} onCancel={() => setPanel(null)} onConfirm={() => deleteRemote(panel.remote)}>
+          <p className="text-text-base">
+            Delete the tag <span className="font-mono">{tag.name}</span> on{" "}
+            {remotes.length > 1 ? <RemotePicker remotes={remotes} value={panel.remote} onChange={(remote) => setPanel({ kind: "deleteRemote", remote })} /> : <span className="font-mono">{panel.remote}</span>}? Anyone who already fetched it keeps their copy.
+            The tag here stays.
           </p>
         </ConfirmPanel>
       )}

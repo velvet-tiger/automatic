@@ -79,7 +79,7 @@ pub fn safe_command_captured<S: AsRef<OsStr>>(program: S) -> Command {
 }
 
 #[cfg(unix)]
-fn attach_setsid(cmd: &mut Command) {
+pub(crate) fn attach_setsid(cmd: &mut Command) {
     use std::os::unix::process::CommandExt;
     // Safety: `setsid(2)` is async-signal-safe and touches only the calling
     // process's session id / process group. It has no interaction with the
@@ -98,7 +98,7 @@ fn attach_setsid(cmd: &mut Command) {
 }
 
 #[cfg(windows)]
-fn attach_setsid(cmd: &mut Command) {
+pub(crate) fn attach_setsid(cmd: &mut Command) {
     // Windows has no `setsid` or controlling terminal. The risk there is a
     // console window: the release build has no console
     // (`windows_subsystem = "windows"` hides only the app's own), so Windows
@@ -110,7 +110,7 @@ fn attach_setsid(cmd: &mut Command) {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn attach_setsid(_cmd: &mut Command) {}
+pub(crate) fn attach_setsid(_cmd: &mut Command) {}
 
 // ── Tests ────────────────────────────────────────────────────────────────────
 

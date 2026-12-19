@@ -1,7 +1,12 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { parseGitProgress, type GitProgress } from "./gitTypes";
 import { errorText } from "./useGitRead";
 import { UNTRUSTED_REASON } from "./writeLogic";
+
+/** The event fetch, pull and push report their progress on. */
+export const GIT_PROGRESS_EVENT = "git-progress";
 
 /** A git action's outcome. A failure carries git's message, and any hook output. */
 export type WriteResult<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -19,6 +24,8 @@ export interface GitWrite {
   blockedReason: string | null;
   /** The action running now, such as "Committing". Null when none is. */
   running: string | null;
+  /** The running fetch, pull or push's current step. Null before git reports one. */
+  progress: GitProgress | null;
   /**
    * Run the git action `command` with `args`, then refresh every read.
    * Refused while another runs or while the folder is not trusted.
@@ -32,17 +39,23 @@ export interface GitWrite {
   /** The last failure shown in the area, and a way to clear it. */
   error: string | null;
   clearError(): void;
+  /** A short result to show, such as "Already up to date". Cleared by the next action. */
+  notice: string | null;
+  setNotice(notice: string | null): void;
 }
 
 const READ_ONLY: GitWrite = {
   canWrite: false,
   blockedReason: UNTRUSTED_REASON,
   running: null,
+  progress: null,
   run: () => Promise.resolve({ ok: false, error: UNTRUSTED_REASON }),
   cancel: () => {},
   dirty: false,
   error: null,
   clearError: () => {},
+  notice: null,
+  setNotice: () => {},
 };
 
 const GitWriteContext = createContext<GitWrite>(READ_ONLY);
@@ -72,9 +85,30 @@ export function GitWriteProvider({
   children: ReactNode;
 }) {
   const [running, setRunning] = useState<string | null>(null);
+  const [progress, setProgress] = useState<GitProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   // A ref, so two clicks in one frame cannot both start.
   const busy = useRef(false);
+
+  // Progress events for this project count only while an action runs.
+  useEffect(() => {
+    let subscribed = true;
+    let unlisten: UnlistenFn | null = null;
+    listen<unknown>(GIT_PROGRESS_EVENT, ({ payload }) => {
+      const update = parseGitProgress(payload, project);
+      if (update !== null && busy.current) setProgress(update);
+    })
+      .then((fn) => {
+        if (subscribed) unlisten = fn;
+        else fn();
+      })
+      .catch((e: unknown) => console.warn("[git] could not listen for progress", e));
+    return () => {
+      subscribed = false;
+      unlisten?.();
+    };
+  }, [project]);
 
   const run = useCallback(
     async <T,>(label: string, command: string, args: Record<string, unknown>, parse: (value: unknown) => T, options: RunOptions = {}): Promise<WriteResult<T>> => {
@@ -83,7 +117,9 @@ export function GitWriteProvider({
       if (busy.current) return { ok: false, error: "Another git action is running. Wait for it to finish." };
       busy.current = true;
       setRunning(label);
+      setProgress(null);
       setError(null);
+      setNotice(null);
       try {
         const value = parse(await invoke<unknown>(command, { project, ...args }));
         return { ok: true, value };
@@ -94,6 +130,7 @@ export function GitWriteProvider({
       } finally {
         busy.current = false;
         setRunning(null);
+        setProgress(null);
         // A failed action can still change the repository, as a hook that
         // fails after git staged files can.
         onChanged();
@@ -111,13 +148,16 @@ export function GitWriteProvider({
       canWrite,
       blockedReason: canWrite ? null : UNTRUSTED_REASON,
       running,
+      progress,
       run,
       cancel,
       dirty,
       error,
       clearError: () => setError(null),
+      notice,
+      setNotice,
     }),
-    [canWrite, running, run, cancel, dirty, error],
+    [canWrite, running, progress, run, cancel, dirty, error, notice],
   );
   return <GitWriteContext.Provider value={value}>{children}</GitWriteContext.Provider>;
 }

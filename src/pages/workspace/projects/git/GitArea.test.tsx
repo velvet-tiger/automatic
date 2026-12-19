@@ -40,16 +40,18 @@ describe("GitArea", () => {
     expect(await screen.findByText("This project's folder is not in a git repository, or git is not installed.")).toBeInTheDocument();
   });
 
-  it("shows the branch, upstream counts and last fetch, and no network controls", async () => {
+  it("shows the branch, upstream counts and last fetch, with network controls off until trusted", async () => {
     render(<GitArea projectKey="key-a" />);
     expect(await screen.findByText("2 to push")).toBeInTheDocument();
     expect(screen.getByText("3 to pull")).toBeInTheDocument();
     expect(screen.getByText("origin/main")).toBeInTheDocument();
     expect(screen.getByText("Never fetched")).toBeInTheDocument();
     expect(calls("git_status")[0]).toEqual({ project: "key-a" });
-    // Fetch, pull and push come in a later phase.
-    for (const name of [/^fetch/i, /^pull$/i, /^push/i]) {
-      expect(screen.queryByRole("button", { name })).toBeNull();
+    // No trust reply here: Fetch, Pull and Push show, but stay off.
+    for (const name of ["Fetch", "Pull", "Push 2"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute("title", "Trust this folder to use git actions");
     }
   });
 
