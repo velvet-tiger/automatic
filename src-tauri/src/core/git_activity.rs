@@ -13,16 +13,13 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
 
 use serde::Serialize;
 
-use super::git_guard::{
-    check_git_reads_repo_config, check_git_supports, git_command, git_install, parse_repo_config,
-    probe_command, unsafe_ownership_message, GitInstall, RepoConfig, REPO_CONFIG_ARGS,
-};
-use super::remote_sources::run_git_limited;
+use super::git_guard::{git_install, GitInstall};
+use super::git_ops::run::GitRun;
+use super::git_ops::status::parse_status as parse_porcelain_status;
+use super::git_ops::GitRepo;
 use super::Project;
 
 /// History covers 14 weeks, so the 13-week calendar's first Sunday is always
@@ -30,9 +27,6 @@ use super::Project;
 const HISTORY_DAYS: u32 = 98;
 /// A cap on commits read, so a busy monorepo cannot flood the Summary.
 pub const MAX_COMMITS: usize = 2000;
-/// A local read. A repository that takes longer than this is reported as
-/// unavailable rather than holding a worker.
-const GIT_READ_LIMIT: Duration = Duration::from_secs(20);
 
 /// One commit that touched the project folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -89,57 +83,22 @@ pub struct GitActivity {
 
 /// Parse `git status --porcelain=v2 --branch -z` output.
 fn parse_status(output: &[u8]) -> GitRepoState {
-    let text = String::from_utf8_lossy(output);
-    let mut state = GitRepoState {
-        has_commits: true,
-        ..GitRepoState::default()
-    };
-    let mut records = text.split('\0').filter(|r| !r.is_empty());
-    while let Some(record) = records.next() {
-        if let Some(header) = record.strip_prefix("# ") {
-            apply_branch_header(&mut state, header);
-            continue;
-        }
-        match record.as_bytes().first() {
-            Some(b'1') | Some(b'u') | Some(b'?') => state.uncommitted_files += 1,
-            Some(b'2') => {
-                state.uncommitted_files += 1;
-                // A rename or copy is followed by a record holding the
-                // original path, which is not a separate change.
-                records.next();
-            }
-            // `!` (ignored) is only printed on request and is not a change.
-            _ => {}
-        }
+    let parsed = parse_porcelain_status(output);
+    let header = parsed.header;
+    GitRepoState {
+        has_commits: header.head.is_some(),
+        branch: header.branch,
+        uncommitted_files: parsed.records,
+        upstream: header.upstream,
+        ahead: header.ahead,
+        behind: header.behind,
     }
-    state
 }
 
 /// The changed, staged, conflicted and untracked entries in
 /// `git status --porcelain=v2 -z` output.
 pub fn count_status_entries(output: &[u8]) -> usize {
-    parse_status(output).uncommitted_files
-}
-
-fn apply_branch_header(state: &mut GitRepoState, header: &str) {
-    let Some((key, value)) = header.split_once(' ') else {
-        return;
-    };
-    match key {
-        "branch.oid" => state.has_commits = value != "(initial)",
-        "branch.head" => {
-            state.branch = (value != "(detached)").then(|| value.to_string());
-        }
-        "branch.upstream" => state.upstream = Some(value.to_string()),
-        "branch.ab" => {
-            let mut parts = value.split(' ');
-            let ahead = parts.next().and_then(|p| p.strip_prefix('+'));
-            let behind = parts.next().and_then(|p| p.strip_prefix('-'));
-            state.ahead = ahead.and_then(|n| n.parse().ok());
-            state.behind = behind.and_then(|n| n.parse().ok());
-        }
-        _ => {}
-    }
+    parse_porcelain_status(output).records
 }
 
 /// The `--format` for [`parse_log`]. Fields are NUL-separated, so commit text
@@ -281,57 +240,8 @@ fn parse_hashes(output: &[u8]) -> HashSet<String> {
 
 // ── Running git ───────────────────────────────────────────────────────────────
 
-/// Outcome of a git call that may find no repository.
-enum GitRun {
-    Output(Vec<u8>),
-    NotARepository,
-}
-
-fn run_git(
-    git: &GitInstall,
-    dir: &Path,
-    config: &RepoConfig,
-    args: &[&str],
-    what: &str,
-    allowed_exit: Option<i32>,
-) -> Result<GitRun, String> {
-    run_command(git_command(git, dir, config)?, dir, args, what, allowed_exit)
-}
-
-/// Run `command`, already built for `dir`, with `args`.
-fn run_command(
-    mut command: Command,
-    dir: &Path,
-    args: &[&str],
-    what: &str,
-    allowed_exit: Option<i32>,
-) -> Result<GitRun, String> {
-    command.args(args);
-    let label = dir.display().to_string();
-    let output = run_git_limited(&mut command, GIT_READ_LIMIT, what, &label)?;
-    if output.status.success() || (allowed_exit.is_some() && output.status.code() == allowed_exit)
-    {
-        return Ok(GitRun::Output(output.stdout));
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if is_not_a_repository(&stderr) {
-        return Ok(GitRun::NotARepository);
-    }
-    if let Some(message) = unsafe_ownership_message(&stderr, dir) {
-        return Err(message);
-    }
-    Err(format!(
-        "git {} failed in {}: {}",
-        what,
-        label,
-        stderr.trim()
-    ))
-}
-
-/// Whether git's error text says there is no repository. Older git wrote
-/// "Not a git repository".
-fn is_not_a_repository(stderr: &str) -> bool {
-    stderr.to_ascii_lowercase().contains("not a git repository")
+fn run_git(repo: &GitRepo, args: &[&str], what: &str) -> Result<GitRun, String> {
+    repo.run(args, what, None)
 }
 
 /// Read the repository state and recent commits for `project_dir`.
@@ -355,31 +265,9 @@ fn read_git_activity_with(
     project: &Project,
     git: Option<&GitInstall>,
 ) -> Result<Option<GitActivity>, String> {
-    if !project_dir.is_dir() {
-        return Err(format!(
-            "Project folder {} does not exist",
-            project_dir.display()
-        ));
-    }
-    let Some(git) = git else {
+    let Some(git_repo) = GitRepo::open_with(project_dir, git, "see its history")? else {
         return Ok(None);
     };
-    // Outside a repository there is no history to show, whatever git is
-    // installed, so this comes before any refusal. Global config still lists
-    // filters there. `rev-parse` reads no file content.
-    let probe = ["rev-parse", "--git-dir"];
-    let command = probe_command(git, project_dir)?;
-    if let GitRun::NotARepository = run_command(command, project_dir, &probe, "rev-parse", None)? {
-        return Ok(None);
-    }
-    check_git_reads_repo_config(git.version, "see its history")?;
-
-    // `git config --get-regexp` exits 1 when nothing matches.
-    let config = match run_git(git, project_dir, &RepoConfig::default(), &REPO_CONFIG_ARGS, "config", Some(1))? {
-        GitRun::NotARepository => return Ok(None),
-        GitRun::Output(out) => parse_repo_config(&out),
-    };
-    check_git_supports(&config, git.version, "see its history")?;
 
     let status_args = [
         "status",
@@ -390,11 +278,11 @@ fn read_git_activity_with(
         "--",
         ".",
     ];
-    let repo = match run_git(git, project_dir, &config, &status_args, "status", None)? {
+    let repo = match run_git(&git_repo, &status_args, "status")? {
         GitRun::NotARepository => return Ok(None),
         GitRun::Output(out) => parse_status(&out),
     };
-    let line_stats = !config.partial_clone;
+    let line_stats = !git_repo.partial_clone();
     if !repo.has_commits {
         return Ok(Some(GitActivity {
             repo,
@@ -423,7 +311,7 @@ fn read_git_activity_with(
         log_args.push("--shortstat");
     }
     log_args.extend(["HEAD", "--", "."]);
-    let raw = match run_git(git, project_dir, &config, &log_args, "log", None)? {
+    let raw = match run_git(&git_repo, &log_args, "log")? {
         GitRun::NotARepository => return Ok(None),
         GitRun::Output(out) => out,
     };
@@ -436,7 +324,7 @@ fn read_git_activity_with(
     let pathspecs = agent_config_pathspecs(project_dir, project);
     let mut tag_args: Vec<&str> = vec!["log", "--format=%H", since.as_str(), max_count.as_str(), "HEAD", "--"];
     tag_args.extend(pathspecs.iter().map(String::as_str));
-    let tagged = match run_git(git, project_dir, &config, &tag_args, "log", None)? {
+    let tagged = match run_git(&git_repo, &tag_args, "log")? {
         GitRun::NotARepository => return Ok(None),
         GitRun::Output(out) => parse_hashes(&out),
     };
@@ -475,6 +363,7 @@ pub fn project_git_dir(project: &Project) -> Result<PathBuf, String> {
 mod tests {
     use super::super::git_guard::{git_available, GitVersion};
     use super::*;
+    use std::process::Command;
 
     const H1: &str = "1111111111111111111111111111111111111111";
     const H2: &str = "2222222222222222222222222222222222222222";
@@ -568,13 +457,6 @@ u UU N... 1 2 3 4 a b c conflict.rs\0\
     fn detached_head_has_no_branch() {
         let state = parse_status(b"# branch.oid abc\0# branch.head (detached)\0");
         assert_eq!(state.branch, None);
-    }
-
-    #[test]
-    fn a_missing_repository_is_found_in_either_case() {
-        assert!(is_not_a_repository("fatal: not a git repository (or any of the parent directories): .git"));
-        assert!(is_not_a_repository("fatal: Not a git repository: '/x/.git'"));
-        assert!(!is_not_a_repository("fatal: bad config line 1"));
     }
 
     #[test]

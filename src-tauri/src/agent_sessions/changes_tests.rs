@@ -1,4 +1,7 @@
 use super::*;
+use crate::core::git_ops::diff::added_file_body;
+use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 
 // ── Parsing ───────────────────────────────────────────────────────────────────
@@ -58,14 +61,6 @@ fn binary_and_empty_patches() {
     assert_eq!(parse_patch(b"diff --git a/i b/i\nBinary files a/i and b/i differ\n"), DiffBody::Binary);
     assert_eq!(parse_patch(b"diff --git a/s b/s\nold mode 100644\nnew mode 100755\n"), DiffBody::Empty);
     assert_eq!(parse_patch(b""), DiffBody::Empty);
-}
-
-#[test]
-fn hunk_headers_without_counts() {
-    assert_eq!(parse_hunk_header("@@ -5 +7,2 @@"), Some((5, 7)));
-    assert_eq!(parse_hunk_header("@@ -0,0 +1 @@ x"), Some((0, 1)));
-    assert_eq!(parse_hunk_header("@@@ -1 +1 @@@"), None);
-    assert_eq!(parse_hunk_header(" @@ -1 +1 @@"), None);
 }
 
 #[test]
