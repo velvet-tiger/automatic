@@ -1,10 +1,16 @@
 //! Commands for the Git area: thin wrappers over `core::git_ops`.
 //!
 //! Each resolves the project from the registry, never from a folder the
-//! caller names, so a command cannot be pointed at an arbitrary path. Every
-//! command only reads, so each works for read-only and archived projects
-//! too. Git runs on a blocking worker. Each command returns `None` when git
-//! is not installed or the project folder is not in a git repository.
+//! caller names, so a command cannot be pointed at an arbitrary path. Git
+//! runs on a blocking worker. Each read returns `None` when git is not
+//! installed or the project folder is not in a git repository.
+//!
+//! Reads work in any folder. Writes are git actions the user starts, so,
+//! like their terminal, they also run in read-only and archived projects.
+//! Each write checks, right before it runs, that the folder is trusted for
+//! git actions with the repository's current fingerprint
+//! ([`GitRepo::for_writes`]). One write runs per project at a time, and
+//! [`git_cancel`] stops it. No lock is held while git runs.
 
 use crate::core::git_ops::branches::Branches;
 use crate::core::git_ops::diff::{DiffSource, GitFileDiff};
@@ -13,7 +19,15 @@ use crate::core::git_ops::remotes::RemoteInfo;
 use crate::core::git_ops::stash::StashEntry;
 use crate::core::git_ops::status::GitStatus;
 use crate::core::git_ops::tags::TagInfo;
+use crate::core::git_ops::fingerprint::GitTrustScan;
+use crate::core::git_ops::write::branches::{StartPoint, SwitchChanges};
+use crate::core::git_ops::write::changes::{AmendInfo, CommitResult};
+use crate::core::git_ops::write::{CancelFlag, WriteRepo};
 use crate::core::git_ops::GitRepo;
+use crate::agent_sessions::trust::{FolderTrust, TrustStore};
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 /// Open the repository of the registered project `project`.
 fn open_project_repo(project: &str) -> Result<Option<GitRepo>, String> {
@@ -109,4 +123,235 @@ pub async fn git_stashes(project: String) -> Result<Option<Vec<StashEntry>>, Str
 #[tauri::command]
 pub async fn git_tags(project: String) -> Result<Option<Vec<TagInfo>>, String> {
     read_repo(project, |repo| repo.tags()).await
+}
+
+/// The trust of `project`'s folder for git actions.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitTrustState {
+    /// Git actions may run: the folder is trusted and its git settings and
+    /// hooks match what the user trusted.
+    pub trusted: bool,
+    /// The folder was trusted for git actions, but its git settings or
+    /// hooks changed since.
+    pub changed: bool,
+    /// The folder's agent trust. Trusting for git actions trusts the folder
+    /// for agent sessions too when it is not already.
+    pub folder: FolderTrust,
+    /// What git actions would run.
+    pub git: GitTrustScan,
+}
+
+/// Whether git actions may run in `project`'s folder, and what they would
+/// run there.
+#[tauri::command]
+pub async fn git_trust(project: String) -> Result<Option<GitTrustState>, String> {
+    let store = TrustStore::default_location()?;
+    read_repo(project, move |repo| {
+        let git = repo.trust_scan()?;
+        let folder = store.folder_trust(repo.dir())?;
+        let trusted = store.is_git_trusted(repo.dir(), &git.fingerprint)?;
+        let changed = !trusted && store.git_recorded(repo.dir())?;
+        Ok(GitTrustState {
+            trusted,
+            changed,
+            folder,
+            git,
+        })
+    })
+    .await
+}
+
+/// Trust `project`'s folder for git actions. `git_fingerprint` is the one
+/// [`git_trust`] returned; `settings_fingerprint` is its folder's, needed
+/// when the folder is not yet trusted for agent sessions. Fails when either
+/// changed since.
+#[tauri::command]
+pub async fn git_trust_folder(
+    project: String,
+    settings_fingerprint: Option<String>,
+    git_fingerprint: String,
+) -> Result<(), String> {
+    let store = TrustStore::default_location()?;
+    let done = read_repo(project, move |repo| {
+        // Read before the store's lock is taken: no git runs under it.
+        let now = repo.trust_scan()?;
+        if now.fingerprint != git_fingerprint {
+            return Err(
+                "The repository's git settings or hooks changed while you were reviewing them. Review them again."
+                    .to_string(),
+            );
+        }
+        store.trust_git(repo.dir(), settings_fingerprint.as_deref(), &now.fingerprint)
+    })
+    .await?;
+    done.ok_or_else(|| "This project's folder is not in a git repository.".to_string())
+}
+
+/// The writes running now, by project, each with the flag that stops it.
+static RUNNING: Mutex<BTreeMap<String, CancelFlag>> = Mutex::new(BTreeMap::new());
+
+fn running() -> std::sync::MutexGuard<'static, BTreeMap<String, CancelFlag>> {
+    // A panic while holding it left the map whole: each change is one call.
+    RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Removes a project's entry from [`RUNNING`] when its write ends.
+struct RunningEntry(String);
+
+impl Drop for RunningEntry {
+    fn drop(&mut self) {
+        running().remove(&self.0);
+    }
+}
+
+/// Run `write` on `project`'s repository, on a blocking worker, after the
+/// trust check. Refused while another write runs for the same project.
+async fn write_repo<T, F>(project: String, write: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&WriteRepo<'_>) -> Result<T, String> + Send + 'static,
+{
+    let key = crate::core::canonical_project_ident(&project)?;
+    let cancel = CancelFlag::default();
+    {
+        let mut map = running();
+        if map.contains_key(&key) {
+            return Err("Another git action is running in this project. Wait for it to finish.".into());
+        }
+        map.insert(key.clone(), cancel.clone());
+    }
+    let entry = RunningEntry(key);
+    let store = TrustStore::default_location()?;
+    let result = tokio::task::spawn_blocking(move || {
+        let Some(repo) = open_project_repo(&project)? else {
+            return Err("This project's folder is not in a git repository, or git is not installed.".to_string());
+        };
+        let folder = repo.dir().to_path_buf();
+        let writer = repo.for_writes(|fingerprint| store.is_git_trusted(&folder, fingerprint), cancel)?;
+        write(&writer)
+    })
+    .await
+    .map_err(|e| format!("Git action failed: {}", e))?;
+    drop(entry);
+    result
+}
+
+/// Stop the git action running in `project`, if one is. Its command then
+/// fails with "You stopped ...".
+#[tauri::command]
+pub fn git_cancel(project: String) -> Result<(), String> {
+    let key = crate::core::canonical_project_ident(&project)?;
+    if let Some(flag) = running().get(&key) {
+        flag.cancel();
+    }
+    Ok(())
+}
+
+/// Stage `paths`, or every change when `paths` is `None`.
+#[tauri::command]
+pub async fn git_stage(project: String, paths: Option<Vec<String>>) -> Result<(), String> {
+    write_repo(project, move |w| w.stage(paths.as_deref())).await
+}
+
+/// Unstage `paths`, or everything when `paths` is `None`.
+#[tauri::command]
+pub async fn git_unstage(project: String, paths: Option<Vec<String>>) -> Result<(), String> {
+    write_repo(project, move |w| w.unstage(paths.as_deref())).await
+}
+
+/// Throw away the unstaged changes to `path`. An untracked file is deleted.
+#[tauri::command]
+pub async fn git_discard(project: String, path: String, untracked: bool) -> Result<(), String> {
+    write_repo(project, move |w| w.discard(&path, untracked)).await
+}
+
+/// Commit the staged changes, or change the last commit when `amend`.
+#[tauri::command]
+pub async fn git_commit(project: String, message: String, amend: bool) -> Result<CommitResult, String> {
+    write_repo(project, move |w| w.commit(&message, amend)).await
+}
+
+/// What "Change the last commit" would change. `None` inside when there is
+/// no commit yet.
+#[tauri::command]
+pub async fn git_amend_info(project: String) -> Result<Option<Option<AmendInfo>>, String> {
+    read_repo(project, |repo| repo.amend_info()).await
+}
+
+/// A commit message for the staged changes, written by the active agent.
+#[tauri::command]
+pub async fn git_ai_commit_message(project: String) -> Result<String, String> {
+    let staged = read_repo(project, |repo| repo.staged_summary())
+        .await?
+        .ok_or_else(|| "This project's folder is not in a git repository.".to_string())?;
+    crate::core::ai_generate::generate_commit_message(&staged).await
+}
+
+/// Make branch `name` at `start` (a hash or full ref; `None` for the
+/// current commit), and switch to it when `switch`.
+#[tauri::command]
+pub async fn git_create_branch(project: String, name: String, start: Option<String>, switch: bool) -> Result<(), String> {
+    let start = StartPoint::parse(start.as_deref())?;
+    write_repo(project, move |w| w.create_branch(&name, &start, switch)).await
+}
+
+/// Switch to the local branch `name`. `changes` is `bring` or `stash`.
+#[tauri::command]
+pub async fn git_switch_branch(project: String, name: String, changes: String) -> Result<(), String> {
+    let changes = SwitchChanges::parse(&changes)?;
+    write_repo(project, move |w| w.switch_branch(&name, changes)).await
+}
+
+/// Check out the remote branch `remote_ref` as the new local branch `local`
+/// that tracks it.
+#[tauri::command]
+pub async fn git_checkout_remote(project: String, remote_ref: String, local: String) -> Result<(), String> {
+    write_repo(project, move |w| w.checkout_remote(&remote_ref, &local)).await
+}
+
+#[tauri::command]
+pub async fn git_rename_branch(project: String, from: String, to: String) -> Result<(), String> {
+    write_repo(project, move |w| w.rename_branch(&from, &to)).await
+}
+
+/// Delete the local branch `name`, even when not merged if `force`.
+#[tauri::command]
+pub async fn git_delete_branch(project: String, name: String, force: bool) -> Result<(), String> {
+    write_repo(project, move |w| w.delete_branch(&name, force)).await
+}
+
+/// Stash the working tree's changes. Returns the stash's hash.
+#[tauri::command]
+pub async fn git_stash_push(project: String, message: Option<String>, include_untracked: bool) -> Result<String, String> {
+    write_repo(project, move |w| w.stash_push(message.as_deref(), include_untracked)).await
+}
+
+#[tauri::command]
+pub async fn git_stash_apply(project: String, hash: String) -> Result<(), String> {
+    write_repo(project, move |w| w.stash_apply(&hash)).await
+}
+
+/// Apply the stash, then drop it.
+#[tauri::command]
+pub async fn git_stash_pop(project: String, hash: String) -> Result<(), String> {
+    write_repo(project, move |w| w.stash_pop(&hash)).await
+}
+
+#[tauri::command]
+pub async fn git_stash_drop(project: String, hash: String) -> Result<(), String> {
+    write_repo(project, move |w| w.stash_drop(&hash)).await
+}
+
+/// Make tag `name` at `target` (a hash; `None` for the current commit),
+/// annotated when there is a `message`.
+#[tauri::command]
+pub async fn git_create_tag(project: String, name: String, target: Option<String>, message: Option<String>) -> Result<(), String> {
+    let target = StartPoint::parse(target.as_deref())?;
+    write_repo(project, move |w| w.create_tag(&name, &target, message.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn git_delete_tag(project: String, name: String) -> Result<(), String> {
+    write_repo(project, move |w| w.delete_tag(&name)).await
 }

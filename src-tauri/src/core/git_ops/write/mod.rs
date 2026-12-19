@@ -1,0 +1,237 @@
+//! Git actions the user starts in the Git area: stage, unstage, discard,
+//! commit, branches, stashes and tags. Local only: nothing here reaches the
+//! network.
+//!
+//! A write runs only in a folder the user trusted for git actions, and only
+//! while the repository still matches the fingerprint they saw
+//! ([`super::fingerprint`]). [`GitRepo::for_writes`] checks that on every
+//! call, so the GUI's own state never decides it. In a trusted folder git
+//! runs as it would in the user's terminal, with their config, hooks and
+//! signing on, through [`git_guard::trusted_write_command`]. Reads stay on
+//! the read builder.
+//!
+//! Every value from a caller is checked in [`super::validate`] and passed
+//! after `--end-of-options` or `--`. Messages go to git in a file, never as
+//! an argument. A write that finds another git command's `index.lock`
+//! fails with a clear message and is not retried. A write can be cancelled,
+//! which stops git and every process it started, hooks included.
+//!
+//! Each action is a query (a read) and an apply (a write), kept apart.
+
+pub mod branches;
+pub mod changes;
+pub mod stash;
+pub mod tags;
+
+#[cfg(test)]
+mod tests;
+
+use std::ffi::{OsStr, OsString};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::fingerprint::WritePaths;
+use super::GitRepo;
+use crate::core::git_guard::{check_git_writes, trusted_write_command};
+use crate::core::remote_sources::{run_git_capped_watched, CappedOutput};
+
+/// Ends the "Update git to ..." sentence when git is too old.
+const PURPOSE: &str = "use git actions in the Git area";
+/// A write that takes longer is stopped. Hooks can run tests, so this is
+/// long, and the user can cancel sooner.
+pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// Bytes of output one write may print. Hook output past this is dropped.
+pub(crate) const MAX_WRITE_OUTPUT: usize = 1024 * 1024;
+
+/// The refusal for a folder that is not trusted for git actions, or whose
+/// git settings changed since it was trusted.
+pub const UNTRUSTED: &str = "This folder is not trusted for git actions, or its git settings or \
+     hooks changed since you trusted it. Review and trust it in the Git area first.";
+
+/// Set to stop a running write. Cloning shares the flag.
+#[derive(Debug, Clone, Default)]
+pub struct CancelFlag(Arc<AtomicBool>);
+
+impl CancelFlag {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// What a write printed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WriteOutput {
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// A repository opened for writes, after its trust was checked.
+pub struct WriteRepo<'a> {
+    repo: &'a GitRepo,
+    paths: WritePaths,
+    cancel: CancelFlag,
+}
+
+impl GitRepo {
+    /// The repository, ready for writes, when `trusted` says yes for its
+    /// current fingerprint. `trusted` gets that fingerprint and answers
+    /// whether the folder is trusted with exactly it. Called for every
+    /// write, right before it runs.
+    pub fn for_writes(
+        &self,
+        trusted: impl FnOnce(&str) -> Result<bool, String>,
+        cancel: CancelFlag,
+    ) -> Result<WriteRepo<'_>, String> {
+        check_git_writes(self.install.version, PURPOSE)?;
+        let scan = self.trust_scan()?;
+        if !trusted(&scan.fingerprint)? {
+            return Err(UNTRUSTED.to_string());
+        }
+        Ok(WriteRepo {
+            repo: self,
+            paths: self.write_paths()?,
+            cancel,
+        })
+    }
+}
+
+/// Whether a write takes the index lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Index {
+    Locks,
+    Untouched,
+}
+
+/// The message for a write that met another git command's lock.
+fn locked_message(lock: &std::path::Path) -> String {
+    format!(
+        "Another git command is changing this repository, so Automatic did not run this one. \
+         Wait for it to finish, then try again. If none is running, a git command stopped part \
+         way and left {} behind: remove that file in a terminal.",
+        lock.display()
+    )
+}
+
+/// Whether git's error output says it could not take a lock.
+fn is_lock_error(output: &str) -> bool {
+    output.contains("index.lock") || (output.contains(".lock") && output.contains("File exists"))
+}
+
+impl WriteRepo<'_> {
+    /// The repository, for reads.
+    pub fn repo(&self) -> &GitRepo {
+        self.repo
+    }
+
+    /// The top of the work tree.
+    pub(crate) fn top(&self) -> &std::path::Path {
+        &self.paths.top
+    }
+
+    /// Run one write: git with `args`, through the trusted write builder.
+    /// `what` names it in errors. Fails when another git command holds the
+    /// index lock, when git fails (with what git and any hook printed),
+    /// and when the user cancels.
+    pub(crate) fn run(
+        &self,
+        args: &[OsString],
+        what: &str,
+        index: Index,
+    ) -> Result<WriteOutput, String> {
+        let lock = self.paths.git_dir.join("index.lock");
+        if index == Index::Locks && lock.exists() {
+            return Err(locked_message(&lock));
+        }
+        if self.cancel.is_cancelled() {
+            return Err(cancelled(what));
+        }
+        let mut command = trusted_write_command(&self.repo.install, &self.repo.dir);
+        command.args(args);
+        let label = self.repo.dir.display().to_string();
+        let cancel = self.cancel.clone();
+        let mut watch = || cancel.is_cancelled().then(|| cancelled(what));
+        let output = match run_git_capped_watched(
+            &mut command,
+            WRITE_LIMIT,
+            MAX_WRITE_OUTPUT,
+            what,
+            &label,
+            &mut watch,
+        )? {
+            CappedOutput::Output(output) => output,
+            CappedOutput::TooLarge => return Err(format!(
+                "git {} printed more than {} MB, so Automatic stopped it. Run it in a terminal.",
+                what,
+                MAX_WRITE_OUTPUT / (1024 * 1024)
+            )),
+        };
+        let out = WriteOutput {
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        };
+        if output.status.success() {
+            return Ok(out);
+        }
+        let printed = [out.stderr.trim(), out.stdout.trim()]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if is_lock_error(&printed) {
+            return Err(format!("{}\n\n{}", locked_message(&lock), printed));
+        }
+        if printed.is_empty() {
+            return Err(format!("git {} failed and printed nothing.", what));
+        }
+        Err(format!("git {} failed:\n{}", what, printed))
+    }
+}
+
+fn cancelled(what: &str) -> String {
+    format!("You stopped git {}.", what)
+}
+
+/// `parts` as git arguments.
+pub(crate) fn args<I, S>(parts: I) -> Vec<OsString>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    parts
+        .into_iter()
+        .map(|p| p.as_ref().to_os_string())
+        .collect()
+}
+
+/// A message in a temporary file for `git commit --file` or
+/// `git tag --file`, deleted when dropped.
+pub(crate) struct MessageFile {
+    file: tempfile::NamedTempFile,
+}
+
+impl MessageFile {
+    pub(crate) fn new(message: &str) -> Result<Self, String> {
+        use std::io::Write;
+        let mut file = tempfile::Builder::new()
+            .prefix("automatic-git-message-")
+            .tempfile()
+            .map_err(|e| format!("Could not write the message to a temporary file: {}", e))?;
+        file.write_all(message.as_bytes())
+            .and_then(|_| file.flush())
+            .map_err(|e| format!("Could not write the message to a temporary file: {}", e))?;
+        Ok(Self { file })
+    }
+
+    /// `--file=<path>`, one argument, so the path is never read as another
+    /// option.
+    pub(crate) fn arg(&self) -> OsString {
+        let mut arg = OsString::from("--file=");
+        arg.push(self.file.path());
+        arg
+    }
+}

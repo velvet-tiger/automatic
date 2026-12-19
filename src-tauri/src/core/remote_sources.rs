@@ -1272,6 +1272,19 @@ pub(crate) fn run_git_capped(
     run_git_inner(command, limit, what, repo, &mut || None, Some(max_stdout))
 }
 
+/// [`run_git_capped`] that also calls `watch` while git runs, as
+/// [`run_git_watched`] does. For a user's git write that can be cancelled.
+pub(crate) fn run_git_capped_watched(
+    command: &mut Command,
+    limit: Duration,
+    max_stdout: usize,
+    what: &str,
+    repo: &str,
+    watch: &mut dyn FnMut() -> Option<String>,
+) -> Result<CappedOutput, String> {
+    run_git_inner(command, limit, what, repo, watch, Some(max_stdout))
+}
+
 fn run_git_inner(
     command: &mut Command,
     limit: Duration,

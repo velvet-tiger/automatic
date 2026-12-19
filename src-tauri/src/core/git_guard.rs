@@ -450,6 +450,56 @@ pub(crate) fn check_git_merges(
     Ok(())
 }
 
+/// A `git` command for a write the user started in the Git area, in a
+/// folder they trusted for git actions (`git_ops::write`).
+///
+/// Unlike every other builder here, it keeps the user's own config, hooks,
+/// signing and credential helpers on, so the write runs as it would in the
+/// user's terminal. It still:
+///
+/// - removes the variables a calling git process sets to point git at
+///   another repository ([`CALLER_VARIABLES`]), and any inherited
+///   `GIT_CONFIG_COUNT`, so config a calling git passed down is dropped;
+/// - never opens an editor or a pager: `core.editor` and `sequence.editor`
+///   are `false`, and so are `GIT_EDITOR` and `GIT_SEQUENCE_EDITOR`, which
+///   beat both settings. A message goes in a file;
+/// - never asks for a password on a terminal (`GIT_TERMINAL_PROMPT=0`);
+/// - opens no console window on Windows.
+///
+/// Check the git first with [`check_git_writes`]. Callers pass every value
+/// from a user after `--end-of-options` or `--`.
+pub(crate) fn trusted_write_command(git: &GitInstall, dir: &Path) -> Command {
+    let mut command = Command::new(&git.path);
+    hide_console_window(&mut command);
+    for variable in CALLER_VARIABLES {
+        command.env_remove(variable);
+    }
+    command
+        .env_remove("GIT_CONFIG_COUNT")
+        .env("GIT_EDITOR", "false")
+        .env("GIT_SEQUENCE_EDITOR", "false")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .arg("--no-pager")
+        .args(["-c", "core.editor=false"])
+        .args(["-c", "sequence.editor=false"])
+        .arg("-C")
+        .arg(git_dir_arg(dir));
+    command
+}
+
+/// Refuse a git too old for the Git area's writes, which read paths with
+/// `rev-parse --path-format=absolute` (git 2.31). `purpose` ends the
+/// message's last sentence.
+pub(crate) fn check_git_writes(version: GitVersion, purpose: &str) -> Result<(), String> {
+    if version < MIN_VERSION_CONFIG_ENV {
+        return Err(format!(
+            "Git actions in Automatic need git {MIN_VERSION_CONFIG_ENV} or later, and git \
+             {version} is installed. Update git to {purpose}."
+        ));
+    }
+    Ok(())
+}
+
 /// Every hook event in githooks(5). [`commit_command`] turns each off, so a
 /// config-based hook cannot run whichever event a write fires.
 const HOOK_EVENTS: [&str; 28] = [
@@ -1312,6 +1362,38 @@ fn is_executable_file(path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn trusted_writes_keep_user_config_but_cut_off_callers_and_editors() {
+        let Some(git) = git_install() else { return };
+        let command = trusted_write_command(git, Path::new("/repo"));
+        let removed = |name: &str| command.get_envs().any(|(k, v)| k == name && v.is_none());
+        for variable in CALLER_VARIABLES {
+            assert!(removed(variable), "{} is removed", variable);
+        }
+        assert!(removed("GIT_CONFIG_COUNT"));
+        let set = |name: &str| {
+            command
+                .get_envs()
+                .find(|(k, _)| *k == name)
+                .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(set("GIT_EDITOR").as_deref(), Some("false"));
+        assert_eq!(set("GIT_SEQUENCE_EDITOR").as_deref(), Some("false"));
+        assert_eq!(set("GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
+        // None of the read builder's protections that would turn off the
+        // user's own hooks, signing or transports.
+        for absent in ["GIT_ALLOW_PROTOCOL", "GIT_NO_LAZY_FETCH", "GIT_OPTIONAL_LOCKS"] {
+            assert_eq!(set(absent), None, "{}", absent);
+        }
+        let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            args,
+            ["--no-pager", "-c", "core.editor=false", "-c", "sequence.editor=false", "-C", "/repo"]
+        );
+        assert!(check_git_writes(GitVersion(2, 30), "x").is_err());
+        assert!(check_git_writes(GitVersion(2, 31), "x").is_ok());
+    }
 
     #[test]
     fn remote_fetch_commands_blank_lfs_and_allow_one_protocol() {

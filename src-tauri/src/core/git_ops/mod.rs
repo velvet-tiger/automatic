@@ -1,7 +1,9 @@
 //! Read a project's git repository for the Git area: status, branches,
-//! remotes, history, commit details, file diffs, stashes and tags.
+//! remotes, history, commit details, file diffs, stashes and tags. The
+//! git actions the user starts there are in [`write`], and run only in a
+//! folder trusted for them ([`fingerprint`]).
 //!
-//! Read-only. The folder can be a repository the user downloaded, so its
+//! Reads. The folder can be a repository the user downloaded, so its
 //! `.git/config` is not trusted. Every call goes through
 //! [`git_guard`](super::git_guard)'s read builder, which turns off the
 //! settings that make a read run another program, and passes
@@ -21,6 +23,7 @@
 
 pub mod branches;
 pub mod diff;
+pub mod fingerprint;
 pub mod log;
 pub mod remotes;
 pub(crate) mod run;
@@ -28,6 +31,7 @@ pub mod stash;
 pub mod status;
 pub mod tags;
 pub mod validate;
+pub mod write;
 
 #[cfg(test)]
 mod tests;
