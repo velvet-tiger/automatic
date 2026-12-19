@@ -131,7 +131,10 @@ impl GitRepo {
             repo: self,
             paths: self.write_paths()?,
             cancel,
-            extra: submodule_guards(scan.submodules, &scan.submodule_only_filters),
+            extra: submodule_guards(
+                scan.submodules.max(scan.gitlinks),
+                &scan.submodule_only_filters,
+            ),
         })
     }
 }

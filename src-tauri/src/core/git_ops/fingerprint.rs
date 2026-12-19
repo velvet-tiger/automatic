@@ -84,6 +84,10 @@ pub struct GitTrustScan {
     pub hooks_path: String,
     /// Submodule git folders the scan read.
     pub submodules: usize,
+    /// Gitlinks in the indexes the scan read, checked out or not. Writes
+    /// add the submodule guards whenever there is one.
+    #[serde(skip)]
+    pub(crate) gitlinks: usize,
     /// Sent back to trust the folder, and kept in its trust record.
     pub fingerprint: String,
     /// Filters a submodule defines that no config of the repository or the
@@ -447,15 +451,11 @@ impl GitRepo {
         let (mut hooks, mut untrustable) = list_hooks(&dir)?;
         let hooks_truncated = untrustable.is_some() && hooks.len() >= MAX_HOOK_FILES;
 
-        let (submodules, too_many) = self.submodule_git_dirs(&paths)?;
-        if too_many {
-            untrustable.get_or_insert_with(|| {
-                format!(
-                    "This repository has more than {MAX_SUBMODULES} submodules, more than Automatic checks, so git \
-                     actions cannot run here. Use a terminal for git in this repository."
-                )
-            });
+        let find = self.submodule_git_dirs(&paths)?;
+        if let Some(problem) = find.problem.clone() {
+            untrustable.get_or_insert(problem);
         }
+        let submodules = find.dirs;
         let own_filters: std::collections::BTreeSet<String> = settings
             .iter()
             .filter_map(|s| filter_name(&s.key))
@@ -481,51 +481,123 @@ impl GitRepo {
             untrustable,
             hooks_path: dir.to_string_lossy().into_owned(),
             submodules: submodules.len(),
+            gitlinks: find.gitlinks,
             fingerprint: fingerprint(&settings, &hooks, hooks_truncated),
             submodule_only_filters: submodule_only_filters.into_iter().collect(),
         })
     }
 
     /// Every submodule git folder: those under the common git folder's
-    /// `modules/`, nested ones included, and a `.git` folder inside a
-    /// gitlink's checkout. The `bool` is true when there were more than
-    /// [`MAX_SUBMODULES`].
-    fn submodule_git_dirs(&self, paths: &WritePaths) -> Result<(Vec<SubmoduleDir>, bool), String> {
-        let mut found = Vec::new();
-        collect_module_dirs(&paths.common_dir.join("modules"), "", 0, &mut found);
-        // Submodules whose git folder sits in their own checkout. Their
-        // paths come from the index, as gitlinks (mode 160000).
-        let listed = self.output(&["ls-files", "-s", "-z", "--full-name"], "ls-files")?;
-        for record in listed
-            .split(|b| *b == 0)
-            .filter(|r| r.starts_with(b"160000 "))
-        {
-            let Some(tab) = record.iter().position(|b| *b == b'\t') else {
-                continue;
-            };
-            let path = String::from_utf8_lossy(&record[tab + 1..]).into_owned();
-            let git_dir = path
-                .split('/')
-                .fold(paths.top.clone(), |acc, part| acc.join(part))
-                .join(".git");
-            if git_dir.is_dir() {
-                found.push(SubmoduleDir {
-                    label: path,
-                    git_dir,
-                });
+    /// `modules/`, nested ones included, and the git folder of every
+    /// gitlink in the index, followed through a `.git` file, and through
+    /// each submodule's own index for nested ones. A gitlink whose checkout
+    /// has no `.git` is not checked out, so git runs nothing there. Any
+    /// git folder that cannot be found or read, or that lies outside the
+    /// repository's git folder and work tree, and any cap that is reached,
+    /// sets [`SubmoduleFind::problem`]: the scan is then not one to trust.
+    fn submodule_git_dirs(&self, paths: &WritePaths) -> Result<SubmoduleFind, String> {
+        let mut find = SubmoduleFind::default();
+        let mut seen = std::collections::BTreeSet::new();
+        let roots: Vec<PathBuf> = [&paths.common_dir, &paths.top]
+            .iter()
+            .filter_map(|p| std::fs::canonicalize(p).ok())
+            .collect();
+        if collect_module_dirs(&paths.common_dir.join("modules"), "", 0, &mut find.dirs) {
+            find.fail(format!(
+                "This repository's submodules go deeper than {MAX_SUBMODULE_DEPTH} levels or number more than \
+                 {MAX_SUBMODULES}, more than Automatic checks"
+            ));
+        }
+        for dir in &find.dirs {
+            if let Ok(canonical) = std::fs::canonicalize(&dir.git_dir) {
+                seen.insert(canonical);
             }
         }
-        let too_many = found.len() > MAX_SUBMODULES;
-        found.truncate(MAX_SUBMODULES);
-        Ok((found, too_many))
+        // Gitlinks, from the repository's index, then each submodule's.
+        let mut queue: Vec<(PathBuf, Option<PathBuf>, String, usize)> =
+            vec![(paths.top.clone(), None, String::new(), 0)];
+        while let Some((work_tree, git_dir, prefix, depth)) = queue.pop() {
+            let listed = match self.gitlinks(&work_tree, git_dir.as_deref()) {
+                Ok(listed) => listed,
+                Err(e) => {
+                    find.fail(format!(
+                        "Automatic could not list the submodules in {}: {e}",
+                        work_tree.display()
+                    ));
+                    continue;
+                }
+            };
+            for path in listed {
+                find.gitlinks += 1;
+                let label = if prefix.is_empty() {
+                    path.clone()
+                } else {
+                    format!("{prefix}/{path}")
+                };
+                let checkout = path
+                    .split('/')
+                    .fold(work_tree.clone(), |acc, part| acc.join(part));
+                let resolved = match resolve_dot_git(&checkout.join(".git"), &roots) {
+                    Ok(Some(dir)) => dir,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        find.fail(format!("The submodule {label}: {e}"));
+                        continue;
+                    }
+                };
+                if depth + 1 >= MAX_SUBMODULE_DEPTH {
+                    find.fail(format!(
+                        "The submodule {label} is nested deeper than Automatic checks"
+                    ));
+                    continue;
+                }
+                if seen.insert(resolved.clone()) {
+                    find.dirs.push(SubmoduleDir {
+                        label: label.clone(),
+                        git_dir: resolved.clone(),
+                    });
+                }
+                queue.push((checkout, Some(resolved), label, depth + 1));
+            }
+            if find.dirs.len() > MAX_SUBMODULES || find.gitlinks > MAX_SUBMODULES * 4 {
+                find.fail(format!("This repository has more than {MAX_SUBMODULES} submodules, more than Automatic checks"));
+                break;
+            }
+        }
+        find.dirs.truncate(MAX_SUBMODULES);
+        Ok(find)
+    }
+
+    /// The gitlink paths (mode 160000) in the index of the work tree
+    /// `work_tree`, whose git folder is `git_dir` (`None` for this
+    /// repository). Only the index is read.
+    fn gitlinks(&self, work_tree: &Path, git_dir: Option<&Path>) -> Result<Vec<String>, String> {
+        let mut args: Vec<String> = Vec::new();
+        if let Some(git_dir) = git_dir {
+            let (Some(g), Some(w)) = (git_dir.to_str(), work_tree.to_str()) else {
+                return Err("its folder has a name Automatic cannot read".into());
+            };
+            args.push(format!("--git-dir={g}"));
+            args.push(format!("--work-tree={w}"));
+        }
+        args.extend(["ls-files", "-s", "-z", "--full-name"].map(String::from));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let listed = self.output(&refs, "ls-files")?;
+        listed
+            .split(|b| *b == 0)
+            .filter(|r| r.starts_with(b"160000 "))
+            .filter_map(|r| r.iter().position(|b| *b == b'\t').map(|tab| &r[tab + 1..]))
+            .map(|path| {
+                std::str::from_utf8(path)
+                    .map(str::to_string)
+                    .map_err(|_| "a submodule path is not valid UTF-8".to_string())
+            })
+            .collect()
     }
 
     /// One submodule's risky settings, read from its config file with the
     /// files it includes, and its hooks.
-    fn scan_submodule(
-        &self,
-        sub: &SubmoduleDir,
-    ) -> Result<SubmoduleScan, String> {
+    fn scan_submodule(&self, sub: &SubmoduleDir) -> Result<SubmoduleScan, String> {
         let config = sub.git_dir.join("config");
         let scope = format!("{SUBMODULE_SCOPE}{}", sub.label);
         let Some(config_arg) = config.to_str() else {
@@ -594,21 +666,106 @@ struct SubmoduleDir {
     git_dir: PathBuf,
 }
 
+/// What [`GitRepo::submodule_git_dirs`] found.
+#[derive(Debug, Default)]
+struct SubmoduleFind {
+    dirs: Vec<SubmoduleDir>,
+    /// Gitlinks in the indexes read, checked out or not.
+    gitlinks: usize,
+    /// Why the submodules could not all be checked.
+    problem: Option<String>,
+}
+
+impl SubmoduleFind {
+    fn fail(&mut self, reason: String) {
+        self.problem.get_or_insert_with(|| {
+            format!("{reason}, so git actions cannot run here. Use a terminal for git in this repository.")
+        });
+    }
+}
+
+/// The git folder a submodule checkout's `.git` names, canonical. `None`
+/// when there is no `.git`: the submodule is not checked out. A `.git`
+/// file is followed through its `gitdir:` line, relative to the file. The
+/// folder must hold `HEAD` and lie inside one of `roots` (the repository's
+/// git folder and work tree), or it is refused.
+pub(crate) fn resolve_dot_git(
+    dot_git: &Path,
+    roots: &[PathBuf],
+) -> Result<Option<PathBuf>, String> {
+    let meta = match std::fs::symlink_metadata(dot_git) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("could not read {}: {e}", dot_git.display())),
+    };
+    let target = if meta.is_dir() {
+        dot_git.to_path_buf()
+    } else if meta.is_file() {
+        if meta.len() > 4096 {
+            return Err(format!(
+                "{} is too large to be a git file",
+                dot_git.display()
+            ));
+        }
+        let text = std::fs::read_to_string(dot_git)
+            .map_err(|e| format!("could not read {}: {e}", dot_git.display()))?;
+        let named = text
+            .lines()
+            .find_map(|l| l.strip_prefix("gitdir:"))
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| format!("{} names no git folder", dot_git.display()))?;
+        let named = PathBuf::from(named);
+        if named.is_absolute() {
+            named
+        } else {
+            dot_git.parent().map(|p| p.join(&named)).unwrap_or(named)
+        }
+    } else {
+        return Err(format!(
+            "{} is neither a folder nor a git file",
+            dot_git.display()
+        ));
+    };
+    let canonical = std::fs::canonicalize(&target)
+        .map_err(|e| format!("its git folder {} cannot be found: {e}", target.display()))?;
+    if !roots.iter().any(|root| canonical.starts_with(root)) {
+        return Err(format!(
+            "its git folder {} is outside this repository",
+            canonical.display()
+        ));
+    }
+    if !canonical.join("HEAD").is_file() {
+        return Err(format!("{} is not a git folder", canonical.display()));
+    }
+    Ok(Some(canonical))
+}
+
 /// The git folders under `modules`, a `modules/` folder of git: each child
 /// with a `HEAD` is one, and may hold a `modules/` of its own. `prefix`
-/// names the parents for the label.
-fn collect_module_dirs(modules: &Path, prefix: &str, depth: usize, found: &mut Vec<SubmoduleDir>) {
-    if depth >= MAX_SUBMODULE_DEPTH || found.len() > MAX_SUBMODULES {
-        return;
-    }
+/// names the parents for the label. Returns true when a cap stopped the
+/// walk with folders left unread.
+fn collect_module_dirs(
+    modules: &Path,
+    prefix: &str,
+    depth: usize,
+    found: &mut Vec<SubmoduleDir>,
+) -> bool {
     let Ok(entries) = std::fs::read_dir(modules) else {
-        return;
+        return false;
     };
     let mut dirs: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.is_dir())
         .collect();
+    if dirs.is_empty() {
+        return false;
+    }
+    if depth >= MAX_SUBMODULE_DEPTH || found.len() > MAX_SUBMODULES {
+        return true;
+    }
     dirs.sort();
+    let mut capped = false;
     for dir in dirs {
         let name = dir
             .file_name()
@@ -624,12 +781,13 @@ fn collect_module_dirs(modules: &Path, prefix: &str, depth: usize, found: &mut V
                 label: label.clone(),
                 git_dir: dir.clone(),
             });
-            collect_module_dirs(&dir.join("modules"), &label, depth + 1, found);
+            capped |= collect_module_dirs(&dir.join("modules"), &label, depth + 1, found);
         } else {
             // A submodule named `a/b` keeps its folder at `modules/a/b`.
-            collect_module_dirs(&dir, &label, depth + 1, found);
+            capped |= collect_module_dirs(&dir, &label, depth + 1, found);
         }
     }
+    capped || found.len() > MAX_SUBMODULES
 }
 
 /// The driver name in a `filter.<name>.<variable>` key.

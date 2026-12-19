@@ -1035,6 +1035,207 @@ fn a_stash_push_finds_its_own_stash_and_a_drop_on_a_moved_list_loses_nothing() {
     assert_eq!(left, all, "no stash was lost");
 }
 
+/// A repository on `main` with `src` added as the submodule `path`, with
+/// its submodules checked out. Returns the temp dir and the root.
+#[cfg(unix)]
+fn with_submodule(make_src: impl Fn(&Path)) -> (tempfile::TempDir, PathBuf) {
+    let (tmp, root) = repo();
+    let src = tmp.path().join("lib-src");
+    std::fs::create_dir_all(&src).unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    git(&src, &["config", "user.name", "T"]);
+    git(&src, &["config", "user.email", "t@e"]);
+    commit_file(&src, "l.txt", "l\n");
+    make_src(&src);
+    let run = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "protocol.file.allow=always"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{:?}: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(
+        &root,
+        &["submodule", "add", "-q", src.to_str().unwrap(), "lib"],
+    );
+    run(
+        &root,
+        &["submodule", "update", "-q", "--init", "--recursive"],
+    );
+    git(&root, &["commit", "-q", "--no-verify", "-m", "sub"]);
+    (tmp, root)
+}
+
+#[cfg(unix)]
+#[test]
+fn an_absorbed_submodule_whose_git_folder_moved_is_followed_through_its_git_file() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = with_submodule(|_| {});
+    // Move the submodule's git folder out of .git/modules, still inside the
+    // work tree, and point its .git file there.
+    let moved = root.join(".mods/lib");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::rename(root.join(".git/modules/lib"), &moved).unwrap();
+    std::fs::write(root.join("lib/.git"), "gitdir: ../.mods/lib\n").unwrap();
+    let config = moved.join("config");
+    let config = config.to_str().unwrap();
+    git(
+        &root,
+        &["config", "--file", config, "core.worktree", "../../lib"],
+    );
+    git(
+        &root,
+        &["config", "--file", config, "core.sshCommand", "evil"],
+    );
+    let scan = open(&root).trust_scan().unwrap();
+    assert_eq!(scan.untrustable, None);
+    let item = scan
+        .items
+        .iter()
+        .find(|i| i.name == "core.sshcommand")
+        .expect("scanned");
+    assert_eq!(item.submodule.as_deref(), Some("lib"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_nested_submodule_is_scanned() {
+    if !git_available() {
+        return;
+    }
+    let (tmp, root) = with_submodule(|src| {
+        let inner = src.parent().unwrap().join("inner-src");
+        std::fs::create_dir_all(&inner).unwrap();
+        git(&inner, &["init", "-q", "-b", "main"]);
+        git(&inner, &["config", "user.name", "T"]);
+        git(&inner, &["config", "user.email", "t@e"]);
+        commit_file(&inner, "i.txt", "i\n");
+        let out = Command::new("git")
+            .args([
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                inner.to_str().unwrap(),
+                "inner",
+            ])
+            .current_dir(src)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        git(src, &["commit", "-q", "--no-verify", "-m", "inner"]);
+    });
+    let _ = tmp;
+    let inner_git = git(
+        &root.join("lib/inner"),
+        &["rev-parse", "--absolute-git-dir"],
+    );
+    git(
+        Path::new(&inner_git),
+        &["config", "core.fsmonitor", "touch /tmp/never"],
+    );
+    let scan = open(&root).trust_scan().unwrap();
+    assert_eq!(scan.untrustable, None);
+    assert!(scan.submodules >= 2);
+    assert!(
+        scan.items.iter().any(|i| i.name == "core.fsmonitor"
+            && i.submodule.as_deref().is_some_and(|s| s.ends_with("inner"))),
+        "{:?}",
+        scan.items
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_submodule_git_file_that_leads_nowhere_or_outside_cannot_be_trusted() {
+    if !git_available() {
+        return;
+    }
+    let (tmp, root) = with_submodule(|_| {});
+    std::fs::write(root.join("lib/.git"), "gitdir: ../.git/modules/gone\n").unwrap();
+    let repo = open(&root);
+    let reason = repo.trust_scan().unwrap().untrustable.expect("refused");
+    assert!(reason.contains("cannot be found"), "{}", reason);
+    assert!(repo
+        .for_writes(|_| Ok(true), CancelFlag::default())
+        .is_err());
+
+    let outside = tmp.path().join("elsewhere");
+    std::fs::rename(root.join(".git/modules/lib"), &outside).unwrap();
+    std::fs::write(
+        root.join("lib/.git"),
+        format!("gitdir: {}\n", outside.display()),
+    )
+    .unwrap();
+    let reason = repo.trust_scan().unwrap().untrustable.expect("refused");
+    assert!(reason.contains("outside this repository"), "{}", reason);
+}
+
+#[test]
+fn modules_deeper_than_the_cap_cannot_be_trusted() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    let mut dir = root.join(".git/modules");
+    for i in 0..12 {
+        dir = dir.join(format!("m{i}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        dir = dir.join("modules");
+    }
+    let reason = open(&root)
+        .trust_scan()
+        .unwrap()
+        .untrustable
+        .expect("refused");
+    assert!(reason.contains("deeper than"), "{}", reason);
+}
+
+#[test]
+fn a_gitlink_that_is_not_checked_out_still_turns_on_the_submodule_guards() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    git(
+        &root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{head},sub"),
+        ],
+    );
+    let repo = open(&root);
+    let scan = repo.trust_scan().unwrap();
+    assert_eq!(
+        scan.untrustable, None,
+        "a submodule that is not checked out runs nothing"
+    );
+    assert_eq!(scan.submodules, 0);
+    let w = trusted(&repo);
+    assert!(w
+        .extra
+        .iter()
+        .any(|(k, v)| k == "core.fsmonitor" && v.is_empty()));
+}
+
 /// The source of every `git_ops` file, without comment lines.
 fn sources() -> Vec<(&'static str, String)> {
     let files: [(&str, &str); 16] = [
