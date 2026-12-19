@@ -1,28 +1,38 @@
-import { useState } from "react";
-import { AlertCircle, GitBranch, SquareTerminal } from "lucide-react";
+import { useCallback, useState } from "react";
+import { AlertCircle, GitBranch, Loader2, SquareTerminal, X } from "lucide-react";
 import { useOptionalTerminal } from "../../../../components/terminal/TerminalContext";
 import ChangesTab from "./ChangesTab";
 import HistoryTab from "./HistoryTab";
 import { BranchesTab, RemotesTab, StashesTab, TagsTab } from "./RefTabs";
-import { parseGitStatus, type GitStatus } from "./gitTypes";
+import { parseGitStatus, parseGitTrust, type GitStatus } from "./gitTypes";
 import type { GitLinks } from "./links";
 import { branchText, changeCount, fetchedText, GIT_TABS, operationText, REFRESH_INTERVAL_MS, type GitTab } from "./logic";
 import { ErrorLine, LoadingLine, Pill } from "./parts";
 import { readValue, useGitRead } from "./useGitRead";
 import { useRefreshTick } from "./useRefreshTick";
+import { GitWriteProvider, useGitWrite } from "./useGitWrite";
+import { TrustNotice } from "./TrustNotice";
 
 /**
  * A project's Git area: the repository's branch and upstream, and tabs for
- * its changes, branches, remotes, history, stashes and tags. Read-only. It
- * reads the repository when it opens, when the window gains focus, and on
- * an interval while it shows. `links` lead to the project's sessions and
- * pull requests, where those features are on.
+ * its changes, branches, remotes, history, stashes and tags. It reads the
+ * repository when it opens, when the window gains focus, on an interval
+ * while it shows, and after each git action. Git actions run only while
+ * the folder is trusted for them; until then a notice offers to trust it.
+ * `links` lead to the project's sessions and pull requests, where those
+ * features are on.
  */
 export default function GitArea({ projectKey, links = {} }: { projectKey: string; links?: GitLinks }) {
-  const tick = useRefreshTick(REFRESH_INTERVAL_MS);
+  const ticks = useRefreshTick(REFRESH_INTERVAL_MS);
+  // Bumped after each git action, so every read runs again.
+  const [version, setVersion] = useState(0);
+  const tick = ticks + version;
+  const bump = useCallback(() => setVersion((v) => v + 1), []);
   const [tab, setTab] = useState<GitTab>("changes");
   const read = useGitRead("git_status", { project: projectKey }, parseGitStatus, projectKey, tick);
   const status = readValue(read);
+  const trustRead = useGitRead("git_trust", { project: projectKey }, parseGitTrust, projectKey, tick);
+  const trust = readValue(trustRead);
 
   if (read.status === "loading") {
     return (
@@ -45,42 +55,73 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
 
   const changes = changeCount(status);
   return (
-    <div className="flex-1 min-w-0 h-full flex flex-col bg-bg-base">
-      <RepoHeader status={status} />
-      {read.status === "failed" && <ErrorLine>Could not refresh the repository: {read.error}</ErrorLine>}
-      {status.operation !== null && (
-        <div className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base">
-          <AlertCircle size={13} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
-          <span>{operationText(status.operation)}</span>
+    <GitWriteProvider project={projectKey} canWrite={trust?.trusted === true} onChanged={bump}>
+      <div className="flex-1 min-w-0 h-full flex flex-col bg-bg-base">
+        <RepoHeader status={status} />
+        {read.status === "failed" && <ErrorLine>Could not refresh the repository: {read.error}</ErrorLine>}
+        {trustRead.status === "failed" && <ErrorLine>Could not check whether this folder is trusted: {trustRead.error}</ErrorLine>}
+        {trust !== null && !trust.trusted && <TrustNotice project={projectKey} trust={trust} onTrusted={bump} />}
+        <ActionStatus />
+        {status.operation !== null && (
+          <div className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base">
+            <AlertCircle size={13} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+            <span>{operationText(status.operation)}</span>
+          </div>
+        )}
+        <div role="tablist" aria-label="Git" className="flex gap-1 px-4 mt-3 border-b border-border-strong/40">
+          {GIT_TABS.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              onClick={() => setTab(id)}
+              className={`-mb-px flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium border-b-2 ${
+                tab === id ? "border-brand text-text-base" : "border-transparent text-text-muted hover:text-text-base"
+              }`}
+            >
+              {label}
+              {id === "changes" && changes > 0 && (
+                <span className="min-w-4 px-1 rounded-full bg-bg-input text-[10px] text-text-muted tabular-nums">{changes}</span>
+              )}
+            </button>
+          ))}
         </div>
-      )}
-      <div role="tablist" aria-label="Git" className="flex gap-1 px-4 mt-3 border-b border-border-strong/40">
-        {GIT_TABS.map(({ id, label }) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={tab === id}
-            onClick={() => setTab(id)}
-            className={`-mb-px flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium border-b-2 ${
-              tab === id ? "border-brand text-text-base" : "border-transparent text-text-muted hover:text-text-base"
-            }`}
-          >
-            {label}
-            {id === "changes" && changes > 0 && (
-              <span className="min-w-4 px-1 rounded-full bg-bg-input text-[10px] text-text-muted tabular-nums">{changes}</span>
-            )}
-          </button>
-        ))}
+        <div role="tabpanel" aria-label={GIT_TABS.find((t) => t.id === tab)?.label} className="flex-1 min-h-0 p-4">
+          {tab === "changes" && <ChangesTab projectKey={projectKey} status={status} tick={tick} />}
+          {tab === "branches" && <BranchesTab projectKey={projectKey} status={status} tick={tick} links={links} />}
+          {tab === "remotes" && <RemotesTab projectKey={projectKey} tick={tick} links={links} />}
+          {tab === "history" && <HistoryTab projectKey={projectKey} status={status} tick={tick} />}
+          {tab === "stashes" && <StashesTab projectKey={projectKey} status={status} tick={tick} />}
+          {tab === "tags" && <TagsTab projectKey={projectKey} tick={tick} />}
+        </div>
       </div>
-      <div role="tabpanel" aria-label={GIT_TABS.find((t) => t.id === tab)?.label} className="flex-1 min-h-0 p-4">
-        {tab === "changes" && <ChangesTab projectKey={projectKey} status={status} tick={tick} />}
-        {tab === "branches" && <BranchesTab projectKey={projectKey} tick={tick} links={links} />}
-        {tab === "remotes" && <RemotesTab projectKey={projectKey} tick={tick} links={links} />}
-        {tab === "history" && <HistoryTab projectKey={projectKey} status={status} tick={tick} />}
-        {tab === "stashes" && <StashesTab projectKey={projectKey} tick={tick} />}
-        {tab === "tags" && <TagsTab projectKey={projectKey} tick={tick} />}
+    </GitWriteProvider>
+  );
+}
+
+/** The git action running now, with Cancel, and the last one that failed. */
+function ActionStatus() {
+  const write = useGitWrite();
+  if (write.running !== null) {
+    return (
+      <div role="status" className="mx-4 mt-3 flex items-center gap-2 rounded-lg border border-brand/40 bg-brand/10 px-3 py-2 text-[12px] text-text-base">
+        <Loader2 size={13} className="animate-spin text-brand" aria-hidden="true" />
+        <span className="flex-1">{write.running}…</span>
+        <button type="button" onClick={write.cancel} className="h-6 px-2 rounded-md border border-border-strong/50 text-[11px] text-text-base hover:bg-surface-hover">
+          Cancel
+        </button>
       </div>
+    );
+  }
+  if (write.error === null) return null;
+  return (
+    <div role="alert" className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-[12px] text-text-base">
+      <AlertCircle size={13} className="mt-0.5 shrink-0 text-danger" aria-hidden="true" />
+      <pre className="flex-1 min-w-0 whitespace-pre-wrap break-words font-sans max-h-40 overflow-y-auto custom-scrollbar">{write.error}</pre>
+      <button type="button" onClick={write.clearError} aria-label="Dismiss" className="shrink-0 text-text-muted hover:text-text-base">
+        <X size={13} aria-hidden="true" />
+      </button>
     </div>
   );
 }

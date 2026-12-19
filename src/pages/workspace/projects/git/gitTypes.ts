@@ -5,6 +5,7 @@
  */
 
 import { parseDiffBody, type DiffBody } from "../../../utilities/agent-sessions/changes/changes";
+import type { FolderTrust, RepoSetting, SettingKind } from "../../../../lib/agentSessions";
 
 export type EntryKind = "added" | "modified" | "deleted" | "renamed" | "copied" | "typeChanged" | "untracked" | "conflicted";
 export type Operation = "merge" | "rebase" | "cherryPick" | "revert";
@@ -135,6 +136,41 @@ export interface TagInfo {
   target: string;
   date: string;
   subject: string;
+}
+
+/** A repository-scope git setting or hook file that git actions would run. */
+export interface GitTrustItem {
+  kind: "setting" | "hook";
+  /** The setting, such as `core.sshcommand`, or the hook's file name. */
+  name: string;
+  /** The setting's value, or the hook file's path. */
+  detail: string;
+}
+
+export interface GitTrustScan {
+  items: GitTrustItem[];
+  hooksTruncated: boolean;
+  /** Why git actions can never run here, such as a hook too large to check. */
+  untrustable: string | null;
+  hooksPath: string;
+  /** Sent back unchanged to trust the folder. */
+  fingerprint: string;
+}
+
+/** Whether git actions may run in the folder, as `git_trust` reports it. */
+export interface GitTrustState {
+  trusted: boolean;
+  /** Trusted once, but its git settings or hooks changed since. */
+  changed: boolean;
+  folder: FolderTrust;
+  git: GitTrustScan;
+}
+
+/** What "Change the last commit" would change. */
+export interface AmendInfo {
+  message: string;
+  onUpstream: boolean;
+  upstream: string | null;
 }
 
 // ── Checks ────────────────────────────────────────────────────────────────────
@@ -370,4 +406,68 @@ export function parseTags(value: unknown): TagInfo[] | null {
       };
     }),
   );
+}
+
+const SETTING_KINDS: readonly SettingKind[] = ["hook", "mcpServer", "helper", "allowedTool", "permissionMode", "providerSwitch", "env", "other", "unreadable"];
+
+function parseRepoSetting(value: unknown): RepoSetting {
+  const v = record(value, "folder setting");
+  return {
+    file: text(v.file, "setting file"),
+    kind: oneOf(v.kind, SETTING_KINDS, "setting kind"),
+    detail: text(v.detail, "setting detail"),
+    addedByAutomatic: flag(v.addedByAutomatic, "added by Automatic"),
+  };
+}
+
+/** `git_trust`'s reply. Null when the folder is not in a repository. */
+export function parseGitTrust(value: unknown): GitTrustState | null {
+  return orNull(value, (raw) => {
+    const v = record(raw, "trust");
+    const folder = record(v.folder, "folder trust");
+    const git = record(v.git, "git trust");
+    return {
+      trusted: flag(v.trusted, "trusted"),
+      changed: flag(v.changed, "changed"),
+      folder: {
+        folder: text(folder.folder, "folder"),
+        trusted: flag(folder.trusted, "folder trusted"),
+        settings: list(folder.settings, "folder settings", parseRepoSetting),
+        fingerprint: text(folder.fingerprint, "folder fingerprint"),
+      },
+      git: {
+        items: list(git.items, "git settings", (item) => {
+          const i = record(item, "git setting");
+          return { kind: oneOf(i.kind, ["setting", "hook"] as const, "git setting kind"), name: text(i.name, "setting name"), detail: text(i.detail, "setting value") };
+        }),
+        hooksTruncated: flag(git.hooksTruncated, "hooks truncated"),
+        untrustable: textOrNull(git.untrustable, "untrustable reason"),
+        hooksPath: text(git.hooksPath, "hooks folder"),
+        fingerprint: text(git.fingerprint, "git fingerprint"),
+      },
+    };
+  });
+}
+
+/** `git_amend_info`'s reply. Null before the first commit or outside a repository. */
+export function parseAmendInfo(value: unknown): AmendInfo | null {
+  return orNull(value, (raw) => {
+    const v = record(raw, "last commit");
+    return { message: text(v.message, "last commit message"), onUpstream: flag(v.onUpstream, "on upstream"), upstream: textOrNull(v.upstream, "upstream") };
+  });
+}
+
+/** `git_commit`'s reply: the new commit's hash. */
+export function parseCommitResult(value: unknown): string {
+  return text(record(value, "commit").hash, "commit hash");
+}
+
+/** A reply that is plain text, such as a stash hash or an AI message. */
+export function parseText(value: unknown): string {
+  return text(value, "reply");
+}
+
+/** A reply with nothing in it. */
+export function parseNothing(): null {
+  return null;
 }

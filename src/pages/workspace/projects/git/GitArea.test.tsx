@@ -40,14 +40,15 @@ describe("GitArea", () => {
     expect(await screen.findByText("This project's folder is not in a git repository, or git is not installed.")).toBeInTheDocument();
   });
 
-  it("shows the branch, upstream counts and last fetch, and no write controls", async () => {
+  it("shows the branch, upstream counts and last fetch, and no network controls", async () => {
     render(<GitArea projectKey="key-a" />);
     expect(await screen.findByText("2 to push")).toBeInTheDocument();
     expect(screen.getByText("3 to pull")).toBeInTheDocument();
     expect(screen.getByText("origin/main")).toBeInTheDocument();
     expect(screen.getByText("Never fetched")).toBeInTheDocument();
     expect(calls("git_status")[0]).toEqual({ project: "key-a" });
-    for (const name of [/^fetch/i, /^pull/i, /^push/i, /commit/i, /stage/i, /discard/i, /switch/i]) {
+    // Fetch, pull and push come in a later phase.
+    for (const name of [/^fetch/i, /^pull$/i, /^push/i]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
   });
@@ -60,13 +61,15 @@ describe("GitArea", () => {
 
   it("lists changes and shows the diff of the chosen file", async () => {
     render(<GitArea projectKey="key-a" />);
+    // The buttons that choose a file; the action buttons carry their own names.
+    const fileButtons = (list: HTMLElement) => within(list).getAllByRole("button").filter((b) => !b.hasAttribute("aria-label"));
     const staged = await screen.findByRole("list", { name: "Staged" });
-    expect(within(staged).getByRole("button")).toHaveTextContent("src/new.rs");
+    expect(fileButtons(staged).map((b) => b.textContent)).toEqual(["Asrc/new.rs"]);
     const notStaged = screen.getByRole("list", { name: "Not staged" });
-    expect(within(notStaged).getAllByRole("button").map((b) => b.textContent)).toEqual(["Msrc/lib.rs", "?notes.txt"]);
+    expect(fileButtons(notStaged).map((b) => b.textContent)).toEqual(["Msrc/lib.rs", "?notes.txt"]);
     // The first file is chosen at first.
     await waitFor(() => expect(calls("git_file_diff")[0]).toEqual({ project: "key-a", path: "src/new.rs", source: "staged", hash: null }));
-    fireEvent.click(within(notStaged).getAllByRole("button")[1]!);
+    fireEvent.click(fileButtons(notStaged)[1]!);
     await waitFor(() => expect(lastCall("git_file_diff")).toMatchObject({ path: "notes.txt", source: "untracked" }));
     expect(await screen.findByRole("region", { name: "Diff of notes.txt" })).toHaveTextContent("new line");
   });

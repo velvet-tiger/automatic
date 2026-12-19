@@ -99,3 +99,22 @@ export const textDiff = {
   path: "src/lib.rs",
   body: { type: "text", hunks: [{ header: "@@ -1 +1 @@", lines: [{ kind: "added", text: "new line", oldLine: null, newLine: 1 }] }] },
 };
+
+/** A `git_trust` reply. Untrusted by default, with one risky setting and one hook. */
+export function trustReply(over: { trusted?: boolean; changed?: boolean; folderTrusted?: boolean; untrustable?: string | null } = {}): Record<string, unknown> {
+  return {
+    trusted: over.trusted ?? false,
+    changed: over.changed ?? false,
+    folder: { folder: "/repo", trusted: over.folderTrusted ?? false, settings: [], fingerprint: "folder-fp" },
+    git: {
+      items: [
+        { kind: "setting", name: "core.sshcommand", detail: "ssh -i key" },
+        { kind: "hook", name: "pre-commit", detail: "/repo/.git/hooks/pre-commit" },
+      ],
+      hooksTruncated: false,
+      untrustable: over.untrustable ?? null,
+      hooksPath: "/repo/.git/hooks",
+      fingerprint: "git-fp",
+    },
+  };
+}

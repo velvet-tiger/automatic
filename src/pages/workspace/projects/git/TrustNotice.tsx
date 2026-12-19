@@ -1,0 +1,122 @@
+import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Loader2, ShieldAlert } from "lucide-react";
+import { TrustSettingsList } from "../../../utilities/agent-sessions/NewSession";
+import type { GitTrustItem, GitTrustState } from "./gitTypes";
+import { errorText } from "./useGitRead";
+import { displayKey, trustSummary } from "./writeLogic";
+
+/**
+ * The notice above a folder that is not trusted for git actions, or whose
+ * git settings changed since it was. "Review and trust" lists what git
+ * would run and, when the folder is new, its agent settings too, then
+ * records trust. `onTrusted` reads the trust again.
+ */
+export function TrustNotice({ project, trust, onTrusted }: { project: string; trust: GitTrustState; onTrusted: () => void }) {
+  const [reviewing, setReviewing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const accept = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await invoke("git_trust_folder", {
+        project,
+        settingsFingerprint: trust.folder.trusted ? null : trust.folder.fingerprint,
+        gitFingerprint: trust.git.fingerprint,
+      });
+      setReviewing(false);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+      onTrusted();
+    }
+  };
+
+  return (
+    <div role="region" aria-label="Folder trust" className="mx-4 mt-3 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base">
+      <div className="flex items-start gap-2 flex-wrap">
+        <ShieldAlert size={14} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+        <p className="flex-1 min-w-[240px] leading-relaxed">
+          <b>
+            {trust.changed
+              ? "This repository's git settings or hooks changed since you trusted it, so the Git area is read-only."
+              : "This folder is not trusted, so the Git area is read-only."}
+          </b>{" "}
+          Trusting it lets Automatic run git here the way your terminal does, with this repository's hooks and settings.{" "}
+          {trustSummary(trust.git.items)}
+          {trust.git.untrustable !== null && <span className="block mt-1 text-danger">{trust.git.untrustable}</span>}
+        </p>
+        {!reviewing && trust.git.untrustable === null && (
+          <button
+            type="button"
+            onClick={() => setReviewing(true)}
+            className="shrink-0 h-7 px-3 rounded-md bg-brand hover:bg-brand-hover text-[12px] text-white"
+          >
+            Review and trust
+          </button>
+        )}
+      </div>
+      {reviewing && (
+        <div className="mt-3 space-y-3">
+          <p className="font-mono text-[11px] text-text-muted break-all">{trust.folder.folder}</p>
+          <GitItemList items={trust.git.items} hooksPath={trust.git.hooksPath} truncated={trust.git.hooksTruncated} />
+          {!trust.folder.trusted && (
+            <div className="space-y-2">
+              <p className="text-[12px] text-text-base">
+                Trusting the folder also lets agent sessions start here. The agent applies the folder's own settings:
+              </p>
+              <TrustSettingsList trust={trust.folder} />
+            </div>
+          )}
+          <p className="text-[11px] text-text-muted">You are asked again if these settings or hooks change.</p>
+          {error !== null && <p className="text-[12px] text-danger">{error}</p>}
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setReviewing(false)}
+              disabled={busy}
+              className="h-7 px-3 rounded-md border border-border-strong/40 text-[12px] text-text-base hover:bg-surface-hover"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void accept()}
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 h-7 px-3 rounded-md bg-brand hover:bg-brand-hover text-[12px] text-white disabled:opacity-40"
+            >
+              {busy && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
+              Trust this folder
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The repository's settings and hooks that git actions would run. */
+function GitItemList({ items, hooksPath, truncated }: { items: GitTrustItem[]; hooksPath: string; truncated: boolean }) {
+  if (items.length === 0) {
+    return <p className="text-[12px] text-text-base">Git would run only your own git settings and no hooks of this repository.</p>;
+  }
+  return (
+    <div>
+      <ul aria-label="What git would run" className="rounded-md border border-border-strong/40 divide-y divide-border-strong/40 max-h-60 overflow-y-auto custom-scrollbar bg-bg-input">
+        {items.map((item, i) => (
+          <li key={i} className="flex gap-3 px-3 py-1.5 text-[12px]">
+            <span className="shrink-0 w-[160px] text-warning font-mono break-all">{item.kind === "hook" ? `${item.name} hook` : displayKey(item.name)}</span>
+            <span className="font-mono text-[11px] text-text-base break-all">{item.detail}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1 text-[11px] text-text-muted">
+        Hooks from {hooksPath}
+        {truncated ? ". There are more hooks than show here." : "."}
+      </p>
+    </div>
+  );
+}

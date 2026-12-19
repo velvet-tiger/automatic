@@ -34,6 +34,8 @@ import {
 } from "./logic";
 import { Box, EmptyLine, ErrorLine, LoadingLine, Pill, SectionHead } from "./parts";
 import { errorText, readValue, useGitRead } from "./useGitRead";
+import { NewBranchForm, NewTagForm } from "./RefTabs";
+import { ActionButton } from "./writeParts";
 
 /** The most commits one read asks for, as the engine caps a page. */
 const MAX_READ = 500;
@@ -432,6 +434,8 @@ function DetailBody({
   const [subject, ...rest] = detail.message.split("\n");
   const body = rest.join("\n").trim();
   const [copied, setCopied] = useState(false);
+  const [form, setForm] = useState<"branch" | "tag" | null>(null);
+  useEffect(() => setForm(null), [detail.hash]);
   const copy = () => {
     void navigator.clipboard?.writeText(detail.hash).then(() => setCopied(true));
   };
@@ -456,7 +460,7 @@ function DetailBody({
         </p>
       )}
       {body !== "" && <p className="mt-2 whitespace-pre-wrap break-words text-text-muted">{body}</p>}
-      <div className="mt-2">
+      <div className="mt-2 flex items-center gap-1.5 flex-wrap">
         <button
           type="button"
           onClick={copy}
@@ -465,7 +469,11 @@ function DetailBody({
           {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
           {copied ? "Copied" : "Copy hash"}
         </button>
+        <ActionButton onClick={() => setForm(form === "branch" ? null : "branch")}>New branch here</ActionButton>
+        <ActionButton onClick={() => setForm(form === "tag" ? null : "tag")}>Tag…</ActionButton>
       </div>
+      {form === "branch" && <NewBranchForm branches={null} start={detail.hash} onDone={() => setForm(null)} />}
+      {form === "tag" && <NewTagForm target={detail.hash} onDone={() => setForm(null)} />}
       <SectionHead label="Files" note={detail.files.length} />
       {detail.files.length === 0 ? (
         <EmptyLine>No files changed.</EmptyLine>

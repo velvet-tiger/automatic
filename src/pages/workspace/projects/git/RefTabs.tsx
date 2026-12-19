@@ -1,5 +1,22 @@
-import type { ReactNode } from "react";
-import { parseBranches, parseRemotes, parseStashes, parseTags, type Branches, type RemoteBranch } from "./gitTypes";
+import { useState, type ReactNode } from "react";
+import { FooterSelect } from "../../../../components/FooterSelect";
+import {
+  parseBranches,
+  parseNothing,
+  parseRemotes,
+  parseStashes,
+  parseTags,
+  parseText,
+  type Branches,
+  type GitStatus,
+  type LocalBranch,
+  type RemoteBranch,
+  type StashEntry,
+  type TagInfo,
+} from "./gitTypes";
+import { useGitWrite } from "./useGitWrite";
+import { ActionButton, ConfirmPanel, NameForm, OptionBox, RowMenu, SubmitButton, useCopy } from "./writeParts";
+import { hasChanges, localNameFor } from "./writeLogic";
 import { isoAgo, shortHash, trackText } from "./logic";
 import { Box, EmptyLine, Pill, ReadView, SectionHead } from "./parts";
 import { useGitRead } from "./useGitRead";
@@ -18,10 +35,10 @@ function Sub({ children }: { children: ReactNode }) {
   return <span className="text-[11px] text-text-muted whitespace-nowrap">{children}</span>;
 }
 
-/** The Branches tab: local branches with their tracking state, then remote branches by remote. */
-export function BranchesTab({ projectKey, tick, links }: { projectKey: string; tick: number; links: GitLinks }) {
+/** The Branches tab: local branches with their tracking state and actions, then remote branches by remote. */
+export function BranchesTab({ projectKey, status, tick, links }: { projectKey: string; status: GitStatus; tick: number; links: GitLinks }) {
   const read = useGitRead("git_branches", { project: projectKey }, parseBranches, projectKey, tick);
-  return <ReadView read={read} what="the branches">{(branches) => <BranchLists branches={branches} links={links} />}</ReadView>;
+  return <ReadView read={read} what="the branches">{(branches) => <BranchLists branches={branches} status={status} links={links} />}</ReadView>;
 }
 
 const LINK_BUTTON =
@@ -34,50 +51,197 @@ export function byRemote(branches: readonly RemoteBranch[]): [string, RemoteBran
   return [...groups.entries()];
 }
 
-function BranchLists({ branches, links }: { branches: Branches; links: GitLinks }) {
+/** What a local branch row shows below it: a form or a question. */
+type BranchPanel = { kind: "rename" } | { kind: "delete" } | { kind: "switch" } | null;
+
+function BranchLists({ branches, status, links }: { branches: Branches; status: GitStatus; links: GitLinks }) {
+  const write = useGitWrite();
   const now = Date.now();
+  const [creating, setCreating] = useState(false);
+  const localNames = new Set(branches.local.map((b) => b.name));
+  const checkout = (branch: RemoteBranch) =>
+    void write.run(`Checking out ${branch.name}`, "git_checkout_remote", { remoteRef: branch.fullRef, local: localNameFor(branch) }, parseNothing);
   return (
     <div className="overflow-y-auto custom-scrollbar h-full pr-1">
-      <SectionHead label="Local branches" note={branches.local.length} />
+      <div className="flex items-center gap-2">
+        <div className="flex-1">
+          <SectionHead label="Local branches" note={branches.local.length} />
+        </div>
+        <ActionButton onClick={() => setCreating(true)}>New branch</ActionButton>
+      </div>
+      {creating && <NewBranchForm branches={branches} start={null} onDone={() => setCreating(false)} />}
       {branches.local.length === 0 ? (
         <EmptyLine>No branches yet. The first commit makes one.</EmptyLine>
       ) : (
         <Box>
           <ul aria-label="Local branches">
             {branches.local.map((branch) => (
-              <Row key={branch.fullRef} title={branch.worktree ?? undefined}>
-                <span className="min-w-0 flex-1 flex items-center gap-1.5">
-                  <span className="truncate font-mono text-text-base">{branch.name}</span>
-                  {branch.current && <Pill tone="info">current</Pill>}
-                  {branch.sessionWorktree && <Pill tone="info">session worktree</Pill>}
-                  {branch.worktree !== null && !branch.sessionWorktree && <Pill tone="muted">in another worktree</Pill>}
-                  {branch.merged && !branch.current && <Pill tone="ok">merged</Pill>}
-                </span>
-                <Sub>{trackText(branch)}</Sub>
-                <Sub>{isoAgo(branch.date, now)}</Sub>
-                <OpenSessionButton branch={branch.name} worktree={branch.worktree} links={links} />
-              </Row>
+              <LocalBranchRow key={branch.fullRef} branch={branch} status={status} links={links} now={now} />
             ))}
           </ul>
         </Box>
       )}
+      <p className="mt-2 text-[11px] text-text-muted">A branch checked out in another worktree cannot be switched to here.</p>
       {byRemote(branches.remote).map(([remote, list]) => (
         <div key={remote}>
           <SectionHead label="Remote branches" note={remote} />
           <Box>
             <ul aria-label={`Remote branches on ${remote}`}>
-              {list.map((branch) => (
-                <Row key={branch.fullRef}>
-                  <span className="min-w-0 flex-1 truncate font-mono text-text-base">{branch.name}</span>
-                  <Sub>{shortHash(branch.head)}</Sub>
-                  <Sub>{isoAgo(branch.date, now)}</Sub>
-                </Row>
-              ))}
+              {list.map((branch) => {
+                const local = localNameFor(branch);
+                const exists = localNames.has(local);
+                return (
+                  <Row key={branch.fullRef}>
+                    <span className="min-w-0 flex-1 truncate font-mono text-text-base">{branch.name}</span>
+                    <Sub>{shortHash(branch.head)}</Sub>
+                    <Sub>{isoAgo(branch.date, now)}</Sub>
+                    {!local.endsWith("HEAD") && (
+                      <ActionButton
+                        onClick={() => checkout(branch)}
+                        disabled={exists}
+                        label={`Check out ${branch.name}`}
+                        title={exists ? `A local branch named ${local} exists. Switch to it instead.` : `Makes a local branch ${local} that tracks it`}
+                      >
+                        Check out
+                      </ActionButton>
+                    )}
+                  </Row>
+                );
+              })}
             </ul>
           </Box>
         </div>
       ))}
     </div>
+  );
+}
+
+function LocalBranchRow({ branch, status, links, now }: { branch: LocalBranch; status: GitStatus; links: GitLinks; now: number }) {
+  const write = useGitWrite();
+  const { copied, copy } = useCopy();
+  const [panel, setPanel] = useState<BranchPanel>(null);
+  const elsewhere = branch.worktree !== null;
+  const done = (ok: boolean) => ok && setPanel(null);
+
+  const switchTo = async (changes: "bring" | "stash") =>
+    done((await write.run(`Switching to ${branch.name}`, "git_switch_branch", { name: branch.name, changes }, parseNothing)).ok);
+  const askSwitch = () => (hasChanges(status) ? setPanel({ kind: "switch" }) : void switchTo("bring"));
+  const remove = async (force: boolean) => {
+    const result = await write.run(`Deleting ${branch.name}`, "git_delete_branch", { name: branch.name, force }, parseNothing, { showError: force });
+    // A plain delete git refused, such as for commits not on the upstream, asks before forcing.
+    if (!result.ok && !force) setPanel({ kind: "delete" });
+    done(result.ok);
+  };
+  const askDelete = () => (branch.merged ? void remove(false) : setPanel({ kind: "delete" }));
+
+  const items = [
+    ...(!branch.current && !elsewhere ? [{ label: "Switch to this branch", onSelect: askSwitch, write: true }] : []),
+    ...(!elsewhere ? [{ label: "Rename…", onSelect: () => setPanel({ kind: "rename" }), write: true }] : []),
+    { label: copied === branch.name ? "Copied" : "Copy name", onSelect: () => copy(branch.name) },
+    ...(!branch.current && !elsewhere ? [{ label: branch.merged ? "Delete" : "Delete…", onSelect: askDelete, write: true, danger: true }] : []),
+  ];
+
+  return (
+    <li title={branch.worktree ?? undefined} className="border-b border-border-strong/40 last:border-b-0">
+      <div className="flex items-center gap-2 px-3 py-2 text-[12px]">
+        <span className="min-w-0 flex-1 flex items-center gap-1.5">
+          <span className="truncate font-mono text-text-base">{branch.name}</span>
+          {branch.current && <Pill tone="info">current</Pill>}
+          {branch.sessionWorktree && <Pill tone="info">session worktree</Pill>}
+          {elsewhere && !branch.sessionWorktree && <Pill tone="muted">in another worktree</Pill>}
+          {branch.merged && !branch.current && <Pill tone="ok">merged</Pill>}
+        </span>
+        <Sub>{trackText(branch)}</Sub>
+        <Sub>{isoAgo(branch.date, now)}</Sub>
+        <OpenSessionButton branch={branch.name} worktree={branch.worktree} links={links} />
+        {!branch.current && !elsewhere && (
+          <ActionButton onClick={askSwitch} label={`Switch to ${branch.name}`}>
+            Switch
+          </ActionButton>
+        )}
+        <RowMenu label={`More for ${branch.name}`} items={items} />
+      </div>
+      {panel?.kind === "switch" && (
+        <div role="alertdialog" aria-label={`Switch to ${branch.name}`} className="m-2 space-y-2 rounded-md border border-border-strong/40 bg-bg-sidebar p-3 text-[12px]">
+          <p className="text-text-base">You have changes that are not committed. What should happen to them?</p>
+          <div className="flex justify-end gap-2 flex-wrap">
+            <button type="button" onClick={() => setPanel(null)} className={LINK_BUTTON}>
+              Cancel
+            </button>
+            <ActionButton onClick={() => void switchTo("stash")} title="Saves them in a stash, so the branch starts clean">
+              Stash them
+            </ActionButton>
+            <ActionButton tone="primary" onClick={() => void switchTo("bring")} title="git refuses if a change would be overwritten">
+              Bring them
+            </ActionButton>
+          </div>
+        </div>
+      )}
+      {panel?.kind === "rename" && (
+        <NameForm
+          label={`Rename ${branch.name}`}
+          submit="Rename"
+          initial={branch.name}
+          onCancel={() => setPanel(null)}
+          onSubmit={(to) => void write.run(`Renaming ${branch.name}`, "git_rename_branch", { from: branch.name, to }, parseNothing).then((r) => done(r.ok))}
+        />
+      )}
+      {panel?.kind === "delete" && (
+        <ConfirmPanel label={`Delete ${branch.name}`} confirm="Delete anyway" onConfirm={() => void remove(true)} onCancel={() => setPanel(null)}>
+          <p className="text-text-base">
+            <span className="font-mono">{branch.name}</span> has commits that are not merged. Deleting it loses them unless another branch has them.
+          </p>
+        </ConfirmPanel>
+      )}
+    </li>
+  );
+}
+
+/**
+ * The New branch form: a name, where it starts, and whether to switch to
+ * it. `start` fixes the start at a commit, as "New branch here" does.
+ */
+export function NewBranchForm({ branches, start, onDone }: { branches: Branches | null; start: string | null; onDone: () => void }) {
+  const write = useGitWrite();
+  const [from, setFrom] = useState<string>("HEAD");
+  const [switchTo, setSwitchTo] = useState(true);
+  const options = [
+    { value: "HEAD", label: "The current commit" },
+    ...(branches?.local ?? []).map((b) => ({ value: b.fullRef, label: b.name })),
+    ...(branches?.remote ?? []).filter((b) => !b.name.endsWith("/HEAD")).map((b) => ({ value: b.fullRef, label: b.name })),
+  ];
+  return (
+    <NameForm
+      label="New branch"
+      submit="Create branch"
+      placeholder="feature/name"
+      onCancel={onDone}
+      extra={
+        <div className="flex items-center gap-3 flex-wrap">
+          {start === null ? (
+            <span className="flex items-center gap-1.5 text-[12px] text-text-muted">
+              Start from
+              <FooterSelect
+                label="Start from"
+                value={from}
+                options={options}
+                onChange={setFrom}
+                className="text-[12px] text-text-base border border-border-strong/50 rounded-md bg-bg-input"
+              />
+            </span>
+          ) : (
+            <span className="text-[12px] text-text-muted">
+              Starts at <span className="font-mono text-text-base">{shortHash(start)}</span>
+            </span>
+          )}
+          <OptionBox label="Switch to it" checked={switchTo} onChange={setSwitchTo} />
+        </div>
+      }
+      onSubmit={(name) => {
+        const startArg = start ?? (from === "HEAD" ? null : from);
+        void write.run(`Creating ${name}`, "git_create_branch", { name, start: startArg, switch: switchTo }, parseNothing).then((r) => r.ok && onDone());
+      }}
+    />
   );
 }
 
@@ -137,69 +301,229 @@ export function RemotesTab({ projectKey, tick, links }: { projectKey: string; ti
   );
 }
 
-/** The Stashes tab: every stash, newest first, with the branch it was made on. */
-export function StashesTab({ projectKey, tick }: { projectKey: string; tick: number }) {
+/** The Stashes tab: every stash, newest first, with the branch it was made on, and stash actions. */
+export function StashesTab({ projectKey, status, tick }: { projectKey: string; status: GitStatus; tick: number }) {
   const read = useGitRead("git_stashes", { project: projectKey }, parseStashes, projectKey, tick);
-  const now = Date.now();
+  const [creating, setCreating] = useState(false);
   return (
-    <ReadView read={read} what="the stashes">
-      {(stashes) =>
-        stashes.length === 0 ? (
-          <EmptyLine>No stashes.</EmptyLine>
-        ) : (
-          <div className="overflow-y-auto custom-scrollbar h-full pr-1">
-            <SectionHead label="Stashes" note={stashes.length} />
-            <Box>
-              <ul aria-label="Stashes">
-                {stashes.map((stash) => (
-                  <Row key={stash.hash} title={stash.hash}>
-                    <span className="min-w-0 flex-1 truncate text-text-base">{stash.message}</span>
-                    <Sub>
-                      {stash.branch !== null ? `on ${stash.branch} · ` : ""}
-                      {isoAgo(stash.timestamp, now)} · {stash.files === 1 ? "1 file" : `${stash.files} files`}
-                    </Sub>
-                    <span className="font-mono text-[11px] text-text-muted">{shortHash(stash.hash)}</span>
-                  </Row>
-                ))}
-              </ul>
-            </Box>
-            <p className="mt-2 text-[11px] text-text-muted">Every worktree and agent session shares this list.</p>
-          </div>
-        )
-      }
-    </ReadView>
+    <div className="overflow-y-auto custom-scrollbar h-full pr-1">
+      <div className="flex items-center gap-2">
+        <div className="flex-1">
+          <SectionHead label="Stashes" note={read.status === "loaded" && read.value !== null ? read.value.length : undefined} />
+        </div>
+        <ActionButton onClick={() => setCreating(true)} disabled={!hasChanges(status)} title={hasChanges(status) ? undefined : "There are no changes to stash"}>
+          Stash changes…
+        </ActionButton>
+      </div>
+      {creating && <StashForm onDone={() => setCreating(false)} />}
+      <ReadView read={read} what="the stashes">
+        {(stashes) =>
+          stashes.length === 0 ? (
+            <EmptyLine>No stashes.</EmptyLine>
+          ) : (
+            <>
+              <Box>
+                <ul aria-label="Stashes">
+                  {stashes.map((stash) => (
+                    <StashRow key={stash.hash} stash={stash} />
+                  ))}
+                </ul>
+              </Box>
+              <p className="mt-2 text-[11px] text-text-muted">
+                Every worktree and agent session shares this list. Actions use each stash's hash, so another session cannot change which stash you act on.
+              </p>
+            </>
+          )
+        }
+      </ReadView>
+    </div>
   );
 }
 
-/** The Tags tab: every tag, newest first. */
+function StashForm({ onDone }: { onDone: () => void }) {
+  const write = useGitWrite();
+  const [message, setMessage] = useState("");
+  const [untracked, setUntracked] = useState(true);
+  return (
+    <form
+      aria-label="Stash changes"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void write
+          .run("Stashing changes", "git_stash_push", { message: message.trim() === "" ? null : message.trim(), includeUntracked: untracked }, parseText)
+          .then((r) => r.ok && onDone());
+      }}
+      className="mb-2 space-y-2 rounded-md border border-border-strong/40 bg-bg-sidebar p-3 text-[12px]"
+    >
+      <input
+        type="text"
+        value={message}
+        autoFocus
+        maxLength={200}
+        onChange={(e) => setMessage(e.target.value)}
+        onKeyDown={(e) => e.key === "Escape" && onDone()}
+        placeholder="What these changes are (optional)"
+        aria-label="Stash message"
+        className="w-full h-7 px-2 rounded-md border border-border-strong/50 bg-bg-input text-[12px] text-text-base focus:outline-none focus:border-brand/60"
+      />
+      <div className="flex items-center gap-2">
+        <OptionBox label="Include new files" checked={untracked} onChange={setUntracked} />
+        <span className="flex-1" />
+        <button type="button" onClick={onDone} className={LINK_BUTTON}>
+          Cancel
+        </button>
+        <SubmitButton>Stash</SubmitButton>
+      </div>
+    </form>
+  );
+}
+
+function StashRow({ stash }: { stash: StashEntry }) {
+  const write = useGitWrite();
+  const [dropping, setDropping] = useState(false);
+  const now = Date.now();
+  const short = shortHash(stash.hash);
+  const act = (label: string, command: string) => write.run(`${label} stash ${short}`, command, { hash: stash.hash }, parseNothing);
+  return (
+    <li title={stash.hash} className="border-b border-border-strong/40 last:border-b-0">
+      <div className="flex items-center gap-2 px-3 py-2 text-[12px]">
+        <span className="min-w-0 flex-1 truncate text-text-base">{stash.message}</span>
+        <Sub>
+          {stash.branch !== null ? `on ${stash.branch} · ` : ""}
+          {isoAgo(stash.timestamp, now)} · {stash.files === 1 ? "1 file" : `${stash.files} files`}
+        </Sub>
+        <span className="font-mono text-[11px] text-text-muted">{short}</span>
+        <ActionButton onClick={() => void act("Applying", "git_stash_apply")} label={`Apply ${stash.message}`}>
+          Apply
+        </ActionButton>
+        <ActionButton onClick={() => void act("Applying and dropping", "git_stash_pop")} label={`Apply and drop ${stash.message}`}>
+          Apply and drop
+        </ActionButton>
+        <ActionButton tone="danger" onClick={() => setDropping(true)} label={`Drop ${stash.message}`}>
+          Drop
+        </ActionButton>
+      </div>
+      {dropping && (
+        <ConfirmPanel
+          label={`Drop ${stash.message}`}
+          confirm="Drop stash"
+          onCancel={() => setDropping(false)}
+          onConfirm={() => void act("Dropping", "git_stash_drop").then((r) => r.ok && setDropping(false))}
+        >
+          <p className="text-text-base">
+            Drop the stash "{stash.message}"? Its {stash.files === 1 ? "1 file" : `${stash.files} files`} of changes cannot easily be brought back.
+          </p>
+        </ConfirmPanel>
+      )}
+    </li>
+  );
+}
+
+/** The Tags tab: every tag, newest first, with New tag and delete. */
 export function TagsTab({ projectKey, tick }: { projectKey: string; tick: number }) {
   const read = useGitRead("git_tags", { project: projectKey }, parseTags, projectKey, tick);
-  const now = Date.now();
+  const [creating, setCreating] = useState(false);
   return (
-    <ReadView read={read} what="the tags">
-      {(tags) =>
-        tags.length === 0 ? (
-          <EmptyLine>No tags.</EmptyLine>
-        ) : (
-          <div className="overflow-y-auto custom-scrollbar h-full pr-1">
-            <SectionHead label="Tags" note={tags.length} />
+    <div className="overflow-y-auto custom-scrollbar h-full pr-1">
+      <div className="flex items-center gap-2">
+        <div className="flex-1">
+          <SectionHead label="Tags" note={read.status === "loaded" && read.value !== null ? read.value.length : undefined} />
+        </div>
+        <ActionButton onClick={() => setCreating(true)}>New tag</ActionButton>
+      </div>
+      {creating && <NewTagForm target={null} onDone={() => setCreating(false)} />}
+      <ReadView read={read} what="the tags">
+        {(tags) =>
+          tags.length === 0 ? (
+            <EmptyLine>No tags.</EmptyLine>
+          ) : (
             <Box>
               <ul aria-label="Tags">
                 {tags.map((tag) => (
-                  <Row key={tag.name} title={tag.subject}>
-                    <span className="font-mono text-text-base">{tag.name}</span>
-                    <span className="min-w-0 flex-1 truncate text-[11px] text-text-muted">{tag.subject}</span>
-                    <Sub>
-                      {tag.annotated ? "annotated" : "lightweight"} · {isoAgo(tag.date, now)}
-                    </Sub>
-                    <span className="font-mono text-[11px] text-text-muted">{shortHash(tag.target)}</span>
-                  </Row>
+                  <TagRow key={tag.name} tag={tag} />
                 ))}
               </ul>
             </Box>
-          </div>
-        )
+          )
+        }
+      </ReadView>
+    </div>
+  );
+}
+
+/** The New tag form. `target` fixes the commit, as History's "Tag…" does; null tags the current commit. */
+export function NewTagForm({ target, onDone }: { target: string | null; onDone: () => void }) {
+  const write = useGitWrite();
+  const [annotated, setAnnotated] = useState(false);
+  const [message, setMessage] = useState("");
+  const needsMessage = annotated && message.trim() === "";
+  return (
+    <NameForm
+      label="New tag"
+      submit="Create tag"
+      placeholder="v1.0.0"
+      onCancel={onDone}
+      extra={
+        <div className="space-y-2">
+          <p className="text-[12px] text-text-muted">
+            Tags {target === null ? "the current commit" : <span className="font-mono text-text-base">{shortHash(target)}</span>}.
+          </p>
+          <OptionBox label="Annotated, with a message" checked={annotated} onChange={setAnnotated} />
+          {annotated && (
+            <textarea
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder="What this release or point is"
+              aria-label="Tag message"
+              className="w-full min-h-[52px] resize-y rounded-md border border-border-strong/50 bg-bg-input p-2 text-[12px] text-text-base focus:outline-none focus:border-brand/60"
+            />
+          )}
+          {needsMessage && <p className="text-[11px] text-text-muted">An annotated tag needs a message.</p>}
+        </div>
       }
-    </ReadView>
+      onSubmit={(name) => {
+        if (needsMessage) return;
+        void write
+          .run(`Creating tag ${name}`, "git_create_tag", { name, target, message: annotated ? message : null }, parseNothing)
+          .then((r) => r.ok && onDone());
+      }}
+    />
+  );
+}
+
+function TagRow({ tag }: { tag: TagInfo }) {
+  const write = useGitWrite();
+  const { copied, copy } = useCopy();
+  const [deleting, setDeleting] = useState(false);
+  const now = Date.now();
+  return (
+    <li title={tag.subject} className="border-b border-border-strong/40 last:border-b-0">
+      <div className="flex items-center gap-2 px-3 py-2 text-[12px]">
+        <span className="font-mono text-text-base">{tag.name}</span>
+        <span className="min-w-0 flex-1 truncate text-[11px] text-text-muted">{tag.subject}</span>
+        <Sub>
+          {tag.annotated ? "annotated" : "lightweight"} · {isoAgo(tag.date, now)}
+        </Sub>
+        <span className="font-mono text-[11px] text-text-muted">{shortHash(tag.target)}</span>
+        <button type="button" onClick={() => copy(tag.name)} className={LINK_BUTTON}>
+          {copied === tag.name ? "Copied" : "Copy"}
+        </button>
+        <ActionButton tone="danger" onClick={() => setDeleting(true)} label={`Delete tag ${tag.name}`}>
+          Delete…
+        </ActionButton>
+      </div>
+      {deleting && (
+        <ConfirmPanel
+          label={`Delete tag ${tag.name}`}
+          confirm="Delete tag"
+          onCancel={() => setDeleting(false)}
+          onConfirm={() => void write.run(`Deleting tag ${tag.name}`, "git_delete_tag", { name: tag.name }, parseNothing).then((r) => r.ok && setDeleting(false))}
+        >
+          <p className="text-text-base">
+            Delete the tag <span className="font-mono">{tag.name}</span> here? A copy already pushed to a remote stays there.
+          </p>
+        </ConfirmPanel>
+      )}
+    </li>
   );
 }
