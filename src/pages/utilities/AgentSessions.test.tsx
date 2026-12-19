@@ -227,6 +227,88 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_create_worktree")).toHaveLength(1);
   });
 
+  it("shows the worktree's new settings when they changed during the review, then trusts those", async () => {
+    const folder = "/work/app/.automatic/worktrees/fix-1";
+    const changed = {
+      folder,
+      trusted: false,
+      fingerprint: "wt-fp-2",
+      settings: [{ file: ".mcp.json", kind: "mcpServer", detail: "github: https://example.test/mcp", addedByAutomatic: false }],
+    };
+    const CHANGED = "The folder's agent settings changed while you were reviewing them. Review them again.";
+    mockInvoke(
+      routes({
+        agent_session_worktree_repositories: { projectIsRepository: true, repositories: [] },
+        agent_session_create_worktree: {
+          folder,
+          branch: "fix/1",
+          warnings: [],
+          trust: { folder, trusted: false, fingerprint: "wt-fp-1", settings: [] },
+        },
+        agent_session_trust_worktree: (args: InvokeArgs) =>
+          args?.fingerprint === "wt-fp-2" ? undefined : Promise.reject(CHANGED),
+        agent_session_worktree_trust: changed,
+        agent_session_start: SESSION_ID,
+        agent_session_prompt: null,
+      }),
+    );
+    render(page());
+    await screen.findByRole("button", { name: "Model" });
+    await choose("Where", "New worktree");
+    fireEvent.change(screen.getByRole("textbox", { name: "New branch" }), { target: { value: "fix/1" } });
+    await waitFor(() => expect(callsTo("agent_session_worktree_repositories")).toHaveLength(1));
+    await sendWhenReady("Fix the build");
+    expect(await screen.findByText("Trust this folder?")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Trust and start/ }));
+    expect(await screen.findByText(/changed while you were reviewing/)).toBeTruthy();
+    // The review now lists the settings as they are, not the stale ones.
+    expect(await screen.findByText("github: https://example.test/mcp")).toBeTruthy();
+    expect(callsTo("agent_session_worktree_trust")[0][1]).toEqual({ project: "key-app", worktree: folder });
+    expect(callsTo("agent_session_start")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /Trust and start/ }));
+    await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
+    expect(callsTo("agent_session_trust_worktree").map((c) => (c[1] as { fingerprint: string }).fingerprint)).toEqual([
+      "wt-fp-1",
+      "wt-fp-2",
+    ]);
+    expect(callsTo("agent_session_create_worktree")).toHaveLength(1);
+  });
+
+  it("checks a kept worktree's trust again when the message is sent after a cancelled review", async () => {
+    const folder = "/work/app/.automatic/worktrees/fix-1";
+    mockInvoke(
+      routes({
+        agent_session_worktree_repositories: { projectIsRepository: true, repositories: [] },
+        agent_session_create_worktree: {
+          folder,
+          branch: "fix/1",
+          warnings: [],
+          trust: { folder, trusted: false, fingerprint: "wt-fp-1", settings: [] },
+        },
+        agent_session_worktree_trust: { folder, trusted: true, fingerprint: "wt-fp-2", settings: [] },
+        agent_session_start: SESSION_ID,
+        agent_session_prompt: null,
+      }),
+    );
+    render(page());
+    await screen.findByRole("button", { name: "Model" });
+    await choose("Where", "New worktree");
+    fireEvent.change(screen.getByRole("textbox", { name: "New branch" }), { target: { value: "fix/1" } });
+    await waitFor(() => expect(callsTo("agent_session_worktree_repositories")).toHaveLength(1));
+    await sendWhenReady("Fix the build");
+    expect(await screen.findByText("Trust this folder?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByText("Trust this folder?")).toBeNull());
+
+    await sendWhenReady("Fix the build");
+    await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
+    expect(callsTo("agent_session_worktree_trust")[0][1]).toEqual({ project: "key-app", worktree: folder });
+    expect(callsTo("agent_session_create_worktree")).toHaveLength(1);
+    expect(callsTo("agent_session_trust_worktree")).toHaveLength(0);
+  });
+
   it("makes the worktree from a picked repository when the project folder holds several", async () => {
     const folder = "/work/app/.automatic/worktrees/web/fix-1";
     mockInvoke(

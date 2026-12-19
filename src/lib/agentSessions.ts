@@ -1345,6 +1345,11 @@ export function createWorktree(
   return invoke<SessionWorktree>("agent_session_create_worktree", { project, branch, repository });
 }
 
+/** Whether a worktree of `project` is trusted, and what its settings would do now. */
+export function worktreeTrust(project: string, worktree: string): Promise<FolderTrust> {
+  return invoke<FolderTrust>("agent_session_worktree_trust", { project, worktree });
+}
+
 /** Trust a worktree of `project`. Fails if its settings changed since `fingerprint`. */
 export function trustWorktree(project: string, worktree: string, fingerprint: string): Promise<void> {
   return invoke<void>("agent_session_trust_worktree", { project, worktree, fingerprint });

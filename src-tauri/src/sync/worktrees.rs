@@ -1869,10 +1869,22 @@ impl WorktreeWatch {
             );
         }
         let fresh = take_unseen(&mut self.seen, found.iter().map(|(w, _)| w.clone()));
-        for (worktree, summary) in found.iter().filter(|(w, _)| fresh.contains(w)) {
+        for (worktree, summary) in found
+            .iter()
+            .filter(|(w, _)| fresh.contains(w) && !has_synced_marker(w))
+        {
             sync_found_worktree(summary, worktree);
         }
     }
+}
+
+/// Whether `worktree` carries the [`SYNCED_MARKER_FILE`]. The watch skips
+/// such a worktree: whoever made it synced it already, and a second sync
+/// moments later rewrites its settings files. A session worktree's trust
+/// review holds a fingerprint of those files, so a rewrite would make every
+/// "Trust and start" fail. The parent project's own sync still updates it.
+fn has_synced_marker(worktree: &Path) -> bool {
+    worktree_git_dir(worktree).is_some_and(|dir| is_regular_file(&dir.join(SYNCED_MARKER_FILE)))
 }
 
 /// The paths in `current` that are not in `seen`. Afterwards `seen` holds
@@ -2777,6 +2789,16 @@ mod tests {
         // `a` disappears, then comes back: it is new again.
         assert!(take_unseen(&mut seen, [b.clone()]).is_empty());
         assert_eq!(take_unseen(&mut seen, [a.clone(), b]), HashSet::from([a]));
+    }
+
+    #[test]
+    fn the_watch_skips_a_worktree_its_creator_synced() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-watch-marked");
+        assert!(!has_synced_marker(&f.worktree), "a new worktree has no marker");
+        mark_synced(&f.worktree).expect("mark synced");
+        assert!(has_synced_marker(&f.worktree));
+        assert!(!has_synced_marker(&f.main), "a main checkout has no marker");
     }
 
     #[test]

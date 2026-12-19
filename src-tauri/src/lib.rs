@@ -581,6 +581,7 @@ pub fn run() {
             agent_session_create_review_worktree,
             agent_session_worktree_repositories,
             agent_session_trust_worktree,
+            agent_session_worktree_trust,
             agent_session_prompt,
             agent_session_restart_turn,
             agent_session_check_attachments,
