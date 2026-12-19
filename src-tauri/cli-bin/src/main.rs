@@ -33,6 +33,12 @@
 //! adds an `externalBin` entry so the result ships inside the installer.
 
 fn main() {
+    // First, before any thread or HTTPS client exists. See `automatic_lib::tls`.
+    if let Err(e) = automatic_lib::tls::install_crypto_provider() {
+        eprintln!("error: {}", e);
+        std::process::exit(2);
+    }
+
     let argv: Vec<String> = std::env::args().collect();
 
     // A mistyped AUTOMATIC_KEYCHAIN would otherwise read as "no secrets

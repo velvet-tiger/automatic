@@ -2,10 +2,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // First, before any thread or HTTPS client exists. See `automatic_lib::tls`.
+    if let Err(e) = automatic_lib::tls::install_crypto_provider() {
+        eprintln!("error: {}", e);
+        std::process::exit(2);
+    }
+
     let args: Vec<String> = std::env::args().collect();
 
-    // Handled before anything else: it renames variables and execs a
-    // library MCP server for a Codex orchestrator run. It reads no secret
+    // Handled before anything else but the TLS provider: it renames
+    // variables and execs a library MCP server for a Codex orchestrator run. It reads no secret
     // store, probes no login shell, starts no GUI and runs no engine verb.
     // See `automatic_lib::mcp_env_exec`.
     if args.get(1).map(String::as_str) == Some("mcp-env-exec") {

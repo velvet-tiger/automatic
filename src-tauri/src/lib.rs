@@ -48,6 +48,7 @@ pub use plugins::build::features;
 pub mod recommendations;
 pub mod sync;
 pub mod terminal;
+pub mod tls;
 pub mod window_fit;
 
 mod commands;

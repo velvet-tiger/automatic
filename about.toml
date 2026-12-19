@@ -13,6 +13,7 @@ accepted = [
     "Apache-2.0",
     "BSD-3-Clause",
     "BSD-2-Clause",
+    "ISC",
     "Unicode-3.0",
 ]
 
@@ -118,6 +119,18 @@ checksum = "ce4868c8e4ebe47a7d4b3c93dbf6b802033e5ae2fa7638098173f80836daac60"
 path = "zstd/LICENSE"
 license = "BSD-3-Clause"
 checksum = "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8"
+
+# AWS-LC, the C library behind aws-lc-rs, on every platform. Its one LICENSE
+# file covers AWS-LC and the code it carries from BoringSSL, OpenSSL,
+# mlkem-native, fiat-crypto, s2n-bignum and jitterentropy, each with its own
+# copyright line. The licence is the crate's declared expression.
+[aws-lc-sys.clarify]
+license = "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"
+
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"
+checksum = "728536b4160e051f86d7c9c388f704866b3d512cd7df97ac3516c65279523c4e"
 
 # ── Data bundled inside a crate ───────────────────────────────────────────────
 

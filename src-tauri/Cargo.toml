@@ -45,7 +45,11 @@ tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2.4"
 # No "zip" feature: it only adds zipped Windows bundles and gzipped AppImages,
 # which we do not publish, and it pins zip 4 (RUSTSEC-2026-0367/0368/0369).
-tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls"] }
+# `rustls-tls`: the updater then installs `ring` as the process-wide rustls
+# provider on its first check, unless one is already set. `main` installs
+# aws-lc-rs first (`tls::install_crypto_provider`), so every client keeps the
+# post-quantum key exchange (VEL-730).
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
 tauri-plugin-deep-link = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -74,7 +78,14 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-
 url = "2"
 glob = "0.3"
 tempfile = "3"
-reqwest = { version = "0.13", default-features = false, features = ["json", "form", "query", "native-tls"] }
+# `rustls` is rustls with aws-lc-rs and rustls-platform-verifier, which trusts
+# the OS certificate store. It offers the hybrid X25519MLKEM768 key exchange
+# first. native-tls could not: SecureTransport on macOS and OpenSSL 3.0 on
+# Linux have no ML-KEM (VEL-730).
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "query", "rustls"] }
+# Only to install aws-lc-rs as the process-wide provider. See `src/tls.rs`.
+# Already in the lock through reqwest.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 urlencoding = "2"
 toml = "1.0.3"
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
@@ -100,6 +111,8 @@ portable-pty = "0.9"
 
 [dev-dependencies]
 yaml-rust2 = { version = "0.13", default-features = false }
+# A throwaway certificate for the in-memory TLS handshake test in `src/tls.rs`.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 
 # Sends a signal to a whole process group (`killpg`) without running an
 # external `kill`, which some systems, such as NixOS, do not have at
@@ -120,7 +133,11 @@ dbus-secret-service = "4.2"
 dbus-secret-service-keyring-store = { version = "1.1", features = ["crypto-rust"] }
 linux-keyutils-keyring-store = "1"
 
+# aws-lc-sys assembles its x86_64 Windows code with NASM and panics when NASM
+# is missing. `prebuilt-nasm` uses the objects aws-lc-sys ships instead, only
+# when NASM is not installed. Already in the lock through rustls.
 [target.'cfg(windows)'.dependencies]
+aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
 windows-native-keyring-store = "1.1"
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
