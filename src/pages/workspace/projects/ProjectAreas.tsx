@@ -11,6 +11,7 @@ import AgentSessions from "../../utilities/AgentSessions";
 import { useAgentSessions } from "../../utilities/agent-sessions/AgentSessionsProvider";
 import SessionListLayout from "../../utilities/agent-sessions/SessionListLayout";
 import AreaSwitcher from "./AreaSwitcher";
+import GitArea from "./git/GitArea";
 import { ProjectEditor } from "./editor/ProjectEditor";
 
 /** The editor props ProjectAreas passes through. It sets the switcher and the Sessions link itself. */
@@ -27,8 +28,8 @@ interface ProjectAreasProps {
   readOnly: boolean;
   /**
    * The area chosen for the project. Sessions shows only while agents are
-   * on, Servers only while the Dev Servers plugin is on, and Pull Requests
-   * only while the GitHub plugin is on.
+   * on, Servers only while the Dev Servers plugin is on, Pull Requests only
+   * while the GitHub plugin is on, and Git only while the Git plugin is on.
    */
   area: ProjectArea;
   /** Show `area` for this project. A Settings `tab` opens that editor tab. */
@@ -43,16 +44,17 @@ interface ProjectAreasProps {
 /**
  * An open project in the Workspace: its Settings area (the project editor),
  * its Sessions area (the project's agent sessions), its Servers area (the
- * project's dev servers) or its Pull Requests area (the GitHub pull
- * requests tagged with the project). A switcher beside the title moves
- * between them. Sessions is in it while agents are on, Servers while the
- * Dev Servers plugin is on, and Pull Requests while the GitHub plugin is
- * on. With none on, or while the agents setting loads and both plugins are
- * off, there is no switcher and Settings shows; the chosen area is kept for
- * when its feature is on. The new project wizard renders here too,
+ * project's dev servers), its Pull Requests area (the GitHub pull requests
+ * tagged with the project) or its Git area (the project's repository). A
+ * switcher beside the title moves between them. Sessions is in it while
+ * agents are on, Servers while the Dev Servers plugin is on, Pull Requests
+ * while the GitHub plugin is on, and Git while the Git plugin is on. With
+ * none on, or while the agents setting loads and every plugin is off, there
+ * is no switcher and Settings shows; the chosen area is kept for when its
+ * feature is on. The new project wizard renders here too,
  * Settings only, so the editor keeps its state once the new project saves.
  *
- * Sessions, Servers and Pull Requests show inside the editor, under its
+ * Sessions, Servers, Pull Requests and Git show inside the editor, under its
  * top bar, so the project's actions (sync, rebuild, open in, remove) show
  * in every area. The editor body stays mounted meanwhile, so unsaved edits
  * and the open editor tab are kept.
@@ -79,7 +81,10 @@ export default function ProjectAreas({
   const pluginPulls = usePlugin("github_prs");
   // Nor a Pull Requests area.
   const pullsEnabled = projectKey !== null && pluginPulls;
-  const shown = shownArea(area, agentsEnabled, serversEnabled, pullsEnabled);
+  const pluginGit = usePlugin("git");
+  // Nor a Git area.
+  const gitEnabled = projectKey !== null && pluginGit;
+  const shown = shownArea(area, agentsEnabled, serversEnabled, pullsEnabled, gitEnabled);
 
   const state = useMemo(() => {
     if (sessions === null || projectKey === null || agentsEnabled !== true) return null;
@@ -93,8 +98,9 @@ export default function ProjectAreas({
     list.push("settings");
     if (serversEnabled) list.push("servers");
     if (pullsEnabled) list.push("pulls");
+    if (gitEnabled) list.push("git");
     return list;
-  }, [agentsEnabled, serversEnabled, pullsEnabled]);
+  }, [agentsEnabled, serversEnabled, pullsEnabled, gitEnabled]);
 
   const switcher =
     areas.length > 1 ? (
@@ -119,6 +125,19 @@ export default function ProjectAreas({
     shown === "pulls" && pullsScope !== undefined ? (
       <div className="flex h-full overflow-hidden">
         <PullRequests scope={pullsScope} onOpenSession={onOpenSession} />
+      </div>
+    ) : undefined;
+
+  const gitArea =
+    shown === "git" && projectKey !== null ? (
+      <div className="flex h-full overflow-hidden">
+        {/* Screen readers only. The page shows no title row. */}
+        <h1 className="sr-only">{projectName}</h1>
+        {directory === null ? (
+          <p className="p-6 text-[13px] text-text-muted">This project has no folder, so it has no repository to show.</p>
+        ) : (
+          <GitArea projectKey={projectKey} />
+        )}
       </div>
     ) : undefined;
 
@@ -148,7 +167,7 @@ export default function ProjectAreas({
       <ProjectEditor
         {...editorProps}
         topBarAccessory={switcher}
-        areaContent={sessionsArea ?? serversArea ?? pullsArea}
+        areaContent={sessionsArea ?? serversArea ?? pullsArea ?? gitArea}
         serversAreaShown={serversArea !== undefined}
         onShowAgentSessions={agentsEnabled === true ? () => onOpenArea("sessions") : undefined}
       />

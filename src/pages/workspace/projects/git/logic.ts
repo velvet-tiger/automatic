@@ -1,0 +1,217 @@
+/**
+ * The Git area's view logic: the wording of its header and rows, the
+ * History filter, and which history rows are on screen. Pure, so it is
+ * tested without rendering.
+ */
+
+import type { Branches, EntryKind, GitStatus, LocalBranch, Operation, RefKind } from "./gitTypes";
+
+/** Characters of a commit hash the area shows. */
+export const SHORT_HASH = 7;
+/** Height of one History row, in pixels. Fixed, so only rows on screen draw. */
+export const HISTORY_ROW_HEIGHT = 28;
+/** Commits each History page asks for. */
+export const HISTORY_PAGE = 200;
+/** How often the area reads the repository again while it shows, in milliseconds. */
+export const REFRESH_INTERVAL_MS = 15_000;
+
+/** The area's tabs, in order. */
+export type GitTab = "changes" | "branches" | "remotes" | "history" | "stashes" | "tags";
+export const GIT_TABS: readonly { id: GitTab; label: string }[] = [
+  { id: "changes", label: "Changes" },
+  { id: "branches", label: "Branches" },
+  { id: "remotes", label: "Remotes" },
+  { id: "history", label: "History" },
+  { id: "stashes", label: "Stashes" },
+  { id: "tags", label: "Tags" },
+];
+
+export function shortHash(hash: string): string {
+  return hash.slice(0, SHORT_HASH);
+}
+
+/** One letter for a change kind, as `git status` shows it. */
+export const KIND_LETTER: Record<EntryKind, string> = {
+  added: "A",
+  modified: "M",
+  deleted: "D",
+  renamed: "R",
+  copied: "C",
+  typeChanged: "T",
+  untracked: "?",
+  conflicted: "!",
+};
+
+export const KIND_LABEL: Record<EntryKind, string> = {
+  added: "Added",
+  modified: "Modified",
+  deleted: "Deleted",
+  renamed: "Renamed",
+  copied: "Copied",
+  typeChanged: "Type changed",
+  untracked: "New, not added to git",
+  conflicted: "Conflicted",
+};
+
+export const KIND_CLASS: Record<EntryKind, string> = {
+  added: "text-success",
+  untracked: "text-success",
+  copied: "text-success",
+  modified: "text-warning",
+  renamed: "text-warning",
+  typeChanged: "text-warning",
+  deleted: "text-danger",
+  conflicted: "text-danger",
+};
+
+/** The files the Changes tab counts: every entry, a file staged and changed again counted once. */
+export function changeCount(status: GitStatus): number {
+  const paths = new Set<string>();
+  for (const list of [status.conflicted, status.staged, status.unstaged, status.untracked]) {
+    for (const entry of list) paths.add(entry.path);
+  }
+  return paths.size;
+}
+
+/** `seconds` ago as plain words, such as "just now", "4 minutes ago" or "3 days ago". */
+export function agoText(seconds: number): string {
+  if (seconds < 60) return "just now";
+  const units: [number, string][] = [
+    [60 * 60 * 24 * 365, "year"],
+    [60 * 60 * 24 * 30, "month"],
+    [60 * 60 * 24 * 7, "week"],
+    [60 * 60 * 24, "day"],
+    [60 * 60, "hour"],
+    [60, "minute"],
+  ];
+  for (const [size, unit] of units) {
+    const n = Math.floor(seconds / size);
+    if (n >= 1) return `${n} ${unit}${n === 1 ? "" : "s"} ago`;
+  }
+  return "just now";
+}
+
+/** How long ago `iso` was, as plain words. Empty for a date that cannot be read. */
+export function isoAgo(iso: string, nowMs: number): string {
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "";
+  return agoText(Math.max(0, Math.floor((nowMs - then) / 1000)));
+}
+
+/** The header's last fetch line. */
+export function fetchedText(lastFetchSecs: number | null, nowMs: number): string {
+  if (lastFetchSecs === null) return "Never fetched";
+  return `Fetched ${agoText(Math.max(0, Math.floor(nowMs / 1000) - lastFetchSecs))}`;
+}
+
+/** The header's branch text: the branch, a detached commit, or no commits yet. */
+export function branchText(status: GitStatus): string {
+  if (status.branch !== null) return status.branch;
+  if (status.head !== null) return `Detached at ${shortHash(status.head)}`;
+  return "No commits yet";
+}
+
+/** A branch's tracking state as one line, such as "origin/main · 2 to push · 3 to pull". */
+export function trackText(track: Pick<LocalBranch, "upstream" | "upstreamGone" | "ahead" | "behind">): string {
+  if (track.upstream === null) return "No upstream";
+  if (track.upstreamGone) return `${track.upstream} · upstream gone`;
+  const parts = [track.upstream];
+  if ((track.ahead ?? 0) > 0) parts.push(`${track.ahead} to push`);
+  if ((track.behind ?? 0) > 0) parts.push(`${track.behind} to pull`);
+  if (parts.length === 1) parts.push("up to date");
+  return parts.join(" · ");
+}
+
+/** The notice for an operation that stopped part way. */
+export function operationText(operation: Operation): string {
+  const name: Record<Operation, string> = { merge: "A merge", rebase: "A rebase", cherryPick: "A cherry-pick", revert: "A revert" };
+  return `${name[operation]} is in progress. Finish or stop it in a terminal or your editor.`;
+}
+
+// ── History filter ─────────────────────────────────────────────────────────────
+
+/** The History filter's value: all branches, the current branch, or a full branch ref. */
+export type HistoryFilter = "all" | "current" | `refs/${string}`;
+
+export interface FilterOption {
+  value: HistoryFilter;
+  label: string;
+  group?: boolean;
+  indent?: boolean;
+}
+
+/** The filter's choices: all branches, the current branch, then each local and remote branch. */
+export function filterOptions(branches: Branches | null): FilterOption[] {
+  const options: FilterOption[] = [
+    { value: "all", label: "All branches" },
+    { value: "current", label: "Current branch" },
+  ];
+  for (const branch of branches?.local ?? []) options.push({ value: asRef(branch.fullRef), label: branch.name, indent: true });
+  for (const branch of branches?.remote ?? []) options.push({ value: asRef(branch.fullRef), label: branch.name, indent: true });
+  return options;
+}
+
+function asRef(fullRef: string): HistoryFilter {
+  return fullRef.startsWith("refs/") ? (`refs/${fullRef.slice(5)}` as const) : "all";
+}
+
+/** What the filter button shows: a branch filter names the main branch it adds. */
+export function filterLabel(filter: HistoryFilter, branches: Branches | null): string {
+  if (filter === "all") return "All branches";
+  if (filter === "current") return "Current branch";
+  const branch = [...(branches?.local ?? []), ...(branches?.remote ?? [])].find((b) => b.fullRef === filter);
+  const name = branch?.name ?? filter.replace(/^refs\/(heads|remotes)\//, "");
+  const main = branches?.mainBranch ?? null;
+  return main === null || filter === `refs/heads/${main}` ? name : `${name} and ${main}`;
+}
+
+/** The `git_log` arguments for `filter`. */
+export function filterArgs(filter: HistoryFilter): { scope: "all" | "current" | "branch"; branch: string | null } {
+  if (filter === "all" || filter === "current") return { scope: filter, branch: null };
+  return { scope: "branch", branch: filter };
+}
+
+/**
+ * A signature of the repository's refs. When it changes, the loaded history
+ * is out of date.
+ */
+export function refsSignature(status: GitStatus | null, branches: Branches | null): string {
+  const heads = [...(branches?.local ?? []), ...(branches?.remote ?? [])].map((b) => `${b.fullRef}=${b.head}`).sort();
+  return [status?.head ?? "", ...heads].join("\n");
+}
+
+// ── Windowing ─────────────────────────────────────────────────────────────────
+
+/**
+ * The rows to draw for a list of `count` rows of `rowHeight` pixels, seen
+ * through a box `viewport` pixels high scrolled `scrollTop` pixels down.
+ * `overscan` extra rows draw on each side so a fast scroll shows no gap.
+ *
+ * @returns the first row to draw and the row after the last one
+ */
+export function visibleRange(scrollTop: number, viewport: number, rowHeight: number, count: number, overscan = 8): { start: number; end: number } {
+  if (count <= 0 || rowHeight <= 0) return { start: 0, end: 0 };
+  const first = Math.floor(Math.max(0, scrollTop) / rowHeight);
+  const shown = Math.ceil(Math.max(0, viewport) / rowHeight) + 1;
+  const start = Math.max(0, Math.min(count, first - overscan));
+  const end = Math.min(count, first + shown + overscan);
+  return { start, end: Math.max(start, end) };
+}
+
+/** Whether the rows on screen come within `margin` rows of the end, so the next page should load. */
+export function nearEnd(end: number, count: number, margin = 20): boolean {
+  return count > 0 && end >= count - margin;
+}
+
+// ── Ref labels ────────────────────────────────────────────────────────────────
+
+/** The text of a ref label in a History row. */
+export function refText(kind: RefKind, name: string, head: boolean): string {
+  if (head && kind === "branch") return `HEAD → ${name}`;
+  return name;
+}
+
+/** Whether a branch name is one an Automatic session made. */
+export function isSessionBranch(name: string, branches: Branches | null): boolean {
+  return branches?.local.some((b) => b.name === name && b.sessionWorktree) ?? false;
+}

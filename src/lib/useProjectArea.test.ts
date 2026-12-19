@@ -7,7 +7,7 @@ describe("useProjectArea", () => {
   beforeEach(() => localStorage.clear());
 
   it("opens a new project on Settings", () => {
-    const { result } = renderHook(() => useProjectArea(true, true, false, false));
+    const { result } = renderHook(() => useProjectArea(true, true, false, false, false));
     act(() => result.current.projectOpened("key-a"));
     expect(result.current.openKey).toBe("key-a");
     expect(result.current.area).toBe("settings");
@@ -15,7 +15,7 @@ describe("useProjectArea", () => {
 
   it("opens a project on the area last used for it", () => {
     localStorage.setItem(LAST_AREAS_STORAGE_KEY, JSON.stringify({ "key-a": "sessions" }));
-    const { result } = renderHook(() => useProjectArea(true, true, false, false));
+    const { result } = renderHook(() => useProjectArea(true, true, false, false, false));
     act(() => result.current.projectOpened("key-a"));
     expect(result.current.area).toBe("sessions");
     act(() => result.current.projectOpened("key-b"));
@@ -23,7 +23,7 @@ describe("useProjectArea", () => {
   });
 
   it("saves the area the user switches to, per project", () => {
-    const { result } = renderHook(() => useProjectArea(true, true, false, false));
+    const { result } = renderHook(() => useProjectArea(true, true, false, false, false));
     act(() => result.current.projectOpened("key-a"));
     act(() => result.current.requestArea("key-a", "sessions"));
     expect(result.current.area).toBe("sessions");
@@ -31,7 +31,7 @@ describe("useProjectArea", () => {
   });
 
   it("applies a request for another project when that project opens", () => {
-    const { result } = renderHook(() => useProjectArea(true, true, false, false));
+    const { result } = renderHook(() => useProjectArea(true, true, false, false, false));
     act(() => result.current.projectOpened("key-a"));
     act(() => result.current.requestArea("key-b", "sessions"));
     // The open project keeps its area until the requested one opens.
@@ -44,7 +44,7 @@ describe("useProjectArea", () => {
   });
 
   it("waits for the project page when the open project is asked for from another section", () => {
-    const { result, rerender } = renderHook(({ shown }) => useProjectArea(shown, true, false, false), { initialProps: { shown: true } });
+    const { result, rerender } = renderHook(({ shown }) => useProjectArea(shown, true, false, false, false), { initialProps: { shown: true } });
     act(() => result.current.projectOpened("key-a"));
     rerender({ shown: false });
     act(() => result.current.requestArea("key-a", "sessions"));
@@ -56,7 +56,7 @@ describe("useProjectArea", () => {
 
   it("keeps the saved area when agents are turned off and on again", () => {
     localStorage.setItem(LAST_AREAS_STORAGE_KEY, JSON.stringify({ "key-a": "sessions" }));
-    const { result, rerender } = renderHook(({ enabled }) => useProjectArea(true, enabled, false, false), {
+    const { result, rerender } = renderHook(({ enabled }) => useProjectArea(true, enabled, false, false, false), {
       initialProps: { enabled: true as boolean | null },
     });
     act(() => result.current.projectOpened("key-a"));
@@ -70,13 +70,13 @@ describe("useProjectArea", () => {
 
   it("keeps the area while the setting loads", () => {
     localStorage.setItem(LAST_AREAS_STORAGE_KEY, JSON.stringify({ "key-a": "sessions" }));
-    const { result } = renderHook(() => useProjectArea(true, null, false, false));
+    const { result } = renderHook(() => useProjectArea(true, null, false, false, false));
     act(() => result.current.projectOpened("key-a"));
     expect(result.current.area).toBe("sessions");
   });
 
   it("saves the Servers area while agents are off and the Dev Servers plugin is on", () => {
-    const { result } = renderHook(() => useProjectArea(true, false, true, false));
+    const { result } = renderHook(() => useProjectArea(true, false, true, false, false));
     act(() => result.current.projectOpened("key-a"));
     act(() => result.current.requestArea("key-a", "servers"));
     expect(result.current.area).toBe("servers");
@@ -84,15 +84,23 @@ describe("useProjectArea", () => {
   });
 
   it("saves the Pull Requests area while only the GitHub plugin is on", () => {
-    const { result } = renderHook(() => useProjectArea(true, false, false, true));
+    const { result } = renderHook(() => useProjectArea(true, false, false, true, false));
     act(() => result.current.projectOpened("key-a"));
     act(() => result.current.requestArea("key-a", "pulls"));
     expect(result.current.area).toBe("pulls");
     expect(loadLastAreas()).toEqual({ "key-a": "pulls" });
   });
 
-  it("saves nothing while agents and both plugins are off", () => {
-    const { result } = renderHook(() => useProjectArea(true, false, false, false));
+  it("saves the Git area while only the Git plugin is on", () => {
+    const { result } = renderHook(() => useProjectArea(true, false, false, false, true));
+    act(() => result.current.projectOpened("key-a"));
+    act(() => result.current.requestArea("key-a", "git"));
+    expect(result.current.area).toBe("git");
+    expect(loadLastAreas()).toEqual({ "key-a": "git" });
+  });
+
+  it("saves nothing while agents and every plugin are off", () => {
+    const { result } = renderHook(() => useProjectArea(true, false, false, false, false));
     act(() => result.current.projectOpened("key-a"));
     act(() => result.current.requestArea("key-a", "pulls"));
     expect(loadLastAreas()).toEqual({});

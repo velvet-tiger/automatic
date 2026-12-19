@@ -1,0 +1,177 @@
+import { describe, expect, it } from "vitest";
+import { branchesReply, logReply, statusReply } from "./fixtures";
+import { parseBranches, parseCommitDetail, parseGitFileDiff, parseGitStatus, parseLogPage, parseRemotes, parseStashes, parseTags } from "./gitTypes";
+import {
+  agoText,
+  branchText,
+  changeCount,
+  fetchedText,
+  filterArgs,
+  filterLabel,
+  filterOptions,
+  nearEnd,
+  operationText,
+  refsSignature,
+  trackText,
+  visibleRange,
+} from "./logic";
+import { changeGroups } from "./ChangesTab";
+import { byRemote } from "./RefTabs";
+import { countText, parentLabel, segmentPath } from "./HistoryTab";
+
+describe("git reply parsers", () => {
+  it("reads a status and refuses a malformed one", () => {
+    const status = parseGitStatus(statusReply({ operation: "merge", lastFetchSecs: 100 }))!;
+    expect(status.branch).toBe("main");
+    expect(status.operation).toBe("merge");
+    expect(status.staged[0]!.kind).toBe("added");
+    expect(parseGitStatus(null)).toBeNull();
+    expect(() => parseGitStatus(statusReply({ operation: "bisect" }))).toThrow("operation");
+    expect(() => parseGitStatus(statusReply({ staged: "x" }))).toThrow("not a list");
+    expect(() => parseGitStatus(statusReply({ ahead: -1 }))).toThrow("count");
+    expect(() => parseGitStatus([])).toThrow("not an object");
+  });
+
+  it("reads branches, history, details, diffs, remotes, stashes and tags", () => {
+    expect(parseBranches(branchesReply())!.local[1]!.sessionWorktree).toBe(true);
+    expect(parseLogPage(logReply())!.commits[1]!.parents).toHaveLength(2);
+    expect(() => parseLogPage({ commits: [{ hash: 1 }], hasMore: false, capped: false })).toThrow("hash");
+    const detail = parseCommitDetail({
+      hash: "a",
+      parents: [],
+      author: "A",
+      authorEmail: "a@x",
+      authorDate: "d",
+      committer: "A",
+      commitDate: "d",
+      message: "m",
+      files: [{ path: "p", kind: "renamed" }],
+      filesTruncated: false,
+    });
+    expect(detail!.files[0]!.kind).toBe("renamed");
+    expect(parseGitFileDiff({ path: "p", body: { type: "binary" } })!.body).toEqual({ type: "binary" });
+    expect(() => parseGitFileDiff({ path: "p", body: { type: "nope" } })).toThrow();
+    expect(parseRemotes([{ name: "origin", fetchUrl: "u", pushUrl: null, github: { owner: "o", name: "r" } }])![0]!.github).toEqual({ owner: "o", name: "r" });
+    expect(parseStashes([{ hash: "h", message: "m", branch: null, timestamp: "t", files: 2 }])![0]!.files).toBe(2);
+    expect(parseTags([{ name: "v1", annotated: true, target: "t", date: "d", subject: "s" }])![0]!.annotated).toBe(true);
+    expect(parseTags(null)).toBeNull();
+  });
+});
+
+describe("header and row wording", () => {
+  it("says how long ago in plain words", () => {
+    expect(agoText(5)).toBe("just now");
+    expect(agoText(60)).toBe("1 minute ago");
+    expect(agoText(4 * 60)).toBe("4 minutes ago");
+    expect(agoText(3 * 86400)).toBe("3 days ago");
+    expect(agoText(400 * 86400)).toBe("1 year ago");
+    expect(fetchedText(null, 0)).toBe("Never fetched");
+    expect(fetchedText(1000, 1000 * 1000 + 120_000)).toBe("Fetched 2 minutes ago");
+  });
+
+  it("names the branch, a detached HEAD, or no commits", () => {
+    const status = parseGitStatus(statusReply())!;
+    expect(branchText(status)).toBe("main");
+    expect(branchText({ ...status, branch: null })).toBe("Detached at 1111111");
+    expect(branchText({ ...status, branch: null, head: null })).toBe("No commits yet");
+  });
+
+  it("describes a branch's tracking state", () => {
+    expect(trackText({ upstream: null, upstreamGone: false, ahead: null, behind: null })).toBe("No upstream");
+    expect(trackText({ upstream: "origin/x", upstreamGone: true, ahead: null, behind: null })).toBe("origin/x · upstream gone");
+    expect(trackText({ upstream: "origin/x", upstreamGone: false, ahead: 0, behind: 0 })).toBe("origin/x · up to date");
+    expect(trackText({ upstream: "origin/x", upstreamGone: false, ahead: 2, behind: 3 })).toBe("origin/x · 2 to push · 3 to pull");
+    expect(operationText("cherryPick")).toBe("A cherry-pick is in progress. Finish or stop it in a terminal or your editor.");
+  });
+
+  it("counts each changed file once and groups the lists", () => {
+    const status = parseGitStatus(
+      statusReply({
+        staged: [{ path: "a", origPath: null, kind: "modified" }],
+        unstaged: [{ path: "a", origPath: null, kind: "modified" }],
+        conflicted: [{ path: "c", origPath: null, kind: "conflicted" }],
+      }),
+    )!;
+    expect(changeCount(status)).toBe(3);
+    const groups = changeGroups(status);
+    expect(groups.map((g) => g.heading)).toEqual(["Conflicts", "Staged", "Not staged"]);
+    expect(groups[2]!.rows.map((r) => `${r.source}:${r.entry.path}`)).toEqual(["unstaged:a", "untracked:notes.txt"]);
+    expect(changeGroups(parseGitStatus(statusReply({ staged: [], unstaged: [], untracked: [] }))!)).toEqual([]);
+  });
+
+  it("groups remote branches by remote", () => {
+    const remote = [
+      { name: "origin/a", fullRef: "refs/remotes/origin/a", remote: "origin", head: "h", date: "d" },
+      { name: "up/b", fullRef: "refs/remotes/up/b", remote: "up", head: "h", date: "d" },
+      { name: "origin/c", fullRef: "refs/remotes/origin/c", remote: "origin", head: "h", date: "d" },
+    ];
+    expect(byRemote(remote).map(([name, list]) => [name, list.length])).toEqual([
+      ["origin", 2],
+      ["up", 1],
+    ]);
+  });
+});
+
+describe("history filter", () => {
+  const branches = parseBranches(branchesReply());
+
+  it("offers all, current, then each branch", () => {
+    expect(filterOptions(branches).map((o) => o.value)).toEqual(["all", "current", "refs/heads/main", "refs/heads/session/1", "refs/remotes/origin/main"]);
+    expect(filterOptions(null).map((o) => o.value)).toEqual(["all", "current"]);
+  });
+
+  it("names the main branch a branch filter adds", () => {
+    expect(filterLabel("all", branches)).toBe("All branches");
+    expect(filterLabel("refs/heads/session/1", branches)).toBe("session/1 and main");
+    expect(filterLabel("refs/heads/main", branches)).toBe("main");
+    expect(filterLabel("refs/remotes/origin/main", branches)).toBe("origin/main and main");
+  });
+
+  it("turns a filter into git_log arguments", () => {
+    expect(filterArgs("all")).toEqual({ scope: "all", branch: null });
+    expect(filterArgs("current")).toEqual({ scope: "current", branch: null });
+    expect(filterArgs("refs/heads/x")).toEqual({ scope: "branch", branch: "refs/heads/x" });
+  });
+
+  it("changes the refs signature only when a ref moves", () => {
+    const status = parseGitStatus(statusReply());
+    const a = refsSignature(status, branches);
+    expect(refsSignature(status, parseBranches(branchesReply()))).toBe(a);
+    const moved = parseBranches(branchesReply())!;
+    moved.local[0]!.head = "9".repeat(40);
+    expect(refsSignature(status, moved)).not.toBe(a);
+  });
+
+  it("explains how many commits show", () => {
+    expect(countText({ commits: [], hasMore: true, capped: false, loading: false }, false)).toBe("Showing 0 · loads more as you scroll");
+    expect(countText({ commits: [], hasMore: false, capped: true, loading: false }, true)).toBe(
+      "Showing 0 · older commits are not shown · tree hidden while finding",
+    );
+  });
+
+  it("names a parent by its branch when one points at it", () => {
+    const commits = parseLogPage(logReply())!.commits;
+    expect(parentLabel(commits[0]!.hash, commits)).toBe("2222222 (session/1)");
+    expect(parentLabel(commits[2]!.hash, commits)).toBe("4444444");
+  });
+});
+
+describe("windowing", () => {
+  it("draws only the rows on screen, with some to spare", () => {
+    expect(visibleRange(0, 280, 28, 1000, 5)).toEqual({ start: 0, end: 16 });
+    expect(visibleRange(2800, 280, 28, 1000, 5)).toEqual({ start: 95, end: 116 });
+    expect(visibleRange(1_000_000, 280, 28, 50, 5)).toEqual({ start: 50, end: 50 });
+    expect(visibleRange(0, 280, 28, 0)).toEqual({ start: 0, end: 0 });
+  });
+
+  it("asks for the next page near the end", () => {
+    expect(nearEnd(90, 100)).toBe(true);
+    expect(nearEnd(50, 100)).toBe(false);
+    expect(nearEnd(0, 0)).toBe(false);
+  });
+
+  it("draws straight lines in one lane and curves between lanes", () => {
+    expect(segmentPath({ from: 0, to: 0, color: 0 }, "top", 28)).toBe("M 10 0 L 10 14");
+    expect(segmentPath({ from: 1, to: 0, color: 0 }, "bottom", 28)).toBe("M 24 14 C 24 28, 10 14, 10 28");
+  });
+});
