@@ -351,12 +351,14 @@ pub struct LiveRun {
     pub waiting_on_user: Option<Instant>,
     /// The user was told the run waits for them.
     pub escalated: bool,
+    /// The run called `orch_end_run`: it ends once its turn ends.
+    pub end_requested: bool,
 }
 
 impl LiveRun {
     /// A run that has just started at `now`, with its first message sent.
     pub fn new(run_id: String, now: Instant) -> Self {
-        Self { run_id, started: now, last_active: now, busy: true, context: None, waiting_on_user: None, escalated: false }
+        Self { run_id, started: now, last_active: now, busy: true, context: None, waiting_on_user: None, escalated: false, end_requested: false }
     }
 }
 
@@ -391,6 +393,9 @@ pub fn rotation_due(run: &LiveRun, now: Instant, limits: &RotationLimits) -> Opt
             return Some("still busy after 2 hours");
         }
         return None;
+    }
+    if run.end_requested {
+        return Some("it said its work was done");
     }
     if now.duration_since(run.last_active) >= limits.idle {
         return Some("idle for 15 minutes");
@@ -444,6 +449,15 @@ Keep one topic per note. Never write times or dates into a note, because Automat
 If a note disagrees with the Work section or the policy, trust those, and fix or remove the note. \
 Notes the user wrote are the user's: do not change them. Call orch_escalate to suggest a change.";
 
+/// When a run ends itself. Part of the fixed run text, so every
+/// orchestrator follows it whatever its playbook says.
+pub const END_RUN_RULE: &str = "\
+When the work you were given is finished, archive every worker you started, then call orch_end_run and stop. \
+It is refused while any worker you started is not archived. \
+Do not call it only because one wake had nothing to do. \
+Automatic ends this run when your turn ends, and the next event starts a fresh run. \
+It does not pause the orchestrator.";
+
 /// A new run's first message: the playbook, how runs work, the scope, the
 /// rendered ledger and the new events.
 /// `handled_to` is the ledger's cursor: the newest event an earlier run was
@@ -468,6 +482,7 @@ pub fn first_message(
          {escalate}\n\
          {notes}\n\
          {archive}\n\
+         {end_run}\n\
          {rule}\n\n\
          ## Projects in scope\n{scope}\n## Ledger\n{handled}{ledger}\n\n## New events\n{events}",
         playbook = orchestrator.playbook,
@@ -477,6 +492,7 @@ pub fn first_message(
         escalate = ESCALATE_RULE,
         notes = NOTE_RULE,
         archive = ARCHIVE_RULE,
+        end_run = END_RUN_RULE,
         handled = handled,
         ledger = fence("ledger", ledger),
         events = render_events(events),
@@ -541,6 +557,9 @@ pub enum Input {
     RunNow { orchestrator_id: String, at: String },
     /// Pause or delete: end the live run and drop waiting events.
     Stop { orchestrator_id: String },
+    /// Run `run_id` called `orch_end_run`. It ends once its turn ends, and
+    /// the next event starts a fresh run. The orchestrator keeps running.
+    EndRun { orchestrator_id: String, run_id: String },
     /// The engine moved a worker's work to a new stage.
     Stage(StageMove),
     /// Orchestrator `from` sent orchestrator `to` a message with
@@ -735,8 +754,19 @@ impl Router {
                 self.states.entry(orchestrator_id).or_default().batch.push(event, now, true);
             }
             Input::Stop { orchestrator_id } => self.stop(&orchestrator_id),
+            Input::EndRun { orchestrator_id, run_id } => self.take_end_run(&orchestrator_id, &run_id),
             Input::Stage(moved) => self.take_stage(moved, now),
             Input::Orchestrator { from, from_name, to, text, at } => self.take_message(from, from_name, to, text, at, now),
+        }
+    }
+
+    /// Mark run `run_id` of orchestrator `id` to end once its turn ends.
+    /// A run that has already ended, or been replaced, is left alone, so a
+    /// late request cannot end the run that took its place.
+    fn take_end_run(&mut self, id: &str, run_id: &str) {
+        let run = self.states.get_mut(id).and_then(|s| s.run.as_mut()).filter(|r| r.run_id == run_id);
+        if let Some(run) = run {
+            run.end_requested = true;
         }
     }
 
@@ -1289,6 +1319,10 @@ mod tests {
         assert_eq!(rotation_due(&full, t0, &limits), Some("used half its context window"));
         let busy = LiveRun { busy: true, ..full };
         assert_eq!(rotation_due(&busy, t0 + limits.age, &limits), None, "a busy run finishes its turn");
+        let ending = LiveRun { end_requested: true, ..run.clone() };
+        assert_eq!(rotation_due(&ending, t0, &limits), Some("it said its work was done"));
+        let ending_busy = LiveRun { busy: true, ..ending };
+        assert_eq!(rotation_due(&ending_busy, t0, &limits), None, "it ends once its turn ends");
     }
 
     #[test]
@@ -1414,6 +1448,7 @@ mod tests {
         assert!(second.first_message.contains("- db (by an orchestrator run, updated t): Postgres everywhere"), "{}", second.first_message);
         assert!(second.first_message.contains(NOTE_RULE), "{}", second.first_message);
         assert!(second.first_message.contains(ARCHIVE_RULE), "{}", second.first_message);
+        assert!(second.first_message.contains(END_RUN_RULE), "{}", second.first_message);
         assert!(second.first_message.contains("Now: "), "{}", second.first_message);
         assert!(second.first_message.contains("question r3"));
         assert_eq!(f.ledgers.read(ORCH).unwrap().cursors.events_handled, 3);
@@ -2039,6 +2074,32 @@ mod tests {
         assert!(grants.lookup(&run.access.token).is_none());
         router.tick(t0 + Duration::from_secs(200)).await;
         assert_eq!(f.control.runs.lock().unwrap().len(), 1, "no new run while it is off");
+    }
+
+    #[tokio::test]
+    async fn a_run_that_asks_to_end_ends_after_its_turn_and_the_next_event_starts_a_fresh_one() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Triage);
+        let (mut router, _grants) = router(&f);
+        let t0 = Instant::now();
+        router.take(question_input("r1"), t0);
+        router.tick(t0 + Duration::from_secs(31)).await;
+        let run_id = f.control.runs.lock().unwrap()[0].run_id.clone();
+        // A late request from another run is ignored.
+        router.take(Input::EndRun { orchestrator_id: ORCH.into(), run_id: "old-run".into() }, t0 + Duration::from_secs(32));
+        router.take(Input::EndRun { orchestrator_id: ORCH.into(), run_id: run_id.clone() }, t0 + Duration::from_secs(33));
+        router.tick(t0 + Duration::from_secs(34)).await;
+        assert!(router.live_run(ORCH).is_some(), "the turn that asked finishes first");
+        router.take(Input::Run { run_id: run_id.clone(), signal: RunSignal::TurnEnded }, t0 + Duration::from_secs(35));
+        router.tick(t0 + Duration::from_secs(36)).await;
+        tokio::task::yield_now().await;
+        assert!(router.live_run(ORCH).is_none());
+        assert_eq!(f.control.stopped_runs.lock().unwrap().len(), 1);
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        assert!(ledger.decisions.iter().any(|d| d.tool == "run" && d.reason == "it said its work was done"), "{:?}", ledger.decisions);
+        assert!(!f.records.load(ORCH).unwrap().paused, "ending a run never pauses");
+        router.take(question_input("r2"), t0 + Duration::from_secs(40));
+        router.tick(t0 + Duration::from_secs(80)).await;
+        assert_eq!(f.control.runs.lock().unwrap().len(), 2, "the next event starts a fresh run");
     }
 
     #[tokio::test]

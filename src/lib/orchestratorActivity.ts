@@ -49,6 +49,7 @@ export const DECISION_LABEL: Record<string, string> = {
   user_note: "You changed a note",
   orch_escalate: "Asked for you",
   orch_resolve: "Cleared a question",
+  orch_end_run: "Ended its run",
   orch_run_checks: "Ran checks",
   orch_merge: "Merged",
   orch_hold: "Put a session on hold",
@@ -94,6 +95,9 @@ export type ActivityKind = "refused" | "failed" | "asked" | "done" | "note" | "r
 /** Tools that log the orchestrator's own lifecycle, not its work. */
 const ROUTINE_TOOLS = new Set(["run", "pause", "resume"]);
 
+/** A run ending itself is routine, unless it was refused because workers were still open. */
+const END_RUN_TOOL = "orch_end_run";
+
 /** Tools that change a note: the orchestrator's, or the user's by hand. Their target is the note's key. */
 const NOTE_TOOLS = new Set(["orch_note", "user_note"]);
 
@@ -129,6 +133,7 @@ export function activityKind(d: Decision): ActivityKind {
   const outcome = d.outcome.trim().toLowerCase();
   if (isRunFailure(d)) return "failed";
   if (ROUTINE_TOOLS.has(d.tool)) return "routine";
+  if (d.tool === END_RUN_TOOL) return outcome.startsWith("refused") ? "refused" : "routine";
   if (d.tool === "engine") return ENGINE_ASKED.some((p) => outcome.startsWith(p)) ? "asked" : "other";
   if (outcome.startsWith("refused")) return "refused";
   // orch_run_checks logs a failed check run as "failed", and an error as "failed: …".
@@ -148,6 +153,7 @@ const TRIED_LABEL: Record<string, string> = {
   orch_note: "Tried to keep a note",
   orch_escalate: "Tried to ask for you",
   orch_resolve: "Tried to clear a question",
+  orch_end_run: "Tried to end its run",
   orch_run_checks: "Tried to run checks",
   orch_merge: "Tried to merge",
   orch_hold: "Tried to put a session on hold",

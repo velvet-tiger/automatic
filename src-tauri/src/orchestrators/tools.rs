@@ -14,6 +14,7 @@
 //! - `orch_note` and `orch_escalate`: keyed, so a repeat replaces or updates.
 //! - `orch_message`: each call carries a client id; a repeat id sends nothing.
 //! - `orch_resolve`: removing an item that is gone does nothing.
+//! - `orch_end_run`: a repeat marks the same run again.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -82,6 +83,8 @@ pub struct Toolbox {
     stage_sink: StageSink,
     /// Hears each message one orchestrator sends another, for the router.
     message_sink: MessageSink,
+    /// Hears each run that asks to end, for the router.
+    end_run_sink: EndRunSink,
     pause_locks: PauseLocks,
     /// Calls that timed out and still run, by orchestrator id and tool.
     /// See [`OrchestratorMcp::limited`].
@@ -108,6 +111,9 @@ pub struct PeerMessage {
 
 /// Hears a message for another orchestrator.
 pub type MessageSink = Arc<dyn Fn(PeerMessage) + Send + Sync>;
+
+/// Hears a run that asked to end with `orch_end_run`, for the router.
+pub type EndRunSink = Arc<dyn Fn(Grant) + Send + Sync>;
 
 /// The unit of work `worker` counts in for `orchestrator_id`'s
 /// `max_live_workers`, named by an id. A review shares its author's unit
@@ -466,6 +472,7 @@ impl Toolbox {
         on_change: Arc<dyn Fn(&str) + Send + Sync>,
         stage_sink: StageSink,
         message_sink: MessageSink,
+        end_run_sink: EndRunSink,
     ) -> Self {
         let engine = Arc::new(Engine::new(Arc::clone(&control), records.clone(), ledgers.clone(), work, Arc::clone(&on_change)));
         Self {
@@ -478,6 +485,7 @@ impl Toolbox {
             engine,
             stage_sink,
             message_sink,
+            end_run_sink,
             pause_locks: PauseLocks::default(),
             timed_out: Default::default(),
         }
@@ -1916,6 +1924,61 @@ impl Toolbox {
     }
 }
 
+impl Toolbox {
+    /// `orch_end_run`: ask Automatic to end the calling run once its turn
+    /// ends. The orchestrator stays unpaused, and its next event starts a
+    /// fresh run. Logged, so the user sees why the run ended early. Allowed
+    /// while paused: a paused orchestrator's run is ending anyway.
+    ///
+    /// Refused while any worker this orchestrator started is not archived,
+    /// so an ended run always means its child sessions are closed. The
+    /// refusal names them, so the run can finish or archive them.
+    pub fn end_run(&self, grant: &Grant, params: EndRunParams) -> Result<String, String> {
+        one_line("reason", &params.reason)?;
+        let scope = self.scope(grant)?;
+        let me = scope.orchestrator.id.clone();
+        let open = open_workers(&me, &self.control.workers()?);
+        if !open.is_empty() {
+            let outcome = format!("refused: {} worker(s) not archived", open.len());
+            self.decide(&me, "orch_end_run", None, &params.reason, &outcome, |_| {})?;
+            return Err(format!(
+                "Refused: these workers you started are not archived: {}. \
+                 Finish each one, or archive it with orch_archive once you no longer need it, then call orch_end_run again. \
+                 Do not archive a worker that is still working, or one the user is still dealing with.",
+                open.join(", ")
+            ));
+        }
+        self.decide(&scope.orchestrator.id, "orch_end_run", None, &params.reason, "asked to end the run", |_| {})?;
+        (self.end_run_sink)(grant.clone());
+        Ok("Automatic ends this run when your turn ends. Finish your reply now and call no more tools. \
+            The next event starts a fresh run, which reads the ledger."
+            .into())
+    }
+}
+
+/// The workers orchestrator `id` started that are not archived, each as
+/// its id with its title, for an `orch_end_run` refusal. At most
+/// [`LISTED_OPEN_WORKERS`] are named; the rest are counted.
+fn open_workers(id: &str, workers: &[WorkerInfo]) -> Vec<String> {
+    let open: Vec<&WorkerInfo> = workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(id) && !w.archived).collect();
+    let mut named: Vec<String> = open
+        .iter()
+        .take(LISTED_OPEN_WORKERS)
+        .map(|w| match w.title.as_deref() {
+            // Debug quoting escapes quotes and line breaks in a title the worker set.
+            Some(title) => format!("{} ({:?})", w.id, title.chars().take(TITLE_CHARS).collect::<String>()),
+            None => w.id.clone(),
+        })
+        .collect();
+    if open.len() > LISTED_OPEN_WORKERS {
+        named.push(format!("and {} more", open.len() - LISTED_OPEN_WORKERS));
+    }
+    named
+}
+
+/// The most open workers an `orch_end_run` refusal names.
+const LISTED_OPEN_WORKERS: usize = 10;
+
 /// What an acting tool says when `orchestrator` is paused: who paused it
 /// and since when, so the run does not retry or guess why.
 pub(crate) fn paused_refusal(orchestrator: &Orchestrator) -> String {
@@ -2634,6 +2697,12 @@ pub struct ResolveParams {
     pub reason: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct EndRunParams {
+    /// Why the run is done, in one line, for the decision log.
+    pub reason: String,
+}
+
 // ── The MCP handler ─────────────────────────────────────────────────────
 
 /// How long each tool call may take before the run hears that it timed
@@ -2988,6 +3057,17 @@ impl OrchestratorMcp {
         let call = grant.clone();
         self.limited(&grant, "orch_resolve", off_thread(&self.toolbox, move |t| t.resolve(&call, params.0))).await
     }
+
+    #[tool(name = "orch_end_run", description = "End this run once your current turn ends, when the work you were given is finished. Refused while any worker you started is not archived: finish or archive each one first. It does not pause the orchestrator: the next event starts a fresh run, which reads the ledger. Do not call it only because one wake had nothing to do. Call no more tools after it.")]
+    async fn orch_end_run(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        params: Parameters<EndRunParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let grant = grant_of(&parts)?;
+        let call = grant.clone();
+        self.limited(&grant, "orch_end_run", off_thread(&self.toolbox, move |t| t.end_run(&call, params.0))).await
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -3320,6 +3400,8 @@ pub(crate) mod tests {
         pub grant: Grant,
         /// Messages the toolbox passed on for other orchestrators.
         pub messages: Arc<Mutex<Vec<PeerMessage>>>,
+        /// Runs that asked to end, passed on for the router.
+        pub end_runs: Arc<Mutex<Vec<Grant>>>,
     }
 
     pub fn fixture_with(control: FakeControl, preset: Preset) -> Fixture {
@@ -3348,9 +3430,12 @@ pub(crate) mod tests {
         let messages: Arc<Mutex<Vec<PeerMessage>>> = Arc::default();
         let heard = Arc::clone(&messages);
         let sink: MessageSink = Arc::new(move |m| heard.lock().unwrap().push(m));
-        let toolbox = Arc::new(Toolbox::new(control.clone(), records.clone(), ledgers.clone(), work, clock, Arc::new(|_: &str| {}), Arc::new(|_| {}), sink));
+        let end_runs: Arc<Mutex<Vec<Grant>>> = Arc::default();
+        let ended = Arc::clone(&end_runs);
+        let end_sink: EndRunSink = Arc::new(move |g| ended.lock().unwrap().push(g));
+        let toolbox = Arc::new(Toolbox::new(control.clone(), records.clone(), ledgers.clone(), work, clock, Arc::new(|_: &str| {}), Arc::new(|_| {}), sink, end_sink));
         let grant = Grant { orchestrator_id: ORCH.into(), run_id: "run-1".into() };
-        Fixture { _dir: dir, control, records, ledgers, toolbox, grant, messages }
+        Fixture { _dir: dir, control, records, ledgers, toolbox, grant, messages, end_runs }
     }
 
     fn fixture(preset: Preset) -> Fixture {
@@ -4096,6 +4181,55 @@ pub(crate) mod tests {
         let hidden = f.toolbox.note(&f.grant, note("ok\u{202E}")).unwrap_err();
         assert!(hidden.contains("`reason` must be one line"), "{}", hidden);
         assert!(f.ledgers.read(ORCH).unwrap().notes.is_empty(), "a refused reason writes nothing");
+    }
+
+    #[test]
+    fn end_run_logs_and_passes_the_run_on_even_while_paused() {
+        let f = fixture(Preset::Custom);
+        // Another orchestrator's worker, the user's own session and an archived worker do not count.
+        f.control.workers.lock().unwrap().push(WorkerInfo { orchestrator_id: Some("other".into()), ..worker("theirs", "p") });
+        f.control.workers.lock().unwrap().push(worker("users", "p"));
+        f.control.workers.lock().unwrap().push(WorkerInfo { archived: true, running: false, ..my_worker("done", "p") });
+        let reply = f.toolbox.end_run(&f.grant, EndRunParams { reason: "Sync finished".into() }).unwrap();
+        assert!(reply.contains("ends this run"), "{}", reply);
+        assert_eq!(*f.end_runs.lock().unwrap(), vec![f.grant.clone()]);
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        let d = ledger.decisions.iter().find(|d| d.tool == "orch_end_run").expect("logged");
+        assert_eq!((d.reason.as_str(), d.outcome.as_str()), ("Sync finished", "asked to end the run"));
+        assert!(!f.records.load(ORCH).unwrap().paused, "ending a run never pauses");
+
+        f.records.update(ORCH, |o| o.paused = true).unwrap();
+        f.toolbox.end_run(&f.grant, EndRunParams { reason: "Done".into() }).unwrap();
+        assert_eq!(f.end_runs.lock().unwrap().len(), 2);
+
+        let err = f.toolbox.end_run(&f.grant, EndRunParams { reason: "two\nlines".into() }).unwrap_err();
+        assert!(err.contains("one line"), "{}", err);
+        assert_eq!(f.end_runs.lock().unwrap().len(), 2, "a refused reason passes nothing on");
+    }
+
+    #[test]
+    fn end_run_is_refused_while_a_worker_it_started_is_not_archived() {
+        let f = fixture(Preset::Custom);
+        // Idle and not running still counts: only archiving closes a worker.
+        f.control.workers.lock().unwrap().push(WorkerInfo { running: false, activity: None, ..my_worker("w1", "p") });
+        let err = f.toolbox.end_run(&f.grant, EndRunParams { reason: "Done".into() }).unwrap_err();
+        assert!(err.starts_with("Refused:") && err.contains("w1 (\"Fix the build\")") && err.contains("orch_archive"), "{}", err);
+        assert!(f.end_runs.lock().unwrap().is_empty(), "the run is not ended");
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        let d = ledger.decisions.iter().find(|d| d.tool == "orch_end_run").expect("logged");
+        assert_eq!(d.outcome, "refused: 1 worker(s) not archived");
+
+        f.control.workers.lock().unwrap()[0].archived = true;
+        f.toolbox.end_run(&f.grant, EndRunParams { reason: "Done".into() }).unwrap();
+        assert_eq!(f.end_runs.lock().unwrap().len(), 1, "allowed once it is archived");
+    }
+
+    #[test]
+    fn end_run_refusal_names_at_most_ten_workers() {
+        let workers: Vec<WorkerInfo> = (0..12).map(|i| my_worker(&format!("w{}", i), "p")).collect();
+        let named = open_workers(ORCH, &workers);
+        assert_eq!(named.len(), 11);
+        assert_eq!(named.last().unwrap(), "and 2 more");
     }
 
     #[test]

@@ -46,6 +46,7 @@ describe("decisionLabel", () => {
   it("words unknown tools as they are, and names orch_resolve", () => {
     expect(decisionLabel(d("04:00", "orch_future", "o"))).toBe("orch_future");
     expect(decisionLabel(d("04:00", "orch_resolve", "resolved"))).toBe("Cleared a question");
+    expect(decisionLabel(d("04:00", "orch_end_run", "asked to end the run"))).toBe("Ended its run");
   });
 });
 
@@ -133,6 +134,8 @@ describe("activityKind", () => {
     expect(activityKind(d("04:00", "orch_merge", "refused by merge.when.checks"))).toBe("refused");
     expect(activityKind(d("04:00", "orch_merge", "refused: conflicts"))).toBe("refused");
     expect(activityKind(d("04:00", "orch_escalate", "escalated"))).toBe("asked");
+    expect(activityKind(d("04:00", "orch_end_run", "asked to end the run"))).toBe("routine");
+    expect(activityKind(d("04:00", "orch_end_run", "refused: 2 worker(s) not archived"))).toBe("refused");
     expect(activityKind(d("04:00", "orch_run_checks", "asked the user to approve"))).toBe("asked");
     expect(activityKind(d("04:00", "orch_start_session", "started"))).toBe("done");
     expect(activityKind(d("04:00", "orch_merge", "Merged VEL-671 into main"))).toBe("done");
