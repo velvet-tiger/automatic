@@ -12,7 +12,7 @@ function routes(over: Record<string, unknown> = {}) {
     git_log: logReply(),
     git_commit_detail: (args: InvokeArgs) => detailReply(String(args?.hash)),
     git_file_diff: (args: InvokeArgs) => ({ ...textDiff, path: String(args?.path) }),
-    git_remotes: [{ name: "origin", fetchUrl: "git@github.com:o/r.git", pushUrl: null, github: { owner: "o", name: "r" }, local: false }],
+    git_remotes: [{ name: "origin", fetchUrl: "git@github.com:o/r.git", pushUrl: null, github: { owner: "o", name: "r" }, pushBlock: null }],
     git_stashes: [{ hash: H1, message: "WIP before rebase", branch: "main", timestamp: "2026-12-01T10:00:00Z", files: 3 }],
     git_tags: [{ name: "v1", annotated: true, target: H1, date: "2026-12-01T10:00:00Z", subject: "Release one" }],
     ...over,
@@ -56,9 +56,9 @@ describe("GitArea", () => {
   });
 
   it("names an operation in progress", async () => {
-    routes({ git_status: statusReply({ operation: "rebase" }) });
+    routes({ git_status: statusReply({ operation: "rebase" }), git_operation: () => Promise.reject(new Error("no access")) });
     render(<GitArea projectKey="key-a" />);
-    expect(await screen.findByText("A rebase is in progress. Finish or stop it in a terminal or your editor.")).toBeInTheDocument();
+    expect(await screen.findByText("A rebase is in progress. Automatic could not read it: no access")).toBeInTheDocument();
   });
 
   it("lists changes and shows the diff of the chosen file", async () => {

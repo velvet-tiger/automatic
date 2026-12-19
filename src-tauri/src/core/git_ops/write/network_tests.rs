@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::network::{FetchTarget, PullOutcome, PushOutcome, PushPolicy, PushRequest};
+use super::network::{FetchTarget, PullMode, PullOutcome, PushOutcome, PushPolicy, PushRequest};
 
 /// Tests push to bare repositories in temporary folders, which the app refuses.
 const LOCAL: PushPolicy = PushPolicy::AllowLocal;
@@ -28,13 +28,13 @@ impl ProgressSink for Seen {
     }
 }
 
-fn quiet() -> Arc<dyn ProgressSink> {
+pub(super) fn quiet() -> Arc<dyn ProgressSink> {
     Arc::new(Seen::default())
 }
 
 /// The app repository with a bare `origin` it has pushed `main` to, as a
 /// plain path. Returns the temp dir, the app and the bare repository.
-fn with_origin() -> (tempfile::TempDir, PathBuf, PathBuf) {
+pub(super) fn with_origin() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let (tmp, root) = repo();
     let bare = bare_beside(&root, "origin.git");
     git(&root, &["remote", "add", "origin", bare.to_str().unwrap()]);
@@ -53,7 +53,7 @@ fn bare_beside(root: &Path, name: &str) -> PathBuf {
 }
 
 /// Another clone of `bare`, with its own identity, as a second developer.
-fn other_clone(bare: &Path, name: &str) -> PathBuf {
+pub(super) fn other_clone(bare: &Path, name: &str) -> PathBuf {
     let dir = bare.parent().unwrap().join(name);
     git(
         bare.parent().unwrap(),
@@ -72,7 +72,7 @@ fn other_clone(bare: &Path, name: &str) -> PathBuf {
 }
 
 /// The commit `rev` names in `dir`, or `None`.
-fn rev(dir: &Path, rev: &str) -> Option<String> {
+pub(super) fn rev(dir: &Path, rev: &str) -> Option<String> {
     let out = Command::new("git")
         .args(["rev-parse", "--verify", "--quiet", rev])
         .current_dir(dir)
@@ -131,14 +131,14 @@ fn pull_fast_forwards_and_refuses_anything_else() {
     let repo = open(&root);
 
     assert_eq!(
-        trusted(&repo).pull(&quiet()).unwrap(),
+        trusted(&repo).pull(PullMode::FastForward, &quiet()).unwrap(),
         PullOutcome::UpToDate
     );
 
     let theirs = commit_file(&other, "b.txt", "b\n");
     git(&other, &["push", "-q", "origin", "main"]);
     let before = rev(&root, "HEAD").unwrap();
-    match trusted(&repo).pull(&quiet()).unwrap() {
+    match trusted(&repo).pull(PullMode::FastForward, &quiet()).unwrap() {
         PullOutcome::Updated { from, to, commits } => {
             assert_eq!((from, to.clone(), commits), (before, theirs.clone(), 1));
         }
@@ -152,7 +152,7 @@ fn pull_fast_forwards_and_refuses_anything_else() {
     git(&other, &["push", "-q", "origin", "main"]);
     let mine = commit_file(&root, "d.txt", "d\n");
     assert_eq!(
-        trusted(&repo).pull(&quiet()).unwrap(),
+        trusted(&repo).pull(PullMode::FastForward, &quiet()).unwrap(),
         PullOutcome::Diverged {
             upstream: "origin/main".into(),
             ahead: 1,
@@ -176,7 +176,7 @@ fn a_pull_that_would_overwrite_uncommitted_changes_stops_with_their_names() {
     let head = rev(&root, "HEAD").unwrap();
 
     let repo = open(&root);
-    let err = trusted(&repo).pull(&quiet()).unwrap_err();
+    let err = trusted(&repo).pull(PullMode::FastForward, &quiet()).unwrap_err();
     assert!(
         err.starts_with("Pull stopped before changing anything"),
         "{err}"
@@ -1121,7 +1121,7 @@ fn a_fetch_refspec_that_writes_local_branches_is_refused() {
     git(&root, &["switch", "-q", "main"]);
     git(&root, &["branch", "--set-upstream-to=origin/main"]);
     assert!(trusted(&repo)
-        .pull(&quiet())
+        .pull(PullMode::FastForward, &quiet())
         .unwrap_err()
         .contains("could overwrite"));
     assert_eq!(rev(&root, "refs/heads/work").unwrap(), mine);
@@ -1146,10 +1146,10 @@ fn pull_refuses_an_upstream_that_names_no_remote() {
         &root,
         &["config", "branch.main.remote", "../other-place.git"],
     );
-    assert!(trusted(&repo).pull(&quiet()).is_err());
+    assert!(trusted(&repo).pull(PullMode::FastForward, &quiet()).is_err());
     // So is a name this repository does not define.
     git(&root, &["config", "branch.main.remote", "elsewhere"]);
-    let err = trusted(&repo).pull(&quiet()).unwrap_err();
+    let err = trusted(&repo).pull(PullMode::FastForward, &quiet()).unwrap_err();
     assert!(
         err.contains("not one of this repository's remotes"),
         "{err}"
@@ -1285,9 +1285,11 @@ fn a_remote_with_a_multibyte_path_reads_without_a_panic_and_counts_as_local() {
     let scan = repo.trust_scan().unwrap();
     assert!(scan.local_remotes.iter().any(|r| r.name == "jp"));
     let remotes = repo.remotes().unwrap();
-    assert!(remotes.iter().find(|r| r.name == "jp").unwrap().local);
-    assert!(
-        remotes.iter().find(|r| r.name == "origin").unwrap().local,
+    let local = Some(crate::core::git_ops::remotes::PushBlock::LocalFolder);
+    assert_eq!(remotes.iter().find(|r| r.name == "jp").unwrap().push_block, local);
+    assert_eq!(
+        remotes.iter().find(|r| r.name == "origin").unwrap().push_block,
+        local,
         "a plain path"
     );
 }
@@ -1302,7 +1304,11 @@ fn status_names_the_push_remote_and_whether_the_upstream_has_the_same_name() {
     let status = repo.status().unwrap();
     assert!(status.upstream_same_name);
     assert_eq!(status.push_remote.as_deref(), Some("origin"));
-    assert!(status.push_remote_local, "origin is a folder here");
+    assert_eq!(
+        status.push_block,
+        Some(crate::core::git_ops::remotes::PushBlock::LocalFolder),
+        "origin is a folder here"
+    );
     // A nested remote branch with the same last part is not the same name.
     git(&root, &["switch", "-q", "-c", "feature"]);
     git(&root, &["config", "branch.feature.remote", "origin"]);
@@ -1321,5 +1327,5 @@ fn status_names_the_push_remote_and_whether_the_upstream_has_the_same_name() {
             "https://example.invalid/r.git",
         ],
     );
-    assert!(!open(&root).status().unwrap().push_remote_local);
+    assert_eq!(open(&root).status().unwrap().push_block, None);
 }

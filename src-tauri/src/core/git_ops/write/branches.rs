@@ -73,14 +73,14 @@ impl SwitchChanges {
 /// The name of a local branch that exists: one [`check_branch_ref`] takes
 /// as `refs/heads/<name>`. Looser than [`check_new_branch`], so a branch
 /// made elsewhere with an unusual name can still be used.
-fn check_existing_branch(name: &str) -> Result<(), String> {
+pub(crate) fn check_existing_branch(name: &str) -> Result<(), String> {
     check_branch_ref(&format!("refs/heads/{name}"))
         .map_err(|_| format!("'{}' is not a branch name Automatic will use", name))
 }
 
 impl GitRepo {
     /// The worktree `branch` is checked out in, when it is not this folder.
-    fn branch_worktree(&self, branch: &str) -> Result<Option<String>, String> {
+    pub(crate) fn branch_worktree(&self, branch: &str) -> Result<Option<String>, String> {
         Ok(self
             .branches()?
             .local

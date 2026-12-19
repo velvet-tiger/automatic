@@ -541,9 +541,24 @@ pub(crate) fn trusted_network_command_without_hooks(
     config: &RepoConfig,
     extra: &[(String, String)],
 ) -> Result<Command, String> {
-    let mut settings = no_hook_settings(git, config)?;
+    let mut settings = trusted_no_hook_settings(git, config)?;
     settings.extend(extra.iter().cloned());
     Ok(trusted_network_command(git, dir, &settings))
+}
+
+/// [`no_hook_settings`] for a folder the user trusted: every hook off, but
+/// commit signing left as the user set it. A merge, rebase, cherry-pick or
+/// revert in the Git area then signs its commits as the user's terminal
+/// would. The signing program comes from the user's config or from the
+/// repository's, which is in the trust fingerprint. A tree write cannot
+/// change either: the repository's config lives in the git folder, and the
+/// Git area refuses those operations when that config includes another
+/// file, which could sit in the working tree
+/// (`git_ops::operation::includes_refusal`).
+fn trusted_no_hook_settings(git: &GitInstall, config: &RepoConfig) -> Result<Vec<(String, String)>, String> {
+    let mut settings = no_hook_settings(git, config)?;
+    settings.retain(|(key, _)| key != "commit.gpgSign");
+    Ok(settings)
 }
 
 /// git with the caller cut off, no editor and no terminal prompt: what
@@ -577,8 +592,8 @@ fn set_config_entries(command: &mut Command, extra: &[(String, String)]) {
 /// [`trusted_write_command`] with every hook turned off, as
 /// [`commit_command`] turns them off: `core.hooksPath` points at a file,
 /// and every hook event and each config-based hook `config` names is
-/// disabled. The settings go in `GIT_CONFIG_*` entries, so a hook name
-/// holding `=` cannot escape. For writes that change the working tree
+/// disabled. Signing stays on ([`trusted_no_hook_settings`]). The settings
+/// go in `GIT_CONFIG_*` entries, so a hook name holding `=` cannot escape. For writes that change the working tree
 /// (`git_ops::write`), which could replace a hook file in the tree and then
 /// run it. Check the git first with [`check_git_commits`].
 pub(crate) fn trusted_write_command_without_hooks(
@@ -587,7 +602,7 @@ pub(crate) fn trusted_write_command_without_hooks(
     config: &RepoConfig,
     extra: &[(String, String)],
 ) -> Result<Command, String> {
-    let mut settings = no_hook_settings(git, config)?;
+    let mut settings = trusted_no_hook_settings(git, config)?;
     settings.extend(extra.iter().cloned());
     Ok(trusted_write_command(git, dir, &settings))
 }
@@ -1397,6 +1412,20 @@ fn shell_quote(path: &Path) -> String {
 
 #[cfg(test)]
 impl GitInstall {
+    /// The git program this install runs.
+    pub(crate) fn path_for_tests(&self) -> &Path {
+        &self.path
+    }
+
+    /// This install's version, run from `path`, such as a wrapper script
+    /// that counts calls.
+    pub(crate) fn at_path(&self, path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            version: self.version,
+        }
+    }
+
     /// This git, reporting `version` instead of its own.
     pub(crate) fn with_version(&self, version: GitVersion) -> Self {
         Self {

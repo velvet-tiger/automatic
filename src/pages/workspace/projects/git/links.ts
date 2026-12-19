@@ -1,3 +1,5 @@
+import type { AgentRequest } from "./useAskAgent";
+
 /**
  * Where the Git area can send the user outside itself. Each link is
  * missing while its feature is off.
@@ -20,6 +22,13 @@ export interface GitLinks {
   openSession?: (sessionId: string) => void;
   /** Open the project's Pull Requests area. Missing while the GitHub plugin is off. */
   openPulls?: () => void;
+  /**
+   * Start an agent session in the project's folder with a first message,
+   * then open it. Resolves with a note when the message is still waiting,
+   * and rejects with the reason it could not start. Missing while agents
+   * are off.
+   */
+  askAgent?: (request: AgentRequest) => Promise<string | null>;
 }
 
 function sameFolder(a: string, b: string): boolean {

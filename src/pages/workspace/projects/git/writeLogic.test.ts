@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
+import type { IntegratePreview, OperationState } from "./gitTypes";
 import {
+  bannerTitle,
   canCommit,
+  canContinue,
+  previewLines,
+  pushBlockText,
+  sidesNote,
   commitLabel,
   discardPreview,
   displayKey,
@@ -121,5 +127,55 @@ describe("localRemotesText", () => {
     expect(localRemotesText([{ name: "origin", path: "./.cache/up.git" }])).toBe(
       "origin (./.cache/up.git) is a folder on this computer. Automatic does not push there, because that repository's own hooks would run. Push to it from the Terminal.",
     );
+  });
+});
+
+describe("operations", () => {
+  const state = (over: Partial<OperationState> = {}): OperationState => ({
+    operation: "cherryPick",
+    branch: "main",
+    incoming: { hash: "a".repeat(40), branch: null, subject: "fix: x" },
+    onto: null,
+    step: null,
+    conflicts: [{ path: "a", ours: true, theirs: true }],
+    truncated: false,
+    unsupported: null,
+    ...over,
+  });
+
+  it("continues only with no conflict left and an operation Automatic can drive", () => {
+    expect(canContinue(state())).toBe(false);
+    expect(canContinue(state({ conflicts: [] }))).toBe(true);
+    expect(canContinue(state({ conflicts: [], unsupported: "terminal" }))).toBe(false);
+  });
+
+  it("names the commit a cherry-pick applies, and swaps the sides only for a rebase", () => {
+    expect(bannerTitle(state())).toBe('Cherry-picking aaaaaaa "fix: x" onto main stopped on 1 conflict.');
+    expect(sidesNote(state())).toBeNull();
+    expect(sidesNote(state({ operation: "rebase", onto: { hash: "b".repeat(40), branch: null, subject: "s" } }))).toContain('"Mine" is bbbbbbb');
+  });
+
+  it("says when git cannot predict conflicts", () => {
+    const preview: IntegratePreview = {
+      action: "merge",
+      branch: "f",
+      branchHead: "b",
+      current: "main",
+      currentHead: "a",
+      commits: [],
+      total: 2,
+      replayed: 0,
+      fastForward: true,
+      conflicts: null,
+      blocked: null,
+    };
+    expect(previewLines(preview)).toEqual(["2 commits from f come into main. It moves forward, with no merge commit.", "This git cannot predict conflicts. Update git to see them first."]);
+    expect(previewLines({ ...preview, total: 0 })).toEqual(["main already has every commit of f. There is nothing to merge."]);
+  });
+
+  it("gives each push refusal its own reason", () => {
+    expect(pushBlockText(null)).toBeNull();
+    expect(pushBlockText({ kind: "localFolder" })).toContain("folder on this computer");
+    expect(pushBlockText({ kind: "unknown", reason: "git failed." })).toContain("git failed.");
   });
 });

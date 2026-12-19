@@ -11,6 +11,7 @@ import {
   parseText,
   type Branches,
   type GitStatus,
+  type IntegrateAction,
   type LocalBranch,
   type RemoteBranch,
   type StashEntry,
@@ -18,24 +19,25 @@ import {
 } from "./gitTypes";
 import { useGitWrite } from "./useGitWrite";
 import { ActionButton, ConfirmPanel, NameForm, OptionBox, RowMenu, SubmitButton, useCopy } from "./writeParts";
-import { hasChanges, LOCAL_PUSH_REASON, localNameFor } from "./writeLogic";
+import { hasChanges, LOCAL_PUSH_REASON, localNameFor, pushBlockText } from "./writeLogic";
 import { isoAgo, shortHash, trackText } from "./logic";
 import { Box, EmptyLine, Pill, ReadView, SectionHead } from "./parts";
 import { useGitRead } from "./useGitRead";
 import { sessionForBranch, type GitLinks } from "./links";
 import { RemotePicker, usePushFlow } from "./NetworkActions";
+import { IntegratePanel } from "./OperationViews";
 
-/** A remote's name, and whether Automatic refuses to push to it. */
+/** A remote's name, and why Automatic refuses to push to it (null when it may). */
 interface RemoteChoice {
   name: string;
-  local: boolean;
+  blocked: string | null;
 }
 
 /** The repository's remotes, read with the tab. Empty until read. */
 function useRemoteNames(projectKey: string, tick: number): RemoteChoice[] {
   const read = useGitRead("git_remotes", { project: projectKey }, parseRemotes, projectKey, tick);
   const value = read.status === "loaded" ? read.value : read.status === "failed" ? read.last : null;
-  return (value ?? []).map((r) => ({ name: r.name, local: r.local }));
+  return (value ?? []).map((r) => ({ name: r.name, blocked: pushBlockText(r.pushBlock) }));
 }
 
 function Sub({ children }: { children: ReactNode }) {
@@ -46,7 +48,11 @@ function Sub({ children }: { children: ReactNode }) {
 export function BranchesTab({ projectKey, status, tick, links }: { projectKey: string; status: GitStatus; tick: number; links: GitLinks }) {
   const read = useGitRead("git_branches", { project: projectKey }, parseBranches, projectKey, tick);
   const remotes = useRemoteNames(projectKey, tick);
-  return <ReadView read={read} what="the branches">{(branches) => <BranchLists branches={branches} status={status} links={links} remotes={remotes} />}</ReadView>;
+  return (
+    <ReadView read={read} what="the branches">
+      {(branches) => <BranchLists projectKey={projectKey} branches={branches} status={status} links={links} remotes={remotes} />}
+    </ReadView>
+  );
 }
 
 const LINK_BUTTON =
@@ -60,9 +66,9 @@ export function byRemote(branches: readonly RemoteBranch[]): [string, RemoteBran
 }
 
 /** What a local branch row shows below it: a form or a question. */
-type BranchPanel = { kind: "rename" } | { kind: "delete" } | { kind: "switch" } | null;
+type BranchPanel = { kind: "rename" } | { kind: "delete" } | { kind: "switch" } | { kind: "integrate"; action: IntegrateAction } | null;
 
-function BranchLists({ branches, status, links, remotes }: { branches: Branches; status: GitStatus; links: GitLinks; remotes: RemoteChoice[] }) {
+function BranchLists({ projectKey, branches, status, links, remotes }: { projectKey: string; branches: Branches; status: GitStatus; links: GitLinks; remotes: RemoteChoice[] }) {
   const write = useGitWrite();
   const now = Date.now();
   const [creating, setCreating] = useState(false);
@@ -88,7 +94,7 @@ function BranchLists({ branches, status, links, remotes }: { branches: Branches;
         <Box>
           <ul aria-label="Local branches">
             {branches.local.map((branch) => (
-              <LocalBranchRow key={branch.fullRef} branch={branch} status={status} links={links} now={now} remotes={remotes} />
+              <LocalBranchRow key={branch.fullRef} projectKey={projectKey} branch={branch} status={status} links={links} now={now} remotes={remotes} />
             ))}
           </ul>
         </Box>
@@ -133,7 +139,21 @@ function BranchLists({ branches, status, links, remotes }: { branches: Branches;
   );
 }
 
-function LocalBranchRow({ branch, status, links, now, remotes }: { branch: LocalBranch; status: GitStatus; links: GitLinks; now: number; remotes: RemoteChoice[] }) {
+function LocalBranchRow({
+  projectKey,
+  branch,
+  status,
+  links,
+  now,
+  remotes,
+}: {
+  projectKey: string;
+  branch: LocalBranch;
+  status: GitStatus;
+  links: GitLinks;
+  now: number;
+  remotes: RemoteChoice[];
+}) {
   const write = useGitWrite();
   const flow = usePushFlow();
   const { copied, copy } = useCopy();
@@ -152,13 +172,29 @@ function LocalBranchRow({ branch, status, links, now, remotes }: { branch: Local
   };
   const askDelete = () => (branch.merged ? void remove(false) : setPanel({ kind: "delete" }));
 
+  // Merge and rebase need a current branch, and a rebase switches to the
+  // branch it rebases, so one checked out elsewhere cannot be rebased.
+  const current = status.branch;
+  const integrate =
+    branch.current || current === null
+      ? []
+      : [
+          { label: `Merge into ${current}`, onSelect: () => setPanel({ kind: "integrate", action: "merge" }), write: true },
+          {
+            label: `Rebase onto ${current}`,
+            onSelect: () => setPanel({ kind: "integrate", action: "rebase" }),
+            write: true,
+            disabledReason: elsewhere ? `${branch.name} is checked out in another worktree, so it cannot be rebased here.` : undefined,
+          },
+        ];
   const items = [
     ...(!branch.current && !elsewhere ? [{ label: "Switch to this branch", onSelect: askSwitch, write: true }] : []),
-    ...remotes.map(({ name: remote, local }) => ({
+    ...integrate,
+    ...remotes.map(({ name: remote, blocked }) => ({
       label: `Push and track ${remote}`,
       onSelect: () => flow.push({ branch: branch.name, remote, track: true, label: `Pushing ${branch.name} to ${remote}` }),
       write: true,
-      disabledReason: local ? LOCAL_PUSH_REASON : undefined,
+      disabledReason: blocked ?? undefined,
     })),
     ...(!elsewhere ? [{ label: "Rename…", onSelect: () => setPanel({ kind: "rename" }), write: true }] : []),
     { label: copied === branch.name ? "Copied" : "Copy name", onSelect: () => copy(branch.name) },
@@ -185,6 +221,7 @@ function LocalBranchRow({ branch, status, links, now, remotes }: { branch: Local
         )}
         <RowMenu label={`More for ${branch.name}`} items={items} />
       </div>
+      {panel?.kind === "integrate" && <IntegratePanel projectKey={projectKey} action={panel.action} branch={branch.name} onDone={() => setPanel(null)} />}
       {panel?.kind === "switch" && <SwitchQuestion target={branch.name} onChoose={(changes) => void switchTo(changes)} onCancel={() => setPanel(null)} />}
       {panel?.kind === "rename" && (
         <NameForm
@@ -516,7 +553,7 @@ function TagRow({ tag, remotes }: { tag: TagInfo; remotes: RemoteChoice[] }) {
     });
   // Automatic never pushes to a remote that is a local folder.
   const names = remotes.map((r) => r.name);
-  const pushable = remotes.filter((r) => !r.local).map((r) => r.name);
+  const pushable = remotes.filter((r) => r.blocked === null).map((r) => r.name);
   const tagDefault = names.includes("origin") ? "origin" : names.length === 1 ? names[0] : null;
   const pushBlocked = pushable.length === 0 || (tagDefault !== null && !pushable.includes(tagDefault)) ? LOCAL_PUSH_REASON : null;
   const defaultRemote = pushable.includes("origin") ? "origin" : (pushable[0] ?? "");

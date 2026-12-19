@@ -1,4 +1,4 @@
-import { useMemo, type ComponentProps } from "react";
+import { useCallback, useMemo, type ComponentProps } from "react";
 import { mostUrgentState, sessionState, sessionsForProject, type SessionSummary } from "../../../lib/agentSessions";
 import { useAgentSessionsEnabled } from "../../../lib/agentSessionsSetting";
 import type { ProjectEditorTab } from "../../../lib/contextRail";
@@ -13,6 +13,7 @@ import SessionListLayout from "../../utilities/agent-sessions/SessionListLayout"
 import AreaSwitcher from "./AreaSwitcher";
 import GitArea from "./git/GitArea";
 import type { GitLinks } from "./git/links";
+import { useAskAgent } from "./git/useAskAgent";
 import { ProjectEditor } from "./editor/ProjectEditor";
 
 /** The editor props ProjectAreas passes through. It sets the switcher and the Sessions link itself. */
@@ -129,6 +130,8 @@ export default function ProjectAreas({
       </div>
     ) : undefined;
 
+  const openSessions = useCallback(() => onOpenArea("sessions"), [onOpenArea]);
+  const askAgent = useAskAgent(projectKey ?? "", openSessions);
   const gitLinks = useMemo((): GitLinks => {
     const links: GitLinks = {};
     if (agentsEnabled === true && sessions !== null && projectKey !== null) {
@@ -143,9 +146,10 @@ export default function ProjectAreas({
         onOpenArea("sessions");
       };
     }
+    if (agentsEnabled === true && projectKey !== null) links.askAgent = askAgent;
     if (pullsEnabled) links.openPulls = () => onOpenArea("pulls");
     return links;
-  }, [agentsEnabled, sessions, projectKey, projectName, openSession, onOpenArea, pullsEnabled]);
+  }, [agentsEnabled, sessions, projectKey, projectName, openSession, onOpenArea, pullsEnabled, askAgent]);
 
   const gitArea =
     shown === "git" && projectKey !== null ? (

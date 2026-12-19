@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 
+use super::fingerprint::is_local_address;
 use super::GitRepo;
 use crate::core::github::parse_github_remote;
 
@@ -34,9 +35,69 @@ pub struct RemoteInfo {
     pub push_url: Option<String>,
     /// The github.com repository the fetch address names.
     pub github: Option<GithubRepo>,
-    /// A push to it would go to a folder on this computer, after git's
-    /// rewrites. The app never pushes there.
-    pub local: bool,
+    /// Why the app will not push to it, or `None` when it may.
+    pub push_block: Option<PushBlock>,
+}
+
+/// Why the app will not push to a remote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum PushBlock {
+    /// A push would go to a folder on this computer, after git's rewrites.
+    /// The app never pushes there: that repository's own hooks would run.
+    LocalFolder,
+    /// Automatic could not find out where a push goes, so it does not push
+    /// there. `reason` says why.
+    Unknown { reason: String },
+}
+
+/// Every remote's push addresses, after `insteadOf` and `pushInsteadOf`
+/// rewrites, as `git remote -v` lists them: `name TAB address (push)`
+/// lines, after the `(fetch)` ones. This is what `git remote get-url
+/// --push --all` prints for each remote, for every remote in one call.
+pub(crate) type PushAddresses = std::collections::BTreeMap<String, Vec<String>>;
+
+/// Parse `git remote -v` output into [`PushAddresses`]. Fails on any line
+/// it cannot read, as when an address holds a line break, so a remote is
+/// never checked against half an address.
+pub(crate) fn parse_push_addresses(output: &[u8]) -> Result<PushAddresses, String> {
+    let text = std::str::from_utf8(output)
+        .map_err(|_| "git listed remote addresses that are not UTF-8".to_string())?;
+    let mut map = PushAddresses::new();
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let unreadable = || format!("git listed a remote line Automatic cannot read: {line}");
+        let (name, rest) = line.split_once('\t').ok_or_else(unreadable)?;
+        if name.is_empty() {
+            return Err(unreadable());
+        }
+        if let Some(address) = rest.strip_suffix(" (push)") {
+            map.entry(name.to_string()).or_default().push(address.to_string());
+        } else if rest.strip_suffix(" (fetch)").is_none() {
+            return Err(unreadable());
+        }
+    }
+    Ok(map)
+}
+
+/// Why the app will not push to `remote`, from `addresses` read once for
+/// the whole repository. Fails closed: a failed read, or a remote git
+/// lists no push address for, blocks the push with its own reason.
+pub(crate) fn push_block(addresses: &Result<PushAddresses, String>, remote: &str) -> Option<PushBlock> {
+    let addresses = match addresses {
+        Ok(map) => map,
+        Err(e) => {
+            return Some(PushBlock::Unknown {
+                reason: format!("Automatic could not read where pushes to {remote} go: {e}"),
+            })
+        }
+    };
+    match addresses.get(remote) {
+        None => Some(PushBlock::Unknown {
+            reason: format!("git lists no push address for {remote}."),
+        }),
+        Some(urls) if urls.iter().any(|u| is_local_address(u)) => Some(PushBlock::LocalFolder),
+        Some(_) => None,
+    }
 }
 
 /// Parse `git config -z --get-regexp` output for remote addresses: records
@@ -64,7 +125,7 @@ pub(crate) fn parse_remotes(output: &[u8]) -> Vec<RemoteInfo> {
                     fetch_url: None,
                     push_url: None,
                     github: None,
-                    local: false,
+                    push_block: None,
                 });
                 remotes.len() - 1
             }
@@ -119,12 +180,22 @@ pub(crate) fn display_url(url: &str) -> String {
 
 impl GitRepo {
     /// Every remote with an address.
+    /// Two git calls in all, however many remotes there are.
     pub fn remotes(&self) -> Result<Vec<RemoteInfo>, String> {
         let mut remotes = self.remote_list()?;
+        if remotes.is_empty() {
+            return Ok(remotes);
+        }
+        let addresses = self.push_addresses();
         for remote in &mut remotes {
-            remote.local = self.pushes_to_local_folder(&remote.name);
+            remote.push_block = push_block(&addresses, &remote.name);
         }
         Ok(remotes)
+    }
+
+    /// Every remote's push addresses, in one `git remote -v`.
+    pub(crate) fn push_addresses(&self) -> Result<PushAddresses, String> {
+        parse_push_addresses(&self.output(&["remote", "-v"], "remote")?)
     }
 
     /// Every remote with an address, without the push check.
@@ -213,6 +284,25 @@ remote.bare\n\0";
             .iter()
             .all(|r| !format!("{r:?}").contains("ghp_secret")
                 && !format!("{r:?}").contains("other@")));
+    }
+
+    #[test]
+    fn push_addresses_are_read_per_remote_and_odd_lines_fail() {
+        let out = b"origin\t/tmp/up.git (fetch)\norigin\t/tmp/up.git (push)\nup\tgit@h:x.git (fetch)\nup\thttps://p.example/x (push)\nup\tssh://h/with space (push)\n";
+        let map = parse_push_addresses(out).unwrap();
+        assert_eq!(map["origin"], ["/tmp/up.git"]);
+        assert_eq!(map["up"], ["https://p.example/x", "ssh://h/with space"]);
+        let ok = Ok(map);
+        assert_eq!(push_block(&ok, "origin"), Some(PushBlock::LocalFolder));
+        assert_eq!(push_block(&ok, "up"), None);
+        assert!(matches!(push_block(&ok, "gone"), Some(PushBlock::Unknown { .. })));
+        let failed: Result<PushAddresses, String> = Err("git failed".into());
+        match push_block(&failed, "up") {
+            Some(PushBlock::Unknown { reason }) => assert!(reason.contains("git failed"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(parse_push_addresses(b"origin\thttps://x/a\nb (push)\n").is_err(), "a line break in an address");
+        assert!(parse_push_addresses(b"no tab here\n").is_err());
     }
 
     #[test]

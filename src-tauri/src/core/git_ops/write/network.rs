@@ -7,9 +7,9 @@
 //! argument. Submodules are never fetched or pushed: their settings are
 //! the submodule's own business, and these actions are the repository's.
 //!
-//! - Pull only fast-forwards. A branch that has commits of its own as well
-//!   is reported as [`PullOutcome::Diverged`], and nothing starts a merge
-//!   or a rebase.
+//! - Pull fast-forwards by default. A branch that has commits of its own
+//!   as well is reported as [`PullOutcome::Diverged`] unless the user
+//!   chose to merge or rebase ([`PullMode`]).
 //! - Push never forces. A push the remote refuses because it has commits
 //!   the branch lacks comes back as [`PushOutcome::Rejected`], naming those
 //!   commits. Pushing again with that outcome's `expected` hash replaces
@@ -63,6 +63,18 @@ pub enum PullOutcome {
     },
     /// The upstream has nothing the branch lacks.
     UpToDate,
+    /// Both sides had commits, and the upstream's were merged in with a
+    /// merge commit.
+    Merged { from: String, to: String },
+    /// Both sides had commits, and the branch's own were replayed on top
+    /// of the upstream's.
+    Rebased { from: String, to: String },
+    /// The merge or rebase stopped on conflicts in these files. The
+    /// conflict view continues or aborts it.
+    Stopped {
+        operation: crate::core::git_ops::status::Operation,
+        conflicts: Vec<String>,
+    },
     /// Both sides have commits the other lacks, so a fast-forward cannot
     /// bring them together. Nothing changed here.
     #[serde(rename_all = "camelCase")]
@@ -71,6 +83,28 @@ pub enum PullOutcome {
         ahead: u64,
         behind: u64,
     },
+}
+
+/// How a pull brings in commits when both sides have some.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullMode {
+    /// Only fast-forward. Diverged branches are left alone.
+    FastForward,
+    /// Merge the upstream in.
+    Merge,
+    /// Replay the branch's own commits on top of the upstream.
+    Rebase,
+}
+
+impl PullMode {
+    pub fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value {
+            None | Some("fastForward") => Ok(Self::FastForward),
+            Some("merge") => Ok(Self::Merge),
+            Some("rebase") => Ok(Self::Rebase),
+            Some(other) => Err(format!("'{other}' is not a way to pull")),
+        }
+    }
 }
 
 /// One commit on the remote that a forced push would remove.
@@ -172,7 +206,7 @@ impl GitRepo {
     }
 
     /// The current branch. An error when HEAD is detached.
-    fn current_branch(&self) -> Result<String, String> {
+    pub(crate) fn current_branch(&self) -> Result<String, String> {
         let out = self.output_allowing(
             &["symbolic-ref", "--quiet", "--short", "HEAD"],
             "symbolic-ref",
@@ -217,28 +251,12 @@ impl GitRepo {
         branch: Option<&str>,
         remotes: &[String],
     ) -> Result<Option<String>, String> {
-        let mut keys = Vec::new();
-        if let Some(branch) = branch {
-            keys.push(format!("branch.{branch}.pushRemote"));
-        }
-        keys.push("remote.pushDefault".to_string());
-        if let Some(branch) = branch {
-            keys.push(format!("branch.{branch}.remote"));
-        }
+        let keys = push_remote_keys(branch);
+        let mut values = Vec::new();
         for key in keys {
-            if let Some(name) = self.config_value(&key)? {
-                if remotes.contains(&name) {
-                    return Ok(Some(name));
-                }
-            }
+            values.push(self.config_value(&key)?);
         }
-        if remotes.iter().any(|r| r == "origin") {
-            return Ok(Some("origin".to_string()));
-        }
-        Ok(match remotes {
-            [only] => Some(only.clone()),
-            _ => None,
-        })
+        Ok(choose_push_remote(values, remotes))
     }
 
     /// Where `request` pushes, or the remotes to choose from when it names
@@ -293,7 +311,7 @@ impl GitRepo {
     }
 
     /// A commit's full hash, or `None` when `rev` names none.
-    fn resolve(&self, rev: &str) -> Result<Option<String>, String> {
+    pub(crate) fn resolve(&self, rev: &str) -> Result<Option<String>, String> {
         let out = self.output_allowing(
             &["rev-parse", "--verify", "--quiet", "--end-of-options", rev],
             "rev-parse",
@@ -305,7 +323,7 @@ impl GitRepo {
 
     /// Commits in `theirs` that `ours` lacks, newest first: up to
     /// [`MAX_LISTED_COMMITS`] of them, and how many in all.
-    fn commits_missing_from(
+    pub(crate) fn commits_missing_from(
         &self,
         ours: &str,
         theirs: &str,
@@ -347,7 +365,7 @@ impl GitRepo {
     }
 
     /// Commits `a` has that `b` lacks, and the other way round.
-    fn ahead_behind(&self, a: &str, b: &str) -> Result<(u64, u64), String> {
+    pub(crate) fn ahead_behind(&self, a: &str, b: &str) -> Result<(u64, u64), String> {
         let range = format!("{a}...{b}");
         let out = self.output(
             &[
@@ -424,18 +442,112 @@ impl GitRepo {
     /// Where the header's Push would go for `branch`, and whether its
     /// upstream has its own name. For the status read: any failure reads
     /// as no remote.
+    ///
+    /// One `git config` call reads every setting it needs.
     pub(crate) fn push_view(&self, branch: &str) -> (Option<String>, bool) {
-        let same_name = self
-            .upstream_of(branch)
-            .ok()
-            .flatten()
-            .is_some_and(|up| up.merge == format!("refs/heads/{branch}"));
-        let remote = self.remote_names().ok().and_then(|names| {
-            self.default_push_remote(Some(branch), &names)
-                .ok()
-                .flatten()
-        });
-        (remote, same_name)
+        match self.output_allowing(&PUSH_VIEW_ARGS, "config", Some(1)) {
+            Ok(out) => push_view_from(&parse_config_list(&out), branch),
+            Err(_) => (None, false),
+        }
+    }
+}
+
+/// The `git config` arguments [`GitRepo::push_view`] reads: every branch's
+/// upstream and push remote, the default push remote, and every remote's
+/// addresses. Exits 1 when nothing matches.
+const PUSH_VIEW_ARGS: [&str; 4] = [
+    "config",
+    "-z",
+    "--get-regexp",
+    r"^(branch\..+\.(remote|merge|pushremote)|remote\.pushdefault|remote\..+\.(url|pushurl))$",
+];
+
+/// `git config -z --get-regexp` output as `(key, value)` pairs, in order.
+/// git prints section and variable names in lower case and keeps the
+/// branch or remote name as it is.
+fn parse_config_list(output: &[u8]) -> Vec<(String, String)> {
+    String::from_utf8_lossy(output)
+        .split('\0')
+        .filter(|r| !r.is_empty())
+        .map(|record| {
+            let (key, value) = record.split_once('\n').unwrap_or((record, ""));
+            (key.to_string(), value.to_string())
+        })
+        .collect()
+}
+
+/// [`GitRepo::push_view`] from settings already read. The last value of a
+/// key wins, as for `git config --get`.
+fn push_view_from(settings: &[(String, String)], branch: &str) -> (Option<String>, bool) {
+    let get = |key: &str| {
+        settings
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.is_empty())
+    };
+    let merge = get(&format!("branch.{branch}.merge"));
+    let upstream_remote = get(&format!("branch.{branch}.remote"));
+    let same_name = upstream_remote.is_some_and(|r| r != ".")
+        && merge.as_deref() == Some(format!("refs/heads/{branch}").as_str());
+    let mut remotes: Vec<String> = Vec::new();
+    for (key, value) in settings {
+        let name = key
+            .strip_prefix("remote.")
+            .and_then(|rest| rest.strip_suffix(".url").or_else(|| rest.strip_suffix(".pushurl")));
+        if let Some(name) = name.filter(|n| !n.is_empty() && !value.is_empty()) {
+            if !remotes.iter().any(|r| r == name) {
+                remotes.push(name.to_string());
+            }
+        }
+    }
+    let values = push_remote_keys(Some(branch)).iter().map(|k| get(&lower_names(k))).collect::<Vec<_>>();
+    (choose_push_remote(values, &remotes), same_name)
+}
+
+/// `key` as `git config --get-regexp` prints it: the section and the
+/// variable in lower case, a branch or remote name between them as it is.
+fn lower_names(key: &str) -> String {
+    match (key.find('.'), key.rfind('.')) {
+        (Some(first), Some(last)) if first < last => format!(
+            "{}{}{}",
+            key[..first].to_ascii_lowercase(),
+            &key[first..last],
+            key[last..].to_ascii_lowercase()
+        ),
+        _ => key.to_ascii_lowercase(),
+    }
+}
+
+/// The settings that name the remote a push of `branch` goes to, in the
+/// order git reads them: its `pushRemote`, then `remote.pushDefault`, then
+/// its upstream's remote.
+fn push_remote_keys(branch: Option<&str>) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Some(branch) = branch {
+        keys.push(format!("branch.{branch}.pushRemote"));
+    }
+    keys.push("remote.pushDefault".to_string());
+    if let Some(branch) = branch {
+        keys.push(format!("branch.{branch}.remote"));
+    }
+    keys
+}
+
+/// The first of `values`, read for [`push_remote_keys`], that names one of
+/// `remotes`; then `origin`; then the only remote. `None` when there are
+/// several and none of these says which.
+fn choose_push_remote(values: Vec<Option<String>>, remotes: &[String]) -> Option<String> {
+    if let Some(name) = values.into_iter().flatten().find(|name| remotes.contains(name)) {
+        return Some(name);
+    }
+    if remotes.iter().any(|r| r == "origin") {
+        return Some("origin".to_string());
+    }
+    match remotes {
+        [only] => Some(only.clone()),
+        _ => None,
     }
 }
 
@@ -568,10 +680,14 @@ impl WriteRepo<'_> {
         Err(network_error("fetch", &label, &run))
     }
 
-    /// Bring the current branch up to its upstream, by fast-forward only.
-    /// Fetches the upstream's remote first. A pull that uncommitted changes
-    /// would overwrite stops before changing anything, as git does.
-    pub fn pull(&self, progress: &Arc<dyn ProgressSink>) -> Result<PullOutcome, String> {
+    /// Bring the current branch up to its upstream. Fetches the
+    /// upstream's remote first. A branch that is only behind moves forward
+    /// whatever `mode` says. When both sides have commits, `mode` says
+    /// what happens: nothing, a merge or a rebase. A merge or rebase needs
+    /// a clean working tree, runs with hooks off as every tree write does,
+    /// and may stop on conflicts. A pull that uncommitted changes would
+    /// overwrite stops before changing anything, as git does.
+    pub fn pull(&self, mode: PullMode, progress: &Arc<dyn ProgressSink>) -> Result<PullOutcome, String> {
         let branch = self.repo.current_branch()?;
         let Some(upstream) = self.repo.upstream_of(&branch)? else {
             return Err(format!(
@@ -617,11 +733,14 @@ impl WriteRepo<'_> {
             return Ok(PullOutcome::UpToDate);
         }
         if ahead > 0 {
-            return Ok(PullOutcome::Diverged {
-                upstream: short,
-                ahead,
-                behind,
-            });
+            return match mode {
+                PullMode::FastForward => Ok(PullOutcome::Diverged {
+                    upstream: short,
+                    ahead,
+                    behind,
+                }),
+                PullMode::Merge | PullMode::Rebase => self.pull_diverged(mode, &branch, &short, ours, theirs, progress),
+            };
         }
         let merge = args([
             "merge",
@@ -638,6 +757,55 @@ impl WriteRepo<'_> {
             from: ours,
             to: theirs,
             commits: behind,
+        })
+    }
+
+    /// The merge or rebase step of a pull whose branch and upstream both
+    /// have commits: `ours` and `theirs` are their commits now.
+    fn pull_diverged(
+        &self,
+        mode: PullMode,
+        branch: &str,
+        upstream: &str,
+        ours: String,
+        theirs: String,
+        progress: &Arc<dyn ProgressSink>,
+    ) -> Result<PullOutcome, String> {
+        if let Some(reason) = self.repo.integrate_blocked()? {
+            return Err(reason);
+        }
+        let message;
+        let a = match mode {
+            PullMode::Merge => {
+                message = super::MessageFile::new(&format!("Merge remote-tracking branch '{upstream}' into {branch}"))?;
+                let mut a = args(["merge", "--no-edit"]);
+                a.push(message.arg());
+                a.extend(args(["--end-of-options", &theirs]));
+                a
+            }
+            _ => {
+                let mut a = super::integrate::rebase_args();
+                a.extend(args(["--end-of-options", &theirs]));
+                a
+            }
+        };
+        let what = if mode == PullMode::Merge { "merge" } else { "rebase" };
+        let run = self.run_network(&a, what, Kind::Tree, progress)?;
+        if !run.success {
+            return match self.stopped_or(pull_error(&run))? {
+                super::integrate::IntegrateOutcome::Stopped { operation, conflicts } => {
+                    Ok(PullOutcome::Stopped { operation, conflicts })
+                }
+                _ => Err(pull_error(&run)),
+            };
+        }
+        let to = self
+            .repo
+            .resolve(&format!("refs/heads/{branch}"))?
+            .ok_or_else(|| format!("{branch} is gone after the pull."))?;
+        Ok(match mode {
+            PullMode::Merge => PullOutcome::Merged { from: ours, to },
+            _ => PullOutcome::Rebased { from: ours, to },
         })
     }
 
@@ -901,6 +1069,32 @@ fn pull_error(run: &NetRun) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_push_view_reads_one_config_list() {
+        let list = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        let settings = list(&[
+            ("remote.origin.url", "https://e/x"),
+            ("remote.up.url", "https://e/y"),
+            ("branch.Feat.remote", "origin"),
+            ("branch.Feat.merge", "refs/heads/Feat"),
+            ("branch.Feat.pushremote", "up"),
+        ]);
+        assert_eq!(push_view_from(&settings, "Feat"), (Some("up".into()), true));
+        assert_eq!(lower_names("branch.Feat.pushRemote"), "branch.Feat.pushremote");
+        assert_eq!(lower_names("remote.pushDefault"), "remote.pushdefault");
+        let other = list(&[
+            ("remote.a.url", "https://e/x"),
+            ("remote.b.url", "https://e/y"),
+            ("branch.main.remote", "a"),
+            ("branch.main.merge", "refs/heads/trunk"),
+        ]);
+        assert_eq!(push_view_from(&other, "main"), (Some("a".into()), false));
+        let none = list(&[("remote.a.url", "x"), ("remote.b.url", "y")]);
+        assert_eq!(push_view_from(&none, "main"), (None, false));
+        let default = list(&[("remote.a.url", "x"), ("remote.b.url", "y"), ("remote.pushdefault", "b")]);
+        assert_eq!(push_view_from(&default, "main").0.as_deref(), Some("b"));
+    }
 
     #[test]
     fn counts_git_cannot_be_read_are_errors_not_zero() {

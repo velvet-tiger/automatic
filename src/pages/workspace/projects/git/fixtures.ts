@@ -23,7 +23,7 @@ export function statusReply(over: Record<string, unknown> = {}): Record<string, 
     lastFetchSecs: null,
     upstreamSameName: true,
     pushRemote: "origin",
-    pushRemoteLocal: false,
+    pushBlock: null,
     ...over,
   };
 }

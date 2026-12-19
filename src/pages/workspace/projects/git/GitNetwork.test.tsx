@@ -6,7 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import GitArea from "./GitArea";
 import { branchesReply, H1, H2, H3, logReply, statusReply, trustReply } from "./fixtures";
 
-const ORIGIN = { name: "origin", fetchUrl: "git@github.com:o/r.git", pushUrl: null, github: { owner: "o", name: "r" }, local: false };
+const ORIGIN = { name: "origin", fetchUrl: "git@github.com:o/r.git", pushUrl: null, github: { owner: "o", name: "r" }, pushBlock: null };
 
 function routes(over: Record<string, InvokeRoute> = {}) {
   mockInvoke({
@@ -61,7 +61,7 @@ describe("Git area network actions", () => {
     fireEvent.click(await header());
     await waitFor(() => expect(calls("git_fetch")[0]).toEqual({ project: "key-a", remote: null }));
     fireEvent.click(screen.getByRole("button", { name: "Pull" }));
-    await waitFor(() => expect(calls("git_pull")[0]).toEqual({ project: "key-a" }));
+    await waitFor(() => expect(calls("git_pull")[0]).toEqual({ project: "key-a", mode: "fastForward" }));
     expect(await screen.findByText("Pulled 3 commits.")).toBeInTheDocument();
   });
 
@@ -80,7 +80,7 @@ describe("Git area network actions", () => {
     render(<GitArea projectKey="key-a" />);
     await header();
     fireEvent.click(screen.getByRole("button", { name: "Pull" }));
-    const notice = await screen.findByText(/Pull can only fast-forward/);
+    const notice = await screen.findByText(/Pull only fast-forwards/);
     expect(notice).toHaveTextContent("this branch has 2 commits that origin/main lacks, and origin/main has 3 commits this branch lacks. Nothing was changed.");
     expect(screen.queryByRole("button", { name: /merge|rebase/i })).toBeNull();
     expect(screen.getByRole("status")).toHaveClass("border-warning/40");
@@ -113,6 +113,10 @@ describe("Git area network actions", () => {
     let replies = 0;
     routes({
       git_status: statusReply({ upstream: null, ahead: null, behind: null }),
+      git_remotes: [
+        { ...ORIGIN, name: "fork", github: null },
+        { ...ORIGIN, name: "team", github: null },
+      ],
       git_push: () =>
         replies++ === 0 ? { kind: "chooseRemote", remotes: ["fork", "team"] } : { kind: "pushed", remote: "team", target: "main", setUpstream: true },
     });
@@ -120,7 +124,8 @@ describe("Git area network actions", () => {
     await header();
     fireEvent.click(screen.getByRole("button", { name: "Push" }));
     const dialog = await screen.findByRole("alertdialog", { name: "Choose a remote" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Remote" }));
+    // The remotes are read when the question opens, so the picker shows once they are in.
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Remote" }));
     fireEvent.click(await screen.findByRole("option", { name: "team" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Push" }));
     await waitFor(() => expect(calls("git_push")[1]).toEqual({ project: "key-a", branch: "main", remote: "team", track: true, expected: null }));
@@ -172,8 +177,8 @@ describe("Git area network actions", () => {
   it("turns off every push to a remote that is a folder on this computer, with the reason", async () => {
     const reason = "This remote is a folder on this computer. Push to it from the Terminal.";
     routes({
-      git_status: statusReply({ pushRemoteLocal: true }),
-      git_remotes: [{ ...ORIGIN, fetchUrl: "./.cache/up.git", github: null, local: true }],
+      git_status: statusReply({ pushBlock: { kind: "localFolder" } }),
+      git_remotes: [{ ...ORIGIN, fetchUrl: "./.cache/up.git", github: null, pushBlock: { kind: "localFolder" } }],
     });
     render(<GitArea projectKey="key-a" />);
     await header();

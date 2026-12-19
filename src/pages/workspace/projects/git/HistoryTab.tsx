@@ -36,6 +36,7 @@ import { Box, EmptyLine, ErrorLine, LoadingLine, Pill, SectionHead } from "./par
 import { errorText, readValue, useGitRead } from "./useGitRead";
 import { NewBranchForm, NewTagForm } from "./RefTabs";
 import { ActionButton } from "./writeParts";
+import { PickPanel } from "./OperationViews";
 
 /** The most commits one read asks for, as the engine caps a page. */
 const MAX_READ = 500;
@@ -213,7 +214,7 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
           {selected === null ? (
             <EmptyLine>Choose a commit to see its details.</EmptyLine>
           ) : (
-            <CommitDetailPane projectKey={projectKey} hash={selected} commits={history.commits} onSelect={selectCommit} />
+            <CommitDetailPane projectKey={projectKey} hash={selected} commits={history.commits} status={status} onSelect={selectCommit} />
           )}
         </Box>
       </div>
@@ -400,14 +401,26 @@ function TreeCell({ row, width, head }: { row: LaneRow; width: number; head: boo
 }
 
 /** The chosen commit's detail: message, author, parents and files, and a file's diff. */
-function CommitDetailPane({ projectKey, hash, commits, onSelect }: { projectKey: string; hash: string; commits: LogCommit[]; onSelect: (hash: string) => void }) {
+function CommitDetailPane({
+  projectKey,
+  hash,
+  commits,
+  status,
+  onSelect,
+}: {
+  projectKey: string;
+  hash: string;
+  commits: LogCommit[];
+  status: GitStatus;
+  onSelect: (hash: string) => void;
+}) {
   const read = useGitRead("git_commit_detail", { project: projectKey, hash }, parseCommitDetail, `${projectKey}\n${hash}`);
   const [file, setFile] = useState<string | null>(null);
   useEffect(() => setFile(null), [hash]);
   if (read.status === "loading") return <LoadingLine>Reading the commit</LoadingLine>;
   if (read.status === "failed") return <ErrorLine>Could not read the commit: {read.error}</ErrorLine>;
   if (read.value === null) return <EmptyLine>This folder is not in a git repository.</EmptyLine>;
-  return <DetailBody projectKey={projectKey} detail={read.value} commits={commits} file={file} onFile={setFile} onSelect={onSelect} />;
+  return <DetailBody projectKey={projectKey} detail={read.value} commits={commits} status={status} file={file} onFile={setFile} onSelect={onSelect} />;
 }
 
 /** A parent's name for the detail pane: its short hash, with a branch that points at it when one does. */
@@ -420,6 +433,7 @@ function DetailBody({
   projectKey,
   detail,
   commits,
+  status,
   file,
   onFile,
   onSelect,
@@ -427,6 +441,7 @@ function DetailBody({
   projectKey: string;
   detail: CommitDetail;
   commits: LogCommit[];
+  status: GitStatus;
   file: string | null;
   onFile: (path: string | null) => void;
   onSelect: (hash: string) => void;
@@ -434,7 +449,7 @@ function DetailBody({
   const [subject, ...rest] = detail.message.split("\n");
   const body = rest.join("\n").trim();
   const [copied, setCopied] = useState(false);
-  const [form, setForm] = useState<"branch" | "tag" | null>(null);
+  const [form, setForm] = useState<"branch" | "tag" | "cherryPick" | "revert" | null>(null);
   useEffect(() => setForm(null), [detail.hash]);
   const copy = () => {
     void navigator.clipboard?.writeText(detail.hash).then(() => setCopied(true));
@@ -471,7 +486,21 @@ function DetailBody({
         </button>
         <ActionButton onClick={() => setForm(form === "branch" ? null : "branch")}>New branch here</ActionButton>
         <ActionButton onClick={() => setForm(form === "tag" ? null : "tag")}>Tag…</ActionButton>
+        <ActionButton onClick={() => setForm(form === "cherryPick" ? null : "cherryPick")}>Cherry-pick</ActionButton>
+        <ActionButton onClick={() => setForm(form === "revert" ? null : "revert")}>Revert</ActionButton>
       </div>
+      {(form === "cherryPick" || form === "revert") && (
+        <PickPanel
+          action={form}
+          hash={detail.hash}
+          subject={subject}
+          parents={detail.parents}
+          parentName={(parent) => parentLabel(parent, commits)}
+          head={status.head}
+          branch={status.branch}
+          onDone={() => setForm(null)}
+        />
+      )}
       {form === "branch" && <NewBranchForm branches={null} start={detail.hash} onDone={() => setForm(null)} />}
       {form === "tag" && <NewTagForm target={detail.hash} onDone={() => setForm(null)} />}
       <SectionHead label="Files" note={detail.files.length} />

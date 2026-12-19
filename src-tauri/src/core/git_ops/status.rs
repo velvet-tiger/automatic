@@ -6,6 +6,7 @@ use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 
+use super::remotes::{push_block, PushBlock};
 use super::GitRepo;
 
 /// Entries each list holds. A tree with more is cut short.
@@ -125,9 +126,9 @@ pub struct GitStatus {
     /// The remote the header's Push would use. `None` when there is no
     /// branch, no remote, or several and none is the default.
     pub push_remote: Option<String>,
-    /// That remote is a folder on this computer, which the app never
-    /// pushes to.
-    pub push_remote_local: bool,
+    /// Why the app will not push to that remote: it is a folder on this
+    /// computer, or Automatic could not check. `None` when it may.
+    pub push_block: Option<PushBlock>,
 }
 
 // ── Parsing ───────────────────────────────────────────────────────────────────
@@ -258,7 +259,7 @@ pub(crate) struct RepoPaths {
 }
 
 impl RepoPaths {
-    fn path(&self, name: &str) -> Option<&Path> {
+    pub(crate) fn path(&self, name: &str) -> Option<&Path> {
         let index = GIT_PATHS.iter().position(|p| *p == name)?;
         self.git_paths.get(index).map(PathBuf::as_path)
     }
@@ -350,15 +351,19 @@ impl GitRepo {
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs());
         let header = parsed.header;
+        // One config read for the push view and one for the push
+        // addresses, so a status read is four git calls in all.
         let (push_remote, upstream_same_name) = match &header.branch {
             Some(branch) => self.push_view(branch),
             None => (None, false),
         };
-        let push_remote_local = push_remote.as_deref().is_some_and(|r| self.pushes_to_local_folder(r));
+        let push_block = push_remote
+            .as_deref()
+            .and_then(|remote| push_block(&self.push_addresses(), remote));
         Ok(GitStatus {
             upstream_same_name,
             push_remote,
-            push_remote_local,
+            push_block,
             root: paths.root.to_string_lossy().into_owned(),
             upstream_gone: header.upstream.is_some() && header.ahead.is_none(),
             branch: header.branch,

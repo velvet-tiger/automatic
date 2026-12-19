@@ -51,7 +51,7 @@ describe("git reply parsers", () => {
     expect(detail!.files[0]!.kind).toBe("renamed");
     expect(parseGitFileDiff({ path: "p", body: { type: "binary" } })!.body).toEqual({ type: "binary" });
     expect(() => parseGitFileDiff({ path: "p", body: { type: "nope" } })).toThrow();
-    expect(parseRemotes([{ name: "origin", fetchUrl: "u", pushUrl: null, github: { owner: "o", name: "r" }, local: false }])![0]!.github).toEqual({ owner: "o", name: "r" });
+    expect(parseRemotes([{ name: "origin", fetchUrl: "u", pushUrl: null, github: { owner: "o", name: "r" }, pushBlock: null }])![0]!.github).toEqual({ owner: "o", name: "r" });
     expect(parseStashes([{ hash: "h", message: "m", branch: null, timestamp: "t", files: 2 }])![0]!.files).toBe(2);
     expect(parseTags([{ name: "v1", annotated: true, target: "t", date: "d", subject: "s" }])![0]!.annotated).toBe(true);
     expect(parseTags(null)).toBeNull();
@@ -81,7 +81,7 @@ describe("header and row wording", () => {
     expect(trackText({ upstream: "origin/x", upstreamGone: true, ahead: null, behind: null })).toBe("origin/x · upstream gone");
     expect(trackText({ upstream: "origin/x", upstreamGone: false, ahead: 0, behind: 0 })).toBe("origin/x · up to date");
     expect(trackText({ upstream: "origin/x", upstreamGone: false, ahead: 2, behind: 3 })).toBe("origin/x · 2 to push · 3 to pull");
-    expect(operationText("cherryPick")).toBe("A cherry-pick is in progress. Finish or stop it in a terminal or your editor.");
+    expect(operationText("cherryPick")).toBe("A cherry-pick is in progress.");
   });
 
   it("counts each changed file once and groups the lists", () => {

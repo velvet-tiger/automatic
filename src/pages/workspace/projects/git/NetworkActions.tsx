@@ -1,10 +1,12 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { ChevronDown } from "lucide-react";
 import { FooterSelect } from "../../../../components/FooterSelect";
-import { parseNothing, parsePullOutcome, parsePushOutcome, type GitStatus, type PushOutcome } from "./gitTypes";
+import { parseNothing, parsePullOutcome, parsePushOutcome, parseRemotes, type GitStatus, type PullMode, type PushOutcome } from "./gitTypes";
 import { shortHash } from "./logic";
+import { readValue, useGitRead } from "./useGitRead";
 import { useGitWrite } from "./useGitWrite";
-import { ActionButton } from "./writeParts";
-import { commitsText, LOCAL_PUSH_REASON, pullBlocked, pullNotice, pushedNotice, pushingText, pushLabel } from "./writeLogic";
+import { ActionButton, RowMenu } from "./writeParts";
+import { commitsText, pullBlocked, pullNotice, pullWarns, pushBlockText, pushedNotice, pushingText, pushLabel } from "./writeLogic";
 
 /** A push the user asked for: which branch, where, and whether it then tracks the remote branch. */
 export interface PushAsk {
@@ -78,24 +80,42 @@ export function RemotePicker({ remotes, value, onChange, label = "Remote" }: { r
 
 const PLAIN_BUTTON = "h-6 px-2 rounded-md border border-border-strong/50 text-[11px] text-text-base hover:bg-surface-hover";
 
-/** The question a push is waiting on: which remote, or whether to replace what the remote has. */
-export function PushPanel() {
+/**
+ * The question a push is waiting on: which remote, or whether to replace
+ * what the remote has. The remote list leaves out every remote Automatic
+ * will not push to, as the Tags tab does.
+ */
+export function PushPanel({ projectKey }: { projectKey: string }) {
   const flow = usePushFlow();
   const { step, setStep } = flow;
+  const choosing = step?.kind === "choose";
+  const read = useGitRead(choosing ? "git_remotes" : null, { project: projectKey }, parseRemotes, projectKey);
+  const known = readValue(read);
   if (step === null) return null;
   if (step.kind === "choose") {
     const branch = step.ask.branch ?? "this branch";
+    const blocked = new Map((known ?? []).map((r) => [r.name, pushBlockText(r.pushBlock)]));
+    // Until the remotes are read, none is offered: an unchecked remote may be a folder.
+    const pushable = known === null ? [] : step.remotes.filter((name) => blocked.has(name) && blocked.get(name) === null);
+    const left = step.remotes.filter((name) => !pushable.includes(name));
+    const remote = pushable.includes(step.remote) ? step.remote : (pushable[0] ?? "");
     return (
       <div role="alertdialog" aria-label="Choose a remote" className="mx-4 mt-3 space-y-2 rounded-lg border border-border-strong/40 bg-bg-sidebar px-3 py-2 text-[12px]">
         <p className="text-text-base">
           This repository has more than one remote and none is the default. Which one should <span className="font-mono">{branch}</span> go to? It will track the branch there.
         </p>
+        {known !== null && left.length > 0 && (
+          <p className="text-[11px] text-text-muted">
+            Not offered: {left.map((name) => `${name} (${blocked.get(name) ?? "Automatic could not read it."})`).join(" ")}
+          </p>
+        )}
+        {read.status === "failed" && <p className="text-[11px] text-danger">Could not read the remotes: {read.error}</p>}
         <div className="flex items-center gap-2 justify-end">
-          <RemotePicker remotes={step.remotes} value={step.remote} onChange={(remote) => setStep({ ...step, remote })} />
+          {pushable.length > 0 && <RemotePicker remotes={pushable} value={remote} onChange={(next) => setStep({ ...step, remote: next })} />}
           <button type="button" onClick={() => setStep(null)} className={PLAIN_BUTTON}>
             Cancel
           </button>
-          <ActionButton tone="primary" onClick={() => flow.push({ ...step.ask, remote: step.remote, track: true })} disabled={step.remote === ""}>
+          <ActionButton tone="primary" onClick={() => flow.push({ ...step.ask, remote, track: true })} disabled={remote === ""}>
             Push
           </ActionButton>
         </div>
@@ -152,21 +172,36 @@ export function HeaderActions({ status }: { status: GitStatus }) {
   const write = useGitWrite();
   const flow = usePushFlow();
   const blocked = pullBlocked(status);
-  const pushBlocked = status.branch === null ? "HEAD is not on a branch" : status.pushRemoteLocal ? LOCAL_PUSH_REASON : null;
+  const pushBlocked = status.branch === null ? "HEAD is not on a branch" : pushBlockText(status.pushBlock);
   const fetch = () => void write.run("Fetching", "git_fetch", { remote: null }, parseNothing);
-  const pull = () =>
-    void write.run(`Pulling from ${status.upstream ?? "the upstream"}`, "git_pull", {}, parsePullOutcome).then((r) => {
-      if (r.ok) write.setNotice(pullNotice(r.value), r.value.kind === "diverged" ? "warn" : "ok");
+  const from = status.upstream ?? "the upstream";
+  const pullWith = (mode: PullMode) => {
+    const label = mode === "merge" ? `Pulling from ${from} with a merge` : mode === "rebase" ? `Pulling from ${from} with a rebase` : `Pulling from ${from}`;
+    void write.run(label, "git_pull", { mode }, parsePullOutcome).then((r) => {
+      if (r.ok) write.setNotice(pullNotice(r.value), pullWarns(r.value) ? "warn" : "ok");
     });
+  };
+  const pull = () => pullWith("fastForward");
   const push = () => flow.push({ branch: status.branch, remote: null, track: false, label: pushingText(status) });
   return (
     <>
       <ActionButton small={false} onClick={fetch} title="Fetches every remote and removes remote branches that are gone there">
         Fetch
       </ActionButton>
-      <ActionButton small={false} onClick={pull} disabled={blocked !== null} title={blocked ?? "Fast-forward only"}>
-        Pull
-      </ActionButton>
+      <span className="inline-flex items-center gap-0.5">
+        <ActionButton small={false} onClick={pull} disabled={blocked !== null} title={blocked ?? "Fast-forward only"}>
+          Pull
+        </ActionButton>
+        <RowMenu
+          label="Pull options"
+          trigger={<ChevronDown size={13} aria-hidden="true" />}
+          items={[
+            { label: "Pull, fast-forward only", onSelect: pull, write: true, disabledReason: blocked ?? undefined },
+            { label: "Pull with merge", onSelect: () => pullWith("merge"), write: true, disabledReason: blocked ?? undefined },
+            { label: "Pull with rebase", onSelect: () => pullWith("rebase"), write: true, disabledReason: blocked ?? undefined },
+          ]}
+        />
+      </span>
       <ActionButton small={false} tone="primary" onClick={push} disabled={pushBlocked !== null} title={pushBlocked ?? undefined}>
         {pushLabel(status)}
       </ActionButton>

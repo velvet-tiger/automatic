@@ -25,6 +25,7 @@ pub mod branches;
 pub mod diff;
 pub mod fingerprint;
 pub mod log;
+pub mod operation;
 pub mod remotes;
 pub(crate) mod run;
 pub mod stash;
@@ -39,8 +40,9 @@ mod tests;
 use std::path::{Path, PathBuf};
 
 use super::git_guard::{
-    check_git_reads_repo_config, check_git_supports, git_install, isolated_git_command,
-    isolated_probe_command, parse_repo_config, GitInstall, RepoConfig, REPO_CONFIG_ARGS,
+    check_git_merge_tree, check_git_merges, check_git_reads_repo_config, check_git_supports, git_install,
+    isolated_git_command, isolated_probe_command, merge_command, parse_repo_config, GitInstall, RepoConfig,
+    REPO_CONFIG_ARGS,
 };
 use run::{run_command, run_command_capped, too_large_message, GitRun, MAX_READ_BYTES};
 
@@ -207,6 +209,46 @@ impl GitRepo {
         max_stdout: usize,
     ) -> Result<Option<Vec<u8>>, String> {
         self.output_capped_allowing(args, what, None, max_stdout)
+    }
+
+    /// The files merging commit `theirs` into commit `ours` would leave in
+    /// conflict, from `git merge-tree --write-tree`, which touches no
+    /// checkout. It runs through [`merge_command`], as the orchestrators'
+    /// merge check does: hooks, signing and every custom merge driver off.
+    /// So a conflict a merge driver of the user's would settle shows here
+    /// too. `Ok(None)` when this git is too old to predict, or a merge
+    /// driver's name cannot be turned off. Both are full hashes.
+    pub(crate) fn predicted_conflicts(&self, ours: &str, theirs: &str) -> Result<Option<Vec<String>>, String> {
+        if check_git_merge_tree(self.install.version, PURPOSE).is_err()
+            || check_git_merges(&self.config, self.install.version, PURPOSE).is_err()
+        {
+            return Ok(None);
+        }
+        let command = merge_command(&self.install, &self.dir, &self.config)?;
+        let args = [
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            "-z",
+            "--end-of-options",
+            ours,
+            theirs,
+        ];
+        match run_command_capped(command, &self.dir, &args, "merge-tree", Some(1), MAX_READ_BYTES)? {
+            GitRun::Output(out) => {
+                let mut files: Vec<String> = Vec::new();
+                for name in out.split(|b| *b == 0).skip(1).filter(|n| !n.is_empty()) {
+                    let name = String::from_utf8_lossy(name).into_owned();
+                    if !files.contains(&name) {
+                        files.push(name);
+                    }
+                }
+                Ok(Some(files))
+            }
+            GitRun::TooLarge => Err(too_large_message("merge-tree", &self.dir)),
+            GitRun::NotARepository => Err(format!("{} is no longer in a git repository", self.dir.display())),
+        }
     }
 
     fn output_capped_allowing(

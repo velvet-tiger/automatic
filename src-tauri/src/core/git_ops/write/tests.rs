@@ -1320,8 +1320,14 @@ fn git_files_git_would_read_differently_cannot_be_trusted() {
 
 /// The source of every `git_ops` file, without comment lines.
 fn sources() -> Vec<(&'static str, String)> {
-    let files: [(&str, &str); 19] = [
+    let files: [(&str, &str); 25] = [
         ("mod.rs", include_str!("../mod.rs")),
+        ("operation.rs", include_str!("../operation.rs")),
+        ("write/integrate.rs", include_str!("integrate.rs")),
+        ("write/conflicts.rs", include_str!("conflicts.rs")),
+        ("write/clean.rs", include_str!("clean.rs")),
+        ("write/ignore.rs", include_str!("ignore.rs")),
+        ("write/undo.rs", include_str!("undo.rs")),
         ("run.rs", include_str!("../run.rs")),
         ("branches.rs", include_str!("../branches.rs")),
         ("diff.rs", include_str!("../diff.rs")),
@@ -1373,12 +1379,15 @@ fn every_write_goes_through_the_write_builder_and_every_read_through_git_guard()
         ".output()",
         "std::process::Child",
         "commit_command",
-        "merge_command",
         "fetch_command",
         "remote_clone",
     ] {
         assert_eq!(count(banned), [], "{} in git_ops", banned);
     }
+    // The merge builder, with hooks, signing and merge drivers off, runs
+    // only the conflict prediction (`merge-tree`), in `GitRepo`.
+    assert_eq!(count("merge_command("), [("mod.rs", 1)]);
+    assert_eq!(count("\"merge-tree\"").into_iter().map(|(n, _)| n).collect::<Vec<_>>(), ["mod.rs"]);
     // Only the process runner names the process type.
     assert_eq!(count("std::process::Command"), [("run.rs", 1)]);
     // Reads: the read builder is called from `GitRepo` only.
@@ -1416,8 +1425,16 @@ fn every_write_goes_through_the_write_builder_and_every_read_through_git_guard()
     );
     assert_eq!(
         files("Kind::Refs"),
-        ["write/mod.rs", "write/branches.rs", "write/tags.rs", "write/network.rs", "write/remotes.rs"]
+        ["write/undo.rs", "write/mod.rs", "write/branches.rs", "write/tags.rs", "write/network.rs", "write/remotes.rs"]
     );
+    // Merge, rebase, cherry-pick, revert and the conflict actions change the
+    // working tree, so every one of them runs with hooks off.
+    for name in ["write/integrate.rs", "write/conflicts.rs"] {
+        let code = &all.iter().find(|(n, _)| *n == name).unwrap().1;
+        assert!(!code.contains("Kind::Index") && !code.contains("Kind::Refs"), "{name} runs hooks");
+    }
+    // Only `--continue` keeps git's prepared message, in one place.
+    assert_eq!(count("run_continue("), [("write/conflicts.rs", 1), ("write/mod.rs", 1)]);
     // Network actions: the network builder is called once, in
     // `WriteRepo::run_network`, with its own runner, and only the network
     // actions use it. Remote changes are local writes.
@@ -1425,7 +1442,19 @@ fn every_write_goes_through_the_write_builder_and_every_read_through_git_guard()
     assert_eq!(count("trusted_network_command_without_hooks("), [("write/mod.rs", 1)]);
     assert_eq!(count("run_git_network("), [("write/mod.rs", 1)]);
     assert_eq!(files("self.run_network("), ["write/network.rs"]);
-    assert_eq!(files("self.run("), ["write/changes.rs", "write/branches.rs", "write/stash.rs", "write/tags.rs", "write/remotes.rs"]);
+    assert_eq!(
+        files("self.run("),
+        [
+            "write/integrate.rs",
+            "write/conflicts.rs",
+            "write/undo.rs",
+            "write/changes.rs",
+            "write/branches.rs",
+            "write/stash.rs",
+            "write/tags.rs",
+            "write/remotes.rs"
+        ]
+    );
     // A network action never forces plainly, pushes every tag, or mirrors.
     for (name, code) in all.iter().filter(|(n, _)| ["write/network.rs", "write/remotes.rs"].contains(n)) {
         for banned in ["\"--force\"", "\"-f\"", "\"--tags\"", "\"--mirror\""] {
@@ -1446,8 +1475,15 @@ fn every_write_goes_through_the_write_builder_and_every_read_through_git_guard()
             );
         }
     }
-    // The one file deletion is checked first.
-    assert_eq!(count("remove_file("), [("write/changes.rs", 1)]);
+    // Each file deletion is checked first: a discard, the clean (after its
+    // list is read again), and a failed .gitignore save's own new file.
+    assert_eq!(count("remove_file("), [("write/clean.rs", 1), ("write/ignore.rs", 1), ("write/changes.rs", 1)]);
+    let clean = &all.iter().find(|(n, _)| *n == "write/clean.rs").unwrap().1;
+    let delete = clean.find("remove_file(").unwrap();
+    assert!(clean.find("self.repo.clean_preview()").unwrap() < delete);
+    assert!(clean.find("clean_target(&top, p)").unwrap() < delete);
+    let ignore = &all.iter().find(|(n, _)| *n == "write/ignore.rs").unwrap().1;
+    assert!(ignore.find("remove_file(&temp)").is_some());
     let changes = &all
         .iter()
         .find(|(n, _)| *n == "write/changes.rs")

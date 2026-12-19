@@ -25,14 +25,21 @@
 
 pub mod branches;
 pub mod changes;
+pub mod clean;
+pub mod conflicts;
+pub mod ignore;
+pub mod integrate;
 pub mod network;
 pub mod progress;
 pub mod remotes;
 pub mod stash;
 pub mod tags;
+pub mod undo;
 
 #[cfg(test)]
 mod network_tests;
+#[cfg(test)]
+mod phase4_tests;
 #[cfg(test)]
 mod tests;
 
@@ -173,6 +180,12 @@ impl GitRepo {
 /// commit hooks working and costs only checkout-time hooks such as
 /// `post-checkout`. Any hook file a tree write changed alters the
 /// fingerprint, so the next write asks for trust again.
+///
+/// Merge, rebase, cherry-pick and revert, their `--continue` and
+/// `--abort`, and the conflict actions are tree writes too, and so is the
+/// merge or rebase step of a pull. So `pre-merge-commit`, `commit-msg`,
+/// `prepare-commit-msg`, `pre-rebase`, `post-merge` and `post-rewrite` do
+/// not run from the Git area. Commit signing still does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     /// Writes the index only: stage, unstage, commit.
@@ -181,6 +194,15 @@ pub(crate) enum Kind {
     Tree,
     /// Writes refs only: branches and tags. No index lock is taken.
     Refs,
+}
+
+/// What git may do when it wants a message from an editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Editor {
+    /// The editor fails, so git stops. Every write but `--continue`.
+    Refuse,
+    /// git keeps the message it prepared. See [`WriteRepo::run_continue`].
+    KeepMessage,
 }
 
 /// The message for a write that met another git command's lock.
@@ -219,6 +241,27 @@ impl WriteRepo<'_> {
         what: &str,
         kind: Kind,
     ) -> Result<WriteOutput, String> {
+        self.run_with(args, what, kind, Editor::Refuse)
+    }
+
+    /// [`WriteRepo::run`] for `--continue` of a merge, rebase, cherry-pick
+    /// or revert, a [`Kind::Tree`] write. git asks an editor for the commit
+    /// message there, and `--continue` has no option to skip it. So
+    /// `GIT_EDITOR` is `:`, which git reads as "use the message as it is"
+    /// and runs nothing for: the message git prepared (`MERGE_MSG`, or the
+    /// commit's own) is used, its comment lines removed. No editor program
+    /// starts, `core.editor` included, and `sequence.editor` still fails.
+    pub(crate) fn run_continue(&self, args: &[OsString], what: &str) -> Result<WriteOutput, String> {
+        self.run_with(args, what, Kind::Tree, Editor::KeepMessage)
+    }
+
+    fn run_with(
+        &self,
+        args: &[OsString],
+        what: &str,
+        kind: Kind,
+        editor: Editor,
+    ) -> Result<WriteOutput, String> {
         let lock = self.paths.git_dir.join("index.lock");
         if kind != Kind::Refs && lock.exists() {
             return Err(locked_message(&lock));
@@ -237,6 +280,9 @@ impl WriteRepo<'_> {
                 trusted_write_command(&self.repo.install, &self.repo.dir, &self.extra)
             }
         };
+        if editor == Editor::KeepMessage {
+            command.env("GIT_EDITOR", ":");
+        }
         command.args(args);
         let label = self.repo.dir.display().to_string();
         let cancel = self.cancel.clone();

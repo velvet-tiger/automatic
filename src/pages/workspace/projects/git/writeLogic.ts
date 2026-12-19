@@ -5,7 +5,19 @@
  */
 
 import type { DiffBody } from "../../../utilities/agent-sessions/changes/changes";
-import type { GitProgress, GitStatus, GitTrustItem, PullOutcome, PushOutcome, RemoteBranch } from "./gitTypes";
+import type {
+  GitProgress,
+  GitStatus,
+  GitTrustItem,
+  IntegrateOutcome,
+  IntegratePreview,
+  Operation,
+  OperationState,
+  PullOutcome,
+  PushBlock,
+  PushOutcome,
+  RemoteBranch,
+} from "./gitTypes";
 
 /** The reason every git action control gives while the folder is not trusted. */
 export const UNTRUSTED_REASON = "Trust this folder to use git actions";
@@ -132,6 +144,22 @@ export function commitsText(n: number): string {
 export const LOCAL_PUSH_REASON = "This remote is a folder on this computer. Push to it from the Terminal.";
 
 /**
+ * Why Automatic will not push to a remote, for the controls it turns off:
+ * a folder on this computer, or a remote whose push address Automatic
+ * could not check. Null when it may push there.
+ */
+export function pushBlockText(block: PushBlock | null): string | null {
+  if (block === null) return null;
+  if (block.kind === "localFolder") return LOCAL_PUSH_REASON;
+  return `Automatic could not check where this remote pushes, so it does not push there. ${block.reason} Push to it from the Terminal.`;
+}
+
+/** The names of `remotes` Automatic may push to. */
+export function pushableNames(remotes: readonly { name: string; pushBlock: PushBlock | null }[]): string[] {
+  return remotes.filter((r) => r.pushBlock === null).map((r) => r.name);
+}
+
+/**
  * The header Push button's label: the count to push, when there is one.
  * A branch whose upstream has another name pushes to its own name, so the
  * upstream's count does not apply.
@@ -167,8 +195,174 @@ export function pullNotice(outcome: PullOutcome): string {
     case "upToDate":
       return "Already up to date.";
     case "diverged":
-      return `Pull can only fast-forward, and both sides have changed: this branch has ${commitsText(outcome.ahead)} that ${outcome.upstream} lacks, and ${outcome.upstream} has ${commitsText(outcome.behind)} this branch lacks. Nothing was changed.`;
+      return `Pull only fast-forwards, and both sides have changed: this branch has ${commitsText(outcome.ahead)} that ${outcome.upstream} lacks, and ${outcome.upstream} has ${commitsText(outcome.behind)} this branch lacks. Nothing was changed. Use Pull with merge or Pull with rebase from the Pull menu.`;
+    case "merged":
+      return "Pulled and merged the upstream's commits into this branch.";
+    case "rebased":
+      return "Pulled and replayed this branch's commits on top of the upstream's.";
+    case "stopped":
+      return stoppedText(outcome.operation, outcome.conflicts.length);
   }
+}
+
+/** Whether a pull or an operation's outcome changed nothing the user wanted, so it shows as a warning. */
+export function pullWarns(outcome: PullOutcome): boolean {
+  return outcome.kind === "diverged" || outcome.kind === "stopped";
+}
+
+// ── Merge, rebase, cherry-pick and revert ──────────────────────────────────────
+
+/** An operation's name at the start of a sentence. */
+export const OPERATION_NAME: Record<Operation, string> = { merge: "Merge", rebase: "Rebase", cherryPick: "Cherry-pick", revert: "Revert" };
+
+/** "1 conflict" or "3 conflicts". */
+export function conflictsText(n: number): string {
+  return n === 1 ? "1 conflict" : `${n} conflicts`;
+}
+
+/** The line an operation that stopped on conflicts leaves. */
+export function stoppedText(operation: Operation, conflicts: number): string {
+  return `The ${OPERATION_NAME[operation].toLowerCase()} stopped on ${conflictsText(conflicts)}. Resolve them in the Changes tab, then continue.`;
+}
+
+/** A commit as the banner names it: a branch at it, else its short hash. */
+function opCommitLabel(commit: { hash: string; branch: string | null } | null): string {
+  if (commit === null) return "a commit";
+  return commit.branch ?? commit.hash.slice(0, 7);
+}
+
+/** A commit with its subject, as `abc1234 "Fix it"`. */
+function commitWithSubject(commit: { hash: string; subject: string } | null): string {
+  if (commit === null) return "a commit";
+  return `${commit.hash.slice(0, 7)} "${commit.subject}"`;
+}
+
+/** The conflict banner's first sentence, such as "Merging feature into main stopped on 2 conflicts." */
+export function bannerTitle(state: OperationState): string {
+  const branch = state.branch ?? "a detached HEAD";
+  const what = {
+    merge: `Merging ${opCommitLabel(state.incoming)} into ${branch}`,
+    rebase: `Rebasing ${branch} onto ${opCommitLabel(state.onto)}${state.step !== null ? ` (commit ${state.step.current} of ${state.step.total})` : ""}`,
+    cherryPick: `Cherry-picking ${commitWithSubject(state.incoming)} onto ${branch}`,
+    revert: `Reverting ${commitWithSubject(state.incoming)} on ${branch}`,
+  }[state.operation];
+  const n = state.conflicts.length;
+  return n > 0 ? `${what} stopped on ${conflictsText(n)}.` : `${what} is waiting to continue.`;
+}
+
+/** What the banner tells the user to do next. */
+export function bannerHint(state: OperationState): string {
+  if (state.unsupported !== null) return state.unsupported;
+  const name = OPERATION_NAME[state.operation].toLowerCase();
+  if (state.conflicts.length > 0) return `Resolve each file in the Changes tab, then continue the ${name}.`;
+  return state.operation === "rebase"
+    ? "Every conflict is resolved. Continue to make the commit and go on to the next one."
+    : `Every conflict is resolved. Continue to make the ${name} commit with git's prepared message.`;
+}
+
+/** Whether Continue can be pressed: nothing is left in conflict and Automatic can drive it. */
+export function canContinue(state: OperationState): boolean {
+  return state.conflicts.length === 0 && state.unsupported === null;
+}
+
+/**
+ * What "mine" and "theirs" mean for a rebase, where git swaps them: mine is
+ * the branch being rebased onto, theirs is the commit being replayed. Null
+ * for a merge, cherry-pick or revert, where the words mean what they say.
+ */
+export function sidesNote(state: OperationState): string | null {
+  if (state.operation !== "rebase") return null;
+  const onto = opCommitLabel(state.onto);
+  const branch = state.branch ?? "the branch";
+  return `During a rebase, git swaps the sides. "Mine" is ${onto}, the branch you are rebasing onto. "Theirs" is your commit from ${branch} that is being replayed.`;
+}
+
+/** The line a merge, rebase, cherry-pick, revert or continue leaves. */
+export function integrateNotice(outcome: IntegrateOutcome): string {
+  switch (outcome.kind) {
+    case "upToDate":
+      return "There was nothing to bring in. Nothing changed.";
+    case "stopped":
+      return stoppedText(outcome.operation, outcome.conflicts.length);
+    case "detached":
+      return `The ${OPERATION_NAME[outcome.operation].toLowerCase()} finished on a detached HEAD.`;
+    case "done":
+      return {
+        merge: `Merged into ${outcome.branch}.`,
+        rebase: `Rebased ${outcome.branch}. It is checked out now.`,
+        cherryPick: `Cherry-picked onto ${outcome.branch}.`,
+        revert: `Reverted on ${outcome.branch}.`,
+      }[outcome.operation];
+  }
+}
+
+/** The sentences a merge or rebase preview shows before the user confirms. */
+export function previewLines(preview: IntegratePreview): string[] {
+  const lines: string[] = [];
+  if (preview.total === 0) {
+    lines.push(
+      preview.action === "merge"
+        ? `${preview.current} already has every commit of ${preview.branch}. There is nothing to merge.`
+        : `${preview.branch} already has every commit of ${preview.current}. There is nothing to rebase.`,
+    );
+    return lines;
+  }
+  if (preview.action === "merge") {
+    lines.push(
+      preview.fastForward
+        ? `${commitsText(preview.total)} from ${preview.branch} come into ${preview.current}. It moves forward, with no merge commit.`
+        : `${commitsText(preview.total)} from ${preview.branch} come into ${preview.current}, with a merge commit.`,
+    );
+  } else {
+    lines.push(
+      `Automatic switches to ${preview.branch} and replays its ${commitsText(preview.replayed)} on top of ${preview.current}, which brings in ${commitsText(preview.total)}. ${preview.branch} stays checked out after.`,
+    );
+  }
+  if (preview.conflicts === null) lines.push("This git cannot predict conflicts. Update git to see them first.");
+  else if (preview.conflicts.length > 0)
+    lines.push(
+      preview.action === "rebase"
+        ? `Predicted conflicts, from a merge of the two branches. A rebase replays one commit at a time, so it may stop on other files too:`
+        : `It is predicted to stop on ${conflictsText(preview.conflicts.length)}:`,
+    );
+  else lines.push("No conflicts are predicted.");
+  return lines;
+}
+
+// ── Asking an agent ────────────────────────────────────────────────────────────
+
+/** What an agent is asked to do from the Git area. */
+export type AgentAsk = "resolve" | "review" | "history";
+
+/** The session title for each ask. */
+export const AGENT_ASK_TITLE: Record<AgentAsk, string> = {
+  resolve: "Resolve git conflicts",
+  review: "Review my changes",
+  history: "Explain the history",
+};
+
+/**
+ * The first message for an agent asked from the Git area. `state` names
+ * the operation in progress for "resolve". The agent works in the
+ * project's folder.
+ */
+export function agentPrompt(ask: AgentAsk, state: OperationState | null): string {
+  if (ask === "resolve") {
+    const files = state?.conflicts.map((c) => `- ${c.path}`).join("\n") ?? "";
+    const where = state === null ? "A git operation stopped on conflicts." : bannerTitle(state);
+    return [
+      `${where}`,
+      "",
+      "Please resolve the conflicts in these files. Keep the intent of both sides where you can, and remove every conflict marker:",
+      files,
+      "",
+      "Mark each file resolved with git add when it is done. Do not continue, abort or commit the operation: I will do that from the Git area after I check your work. Tell me what you chose for each file.",
+    ].join("\n");
+  }
+  if (ask === "review") {
+    return "Please review the changes in this repository that are not committed yet (git status and git diff, staged and not staged). Point out bugs, risky changes and anything missing, such as tests. Do not change any files.";
+  }
+  return "Please explain the recent history of this repository: read git log for the current branch and its merges, and summarise what changed, in order, and why it seems to have changed. Do not change any files.";
 }
 
 /** The line a finished push leaves. `branch` is the local branch, when one was pushed. */

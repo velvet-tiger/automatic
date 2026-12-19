@@ -27,7 +27,13 @@ use crate::core::git_ops::tags::TagInfo;
 use crate::core::git_ops::fingerprint::GitTrustScan;
 use crate::core::git_ops::write::branches::{DeleteOutcome, StartPoint, SwitchChanges};
 use crate::core::git_ops::write::changes::{AmendInfo, CommitResult};
-use crate::core::git_ops::write::network::{FetchTarget, PullOutcome, PushOutcome, PushPolicy, PushRequest};
+use crate::core::git_ops::operation::OperationState;
+use crate::core::git_ops::write::clean::CleanPreview;
+use crate::core::git_ops::write::conflicts::{parse_operation, MarkOutcome, Side};
+use crate::core::git_ops::write::ignore::GitignoreView;
+use crate::core::git_ops::write::integrate::{IntegrateAction, IntegrateOutcome, IntegratePreview, PickAction};
+use crate::core::git_ops::write::network::{FetchTarget, PullMode, PullOutcome, PushOutcome, PushPolicy, PushRequest};
+use crate::core::git_ops::write::undo::{commit_summary, LoggedAction, MoveAction, Recorded, UndoLog, UndoPreview};
 use crate::core::git_ops::write::progress::{ProgressSink, ProgressUpdate};
 use crate::core::git_ops::write::remotes::RemoteChange;
 use crate::core::git_ops::write::{CancelFlag, WriteRepo};
@@ -301,7 +307,26 @@ pub async fn git_discard(project: String, path: String, untracked: bool) -> Resu
 /// Commit the staged changes, or change the last commit when `amend`.
 #[tauri::command]
 pub async fn git_commit(project: String, message: String, amend: bool) -> Result<CommitResult, String> {
-    write_repo(project, move |w| w.commit(&message, amend)).await
+    write_repo(project, move |w| {
+        let before = w.repo().resolve("HEAD")?;
+        let branch = w.repo().head_branch()?;
+        let done = w.commit(&message, amend)?;
+        if let Some(branch) = branch {
+            let action = if amend { MoveAction::Amend } else { MoveAction::Commit };
+            record(
+                w,
+                Recorded::BranchMoved {
+                    action,
+                    branch,
+                    before,
+                    after: done.hash.clone(),
+                },
+                commit_summary(action, &message),
+            );
+        }
+        Ok(done)
+    })
+    .await
 }
 
 /// What "Change the last commit" would change. `None` inside when there is
@@ -336,7 +361,15 @@ pub async fn git_create_branch(
         true => Some(SwitchChanges::parse(changes.as_deref().unwrap_or("bring"))?),
         false => None,
     };
-    write_repo(project, move |w| w.create_branch(&name, &start, switch)).await
+    write_repo(project, move |w| {
+        w.create_branch(&name, &start, switch)?;
+        if let Some(at) = w.repo().resolve(&format!("refs/heads/{name}"))? {
+            let summary = format!("New branch {name}");
+            record(w, Recorded::BranchCreated { name, at }, summary);
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// Switch to the local branch `name`. `changes` is `bring` or `stash`.
@@ -354,16 +387,34 @@ pub async fn git_checkout_remote(project: String, remote_ref: String, local: Str
     write_repo(project, move |w| w.checkout_remote(&remote_ref, &local, changes)).await
 }
 
+/// Rename the local branch `from` to `to`.
 #[tauri::command]
 pub async fn git_rename_branch(project: String, from: String, to: String) -> Result<(), String> {
-    write_repo(project, move |w| w.rename_branch(&from, &to)).await
+    write_repo(project, move |w| {
+        w.rename_branch(&from, &to)?;
+        if let Some(at) = w.repo().resolve(&format!("refs/heads/{to}"))? {
+            let summary = format!("Rename {from} to {to}");
+            record(w, Recorded::BranchRenamed { from, to, at }, summary);
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// Delete the local branch `name`. Without `force`, a branch that is not
 /// merged is kept and the reply says `notMerged`.
 #[tauri::command]
 pub async fn git_delete_branch(project: String, name: String, force: bool) -> Result<DeleteOutcome, String> {
-    write_repo(project, move |w| w.delete_branch(&name, force)).await
+    write_repo(project, move |w| {
+        let at = w.repo().resolve(&format!("refs/heads/{name}"))?;
+        let outcome = w.delete_branch(&name, force)?;
+        if let (DeleteOutcome::Deleted, Some(at)) = (outcome, at) {
+            let summary = format!("Delete branch {name}");
+            record(w, Recorded::BranchDeleted { name, at }, summary);
+        }
+        Ok(outcome)
+    })
+    .await
 }
 
 /// Stash the working tree's changes. Returns the stash's hash.
@@ -383,9 +434,21 @@ pub async fn git_stash_pop(project: String, hash: String) -> Result<(), String> 
     write_repo(project, move |w| w.stash_pop(&hash)).await
 }
 
+/// Drop the stash with commit `hash`.
 #[tauri::command]
 pub async fn git_stash_drop(project: String, hash: String) -> Result<(), String> {
-    write_repo(project, move |w| w.stash_drop(&hash)).await
+    write_repo(project, move |w| {
+        let slot = w.repo().find_stash(&hash)?;
+        w.stash_drop(&hash)?;
+        let message = slot.subject.clone();
+        record(
+            w,
+            Recorded::StashDropped { hash: slot.hash, message: slot.subject },
+            format!("Drop stash \"{message}\""),
+        );
+        Ok(())
+    })
+    .await
 }
 
 /// Make tag `name` at `target` (a hash; `None` for the current commit),
@@ -393,12 +456,30 @@ pub async fn git_stash_drop(project: String, hash: String) -> Result<(), String>
 #[tauri::command]
 pub async fn git_create_tag(project: String, name: String, target: Option<String>, message: Option<String>) -> Result<(), String> {
     let target = StartPoint::parse(target.as_deref())?;
-    write_repo(project, move |w| w.create_tag(&name, &target, message.as_deref())).await
+    write_repo(project, move |w| {
+        w.create_tag(&name, &target, message.as_deref())?;
+        if let Some(object) = w.repo().resolve(&format!("refs/tags/{name}"))? {
+            let summary = format!("New tag {name}");
+            record(w, Recorded::TagCreated { name, object }, summary);
+        }
+        Ok(())
+    })
+    .await
 }
 
+/// Delete tag `name` here. A copy on a remote stays.
 #[tauri::command]
 pub async fn git_delete_tag(project: String, name: String) -> Result<(), String> {
-    write_repo(project, move |w| w.delete_tag(&name)).await
+    write_repo(project, move |w| {
+        let object = w.repo().resolve(&format!("refs/tags/{name}"))?;
+        w.delete_tag(&name)?;
+        if let Some(object) = object {
+            let summary = format!("Delete tag {name}");
+            record(w, Recorded::TagDeleted { name, object }, summary);
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// The event a network action's progress goes out as.
@@ -468,11 +549,32 @@ pub async fn git_fetch(app: tauri::AppHandle, project: String, remote: Option<St
     write_repo(project, move |w| w.fetch(&target, &progress)).await
 }
 
-/// Fast-forward the current branch to its upstream, after fetching it.
+/// Bring the current branch up to its upstream, after fetching it.
+/// `mode` is `fastForward` (the default), `merge` or `rebase`, and says
+/// what happens when both sides have commits.
 #[tauri::command]
-pub async fn git_pull(app: tauri::AppHandle, project: String) -> Result<PullOutcome, String> {
+pub async fn git_pull(app: tauri::AppHandle, project: String, mode: Option<String>) -> Result<PullOutcome, String> {
+    let mode = PullMode::parse(mode.as_deref())?;
     let progress = progress_for(app, &project);
-    write_repo(project, move |w| w.pull(&progress)).await
+    write_repo(project, move |w| {
+        let outcome = w.pull(mode, &progress)?;
+        let branch = w.repo().head_branch()?;
+        let moved = match (&outcome, branch) {
+            (PullOutcome::Merged { from, to }, Some(branch)) => Some((MoveAction::Merge, branch, from, to)),
+            (PullOutcome::Rebased { from, to }, Some(branch)) => Some((MoveAction::Rebase, branch, from, to)),
+            _ => None,
+        };
+        if let Some((action, branch, from, to)) = moved {
+            let summary = format!("Pull into {branch} with a {}", if action == MoveAction::Merge { "merge" } else { "rebase" });
+            record(
+                w,
+                Recorded::BranchMoved { action, branch, before: Some(from.clone()), after: to.clone() },
+                summary,
+            );
+        }
+        Ok(outcome)
+    })
+    .await
 }
 
 /// Push `branch` (the current one when `None`) to `remote` (its upstream
@@ -520,6 +622,226 @@ pub async fn git_delete_remote_tag(
 ) -> Result<PushOutcome, String> {
     let progress = progress_for(app, &project);
     write_repo(project, move |w| delete_tag_on_remote(w, &name, &remote, &progress)).await
+}
+
+// ── Phase 4: merge, rebase, conflicts, history actions and Tools ─────────────
+
+/// The undo log of the checkout `w` writes to, under Automatic's folder.
+fn undo_log(top: &std::path::Path) -> Result<UndoLog, String> {
+    let folder = crate::core::get_automatic_dir()?.join("git-undo");
+    Ok(UndoLog::for_checkout(&folder, top))
+}
+
+/// Record an action the Git area made, for Undo. The action already ran,
+/// so a log that cannot be written must not turn it into a failure: the
+/// only loss is that Undo cannot reverse it, and the console says why.
+fn record(w: &WriteRepo<'_>, action: Recorded, summary: String) {
+    let logged = undo_log(w.top()).and_then(|log| log.record(LoggedAction::now(action, summary)));
+    if let Err(e) = logged {
+        eprintln!("[automatic] git: could not record the action for Undo: {}", e);
+    }
+}
+
+/// Record a merge, rebase, cherry-pick or revert that finished.
+fn record_outcome(w: &WriteRepo<'_>, outcome: &IntegrateOutcome, summary: String) {
+    if let IntegrateOutcome::Done { operation, branch, before, after } = outcome {
+        record(
+            w,
+            Recorded::BranchMoved {
+                action: MoveAction::for_operation(*operation),
+                branch: branch.clone(),
+                before: Some(before.clone()),
+                after: after.clone(),
+            },
+            summary,
+        );
+    }
+}
+
+/// The merge, rebase, cherry-pick or revert in progress, with its
+/// conflicted files. `None` inside when there is none.
+#[tauri::command]
+pub async fn git_operation(project: String) -> Result<Option<Option<OperationState>>, String> {
+    read_repo(project, |repo| repo.operation_state()).await
+}
+
+/// What merging the local branch `branch` into the current branch, or
+/// rebasing it onto the current branch (`action` is `merge` or `rebase`),
+/// would do: the commits that come in and the files predicted to conflict.
+#[tauri::command]
+pub async fn git_integrate_preview(project: String, action: String, branch: String) -> Result<Option<IntegratePreview>, String> {
+    let action = IntegrateAction::parse(&action)?;
+    read_repo(project, move |repo| repo.integrate_preview(action, &branch)).await
+}
+
+/// Merge the local branch `branch` into the current branch. The hashes
+/// are the preview's: either branch having moved since is refused.
+#[tauri::command]
+pub async fn git_merge_branch(project: String, branch: String, branch_head: String, current_head: String) -> Result<IntegrateOutcome, String> {
+    write_repo(project, move |w| {
+        let outcome = w.merge_branch(&branch, &branch_head, &current_head)?;
+        record_outcome(w, &outcome, format!("Merge {branch}"));
+        Ok(outcome)
+    })
+    .await
+}
+
+/// Rebase the local branch `branch` onto the current branch. The hashes
+/// are the preview's. `branch` stays checked out after.
+#[tauri::command]
+pub async fn git_rebase_branch(project: String, branch: String, branch_head: String, current_head: String) -> Result<IntegrateOutcome, String> {
+    write_repo(project, move |w| {
+        let onto = w.repo().head_branch()?.unwrap_or_else(|| "the current branch".into());
+        let outcome = w.rebase_branch(&branch, &branch_head, &current_head)?;
+        record_outcome(w, &outcome, format!("Rebase {branch} onto {onto}"));
+        Ok(outcome)
+    })
+    .await
+}
+
+/// Cherry-pick commit `hash` onto the current branch, still at
+/// `current_head`. A merge commit needs `mainline`, its parent from 1.
+#[tauri::command]
+pub async fn git_cherry_pick(project: String, hash: String, mainline: Option<u32>, current_head: String) -> Result<IntegrateOutcome, String> {
+    write_repo(project, move |w| {
+        let outcome = w.pick(PickAction::CherryPick, &hash, mainline, &current_head)?;
+        record_outcome(w, &outcome, format!("Cherry-pick {}", &hash[..hash.len().min(7)]));
+        Ok(outcome)
+    })
+    .await
+}
+
+/// Revert commit `hash` on the current branch, still at `current_head`.
+/// A merge commit needs `mainline`, its parent from 1.
+#[tauri::command]
+pub async fn git_revert(project: String, hash: String, mainline: Option<u32>, current_head: String) -> Result<IntegrateOutcome, String> {
+    write_repo(project, move |w| {
+        let outcome = w.pick(PickAction::Revert, &hash, mainline, &current_head)?;
+        record_outcome(w, &outcome, format!("Revert {}", &hash[..hash.len().min(7)]));
+        Ok(outcome)
+    })
+    .await
+}
+
+/// Keep `side` (`ours` or `theirs`) of the conflicted file `path` and mark
+/// it resolved. `operation` is the one the user saw in progress.
+#[tauri::command]
+pub async fn git_keep_side(project: String, operation: String, path: String, side: String) -> Result<(), String> {
+    let operation = parse_operation(&operation)?;
+    let side = Side::parse(&side)?;
+    write_repo(project, move |w| w.keep_side(operation, &path, side)).await
+}
+
+/// Mark the conflicted file `path` resolved. Refused while it still holds
+/// conflict markers, unless `confirmed`.
+#[tauri::command]
+pub async fn git_mark_resolved(project: String, operation: String, path: String, confirmed: bool) -> Result<MarkOutcome, String> {
+    let operation = parse_operation(&operation)?;
+    write_repo(project, move |w| w.mark_resolved(operation, &path, confirmed)).await
+}
+
+/// Abort the operation in progress, which must be `operation`.
+#[tauri::command]
+pub async fn git_abort(project: String, operation: String) -> Result<(), String> {
+    let operation = parse_operation(&operation)?;
+    write_repo(project, move |w| w.abort_operation(operation)).await
+}
+
+/// Continue the operation in progress, which must be `operation`, once no
+/// file is in conflict. Takes the commit message git prepared.
+#[tauri::command]
+pub async fn git_continue(project: String, operation: String) -> Result<IntegrateOutcome, String> {
+    let operation = parse_operation(&operation)?;
+    write_repo(project, move |w| {
+        let outcome = w.continue_operation(operation)?;
+        let summary = match &outcome {
+            IntegrateOutcome::Done { operation, branch, .. } => format!(
+                "Finish the {} on {branch}",
+                crate::core::git_ops::write::integrate::operation_word(*operation)
+            ),
+            _ => String::new(),
+        };
+        record_outcome(w, &outcome, summary);
+        Ok(outcome)
+    })
+    .await
+}
+
+/// What "Undo last action" would do now. `None` inside when the Git area
+/// has made no action in this checkout.
+#[tauri::command]
+pub async fn git_undo_preview(project: String) -> Result<Option<Option<UndoPreview>>, String> {
+    read_repo(project, |repo| {
+        let top = repo.write_paths()?.top;
+        match undo_log(&top)?.last()? {
+            Some(action) => repo.undo_preview(&action).map(Some),
+            None => Ok(None),
+        }
+    })
+    .await
+}
+
+/// Undo the newest action, which must still be the one recorded `at` that
+/// the preview showed.
+#[tauri::command]
+pub async fn git_undo(project: String, at: String) -> Result<(), String> {
+    write_repo(project, move |w| {
+        let log = undo_log(w.top())?;
+        let last = log
+            .last()?
+            .filter(|a| a.at == at)
+            .ok_or_else(|| "Another git action was made since the preview. Look again before you undo.".to_string())?;
+        w.undo(&last)?;
+        log.remove_last(&last)
+    })
+    .await
+}
+
+/// The untracked files "Remove untracked files" would delete.
+#[tauri::command]
+pub async fn git_clean_preview(project: String) -> Result<Option<CleanPreview>, String> {
+    read_repo(project, |repo| repo.clean_preview()).await
+}
+
+/// Delete exactly `files`, the preview's list. Refused, deleting nothing,
+/// when the list changed. Returns how many went.
+#[tauri::command]
+pub async fn git_clean(project: String, files: Vec<String>) -> Result<usize, String> {
+    write_repo(project, move |w| w.clean(&files)).await
+}
+
+/// The repository's top `.gitignore`, split around Automatic's block.
+#[tauri::command]
+pub async fn git_gitignore(project: String) -> Result<Option<GitignoreView>, String> {
+    read_repo(project, |repo| repo.gitignore()).await
+}
+
+/// Save the top `.gitignore` as `before`, Automatic's `block` unchanged,
+/// and `after`. Refused when the block changed since it was read.
+#[tauri::command]
+pub async fn git_save_gitignore(project: String, before: String, after: String, block: Option<String>) -> Result<(), String> {
+    write_repo(project, move |w| w.save_gitignore(&before, &after, block.as_deref())).await
+}
+
+/// Open the file `path`, from the top of the project's repository, in the
+/// editor `editor_id` from `check_installed_editors`. The path must stay
+/// inside the repository.
+#[tauri::command]
+pub async fn git_open_file(app: tauri::AppHandle, project: String, path: String, editor_id: String) -> Result<(), String> {
+    let found = read_repo(project, move |repo| {
+        crate::core::git_ops::validate::check_repo_path(&path)?;
+        let top = std::fs::canonicalize(repo.write_paths()?.top).map_err(|e| format!("Could not find the repository: {}", e))?;
+        let file = path.split('/').fold(top.clone(), |acc, part| acc.join(part));
+        let real = std::fs::canonicalize(&file).map_err(|e| format!("Could not find {}: {}", path, e))?;
+        if !real.starts_with(&top) || !real.is_file() {
+            return Err(format!("{path} is not a file inside the repository."));
+        }
+        let plan = crate::core::plan_open_file_here(&editor_id, &real, &top, None)?;
+        Ok((editor_id, real, plan))
+    })
+    .await?;
+    let (editor_id, file, plan) = found.ok_or_else(|| "This project's folder is not in a git repository.".to_string())?;
+    crate::core::carry_out_file_plan(plan, &editor_id, &file, &super::agent_sessions::AppFileOpenEffects(&app))
 }
 
 /// Keep `folder`'s git trust after a remote change the user made here,

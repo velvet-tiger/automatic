@@ -41,9 +41,15 @@ export interface GitStatus {
   upstreamSameName: boolean;
   /** The remote the header's Push would use, when there is one. */
   pushRemote: string | null;
-  /** That remote is a folder on this computer, which Automatic never pushes to. */
-  pushRemoteLocal: boolean;
+  /** Why Automatic will not push to that remote. Null when it may. */
+  pushBlock: PushBlock | null;
 }
+
+/**
+ * Why Automatic will not push to a remote: it is a folder on this
+ * computer, or Automatic could not check where a push would go.
+ */
+export type PushBlock = { kind: "localFolder" } | { kind: "unknown"; reason: string };
 
 export interface LocalBranch {
   name: string;
@@ -81,8 +87,8 @@ export interface RemoteInfo {
   fetchUrl: string | null;
   pushUrl: string | null;
   github: { owner: string; name: string } | null;
-  /** A push to it would go to a folder on this computer, which Automatic never pushes to. */
-  local: boolean;
+  /** Why Automatic will not push to it. Null when it may. */
+  pushBlock: PushBlock | null;
 }
 
 export interface RefLabel {
@@ -202,11 +208,110 @@ export interface AmendInfo {
 /** What a plain branch delete did. */
 export type DeleteOutcome = "deleted" | "notMerged";
 
-/** What a pull did. It only fast-forwards. */
+/** How a pull brings in commits when both sides have some. Fast-forward is the default. */
+export type PullMode = "fastForward" | "merge" | "rebase";
+
+/** What a pull did. */
 export type PullOutcome =
   | { kind: "updated"; from: string; to: string; commits: number }
   | { kind: "upToDate" }
-  | { kind: "diverged"; upstream: string; ahead: number; behind: number };
+  | { kind: "diverged"; upstream: string; ahead: number; behind: number }
+  | { kind: "merged"; from: string; to: string }
+  | { kind: "rebased"; from: string; to: string }
+  | { kind: "stopped"; operation: Operation; conflicts: string[] };
+
+/** A commit an operation names, with a branch at it when there is one. */
+export interface CommitName {
+  hash: string;
+  branch: string | null;
+  subject: string;
+}
+
+/** A file left in conflict, and which sides have a version of it. A side without one deleted it. */
+export interface ConflictFile {
+  path: string;
+  /** The branch HEAD was on; in a rebase, the branch being rebased onto. */
+  ours: boolean;
+  /** What comes in; in a rebase, the commit being replayed. */
+  theirs: boolean;
+}
+
+/** A merge, rebase, cherry-pick or revert that stopped part way, from `git_operation`. */
+export interface OperationState {
+  operation: Operation;
+  /** The branch it changes. Null on a detached HEAD. */
+  branch: string | null;
+  incoming: CommitName | null;
+  /** A rebase's new base. */
+  onto: CommitName | null;
+  step: { current: number; total: number } | null;
+  conflicts: ConflictFile[];
+  truncated: boolean;
+  /** Why Automatic leaves it to the terminal. Null when it can continue and abort it. */
+  unsupported: string | null;
+}
+
+export type IntegrateAction = "merge" | "rebase";
+
+/** What merging a branch into the current one, or rebasing it onto the current one, would do. */
+export interface IntegratePreview {
+  action: IntegrateAction;
+  branch: string;
+  branchHead: string;
+  current: string;
+  currentHead: string;
+  /** The commits that come in, newest first. */
+  commits: RemoteCommit[];
+  total: number;
+  /** A rebase replays this many of the branch's commits. */
+  replayed: number;
+  fastForward: boolean;
+  /** Files predicted to conflict. Null when this git cannot tell. */
+  conflicts: string[] | null;
+  /** Why it cannot run now. Null when it can. */
+  blocked: string | null;
+}
+
+/** What a merge, rebase, cherry-pick, revert or continue did. */
+export type IntegrateOutcome =
+  | { kind: "done"; operation: Operation; branch: string; before: string; after: string }
+  | { kind: "stopped"; operation: Operation; conflicts: string[] }
+  | { kind: "upToDate" }
+  | { kind: "detached"; operation: Operation };
+
+/** What marking a file resolved did. */
+export type MarkOutcome = { kind: "resolved" } | { kind: "hasMarkers"; lines: number };
+
+/** The action "Undo last action" would reverse, and what it would do. */
+export interface UndoPreview {
+  summary: string;
+  /** RFC 3339. Passed back to undo exactly this one. */
+  at: string;
+  steps: string[];
+  /** Why it cannot be undone now. Null when it can. */
+  refused: string | null;
+  /** Remote branches that already have the commit. Undo never changes them. */
+  onRemote: string[];
+}
+
+/** The untracked files "Remove untracked files" would delete. */
+export interface CleanPreview {
+  files: string[];
+  /** Folders holding another repository, which are kept. */
+  nested: string[];
+  tooMany: boolean;
+}
+
+/** The top .gitignore, split around Automatic's block. */
+export interface GitignoreView {
+  exists: boolean;
+  before: string;
+  /** Automatic's block, markers included, exactly as in the file. */
+  block: string | null;
+  after: string;
+  /** Why the editor cannot change the file. Null when it can. */
+  problem: string | null;
+}
 
 /** A commit on a remote that a replacing push would remove. */
 export interface RemoteCommit {
@@ -316,7 +421,7 @@ export function parseGitStatus(value: unknown): GitStatus | null {
       lastFetchSecs: countOrNull(v.lastFetchSecs, "fetch time"),
       upstreamSameName: flag(v.upstreamSameName, "upstream same name"),
       pushRemote: textOrNull(v.pushRemote, "push remote"),
-      pushRemoteLocal: flag(v.pushRemoteLocal, "push remote local"),
+      pushBlock: orNull(v.pushBlock, parsePushBlock),
     };
   });
 }
@@ -374,7 +479,7 @@ export function parseRemotes(value: unknown): RemoteInfo[] | null {
         fetchUrl: textOrNull(v.fetchUrl, "fetch address"),
         pushUrl: textOrNull(v.pushUrl, "push address"),
         github: github === null ? null : { owner: text(github.owner, "GitHub owner"), name: text(github.name, "GitHub name") },
-        local: flag(v.local, "local remote"),
+        pushBlock: orNull(v.pushBlock, parsePushBlock),
       };
     }),
   );
@@ -548,13 +653,134 @@ export function parseNothing(): null {
   return null;
 }
 
+/** A push refusal's reason. */
+function parsePushBlock(value: unknown): PushBlock {
+  const v = record(value, "push block");
+  const kind = oneOf(v.kind, ["localFolder", "unknown"] as const, "push block");
+  return kind === "localFolder" ? { kind } : { kind, reason: text(v.reason, "push check reason") };
+}
+
 /** `git_pull`'s reply. */
 export function parsePullOutcome(value: unknown): PullOutcome {
   const v = record(value, "pull");
-  const kind = oneOf(v.kind, ["updated", "upToDate", "diverged"] as const, "pull outcome");
+  const kind = oneOf(v.kind, ["updated", "upToDate", "diverged", "merged", "rebased", "stopped"] as const, "pull outcome");
   if (kind === "updated") return { kind, from: text(v.from, "old commit"), to: text(v.to, "new commit"), commits: count(v.commits, "pulled commits") };
   if (kind === "diverged") return { kind, upstream: text(v.upstream, "upstream"), ahead: count(v.ahead, "commits here"), behind: count(v.behind, "commits there") };
+  if (kind === "merged" || kind === "rebased") return { kind, from: text(v.from, "old commit"), to: text(v.to, "new commit") };
+  if (kind === "stopped") return { kind, operation: oneOf(v.operation, OPERATIONS, "operation"), conflicts: texts(v.conflicts, "conflicts") };
   return { kind };
+}
+
+function parseRemoteCommit(item: unknown): RemoteCommit {
+  const c = record(item, "commit");
+  return { hash: text(c.hash, "hash"), subject: text(c.subject, "subject"), author: text(c.author, "author") };
+}
+
+function parseCommitName(value: unknown): CommitName {
+  const v = record(value, "commit");
+  return { hash: text(v.hash, "commit hash"), branch: textOrNull(v.branch, "commit branch"), subject: text(v.subject, "commit subject") };
+}
+
+/** `git_operation`'s reply: the operation in progress, or null for none or no repository. */
+export function parseOperationState(value: unknown): OperationState | null {
+  return orNull(value, (raw) => {
+    const v = record(raw, "operation");
+    const step = v.step === null || v.step === undefined ? null : record(v.step, "rebase step");
+    return {
+      operation: oneOf(v.operation, OPERATIONS, "operation"),
+      branch: textOrNull(v.branch, "operation branch"),
+      incoming: orNull(v.incoming, parseCommitName),
+      onto: orNull(v.onto, parseCommitName),
+      step: step === null ? null : { current: count(step.current, "rebase step"), total: count(step.total, "rebase steps") },
+      conflicts: list(v.conflicts, "conflicts", (item) => {
+        const c = record(item, "conflict");
+        return { path: text(c.path, "conflict path"), ours: flag(c.ours, "ours"), theirs: flag(c.theirs, "theirs") };
+      }),
+      truncated: flag(v.truncated, "truncated"),
+      unsupported: textOrNull(v.unsupported, "unsupported reason"),
+    };
+  });
+}
+
+/** `git_integrate_preview`'s reply. */
+export function parseIntegratePreview(value: unknown): IntegratePreview | null {
+  return orNull(value, (raw) => {
+    const v = record(raw, "preview");
+    return {
+      action: oneOf(v.action, ["merge", "rebase"] as const, "action"),
+      branch: text(v.branch, "branch"),
+      branchHead: text(v.branchHead, "branch commit"),
+      current: text(v.current, "current branch"),
+      currentHead: text(v.currentHead, "current commit"),
+      commits: list(v.commits, "commits", parseRemoteCommit),
+      total: count(v.total, "commit count"),
+      replayed: count(v.replayed, "replayed count"),
+      fastForward: flag(v.fastForward, "fast-forward"),
+      conflicts: v.conflicts === null || v.conflicts === undefined ? null : texts(v.conflicts, "predicted conflicts"),
+      blocked: textOrNull(v.blocked, "blocked reason"),
+    };
+  });
+}
+
+/** The reply of a merge, rebase, cherry-pick, revert or continue. */
+export function parseIntegrateOutcome(value: unknown): IntegrateOutcome {
+  const v = record(value, "outcome");
+  const kind = oneOf(v.kind, ["done", "stopped", "upToDate", "detached"] as const, "outcome");
+  if (kind === "done") {
+    return { kind, operation: oneOf(v.operation, OPERATIONS, "operation"), branch: text(v.branch, "branch"), before: text(v.before, "old commit"), after: text(v.after, "new commit") };
+  }
+  if (kind === "stopped") return { kind, operation: oneOf(v.operation, OPERATIONS, "operation"), conflicts: texts(v.conflicts, "conflicts") };
+  if (kind === "detached") return { kind, operation: oneOf(v.operation, OPERATIONS, "operation") };
+  return { kind };
+}
+
+/** `git_mark_resolved`'s reply. */
+export function parseMarkOutcome(value: unknown): MarkOutcome {
+  const v = record(value, "outcome");
+  const kind = oneOf(v.kind, ["resolved", "hasMarkers"] as const, "outcome");
+  return kind === "resolved" ? { kind } : { kind, lines: count(v.lines, "marker lines") };
+}
+
+/** `git_undo_preview`'s reply: null when there is nothing to undo or no repository. */
+export function parseUndoPreview(value: unknown): UndoPreview | null {
+  return orNull(value, (raw) => {
+    const v = record(raw, "undo");
+    const action = record(v.action, "undone action");
+    return {
+      summary: text(action.summary, "action"),
+      at: text(action.at, "action time"),
+      steps: texts(v.steps, "undo steps"),
+      refused: textOrNull(v.refused, "undo refusal"),
+      onRemote: texts(v.onRemote, "remote branches"),
+    };
+  });
+}
+
+/** `git_clean_preview`'s reply. */
+export function parseCleanPreview(value: unknown): CleanPreview | null {
+  return orNull(value, (raw) => {
+    const v = record(raw, "clean");
+    return { files: texts(v.files, "untracked files"), nested: texts(v.nested, "nested repositories"), tooMany: flag(v.tooMany, "too many") };
+  });
+}
+
+/** `git_gitignore`'s reply. */
+export function parseGitignore(value: unknown): GitignoreView | null {
+  return orNull(value, (raw) => {
+    const v = record(raw, ".gitignore");
+    return {
+      exists: flag(v.exists, "exists"),
+      before: text(v.before, "text before the block"),
+      block: textOrNull(v.block, "managed block"),
+      after: text(v.after, "text after the block"),
+      problem: textOrNull(v.problem, ".gitignore problem"),
+    };
+  });
+}
+
+/** A reply that is a count, such as the files a clean removed. */
+export function parseCount(value: unknown): number {
+  return count(value, "count");
 }
 
 /** `git_push`'s and the tag pushes' reply. */
@@ -568,10 +794,7 @@ export function parsePushOutcome(value: unknown): PushOutcome {
     remote: text(v.remote, "remote"),
     target: text(v.target, "remote branch"),
     expected: text(v.expected, "remote commit"),
-    commits: list(v.commits, "remote commits", (item) => {
-      const c = record(item, "remote commit");
-      return { hash: text(c.hash, "hash"), subject: text(c.subject, "subject"), author: text(c.author, "author") };
-    }),
+    commits: list(v.commits, "remote commits", parseRemoteCommit),
     total: count(v.total, "remote commit count"),
   };
 }

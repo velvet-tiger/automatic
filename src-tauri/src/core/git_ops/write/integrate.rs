@@ -1,0 +1,385 @@
+//! Merging a branch into the current one, rebasing a branch onto the
+//! current one, and cherry-picking or reverting one commit.
+//!
+//! Each runs only from a clean working tree, with no other operation in
+//! progress, and only on exactly the commits the user saw in the preview:
+//! the caller passes back the hashes [`IntegratePreview`] named, and a
+//! branch that moved since is refused. A merge or rebase is
+//! non-interactive and never opens an editor.
+//!
+//! These rewrite the working tree, so they are [`Kind::Tree`] writes with
+//! every hook off: `pre-merge-commit`, `post-merge`, `pre-rebase`,
+//! `post-rewrite`, `prepare-commit-msg` and `commit-msg` do not run from
+//! the Git area. A merge or rebase could otherwise put a hook file into a
+//! tracked hooks folder and run it in the same command. Signing still runs.
+//!
+//! An operation that stops on a conflict is left for the conflict view
+//! ([`super::conflicts`]), which can continue or abort it.
+
+use serde::{Deserialize, Serialize};
+
+use super::network::RemoteCommit;
+use super::{args, Kind, MessageFile, WriteRepo};
+use crate::core::git_ops::status::Operation;
+use crate::core::git_ops::validate::check_hash;
+use crate::core::git_ops::write::branches::check_existing_branch;
+use crate::core::git_ops::GitRepo;
+
+/// Commits a preview lists. The total is counted in full.
+pub const MAX_PREVIEW_COMMITS: usize = 50;
+
+/// Merge a branch into the current one, or rebase it onto the current one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IntegrateAction {
+    Merge,
+    Rebase,
+}
+
+impl IntegrateAction {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "merge" => Ok(Self::Merge),
+            "rebase" => Ok(Self::Rebase),
+            other => Err(format!("'{other}' is not merge or rebase")),
+        }
+    }
+}
+
+/// What merging `branch` into the current branch, or rebasing `branch`
+/// onto it, would do. Read before the user confirms.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegratePreview {
+    pub action: IntegrateAction,
+    /// The branch the user chose in the Branches tab.
+    pub branch: String,
+    /// Its commit now. Pass it back to run exactly this.
+    pub branch_head: String,
+    /// The branch HEAD is on.
+    pub current: String,
+    pub current_head: String,
+    /// The commits that come in, newest first, up to
+    /// [`MAX_PREVIEW_COMMITS`]: for a merge, those of `branch` that the
+    /// current branch lacks; for a rebase, those of the current branch
+    /// that `branch` lacks.
+    pub commits: Vec<RemoteCommit>,
+    pub total: u64,
+    /// A rebase replays this many commits of `branch`. 0 for a merge.
+    pub replayed: u64,
+    /// A merge that only moves the current branch forward.
+    pub fast_forward: bool,
+    /// The files a merge of the two would leave in conflict. `None` when
+    /// this git cannot tell.
+    pub conflicts: Option<Vec<String>>,
+    /// Why it cannot run now, or `None` when it can.
+    pub blocked: Option<String>,
+}
+
+/// What a merge, rebase, cherry-pick or revert did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum IntegrateOutcome {
+    /// It finished. `branch` moved from `before` to `after`.
+    #[serde(rename_all = "camelCase")]
+    Done {
+        operation: Operation,
+        branch: String,
+        before: String,
+        after: String,
+    },
+    /// It stopped on conflicts in these files, which the conflict view
+    /// shows. Nothing is committed yet.
+    Stopped { operation: Operation, conflicts: Vec<String> },
+    /// There was nothing to bring in. Nothing changed.
+    UpToDate,
+    /// It finished on a detached HEAD, so no branch moved.
+    Detached { operation: Operation },
+}
+
+impl GitRepo {
+    /// Why no merge, rebase, cherry-pick or revert can start now: the
+    /// repository's config includes another file
+    /// ([`GitRepo::config_includes_refusal`]), another operation is in
+    /// progress, the working tree has tracked changes, or HEAD is not on a
+    /// branch. `None` when one can.
+    pub(crate) fn integrate_blocked(&self) -> Result<Option<String>, String> {
+        if let Some(reason) = self.config_includes_refusal()? {
+            return Ok(Some(reason));
+        }
+        let status = self.status()?;
+        if status.operation.is_some() {
+            return Ok(Some(
+                "Another merge, rebase, cherry-pick or revert is in progress. Finish or abort it first.".into(),
+            ));
+        }
+        if !status.conflicted.is_empty() || !status.staged.is_empty() || !status.unstaged.is_empty() {
+            return Ok(Some("You have changes that are not committed. Commit or stash them first.".into()));
+        }
+        if status.branch.is_none() {
+            return Ok(Some("HEAD is not on a branch. Switch to a branch first.".into()));
+        }
+        Ok(None)
+    }
+
+    /// What merging the local branch `branch` into the current branch, or
+    /// rebasing it onto the current branch, would do.
+    pub fn integrate_preview(&self, action: IntegrateAction, branch: &str) -> Result<IntegratePreview, String> {
+        check_existing_branch(branch)?;
+        let current = self.current_branch()?;
+        if current == branch {
+            return Err(format!("{branch} is the current branch."));
+        }
+        let full = format!("refs/heads/{branch}");
+        let branch_head = self
+            .resolve(&full)?
+            .ok_or_else(|| format!("There is no branch named {branch} here."))?;
+        let current_head = self
+            .resolve("HEAD")?
+            .ok_or_else(|| "This branch has no commits yet.".to_string())?;
+        let mut blocked = self.integrate_blocked()?;
+        let (commits, total, replayed, fast_forward) = match action {
+            IntegrateAction::Merge => {
+                let (commits, total) = self.commits_missing_from(&current_head, &branch_head)?;
+                let (ahead, _) = self.ahead_behind(&current_head, &branch_head)?;
+                (commits, total, 0, ahead == 0 && total > 0)
+            }
+            IntegrateAction::Rebase => {
+                if blocked.is_none() {
+                    if let Some(worktree) = self.branch_worktree(branch)? {
+                        blocked = Some(format!(
+                            "{branch} is checked out in the worktree at {worktree}, so it cannot be rebased here."
+                        ));
+                    }
+                }
+                let (commits, total) = self.commits_missing_from(&branch_head, &current_head)?;
+                let (replayed, _) = self.ahead_behind(&branch_head, &current_head)?;
+                (commits, total, replayed, false)
+            }
+        };
+        let conflicts = if total == 0 || fast_forward {
+            Some(Vec::new())
+        } else {
+            self.predicted_conflicts(&current_head, &branch_head)?
+        };
+        Ok(IntegratePreview {
+            action,
+            branch: branch.to_string(),
+            branch_head,
+            current,
+            current_head,
+            commits,
+            total,
+            replayed,
+            fast_forward,
+            conflicts,
+            blocked,
+        })
+    }
+}
+
+/// A cherry-pick or a revert of one commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickAction {
+    CherryPick,
+    Revert,
+}
+
+impl PickAction {
+    fn operation(self) -> Operation {
+        match self {
+            Self::CherryPick => Operation::CherryPick,
+            Self::Revert => Operation::Revert,
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Self::CherryPick => "cherry-pick",
+            Self::Revert => "revert",
+        }
+    }
+}
+
+impl WriteRepo<'_> {
+    /// Fail unless a merge, rebase, cherry-pick or revert can start, and
+    /// the current branch is still at `expected_head`. Returns the branch.
+    fn ready_to_integrate(&self, expected_head: &str) -> Result<String, String> {
+        if let Some(reason) = self.repo.integrate_blocked()? {
+            return Err(reason);
+        }
+        let current = self.repo.current_branch()?;
+        let head = self.repo.resolve("HEAD")?.unwrap_or_default();
+        if head != check_hash(expected_head)? {
+            return Err(format!("{current} changed since the preview. Look again before you go on."));
+        }
+        Ok(current)
+    }
+
+    /// Fail unless the local branch `branch` is still at `expected`.
+    fn branch_at(&self, branch: &str, expected: &str) -> Result<String, String> {
+        check_existing_branch(branch)?;
+        let full = format!("refs/heads/{branch}");
+        let now = self
+            .repo
+            .resolve(&full)?
+            .ok_or_else(|| format!("There is no branch named {branch} here."))?;
+        if now != check_hash(expected)? {
+            return Err(format!("{branch} changed since the preview. Look again before you go on."));
+        }
+        Ok(now)
+    }
+
+    /// What a write that failed left behind: the conflicts of the
+    /// operation it stopped in, or the error when it stopped in none.
+    pub(crate) fn stopped_or(&self, error: String) -> Result<IntegrateOutcome, String> {
+        match self.repo.status()?.operation {
+            Some(operation) => {
+                let (conflicts, _) = self.repo.conflict_files()?;
+                Ok(IntegrateOutcome::Stopped {
+                    operation,
+                    conflicts: conflicts.into_iter().map(|c| c.path).collect(),
+                })
+            }
+            None => Err(error),
+        }
+    }
+
+    /// Merge the local branch `branch`, still at `branch_head`, into the
+    /// current branch, still at `current_head`. A fast-forward when the
+    /// user's config allows one, else a merge commit with the message
+    /// "Merge branch '<branch>' into <current>". Stops on a conflict.
+    pub fn merge_branch(&self, branch: &str, branch_head: &str, current_head: &str) -> Result<IntegrateOutcome, String> {
+        let current = self.ready_to_integrate(current_head)?;
+        let theirs = self.branch_at(branch, branch_head)?;
+        let before = check_hash(current_head)?;
+        if self.repo.ahead_behind(&before, &theirs)?.1 == 0 {
+            return Ok(IntegrateOutcome::UpToDate);
+        }
+        let message = MessageFile::new(&format!("Merge branch '{branch}' into {current}"))?;
+        let mut a = args(["merge", "--no-edit"]);
+        a.push(message.arg());
+        a.extend(args(["--end-of-options", &theirs]));
+        match self.run(&a, "merge", Kind::Tree) {
+            Ok(_) => self.finished(Operation::Merge, &current, before),
+            Err(e) => self.stopped_or(e),
+        }
+    }
+
+    /// Rebase the local branch `branch`, still at `branch_head`, onto the
+    /// current branch, still at `current_head`: git switches to `branch`
+    /// and replays its own commits on top. `branch` stays checked out
+    /// after. A branch checked out in another worktree is refused. Stops
+    /// on a conflict.
+    pub fn rebase_branch(&self, branch: &str, branch_head: &str, current_head: &str) -> Result<IntegrateOutcome, String> {
+        let current = self.ready_to_integrate(current_head)?;
+        if current == branch {
+            return Err(format!("{branch} is the current branch."));
+        }
+        let before = self.branch_at(branch, branch_head)?;
+        if let Some(worktree) = self.repo.branch_worktree(branch)? {
+            return Err(format!(
+                "{branch} is checked out in the worktree at {worktree}, so it cannot be rebased here."
+            ));
+        }
+        let onto = check_hash(current_head)?;
+        if self.repo.ahead_behind(&before, &onto)?.1 == 0 {
+            return Ok(IntegrateOutcome::UpToDate);
+        }
+        let mut a = rebase_args();
+        a.extend(args(["--end-of-options", &onto, branch]));
+        match self.run(&a, "rebase", Kind::Tree) {
+            Ok(_) => self.finished(Operation::Rebase, branch, before),
+            Err(e) => self.stopped_or(e),
+        }
+    }
+
+    /// Cherry-pick or revert the commit `hash` on the current branch,
+    /// still at `current_head`. A merge commit needs `mainline`, the
+    /// parent (from 1) its change is taken against. A pick whose change is
+    /// already here is undone at once, so nothing is left half done.
+    pub fn pick(&self, action: PickAction, hash: &str, mainline: Option<u32>, current_head: &str) -> Result<IntegrateOutcome, String> {
+        let current = self.ready_to_integrate(current_head)?;
+        let found = self.repo.commit_parents(&check_hash(hash)?)?;
+        let (commit, parents) = (found.hash, found.parents);
+        let short = &commit[..commit.len().min(7)];
+        let mut a = args([action.verb()]);
+        match (parents.len(), mainline) {
+            (0, _) => return Err(format!("{short} is the first commit, so it has no change to {} on its own.", action.verb())),
+            (1, None) => {}
+            (1, Some(_)) => return Err(format!("{short} has one parent, so there is no parent to choose.")),
+            (n, None) => {
+                return Err(format!(
+                    "{short} is a merge commit with {n} parents. Choose which parent its change is measured against."
+                ))
+            }
+            (n, Some(m)) if m == 0 || m as usize > n => {
+                return Err(format!("{short} has {n} parents, so choose a parent from 1 to {n}."))
+            }
+            (_, Some(m)) => a.extend(args([format!("--mainline={m}")])),
+        }
+        if action == PickAction::Revert {
+            a.extend(args(["--no-edit"]));
+        }
+        a.extend(args(["--end-of-options", &commit]));
+        let before = check_hash(current_head)?;
+        match self.run(&a, action.verb(), Kind::Tree) {
+            Ok(_) => self.finished(action.operation(), &current, before),
+            Err(e) => match self.stopped_or(e)? {
+                IntegrateOutcome::Stopped { conflicts, .. } if conflicts.is_empty() => {
+                    // git stopped with nothing in conflict: the change is
+                    // already here, so the commit would be empty.
+                    let abort = args([action.verb(), "--abort"]);
+                    self.run(&abort, action.verb(), Kind::Tree)?;
+                    Err(format!(
+                        "The change in {short} is already on {current}, so there is nothing to {}. Nothing changed.",
+                        action.verb()
+                    ))
+                }
+                other => Ok(other),
+            },
+        }
+    }
+
+    /// The outcome of an operation that finished: `branch` moved from
+    /// `before` to where it is now.
+    pub(crate) fn finished(&self, operation: Operation, branch: &str, before: String) -> Result<IntegrateOutcome, String> {
+        let full = format!("refs/heads/{branch}");
+        let after = self
+            .repo
+            .resolve(&full)?
+            .ok_or_else(|| format!("{branch} is gone after the {}.", operation_word(operation)))?;
+        Ok(IntegrateOutcome::Done {
+            operation,
+            branch: branch.to_string(),
+            before,
+            after,
+        })
+    }
+}
+
+/// `git rebase` and its options, without the commits: the merge backend
+/// (`--merge`), so a `rebase.backend = apply` setting never starts the
+/// older mode the conflict view cannot drive; no autosquash or autostash;
+/// and no other branch moved with it. `rebase.updateRefs` is set off as
+/// config, not with `--no-update-refs`, which git before 2.38 lacks.
+pub(crate) fn rebase_args() -> Vec<std::ffi::OsString> {
+    args([
+        "-c",
+        "rebase.updateRefs=false",
+        "rebase",
+        "--merge",
+        "--no-autosquash",
+        "--no-autostash",
+    ])
+}
+
+/// An operation as one word for a message.
+pub(crate) fn operation_word(operation: Operation) -> &'static str {
+    match operation {
+        Operation::Merge => "merge",
+        Operation::Rebase => "rebase",
+        Operation::CherryPick => "cherry-pick",
+        Operation::Revert => "revert",
+    }
+}

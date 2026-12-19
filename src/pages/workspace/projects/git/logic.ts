@@ -20,7 +20,7 @@ export const HISTORY_PAGE = 200;
 export const REFRESH_INTERVAL_MS = 30_000;
 
 /** The area's tabs, in order. */
-export type GitTab = "changes" | "branches" | "remotes" | "history" | "stashes" | "tags";
+export type GitTab = "changes" | "branches" | "remotes" | "history" | "stashes" | "tags" | "tools";
 export const GIT_TABS: readonly { id: GitTab; label: string }[] = [
   { id: "changes", label: "Changes" },
   { id: "branches", label: "Branches" },
@@ -28,6 +28,7 @@ export const GIT_TABS: readonly { id: GitTab; label: string }[] = [
   { id: "history", label: "History" },
   { id: "stashes", label: "Stashes" },
   { id: "tags", label: "Tags" },
+  { id: "tools", label: "Tools" },
 ];
 
 export function shortHash(hash: string): string {
@@ -129,7 +130,7 @@ export function trackText(track: Pick<LocalBranch, "upstream" | "upstreamGone" |
 /** The notice for an operation that stopped part way. */
 export function operationText(operation: Operation): string {
   const name: Record<Operation, string> = { merge: "A merge", rebase: "A rebase", cherryPick: "A cherry-pick", revert: "A revert" };
-  return `${name[operation]} is in progress. Finish or stop it in a terminal or your editor.`;
+  return `${name[operation]} is in progress.`;
 }
 
 // ── History filter ─────────────────────────────────────────────────────────────

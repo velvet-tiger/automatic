@@ -175,8 +175,12 @@ export interface MenuItem {
   disabledReason?: string;
 }
 
-/** A row's "More" button and its Automatic list of actions. */
-export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) {
+/**
+ * A row's "More" button and its Automatic list of actions. `trigger`
+ * replaces the "More" icon, as for the header's Pull menu. `text` makes
+ * it a small text button instead, as for "Open in editor".
+ */
+export function RowMenu({ label, items, trigger, text }: { label: string; items: MenuItem[]; trigger?: ReactNode; text?: string }) {
   const write = useGitWrite();
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -196,9 +200,9 @@ export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) 
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="h-6 w-6 inline-flex items-center justify-center rounded-md border border-border-strong/50 text-text-muted hover:text-text-base hover:bg-surface-hover"
+        className={`${text !== undefined ? "h-6 px-2 text-[11px] text-text-base" : trigger === undefined ? "h-6 w-6 text-text-muted" : "h-7 w-7 text-text-muted"} inline-flex items-center justify-center rounded-md border border-border-strong/50 hover:text-text-base hover:bg-surface-hover`}
       >
-        <MoreHorizontal size={12} aria-hidden="true" />
+        {text ?? trigger ?? <MoreHorizontal size={12} aria-hidden="true" />}
       </button>
       {open && (
         <DropdownMenu className="absolute right-0 mt-1 w-52 z-50 p-1 rounded-lg border border-border-strong bg-bg-sidebar shadow-xl">

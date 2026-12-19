@@ -6,7 +6,9 @@ import HistoryTab from "./HistoryTab";
 import { BranchesTab, StashesTab, TagsTab } from "./RefTabs";
 import { RemotesTab } from "./RemotesTab";
 import { HeaderActions, PushFlowProvider, PushPanel } from "./NetworkActions";
-import { parseGitStatus, parseGitTrust, type GitStatus } from "./gitTypes";
+import { parseGitStatus, parseGitTrust, parseOperationState, type GitStatus } from "./gitTypes";
+import { ConflictBanner } from "./OperationViews";
+import ToolsTab from "./ToolsTab";
 import type { GitLinks } from "./links";
 import { branchText, changeCount, fetchedText, GIT_TABS, operationText, REFRESH_INTERVAL_MS, type GitTab } from "./logic";
 import { ErrorLine, LoadingLine, Pill } from "./parts";
@@ -18,7 +20,9 @@ import { hasChanges, progressText } from "./writeLogic";
 
 /**
  * A project's Git area: the repository's branch and upstream, and tabs for
- * its changes, branches, remotes, history, stashes and tags. It reads the
+ * its changes, branches, remotes, history, stashes, tags and tools. A
+ * merge, rebase, cherry-pick or revert in progress shows a banner with
+ * Abort and Continue, and its conflicts lead the Changes tab. It reads the
  * repository when it opens, when the window gains focus, on an interval
  * while it shows, and after each git action. Git actions run only while
  * the folder is trusted for them; until then a notice offers to trust it.
@@ -36,6 +40,10 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
   const status = readValue(read);
   const trustRead = useGitRead("git_trust", { project: projectKey }, parseGitTrust, projectKey, tick);
   const trust = readValue(trustRead);
+  // The operation in progress, read only while status says there is one.
+  const inProgress = status?.operation ?? null;
+  const operationRead = useGitRead(inProgress !== null ? "git_operation" : null, { project: projectKey }, parseOperationState, projectKey, tick);
+  const operation = inProgress !== null ? readValue(operationRead) : null;
 
   if (read.status === "loading") {
     return (
@@ -66,12 +74,19 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
         {trustRead.status === "failed" && <ErrorLine>Could not check whether this folder is trusted: {trustRead.error}</ErrorLine>}
         {trust !== null && !trust.trusted && <TrustNotice project={projectKey} trust={trust} onTrusted={bump} />}
         <ActionStatus />
-        <PushPanel />
-        {status.operation !== null && (
-          <div className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base">
-            <AlertCircle size={13} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
-            <span>{operationText(status.operation)}</span>
-          </div>
+        <PushPanel projectKey={projectKey} />
+        {operation !== null ? (
+          <ConflictBanner state={operation} links={links} />
+        ) : (
+          status.operation !== null && (
+            <div className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base">
+              <AlertCircle size={13} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+              <span>
+                {operationText(status.operation)}
+                {operationRead.status === "failed" ? ` Automatic could not read it: ${operationRead.error}` : " Reading it…"}
+              </span>
+            </div>
+          )
         )}
         <div role="tablist" aria-label="Git" className="flex gap-1 px-4 mt-3 border-b border-border-strong/40">
           {GIT_TABS.map(({ id, label }) => (
@@ -93,12 +108,13 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
           ))}
         </div>
         <div role="tabpanel" aria-label={GIT_TABS.find((t) => t.id === tab)?.label} className="flex-1 min-h-0 p-4">
-          {tab === "changes" && <ChangesTab projectKey={projectKey} status={status} tick={tick} />}
+          {tab === "changes" && <ChangesTab projectKey={projectKey} status={status} tick={tick} operation={operation} />}
           {tab === "branches" && <BranchesTab projectKey={projectKey} status={status} tick={tick} links={links} />}
           {tab === "remotes" && <RemotesTab projectKey={projectKey} tick={tick} links={links} />}
           {tab === "history" && <HistoryTab projectKey={projectKey} status={status} tick={tick} />}
           {tab === "stashes" && <StashesTab projectKey={projectKey} status={status} tick={tick} />}
           {tab === "tags" && <TagsTab projectKey={projectKey} tick={tick} />}
+          {tab === "tools" && <ToolsTab projectKey={projectKey} tick={tick} links={links} />}
         </div>
       </div>
       </PushFlowProvider>

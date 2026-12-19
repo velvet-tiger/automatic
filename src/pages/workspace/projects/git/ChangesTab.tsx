@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import DiffBodyView from "../../../utilities/agent-sessions/changes/DiffBodyView";
 import { splitPath } from "../../../utilities/agent-sessions/changes/changes";
-import { parseGitFileDiff, parseNothing, type GitStatus, type StatusEntry } from "./gitTypes";
+import { parseGitFileDiff, parseNothing, type GitStatus, type OperationState, type StatusEntry } from "./gitTypes";
+import { ConflictActions } from "./OperationViews";
 import { KIND_CLASS, KIND_LABEL, KIND_LETTER } from "./logic";
 import { Box, EmptyLine, ErrorLine, LoadingLine, Pill, SectionHead, type PillTone } from "./parts";
 import { useGitRead } from "./useGitRead";
@@ -58,9 +59,12 @@ const SOURCE_PILL: Record<ChangeSource, { tone: PillTone; label: string }> = {
 /**
  * The Changes tab: the working tree's files in lists, the diff of the
  * chosen one beside them, and the commit box. Each file can be staged,
- * unstaged or discarded; discard asks first and shows what goes.
+ * unstaged or discarded; discard asks first and shows what goes. While a
+ * merge, rebase, cherry-pick or revert is in progress (`operation`), each
+ * conflicted file offers Keep mine, Keep theirs, Open in editor and Mark
+ * resolved.
  */
-export default function ChangesTab({ projectKey, status, tick }: { projectKey: string; status: GitStatus; tick: number }) {
+export default function ChangesTab({ projectKey, status, tick, operation = null }: { projectKey: string; status: GitStatus; tick: number; operation?: OperationState | null }) {
   const write = useGitWrite();
   const groups = useMemo(() => changeGroups(status), [status]);
   const rows = groups.flatMap((g) => g.rows);
@@ -119,6 +123,7 @@ export default function ChangesTab({ projectKey, status, tick }: { projectKey: s
                     row={row}
                     group={group.id}
                     selected={selected !== null && rowKey(selected) === rowKey(row)}
+                    operation={operation}
                     onSelect={() => setChosen(rowKey(row))}
                     onStage={() => stage([row.entry.path])}
                     onUnstage={() => unstage(row.entry.origPath === null ? [row.entry.path] : [row.entry.path, row.entry.origPath])}
@@ -148,6 +153,7 @@ function FileRow({
   row,
   group,
   selected,
+  operation,
   onSelect,
   onStage,
   onUnstage,
@@ -156,14 +162,16 @@ function FileRow({
   row: ChangeRow;
   group: ChangeGroup["id"];
   selected: boolean;
+  operation: OperationState | null;
   onSelect: () => void;
   onStage: () => void;
   onUnstage: () => void;
   onDiscard: () => void;
 }) {
   const { folder, name } = splitPath(row.entry.path);
+  const conflict = group === "conflicts" ? (operation?.conflicts.find((c) => c.path === row.entry.path) ?? null) : null;
   return (
-    <li className={`group flex items-center gap-1 pr-2 border-b border-border-strong/40 last:border-b-0 ${selected ? "bg-bg-sidebar" : "hover:bg-surface-hover"}`}>
+    <li className={`group flex items-center flex-wrap gap-1 pr-2 border-b border-border-strong/40 last:border-b-0 ${selected ? "bg-bg-sidebar" : "hover:bg-surface-hover"}`}>
       <button
         type="button"
         onClick={onSelect}
@@ -179,6 +187,7 @@ function FileRow({
           <span className="text-text-base">{name}</span>
         </span>
       </button>
+      {conflict !== null && operation !== null && <ConflictActions state={operation} file={conflict} />}
       {group === "staged" && (
         <ActionButton onClick={onUnstage} label={`Unstage ${row.entry.path}`}>
           Unstage
