@@ -19,7 +19,7 @@ export function RemotesTab({ projectKey, tick, links }: { projectKey: string; ti
     void write.run(`Adding remote ${form.name}`, "git_add_remote", { name: form.name, url: form.url }, parseNothing).then((r) => r.ok && setAdding(false));
   return (
     <div className="overflow-y-auto custom-scrollbar h-full pr-1">
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 mb-1.5">
         <div className="flex-1">
           <SectionHead label="Remotes" note={read.status === "loaded" && read.value !== null ? read.value.length : undefined} />
         </div>
