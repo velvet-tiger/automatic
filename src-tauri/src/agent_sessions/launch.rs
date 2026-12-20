@@ -10,14 +10,16 @@ use std::time::{Duration, Instant};
 use super::choice::ModelChoice;
 use super::mode::PermissionMode;
 use super::extra_mcp::{self, ExtraServer};
-use super::{claude, codex, AgentKind};
+use super::{claude, codex, cursor, AgentKind};
 
 /// Variables removed from the CLI's environment.
 ///
-/// - API keys: with one set, Claude Code and Codex bill the API instead of
-///   the user's plan, which is the reason this feature runs the CLIs at all.
-/// - Provider switches: a base URL or a Bedrock, Vertex or Foundry switch
-///   sends the session to another host or billing account.
+/// - API keys: with one set, Claude Code, Codex and Cursor bill the API
+///   instead of the user's plan, which is the reason this feature runs the
+///   CLIs at all. Cursor reads `CURSOR_API_KEY` and `CURSOR_AUTH_TOKEN`.
+/// - Provider switches: a base URL, Cursor's `CURSOR_API_ENDPOINT`, or a
+///   Bedrock, Vertex or Foundry switch sends the session to another host or
+///   billing account.
 /// - Claude Code's own markers: set when Automatic itself was started from
 ///   a Claude Code session, they make the child think it is nested.
 pub const REMOVED_ENV: &[&str] = &[
@@ -25,6 +27,9 @@ pub const REMOVED_ENV: &[&str] = &[
     "ANTHROPIC_AUTH_TOKEN",
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
+    "CURSOR_API_KEY",
+    "CURSOR_AUTH_TOKEN",
+    "CURSOR_API_ENDPOINT",
     "ANTHROPIC_BASE_URL",
     "OPENAI_BASE_URL",
     "CLAUDE_CODE_USE_BEDROCK",
@@ -60,9 +65,25 @@ pub struct LaunchSpec {
     /// Automatic's instructions for the agent. Claude reads them from a
     /// private file ([`LaunchSpec::with_instructions_file`]), so the
     /// project name and file names never show in its command line, which
-    /// other users of the machine can read. Codex gets them over the
-    /// protocol.
+    /// other users of the machine can read. Codex and Cursor get them over
+    /// the protocol.
     pub instructions: String,
+    /// Cursor only: the extra MCP servers, in the shape of ACP's
+    /// `mcpServers`, sent with `session/new` or `session/load`.
+    pub acp_mcp_servers: AcpServers,
+    /// Cursor only: the extra MCP servers whose tools run without asking.
+    pub auto_allow_servers: Vec<String>,
+}
+
+/// ACP `mcpServers` entries. They hold secrets, so `Debug` shows only how
+/// many there are.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct AcpServers(pub Vec<serde_json::Value>);
+
+impl std::fmt::Debug for AcpServers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AcpServers(<{} redacted>)", self.0.len())
+    }
 }
 
 /// A value for the CLI's environment. Its `Debug` hides the value, so a
@@ -128,6 +149,8 @@ impl LaunchSpec {
         }
         self.args.extend(rendered.args);
         self.extra_env.extend(rendered.env.into_iter().map(|(k, v)| (k, EnvValue(v))));
+        self.acp_mcp_servers.0.extend(rendered.acp_servers);
+        self.auto_allow_servers.extend(rendered.auto_allow_servers);
         Ok(self)
     }
 }
@@ -205,6 +228,7 @@ pub fn launch_spec(
     instructions: String,
 ) -> Result<LaunchSpec, String> {
     choice.check(kind)?;
+    mode.check(kind)?;
     let args = match kind {
         AgentKind::Claude => {
             let mut args = claude::claude_args();
@@ -228,6 +252,9 @@ pub fn launch_spec(
         }
         // Codex resumes over the protocol, with `thread/resume`.
         AgentKind::Codex => codex::codex_args(),
+        // Cursor resumes over the protocol, with `session/load`, and takes
+        // its mode and model there too.
+        AgentKind::Cursor => cursor::cursor_args(),
     };
     Ok(LaunchSpec {
         program,
@@ -240,6 +267,8 @@ pub fn launch_spec(
         extra_env: Vec::new(),
         plan: None,
         instructions,
+        acp_mcp_servers: AcpServers::default(),
+        auto_allow_servers: Vec::new(),
     })
 }
 
@@ -579,7 +608,7 @@ mod tests {
     }
 
     fn base(kind: AgentKind) -> LaunchSpec {
-        launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap()
+        launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::default_for(kind), TEXT.into()).unwrap()
     }
 
     fn tools() -> ExtraServer {

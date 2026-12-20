@@ -1064,6 +1064,9 @@ impl AgentProtocol for CodexProtocol {
     /// the next `turn/start`. Before the thread exists, it goes out with
     /// `thread/start`.
     fn set_mode(&mut self, mode: PermissionMode) -> Step {
+        if let Err(message) = mode.check(AgentKind::Codex) {
+            return Step::event(SessionEvent::Error { message });
+        }
         if mode == self.mode {
             return Step::default();
         }

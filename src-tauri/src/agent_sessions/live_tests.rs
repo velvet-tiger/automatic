@@ -1,5 +1,6 @@
-//! Live checks against the installed `claude` and `codex`. Ignored by
-//! default: they need both CLIs signed in and use a little plan quota.
+//! Live checks against the installed `claude`, `codex` and `cursor-agent`.
+//! Ignored by default: they need the CLIs signed in and use a little plan
+//! quota.
 //!
 //! Run with:
 //! `cargo test --lib agent_sessions::live_tests -- --ignored --nocapture --test-threads=1`
@@ -59,7 +60,7 @@ impl Live {
     }
 
     async fn start_resuming(kind: AgentKind, project: &Path, resume: Option<&str>) -> Self {
-        Self::start_with(kind, project, resume, PermissionMode::Ask, None).await
+        Self::start_with(kind, project, resume, PermissionMode::default_for(kind), None).await
     }
 
     /// Start in `mode`. With `record` set and `AGENT_SESSIONS_RECORD_DIR`
@@ -257,6 +258,18 @@ async fn live_codex_session() {
     run_live(AgentKind::Codex, "AGENTS.md", "accept").await;
 }
 
+#[tokio::test]
+#[ignore = "drives the real Cursor CLI with the user's plan"]
+async fn live_cursor_session() {
+    run_live(AgentKind::Cursor, "AGENTS.md", "allow-once").await;
+}
+
+#[tokio::test]
+#[ignore = "drives the real Cursor CLI with the user's plan"]
+async fn live_cursor_resume() {
+    run_resume(AgentKind::Cursor).await;
+}
+
 /// A folder whose own agent settings leave a marker file when the CLI
 /// applies them: a Claude `SessionStart` hook and a Codex MCP server.
 fn project_with_repo_settings(git: bool) -> tempfile::TempDir {
@@ -300,6 +313,7 @@ async fn probe_repo_settings(kind: AgentKind, git: bool) -> bool {
     let marker = match kind {
         AgentKind::Claude => "claude-hook-ran",
         AgentKind::Codex => "codex-mcp-ran",
+        AgentKind::Cursor => unreachable!("the probe has no Cursor settings"),
     };
     let applied = project.path().join(marker).exists();
     eprintln!("{:?} git={} applied repo settings: {}", kind, git, applied);
@@ -309,7 +323,7 @@ async fn probe_repo_settings(kind: AgentKind, git: bool) -> bool {
 #[tokio::test]
 #[ignore = "drives the real CLIs with the user's plan"]
 async fn live_probe_repo_settings() {
-    for kind in AgentKind::ALL {
+    for kind in [AgentKind::Claude, AgentKind::Codex] {
         for git in [false, true] {
             probe_repo_settings(kind, git).await;
         }

@@ -193,6 +193,8 @@ pub struct AgentClis {
     pub claude: AgentCli,
     #[serde(default)]
     pub codex: AgentCli,
+    #[serde(default)]
+    pub cursor: AgentCli,
 }
 
 /// One agent CLI's settings.
@@ -283,7 +285,11 @@ pub struct SessionDefaults {
     pub claude: SessionChoice,
     /// The model and effort for Codex.
     pub codex: SessionChoice,
-    /// How much the agent asks before it acts.
+    /// The model for Cursor, whose model ids carry the effort.
+    pub cursor: SessionChoice,
+    /// How much the agent asks before it acts. A mode the chosen agent does
+    /// not offer, such as Ask for Cursor, starts in that agent's own
+    /// default mode instead.
     pub permission_mode: DefaultPermissionMode,
     /// True to start in a new git worktree instead of the project folder.
     pub worktree: bool,
@@ -296,6 +302,7 @@ pub enum SessionAgent {
     #[default]
     Claude,
     Codex,
+    Cursor,
 }
 
 /// The model and effort for one agent. `None` leaves the CLI's own setting.
@@ -354,6 +361,9 @@ impl SessionDefaults {
             codex: map
                 .get("codex")
                 .map_or_else(SessionChoice::default, |v| SessionChoice::from_value(v, "codex")),
+            cursor: map
+                .get("cursor")
+                .map_or_else(SessionChoice::default, |v| SessionChoice::from_value(v, "cursor")),
             permission_mode: map
                 .get("permission_mode")
                 .map_or_else(DefaultPermissionMode::default, DefaultPermissionMode::from_value),
@@ -368,6 +378,7 @@ impl SessionAgent {
         match value.as_str() {
             Some("claude") => Self::Claude,
             Some("codex") => Self::Codex,
+            Some("cursor") => Self::Cursor,
             _ if value.is_null() => Self::default(),
             _ => {
                 warn_session_default("agent", "is not an agent sessions can run");
@@ -445,7 +456,8 @@ fn session_name(value: Option<&serde_json::Value>, field: &str) -> Option<String
     if value.is_null() {
         return None;
     }
-    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '[' | ']');
+    // `=` and `,` appear in Cursor's model ids, as in `agent_sessions::choice`.
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '[' | ']' | '=' | ',');
     match value.as_str() {
         Some(name)
             if !name.is_empty()
@@ -1460,6 +1472,10 @@ mod tests {
                 model: Some("gpt-5.5-codex".to_string()),
                 effort: None,
             },
+            cursor: SessionChoice {
+                model: Some("gpt-6[reasoning=high,fast=false]".to_string()),
+                effort: None,
+            },
             permission_mode: DefaultPermissionMode::AcceptEdits,
             worktree: true,
         };
@@ -1477,6 +1493,7 @@ mod tests {
                 "agent": "codex",
                 "claude": { "model": "opus", "effort": "xhigh" },
                 "codex": { "model": "gpt-5.5-codex", "effort": null },
+                "cursor": { "model": "gpt-6[reasoning=high,fast=false]", "effort": null },
                 "permission_mode": "acceptEdits",
                 "worktree": true
             })
@@ -1562,6 +1579,7 @@ mod tests {
         let clis = AgentClis {
             claude: AgentCli { path: Some("/opt/tools/claude".into()), enabled: true, plans: Vec::new() },
             codex: AgentCli { path: None, enabled: false, plans: Vec::new() },
+            cursor: AgentCli { path: Some("/opt/tools/cursor-agent".into()), enabled: true, plans: Vec::new() },
         };
         let s = Settings { agent_clis: clis.clone(), ..Settings::default() };
         write_at(dir.path(), &s).expect("write");
@@ -1577,6 +1595,7 @@ mod tests {
         let clis = AgentClis {
             claude: AgentCli { path: Some("/opt/tools/claude".into()), enabled: false, plans: Vec::new() },
             codex: AgentCli::default(),
+            cursor: AgentCli::default(),
         };
         update_settings(SettingsRead::Strict, |s| Settings { agent_clis: clis.clone(), ..s }).expect("update");
         // A page that read settings before the change writes them back.
@@ -1597,6 +1616,7 @@ mod tests {
         let clis = AgentClis {
             claude: AgentCli { plans: vec![plan.clone()], ..AgentCli::default() },
             codex: AgentCli::default(),
+            cursor: AgentCli::default(),
         };
         write_at(dir.path(), &Settings { agent_clis: clis.clone(), ..Settings::default() }).expect("write");
         assert_eq!(read_at(dir.path()).expect("read").agent_clis, clis);

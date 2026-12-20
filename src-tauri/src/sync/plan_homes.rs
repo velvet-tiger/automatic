@@ -453,6 +453,7 @@ pub(crate) fn prepare_plan_launch(kind: AgentKind, plan: &AgentPlan) -> Result<V
             mirror_codex_plan(plan)?;
             Ok(Vec::new())
         }
+        AgentKind::Cursor => Err("Cursor has only its Default plan.".into()),
     }
 }
 
@@ -496,6 +497,8 @@ pub fn sync_new_plan(kind: AgentKind, plan: &AgentPlan) -> Vec<String> {
                 errors.push(e);
             }
         }
+        // Cursor has no plans; see `AgentKind::has_plans`.
+        AgentKind::Cursor => {}
     }
     errors
 }

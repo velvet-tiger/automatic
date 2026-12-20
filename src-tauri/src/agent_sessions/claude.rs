@@ -873,6 +873,9 @@ impl AgentProtocol for ClaudeProtocol {
     /// Claude changes mode at once, even mid-turn. The change is reported
     /// when Claude confirms it.
     fn set_mode(&mut self, mode: PermissionMode) -> Step {
+        if let Err(message) = mode.check(AgentKind::Claude) {
+            return Step::event(SessionEvent::Error { message });
+        }
         let (id, message) = self.mode_request(mode);
         self.mode_requests.insert(id.clone(), mode);
         self.latest_request = Some((id, mode));

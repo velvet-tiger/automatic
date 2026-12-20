@@ -293,6 +293,13 @@ pub enum SessionEvent {
     /// A permission request or question was answered or withdrawn.
     #[serde(rename_all = "camelCase")]
     PermissionResolved { request_id: String },
+    /// Automatic allowed an action itself, without asking the user,
+    /// because the session runs in Allow all and the agent still asked.
+    /// Cursor asks in every mode, so Automatic answers for it. Kept in the
+    /// transcript so the user can see what ran without a question.
+    /// `detail` is the action, as for [`SessionEvent::PermissionRequested`].
+    #[serde(rename_all = "camelCase")]
+    PermissionAutoAllowed { title: String, detail: String },
     /// The session's permission mode changed. Sent once the CLI has taken
     /// the change, or when the CLI reports a mode change of its own.
     #[serde(rename_all = "camelCase")]

@@ -25,6 +25,16 @@
 //!   its own short list of variables plus `env_vars`, so the run's token
 //!   does not reach a library server (Codex 0.172.0's documented
 //!   behaviour; not checked here).
+//! - Cursor: ACP `mcpServers` entries, sent with `session/new` and
+//!   `session/load` over the protocol, so nothing reaches argv or Cursor's
+//!   environment. A stdio server gets `env: [{name, value}]`, which
+//!   reached the server but not the agent's shell (checked with
+//!   2026.10.22). An inherited variable is left out, on the assumption
+//!   that Cursor starts stdio servers with its own environment, as Claude
+//!   does (not checked). A remote server gets `type` `http` or `sse` and
+//!   `headers: [{name, value}]` (advertised by 2026.10.22, not checked).
+//!   ACP has no per-server approval, so the protocol itself answers the
+//!   permission requests of an auto-approved server's tools.
 //!
 //! [`render`] is pure.
 
@@ -81,20 +91,30 @@ impl ExtraServer {
     }
 }
 
-/// What a launch adds: arguments, variables for the CLI's environment, and
-/// for Claude the text of the config file to pass with `--mcp-config`.
+/// What a launch adds: arguments, variables for the CLI's environment, for
+/// Claude the text of the config file to pass with `--mcp-config`, and for
+/// Cursor the ACP `mcpServers` entries.
 #[derive(Default, PartialEq, Eq)]
 pub struct Rendered {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     /// Claude only. Holds secrets: write it where only the user can read.
     pub config_file: Option<String>,
+    /// Cursor only. Holds secrets: never log it.
+    pub acp_servers: Vec<Value>,
+    /// Cursor only: the servers whose tools the protocol allows itself.
+    pub auto_allow_servers: Vec<String>,
 }
 
 impl std::fmt::Debug for Rendered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let names: Vec<&str> = self.env.iter().map(|(k, _)| k.as_str()).collect();
-        f.debug_struct("Rendered").field("args", &self.args).field("env", &names).finish()
+        f.debug_struct("Rendered")
+            .field("args", &self.args)
+            .field("env", &names)
+            .field("acp_servers", &self.acp_servers.len())
+            .field("auto_allow_servers", &self.auto_allow_servers)
+            .finish()
     }
 }
 
@@ -153,7 +173,34 @@ pub fn render(kind: AgentKind, servers: &[ExtraServer], removed_env: &[&str], au
     match kind {
         AgentKind::Claude => Ok(render_claude(servers)),
         AgentKind::Codex => render_codex(servers, removed_env, automatic),
+        AgentKind::Cursor => Ok(render_acp(servers)),
     }
+}
+
+/// ACP `mcpServers` entries for `servers`. See the module docs.
+fn render_acp(servers: &[ExtraServer]) -> Rendered {
+    let mut rendered = Rendered::default();
+    for server in servers {
+        let entry = match server {
+            ExtraServer::Http { name, url, sse, headers, auto_approve } => {
+                if *auto_approve {
+                    rendered.auto_allow_servers.push(name.clone());
+                }
+                let headers: Vec<Value> =
+                    headers.iter().map(|h| json!({ "name": h.name, "value": format!("{}{}", h.prefix, h.value) })).collect();
+                json!({ "type": if *sse { "sse" } else { "http" }, "name": name, "url": url, "headers": headers })
+            }
+            ExtraServer::Stdio { name, command, args, env } => {
+                let env: Vec<Value> = env
+                    .iter()
+                    .filter_map(|(key, value)| value.as_ref().map(|v| json!({ "name": key, "value": v })))
+                    .collect();
+                json!({ "name": name, "command": command, "args": args, "env": env })
+            }
+        };
+        rendered.acp_servers.push(entry);
+    }
+    rendered
 }
 
 fn render_claude(servers: &[ExtraServer]) -> Rendered {
@@ -185,7 +232,7 @@ fn render_claude(servers: &[ExtraServer]) -> Rendered {
         args.push("--allowedTools".into());
         args.push(approved.join(","));
     }
-    Rendered { args, env: Vec::new(), config_file: Some(json!({ "mcpServers": config }).to_string()) }
+    Rendered { args, config_file: Some(json!({ "mcpServers": config }).to_string()), ..Rendered::default() }
 }
 
 fn render_codex(servers: &[ExtraServer], removed_env: &[&str], automatic: Option<&str>) -> Result<Rendered, String> {
@@ -391,6 +438,28 @@ mod tests {
         assert!(servers["linear"]["env"].get("HOME").is_none(), "an inherited variable is left to Claude");
         assert!(servers["linear"].to_string().find("secret-token").is_none(), "the run's token reaches only the tools server");
         assert_eq!(servers["docs"]["headers"]["X-Api-Key"], "docs-secret");
+        assert!(!format!("{:?}", r).contains("secret"), "Debug hides the values");
+    }
+
+    #[test]
+    fn cursor_gets_acp_entries_and_nothing_in_argv_or_its_environment() {
+        let sse = ExtraServer::Http { name: "old".into(), url: "https://e/sse".into(), sse: true, headers: vec![], auto_approve: false };
+        let r = render(AgentKind::Cursor, &[tools(), linear(), remote(), sse], &[], AUTOMATIC).unwrap();
+        assert!(r.args.is_empty() && r.env.is_empty() && r.config_file.is_none());
+        assert_eq!(r.auto_allow_servers, vec!["automatic_orchestrator".to_string()]);
+        assert_eq!(
+            r.acp_servers,
+            vec![
+                json!({ "type": "http", "name": "automatic_orchestrator", "url": "http://127.0.0.1:4100/mcp",
+                        "headers": [{ "name": "Authorization", "value": "Bearer secret-token" }] }),
+                // An inherited variable is left to Cursor's own environment.
+                json!({ "name": "linear", "command": "npx", "args": ["-y", "linear-mcp"],
+                        "env": [{ "name": "LINEAR_API_KEY", "value": "lin-secret" }] }),
+                json!({ "type": "http", "name": "docs", "url": "https://docs.example.com/mcp",
+                        "headers": [{ "name": "X-Api-Key", "value": "docs-secret" }] }),
+                json!({ "type": "sse", "name": "old", "url": "https://e/sse", "headers": [] }),
+            ]
+        );
         assert!(!format!("{:?}", r).contains("secret"), "Debug hides the values");
     }
 
