@@ -43,7 +43,7 @@ describe("inbox store", () => {
     const list = inbox(summary(1, "Stored change"));
     localStorage.setItem(INBOX_STORAGE_KEY, stored({ version: INBOX_STORAGE_VERSION, refreshedAt: 1000, inbox: list }));
     resetInboxStoreForTests();
-    expect(inboxState()).toEqual({ inbox: list, refreshedAt: 1000, attemptedAt: null, loading: false, error: null });
+    expect(inboxState()).toEqual({ inbox: list, refreshedAt: 1000, attemptedAt: null, loading: false, logged: false, error: null });
   });
 
   it("stores each list that loads, filed under the login GitHub fetched it as", async () => {

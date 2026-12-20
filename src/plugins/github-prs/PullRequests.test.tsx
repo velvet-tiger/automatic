@@ -192,10 +192,61 @@ describe("inbox loading", () => {
       github_inbox: { ...inbox(summary(1, "Bea change")), login: "bea" },
     });
     renderPage();
-    expect(await screen.findByText("Bea change")).toBeInTheDocument();
+    // The stored list shows at once, hides while the first read says "ana",
+    // and shows again once the second read and the reload agree on "bea".
+    await waitFor(() => expect(statusReads).toBe(2));
+    await waitFor(() => expect(screen.getByText("Bea change")).toBeInTheDocument());
     await act(async () => {});
     expect(inboxCalls()).toBe(1);
     expect(statusReads).toBe(2);
+  });
+});
+
+describe("opening while the sign-in check runs", () => {
+  it("shows the stored list at once, then the account once GitHub answers", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 4);
+    const status = deferred<typeof SIGNED_IN>();
+    mockInvoke({ github_status: () => status.promise });
+    renderPage();
+    expect(screen.getByText("Stored change")).toBeInTheDocument();
+    expect(screen.getByText("Checking your GitHub sign-in…")).toBeInTheDocument();
+    await act(async () => status.resolve(SIGNED_IN));
+    expect(await screen.findByText(/Signed in as/)).toBeInTheDocument();
+    expect(screen.queryByText("Checking your GitHub sign-in…")).not.toBeInTheDocument();
+    expect(screen.getByText("Stored change")).toBeInTheDocument();
+    expect(inboxCalls()).toBe(0);
+  });
+
+  it("waits for the check when no list is stored", () => {
+    const status = deferred<typeof SIGNED_IN>();
+    mockInvoke({ github_status: () => status.promise });
+    renderPage();
+    expect(screen.getByText("Checking your GitHub sign-in…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Refresh" })).not.toBeInTheDocument();
+  });
+
+  it("swaps the stored list for sign-in when the check finds the sign-in gone", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 4);
+    const status = deferred<typeof SIGNED_OUT>();
+    mockInvoke({ github_status: () => status.promise });
+    renderPage();
+    expect(screen.getByText("Stored change")).toBeInTheDocument();
+    await act(async () => status.resolve(SIGNED_OUT));
+    expect(await screen.findByText("Or use a personal access token")).toBeInTheDocument();
+    expect(screen.queryByText("Stored change")).not.toBeInTheDocument();
+    expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBeNull();
+  });
+
+  it("marks a refresh from the Refresh button for the Task Log", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 4);
+    const list = deferred<Inbox>();
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: () => list.promise });
+    renderPage();
+    await screen.findByText(/Signed in as/);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(inboxState()).toMatchObject({ loading: true, logged: true });
+    await act(async () => list.resolve(inbox(summary(2, "Fresh change"))));
+    expect(inboxState()).toMatchObject({ loading: false, logged: false });
   });
 });
 

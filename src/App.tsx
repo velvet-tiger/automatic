@@ -65,6 +65,7 @@ import DevServersOverview from "./plugins/dev-servers/DevServersOverview";
 import MaildevOverview from "./plugins/maildev/MaildevOverview";
 import PullRequests from "./plugins/github-prs/PullRequests";
 import { InboxPoller } from "./plugins/github-prs/useInboxPoller";
+import { InboxTaskLog } from "./plugins/github-prs/InboxTaskLog";
 import { clearInbox } from "./plugins/github-prs/inboxStore";
 import { usePlugin, usePluginState } from "./plugins/usePlugin";
 import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail, GitPullRequest } from "lucide-react";
@@ -758,6 +759,7 @@ function App() {
     <AnalyticsBootstrap />
     <Snowfall />
     {githubPrsEnabled && <InboxPoller />}
+    {githubPrsEnabled && <InboxTaskLog />}
     <NewSessionShortcut enabled={sessionsColumnShown} />
     <TerminalSessionFolder folderRef={sessionFolderRef} />
     {showWizard === true && (

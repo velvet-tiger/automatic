@@ -60,8 +60,10 @@ const DECISION_LABEL: Record<ReviewDecision, string | null> = {
  * read.
  *
  * The list comes from the shared inbox store. Opening the page shows the
- * last stored list and loads one only when none is stored. The background
- * refresh keeps it fresh, at the rate set in Settings > Workspace.
+ * last stored list at once, as the account that fetched it, while the
+ * sign-in is checked behind it. It loads a list only when none is stored.
+ * The background refresh keeps it fresh, at the rate set in Settings >
+ * Workspace.
  */
 export default function PullRequests({
   onOpenSession,
@@ -91,9 +93,11 @@ export default function PullRequests({
   }
 
   // A sign-in check that failed without GitHub rejecting the token, such
-  // as with no network, keeps showing the stored list as its account.
+  // as with no network, keeps showing the stored list as its account. So
+  // does a check that has not answered yet, as it asks GitHub, which can
+  // take seconds.
   const unconfirmed = status !== null && status.login === null && !signInGone(status);
-  const login = status?.login ?? (unconfirmed ? (stored.inbox?.login ?? null) : null);
+  const login = status?.login ?? (unconfirmed || status === null ? (stored.inbox?.login ?? null) : null);
   const signedIn = login !== null;
   // A list fetched as another account is not shown.
   const inbox = signedIn && stored.inbox?.login === login ? stored.inbox : null;
@@ -101,8 +105,9 @@ export default function PullRequests({
 
   usePullRequestsViewOpen();
 
+  // Refreshes from this page are the user's, so they show in the Task Log.
   const refresh = useCallback(() => {
-    void refreshInbox();
+    void refreshInbox({ logged: true });
   }, []);
 
   /**
@@ -188,22 +193,22 @@ export default function PullRequests({
     selected && inbox ? inbox.pulls.find((p) => p.repo === selected.repo && p.number === selected.number) : undefined;
   const selectedFingerprint = selectedSummary ? pullFingerprint(selectedSummary) : null;
 
-  if (status === null) {
-    return (
-      <div className="flex-1 h-full flex items-center justify-center text-[12px] text-text-muted bg-bg-base">
-        {statusError ? (
-          <span className="text-danger">{statusError}</span>
-        ) : (
-          <>
-            <Loader2 size={14} className="animate-spin mr-2" />
-            Checking your GitHub sign-in…
-          </>
-        )}
-      </div>
-    );
-  }
-
-  if (!signedIn) {
+  if (login === null) {
+    // Without a stored list there is nothing to show until the check answers.
+    if (status === null) {
+      return (
+        <div className="flex-1 h-full flex items-center justify-center text-[12px] text-text-muted bg-bg-base">
+          {statusError ? (
+            <span className="text-danger">{statusError}</span>
+          ) : (
+            <>
+              <Loader2 size={14} className="animate-spin mr-2" />
+              Checking your GitHub sign-in…
+            </>
+          )}
+        </div>
+      );
+    }
     return <SignIn status={status} onChanged={applyStatus} onRecheck={() => getStatus(true)} />;
   }
 
@@ -228,7 +233,16 @@ export default function PullRequests({
               <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
             </button>
           </div>
-          <Account status={{ ...status, login }} onChanged={applyStatus} />
+          {status !== null ? (
+            <Account status={{ ...status, login }} onChanged={applyStatus} />
+          ) : (
+            statusError === null && (
+              <div className="flex items-center text-[11px] text-text-muted">
+                <Loader2 size={11} className="animate-spin mr-1.5" />
+                Checking your GitHub sign-in…
+              </div>
+            )
+          )}
           <div className="flex flex-wrap gap-1.5">
             {REASONS.map((r) => {
               const on = filter.reasons.includes(r.value);
@@ -264,7 +278,7 @@ export default function PullRequests({
           <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-warning border-b border-border-strong/40">
             <AlertCircle size={13} className="mt-0.5 shrink-0" />
             <span className="break-words">
-              Could not check your GitHub sign-in, so this is the last list that loaded. {status.problem}
+              Could not check your GitHub sign-in, so this is the last list that loaded. {status?.problem}
             </span>
           </div>
         )}
