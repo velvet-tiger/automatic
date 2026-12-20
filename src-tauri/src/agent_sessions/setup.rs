@@ -816,8 +816,8 @@ pub fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// Run the CLI's sign-in status command with the same environment a
-/// session gets, so the answer matches what the session will use, `plan`'s
+/// Run the CLI's sign-in status command in a new private folder, with the
+/// same environment a session gets, so the answer matches what the session will use, `plan`'s
 /// folder included. Blocks, for at most [`launch::CLI_CHECK_LIMIT`].
 fn read_sign_in(kind: AgentKind, program: &Path, plan: Option<&AgentPlan>) -> Result<(SetupState, Option<AgentAccount>), String> {
     let args: &[&str] = match kind {
@@ -825,8 +825,10 @@ fn read_sign_in(kind: AgentKind, program: &Path, plan: Option<&AgentPlan>) -> Re
         AgentKind::Codex => &["login", "status"],
         AgentKind::Cursor => &["status", "--format", "json"],
     };
+    // A private working folder, so no folder's own agent config is read.
+    let folder = launch::private_check_folder()?;
     let mut command = crate::spawn_safe::safe_command_captured(program);
-    command.args(args);
+    command.args(args).current_dir(folder.path());
     for name in REMOVED_ENV {
         command.env_remove(name);
     }

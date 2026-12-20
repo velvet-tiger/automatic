@@ -490,3 +490,51 @@ fn a_session_from_a_launch_spec_carries_its_servers_and_instructions() {
     assert_eq!(protocol.start.auto_allow_servers, vec!["automatic_orchestrator".to_string()]);
     assert_eq!(protocol.start.instructions, OURS);
 }
+
+/// A permission request for a shell command, as Cursor sends it.
+fn shell_request(rpc_id: u64) -> Value {
+    json!({ "jsonrpc": "2.0", "id": rpc_id, "method": "session/request_permission", "params": {
+        "sessionId": "s", "toolCall": { "toolCallId": format!("t{}", rpc_id), "title": "`ls`", "kind": "execute", "rawInput": { "command": "ls" } },
+        "options": [{ "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }] } })
+}
+
+fn asks_the_user(step: &Step) -> bool {
+    step.send.is_empty() && step.events.iter().any(|e| matches!(e, SessionEvent::PermissionRequested { .. }))
+}
+
+#[test]
+fn leaving_allow_all_stops_the_auto_answers_before_cursor_confirms() {
+    let mut protocol = started(PermissionMode::AllowAll, "agent");
+    protocol.prompt("go", &[]).unwrap();
+    assert!(!asks_the_user(&protocol.on_message(&shell_request(0))), "Allow all answers for the user");
+
+    let id = protocol.set_mode(PermissionMode::Plan).send[0]["id"].as_u64().unwrap();
+    // Cursor has not confirmed Plan: the request still goes to the user.
+    assert!(asks_the_user(&protocol.on_message(&shell_request(1))));
+    protocol.on_message(&json!({ "id": id, "result": {} }));
+    assert_eq!(protocol.mode, PermissionMode::Plan);
+}
+
+#[test]
+fn a_refused_mode_change_off_allow_all_still_leaves_allow_all() {
+    let mut protocol = started(PermissionMode::AllowAll, "agent");
+    protocol.prompt("go", &[]).unwrap();
+    let id = protocol.set_mode(PermissionMode::ReadOnly).send[0]["id"].as_u64().unwrap();
+    let step = protocol.on_message(&json!({ "id": id, "error": { "code": -32602, "message": "no" } }));
+    assert!(matches!(&step.events[0], SessionEvent::Error { message } if message.contains("Accept edits")));
+    assert_eq!(step.events[1], SessionEvent::ModeChanged { mode: PermissionMode::AcceptEdits, next_turn: false });
+    assert_eq!(protocol.mode, PermissionMode::AcceptEdits);
+    assert!(asks_the_user(&protocol.on_message(&shell_request(2))));
+}
+
+#[test]
+fn entering_allow_all_answers_only_once_cursor_has_the_mode() {
+    let mut protocol = started(PermissionMode::Plan, "plan");
+    protocol.prompt("go", &[]).unwrap();
+    let id = protocol.set_mode(PermissionMode::AllowAll).send[0]["id"].as_u64().unwrap();
+    assert!(asks_the_user(&protocol.on_message(&shell_request(0))), "still Plan until Cursor confirms");
+    protocol.on_message(&json!({ "id": id, "result": {} }));
+    assert_eq!(protocol.mode, PermissionMode::AllowAll);
+    assert!(!asks_the_user(&protocol.on_message(&shell_request(1))));
+}

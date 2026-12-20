@@ -137,12 +137,13 @@ pub async fn read_codex_account(program: PathBuf, env: Vec<(String, String)>) ->
 }
 
 /// Ask Cursor at `program` which account it is signed in to, with
-/// `cursor-agent about --format json`. Runs without the variables sessions
-/// remove, for at most [`CLI_CHECK_LIMIT`].
+/// `cursor-agent about --format json`. Runs in a new private folder,
+/// without the variables sessions remove, for at most [`CLI_CHECK_LIMIT`].
 pub async fn read_cursor_account(program: PathBuf) -> Result<Option<AgentAccount>, String> {
     let output = tokio::task::spawn_blocking(move || {
+        let folder = super::launch::private_check_folder()?;
         let mut command = crate::spawn_safe::safe_command_captured(&program);
-        command.args(["about", "--format", "json"]);
+        command.args(["about", "--format", "json"]).current_dir(folder.path());
         for name in super::launch::REMOVED_ENV {
             command.env_remove(name);
         }

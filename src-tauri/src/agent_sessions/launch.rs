@@ -370,6 +370,26 @@ pub fn read_version(program: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// A new, empty folder that only the user can open, for a CLI check that
+/// needs a working folder, such as a model list. A CLI loads the agent
+/// config it finds in its working folder (Cursor's `.cursor/`, Codex's
+/// `.codex/`), so a shared folder such as the system temporary folder would
+/// let another user of the machine plant config that runs code. The folder
+/// is deleted when the returned value drops.
+pub(crate) fn private_check_folder() -> Result<tempfile::TempDir, String> {
+    let folder = tempfile::Builder::new()
+        .prefix("automatic-cli-check-")
+        .tempdir()
+        .map_err(|e| format!("Could not make a private folder for the CLI check: {}", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("Could not make {} private: {}", folder.path().display(), e))?;
+    }
+    Ok(folder)
+}
+
 /// Start the CLI with piped stdio.
 ///
 /// It runs in a session of its own (`setsid`), so it cannot reach the
@@ -416,6 +436,19 @@ mod tests {
 
     /// Stands in for the rendered session instructions.
     const TEXT: &str = "Automatic's instructions for this session.";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_check_folder_is_new_private_and_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = private_check_folder().unwrap();
+        let path = folder.path().to_path_buf();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
+        assert_ne!(private_check_folder().unwrap().path(), path.as_path(), "each check gets its own");
+        drop(folder);
+        assert!(!path.exists());
+    }
 
     #[cfg(unix)]
     #[test]

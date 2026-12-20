@@ -1,13 +1,13 @@
 //! Ask Codex which models the signed-in account can use.
 //!
-//! [`read_codex_models`] starts `codex app-server` in the system temporary
-//! folder, sends `initialize` and `model/list`, and ends the process. It
+//! [`read_codex_models`] starts `codex app-server` in a new private folder
+//! ([`launch::private_check_folder`]), sends `initialize` and `model/list`, and ends the process. It
 //! never starts a thread, so no project's settings are loaded.
 //! [`app_server_call`] does the same for any one call, such as
 //! `account/read`.
 //!
 //! [`read_cursor_models`] asks Cursor the same way: `cursor-agent acp` in
-//! the temporary folder, `initialize`, then `session/new`, whose reply
+//! a new private folder, `initialize`, then `session/new`, whose reply
 //! holds the model list, and the process ends. A session is the only place
 //! ACP lists models. `cursor-agent models` prints other ids (such as
 //! `gpt-5.3-codex-high`) than the parameterised ones `session/set_model`
@@ -45,7 +45,8 @@ pub async fn read_codex_models(program: PathBuf, env: Vec<(String, String)>) -> 
     Ok(codex_models(&result))
 }
 
-/// Start `codex app-server` from `program` in the system temporary folder,
+/// Start `codex app-server` from `program` in a new private folder, removed
+/// afterwards,
 /// without the variables sessions remove and with `env` set, send `initialize` and then
 /// `method` with no parameters, and return the reply's `result`. The
 /// process and everything it started end afterwards. Errors when Codex
@@ -58,10 +59,12 @@ pub(crate) async fn app_server_call(
     limit: Duration,
     what: &str,
 ) -> Result<Value, String> {
+    // Held until the process has ended, then removed.
+    let folder = launch::private_check_folder()?;
     let spec = LaunchSpec {
         program,
         args: codex_args(),
-        cwd: std::env::temp_dir(),
+        cwd: folder.path().to_path_buf(),
         removed_env: REMOVED_ENV,
         resume: None,
         choice: ModelChoice::default(),
@@ -148,7 +151,9 @@ fn reply_result<'a>(message: &'a Value, agent: &str, what: &str) -> Result<&'a V
 /// The models Cursor at `program` offers. See the module docs. Errors when
 /// Cursor does not answer in time or refuses the session.
 pub async fn read_cursor_models(program: PathBuf) -> Result<Vec<ModelOption>, String> {
-    let cwd = std::env::temp_dir();
+    // Held until the process has ended, then removed.
+    let folder = launch::private_check_folder()?;
+    let cwd = folder.path().to_path_buf();
     let spec = LaunchSpec {
         program,
         args: cursor_args(),
@@ -217,6 +222,43 @@ async fn acp_session_models(child: &mut tokio::process::Child, program: &Path, c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in for `cursor-agent` that writes its working folder to
+    /// `marker`, then answers as the stub in `setup::test_cli` does.
+    #[cfg(unix)]
+    fn cursor_stub(dir: &Path, marker: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = format!(
+            r#"#!/bin/sh
+pwd > '{}'
+while read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1}}}}' ;;
+    *'"method":"session/new"'*) echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s","models":{{"currentModelId":"default[]","availableModels":[{{"modelId":"default[]","name":"Auto"}}]}}}}}}' ;;
+  esac
+done
+"#,
+            marker.display()
+        );
+        let path = dir.join("cursor-agent");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_cursor_model_list_runs_in_a_private_folder_removed_afterwards() {
+        let bin = tempfile::tempdir().unwrap();
+        let marker = bin.path().join("cwd");
+        let models = read_cursor_models(cursor_stub(bin.path(), &marker)).await.unwrap();
+        assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["default[]"]);
+        let cwd = PathBuf::from(std::fs::read_to_string(&marker).unwrap().trim());
+        let shared = std::env::temp_dir().canonicalize().unwrap();
+        assert_ne!(cwd.canonicalize().unwrap_or_else(|_| cwd.clone()), shared, "never the shared temporary folder");
+        assert!(cwd.file_name().unwrap().to_string_lossy().starts_with("automatic-cli-check-"), "{}", cwd.display());
+        assert!(!cwd.exists(), "the folder is removed once the list is read");
+    }
 
     #[test]
     fn only_replies_have_a_reply_id() {

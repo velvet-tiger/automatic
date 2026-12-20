@@ -296,10 +296,28 @@ impl CursorProtocol {
             },
             Pending::Prompt => self.on_prompt_reply(id, message),
             Pending::SetMode(mode) => {
-                self.mode_requested = None;
+                // A later change may still be waiting; it keeps its claim.
+                if self.mode_requested == Some(mode) {
+                    self.mode_requested = None;
+                }
                 match error_text {
                     Some(text) => {
-                        let mut events = vec![SessionEvent::Error { message: format!("Cursor refused the {} mode: {}", mode.label(), text) }];
+                        let refused = format!("Cursor refused the {} mode: {}", mode.label(), text);
+                        if self.mode == PermissionMode::AllowAll && mode != PermissionMode::AllowAll {
+                            // The user left Allow all. Automatic stops answering
+                            // for them even though Cursor kept its mode, so
+                            // Cursor's own `agent` mode asks again.
+                            self.mode = PermissionMode::AcceptEdits;
+                            let message = format!("{} Automatic no longer allows actions without asking, so the session is in Accept edits.", refused);
+                            return Step {
+                                events: vec![
+                                    SessionEvent::Error { message },
+                                    SessionEvent::ModeChanged { mode: PermissionMode::AcceptEdits, next_turn: false },
+                                ],
+                                send: Vec::new(),
+                            };
+                        }
+                        let mut events = vec![SessionEvent::Error { message: refused }];
                         // The session stays in the mode Cursor last reported.
                         let actual = self.cursor_mode.as_deref().and_then(|id| PermissionMode::from_cursor(id, self.mode));
                         if let Some(actual) = actual.filter(|a| *a != self.mode) {
@@ -331,6 +349,15 @@ impl CursorProtocol {
         Step { events, send: Vec::new() }
     }
 
+    /// Whether Automatic answers permission requests for the user. Automatic
+    /// itself enforces Allow all, so this takes the stricter of the mode now
+    /// and a mode change Cursor has not confirmed: leaving Allow all stops
+    /// the answers at once, and entering it starts them only once Cursor
+    /// has taken the change.
+    fn allows_all(&self) -> bool {
+        self.mode == PermissionMode::AllowAll && self.mode_requested.is_none_or(|m| m == PermissionMode::AllowAll)
+    }
+
     /// The session is now in `mode`. Reported once.
     fn mode_changed(&mut self, mode: PermissionMode) -> Step {
         if mode == self.mode {
@@ -359,8 +386,7 @@ impl CursorProtocol {
 
         // Allow all, or a server whose tools run without asking: answer for
         // the user with "allow once", which Cursor does not remember.
-        let auto = self.mode == PermissionMode::AllowAll
-            || server.as_ref().is_some_and(|s| self.start.auto_allow_servers.contains(s));
+        let auto = self.allows_all() || server.as_ref().is_some_and(|s| self.start.auto_allow_servers.contains(s));
         let allow_once = options.iter().find(|o| o.allows && o.id == "allow-once").or_else(|| options.iter().find(|o| o.allows && !o.label.contains("always")));
         if let (true, Some(allow), Some(action)) = (auto, allow_once, action) {
             if let Some(id) = &tool_call_id {
