@@ -68,6 +68,7 @@ vi.mock("./pages/workspace/AllAgentMap", () => ({
 vi.mock("./plugins/github-prs/useInboxPoller", () => ({
   InboxPoller: () => <div data-testid="inbox-poller" />,
 }));
+vi.mock("./plugins/github-prs/InboxTaskLog", () => ({ InboxTaskLog: () => null }));
 vi.mock("./pages/workspace/AllPullRequests", () => ({
   default: ({
     scope,

@@ -25,6 +25,7 @@ import {
   onFirstViewOpened,
   openViewCount,
   refreshInbox,
+  type RefreshOptions,
 } from "./inboxStore";
 import { markPreloadTried, preloadPulls, pullsPreloaded } from "./pullPageStore";
 import { getStatus, signInGone, type GitHubStatus } from "./types";
@@ -57,9 +58,9 @@ function latest(a: number | null, b: number | null): number | null {
  * them for the account that is signed in. When the sign-in cannot be
  * confirmed it waits a whole rate before asking again. It forgets the
  * stored list only when the sign-in is gone, not when GitHub could not
- * be reached.
+ * be reached. `logged` shows the refresh in the Task Log.
  */
-export async function checkInbox(rates: PullRequestRefreshRates | null): Promise<void> {
+export async function checkInbox(rates: PullRequestRefreshRates | null, { logged = false }: RefreshOptions = {}): Promise<void> {
   if (rates === null) return;
   const rate = openViewCount() > 0 ? rates.open : rates.closed;
   const current = inboxState();
@@ -89,7 +90,7 @@ export async function checkInbox(rates: PullRequestRefreshRates | null): Promise
     return;
   }
   if (due) {
-    await refreshInbox();
+    await refreshInbox({ logged });
   } else {
     // The list may have been cleared or replaced while the sign-in was
     // read. Preload only the list that is still current, for its account.
@@ -101,20 +102,21 @@ export async function checkInbox(rates: PullRequestRefreshRates | null): Promise
 /**
  * Keep the inbox fresh while mounted. Mount it once, while the Pull
  * Requests plugin is on. Also checks at once when the first Pull Requests
- * page opens.
+ * page opens, and shows that refresh in the Task Log.
  */
 export function useInboxPoller(): void {
   useEffect(() => {
     let checking = false;
-    const check = () => {
+    const check = (options: RefreshOptions = {}) => {
       if (checking) return;
       checking = true;
-      void checkInbox(pullRequestRefreshRates()).finally(() => {
+      void checkInbox(pullRequestRefreshRates(), options).finally(() => {
         checking = false;
       });
     };
-    const timer = setInterval(check, CHECK_INTERVAL_MS);
-    const stopListening = onFirstViewOpened(check);
+    const timer = setInterval(() => check(), CHECK_INTERVAL_MS);
+    // A refresh the user caused by opening the page shows in the Task Log.
+    const stopListening = onFirstViewOpened(() => check({ logged: true }));
     return () => {
       clearInterval(timer);
       stopListening();

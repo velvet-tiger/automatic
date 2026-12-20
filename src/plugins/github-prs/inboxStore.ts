@@ -37,11 +37,30 @@ export interface InboxState {
   attemptedAt: number | null;
   /** Whether a refresh is running. */
   loading: boolean;
+  /**
+   * Whether the running refresh shows in the Task Log: one the user asked
+   * for, by opening a Pull Requests page or choosing Refresh. A timed
+   * background refresh does not, unless a caller that does joins it.
+   */
+  logged: boolean;
   /** Why the last refresh failed. Cleared by the next one that works. */
   error: string | null;
 }
 
-const EMPTY: InboxState = { inbox: null, refreshedAt: null, attemptedAt: null, loading: false, error: null };
+const EMPTY: InboxState = {
+  inbox: null,
+  refreshedAt: null,
+  attemptedAt: null,
+  loading: false,
+  logged: false,
+  error: null,
+};
+
+/** How a refresh was asked for. */
+export interface RefreshOptions {
+  /** Show the refresh in the Task Log. See [`InboxState.logged`]. */
+  logged?: boolean;
+}
 
 let state: InboxState = EMPTY;
 /** The running refresh, so every caller shares one request. */
@@ -132,12 +151,15 @@ function hydrate(): void {
  * Starts preloading the pages of its most recent pull requests.
  * Callers that arrive while a refresh runs share it. A failure keeps the
  * last list and records the error. A refresh that [`clearInbox`] overtook
- * is dropped. Never rejects.
+ * is dropped. `logged` shows it in the Task Log. Never rejects.
  */
-export function refreshInbox(): Promise<void> {
-  if (inFlight) return inFlight;
+export function refreshInbox({ logged = false }: RefreshOptions = {}): Promise<void> {
+  if (inFlight) {
+    if (logged && !state.logged) update({ logged: true });
+    return inFlight;
+  }
   const started = generation;
-  update({ loading: true, error: null });
+  update({ loading: true, logged, error: null });
   const request = loadInbox()
     .then((inbox) => {
       if (started !== generation) return;
@@ -153,7 +175,7 @@ export function refreshInbox(): Promise<void> {
     .finally(() => {
       if (started !== generation) return;
       inFlight = null;
-      update({ loading: false });
+      update({ loading: false, logged: false });
     });
   inFlight = request;
   return request;
@@ -176,7 +198,7 @@ export function clearInbox(): void {
   inFlight = null;
   saveStored(null);
   clearPulls();
-  update({ inbox: null, refreshedAt: null, loading: false, error: null });
+  update({ inbox: null, refreshedAt: null, loading: false, logged: false, error: null });
 }
 
 /** The inbox state now, for code outside React. */
