@@ -53,15 +53,34 @@ const ML_DSA_65_SIGNATURE_LEN: usize = 3309;
 /// 32-byte Ed25519 key.
 const MINISIGN_PUBLIC_KEY_LEN: usize = 42;
 
-/// How a chain treats a missing ML-DSA-65 bundle. A bundle that is present
-/// always has to verify, in either mode, so a broken signer shows up before
-/// the bundle becomes required.
+/// How a chain treats a missing ML-DSA-65 bundle. Once the key list has an
+/// ML-DSA-65 key, a bundle that is present always has to verify, in either
+/// mode, so a broken signer shows up before the bundle becomes required.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MlDsaPolicy {
     /// A missing bundle passes on the Ed25519 signature alone (phase 1).
     VerifyIfPresent,
     /// A missing bundle fails (phase 3, VEL-748).
     Required,
+}
+
+/// Whether a chain checks ML-DSA-65 bundles at all, given its compiled keys.
+///
+/// Under `VerifyIfPresent`, a key list with no ML-DSA-65 key returns
+/// `Ok(false)`: the caller treats any bundle as missing. A build released
+/// before its keys were added then keeps working when signing starts,
+/// instead of refusing every download it cannot check. Under `Required`,
+/// a key list with no ML-DSA-65 key is an error, so phase 3 cannot ship
+/// without keys.
+pub fn ml_dsa_check_applies(keys: &KeyList, policy: MlDsaPolicy) -> Result<bool, String> {
+    let has_key = keys.of_alg(ALG_ML_DSA_65).next().is_some();
+    match (has_key, policy) {
+        (true, _) => Ok(true),
+        (false, MlDsaPolicy::VerifyIfPresent) => Ok(false),
+        (false, MlDsaPolicy::Required) => Err(
+            "ML-DSA-65 signatures are required, but the key list has no ML-DSA-65 key".to_string(),
+        ),
+    }
 }
 
 /// A signature bundle: `library-vX.Y.Z.zip.sigs.json`, or one value of
@@ -888,6 +907,28 @@ mod tests {
     fn key_id_is_the_first_eight_bytes_of_sha256() {
         // SHA-256("abc") starts ba7816bf8f01cfea.
         assert_eq!(key_id_for(b"abc"), "ba7816bf8f01cfea");
+    }
+
+    #[test]
+    fn ml_dsa_check_needs_a_listed_key() {
+        let minisign_only = KeyList::parse(
+            &serde_json::json!([{
+                "alg": ALG_ED25519_MINISIGN,
+                "key_id": "5DBEC2DF81A8DFE8",
+                "role": "active",
+                "public_key": "untrusted comment: minisign public key 5DBEC2DF81A8DFE8\nRWTo36iB38K+XRDgwj+kR8XVEGU20l+PkcEO7Fm4EzqOYaRrQsvPNq79\n",
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(ml_dsa_check_applies(&minisign_only, MlDsaPolicy::VerifyIfPresent), Ok(false));
+        let err = ml_dsa_check_applies(&minisign_only, MlDsaPolicy::Required).unwrap_err();
+        assert!(err.contains("no ML-DSA-65 key"), "{}", err);
+
+        let (_, trusted) = test_key();
+        let keyed = list(vec![trusted]);
+        assert_eq!(ml_dsa_check_applies(&keyed, MlDsaPolicy::VerifyIfPresent), Ok(true));
+        assert_eq!(ml_dsa_check_applies(&keyed, MlDsaPolicy::Required), Ok(true));
     }
 
     #[test]

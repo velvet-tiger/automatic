@@ -5,10 +5,6 @@ import { TaskLogProvider } from "../contexts/TaskLogContext";
 import { UpdateProvider } from "../contexts/UpdateContext";
 import Settings from "./Settings";
 
-vi.mock("@tauri-apps/plugin-updater", () => ({
-  check: vi.fn().mockResolvedValue(null),
-}));
-
 vi.mock("@tauri-apps/api/app", () => ({
   getVersion: vi.fn().mockResolvedValue("0.0.0-test"),
 }));

@@ -1,4 +1,6 @@
 use serde::Serialize;
+use tauri::utils::config::BundleType;
+use tauri::utils::platform::bundle_type;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::UpdaterExt;
 
@@ -55,11 +57,13 @@ pub async fn install_app_update(app: AppHandle) -> Result<Option<AppUpdateInfo>,
         .await
         .map_err(|e| format!("Could not download version {}: {}", update.version, e))?;
 
+    let candidates = plugin_platform_candidates()?;
     let announced = AnnouncedUpdate {
         version: &update.version,
         download_url: update.download_url.as_str(),
         signature: &update.signature,
         raw_json: &update.raw_json,
+        platform_candidates: &candidates,
     };
     app_update::verify_then_install(&announced, &package, app_update::updater_keys()?, |bytes| {
         update.install(bytes).map_err(|e| e.to_string())
@@ -67,4 +71,24 @@ pub async fn install_app_update(app: AppHandle) -> Result<Option<AppUpdateInfo>,
     .map_err(|e| format!("Version {} was not installed: {}", update.version, e))?;
 
     Ok(Some(info))
+}
+
+/// The `platforms` keys the updater plugin tries for this build, in its
+/// order. Mirrors the plugin's `get_urls` and `installer_for_bundle_type`
+/// (tauri-plugin-updater 2.14), so the ML-DSA check looks up the same key
+/// the plugin downloaded from. Recheck both when the plugin is upgraded.
+fn plugin_platform_candidates() -> Result<Vec<String>, String> {
+    let os_arch = tauri_plugin_updater::target()
+        .ok_or_else(|| "This platform has no app update target.".to_string())?;
+    let installer = match bundle_type() {
+        Some(BundleType::Deb) => Some("deb"),
+        Some(BundleType::Rpm) => Some("rpm"),
+        Some(BundleType::AppImage) => Some("appimage"),
+        Some(BundleType::Msi) => Some("msi"),
+        Some(BundleType::Nsis) => Some("nsis"),
+        // The plugin also maps a DMG install to `app`.
+        Some(BundleType::App) => Some("app"),
+        _ => None,
+    };
+    Ok(app_update::platform_candidates(&os_arch, installer))
 }

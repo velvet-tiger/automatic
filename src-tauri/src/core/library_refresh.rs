@@ -30,8 +30,9 @@ use super::pqc_sig::{self, KeyList, MlDsaPolicy, ALG_ED25519_MINISIGN};
 ///
 /// TODO(VEL-743): the production ML-DSA-65 keys and the Ed25519 backup key
 /// do not exist yet. The owner generates them and adds them here before the
-/// library starts publishing `.sigs.json` bundles (VEL-744). Until then any
-/// bundle fails, because no listed key can verify it.
+/// library starts publishing `.sigs.json` bundles (VEL-744). Until then the
+/// list has no ML-DSA-65 key, so `pqc_sig::ml_dsa_check_applies` makes phase
+/// 1 skip any bundle instead of refusing every refresh.
 const LIBRARY_KEYS_JSON: &str = include_str!("../../keys/library-keys.json");
 
 static LIBRARY_KEYS: OnceLock<Result<KeyList, String>> = OnceLock::new();
@@ -185,8 +186,14 @@ async fn fetch_latest_release() -> Result<Option<LibraryRelease>, String> {
         .await
         .map_err(|e| format!("GitHub releases JSON parse: {}", e))?;
 
+    Ok(release_from_raw(raw))
+}
+
+/// Picks the archive, `.minisig` and `.sigs.json` assets out of a GitHub
+/// release by name. Returns `None` for a draft or a prerelease.
+fn release_from_raw(raw: RawRelease) -> Option<LibraryRelease> {
     if raw.draft || raw.prerelease {
-        return Ok(None);
+        return None;
     }
 
     let version = raw.tag_name.trim_start_matches('v').to_string();
@@ -210,14 +217,14 @@ async fn fetch_latest_release() -> Result<Option<LibraryRelease>, String> {
         .find(|a| a.name == bundle_name)
         .map(|a| a.browser_download_url.clone());
 
-    Ok(Some(LibraryRelease {
+    Some(LibraryRelease {
         version,
         tag: raw.tag_name,
         published_at: raw.published_at,
         archive_url,
         signature_url,
         signature_bundle_url,
-    }))
+    })
 }
 
 /// Successfully-verified library archive, ready for `apply` to install.
@@ -270,14 +277,13 @@ pub async fn download_and_verify(
     let archive_bytes = fetch_asset(&client, archive_url).await?;
     let sig_bytes = fetch_asset(&client, sig_url).await?;
     let bundle_bytes = match &release.signature_bundle_url {
-        Some(url) => Some(fetch_asset(&client, url).await?),
+        Some(url) => Some(fetch_asset_capped(&client, url, pqc_sig::MAX_BUNDLE_BYTES).await?),
         None => None,
     };
 
-    verify_release_signatures(
+    verify_downloaded_release(
+        release,
         library_keys()?,
-        &release.version,
-        &archive_name_for_tag(&release.tag),
         &archive_bytes,
         &sig_bytes,
         bundle_bytes.as_deref(),
@@ -337,6 +343,40 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("reqwest client: {}", e))
 }
 
+/// Fetches an asset of at most `max` bytes. Refuses a larger
+/// `Content-Length` before reading, and stops reading once the body passes
+/// `max`, so a hostile host cannot fill memory with a small file's slot.
+async fn fetch_asset_capped(
+    client: &reqwest::Client,
+    url: &str,
+    max: usize,
+) -> Result<Vec<u8>, String> {
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("GET {}: {}", url, e))?;
+    if !response.status().is_success() {
+        return Err(format!("GET {} returned HTTP {}", url, response.status()));
+    }
+    let too_large = || format!("GET {}: body is over the {} byte limit", url, max);
+    if response.content_length().is_some_and(|len| len > max as u64) {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("body of {}: {}", url, e))?
+    {
+        if body.len() + chunk.len() > max {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 async fn fetch_asset(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
     let response = client
         .get(url)
@@ -357,12 +397,35 @@ async fn fetch_asset(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, Str
         .to_vec())
 }
 
+/// Checks the downloaded files of `release`: the statement must name the
+/// release's version and its archive name, derived from the tag.
+fn verify_downloaded_release(
+    release: &LibraryRelease,
+    keys: &KeyList,
+    archive: &[u8],
+    minisig: &[u8],
+    bundle: Option<&[u8]>,
+    policy: MlDsaPolicy,
+) -> Result<(), String> {
+    verify_release_signatures(
+        keys,
+        &release.version,
+        &archive_name_for_tag(&release.tag),
+        archive,
+        minisig,
+        bundle,
+        policy,
+    )
+}
+
 /// Check every signature on a release before anything is extracted.
 ///
 /// The `.minisig` must verify under one of the Ed25519 keys in `keys`. A
 /// present ML-DSA bundle must verify under the ML-DSA keys in `keys`, and
 /// its statement must name `version`, `archive_name` and the SHA-256 of
 /// `archive`. A missing bundle fails only under `MlDsaPolicy::Required`.
+/// While `keys` has no ML-DSA-65 key, phase 1 skips the bundle (see
+/// `pqc_sig::ml_dsa_check_applies`).
 fn verify_release_signatures(
     keys: &KeyList,
     version: &str,
@@ -373,6 +436,15 @@ fn verify_release_signatures(
     policy: MlDsaPolicy,
 ) -> Result<(), String> {
     verify_minisig(keys, archive, minisig)?;
+    if !pqc_sig::ml_dsa_check_applies(keys, policy)? {
+        if bundle.is_some() {
+            eprintln!(
+                "[library-refresh] {}.sigs.json not checked: this build lists no ML-DSA-65 key",
+                archive_name
+            );
+        }
+        return Ok(());
+    }
     match (bundle, policy) {
         (Some(bundle), _) => {
             pqc_sig::verify_library_bundle(bundle, keys, version, archive_name, archive)
@@ -928,10 +1000,139 @@ mod tests {
 
     #[test]
     fn bundle_from_a_key_not_in_the_list_is_refused() {
-        // The shipped list has no ML-DSA key yet, so the test key is unknown.
-        let err = check_release(library_keys().unwrap(), "0.2.2", RELEASE_ARCHIVE_NAME, Some(RELEASE_BUNDLE), MlDsaPolicy::VerifyIfPresent)
+        let other = pqc_sig::generate_ml_dsa_key().unwrap();
+        let mut entries: Vec<pqc_sig::TrustedKey> = serde_json::from_str(TEST_KEYS_JSON).unwrap();
+        entries.retain(|k| k.alg != pqc_sig::ALG_ML_DSA_65);
+        entries.push(pqc_sig::TrustedKey {
+            alg: pqc_sig::ALG_ML_DSA_65.to_string(),
+            key_id: other.key_id,
+            role: pqc_sig::KeyRole::Active,
+            public_key: other.public_key_base64,
+        });
+        let keys = KeyList::parse(&serde_json::to_string(&entries).unwrap()).unwrap();
+        let err = check_release(&keys, "0.2.2", RELEASE_ARCHIVE_NAME, Some(RELEASE_BUNDLE), MlDsaPolicy::VerifyIfPresent)
             .expect_err("unlisted key");
         assert!(err.contains("no ml-dsa-65 signature from a trusted key"), "{}", err);
+    }
+
+    #[test]
+    fn unkeyed_build_skips_a_present_bundle_in_phase_one() {
+        // The shipped list has no ML-DSA key yet. A bundle it cannot check,
+        // even a broken one, must not strand the build once signing starts.
+        let keys = library_keys().unwrap();
+        let broken = edited_bundle(|v| v["format"] = serde_json::json!(99));
+        for bundle in [RELEASE_BUNDLE, &broken[..]] {
+            check_release(keys, "0.2.2", RELEASE_ARCHIVE_NAME, Some(bundle), MlDsaPolicy::VerifyIfPresent)
+                .expect("phase 1 without ML-DSA keys skips the bundle");
+        }
+        // Ed25519 is still checked.
+        let mut archive = RELEASE_ARCHIVE.to_vec();
+        archive[0] ^= 0x01;
+        verify_release_signatures(keys, "0.2.2", RELEASE_ARCHIVE_NAME, &archive, RELEASE_SIGNATURE, Some(RELEASE_BUNDLE), MlDsaPolicy::VerifyIfPresent)
+            .expect_err("bad minisig still fails");
+    }
+
+    #[test]
+    fn required_policy_refuses_a_key_list_without_ml_dsa_keys() {
+        let err = check_release(library_keys().unwrap(), "0.2.2", RELEASE_ARCHIVE_NAME, Some(RELEASE_BUNDLE), MlDsaPolicy::Required)
+            .expect_err("VEL-748 cannot ship without keys");
+        assert!(err.contains("no ML-DSA-65 key"), "{}", err);
+    }
+
+    fn raw_release(asset_names: &[&str]) -> RawRelease {
+        let assets: Vec<serde_json::Value> = asset_names
+            .iter()
+            .map(|name| serde_json::json!({ "name": name, "browser_download_url": format!("https://example.invalid/{}", name) }))
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "tag_name": "v0.2.2",
+            "published_at": "2026-12-20T00:00:00Z",
+            "assets": assets,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn release_assets_are_picked_by_name() {
+        let release = release_from_raw(raw_release(&[
+            "library-v0.2.2.zip",
+            "library-v0.2.2.zip.minisig",
+            "library-v0.2.2.zip.sigs.json",
+            "library-v0.2.1.zip.sigs.json",
+        ]))
+        .expect("published release");
+        assert_eq!(release.version, "0.2.2");
+        assert_eq!(release.archive_url.as_deref(), Some("https://example.invalid/library-v0.2.2.zip"));
+        assert_eq!(release.signature_url.as_deref(), Some("https://example.invalid/library-v0.2.2.zip.minisig"));
+        assert_eq!(
+            release.signature_bundle_url.as_deref(),
+            Some("https://example.invalid/library-v0.2.2.zip.sigs.json")
+        );
+
+        let unsigned = release_from_raw(raw_release(&["library-v0.2.2.zip", "library-v0.2.2.zip.minisig"]))
+            .expect("published release");
+        assert_eq!(unsigned.signature_bundle_url, None);
+
+        let mut draft = raw_release(&[]);
+        draft.draft = true;
+        assert!(release_from_raw(draft).is_none());
+    }
+
+    #[test]
+    fn downloaded_release_is_checked_against_its_tag() {
+        let release = release_from_raw(raw_release(&[])).unwrap();
+        verify_downloaded_release(&release, &test_keys(), RELEASE_ARCHIVE, RELEASE_SIGNATURE, Some(RELEASE_BUNDLE), MlDsaPolicy::Required)
+            .expect("v0.2.2 bundle matches the v0.2.2 release");
+
+        let mut later = raw_release(&[]);
+        later.tag_name = "v0.2.3".to_string();
+        let later = release_from_raw(later).unwrap();
+        let err = verify_downloaded_release(&later, &test_keys(), RELEASE_ARCHIVE, RELEASE_SIGNATURE, Some(RELEASE_BUNDLE), MlDsaPolicy::VerifyIfPresent)
+            .expect_err("a bundle for another release");
+        assert!(err.contains("signed version"), "{}", err);
+    }
+
+    /// Serves one HTTP response on a local port and returns its URL.
+    async fn serve_once(response: Vec<u8>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request).await;
+            // The client may hang up early once it refuses the body.
+            let _ = socket.write_all(&response).await;
+            let _ = socket.shutdown().await;
+        });
+        format!("http://{}/bundle", addr)
+    }
+
+    fn test_client() -> reqwest::Client {
+        crate::tls::install_crypto_provider().expect("crypto provider");
+        reqwest::Client::builder().no_proxy().build().unwrap()
+    }
+
+    #[tokio::test]
+    async fn capped_fetch_refuses_a_large_content_length() {
+        let url = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n".to_vec()).await;
+        let err = fetch_asset_capped(&test_client(), &url, 10).await.unwrap_err();
+        assert!(err.contains("over the 10 byte limit"), "{}", err);
+    }
+
+    #[tokio::test]
+    async fn capped_fetch_stops_a_long_body_without_a_length() {
+        let mut response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+        response.extend(std::iter::repeat_n(b'x', 64));
+        let url = serve_once(response).await;
+        let err = fetch_asset_capped(&test_client(), &url, 10).await.unwrap_err();
+        assert!(err.contains("over the 10 byte limit"), "{}", err);
+    }
+
+    #[tokio::test]
+    async fn capped_fetch_returns_a_body_within_the_limit() {
+        let url = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec()).await;
+        assert_eq!(fetch_asset_capped(&test_client(), &url, 10).await.unwrap(), b"hello");
     }
 
     #[test]

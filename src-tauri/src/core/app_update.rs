@@ -31,7 +31,8 @@ use super::pqc_sig::{self, KeyList, MlDsaPolicy, ALG_ED25519_MINISIGN};
 /// TODO(VEL-745): the production ML-DSA-65 keys and the Ed25519 backup key
 /// do not exist yet. The owner generates them and adds them here before the
 /// release workflow publishes `automatic_signatures` (VEL-746). Until then
-/// any entry fails, because no listed key can verify it.
+/// the list has no ML-DSA-65 key, so `pqc_sig::ml_dsa_check_applies` makes
+/// phase 1 skip the entries instead of refusing every update.
 const UPDATER_KEYS_JSON: &str = include_str!("../../keys/updater-keys.json");
 
 static UPDATER_KEYS: OnceLock<Result<KeyList, String>> = OnceLock::new();
@@ -62,6 +63,23 @@ pub struct AnnouncedUpdate<'a> {
     pub signature: &'a str,
     /// The whole `latest.json` (`Update::raw_json`).
     pub raw_json: &'a serde_json::Value,
+    /// The `platforms` keys the plugin tries, in its order. See
+    /// `platform_candidates`.
+    pub platform_candidates: &'a [String],
+}
+
+/// The `platforms` keys the updater plugin tries, in order, as its
+/// `get_urls` builds them: `{os}-{arch}-{installer}`, then `{os}-{arch}`.
+/// `os_arch` is `tauri_plugin_updater::target()`, such as `darwin-aarch64`.
+/// `installer` is the plugin's name for the running bundle type, such as
+/// `app` or `nsis`, when there is one.
+pub fn platform_candidates(os_arch: &str, installer: Option<&str>) -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Some(installer) = installer {
+        candidates.push(format!("{}-{}", os_arch, installer));
+    }
+    candidates.push(os_arch.to_string());
+    candidates
 }
 
 /// Runs every check on `package` and calls `install` only when all pass.
@@ -160,13 +178,22 @@ fn same_version(signed: &str, announced: &str) -> bool {
 }
 
 /// Finds this platform's bundle and verifies it. The platform key is the
-/// `platforms` entry whose URL and signature are the ones the plugin chose.
+/// one the plugin used, worked out the same way the plugin does.
 fn verify_ml_dsa(
     update: &AnnouncedUpdate<'_>,
     package: &[u8],
     keys: &KeyList,
     policy: MlDsaPolicy,
 ) -> Result<(), String> {
+    if !pqc_sig::ml_dsa_check_applies(keys, policy)? {
+        if update.raw_json.get(SIGNATURES_FIELD).is_some() {
+            eprintln!(
+                "[app-update] {} not checked: this build lists no ML-DSA-65 key",
+                SIGNATURES_FIELD
+            );
+        }
+        return Ok(());
+    }
     match find_bundle(update)? {
         Some((target, bundle)) => {
             let bytes = serde_json::to_vec(bundle)
@@ -184,9 +211,10 @@ fn verify_ml_dsa(
     }
 }
 
-/// Returns the platform key and its bundle, or `None` when the feed has no
-/// bundle for this package. A `automatic_signatures` value that is not an
-/// object is an error, not a missing entry.
+/// Returns this platform's key and bundle, or `None` when the feed has no
+/// bundle for it. Once `automatic_signatures` is present, a value that is
+/// not an object, or a platform key that cannot be resolved, is an error,
+/// not a missing entry.
 fn find_bundle<'a>(
     update: &AnnouncedUpdate<'a>,
 ) -> Result<Option<(String, &'a serde_json::Value)>, String> {
@@ -196,30 +224,35 @@ fn find_bundle<'a>(
     let signatures = signatures
         .as_object()
         .ok_or_else(|| format!("{} in the update feed is not an object", SIGNATURES_FIELD))?;
-    for target in matching_platforms(update) {
-        if let Some(bundle) = signatures.get(&target) {
-            return Ok(Some((target, bundle)));
-        }
-    }
-    Ok(None)
+    let target = resolve_platform(update)?;
+    Ok(signatures.get(&target).map(|bundle| (target, bundle)))
 }
 
-/// The `platforms` keys whose `url` and `signature` match the package the
-/// plugin downloaded, sorted so the choice is stable.
-fn matching_platforms(update: &AnnouncedUpdate<'_>) -> Vec<String> {
-    let Some(platforms) = update.raw_json.get("platforms").and_then(|p| p.as_object()) else {
-        return Vec::new();
+/// The `platforms` key the plugin downloaded from: the first candidate with
+/// a `url` and a `signature`. Its entry must be the package that was
+/// downloaded, or this is not the key the plugin used.
+fn resolve_platform(update: &AnnouncedUpdate<'_>) -> Result<String, String> {
+    let platforms = update.raw_json.get("platforms").and_then(|p| p.as_object());
+    let found = update.platform_candidates.iter().find_map(|key| {
+        let entry = platforms?.get(key)?;
+        let url = entry.get("url")?.as_str()?;
+        let signature = entry.get("signature")?.as_str()?;
+        Some((key, url, signature))
+    });
+    let Some((key, url, signature)) = found else {
+        return Err(format!(
+            "the update feed has {} but no platform entry for {}",
+            SIGNATURES_FIELD,
+            update.platform_candidates.join(" or ")
+        ));
     };
-    let mut keys: Vec<String> = platforms
-        .iter()
-        .filter(|(_, entry)| {
-            same_url(entry.get("url").and_then(|u| u.as_str()), update.download_url)
-                && entry.get("signature").and_then(|s| s.as_str()) == Some(update.signature)
-        })
-        .map(|(key, _)| key.clone())
-        .collect();
-    keys.sort();
-    keys
+    if !same_url(Some(url), update.download_url) || signature != update.signature {
+        return Err(format!(
+            "the update feed's {} entry is not the package that was downloaded",
+            key
+        ));
+    }
+    Ok(key.clone())
 }
 
 /// The plugin parses each feed URL, which can normalise its text (for
@@ -295,6 +328,11 @@ mod tests {
         serde_json::to_value(bundle).unwrap()
     }
 
+    /// The keys the plugin tries for a macOS app bundle on Apple silicon.
+    fn candidates() -> Vec<String> {
+        platform_candidates(TARGET, Some("app"))
+    }
+
     /// Runs `verify_then_install` and reports whether install was called.
     fn run(version: &str, signature: &str, raw_json: &serde_json::Value, keys: &KeyList) -> (Result<(), String>, bool) {
         let installed = Cell::new(false);
@@ -303,6 +341,7 @@ mod tests {
             download_url: URL,
             signature,
             raw_json,
+            platform_candidates: &candidates(),
         };
         let result = verify_then_install(&update, PACKAGE, keys, |bytes| {
             assert_eq!(bytes, PACKAGE);
@@ -376,6 +415,7 @@ mod tests {
             download_url: URL,
             signature: &sig,
             raw_json: &raw,
+            platform_candidates: &candidates(),
         };
         let err = verify_package(&update, PACKAGE, &keys, MlDsaPolicy::Required).unwrap_err();
         assert!(err.contains("ML-DSA-65 signatures are required"), "{}", err);
@@ -440,6 +480,7 @@ mod tests {
             download_url: URL,
             signature: &sig,
             raw_json: &raw,
+            platform_candidates: &candidates(),
         };
         let err = verify_then_install(&update, PACKAGE, &keys, |_| Err("disk full".to_string()))
             .unwrap_err();
@@ -458,8 +499,121 @@ mod tests {
             download_url: URL,
             signature: &sig,
             raw_json: &raw,
+            platform_candidates: &candidates(),
         };
-        assert_eq!(matching_platforms(&update), vec![TARGET.to_string()]);
+        assert_eq!(resolve_platform(&update), Ok(TARGET.to_string()));
+    }
+
+    #[test]
+    fn candidates_follow_the_plugin_order() {
+        assert_eq!(candidates(), vec!["darwin-aarch64-app".to_string(), TARGET.to_string()]);
+        assert_eq!(platform_candidates("linux-x86_64", None), vec!["linux-x86_64".to_string()]);
+    }
+
+    #[test]
+    fn installer_specific_platform_key_is_used_first() {
+        let (keys, ml_dsa) = test_keys();
+        let sig = b64(SIG_V1_54_0);
+        let key = "darwin-aarch64-app";
+        let entry = ml_dsa_entry(&ml_dsa, "1.54.0", key, PACKAGE);
+        let mut raw = feed("1.54.0", &sig, Some(serde_json::json!({ key: entry })));
+        raw["platforms"][key] = serde_json::json!({ "url": URL, "signature": sig });
+        let (result, installed) = run("1.54.0", &sig, &raw, &keys);
+        result.expect("the -app key is the one the plugin used");
+        assert!(installed);
+    }
+
+    #[test]
+    fn copied_platform_entry_cannot_stand_in_for_this_platform() {
+        // A forged feed repeats this package under another platform key and
+        // signs only that key. The plugin used darwin-aarch64, so the other
+        // entry is never looked at.
+        let (keys, ml_dsa) = test_keys();
+        let sig = b64(SIG_V1_54_0);
+        let other = "darwin-x86_64";
+        let entry = ml_dsa_entry(&ml_dsa, "1.54.0", other, PACKAGE);
+        let mut raw = feed("1.54.0", &sig, Some(serde_json::json!({ other: entry.clone() })));
+        raw["platforms"][other] = serde_json::json!({ "url": URL, "signature": sig });
+        let update = AnnouncedUpdate {
+            version: "1.54.0",
+            download_url: URL,
+            signature: &sig,
+            raw_json: &raw,
+            platform_candidates: &candidates(),
+        };
+        let err = verify_package(&update, PACKAGE, &keys, MlDsaPolicy::Required).unwrap_err();
+        assert!(err.contains("no automatic_signatures entry for this platform"), "{}", err);
+
+        // The other platform's statement under this platform's key fails too.
+        let raw = feed("1.54.0", &sig, Some(serde_json::json!({ TARGET: entry })));
+        let (result, installed) = run("1.54.0", &sig, &raw, &keys);
+        assert!(result.unwrap_err().contains("signed target"));
+        assert!(!installed);
+    }
+
+    #[test]
+    fn signatures_without_a_resolvable_platform_block_install() {
+        let (keys, ml_dsa) = test_keys();
+        let sig = b64(SIG_V1_54_0);
+        let entry = ml_dsa_entry(&ml_dsa, "1.54.0", TARGET, PACKAGE);
+
+        let mut no_platform = feed("1.54.0", &sig, Some(serde_json::json!({ TARGET: entry.clone() })));
+        no_platform["platforms"].as_object_mut().unwrap().remove(TARGET);
+        let (result, installed) = run("1.54.0", &sig, &no_platform, &keys);
+        assert!(result.unwrap_err().contains("no platform entry for darwin-aarch64-app or darwin-aarch64"));
+        assert!(!installed);
+
+        let mut other_package = feed("1.54.0", &sig, Some(serde_json::json!({ TARGET: entry })));
+        other_package["platforms"][TARGET]["url"] = serde_json::json!("https://example.invalid/other.tar.gz");
+        let (result, installed) = run("1.54.0", &sig, &other_package, &keys);
+        assert!(result.unwrap_err().contains("is not the package that was downloaded"));
+        assert!(!installed);
+    }
+
+    /// The test minisign key only, like the shipped list today.
+    fn minisign_only_keys() -> KeyList {
+        let minisign_id = TEST_MINISIGN_PUB
+            .lines()
+            .next()
+            .and_then(|l| l.rsplit(' ').next())
+            .unwrap()
+            .to_string();
+        let json = serde_json::json!([
+            { "alg": ALG_ED25519_MINISIGN, "key_id": minisign_id, "role": "active", "public_key": TEST_MINISIGN_PUB },
+        ]);
+        KeyList::parse(&json.to_string()).unwrap()
+    }
+
+    #[test]
+    fn unkeyed_build_skips_ml_dsa_entries_in_phase_one() {
+        let keys = minisign_only_keys();
+        let sig = b64(SIG_V1_54_0);
+        let raw = feed("1.54.0", &sig, Some(serde_json::json!({ TARGET: "not a bundle" })));
+        let (result, installed) = run("1.54.0", &sig, &raw, &keys);
+        result.expect("a build without ML-DSA keys is not stranded");
+        assert!(installed);
+
+        // The signed-version check still runs.
+        let old_sig = b64(SIG_V1_53_0);
+        let (result, installed) = run("1.54.0", &old_sig, &feed("1.54.0", &old_sig, None), &keys);
+        assert!(result.is_err());
+        assert!(!installed);
+    }
+
+    #[test]
+    fn required_policy_refuses_a_key_list_without_ml_dsa_keys() {
+        let keys = minisign_only_keys();
+        let sig = b64(SIG_V1_54_0);
+        let raw = feed("1.54.0", &sig, None);
+        let update = AnnouncedUpdate {
+            version: "1.54.0",
+            download_url: URL,
+            signature: &sig,
+            raw_json: &raw,
+            platform_candidates: &candidates(),
+        };
+        let err = verify_package(&update, PACKAGE, &keys, MlDsaPolicy::Required).unwrap_err();
+        assert!(err.contains("no ML-DSA-65 key"), "{}", err);
     }
 
     #[test]
