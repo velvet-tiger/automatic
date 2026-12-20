@@ -960,6 +960,8 @@ struct LaunchReads {
     dirty_now: Option<FileFingerprints>,
     /// The user's "archive removes the worktree" setting.
     archive_setting_on: bool,
+    /// The Git plugin is on.
+    git_plugin: bool,
 }
 
 /// What the agent is told about `record` when it launches. Reads the
@@ -993,7 +995,8 @@ fn read_for_launch(record: &SessionRecord) -> LaunchReads {
         .map(|settings| settings.agent_sessions_archive_removes_worktree)
         .map_err(|e| log("the settings", e))
         .unwrap_or(false);
-    LaunchReads { project_name, main_checkout, main_branch, dirty_now, archive_setting_on }
+    let git_plugin = crate::core::is_app_plugin_enabled("git").map_err(|e| log("the Git plugin setting", e)).unwrap_or(false);
+    LaunchReads { project_name, main_checkout, main_branch, dirty_now, archive_setting_on, git_plugin }
 }
 
 /// The facts for `record`, given what was read for it. Files uncommitted
@@ -1016,6 +1019,7 @@ fn facts_from(record: &SessionRecord, reads: LaunchReads) -> SessionFacts {
         uncommitted_at_start,
         handover: record.handover_pending,
         archive_removes_worktree: removable_worktree_branch(record, reads.archive_setting_on).is_some(),
+        git_plugin: reads.git_plugin,
     }
 }
 
@@ -2493,6 +2497,7 @@ mod tests {
             main_branch: Some("main".into()),
             dirty_now: None,
             archive_setting_on: true,
+            git_plugin: true,
         }
     }
 
@@ -2518,6 +2523,7 @@ mod tests {
                 uncommitted_at_start: Vec::new(),
                 handover: true,
                 archive_removes_worktree: true,
+                git_plugin: true,
             }
         );
         let kept = facts_from(&record, LaunchReads { archive_setting_on: false, ..launch_reads() });

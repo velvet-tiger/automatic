@@ -103,7 +103,11 @@ async function backend(on: boolean, over: Record<string, InvokeRoute> = {}) {
   await refreshPlugins();
 }
 
-function renderPanel(onSend: (text: string, files: string[]) => Promise<boolean> = () => Promise.resolve(true), onOpenGitArea?: () => void) {
+function renderPanel(
+  onSend: (text: string, files: string[]) => Promise<boolean> = () => Promise.resolve(true),
+  onOpenGitArea?: () => void,
+  view: SessionView = ended,
+) {
   const noop = () => {};
   return render(
     <SessionPanel
@@ -113,7 +117,7 @@ function renderPanel(onSend: (text: string, files: string[]) => Promise<boolean>
       projectDirectory={DIRECTORY}
       onOpenProject={noop}
       onOpenGitArea={onOpenGitArea}
-      view={ended}
+      view={view}
       loading={false}
       error={null}
       onSend={onSend}
@@ -556,5 +560,57 @@ describe("rail Git panel with the Git plugin on", () => {
     const open = renderRail();
     fireEvent.click(await screen.findByRole("button", { name: "Open the Git area →" }));
     expect(open).toHaveBeenCalled();
+  });
+});
+
+/** A finished session whose last reply is `text`. */
+function replying(text: string): SessionView {
+  return { ...EMPTY_SESSION, entries: [{ kind: "user", text: "Ship it", attachments: [] }, { kind: "assistant", text }] };
+}
+
+describe("git cards in the chat", () => {
+  it("shows an automatic-git block as the session's buttons, with the step first, and pushes from the card", async () => {
+    await backend(true, { git_push: { kind: "pushed", remote: "origin", target: "session/s1", setUpstream: true } });
+    renderPanel(undefined, undefined, replying("Push the branch when ready.\n\n```automatic-git\npush\n```"));
+    const card = await screen.findByRole("group", { name: "Git: Push this branch" });
+    const push = await within(card).findByRole("button", { name: "Push" });
+    await waitFor(() => expect(push).toBeEnabled());
+    expect(push.className).toContain("bg-brand");
+    expect(within(card).getByRole("button", { name: "Commit…" }).className).not.toContain("bg-brand");
+    expect(card.textContent).not.toContain("automatic-git");
+    expect(calls("git_session_merge_preview").length, "only the rail reads the merge preview ahead").toBeLessThanOrEqual(1);
+    fireEvent.click(push);
+    await waitFor(() =>
+      expect(calls("git_push")[0]).toEqual({ project: PROJECT_KEY, session: SESSION_ID, branch: "session/s1", remote: null, track: true, expected: null }),
+    );
+  });
+
+  it("shows the step as a line of text while the Git plugin is off", async () => {
+    await backend(false);
+    renderPanel(undefined, undefined, replying("Next:\n\n```automatic-git\ncommit\n```"));
+    expect(await screen.findByText("Git step: commit the session's changes.")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /^Git:/ })).toBeNull();
+    expect(screen.queryByText("automatic-git")).toBeNull();
+  });
+
+  it("turns a bash push of the session's branch into a Push card that shows the command", async () => {
+    await backend(true);
+    renderPanel(undefined, undefined, replying("Then push:\n\n```bash\ngit push -u origin session/s1\n```"));
+    const card = await screen.findByRole("group", { name: "Git: Push this branch" });
+    expect(card.textContent).toContain("git push -u origin session/s1");
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+  });
+
+  it("keeps a code block for a force push, another branch, or with the Git plugin off", async () => {
+    await backend(true);
+    const { unmount } = renderPanel(undefined, undefined, replying("```bash\ngit push --force origin session/s1\n```\n\n```bash\ngit push origin main\n```"));
+    expect(await screen.findAllByRole("button", { name: "Copy" })).toHaveLength(2);
+    expect(screen.queryByRole("group", { name: /^Git:/ })).toBeNull();
+    unmount();
+    resetInvokeMock();
+    await backend(false);
+    renderPanel(undefined, undefined, replying("```bash\ngit push origin session/s1\n```"));
+    expect(await screen.findByRole("button", { name: "Copy" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /^Git:/ })).toBeNull();
   });
 });

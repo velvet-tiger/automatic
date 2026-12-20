@@ -79,6 +79,7 @@ import { useFileDrop } from "./useFileDrop";
 import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { useNextStep } from "./NextStepBar";
 import { directGitApplies, nextStepActions, withDirectGit, type NextStepAction } from "./nextStep";
+import { renderSessionCodeBlock } from "./git/GitTaskCard";
 import { SessionGitProvider } from "./git/SessionGit";
 import { usePlugin } from "../../../plugins/usePlugin";
 import { appendToMessage, quoteText, type ProjectEditorTab } from "../../../lib/contextRail";
@@ -949,6 +950,7 @@ function EntryView({ entry, engineLinks, onRunCommand, renderDetail, waiting }: 
             className="text-text-base break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
             codeBlockActions
             onRunCommand={onRunCommand}
+            renderCodeBlock={renderSessionCodeBlock}
           />
         </div>
       );

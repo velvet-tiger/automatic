@@ -120,3 +120,67 @@ export function mergeBlockText(preview: { total: number; current: string; blocke
 export function sessionPush(status: GitStatus): { branch: string | null; track: boolean } {
   return { branch: status.branch, track: status.upstream === null };
 }
+
+/** A git step the chat can show as a card with the session's own buttons. */
+export type GitTask = "commit" | "merge" | "push";
+
+/**
+ * The words an `automatic-git` block may hold. The session instructions
+ * name the same three (`WINDOW_GIT` in `agent_sessions/instructions.rs`).
+ */
+export const GIT_TASKS: readonly GitTask[] = ["commit", "merge", "push"];
+
+/** The fence language an agent uses to ask for a git card. */
+export const GIT_TASK_LANG = "automatic-git";
+
+/**
+ * The step an `automatic-git` block asks for, or null when `lang` is
+ * another language or the block holds anything but one known word.
+ */
+export function gitTaskMarker(lang: string, code: string): GitTask | null {
+  if (lang.trim().toLowerCase() !== GIT_TASK_LANG) return null;
+  const word = code.trim().toLowerCase();
+  return GIT_TASKS.find((task) => task === word) ?? null;
+}
+
+/** A `git push` command an agent wrote, with the remote and branch it names. */
+export interface PushCommand {
+  remote: string | null;
+  branch: string | null;
+}
+
+/** Characters that make a command more than one plain push: chaining, quoting, expansion or redirection. */
+const SHELL_SYNTAX = /[;&|<>`$(){}[\]'"\\*?~!#]/;
+
+/** The only `git push` options the card's Push matches: it starts tracking on its own when there is no upstream. */
+const TRACK_FLAGS = new Set(["-u", "--set-upstream"]);
+
+/**
+ * The push in `command`, when it is exactly `git push`, an optional `-u`
+ * or `--set-upstream`, an optional remote, and an optional branch. Null
+ * for anything else, such as force flags, tags, a refspec with `:`,
+ * several commands, or shell syntax. The card only replaces a command it
+ * can run exactly; the rest stay as Run blocks.
+ */
+export function parsePushCommand(command: string): PushCommand | null {
+  const text = command.trim();
+  if (text === "" || text.includes("\n") || SHELL_SYNTAX.test(text)) return null;
+  const [git, verb, ...rest] = text.split(/[ \t]+/);
+  if (git !== "git" || verb !== "push") return null;
+  const positional = rest.filter((word) => !TRACK_FLAGS.has(word));
+  if (positional.length > 2 || positional.some((word) => word.startsWith("-") || word.includes(":"))) return null;
+  return { remote: positional[0] ?? null, branch: positional[1] ?? null };
+}
+
+/**
+ * Whether the session's Push does what `push` asks: the branch is the
+ * session's own (or `HEAD`), and the remote is the one Push would use.
+ * A named remote must match that remote exactly, so an unknown push
+ * remote never matches one.
+ */
+export function pushMatchesSession(push: PushCommand, status: GitStatus): boolean {
+  if (status.branch === null) return false;
+  if (push.branch !== null && push.branch !== "HEAD" && push.branch !== status.branch) return false;
+  if (status.upstream !== null && !status.upstreamSameName) return false;
+  return push.remote === null || push.remote === status.pushRemote;
+}
