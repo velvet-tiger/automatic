@@ -12,6 +12,7 @@ import {
   startingChoice,
   startSession,
   trustWorktree,
+  worktreeTrust,
   type PermissionMode,
   type ModelOption,
   type SessionWorktree,
@@ -96,6 +97,20 @@ export function useReviewWithAgent(key: string, onOpenSession: (projectKey: stri
     onOpenSession(tag.key);
   };
 
+  /**
+   * `worktree` with its trust read again, or null when it can no longer be
+   * used, such as after its folder was removed. A new one is then made.
+   */
+  const stillUsable = async (tag: ProjectTag, worktree: SessionWorktree): Promise<SessionWorktree | null> => {
+    try {
+      return { ...worktree, trust: await worktreeTrust(tag.key, worktree.folder) };
+    } catch (e: unknown) {
+      // Only a reason to make the worktree again, which reports its own errors.
+      console.warn(`[github-prs] the review worktree ${worktree.folder} cannot be used again`, e);
+      return null;
+    }
+  };
+
   /** Run `action`, which starts on `step`, unless a run of this pull request is going. */
   const run = async (step: ReviewStep, action: () => Promise<void>) => {
     // The store, not this render, says whether a run is going: the pane
@@ -118,7 +133,11 @@ export function useReviewWithAgent(key: string, onOpenSession: (projectKey: stri
     // A worktree already made for this head is used again, not fetched again.
     const reuse = made !== null && made.id === id && made.tag.key === tag.key ? made.worktree : null;
     return run(reuse ? "starting" : "fetching", async () => {
-      const worktree = reuse ?? (await createReviewWorktree(tag, pull));
+      let worktree = reuse ? await stillUsable(tag, reuse) : null;
+      if (worktree === null) {
+        set({ step: "fetching", made: null });
+        worktree = await createReviewWorktree(tag, pull);
+      }
       set({ made: { id, pull, tag, worktree } });
       if (worktree.trust.trusted) {
         await startIn(pull, tag, worktree);

@@ -42,7 +42,7 @@ import {
   type ProjectTag,
   type ReviewEvent,
 } from "./types";
-import { reviewKey } from "./reviewStore";
+import { forgetReviewRun, reviewKey } from "./reviewStore";
 import { useReviewWithAgent } from "./useReviewWithAgent";
 
 type Tab = "overview" | "files";
@@ -130,6 +130,13 @@ export default function PullDetailPane({
   const [tab, setTab] = useState<Tab>("overview");
   const [notice, setNotice] = useState<string | null>(null);
   const agent = useReviewWithAgent(reviewKey(repo, number), onOpenSession);
+  const closed = page?.detail ? page.detail.state !== "OPEN" : false;
+
+  // A merged or closed pull request needs no review: its run's messages,
+  // trust review and worktree record go.
+  useEffect(() => {
+    if (closed && agent.step === null) forgetReviewRun(reviewKey(repo, number));
+  }, [closed, agent.step, repo, number]);
 
   useEffect(() => {
     void openPull(login, repo, number, fingerprint);
@@ -187,9 +194,18 @@ export default function PullDetailPane({
         )}
         {error && <ErrorLine text={`Could not load the latest version, so this is the last one that loaded. ${error}`} />}
         {notice && <p className="text-[12px] text-success">{notice}</p>}
-        {agent.error && <ErrorLine text={agent.error} />}
-        {agent.notice && <p className="text-[12px] text-warning whitespace-pre-line">{agent.notice}</p>}
-        {agent.review && (
+        {agentsEnabled && open && (agent.error || agent.notice) && (
+          <div className="flex items-start gap-3">
+            <div className="flex-1 min-w-0 space-y-1">
+              {agent.error && <ErrorLine text={agent.error} />}
+              {agent.notice && <p className="text-[12px] text-warning whitespace-pre-line">{agent.notice}</p>}
+            </div>
+            <button className="text-[12px] text-text-muted hover:text-text-base" onClick={agent.clearMessages}>
+              Dismiss
+            </button>
+          </div>
+        )}
+        {agentsEnabled && open && agent.review && (
           <TrustReview
             trust={agent.review}
             busy={agent.busy}

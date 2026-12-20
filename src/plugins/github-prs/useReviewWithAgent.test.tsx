@@ -11,11 +11,15 @@ import { agentSetup } from "../../test/agentSetup";
 
 const untrusted = { folder: "/w/review-pr-1", trusted: false, settings: [], fingerprint: "fp" };
 
-function Harness() {
+/** A pull request 1 whose head moved on. */
+const moved = { ...detail(1, "First change"), headRefOid: "b".repeat(40) };
+
+function Harness({ label = "" }: { label?: string }) {
   const agent = useReviewWithAgent(reviewKey("acme/web", 1), vi.fn());
   return (
     <div>
-      <button onClick={() => void agent.reviewWithAgent(detail(1, "First change"), TAG)}>review first</button>
+      <button onClick={() => void agent.reviewWithAgent(detail(1, "First change"), TAG)}>review first{label}</button>
+      <button onClick={() => void agent.reviewWithAgent(moved, TAG)}>review moved{label}</button>
       <button onClick={() => void agent.trustAndStart()}>trust</button>
       {agent.review && <p>needs trust</p>}
       {agent.error && <p>{agent.error}</p>}
@@ -40,6 +44,44 @@ function wrapSettings(settings: Record<string, unknown>) {
 }
 
 describe("useReviewWithAgent", () => {
+  const worktreeCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "agent_session_create_review_worktree");
+
+  it("makes a new worktree when the pull request's head moved", async () => {
+    mockInvoke({
+      agent_session_create_review_worktree: { folder: untrusted.folder, branch: "review/pr-1", warnings: [], trust: untrusted },
+      agent_session_worktree_trust: untrusted,
+    });
+    render(
+      <AgentSessionsProvider active={false}>
+        <Harness />
+      </AgentSessionsProvider>,
+    );
+    fireEvent.click(screen.getByText("review first"));
+    await screen.findByText("needs trust");
+    fireEvent.click(screen.getByText("review moved"));
+    await waitFor(() => expect(worktreeCalls()).toHaveLength(2));
+    expect((worktreeCalls()[1]![1] as Record<string, unknown>).headOid).toBe("b".repeat(40));
+  });
+
+  it("runs one review of a pull request at a time, across panes", async () => {
+    let release!: (value: unknown) => void;
+    mockInvoke({
+      agent_session_create_review_worktree: () => new Promise((resolve) => (release = resolve)),
+    });
+    render(
+      <AgentSessionsProvider active={false}>
+        <Harness />
+        <Harness label=" again" />
+      </AgentSessionsProvider>,
+    );
+    fireEvent.click(screen.getByText("review first"));
+    await waitFor(() => expect(worktreeCalls()).toHaveLength(1));
+    fireEvent.click(screen.getByText("review first again"));
+    await act(async () => release({ folder: untrusted.folder, branch: "review/pr-1", warnings: [], trust: untrusted }));
+    expect(worktreeCalls()).toHaveLength(1);
+    expect(screen.getAllByText("needs trust")).toHaveLength(2);
+  });
+
   it("waits for trust, then starts in Plan mode with the pull request it was made for", async () => {
     // The project's last pick would start a session that acts on its own.
     saveMode(TAG.key, "auto");

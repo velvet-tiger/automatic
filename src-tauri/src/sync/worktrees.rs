@@ -690,9 +690,9 @@ fn pull_through_scratch(
     let oid = core::github::check_commit_id(pull.head_oid)?;
     let base_branch = core::github::check_base_ref(pull.base_ref)?;
     // Read from the project before the token exists in any process.
-    let lent = LentObjects::read(git, &base_branch)?;
+    let lent = LentObjects::read_or_none(git, &base_branch);
     with_scratch_repo(git.install, |scratch| {
-        lent.lend_to(git.install, scratch)?;
+        lent.lend_or_skip(git.install, scratch)?;
         network(git.install, scratch)?;
         let fetched = scratch_commit(git.install, scratch, SCRATCH_REF)?;
         if fetched != oid {
@@ -717,32 +717,63 @@ const SCRATCH_HAVE_REF: &str = "refs/automatic/have";
 /// network fetch downloads only the objects the project lacks.
 ///
 /// The scratch repository lists the project's object folder in
-/// `objects/info/alternates`, so git reads the project's objects as files.
-/// It runs no git in the project and reads none of its config. The
-/// project's tip of the base branch becomes [`SCRATCH_HAVE_REF`], so
-/// GitHub sends only the commits past it. When GitHub does not know that
-/// commit, git fetches as if it had none.
+/// `objects/info/alternates`. The token-holding fetch then reads the
+/// project's object files: loose objects, packs and their indexes, and any
+/// alternates the project lists in turn. It runs no git in the project and
+/// reads none of its config (see [`scratch_fetch_command`]), and it skips
+/// the commit-graph and multi-pack-index files. The project's tip of the
+/// base branch becomes [`SCRATCH_HAVE_REF`], so GitHub sends only the
+/// commits past it. When GitHub does not know that commit, git fetches as
+/// if it had none.
 ///
+/// Lending only saves download, so any reason it cannot be done safely
+/// means no lending, with a warning in the log, never a failed review.
 /// Nothing is written to the project. Step 2 copies every object the
 /// project lacks out of the scratch repository, so the project never
 /// depends on the scratch folder, which is deleted afterwards.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct LentObjects {
     /// The project's object folder, absolute, as a line of the alternates
-    /// file. `None` when git names no folder or its path cannot be written
-    /// as such a line; the fetch then downloads everything.
+    /// file. `None` lends nothing, and the fetch downloads everything.
     objects: Option<String>,
     /// The project's commit for the base branch, if it has one.
     have: Option<String>,
 }
 
 impl LentObjects {
+    /// What the project at `git` can lend for a fetch of `base_branch`, or
+    /// nothing, with a warning, when it cannot lend safely: a git older
+    /// than [`git_guard::MIN_VERSION_CONFIG_ENV`] ignores the settings that
+    /// keep the fetch out of the project, and a project git cannot read
+    /// gives nothing to lend. `base_branch` must have passed
+    /// `core::github::check_base_ref`.
+    fn read_or_none(git: &WorktreeGit, base_branch: &str) -> Self {
+        if git.install.version < git_guard::MIN_VERSION_CONFIG_ENV {
+            eprintln!(
+                "[worktrees] git is older than 2.31, so the pull request fetch downloads everything instead of reusing {}",
+                git.worktree.display()
+            );
+            return Self::default();
+        }
+        Self::read(git, base_branch).unwrap_or_else(|e| {
+            eprintln!(
+                "[worktrees] the pull request fetch downloads everything, because {} cannot lend its objects: {}",
+                git.worktree.display(),
+                e
+            );
+            Self::default()
+        })
+    }
+
     /// Read the project's object folder and its tip of `base_branch`
     /// (`refs/remotes/origin/<base>`, else `refs/heads/<base>`) through
-    /// `git`'s guarded commands. `base_branch` must have passed
-    /// `core::github::check_base_ref`.
+    /// `git`'s guarded commands. The tip is left out when there is no
+    /// object folder to lend, since the scratch repository could not find
+    /// it.
     fn read(git: &WorktreeGit, base_branch: &str) -> Result<Self, String> {
-        let objects = object_folder(git)?;
+        let Some(objects) = object_folder(git)? else {
+            return Ok(Self::default());
+        };
         let mut have = None;
         for reference in [format!("refs/remotes/origin/{}", base_branch), format!("refs/heads/{}", base_branch)] {
             have = optional_commit(git, &reference)?;
@@ -750,12 +781,26 @@ impl LentObjects {
                 break;
             }
         }
-        let objects = objects.as_deref().and_then(alternates_line).map(str::to_string);
-        Ok(Self { objects, have })
+        Ok(Self { objects: Some(objects), have })
     }
 
-    /// Write the alternates file and the have ref into the new `scratch`
-    /// repository.
+    /// Lend to the new `scratch` repository, or, when that fails, leave it
+    /// borrowing nothing, with a warning. Fails only when what was written
+    /// cannot be taken back.
+    fn lend_or_skip(&self, install: &GitInstall, scratch: &Path) -> Result<(), String> {
+        let Err(e) = self.lend_to(install, scratch) else {
+            return Ok(());
+        };
+        eprintln!("[worktrees] the pull request fetch downloads everything, because lending failed: {}", e);
+        let alternates = scratch.join("objects").join("info").join("alternates");
+        match fs::remove_file(&alternates) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Cannot prepare the temporary repository: {}", e)),
+        }
+    }
+
+    /// Write the alternates file and the have ref into `scratch`.
     fn lend_to(&self, install: &GitInstall, scratch: &Path) -> Result<(), String> {
         let Some(line) = &self.objects else {
             return Ok(());
@@ -782,20 +827,28 @@ impl LentObjects {
     }
 }
 
-/// The absolute object folder of the repository `git` runs in: the common
-/// git folder's, so a linked worktree gives its main repository's. `None`
-/// when git names a folder that does not exist.
-fn object_folder(git: &WorktreeGit) -> Result<Option<PathBuf>, String> {
-    let output = run_ok(git.command()?.args(["rev-parse", "--git-path", "objects"]), "find the object folder")?;
-    let named = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim_end_matches(['\n', '\r']));
-    // git prints the path relative to the folder it ran in, unless absolute.
-    let path = git.worktree.join(named);
-    Ok(fs::canonicalize(path).ok().filter(|path| path.is_dir()))
+/// The object folder of the repository `git` runs in, as git names it, as
+/// a line of an alternates file: the common git folder's, so a linked
+/// worktree gives its main repository's. The path comes from git, not
+/// from `fs::canonicalize`, which on Windows gives a `\\?\` form git may
+/// not read. `None` when it is not a folder or cannot be such a line
+/// (see [`alternates_line`]). Needs git 2.31 for `--path-format`.
+fn object_folder(git: &WorktreeGit) -> Result<Option<String>, String> {
+    let output = run_ok(
+        git.command()?.args(["rev-parse", "--path-format=absolute", "--git-path", "objects"]),
+        "find the object folder",
+    )?;
+    let named = String::from_utf8_lossy(&output.stdout).trim_end_matches(['\n', '\r']).to_string();
+    let path = Path::new(&named);
+    if !path.is_dir() {
+        return Ok(None);
+    }
+    Ok(alternates_line(path).map(str::to_string))
 }
 
 /// `path` as a line of an alternates file, or `None` when git would read
-/// it differently: not UTF-8, a line break, or a leading `"` or `#`, which
-/// git reads as a quoted path or a comment.
+/// it differently: relative, not UTF-8, a line break, or a leading `"` or
+/// `#`, which git reads as a quoted path or a comment.
 fn alternates_line(path: &Path) -> Option<&str> {
     let text = path.to_str()?;
     let plain = path.is_absolute() && !text.contains(['\n', '\r']) && !text.starts_with(['"', '#']);
@@ -849,22 +902,43 @@ fn with_scratch_repo<T>(
 }
 
 /// The settings that stop git from listing the refs of a repository whose
-/// objects the scratch repository borrows.
+/// objects the scratch repository borrows, and from reading its binary
+/// index files.
 ///
 /// With alternates, `git fetch` and its connectivity check
 /// (`git rev-list --alternate-refs`) list the borrowed repository's refs.
 /// By default git runs `git --git-dir=<project> for-each-ref` for that,
 /// which reads the project's config and inherits every setting of the
 /// fetch, the token included. git reads `core.alternateRefsCommand` from
-/// the fetch's own config, which these settings beat. Set to an empty
-/// value, git starts no process at all (checked with `GIT_TRACE`, see the
-/// tests). `core.alternateRefsPrefixes` applies only to the default
+/// the fetch's own config, which these settings beat. With an empty value
+/// git tries to run a program named `''`, finds none, and starts no
+/// process; it may print `error: cannot run : No such file or directory`,
+/// which [`without_alternate_refs_noise`] drops. Every other value starts a
+/// program. `core.alternateRefsPrefixes` applies only to the default
 /// command, and is blanked too in case a later git reads it otherwise.
+///
+/// The commit-graph and multi-pack-index files are skipped, so the
+/// token-holding process reads only object files from the project.
 fn no_alternate_refs_settings() -> Vec<(String, String)> {
     vec![
         ("core.alternateRefsCommand".into(), String::new()),
         ("core.alternateRefsPrefixes".into(), String::new()),
+        ("core.commitGraph".into(), "false".into()),
+        ("core.multiPackIndex".into(), "false".into()),
     ]
+}
+
+/// The empty alternate refs command's failure message, which says nothing
+/// about why a fetch failed.
+const ALTERNATE_REFS_NOISE: &str = "error: cannot run : ";
+
+/// `stderr` without the lines the empty alternate refs command prints.
+fn without_alternate_refs_noise(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|line| !line.trim_start().starts_with(ALTERNATE_REFS_NOISE))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The step 1 fetch of pull request `number`'s head and the `base_branch`
@@ -912,7 +986,7 @@ fn network_fetch(
             "git could not fetch pull request #{} from {}: {}",
             pull.number,
             pull.repo.full(),
-            redact(String::from_utf8_lossy(&output.stderr).trim(), auth_header)
+            redact(without_alternate_refs_noise(&String::from_utf8_lossy(&output.stderr)).trim(), auth_header)
         ));
     }
     Ok(())
@@ -958,10 +1032,9 @@ fn local_fetch_settings() -> Vec<(String, String)> {
         ("core.askPass".into(), String::new()),
         ("fetch.recurseSubmodules".into(), "false".into()),
         ("submodule.recurse".into(), "false".into()),
+        ("core.alternateRefsCommand".into(), String::new()),
+        ("core.alternateRefsPrefixes".into(), String::new()),
     ]
-    .into_iter()
-    .chain(no_alternate_refs_settings())
-    .collect()
 }
 
 /// Step 2: fetch each `(commit, ref)` pair from the scratch repository's
@@ -4560,12 +4633,12 @@ mod tests {
     /// and pull request 9: one commit, adding one file, that the project
     /// does not have. Returns the folder holding it, its path and the pull
     /// request's head.
-    fn github_stand_in(f: &Fixture) -> (tempfile::TempDir, PathBuf, String) {
+    fn github_stand_in(main: &Path) -> (tempfile::TempDir, PathBuf, String) {
         let tmp = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(tmp.path()).unwrap();
         let remote = base.join("github.git");
         git(&base, &["init", "-q", "--bare", "github.git"]);
-        git(&f.main, &["push", "-q", remote.to_str().unwrap(), "HEAD:refs/heads/main"]);
+        git(main, &["push", "-q", remote.to_str().unwrap(), "HEAD:refs/heads/main"]);
         git(&base, &["clone", "-q", remote.to_str().unwrap(), "author"]);
         let head = commit_file(&base.join("author"), "pr.txt", "the pull request\n");
         git(&base.join("author"), &["push", "-q", "origin", "HEAD:refs/pull/9/head"]);
@@ -4590,19 +4663,17 @@ mod tests {
             .sum()
     }
 
-    #[test]
-    fn a_review_fetch_downloads_only_what_the_project_lacks() {
-        let _home = core::temp_test_home();
-        let (f, _project, slug, _) = review_fixture("wt-review-lend");
-        let (_github, remote, head) = github_stand_in(&f);
-        let base = head_of(&f.main);
-        git(&f.main, &["update-ref", "refs/remotes/origin/main", &base]);
+    /// Fetch pull request 9 from `remote` into the repository `main`
+    /// through [`pull_through_scratch`], with the project's tip of `main`
+    /// as `origin/main`. Returns the objects the scratch repository stored
+    /// itself and git's trace of the network step.
+    fn lent_fetch(main: &Path, slug: &core::github::RepoSlug, remote: &Path, head: &str) -> (u64, String) {
+        git(main, &["update-ref", "refs/remotes/origin/main", &head_of(main)]);
         let install = git_guard::git_install().expect("git");
-        let repo = WorktreeGit::open(&f.main, Some(install)).expect("open");
-        let pull = PullRequestCheckout { repo: &slug, number: 9, head_oid: &head, base_ref: "main" };
+        let repo = WorktreeGit::open(main, Some(install)).expect("open");
+        let pull = PullRequestCheckout { repo: slug, number: 9, head_oid: head, base_ref: "main" };
         let refs = ReviewRefs { head: review_head_ref(9), base: review_base_ref(9) };
         let source = remote.to_str().unwrap();
-
         let mut seen = None;
         pull_through_scratch(&repo, pull, &refs, |install, scratch| {
             let command =
@@ -4612,18 +4683,102 @@ mod tests {
             Ok(())
         })
         .expect("fetch");
-
-        let (downloaded, trace) = seen.unwrap();
-        // The new commit, its tree and the new file. Not the project's history.
-        assert_eq!(downloaded, 3, "the scratch repository downloaded objects the project has");
-        // git listed the borrowed refs, as it always does, but ran nothing in the project.
-        assert!(trace.contains("--alternate-refs"), "the trace does not cover the ref listing:\n{trace}");
-        assert!(!trace.contains("for-each-ref"), "git ran in the project during the network fetch:\n{trace}");
         // The scratch folder is gone, and the project holds every object itself.
         assert_eq!(resolve_commit(&repo, &refs.head).unwrap(), head);
-        assert_eq!(resolve_commit(&repo, &refs.base).unwrap(), base);
-        git(&f.main, &["rev-list", "--objects", "--missing=error", &head]);
-        git(&f.main, &["fsck", "--connectivity-only", "--no-dangling"]);
+        assert_eq!(resolve_commit(&repo, &refs.base).unwrap(), head_of(main));
+        git(main, &["rev-list", "--objects", "--missing=error", head]);
+        git(main, &["fsck", "--connectivity-only", "--no-dangling"]);
+        seen.unwrap()
+    }
+
+    /// Check that git listed the refs of `main`'s repository, which it
+    /// always does when borrowing, and started no process there: it tried
+    /// the empty alternate refs command, found no such program, and ran no
+    /// `for-each-ref`.
+    fn assert_nothing_ran_in(main: &Path, trace: &str) {
+        let git_dir = main.join(".git");
+        let git_dir = git_dir.to_str().unwrap();
+        assert!(trace.contains("--alternate-refs"), "the trace does not cover the ref listing:\n{trace}");
+        let about: Vec<&str> = trace.lines().filter(|line| line.contains(git_dir)).collect();
+        assert!(
+            about.iter().any(|line| line.contains("run_command:") && line.contains(&format!("'' {git_dir}"))),
+            "git did not try the empty alternate refs command:\n{trace}"
+        );
+        assert!(about.iter().all(|line| !line.contains("start_command:")), "git started a process in the project:\n{trace}");
+        assert!(!trace.contains("for-each-ref"), "git ran in the project during the network fetch:\n{trace}");
+    }
+
+    #[test]
+    fn a_review_fetch_downloads_only_what_the_project_lacks() {
+        let _home = core::temp_test_home();
+        let (f, _project, slug, _) = review_fixture("wt-review-lend");
+        let (_github, remote, head) = github_stand_in(&f.main);
+        let (downloaded, trace) = lent_fetch(&f.main, &slug, &remote, &head);
+        // The new commit, its tree and the new file. Not the project's history.
+        assert_eq!(downloaded, 3, "the scratch repository downloaded objects the project has");
+        assert_nothing_ran_in(&f.main, &trace);
+    }
+
+    #[test]
+    fn a_nested_repository_lends_its_own_objects() {
+        let _home = core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = folder_of_repositories(&tmp, "wt-review-lend-nested");
+        let (main, _) = session_repository(&root, Some("web")).expect("repository");
+        let install = git_guard::git_install().expect("git");
+        let repo = WorktreeGit::open(&main, Some(install)).expect("open");
+        let lent = LentObjects::read(&repo, "main").expect("read");
+        assert_eq!(lent.objects.as_deref(), main.join(".git/objects").to_str());
+        drop(repo);
+
+        let (_github, remote, head) = github_stand_in(&main);
+        let slug = core::github::RepoSlug::new("acme", "web").unwrap();
+        let (downloaded, trace) = lent_fetch(&main, &slug, &remote, &head);
+        assert_eq!(downloaded, 3, "the scratch repository downloaded objects the repository has");
+        assert_nothing_ran_in(&main, &trace);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_too_old_for_the_settings_lends_nothing() {
+        let _home = core::temp_test_home();
+        let (f, _project, _slug, _) = review_fixture("wt-review-lend-old-git");
+        let installed = git_guard::git_install().expect("git");
+        let old = installed.with_version(GitVersion::new(2, 30));
+        // Built by hand: opening refuses an old git when filters are set anywhere.
+        let repo = WorktreeGit { worktree: &f.main, install: &old, config: RepoConfig::default() };
+        assert_eq!(LentObjects::read_or_none(&repo, "main"), LentObjects::default());
+        let current = WorktreeGit::open(&f.main, Some(installed)).expect("open");
+        assert!(LentObjects::read_or_none(&current, "main").objects.is_some());
+    }
+
+    #[test]
+    fn a_project_that_cannot_lend_still_fetches() {
+        let _home = core::temp_test_home();
+        let (f, _project, _slug, _) = review_fixture("wt-review-lend-unreadable");
+        let install = git_guard::git_install().expect("git");
+        let repo = WorktreeGit::open(&f.main, Some(install)).expect("open");
+        // git can no longer read the repository: nothing to lend, no error.
+        fs::rename(f.main.join(".git"), f.main.join("moved.git")).unwrap();
+        assert_eq!(LentObjects::read_or_none(&repo, "main"), LentObjects::default());
+        fs::rename(f.main.join("moved.git"), f.main.join(".git")).unwrap();
+
+        // A have commit the scratch repository cannot find: the ref update
+        // fails, and the scratch repository is left borrowing nothing.
+        let lent = LentObjects::read(&repo, "main").expect("read");
+        let broken = LentObjects { have: Some("1".repeat(40)), ..lent };
+        with_scratch_repo(install, |scratch| {
+            broken.lend_or_skip(install, scratch)?;
+            assert!(!scratch.join("objects/info/alternates").exists(), "the scratch repository still borrows");
+            Ok(())
+        })
+        .expect("lend");
+    }
+
+    #[test]
+    fn the_empty_alternate_refs_command_message_is_not_shown() {
+        let stderr = "error: cannot run : No such file or directory\nfatal: couldn't find remote ref refs/pull/9/head\n";
+        assert_eq!(without_alternate_refs_noise(stderr), "fatal: couldn't find remote ref refs/pull/9/head");
     }
 
     #[test]
@@ -4631,7 +4786,7 @@ mod tests {
         // Shows the trace check above can see the lookup it guards against.
         let _home = core::temp_test_home();
         let (f, _project, _slug, _) = review_fixture("wt-review-lend-control");
-        let (_github, remote, _) = github_stand_in(&f);
+        let (_github, remote, _) = github_stand_in(&f.main);
         let install = git_guard::git_install().expect("git");
         let repo = WorktreeGit::open(&f.main, Some(install)).expect("open");
         let lent = LentObjects::read(&repo, "main").expect("read");
@@ -4651,7 +4806,7 @@ mod tests {
     fn a_base_commit_github_does_not_have_falls_back_to_a_full_fetch() {
         let _home = core::temp_test_home();
         let (f, _project, slug, _) = review_fixture("wt-review-lend-unknown");
-        let (_github, remote, head) = github_stand_in(&f);
+        let (_github, remote, head) = github_stand_in(&f.main);
         // A local commit that was never pushed.
         let local_only = commit_file(&f.main, "local.txt", "only here\n");
         git(&f.main, &["update-ref", "refs/remotes/origin/main", &local_only]);

@@ -60,10 +60,31 @@ export function reviewRun(key: string): ReviewRun {
   return runs.get(key) ?? IDLE;
 }
 
-/** Change the run of `key` and tell every pane that shows it. */
+/**
+ * Change the run of `key` and tell every pane that shows it. A run left
+ * with nothing to show is dropped, so finished runs hold no pull request.
+ */
 export function updateReviewRun(key: string, patch: Partial<ReviewRun>): void {
-  runs.set(key, { ...reviewRun(key), ...patch });
+  const next = { ...reviewRun(key), ...patch };
+  const idle = Object.values(next).every((value) => value === null);
+  if (idle) runs.delete(key);
+  else runs.set(key, next);
   for (const callback of subscribers) callback();
+}
+
+/**
+ * Forget the run of `key`: its messages, trust review and worktree, such
+ * as once its pull request is merged or closed. A run still going is kept.
+ */
+export function forgetReviewRun(key: string): void {
+  if (!runs.has(key) || reviewRun(key).step !== null) return;
+  runs.delete(key);
+  for (const callback of subscribers) callback();
+}
+
+/** How many runs the store holds, for tests. */
+export function reviewRunCountForTests(): number {
+  return runs.size;
 }
 
 /** The run of `key`. Re-renders when it changes. */
