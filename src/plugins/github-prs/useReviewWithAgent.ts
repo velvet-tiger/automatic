@@ -1,4 +1,3 @@
-import { useState } from "react";
 import {
   canStartWith,
   enabledAgentFor,
@@ -13,7 +12,7 @@ import {
   startingChoice,
   startSession,
   trustWorktree,
-  type FolderTrust,
+  worktreeTrust,
   type PermissionMode,
   type ModelOption,
   type SessionWorktree,
@@ -21,6 +20,7 @@ import {
 import { useSessionStartLayers } from "../../lib/sessionDefaultsSetting";
 import { useAgentSessions } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
 import { fitsExternalRef, reviewPrompt, reviewRef, reviewTitle } from "./logic";
+import { reviewRun, updateReviewRun, useReviewRun, type ReviewRun, type ReviewStep } from "./reviewStore";
 import { createReviewWorktree, type ProjectTag, type PullDetail } from "./types";
 
 /**
@@ -30,7 +30,10 @@ import { createReviewWorktree, type ProjectTag, type PullDetail } from "./types"
  * session is titled and tagged with the pull request (`reviewTitle`,
  * `reviewRef`), so the Pull Requests page can list it.
  *
- * The worktree is kept when a later step fails, so trying again reuses it.
+ * The run's state lives in the review store under `key` (see
+ * `reviewKey`), so it outlives the pane: a run still going, or a trust
+ * review still waiting, shows again when the pane comes back. The
+ * worktree is kept when a later step fails, so trying again reuses it.
  * The session always starts in Plan mode, which changes nothing without the
  * user, because the pull request's files may try to steer the agent. That
  * mode is not saved as the project's last pick.
@@ -41,22 +44,16 @@ import { createReviewWorktree, type ProjectTag, type PullDetail } from "./types"
  */
 export const REVIEW_MODE: PermissionMode = "plan";
 
-export function useReviewWithAgent(onOpenSession: (projectKey: string) => void) {
+export function useReviewWithAgent(key: string, onOpenSession: (projectKey: string) => void) {
   const layers = useSessionStartLayers();
   const { open, refreshSessions } = useAgentSessions();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  /** The trust the user must review before the session starts. */
-  const [review, setReview] = useState<FolderTrust | null>(null);
-  /** The worktree made for a pull request, with the pull request it holds. */
-  const [made, setMade] = useState<{ id: string; pull: PullDetail; tag: ProjectTag; worktree: SessionWorktree } | null>(
-    null,
-  );
+  const state = useReviewRun(key);
+  const set = (patch: Partial<ReviewRun>) => updateReviewRun(key, patch);
 
   const idOf = (pull: PullDetail) => `${pull.repo}#${pull.number}@${pull.headRefOid}`;
 
   const startIn = async (pull: PullDetail, tag: ProjectTag, worktree: SessionWorktree) => {
+    set({ step: "starting" });
     const agents = await listAgents();
     // An agent turned off in Settings > Coding agents gives way to the first one that is on.
     const start = resolveStart([lastPickLayer(tag.key), ...layers]);
@@ -94,64 +91,84 @@ export function useReviewWithAgent(onOpenSession: (projectKey: string) => void) 
     } catch (e: unknown) {
       problems.push(`The session started, but the review request was not sent: ${String(e)}`);
     }
-    setNotice(problems.length > 0 ? problems.join("\n") : null);
-    setMade(null);
+    set({ notice: problems.length > 0 ? problems.join("\n") : null, made: null });
     await refreshSessions();
     await open(id);
     onOpenSession(tag.key);
   };
 
-  const run = async (action: () => Promise<void>) => {
-    setError(null);
-    setBusy(true);
+  /**
+   * `worktree` with its trust read again, or null when it can no longer be
+   * used, such as after its folder was removed. A new one is then made.
+   */
+  const stillUsable = async (tag: ProjectTag, worktree: SessionWorktree): Promise<SessionWorktree | null> => {
+    try {
+      return { ...worktree, trust: await worktreeTrust(tag.key, worktree.folder) };
+    } catch (e: unknown) {
+      // Only a reason to make the worktree again, which reports its own errors.
+      console.warn(`[github-prs] the review worktree ${worktree.folder} cannot be used again`, e);
+      return null;
+    }
+  };
+
+  /** Run `action`, which starts on `step`, unless a run of this pull request is going. */
+  const run = async (step: ReviewStep, action: () => Promise<void>) => {
+    // The store, not this render, says whether a run is going: the pane
+    // may have mounted again since it started.
+    if (reviewRun(key).step !== null) return;
+    set({ error: null, step });
     try {
       await action();
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
+      set({ error: e instanceof Error ? e.message : String(e) });
     } finally {
-      setBusy(false);
+      set({ step: null });
     }
   };
 
   /** Start the review of `pull` in `tag`'s project. */
-  const reviewWithAgent = (pull: PullDetail, tag: ProjectTag) =>
-    run(async () => {
-      const id = idOf(pull);
-      const worktree =
-        made && made.id === id && made.tag.key === tag.key
-          ? made.worktree
-          : await createReviewWorktree(tag, pull);
-      setMade({ id, pull, tag, worktree });
+  const reviewWithAgent = (pull: PullDetail, tag: ProjectTag) => {
+    const id = idOf(pull);
+    const made = reviewRun(key).made;
+    // A worktree already made for this head is used again, not fetched again.
+    const reuse = made !== null && made.id === id && made.tag.key === tag.key ? made.worktree : null;
+    return run(reuse ? "starting" : "fetching", async () => {
+      let worktree = reuse ? await stillUsable(tag, reuse) : null;
+      if (worktree === null) {
+        set({ step: "fetching", made: null });
+        worktree = await createReviewWorktree(tag, pull);
+      }
+      set({ made: { id, pull, tag, worktree } });
       if (worktree.trust.trusted) {
         await startIn(pull, tag, worktree);
       } else {
-        setReview(worktree.trust);
+        set({ review: worktree.trust });
       }
     });
+  };
 
   /**
    * The user trusted the worktree: start the review of the pull request the
    * worktree was made for, never another one shown since.
    */
   const trustAndStart = () =>
-    run(async () => {
+    run("starting", async () => {
+      const { made, review } = reviewRun(key);
       if (!made || !review) return;
       await trustWorktree(made.tag.key, made.worktree.folder, review.fingerprint);
-      setReview(null);
+      set({ review: null });
       await startIn(made.pull, made.tag, made.worktree);
     });
 
   return {
-    busy,
-    error,
-    notice,
-    review,
+    busy: state.step !== null,
+    step: state.step,
+    error: state.error,
+    notice: state.notice,
+    review: state.review,
     reviewWithAgent,
     trustAndStart,
-    cancelTrust: () => setReview(null),
-    clearMessages: () => {
-      setError(null);
-      setNotice(null);
-    },
+    cancelTrust: () => set({ review: null }),
+    clearMessages: () => set({ error: null, notice: null }),
   };
 }
