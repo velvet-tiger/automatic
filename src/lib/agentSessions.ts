@@ -2852,6 +2852,115 @@ export function requestAskerLabel(
   return subagent.agentType ? `Subagent: ${subagent.title} (${subagent.agentType})` : `Subagent: ${subagent.title}`;
 }
 
+/** Entries that carry something new into the agent. Its reply to them starts
+ * a fresh stretch of text, so a plan written before one is out of date. */
+const TURN_BOUNDARY_KINDS: ReadonlySet<TranscriptEntry["kind"]> = new Set([
+  "user",
+  "engine",
+  "orchestrator",
+  "brief",
+  "answers",
+]);
+
+/** The two plan sections a question card quotes, in the order it shows them. */
+const PLAN_SUMMARY_SECTIONS = ["Problem", "Solution"] as const;
+
+/**
+ * The Problem and Solution sections of the plan the agent wrote just before
+ * it asked, as markdown, for the question card. The plan layout comes from
+ * the shared process rule, which labels each section ("**Solution:** ...").
+ * Only the asker's text since the last message into it counts: the main
+ * transcript for the main agent, the subagent's own entries for a subagent.
+ * Null when that text has no Solution section, so a card without a plan
+ * looks as it did before.
+ */
+export function planSummaryFor(
+  entries: readonly TranscriptEntry[],
+  request: { subagentId?: string },
+): string | null {
+  const own = request.subagentId === undefined ? entries : findSubagent(entries, request.subagentId)?.entries;
+  if (own === undefined) return null;
+  for (let i = own.length - 1; i >= 0; i--) {
+    const entry = own[i];
+    if (TURN_BOUNDARY_KINDS.has(entry.kind)) return null;
+    if (entry.kind !== "assistant") continue;
+    const sections = planSections(entry.text);
+    if (!sections.has("Solution")) continue;
+    return PLAN_SUMMARY_SECTIONS.filter((name) => sections.has(name))
+      .map((name) => sections.get(name))
+      .join("\n\n");
+  }
+  return null;
+}
+
+/**
+ * The Problem and Solution sections of one reply, keyed by name, each as
+ * markdown that starts with its bold label. A section runs from its label to
+ * the next labelled block. Blank lines inside a code fence do not split it.
+ */
+function planSections(text: string): Map<string, string> {
+  const sections = new Map<string, string>();
+  let current: { name: string; blocks: string[] } | null = null;
+  const close = () => {
+    if (current && !sections.has(current.name)) sections.set(current.name, current.blocks.join("\n\n").trim());
+    current = null;
+  };
+  for (const block of markdownBlocks(text)) {
+    const label = blockLabel(block);
+    if (label === null) {
+      current?.blocks.push(block);
+      continue;
+    }
+    close();
+    const name = PLAN_SUMMARY_SECTIONS.find((n) => n.toLowerCase() === label.name.toLowerCase());
+    if (name === undefined) continue;
+    current = { name, blocks: label.rest === "" ? [`**${name}:**`] : [`**${name}:** ${label.rest}`] };
+  }
+  close();
+  for (const [name, body] of sections) {
+    if (body === `**${name}:**`) sections.delete(name);
+  }
+  return sections;
+}
+
+/** A reply split at blank lines, keeping fenced code blocks whole. */
+function markdownBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  let lines: string[] = [];
+  let inFence = false;
+  for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+    if (!inFence && line.trim() === "") {
+      if (lines.length > 0) blocks.push(lines.join("\n"));
+      lines = [];
+    } else {
+      lines.push(line);
+    }
+  }
+  if (lines.length > 0) blocks.push(lines.join("\n"));
+  return blocks;
+}
+
+/**
+ * The section label a block starts with, and the text after it on the same
+ * line onwards. Accepts "**Name:** text", "**Name**: text", "Name: text"
+ * and a "## Name" heading. Null for a block with no label.
+ */
+function blockLabel(block: string): { name: string; rest: string } | null {
+  const heading = /^#{1,6}\s+(.+?)\s*:?\s*(?:\n|$)([\s\S]*)$/.exec(block);
+  if (heading) return { name: stripEmphasis(heading[1]), rest: heading[2].trim() };
+  const bold = /^(\*\*|__)([^*_\n]{1,40}?)(?::\1|\1:)\s*([\s\S]*)$/.exec(block);
+  if (bold) return { name: bold[2].trim(), rest: bold[3].trim() };
+  const plain = /^([A-Z][A-Za-z ]{0,30}):\s+([\s\S]*)$/.exec(block);
+  if (plain) return { name: plain[1].trim(), rest: plain[2].trim() };
+  return null;
+}
+
+/** A heading's text without bold or italic markers around it. */
+function stripEmphasis(text: string): string {
+  return text.replace(/^[*_]+|[*_]+$/g, "").replace(/:$/, "").trim();
+}
+
 /**
  * The entries after a subagent update. An update to a known subagent
  * changes its entry. A new subagent takes the place of the tool call that
