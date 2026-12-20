@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { AlertCircle, ChevronDown, MessageSquareShare, Play, Plus, SquareTerminal, X } from "lucide-react";
+import { AlertCircle, ChevronDown, ChevronUp, MessageSquareShare, Play, Plus, SquareTerminal, X } from "lucide-react";
 import { describeExit, isTerminalShortcut, terminalChatMessage } from "../../lib/terminal";
 import { useTerminal, type PendingConfirm, type TerminalTab } from "./TerminalContext";
 import TerminalView from "./TerminalView";
 
 /** How far one arrow key press moves the panel's top edge, in pixels. */
 const KEYBOARD_STEP = 24;
+
+/** Height of the hidden panel while tabs remain: the 36px tab bar plus the panel's 1px top border. */
+export const COLLAPSED_HEIGHT = 37;
 
 /**
  * Toggles the terminal panel. Sits in the top bar with the other app-wide
@@ -255,26 +258,30 @@ function SendToChatButton({ tab }: { tab: TerminalTab | null }) {
  * The terminal panel. TerminalDockProvider places it in the active dock,
  * under the main area or a screen's working pane. It slides up when shown
  * and its top edge sets its height. Every tab stays mounted while hidden,
- * so the shells keep their screens.
+ * so the shells keep their screens. Hidden while tabs remain, it collapses
+ * to its tab bar so those tabs stay in view; it disappears only with no tabs.
  */
 export default function TerminalPanel() {
-  const { isOpen, height, tabs, activeKey, focusRequest, confirm, answerConfirm, hide, setHeight, saveHeight, newTab, closeTab, focusTab } =
+  const { isOpen, height, tabs, activeKey, focusRequest, confirm, answerConfirm, show, hide, setHeight, saveHeight, newTab, closeTab, focusTab } =
     useTerminal();
   const [dragging, setDragging] = useState(false);
+  const collapsed = !isOpen && tabs.length > 0;
+  const shown = isOpen || collapsed;
 
   return (
     <section
       aria-label="Terminal"
-      aria-hidden={!isOpen}
+      aria-hidden={!shown}
       // A closed panel's buttons must leave the tab order too.
-      inert={!isOpen}
+      inert={!shown}
       className={`relative flex-shrink-0 flex flex-col bg-bg-input overflow-hidden ${
-        isOpen ? "border-t border-border-strong/40" : ""
+        shown ? "border-t border-border-strong/40" : ""
       } ${dragging ? "" : "transition-[height] duration-200 ease-out"}`}
-      style={{ height: isOpen ? height : 0 }}
+      style={{ height: isOpen ? height : collapsed ? COLLAPSED_HEIGHT : 0 }}
     >
       {isOpen && <HeightHandle height={height} onChange={setHeight} onCommit={saveHeight} onDragChange={setDragging} />}
-      {confirm !== null && <ConfirmStrip key={confirm.id} confirm={confirm} onAnswer={answerConfirm} />}
+      {/* A collapsed panel shows only its tab bar; the strip returns when it opens. */}
+      {isOpen && confirm !== null && <ConfirmStrip key={confirm.id} confirm={confirm} onAnswer={answerConfirm} />}
       <div className="flex items-center gap-1 h-9 px-2 border-b border-border-strong/40 select-none">
         <div role="tablist" aria-label="Terminals" className="flex items-center gap-1 min-w-0 overflow-x-auto custom-scrollbar">
           {tabs.map((tab) => (
@@ -282,13 +289,20 @@ export default function TerminalPanel() {
               key={tab.key}
               tab={tab}
               active={tab.key === activeKey}
-              onSelect={() => focusTab(tab.key)}
+              onSelect={() => {
+                // show() asks to focus the old active tab, so it goes first.
+                if (!isOpen) show();
+                focusTab(tab.key);
+              }}
               onClose={() => closeTab(tab.key)}
             />
           ))}
         </div>
         <button
-          onClick={newTab}
+          onClick={() => {
+            if (!isOpen) show();
+            newTab();
+          }}
           className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0"
           aria-label="New terminal"
           title="New terminal"
@@ -298,12 +312,12 @@ export default function TerminalPanel() {
         <div className="ml-auto" />
         <SendToChatButton key={activeKey} tab={tabs.find((tab) => tab.key === activeKey) ?? null} />
         <button
-          onClick={hide}
+          onClick={isOpen ? hide : show}
           className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0"
-          aria-label="Hide terminal"
-          title="Hide terminal. Shells keep running."
+          aria-label={isOpen ? "Hide terminal" : "Show terminal"}
+          title={isOpen ? "Hide terminal. Shells keep running." : "Show terminal"}
         >
-          <ChevronDown size={14} />
+          {isOpen ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
         </button>
       </div>
       <div className="relative flex-1 min-h-0">
