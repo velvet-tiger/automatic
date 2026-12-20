@@ -14,6 +14,12 @@ export type WriteResult<T> = { ok: true; value: T } | { ok: false; error: string
 export interface RunOptions {
   /** Show a failure in the area's error line. Off for a control that shows its own, such as the commit box. */
   showError?: boolean;
+  /**
+   * Run even while this provider's folder is not trusted, because the
+   * action runs in another folder whose trust the engine checks, as a
+   * session's "Merge to main" runs where main is checked out.
+   */
+  trustCheckedElsewhere?: boolean;
 }
 
 /** The Git area's git actions, shared by its tabs. */
@@ -125,7 +131,7 @@ export function GitWriteProvider({
   const run = useCallback(
     async <T,>(label: string, command: string, args: Record<string, unknown>, parse: (value: unknown) => T, options: RunOptions = {}): Promise<WriteResult<T>> => {
       const showError = options.showError ?? true;
-      if (!canWrite) return { ok: false, error: UNTRUSTED_REASON };
+      if (!canWrite && options.trustCheckedElsewhere !== true) return { ok: false, error: UNTRUSTED_REASON };
       if (busy.current) return { ok: false, error: "Another git action is running. Wait for it to finish." };
       busy.current = true;
       setRunning(label);

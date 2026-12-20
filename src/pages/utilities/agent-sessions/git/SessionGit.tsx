@@ -21,9 +21,23 @@ export interface SessionGit {
   trust: GitTrustState | null;
   /** Read the status and trust again. */
   reread: () => void;
+  /** Goes up each time the session's git state should be read again, for reads of its own. */
+  version: number;
+  /**
+   * Files that were already changed when the session started, from the
+   * Next Step bar's last read. Null before the bar has read them.
+   */
+  beforeSession: readonly string[] | null;
+  /** Where the last git action started, so its result shows there only. */
+  origin: SessionGitOrigin | null;
+  /** Record that a git action starts at `origin`. */
+  claim: (origin: SessionGitOrigin) => void;
   /** Open the project's Git area. Null where the view has no way to open it. */
   openGitArea: (() => void) | null;
 }
+
+/** The places a session's git action can start. */
+export type SessionGitOrigin = "bar" | "rail";
 
 const SessionGitContext = createContext<SessionGit | null>(null);
 
@@ -47,6 +61,7 @@ export function SessionGitProvider({
   projectKey,
   sessionId,
   turnActive,
+  beforeSession = null,
   openGitArea,
   onChanged,
   children,
@@ -56,12 +71,15 @@ export function SessionGitProvider({
   sessionId: string;
   /** The agent is working on a turn. The state is read again when it ends. */
   turnActive: boolean;
+  /** See {@link SessionGit.beforeSession}. */
+  beforeSession?: readonly string[] | null;
   openGitArea?: () => void;
   onChanged: () => void;
   children: ReactNode;
 }) {
   const [version, setVersion] = useState(0);
   const reread = useCallback(() => setVersion((v) => v + 1), []);
+  const [origin, claim] = useState<SessionGitOrigin | null>(null);
   const rail = useOptionalRail();
   const railRefresh = rail?.refresh;
   const changed = useCallback(() => {
@@ -88,9 +106,9 @@ export function SessionGitProvider({
   const value = useMemo<SessionGit | null>(
     () =>
       enabled
-        ? { projectKey, sessionId, status, statusError, trust, reread, openGitArea: openGitArea ?? null }
+        ? { projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, origin, claim, openGitArea: openGitArea ?? null }
         : null,
-    [enabled, projectKey, sessionId, status, statusError, trust, reread, openGitArea],
+    [enabled, projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, origin, openGitArea],
   );
 
   return (

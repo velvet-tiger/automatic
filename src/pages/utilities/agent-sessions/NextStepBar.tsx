@@ -253,10 +253,10 @@ export default function NextStepBar({
       </button>
     </section>
     {open?.kind === "commitBox" && (
-      <SessionCommitBox beforeSession={step.beforeSessionFiles} onAsk={ask(open)} onDone={() => setOpened(null)} />
+      <SessionCommitBox origin="bar" beforeSession={step.beforeSessionFiles} onAsk={ask(open)} onDone={() => setOpened(null)} />
     )}
-    {open?.kind === "mergePreview" && <SessionMergePanel onAsk={ask(open)} onDone={() => setOpened(null)} />}
-    <SessionGitResult />
+    {open?.kind === "mergePreview" && <SessionMergePanel origin="bar" onAsk={ask(open)} onDone={() => setOpened(null)} />}
+    <SessionGitResult origin="bar" />
     </div>
   );
 }

@@ -38,6 +38,11 @@ export function sessionFilesToStage(files: readonly CommitFile[]): string[] {
 
 /** What the rail's git buttons know. */
 export interface RailGitState {
+  /**
+   * Why "Merge to main" cannot run, from its preview: nothing to merge,
+   * the main checkout's own trust or changes, or a refusal. Null when it can.
+   */
+  mergeBlock: string | null;
   /** The folder is trusted for git actions. Null while it is read. */
   trusted: boolean | null;
   /** The git action running now, such as "Committing". Null when none is. */
@@ -53,29 +58,48 @@ export interface RailGitBlocks {
   push: string | null;
 }
 
-/** Why every git button is off, before each button's own reason. */
-function sharedBlock(state: RailGitState): string | null {
+/** Why the buttons that act in the session's folder are off, before each button's own reason. */
+function folderBlock(state: RailGitState): string | null {
   if (state.status === null || state.trusted === null) return "Reading the repository";
   if (!state.trusted) return UNTRUSTED_REASON;
-  if (state.running !== null) return `Wait for "${state.running}" to finish`;
-  return null;
+  return runningBlock(state);
+}
+
+function runningBlock(state: RailGitState): string | null {
+  return state.running === null ? null : `Wait for "${state.running}" to finish`;
 }
 
 /**
- * Why the rail's Commit, Merge and Push buttons are off: the folder is not
- * trusted, a git action is running, there is nothing to commit, HEAD is
- * not on a branch, or Automatic will not push to the remote.
+ * Why the rail's Commit, Merge and Push buttons are off. Commit and Push
+ * act in the session's folder: off while it is not trusted, while a git
+ * action runs, with nothing to commit, on a detached HEAD, or for a remote
+ * Automatic will not push to. Merge runs in the folder main is checked out
+ * in, with that folder's trust, so only a running action or its preview's
+ * reason turns it off.
  */
 export function railGitBlocks(state: RailGitState): RailGitBlocks {
-  const shared = sharedBlock(state);
+  const merge = runningBlock(state) ?? state.mergeBlock;
+  const shared = folderBlock(state);
   const status = state.status;
-  if (shared !== null || status === null) return { commit: shared, merge: shared, push: shared };
+  if (shared !== null || status === null) return { commit: shared, merge, push: shared };
   const detached = status.branch === null ? "HEAD is not on a branch" : null;
   return {
     commit: hasChanges(status) ? null : "Nothing to commit",
-    merge: detached,
+    merge,
     push: detached ?? pushBlockText(status.pushBlock),
   };
+}
+
+/**
+ * Why "Merge to main" cannot run, read from its preview: `previewError`
+ * when it could not be read (such as a session on main itself), nothing
+ * to merge, or the preview's own reason. Null when it can run.
+ */
+export function mergeBlockText(preview: { total: number; current: string; blocked: string | null } | null, previewError: string | null): string | null {
+  if (previewError !== null) return previewError;
+  if (preview === null) return "Reading what the merge would do";
+  if (preview.total === 0) return `Nothing to merge into ${preview.current}`;
+  return preview.blocked;
 }
 
 /** The session's push: its branch, and whether it should start tracking the remote branch. */

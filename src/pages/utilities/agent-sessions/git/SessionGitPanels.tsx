@@ -8,16 +8,22 @@ import { useGitRead } from "../../../workspace/projects/git/useGitRead";
 import { useGitWrite } from "../../../workspace/projects/git/useGitWrite";
 import { commitsText, integrateNotice, previewLines } from "../../../workspace/projects/git/writeLogic";
 import { commitFiles, sessionFilesToStage } from "./sessionGitLogic";
-import { useOptionalSessionGit, type SessionGit } from "./SessionGit";
+import { useOptionalSessionGit, type SessionGit, type SessionGitOrigin } from "./SessionGit";
 
 const LINK = "text-[11px] text-text-muted underline decoration-dotted underline-offset-[3px] hover:text-text-base disabled:opacity-40";
 const PLAIN = "h-6 px-2 rounded-md border border-border-strong/50 text-[11px] text-text-base hover:bg-surface-hover disabled:opacity-40";
 const PRIMARY = "h-6 px-2 rounded-md bg-brand hover:bg-brand-hover text-[11px] text-white disabled:opacity-40 disabled:cursor-not-allowed";
 
-/** Read the session's git state when a panel opens, so it does not show a stale list. */
-function useReadOnOpen(git: SessionGit): void {
-  const reread = useRef(git.reread);
-  useEffect(() => reread.current(), []);
+/**
+ * When a panel opens: read the session's git state again, so it does not
+ * show a stale list, and mark `origin` as where its results show.
+ */
+function useOpenAt(git: SessionGit, origin: SessionGitOrigin): void {
+  const start = useRef(() => {
+    git.reread();
+    git.claim(origin);
+  });
+  useEffect(() => start.current(), []);
 }
 
 /** The trust notice for the session's checkout, when it is not trusted for git actions. */
@@ -29,7 +35,7 @@ export function SessionTrustNotice({ git }: { git: SessionGit }) {
       session={git.sessionId}
       trust={git.trust}
       onTrusted={git.reread}
-      area="this session's checkout"
+      area="this session's folder"
       className=""
     />
   );
@@ -48,29 +54,47 @@ function AskInstead({ onAsk }: { onAsk?: () => void }) {
 /**
  * The session's commit box: its changed files, each staged with a check
  * box, then the Git area's own commit box. Files that were already changed
- * when the session started are marked and never staged for the user.
- * `onAsk` sends the old Commit message to the agent instead.
+ * when the session started are marked and never staged for the user. They
+ * come from `beforeSession`, else the Next Step bar's last read; before
+ * any read the bulk button stages every file and says so. `onAsk` sends
+ * the old Commit message to the agent instead. `origin` is where it shows.
  */
 export function SessionCommitBox({
-  beforeSession = [],
+  origin,
+  beforeSession,
   onAsk,
   onDone,
 }: {
+  origin: SessionGitOrigin;
   beforeSession?: readonly string[];
   onAsk?: () => void;
   onDone: () => void;
 }) {
   const git = useOptionalSessionGit();
   if (git === null) return null;
-  return <CommitPanel git={git} beforeSession={beforeSession} onAsk={onAsk} onDone={onDone} />;
+  return <CommitPanel git={git} origin={origin} beforeSession={beforeSession ?? git.beforeSession} onAsk={onAsk} onDone={onDone} />;
 }
 
-function CommitPanel({ git, beforeSession, onAsk, onDone }: { git: SessionGit; beforeSession: readonly string[]; onAsk?: () => void; onDone: () => void }) {
+function CommitPanel({
+  git,
+  origin,
+  beforeSession,
+  onAsk,
+  onDone,
+}: {
+  git: SessionGit;
+  origin: SessionGitOrigin;
+  beforeSession: readonly string[] | null;
+  onAsk?: () => void;
+  onDone: () => void;
+}) {
   const write = useGitWrite();
-  useReadOnOpen(git);
+  useOpenAt(git, origin);
   const status = git.status;
-  const files = status === null ? [] : commitFiles(status, beforeSession);
-  const toStage = sessionFilesToStage(files);
+  const files = status === null ? [] : commitFiles(status, beforeSession ?? []);
+  // Unknown files from before the session: the bulk button names every file.
+  const known = beforeSession !== null;
+  const toStage = known ? sessionFilesToStage(files) : files.filter((f) => !f.staged).map((f) => f.path);
   const busy = !write.canWrite || write.running !== null;
   const stage = (paths: string[], on: boolean) =>
     void write.run(on ? "Staging" : "Unstaging", on ? "git_stage" : "git_unstage", { paths }, parseNothing);
@@ -102,7 +126,7 @@ function CommitPanel({ git, beforeSession, onAsk, onDone }: { git: SessionGit; b
           <div className="flex items-center gap-2 flex-wrap">
             {toStage.length > 0 && (
               <button type="button" onClick={() => stage(toStage, true)} disabled={busy} title={write.blockedReason ?? undefined} className={PLAIN}>
-                Stage this session's files ({toStage.length})
+                {known ? `Stage this session's files (${toStage.length})` : `Stage all (${toStage.length})`}
               </button>
             )}
             {files.some((f) => f.beforeSession) && (
@@ -130,20 +154,27 @@ function CommitPanel({ git, beforeSession, onAsk, onDone }: { git: SessionGit; b
  * folder has uncommitted changes or is not trusted. `onAsk` sends the old
  * Merge message to the agent instead.
  */
-export function SessionMergePanel({ onAsk, onDone }: { onAsk?: () => void; onDone: () => void }) {
+export function SessionMergePanel({ origin, onAsk, onDone }: { origin: SessionGitOrigin; onAsk?: () => void; onDone: () => void }) {
   const git = useOptionalSessionGit();
   if (git === null) return null;
-  return <MergePanel git={git} onAsk={onAsk} onDone={onDone} />;
+  return <MergePanel git={git} origin={origin} onAsk={onAsk} onDone={onDone} />;
 }
 
-function MergePanel({ git, onAsk, onDone }: { git: SessionGit; onAsk?: () => void; onDone: () => void }) {
-  const write = useGitWrite();
-  const read = useGitRead(
+/** The session's "Merge to main" preview, read again with the session's git state. */
+export function useSessionMergePreview(git: SessionGit) {
+  return useGitRead(
     "git_session_merge_preview",
     { project: git.projectKey, session: git.sessionId },
     parseSessionMergePreview,
     `${git.projectKey}\n${git.sessionId}`,
+    git.version,
   );
+}
+
+function MergePanel({ git, origin, onAsk, onDone }: { git: SessionGit; origin: SessionGitOrigin; onAsk?: () => void; onDone: () => void }) {
+  const write = useGitWrite();
+  useOpenAt(git, origin);
+  const read = useSessionMergePreview(git);
   const close = (
     <div className="flex items-center gap-3">
       <AskInstead onAsk={onAsk} />
@@ -176,11 +207,13 @@ function MergePanel({ git, onAsk, onDone }: { git: SessionGit; onAsk?: () => voi
   const { folder, preview } = read.value;
   const nothing = preview.total === 0;
   const uncommitted = git.status !== null && git.status.staged.length + git.status.unstaged.length + git.status.untracked.length > 0;
-  const off = !write.canWrite || write.running !== null || preview.blocked !== null || nothing;
+  // The merge runs in the main checkout with that folder's trust, which
+  // the preview's reason covers; this session's folder trust does not count.
+  const off = write.running !== null || preview.blocked !== null || nothing;
   const more = preview.total - preview.commits.length;
   const merge = () =>
     void write
-      .run(`Merging ${preview.branch} into ${preview.current}`, "git_session_merge", { branchHead: preview.branchHead, mainHead: preview.currentHead }, parseIntegrateOutcome)
+      .run(`Merging ${preview.branch} into ${preview.current}`, "git_session_merge", { branchHead: preview.branchHead, mainHead: preview.currentHead }, parseIntegrateOutcome, { trustCheckedElsewhere: true })
       .then((r) => {
         if (!r.ok) return;
         write.setNotice(integrateNotice(r.value), r.value.kind === "stopped" ? "warn" : "ok");
@@ -189,7 +222,6 @@ function MergePanel({ git, onAsk, onDone }: { git: SessionGit; onAsk?: () => voi
 
   return (
     <div role="region" aria-label="Merge to main" className={frame}>
-      <SessionTrustNotice git={git} />
       <p className="text-[11px] text-text-muted">
         Runs in <span className="font-mono break-all">{folder}</span>, where {preview.current} is checked out.
       </p>
@@ -232,7 +264,7 @@ function MergePanel({ git, onAsk, onDone }: { git: SessionGit; onAsk?: () => voi
           type="button"
           onClick={merge}
           disabled={off}
-          title={write.blockedReason ?? preview.blocked ?? (nothing ? "There is nothing to merge" : undefined)}
+          title={preview.blocked ?? (nothing ? "There is nothing to merge" : undefined)}
           className={PRIMARY}
         >
           Merge into {preview.current}
@@ -244,13 +276,14 @@ function MergePanel({ git, onAsk, onDone }: { git: SessionGit; onAsk?: () => voi
 
 /**
  * The git action running in the session, the last one that failed, or the
- * line the last one left. A merge that stopped on conflicts links to the
- * Git area, where they are resolved.
+ * line the last one left, shown only at `origin`, where it started. A
+ * merge that stopped on conflicts links to the Git area, where they are
+ * resolved.
  */
-export function SessionGitResult() {
+export function SessionGitResult({ origin }: { origin: SessionGitOrigin }) {
   const git = useOptionalSessionGit();
   const write = useGitWrite();
-  if (git === null) return null;
+  if (git === null || git.origin !== origin) return null;
   if (write.running !== null) {
     return (
       <p role="status" className="flex items-center gap-1.5 text-[11px] text-text-muted">

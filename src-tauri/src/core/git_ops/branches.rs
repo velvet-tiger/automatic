@@ -142,14 +142,18 @@ fn parse_track(text: &str) -> Track {
     Track::Counts { ahead, behind }
 }
 
-/// Parse `git worktree list --porcelain`: blocks of `key value` lines,
-/// one block per checkout, separated by a blank line.
+/// Parse `git worktree list --porcelain -z`: blocks of `key value`
+/// fields, each ended by a NUL, one block per checkout, with an empty field
+/// between blocks. NUL-separated, so a folder name holding a newline cannot
+/// add a field of its own, such as a `branch` line that claims a checkout.
 pub(crate) fn parse_worktrees(output: &[u8]) -> Vec<Worktree> {
     let text = String::from_utf8_lossy(output);
     let mut worktrees = Vec::new();
     let mut current: Option<Worktree> = None;
-    for line in text.lines() {
-        if let Some(path) = line.strip_prefix("worktree ") {
+    for line in text.split('\0') {
+        if line.is_empty() {
+            worktrees.extend(current.take());
+        } else if let Some(path) = line.strip_prefix("worktree ") {
             worktrees.extend(current.take());
             current = Some(Worktree {
                 path: path.to_string(),
@@ -290,8 +294,14 @@ impl GitRepo {
         } else {
             HashSet::new()
         };
-        let worktrees =
-            parse_worktrees(&self.output(&["worktree", "list", "--porcelain"], "worktree list")?);
+        // A git too old for `-z` lists no worktrees: every branch then
+        // shows as free here, and git itself still refuses to check out a
+        // branch another worktree has.
+        let worktrees = if self.install.version >= crate::core::git_guard::MIN_VERSION_WORKTREE_LIST_Z {
+            parse_worktrees(&self.output(&["worktree", "list", "--porcelain", "-z"], "worktree list")?)
+        } else {
+            Vec::new()
+        };
         let origin = self.output_allowing(
             &[
                 "symbolic-ref",
@@ -474,12 +484,21 @@ mod tests {
 
     #[test]
     fn parses_worktree_blocks() {
-        let out = b"worktree /repo\nHEAD abc\nbranch refs/heads/main\n\nworktree /repo/wt\nHEAD def\ndetached\n\nworktree /x y\nHEAD 123\nbranch refs/heads/a b\nlocked\n";
+        let out = b"worktree /repo\0HEAD abc\0branch refs/heads/main\0\0worktree /repo/wt\0HEAD def\0detached\0\0worktree /x y\0HEAD 123\0branch refs/heads/a b\0locked\0\0";
         let worktrees = parse_worktrees(out);
         assert_eq!(worktrees.len(), 3);
         assert_eq!(worktrees[0].branch.as_deref(), Some("refs/heads/main"));
         assert_eq!(worktrees[1].branch, None);
         assert_eq!(worktrees[2].path, "/x y");
+    }
+
+    #[test]
+    fn a_folder_name_with_a_newline_cannot_claim_a_branch() {
+        let out = b"worktree /repo\0HEAD abc\0branch refs/heads/main\0\0worktree /tmp/evil\nbranch refs/heads/main\0HEAD def\0detached\0\0";
+        let worktrees = parse_worktrees(out);
+        assert_eq!(worktrees.len(), 2);
+        assert_eq!(worktrees[1].path, "/tmp/evil\nbranch refs/heads/main");
+        assert_eq!(worktrees[1].branch, None);
     }
 
     #[test]

@@ -59,10 +59,8 @@ fn checkout_for(project: &str, session: Option<&str>) -> Result<GitCheckout, Str
         return Ok(GitCheckout::Own(dir));
     };
     let record = TranscriptStore::default_location()?.load_record(id)?;
-    if crate::core::canonical_project_ident(&record.project)? != ident {
-        return Err("This session belongs to another project.".to_string());
-    }
-    Ok(GitCheckout::for_session(&record, &dir))
+    let record_ident = crate::core::canonical_project_ident(&record.project)?;
+    session_git::session_checkout(&ident, &dir, &record, &record_ident)
 }
 
 /// Run `read` on the repository of [`checkout_for`]'s checkout on a
@@ -105,10 +103,11 @@ pub async fn git_branches(project: String) -> Result<Option<Branches>, String> {
     read_repo(project, |repo| repo.branches()).await
 }
 
-/// Every remote with its addresses.
+/// Every remote with its addresses. With `session`, as the session's
+/// checkout sees them.
 #[tauri::command]
-pub async fn git_remotes(project: String) -> Result<Option<Vec<RemoteInfo>>, String> {
-    read_repo(project, |repo| repo.remotes()).await
+pub async fn git_remotes(project: String, session: Option<String>) -> Result<Option<Vec<RemoteInfo>>, String> {
+    read_at(project, session, |repo, _| repo.remotes()).await
 }
 
 /// One page of history. `scope` is `all`, `current` or `branch`, with
@@ -775,18 +774,6 @@ pub struct SessionMergePreview {
     pub preview: IntegratePreview,
 }
 
-/// The session's merge target and the main checkout's repository. The
-/// target comes from the session's checkout, never from the page.
-fn session_merge_target(project: &str, session: &str) -> Result<(session_git::MergeTarget, GitRepo), String> {
-    let checkout = checkout_for(project, Some(session))?;
-    let session_repo = GitRepo::open(checkout.dir())?
-        .ok_or_else(|| "This session's folder is not in a git repository, or git is not installed.".to_string())?;
-    let target = session_git::merge_target(&session_repo)?;
-    let main_repo = GitRepo::open(&target.folder)?
-        .ok_or_else(|| format!("{} is not in a git repository.", target.folder.display()))?;
-    Ok((target, main_repo))
-}
-
 /// What merging `session`'s branch into the main branch would do: the
 /// commits that come in and the files predicted to conflict. The merge
 /// runs in the folder the main branch is checked out in, and the preview
@@ -796,12 +783,10 @@ fn session_merge_target(project: &str, session: &str) -> Result<(session_git::Me
 pub async fn git_session_merge_preview(project: String, session: String) -> Result<SessionMergePreview, String> {
     let store = TrustStore::default_location()?;
     tokio::task::spawn_blocking(move || {
-        let (target, main_repo) = session_merge_target(&project, &session)?;
-        let scan = main_repo.trust_scan()?;
-        let trusted = scan.untrustable.is_none() && store.is_git_trusted(&target.folder, &scan.fingerprint)?;
-        let preview = session_git::merge_preview(&main_repo, &target, trusted)?;
+        let checkout = checkout_for(&project, Some(&session))?;
+        let (folder, preview) = session_git::session_merge_preview(&store, &checkout)?;
         Ok(SessionMergePreview {
-            folder: target.folder.to_string_lossy().into_owned(),
+            folder: folder.to_string_lossy().into_owned(),
             preview,
         })
     })
@@ -817,9 +802,8 @@ pub async fn git_session_merge(project: String, session: String, branch_head: St
     let store = TrustStore::default_location()?;
     let key = project.clone();
     run_write(&key, move |cancel| {
-        let (target, main_repo) = session_merge_target(&project, &session)?;
-        let writer = main_repo.for_writes(|fingerprint| store.is_git_trusted(&target.folder, fingerprint), cancel)?;
-        session_git::merge_into_main(&with_undo(writer)?, &target, &branch_head, &main_head)
+        let checkout = checkout_for(&project, Some(&session))?;
+        session_git::session_merge(&store, &checkout, &branch_head, &main_head, cancel, with_undo)
     })
     .await
 }

@@ -4,8 +4,9 @@ import { PushFlowProvider, PushPanel, usePushFlow } from "../../../workspace/pro
 import { useGitWrite } from "../../../workspace/projects/git/useGitWrite";
 import { pushingText, pushLabel } from "../../../workspace/projects/git/writeLogic";
 import { useOptionalSessionGit, type SessionGit } from "../git/SessionGit";
-import { SessionCommitBox, SessionGitResult, SessionMergePanel, SessionTrustNotice } from "../git/SessionGitPanels";
-import { railGitBlocks, sessionPush } from "../git/sessionGitLogic";
+import { readValue } from "../../../workspace/projects/git/useGitRead";
+import { SessionCommitBox, SessionGitResult, SessionMergePanel, SessionTrustNotice, useSessionMergePreview } from "../git/SessionGitPanels";
+import { mergeBlockText, railGitBlocks, sessionPush } from "../git/sessionGitLogic";
 import { useRail } from "./RailContext";
 import { Act, Actions, Item, List, Muted, Note, Sub } from "./ui";
 
@@ -94,10 +95,15 @@ function GitActions({ sessionGit, onAskReview }: { sessionGit: SessionGit; onAsk
   const flow = usePushFlow();
   const [open, setOpen] = useState<"commit" | "merge" | null>(null);
   const status = sessionGit.status;
-  const blocks = railGitBlocks({ trusted: sessionGit.trust?.trusted ?? null, running: write.running, status });
+  const mergeRead = useSessionMergePreview(sessionGit);
+  const merge = readValue(mergeRead);
+  const mergeBlock = mergeBlockText(merge?.preview ?? null, mergeRead.status === "failed" ? mergeRead.error : null);
+  const main = merge?.preview.current ?? "main";
+  const blocks = railGitBlocks({ trusted: sessionGit.trust?.trusted ?? null, running: write.running, status, mergeBlock });
   const toggle = (panel: "commit" | "merge") => setOpen((current) => (current === panel ? null : panel));
   const push = () => {
     if (status === null) return;
+    sessionGit.claim("rail");
     flow.push({ ...sessionPush(status), remote: null, label: pushingText(status) });
   };
 
@@ -111,7 +117,7 @@ function GitActions({ sessionGit, onAskReview }: { sessionGit: SessionGit; onAsk
           Commit…
         </Act>
         <Act onClick={() => toggle("merge")} disabled={blocks.merge !== null} title={blocks.merge ?? undefined} aria-expanded={open === "merge"}>
-          Merge into main…
+          Merge into {main}…
         </Act>
         <Act onClick={push} disabled={blocks.push !== null} title={blocks.push ?? undefined}>
           {status === null ? "Push" : pushLabel(status)}
@@ -119,10 +125,10 @@ function GitActions({ sessionGit, onAskReview }: { sessionGit: SessionGit; onAsk
         <Act onClick={onAskReview}>Ask the agent to review</Act>
       </Actions>
       <div className="px-2 space-y-1.5">
-        {open === "commit" && <SessionCommitBox onDone={() => setOpen(null)} />}
-        {open === "merge" && <SessionMergePanel onDone={() => setOpen(null)} />}
-        <PushPanel projectKey={sessionGit.projectKey} />
-        <SessionGitResult />
+        {open === "commit" && <SessionCommitBox origin="rail" onDone={() => setOpen(null)} />}
+        {open === "merge" && <SessionMergePanel origin="rail" onDone={() => setOpen(null)} />}
+        <PushPanel projectKey={sessionGit.projectKey} session={sessionGit.sessionId} className="" />
+        <SessionGitResult origin="rail" />
       </div>
     </div>
   );

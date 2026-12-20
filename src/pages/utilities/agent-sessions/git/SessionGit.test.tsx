@@ -4,7 +4,7 @@
  * off, both behave exactly as before.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs, type InvokeRoute } from "../../../../test/tauriMock";
 import { refreshPlugins } from "../../../../plugins/usePlugin";
 import { EMPTY_SESSION, type SessionSummary, type SessionView } from "../../../../lib/agentSessions";
@@ -13,6 +13,7 @@ import SessionPanel from "../SessionPanel";
 import { GitPanel } from "../rail/GitPanel";
 import { DIRECTORY, PROJECT_KEY, railRoutes, renderInRail, SESSION_ID } from "../rail/railFixtures";
 import { SessionGitProvider } from "./SessionGit";
+import { SessionGitResult } from "./SessionGitPanels";
 
 const WORKTREE = "/work/app/.automatic/worktrees/s1";
 
@@ -95,6 +96,7 @@ async function backend(on: boolean, over: Record<string, InvokeRoute> = {}) {
       git_status: sessionStatus(),
       git_trust: trustReply({ trusted: true, folderTrusted: true }),
       git_remotes: [],
+      git_session_merge_preview: mergePreview(),
       ...over,
     }),
   );
@@ -132,6 +134,8 @@ function renderPanel(onSend: (text: string, files: string[]) => Promise<boolean>
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {
+  // Unmount first, so no read starts after the backend mock is reset.
+  cleanup();
   resetInvokeMock();
   localStorage.clear();
 });
@@ -240,7 +244,7 @@ describe("Next Step bar with the Git plugin on", () => {
     renderPanel();
     fireEvent.click(await screen.findByRole("button", { name: "Commit" }));
     const box = await screen.findByRole("region", { name: "Commit this session's changes" });
-    expect(await within(box).findByRole("region", { name: "Folder trust" })).toHaveTextContent("This folder is not trusted, so this session's checkout is read-only.");
+    expect(await within(box).findByRole("region", { name: "Folder trust" })).toHaveTextContent("This folder is not trusted, so this session's folder is read-only.");
     expect(within(box).getByRole("textbox", { name: "Commit message" })).toBeDisabled();
     expect(within(box).getByRole("checkbox", { name: "Stage src/lib.rs" })).toBeDisabled();
   });
@@ -265,6 +269,22 @@ describe("Next Step bar with the Git plugin on", () => {
       expect(calls("git_session_merge")[0]).toEqual({ project: PROJECT_KEY, session: SESSION_ID, branchHead: H2, mainHead: H1 }),
     );
     expect(await screen.findByText("Merged into main.")).toBeInTheDocument();
+  });
+
+  it("merges with the main checkout's trust while the session's own folder is not trusted", async () => {
+    await backend(true, {
+      agent_session_next_step: unmerged,
+      git_trust: trustReply(),
+      git_session_merge: { kind: "done", operation: "merge", branch: "main", before: H1, after: H2, notUndoable: null },
+    });
+    renderPanel();
+    fireEvent.click(await screen.findByRole("button", { name: "Merge to main" }));
+    const panel = await screen.findByRole("region", { name: "Merge to main" });
+    const merge = await within(panel).findByRole("button", { name: "Merge into main" });
+    expect(within(panel).queryByRole("region", { name: "Folder trust" })).toBeNull();
+    expect(merge).toBeEnabled();
+    fireEvent.click(merge);
+    await waitFor(() => expect(calls("git_session_merge")).toHaveLength(1));
   });
 
   it("refuses the merge with the reason and keeps Ask the agent instead", async () => {
@@ -327,10 +347,23 @@ describe("rail Git panel with the Git plugin on", () => {
     line_stats: true,
   };
 
-  function renderRail(onOpenGitArea = vi.fn()) {
+  function renderRail(over: { onOpenGitArea?: () => void; onChanged?: () => void; beforeSession?: string[] | null } = {}) {
+    const onOpenGitArea = over.onOpenGitArea ?? vi.fn();
     renderInRail(
-      <SessionGitProvider enabled projectKey={PROJECT_KEY} sessionId={SESSION_ID} turnActive={false} openGitArea={onOpenGitArea} onChanged={() => {}}>
+      <SessionGitProvider
+        enabled
+        projectKey={PROJECT_KEY}
+        sessionId={SESSION_ID}
+        turnActive={false}
+        beforeSession={over.beforeSession ?? null}
+        openGitArea={onOpenGitArea}
+        onChanged={over.onChanged ?? (() => {})}
+      >
         <GitPanel />
+        {/* Where the Next Step bar shows its results. */}
+        <section aria-label="Bar results">
+          <SessionGitResult origin="bar" />
+        </section>
       </SessionGitProvider>,
       { branch: "session/s1", folder: WORKTREE },
     );
@@ -342,40 +375,98 @@ describe("rail Git panel with the Git plugin on", () => {
     renderRail();
     const commit = await screen.findByRole("button", { name: "Commit…" });
     await waitFor(() => expect(commit).toBeEnabled());
-    expect(screen.getByRole("button", { name: "Merge into main…" })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Merge into main…" })).toBeEnabled());
     expect(screen.getByRole("button", { name: "Ask the agent to review" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Push" }));
     await waitFor(() =>
       expect(calls("git_push")[0]).toEqual({ project: PROJECT_KEY, session: SESSION_ID, branch: "session/s1", remote: null, track: true, expected: null }),
     );
+    // The result shows once, in the rail where the push started.
+    expect(await screen.findAllByRole("status")).toHaveLength(1);
+    expect(screen.getByRole("region", { name: "Bar results" })).toBeEmptyDOMElement();
     fireEvent.click(commit);
     expect(await screen.findByRole("region", { name: "Commit this session's changes" })).toBeInTheDocument();
   });
 
-  it("turns the git buttons off, with the reason, while the folder is not trusted", async () => {
+  it("turns Commit and Push off, with the reason, while the folder is not trusted", async () => {
     await backend(true, { agent_session_worktree_git_activity: activity, git_trust: trustReply() });
     renderRail();
-    expect(await screen.findByRole("region", { name: "Folder trust" })).toBeInTheDocument();
-    for (const name of ["Commit…", "Merge into main…", "Push"]) {
+    expect(await screen.findByRole("region", { name: "Folder trust" })).toHaveTextContent("so this session's folder is read-only.");
+    for (const name of ["Commit…", "Push"]) {
       const button = screen.getByRole("button", { name });
       expect(button).toBeDisabled();
       expect(button).toHaveAttribute("title", "Trust this folder to use git actions");
     }
+    // Merge runs in main's folder, with that folder's own trust.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Merge into main…" })).toBeEnabled());
     expect(screen.getByRole("button", { name: "Ask the agent to review" })).toBeEnabled();
   });
 
-  it("says there is nothing to commit, and refuses a push to a local-folder remote", async () => {
+  it("names the real main branch and turns Merge off when there is nothing to merge", async () => {
     await backend(true, {
       agent_session_worktree_git_activity: activity,
-      git_status: sessionStatus({ staged: [], unstaged: [], untracked: [], pushBlock: { kind: "localFolder" } }),
+      git_session_merge_preview: mergePreview({ current: "trunk", total: 0, commits: [] }),
     });
     renderRail();
+    const merge = await screen.findByRole("button", { name: "Merge into trunk…" });
+    expect(merge).toBeDisabled();
+    expect(merge).toHaveAttribute("title", "Nothing to merge into trunk");
+  });
+
+  it("turns Merge off with the reason for a session on main itself", async () => {
+    await backend(true, {
+      agent_session_worktree_git_activity: activity,
+      git_session_merge_preview: () => Promise.reject(new Error("This session works on main itself, so there is nothing to merge.")),
+    });
+    renderRail();
+    const merge = await screen.findByRole("button", { name: "Merge into main…" });
+    await waitFor(() => expect(merge).toHaveAttribute("title", "This session works on main itself, so there is nothing to merge."));
+    expect(merge).toBeDisabled();
+  });
+
+  it("marks files from before the session and does not stage them", async () => {
+    await backend(true, { agent_session_worktree_git_activity: activity, git_stage: null });
+    renderRail({ beforeSession: ["notes.txt"] });
     const commit = await screen.findByRole("button", { name: "Commit…" });
-    await waitFor(() => expect(commit).toHaveAttribute("title", "Nothing to commit"));
-    expect(commit).toBeDisabled();
-    const push = screen.getByRole("button", { name: "Push" });
-    expect(push).toBeDisabled();
-    expect(push).toHaveAttribute("title", "This remote is a folder on this computer. Push to it from the Terminal.");
+    await waitFor(() => expect(commit).toBeEnabled());
+    fireEvent.click(commit);
+    const box = await screen.findByRole("region", { name: "Commit this session's changes" });
+    expect(await within(box).findByText("from before")).toBeInTheDocument();
+    fireEvent.click(within(box).getByRole("button", { name: "Stage this session's files (1)" }));
+    await waitFor(() => expect(calls("git_stage")[0]).toEqual({ project: PROJECT_KEY, session: SESSION_ID, paths: ["src/lib.rs"] }));
+  });
+
+  it("names every file when it does not know which are from before the session", async () => {
+    await backend(true, { agent_session_worktree_git_activity: activity });
+    renderRail({ beforeSession: null });
+    const commit = await screen.findByRole("button", { name: "Commit…" });
+    await waitFor(() => expect(commit).toBeEnabled());
+    fireEvent.click(commit);
+    const box = await screen.findByRole("region", { name: "Commit this session's changes" });
+    expect(await within(box).findByRole("button", { name: "Stage all (2)" })).toBeInTheDocument();
+  });
+
+  it("reads the remotes of the session's folder when a push asks which remote", async () => {
+    await backend(true, { agent_session_worktree_git_activity: activity, git_push: { kind: "chooseRemote", remotes: ["a", "b"] } });
+    renderRail();
+    const push = await screen.findByRole("button", { name: "Push" });
+    await waitFor(() => expect(push).toBeEnabled());
+    fireEvent.click(push);
+    expect(await screen.findByRole("alertdialog", { name: "Choose a remote" })).toBeInTheDocument();
+    await waitFor(() => expect(calls("git_remotes")[0]).toEqual({ project: PROJECT_KEY, session: SESSION_ID }));
+  });
+
+  it("reads the session's git state, the rail and the next step again after an action", async () => {
+    await backend(true, { agent_session_worktree_git_activity: activity, git_push: { kind: "pushed", remote: "origin", target: "session/s1", setUpstream: true } });
+    const onChanged = vi.fn();
+    renderRail({ onChanged });
+    const push = await screen.findByRole("button", { name: "Push" });
+    await waitFor(() => expect(push).toBeEnabled());
+    const before = { status: calls("git_status").length, rail: calls("agent_session_worktree_git_activity").length };
+    fireEvent.click(push);
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    await waitFor(() => expect(calls("git_status").length).toBeGreaterThan(before.status));
+    await waitFor(() => expect(calls("agent_session_worktree_git_activity").length).toBeGreaterThan(before.rail));
   });
 
   it("turns the git buttons off while a git action runs", async () => {
@@ -390,6 +481,7 @@ describe("rail Git panel with the Git plugin on", () => {
     fireEvent.click(push);
     await waitFor(() => expect(screen.getByRole("button", { name: "Commit…" })).toBeDisabled());
     expect(screen.getByRole("button", { name: "Commit…" })).toHaveAttribute("title", 'Wait for "Pushing session/s1" to finish');
+    expect(screen.getByRole("button", { name: "Merge into main…" })).toBeDisabled();
     finish({ kind: "pushed", remote: "origin", target: "session/s1", setUpstream: true });
     await waitFor(() => expect(screen.getByRole("button", { name: "Commit…" })).toBeEnabled());
   });

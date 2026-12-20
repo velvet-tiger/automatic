@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseGitStatus, type GitStatus } from "../../../workspace/projects/git/gitTypes";
 import { statusReply } from "../../../workspace/projects/git/fixtures";
 import { directGitApplies, nextStepActions, withDirectGit, type NextStep } from "../nextStep";
-import { commitFiles, railGitBlocks, sessionFilesToStage, sessionPush } from "./sessionGitLogic";
+import { commitFiles, mergeBlockText, railGitBlocks, sessionFilesToStage, sessionPush } from "./sessionGitLogic";
 
 function status(over: Record<string, unknown> = {}): GitStatus {
   const parsed = parseGitStatus(statusReply(over));
@@ -83,32 +83,49 @@ describe("commitFiles", () => {
 describe("railGitBlocks", () => {
   const clean = status({ staged: [], unstaged: [], untracked: [] });
 
-  it("turns every git button off with the reason while the folder is not trusted", () => {
-    expect(railGitBlocks({ trusted: false, running: null, status: status() })).toEqual({
+  it("turns Commit and Push off with the reason while the folder is not trusted, but not Merge", () => {
+    expect(railGitBlocks({ trusted: false, running: null, status: status(), mergeBlock: null })).toEqual({
       commit: "Trust this folder to use git actions",
-      merge: "Trust this folder to use git actions",
+      merge: null,
       push: "Trust this folder to use git actions",
     });
   });
 
   it("turns every git button off while a git action runs", () => {
-    const blocks = railGitBlocks({ trusted: true, running: "Committing", status: status() });
+    const blocks = railGitBlocks({ trusted: true, running: "Committing", status: status(), mergeBlock: null });
     expect(blocks.commit).toBe('Wait for "Committing" to finish');
+    expect(blocks.merge).toBe('Wait for "Committing" to finish');
     expect(blocks.push).toBe('Wait for "Committing" to finish');
   });
 
   it("says when there is nothing to commit", () => {
-    expect(railGitBlocks({ trusted: true, running: null, status: clean })).toEqual({ commit: "Nothing to commit", merge: null, push: null });
+    expect(railGitBlocks({ trusted: true, running: null, status: clean, mergeBlock: null })).toEqual({ commit: "Nothing to commit", merge: null, push: null });
   });
 
   it("refuses a push to a local-folder remote", () => {
-    const blocks = railGitBlocks({ trusted: true, running: null, status: status({ pushBlock: { kind: "localFolder" } }) });
+    const blocks = railGitBlocks({ trusted: true, running: null, status: status({ pushBlock: { kind: "localFolder" } }), mergeBlock: null });
     expect(blocks.push).toBe("This remote is a folder on this computer. Push to it from the Terminal.");
     expect(blocks.commit).toBeNull();
   });
 
-  it("waits for the status before it allows anything", () => {
-    expect(railGitBlocks({ trusted: null, running: null, status: null }).commit).toBe("Reading the repository");
+  it("takes Merge's reason from its preview", () => {
+    expect(railGitBlocks({ trusted: true, running: null, status: status(), mergeBlock: "Nothing to merge into main" }).merge).toBe("Nothing to merge into main");
+  });
+
+  it("waits for the status before it allows Commit or Push", () => {
+    expect(railGitBlocks({ trusted: null, running: null, status: null, mergeBlock: null }).commit).toBe("Reading the repository");
+  });
+});
+
+describe("mergeBlockText", () => {
+  it("names the reason Merge to main cannot run", () => {
+    expect(mergeBlockText(null, "This session works on main itself, so there is nothing to merge.")).toBe(
+      "This session works on main itself, so there is nothing to merge.",
+    );
+    expect(mergeBlockText(null, null)).toBe("Reading what the merge would do");
+    expect(mergeBlockText({ total: 0, current: "trunk", blocked: null }, null)).toBe("Nothing to merge into trunk");
+    expect(mergeBlockText({ total: 2, current: "main", blocked: "not trusted" }, null)).toBe("not trusted");
+    expect(mergeBlockText({ total: 2, current: "main", blocked: null }, null)).toBeNull();
   });
 });
 

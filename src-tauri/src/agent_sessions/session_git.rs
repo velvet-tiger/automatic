@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use crate::agent_sessions::transcript::SessionRecord;
 use crate::agent_sessions::trust::TrustStore;
 use crate::core::git_ops::write::integrate::{IntegrateAction, IntegrateOutcome, IntegratePreview};
-use crate::core::git_ops::write::WriteRepo;
+use crate::core::git_ops::write::{CancelFlag, WriteRepo};
 use crate::core::git_ops::GitRepo;
 
 /// The checkout a git command acts on, and whose trust it needs.
@@ -46,6 +46,14 @@ impl GitCheckout {
             }
         } else {
             Self::Own(project.to_path_buf())
+        }
+    }
+
+    /// The project's folder, whose repository every checkout here belongs to.
+    pub fn project_dir(&self) -> &Path {
+        match self {
+            Self::Own(dir) => dir,
+            Self::SessionWorktree { project, .. } => project,
         }
     }
 
@@ -76,6 +84,17 @@ impl GitCheckout {
             }
         }
     }
+}
+
+/// The checkout a saved session's direct git actions use, for a command
+/// about the project `project_ident` whose folder is `project_dir`.
+/// `record_ident` is the record's own project, made canonical the same
+/// way. Refused when the session belongs to another project.
+pub fn session_checkout(project_ident: &str, project_dir: &Path, record: &SessionRecord, record_ident: &str) -> Result<GitCheckout, String> {
+    if record_ident != project_ident {
+        return Err("This session belongs to another project.".to_string());
+    }
+    Ok(GitCheckout::for_session(record, project_dir))
 }
 
 /// Whether `worktree` is a linked worktree of the repository whose main
@@ -133,6 +152,60 @@ pub fn merge_target(session: &GitRepo) -> Result<MergeTarget, String> {
         main,
         folder: PathBuf::from(folder),
     })
+}
+
+/// Refuse a merge target whose folder is not part of the project's
+/// repository: the project folder itself, or a linked worktree sharing its
+/// common git folder. The folder comes from `git worktree list`, which a
+/// downloaded repository can fill with records of its own.
+pub fn check_merge_folder(target: &MergeTarget, project_dir: &Path) -> Result<(), String> {
+    let canonical = |p: &Path| std::fs::canonicalize(p).map_err(|e| format!("Could not find {}: {}", p.display(), e));
+    if canonical(&target.folder)? == canonical(project_dir)? || shares_repository(&target.folder, project_dir)? {
+        return Ok(());
+    }
+    Err(format!(
+        "{} is checked out in {}, which is not part of this project's repository. Ask the agent instead.",
+        target.main,
+        target.folder.display()
+    ))
+}
+
+/// The session's merge target, checked to be in the project's repository,
+/// and the main checkout's repository.
+fn resolve_merge(checkout: &GitCheckout) -> Result<(MergeTarget, GitRepo), String> {
+    let session_repo = GitRepo::open(checkout.dir())?
+        .ok_or_else(|| "This session's folder is not in a git repository, or git is not installed.".to_string())?;
+    let target = merge_target(&session_repo)?;
+    check_merge_folder(&target, checkout.project_dir())?;
+    let main_repo = GitRepo::open(&target.folder)?
+        .ok_or_else(|| format!("{} is not in a git repository.", target.folder.display()))?;
+    Ok((target, main_repo))
+}
+
+/// What "Merge to main" from the session in `checkout` would do, and the
+/// folder it runs in. The main checkout needs its own git trust in `store`.
+pub fn session_merge_preview(store: &TrustStore, checkout: &GitCheckout) -> Result<(PathBuf, IntegratePreview), String> {
+    let (target, main_repo) = resolve_merge(checkout)?;
+    let scan = main_repo.trust_scan()?;
+    let trusted = scan.untrustable.is_none() && store.is_git_trusted(&target.folder, &scan.fingerprint)?;
+    let preview = merge_preview(&main_repo, &target, trusted)?;
+    Ok((target.folder, preview))
+}
+
+/// Run "Merge to main" for the session in `checkout`, on exactly the
+/// commits the preview showed. The main checkout needs its own git trust
+/// in `store`; `prepare` readies the writer, such as with an undo log.
+pub fn session_merge(
+    store: &TrustStore,
+    checkout: &GitCheckout,
+    branch_head: &str,
+    main_head: &str,
+    cancel: CancelFlag,
+    prepare: impl for<'a> FnOnce(WriteRepo<'a>) -> Result<WriteRepo<'a>, String>,
+) -> Result<IntegrateOutcome, String> {
+    let (target, main_repo) = resolve_merge(checkout)?;
+    let writer = main_repo.for_writes(|fingerprint| store.is_git_trusted(&target.folder, fingerprint), cancel)?;
+    merge_into_main(&prepare(writer)?, &target, branch_head, main_head)
 }
 
 /// Why the main checkout `main_repo` cannot take the merge of `target`,
@@ -195,7 +268,6 @@ mod tests {
     use super::*;
     use crate::agent_sessions::trust::settings_fingerprint;
     use crate::core::git_guard::git_available;
-    use crate::core::git_ops::write::CancelFlag;
     use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) -> String {
@@ -440,6 +512,89 @@ mod tests {
         git(&f.project, &["switch", "-q", "-c", "other"]);
         let err = merge_target(&open(&f.worktree)).unwrap_err();
         assert!(err.contains("main is not checked out in any folder"), "{err}");
+    }
+
+    fn ready(w: WriteRepo<'_>) -> Result<WriteRepo<'_>, String> {
+        Ok(w)
+    }
+
+    #[test]
+    fn session_merge_needs_the_main_checkouts_own_trust() {
+        if !git_available() {
+            return;
+        }
+        let f = fixture();
+        commit_in_worktree(&f);
+        let checkout = session_worktree(&f);
+        let (folder, preview) = session_merge_preview(&f.store, &checkout).unwrap();
+        assert_eq!(std::fs::canonicalize(folder).unwrap(), f.project);
+        assert!(preview.blocked.as_deref().unwrap_or("").contains("is not trusted for git actions"));
+        // Trusting the worktree alone does not let it write in main's folder.
+        trust(&f.store, &f.worktree);
+        let err = session_merge(&f.store, &checkout, &preview.branch_head, &preview.current_head, CancelFlag::default(), ready).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(git(&f.project, &["log", "-1", "--format=%s", "main"]), "first");
+
+        trust(&f.store, &f.project);
+        let (_, preview) = session_merge_preview(&f.store, &checkout).unwrap();
+        assert_eq!(preview.blocked, None);
+        let outcome = session_merge(&f.store, &checkout, &preview.branch_head, &preview.current_head, CancelFlag::default(), ready).unwrap();
+        assert!(matches!(outcome, IntegrateOutcome::Done { .. }), "{outcome:?}");
+        assert_eq!(git(&f.project, &["log", "-1", "--format=%s", "main"]), "add b");
+    }
+
+    #[test]
+    fn merge_to_main_refuses_a_main_checkout_outside_the_project_repository() {
+        if !git_available() {
+            return;
+        }
+        let f = fixture();
+        commit_in_worktree(&f);
+        // Another repository on main, named by a planted worktree record.
+        let base = f.project.parent().unwrap().to_path_buf();
+        let elsewhere = base.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        git(&elsewhere, &["init", "-q", "-b", "main"]);
+        git(&elsewhere, &["-c", "user.name=T", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "--no-verify", "-m", "x"]);
+        let admin = f.project.join(".git").join("worktrees").join("planted");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::write(admin.join("gitdir"), format!("{}\n", elsewhere.join(".git").display())).unwrap();
+        std::fs::write(admin.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+        git(&f.project, &["switch", "-q", "-c", "other"]);
+        let target = merge_target(&open(&f.worktree)).unwrap();
+        assert_eq!(std::fs::canonicalize(&target.folder).unwrap(), std::fs::canonicalize(&elsewhere).unwrap());
+        let err = check_merge_folder(&target, &f.project).unwrap_err();
+        assert!(err.contains("not part of this project's repository"), "{err}");
+        trust(&f.store, &elsewhere);
+        let err = session_merge_preview(&f.store, &session_worktree(&f)).unwrap_err();
+        assert!(err.contains("not part of this project's repository"), "{err}");
+    }
+
+    #[test]
+    fn a_session_checkout_comes_from_its_record_and_its_own_project() {
+        let mut record = SessionRecord::new(
+            "00000000-0000-4000-8000-000000000000",
+            crate::agent_sessions::AgentKind::Claude,
+            "demo",
+            "/work/app/.automatic/worktrees/s1",
+            &Default::default(),
+            Default::default(),
+            "2026-12-11T00:00:00Z",
+        );
+        let project = Path::new("/work/app");
+        // No worktree: the project folder.
+        assert_eq!(session_checkout("demo", project, &record, "demo").unwrap(), GitCheckout::Own(project.to_path_buf()));
+        record.worktree_branch = Some("session/s1".into());
+        assert_eq!(
+            session_checkout("demo", project, &record, "demo").unwrap(),
+            GitCheckout::SessionWorktree {
+                worktree: PathBuf::from("/work/app/.automatic/worktrees/s1"),
+                project: project.to_path_buf(),
+            }
+        );
+        let err = session_checkout("other", project, &record, "demo").unwrap_err();
+        assert!(err.contains("another project"), "{err}");
     }
 
     #[test]

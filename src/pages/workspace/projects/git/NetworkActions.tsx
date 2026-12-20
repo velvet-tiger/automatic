@@ -85,11 +85,12 @@ const PLAIN_BUTTON = "h-6 px-2 rounded-md border border-border-strong/50 text-[1
  * what the remote has. The remote list leaves out every remote Automatic
  * will not push to, as the Tags tab does.
  */
-export function PushPanel({ projectKey }: { projectKey: string }) {
+export function PushPanel({ projectKey, session, className = "mx-4 mt-3" }: { projectKey: string; session?: string; className?: string }) {
   const flow = usePushFlow();
   const { step, setStep } = flow;
   const choosing = step?.kind === "choose";
-  const read = useGitRead(choosing ? "git_remotes" : null, { project: projectKey }, parseRemotes, projectKey);
+  const args = session === undefined ? { project: projectKey } : { project: projectKey, session };
+  const read = useGitRead(choosing ? "git_remotes" : null, args, parseRemotes, `${projectKey}\n${session ?? ""}`);
   const known = readValue(read);
   if (step === null) return null;
   if (step.kind === "choose") {
@@ -100,7 +101,7 @@ export function PushPanel({ projectKey }: { projectKey: string }) {
     const left = step.remotes.filter((name) => !pushable.includes(name));
     const remote = pushable.includes(step.remote) ? step.remote : (pushable[0] ?? "");
     return (
-      <div role="alertdialog" aria-label="Choose a remote" className="mx-4 mt-3 space-y-2 rounded-lg border border-border-strong/40 bg-bg-sidebar px-3 py-2 text-[12px]">
+      <div role="alertdialog" aria-label="Choose a remote" className={`${className} space-y-2 rounded-lg border border-border-strong/40 bg-bg-sidebar px-3 py-2 text-[12px]`}>
         <p className="text-text-base">
           This repository has more than one remote and none is the default. Which one should <span className="font-mono">{branch}</span> go to? It will track the branch there.
         </p>
@@ -126,7 +127,7 @@ export function PushPanel({ projectKey }: { projectKey: string }) {
   const where = `${outcome.remote}/${outcome.target}`;
   const more = outcome.total - outcome.commits.length;
   return (
-    <div role="alertdialog" aria-label="Push refused" className="mx-4 mt-3 space-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base">
+    <div role="alertdialog" aria-label="Push refused" className={`${className} space-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base`}>
       <p>
         <b>The push was refused.</b> <span className="font-mono">{where}</span> has {commitsText(outcome.total)} that this branch does not have. Pull them first, or push anyway to replace them.
       </p>

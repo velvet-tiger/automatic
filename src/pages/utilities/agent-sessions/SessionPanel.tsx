@@ -338,10 +338,14 @@ export default function SessionPanel({
   const gitChanged = useCallback(() => setGitVersion((v) => v + 1), []);
   const nextStep = useNextStep(session.id, nextStepWanted, gitVersion);
   const stepActions = nextStep && nextStepWanted && !nextStepHidden ? nextStepActions(nextStep) : null;
-  const nextActions =
-    stepActions && nextStep && directGit && directGitApplies(nextStep, Boolean(session.worktreeBranch))
-      ? withDirectGit(stepActions)
-      : stepActions;
+  const stepInGitFolder = nextStep !== null && directGitApplies(nextStep, Boolean(session.worktreeBranch));
+  const nextActions = stepActions && stepInGitFolder && directGit ? withDirectGit(stepActions) : stepActions;
+  // The files from before the session, kept from the last read for the
+  // rail's commit box, which shows between turns too.
+  const [beforeSession, setBeforeSession] = useState<readonly string[] | null>(null);
+  useEffect(() => {
+    if (nextStep !== null && stepInGitFolder) setBeforeSession(nextStep.beforeSessionFiles);
+  }, [nextStep, stepInGitFolder]);
 
   // New content shows only while the user is at the bottom, so reading
   // earlier text is not pulled away. The Next Step bar counts: its git read
@@ -678,6 +682,7 @@ export default function SessionPanel({
         projectKey={session.project}
         sessionId={session.id}
         turnActive={turnRunning}
+        beforeSession={beforeSession}
         openGitArea={onOpenGitArea}
         onChanged={gitChanged}
       >

@@ -50,6 +50,9 @@ use std::sync::OnceLock;
 
 /// The first git that reads `GIT_CONFIG_COUNT`.
 const MIN_VERSION_CONFIG_ENV: GitVersion = GitVersion(2, 31);
+/// The first git with `git worktree list -z`, which keeps a folder name
+/// holding a newline from reading as another line.
+pub(crate) const MIN_VERSION_WORKTREE_LIST_Z: GitVersion = GitVersion(2, 36);
 /// The first git that reads `GIT_NO_LAZY_FETCH`.
 const MIN_VERSION_NO_LAZY_FETCH: GitVersion = GitVersion(2, 44);
 /// The first git with `git config --show-scope`, which [`REPO_CONFIG_ARGS`]
