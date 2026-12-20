@@ -26,6 +26,7 @@ import {
   patchLineKind,
   reviewProject,
   reviewSessionsFor,
+  reviewStepLabel,
   type PatchLineKind,
   type PullScope,
 } from "./logic";
@@ -41,6 +42,7 @@ import {
   type ProjectTag,
   type ReviewEvent,
 } from "./types";
+import { reviewKey } from "./reviewStore";
 import { useReviewWithAgent } from "./useReviewWithAgent";
 
 type Tab = "overview" | "files";
@@ -93,7 +95,9 @@ const primary =
  *
  * Mount one per pull request (key it by `repo#number`), so a review, merge
  * or agent run still going when the user picks another pull request can
- * never report on, or act for, the new one.
+ * never report on, or act for, the new one. An agent run is kept in the
+ * review store, so it shows again when the user comes back to its pull
+ * request.
  */
 export default function PullDetailPane({
   login,
@@ -125,7 +129,7 @@ export default function PullDetailPane({
   const filesError = page?.filesError ?? null;
   const [tab, setTab] = useState<Tab>("overview");
   const [notice, setNotice] = useState<string | null>(null);
-  const agent = useReviewWithAgent(onOpenSession);
+  const agent = useReviewWithAgent(reviewKey(repo, number), onOpenSession);
 
   useEffect(() => {
     void openPull(login, repo, number, fingerprint);
@@ -269,8 +273,8 @@ function HeaderActions({
             onClick={() => void agent.reviewWithAgent(detail, agentProject)}
             title={`Starts an agent session in ${agentProject.name}, in a new worktree`}
           >
-            {agent.busy ? <Loader2 size={12} className="animate-spin" /> : <Bot size={12} />}
-            Review with agent
+            {agent.step ? <Loader2 size={12} className="animate-spin" /> : <Bot size={12} />}
+            {agent.step ? reviewStepLabel(agent.step, detail.number) : "Review with agent"}
           </button>
         )}
         {mergeReady && <MergeButtons detail={detail} merge={mergeReady} />}

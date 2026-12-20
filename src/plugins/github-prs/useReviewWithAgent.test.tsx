@@ -5,13 +5,14 @@ import { loadSessionDefaults, resetSessionDefaultsForTests } from "../../lib/ses
 import { AgentSessionsProvider } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
 import { saveMode, savedMode } from "../../lib/agentSessions";
 import { useReviewWithAgent } from "./useReviewWithAgent";
+import { resetReviewStoreForTests, reviewKey } from "./reviewStore";
 import { detail, TAG } from "./fixtures";
 import { agentSetup } from "../../test/agentSetup";
 
 const untrusted = { folder: "/w/review-pr-1", trusted: false, settings: [], fingerprint: "fp" };
 
 function Harness() {
-  const agent = useReviewWithAgent(vi.fn());
+  const agent = useReviewWithAgent(reviewKey("acme/web", 1), vi.fn());
   return (
     <div>
       <button onClick={() => void agent.reviewWithAgent(detail(1, "First change"), TAG)}>review first</button>
@@ -26,6 +27,7 @@ beforeEach(() => {
   resetInvokeMock();
   localStorage.clear();
   resetSessionDefaultsForTests();
+  resetReviewStoreForTests();
 });
 
 /**

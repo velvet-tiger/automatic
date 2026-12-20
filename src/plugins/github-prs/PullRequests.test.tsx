@@ -8,10 +8,12 @@ import { startsOpen } from "./PullDetailPane";
 import { deferred, detail, inbox, OFFLINE, REJECTED, SIGNED_IN, SIGNED_OUT, summary, TAG } from "./fixtures";
 import { INBOX_STORAGE_KEY, INBOX_STORAGE_VERSION, inboxState, refreshInbox, resetInboxStoreForTests } from "./inboxStore";
 import { pullPage, resetPullPageStoreForTests } from "./pullPageStore";
+import { resetReviewStoreForTests } from "./reviewStore";
 import { InboxPoller } from "./useInboxPoller";
 import { loadPullRequestRefreshRates, resetPullRequestRefreshRatesForTests } from "../../lib/pullRequestRefreshSetting";
 import type { PullScope } from "./logic";
 import type { Inbox, MergeOutcome } from "./types";
+import { agentSetup } from "../../test/agentSetup";
 
 function page(scope?: PullScope, scopeNotice?: { kind: "loading" } | { kind: "error"; message: string }) {
   return (
@@ -33,6 +35,7 @@ beforeEach(() => {
   localStorage.clear();
   resetInboxStoreForTests();
   resetPullPageStoreForTests();
+  resetReviewStoreForTests();
 });
 afterEach(() => vi.useRealTimers());
 
@@ -579,6 +582,91 @@ describe("scoped lists", () => {
     rerender(page({ kind: "keys", keys: new Set() }, { kind: "error", message: "Could not read the projects" }));
     expect(screen.getByText("Could not read the projects")).toBeInTheDocument();
     expect(screen.queryByText("No pull requests match.")).not.toBeInTheDocument();
+  });
+});
+
+describe("Review with agent", () => {
+  const untrusted = { folder: "/web/.automatic/worktrees/review-pr-1", trusted: false, settings: [], fingerprint: "fp" };
+  const worktree = { folder: untrusted.folder, branch: "review/pr-1", warnings: [], trust: untrusted };
+  const worktreeCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "agent_session_create_review_worktree").length;
+
+  /** Route a review of pull request 1 whose worktree call answers `made`, and whose session start answers `started`. */
+  function mockReview(made: Promise<unknown>, started: Promise<unknown> = Promise.resolve("session-1")) {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      read_settings: { agent_sessions_enabled: true },
+      github_inbox: inbox(summary(1, "First change"), summary(2, "Second change")),
+      github_pull_detail: (args: InvokeArgs) => (args?.number === 1 ? detail(1, "First change") : detail(2, "Second change")),
+      github_pull_files: { files: [], truncated: false },
+      agent_session_create_review_worktree: () => made,
+      agent_session_trust_worktree: null,
+      agent_session_list_agents: [agentSetup({ label: "Claude" })],
+      agent_session_models: [],
+      agent_session_start: () => started,
+      agent_session_prompt: "sent",
+      agent_session_list: [],
+      agent_session_transcript: [],
+    });
+  }
+
+  async function openFirst() {
+    fireEvent.click((await screen.findAllByText("First change"))[0]!);
+    await screen.findByRole("heading", { name: "First change" });
+  }
+
+  it("shows the step running, and keeps the run when the user leaves the pull request and comes back", async () => {
+    const made = deferred<unknown>();
+    mockReview(made.promise);
+    await act(() => loadAgentSessionsEnabled());
+    try {
+      renderPage();
+      await openFirst();
+      fireEvent.click(await screen.findByRole("button", { name: /Review with agent/ }));
+      const fetching = await screen.findByRole("button", { name: /Fetching #1 from GitHub…/ });
+      expect(fetching).toBeDisabled();
+
+      // Another pull request unmounts the pane while the fetch runs.
+      fireEvent.click(screen.getAllByText("Second change")[0]!);
+      await screen.findByRole("heading", { name: "Second change" });
+      await act(async () => made.resolve(worktree));
+
+      await openFirst();
+      expect(await screen.findByText("Trust this folder?")).toBeInTheDocument();
+      expect(worktreeCalls()).toBe(1);
+    } finally {
+      resetAgentSessionsEnabledForTests();
+    }
+  });
+
+  it("keeps a waiting trust review when the page is opened again, and reuses the worktree", async () => {
+    const started = deferred<unknown>();
+    mockReview(Promise.resolve(worktree), started.promise);
+    await act(() => loadAgentSessionsEnabled());
+    try {
+      const first = renderPage();
+      await openFirst();
+      fireEvent.click(await screen.findByRole("button", { name: /Review with agent/ }));
+      await screen.findByText("Trust this folder?");
+      // Leaving the page unmounts it.
+      first.unmount();
+
+      renderPage();
+      await openFirst();
+      expect(await screen.findByText("Trust this folder?")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByText("Trust this folder?")).not.toBeInTheDocument();
+
+      // A retry shows the same worktree's trust review without fetching again.
+      fireEvent.click(screen.getByRole("button", { name: /Review with agent/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Trust and start" }));
+      expect(await screen.findByRole("button", { name: /Starting the session…/ })).toBeDisabled();
+      expect(worktreeCalls()).toBe(1);
+      await act(async () => started.resolve("session-1"));
+      await waitFor(() => expect(invokeMock.mock.calls.some(([cmd]) => cmd === "agent_session_prompt")).toBe(true));
+      expect(await screen.findByRole("button", { name: /Review with agent/ })).toBeEnabled();
+    } finally {
+      resetAgentSessionsEnabledForTests();
+    }
   });
 });
 

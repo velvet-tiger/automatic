@@ -4,6 +4,7 @@
  * line classes.
  */
 import { isArchivedSession, type SessionSummary } from "../../lib/agentSessions";
+import type { ReviewStep } from "./reviewStore";
 import type { InboxReason, MergeMethod, ProjectTag, PullDetail, PullSummary } from "./types";
 
 /** Reason chips, in display order. */
@@ -190,6 +191,14 @@ export function reviewTitle(pull: Pick<PullSummary, "number" | "title">): string
   const full = `Review #${Math.trunc(pull.number)}: ${clean}`.trim();
   const chars = Array.from(full);
   return chars.length <= SESSION_TITLE_CHARS ? full : `${chars.slice(0, SESSION_TITLE_CHARS - 1).join("")}…`;
+}
+
+/**
+ * What the Review with agent button says while a step of the review of
+ * pull request `number` runs.
+ */
+export function reviewStepLabel(step: ReviewStep, number: number): string {
+  return step === "fetching" ? `Fetching #${Math.trunc(number)} from GitHub…` : "Starting the session…";
 }
 
 /**
