@@ -19,17 +19,28 @@ export const HISTORY_PAGE = 200;
  */
 export const REFRESH_INTERVAL_MS = 30_000;
 
-/** The area's tabs, in order. */
+/** The area's tabs, in their usual order. */
 export type GitTab = "changes" | "branches" | "remotes" | "history" | "stashes" | "tags" | "tools";
 export const GIT_TABS: readonly { id: GitTab; label: string }[] = [
   { id: "changes", label: "Changes" },
+  { id: "history", label: "History" },
   { id: "branches", label: "Branches" },
   { id: "remotes", label: "Remotes" },
-  { id: "history", label: "History" },
   { id: "stashes", label: "Stashes" },
   { id: "tags", label: "Tags" },
   { id: "tools", label: "Tools" },
 ];
+
+/**
+ * The tabs in the order the tab bar shows them. With nothing to commit,
+ * History comes first, since Changes has nothing in it.
+ */
+export function orderedGitTabs(changes: number): readonly { id: GitTab; label: string }[] {
+  if (changes > 0) return GIT_TABS;
+  const history = GIT_TABS.filter((t) => t.id === "history");
+  const changesTab = GIT_TABS.filter((t) => t.id === "changes");
+  return [...history, ...changesTab, ...GIT_TABS.filter((t) => t.id !== "history" && t.id !== "changes")];
+}
 
 export function shortHash(hash: string): string {
   return hash.slice(0, SHORT_HASH);

@@ -12,6 +12,7 @@ import {
   groupByPrefix,
   nearEnd,
   operationText,
+  orderedGitTabs,
   parseOpenGroups,
   refsSignature,
   trackText,
@@ -222,5 +223,15 @@ describe("clampDetailWidth", () => {
 
   it("lets the minimum win when the area is narrow", () => {
     expect(clampDetailWidth(520, 300)).toBe(280);
+  });
+});
+
+describe("tab order", () => {
+  it("puts Changes first and History second when there are changes", () => {
+    expect(orderedGitTabs(2).map((t) => t.id)).toEqual(["changes", "history", "branches", "remotes", "stashes", "tags", "tools"]);
+  });
+
+  it("puts History first and Changes second when there are no changes", () => {
+    expect(orderedGitTabs(0).map((t) => t.id)).toEqual(["history", "changes", "branches", "remotes", "stashes", "tags", "tools"]);
   });
 });

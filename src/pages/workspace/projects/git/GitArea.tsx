@@ -10,7 +10,7 @@ import { parseGitStatus, parseGitTrust, parseOperationState, type GitStatus } fr
 import { ConflictBanner } from "./OperationViews";
 import ToolsTab from "./ToolsTab";
 import type { GitLinks } from "./links";
-import { branchText, changeCount, fetchedText, GIT_TABS, operationText, REFRESH_INTERVAL_MS, type GitTab } from "./logic";
+import { branchText, changeCount, fetchedText, GIT_TABS, operationText, orderedGitTabs, REFRESH_INTERVAL_MS, type GitTab } from "./logic";
 import { ErrorLine, LoadingLine, Pill } from "./parts";
 import { readValue, useGitRead } from "./useGitRead";
 import { useRefreshTick } from "./useRefreshTick";
@@ -89,7 +89,7 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
           )
         )}
         <div role="tablist" aria-label="Git" className="flex gap-1 px-4 mt-3 border-b border-border-strong/40">
-          {GIT_TABS.map(({ id, label }) => (
+          {orderedGitTabs(changes).map(({ id, label }) => (
             <button
               key={id}
               type="button"
