@@ -3421,6 +3421,8 @@ pub(crate) mod tests {
             mcp_servers: Vec::new(),
             schedule_minutes: None,
             schedule_monthly_day: None,
+            schedule_weekday: None,
+            schedule_time: None,
             check_commands: Default::default(),
         };
         records.insert(&Orchestrator::create(ORCH, draft, "2026-12-12T00:00:00Z").unwrap()).unwrap();
@@ -3777,6 +3779,8 @@ pub(crate) mod tests {
             mcp_servers: Vec::new(),
             schedule_minutes: None,
             schedule_monthly_day: None,
+            schedule_weekday: None,
+            schedule_time: None,
             check_commands: Default::default(),
         };
         let mut other = Orchestrator::create(OTHER, draft, "2026-12-12T00:00:01Z").unwrap();

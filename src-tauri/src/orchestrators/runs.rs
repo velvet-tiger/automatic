@@ -121,23 +121,71 @@ pub fn schedule_due(
     }
 }
 
-/// Whether a schedule that wakes on `day` of each month is due at `now`,
-/// given when it last fired. Dates are read in `zone`. A day the month lacks
-/// wakes on its last day. It is due once a month, and at once when it has
-/// never fired.
-pub fn monthly_due<Tz: chrono::TimeZone>(
-    day: u8,
-    last: Option<chrono::DateTime<chrono::Utc>>,
+/// A schedule tied to the local calendar: which days it wakes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalendarDays {
+    Daily,
+    /// 0 is Monday, 6 Sunday.
+    Weekly(u8),
+    /// A day the month lacks wakes on its last day.
+    Monthly(u8),
+}
+
+/// A schedule that wakes on certain days at a local time of day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Calendar {
+    pub days: CalendarDays,
+    /// Minutes after local midnight.
+    pub time: u16,
+}
+
+/// The latest moment at or before `now` that `calendar` wakes at, in local
+/// time. Times are compared as local wall-clock times, so a day across a
+/// clock change still wakes once.
+fn latest_slot(calendar: Calendar, now: chrono::NaiveDateTime) -> chrono::NaiveDateTime {
+    let time = chrono::NaiveTime::from_num_seconds_from_midnight_opt(u32::from(calendar.time) * 60, 0)
+        .expect("a schedule's time is checked to be within the day");
+    let today = now.date();
+    match calendar.days {
+        CalendarDays::Daily => {
+            let slot = today.and_time(time);
+            if slot <= now { slot } else { slot - chrono::Duration::days(1) }
+        }
+        CalendarDays::Weekly(weekday) => {
+            let back = (i64::from(today.weekday().num_days_from_monday()) - i64::from(weekday)).rem_euclid(7);
+            let slot = (today - chrono::Duration::days(back)).and_time(time);
+            if slot <= now { slot } else { slot - chrono::Duration::days(7) }
+        }
+        CalendarDays::Monthly(day) => {
+            let slot = month_day(today, day).and_time(time);
+            if slot <= now {
+                return slot;
+            }
+            let last_month = today.with_day(1).expect("every month has a first day") - chrono::Duration::days(1);
+            month_day(last_month, day).and_time(time)
+        }
+    }
+}
+
+/// `day` of the month that holds `date`, or the month's last day when it is
+/// shorter.
+fn month_day(date: chrono::NaiveDate, day: u8) -> chrono::NaiveDate {
+    let day = u32::from(day).min(last_day_of_month(date));
+    date.with_day(day).expect("the day is within the month")
+}
+
+/// Whether `calendar` is due at `now`, given when it last fired: a wake
+/// time has come since then. Dates and times are read in `zone`. However
+/// many wake times passed, such as while the Mac slept, it is due once.
+pub fn calendar_due<Tz: chrono::TimeZone>(
+    calendar: Calendar,
+    last: chrono::DateTime<chrono::Utc>,
     now: chrono::DateTime<chrono::Utc>,
     zone: &Tz,
 ) -> bool {
-    let Some(last) = last else { return true };
-    let today = now.with_timezone(zone).date_naive();
-    let fired_on = last.with_timezone(zone).date_naive();
-    if (fired_on.year(), fired_on.month()) >= (today.year(), today.month()) {
-        return false;
-    }
-    today.day() >= u32::from(day).min(last_day_of_month(today))
+    let last = last.with_timezone(zone).naive_local();
+    let now = now.with_timezone(zone).naive_local();
+    last < latest_slot(calendar, now)
 }
 
 /// The last day of the month that holds `date`, from 28 to 31.
@@ -147,17 +195,54 @@ fn last_day_of_month(date: chrono::NaiveDate) -> u32 {
     next.pred_opt().expect("the day before a month's first day exists").day()
 }
 
-/// Whether `orchestrator`'s schedule is due at `now`, given when it last
-/// fired: by minutes, or by its day of the month in local time.
-pub fn schedule_due_for(
+/// The calendar `orchestrator`'s schedule follows, if it is daily, weekly
+/// or monthly. A weekly or monthly one with no time wakes at midnight.
+pub fn calendar_of(orchestrator: &Orchestrator) -> Option<Calendar> {
+    let days = match (orchestrator.schedule_monthly_day, orchestrator.schedule_weekday, orchestrator.schedule_time) {
+        (Some(day), _, _) => CalendarDays::Monthly(day),
+        (None, Some(weekday), _) => CalendarDays::Weekly(weekday),
+        (None, None, Some(_)) => CalendarDays::Daily,
+        (None, None, None) => return None,
+    };
+    Some(Calendar { days, time: orchestrator.schedule_time.unwrap_or(0) })
+}
+
+/// What a tick does with an orchestrator's schedule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduleStep {
+    /// Nothing is due.
+    Wait,
+    /// Wake the orchestrator and move the cursor to now.
+    Wake,
+    /// Move the cursor to now without waking: a schedule with a time of day
+    /// that never fired waits for its first wake time.
+    Start,
+}
+
+/// What `orchestrator`'s schedule does at `now`, given when it last fired.
+/// A schedule that never fired wakes at once, unless it names a time of
+/// day. Calendar dates are read in local time.
+pub fn schedule_step(
     orchestrator: &Orchestrator,
     last: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
-) -> bool {
-    match orchestrator.schedule_monthly_day {
-        Some(day) => monthly_due(day, last, now, &chrono::Local),
-        None => schedule_due(orchestrator.schedule_minutes, last, now),
-    }
+) -> ScheduleStep {
+    schedule_step_in(orchestrator, last, now, &chrono::Local)
+}
+
+fn schedule_step_in<Tz: chrono::TimeZone>(
+    orchestrator: &Orchestrator,
+    last: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+    zone: &Tz,
+) -> ScheduleStep {
+    let due = match (calendar_of(orchestrator), last) {
+        (None, _) => schedule_due(orchestrator.schedule_minutes, last, now),
+        (Some(_), None) if orchestrator.schedule_time.is_some() => return ScheduleStep::Start,
+        (Some(_), None) => true,
+        (Some(calendar), Some(last)) => calendar_due(calendar, last, now, zone),
+    };
+    if due { ScheduleStep::Wake } else { ScheduleStep::Wait }
 }
 
 /// One event, as the orchestrator reads it.
@@ -989,14 +1074,16 @@ impl Router {
     }
 
     /// Add one schedule event when the schedule is due after `last`, and
-    /// move the ledger's schedule cursor to now, off the async task. An
+    /// move the ledger's schedule cursor to now, off the async task. A timed
+    /// schedule that never fired only moves the cursor. An
     /// orchestrator whose cursor could not be read is skipped this tick.
     async fn check_schedule(&mut self, orchestrator: &Orchestrator, last: Option<chrono::DateTime<chrono::Utc>>, now: Instant) {
         if !orchestrator.is_scheduled() {
             return;
         }
         let wall = (self.clock)();
-        if !schedule_due_for(orchestrator, last, wall) {
+        let step = schedule_step(orchestrator, last, wall);
+        if step == ScheduleStep::Wait {
             return;
         }
         let at = wall.to_rfc3339();
@@ -1015,6 +1102,9 @@ impl Router {
         if let Err(e) = written {
             // Without the cursor the schedule would fire on every tick.
             return eprintln!("[automatic] could not update the schedule of orchestrator {}: {}", orchestrator.id, e);
+        }
+        if step == ScheduleStep::Start {
+            return;
         }
         let event = OrchEvent::plain(at, EventKind::Schedule, "The schedule came round.".into());
         self.states.entry(orchestrator.id.clone()).or_default().batch.push(event, now, true);
@@ -1471,38 +1561,105 @@ mod tests {
         assert!(schedule_due(Some(10080), fired, t("2026-12-19T12:00:00Z")));
     }
 
+    /// A monthly calendar at midnight, as a schedule with no time has.
+    fn month(day: u8) -> Calendar {
+        Calendar { days: CalendarDays::Monthly(day), time: 0 }
+    }
+
+    #[test]
+    fn a_monthly_schedule_wakes_on_its_day_after_a_first_wake_earlier_in_the_month() {
+        let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        let first = t("2026-12-05T09:00:00Z");
+        assert!(!calendar_due(month(19), first, t("2026-12-18T23:59:00Z"), &chrono::Utc));
+        assert!(calendar_due(month(19), first, t("2026-12-19T00:00:00Z"), &chrono::Utc));
+    }
+
+    #[test]
+    fn a_daily_schedule_wakes_once_a_day_at_its_time() {
+        let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        let nine = Calendar { days: CalendarDays::Daily, time: 9 * 60 };
+        let fired = t("2026-12-19T09:00:00Z");
+        assert!(!calendar_due(nine, fired, t("2026-12-19T23:00:00Z"), &chrono::Utc), "once a day");
+        assert!(!calendar_due(nine, fired, t("2026-12-20T08:59:00Z"), &chrono::Utc), "not before its time");
+        assert!(calendar_due(nine, fired, t("2026-12-20T09:00:00Z"), &chrono::Utc), "due at its time");
+        assert!(calendar_due(nine, fired, t("2026-12-23T07:00:00Z"), &chrono::Utc), "once after missed days");
+    }
+
+    #[test]
+    fn a_weekly_schedule_wakes_on_its_weekday_at_its_time() {
+        let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        // 21 December 2026 is a Monday.
+        let monday_nine = Calendar { days: CalendarDays::Weekly(0), time: 9 * 60 };
+        let fired = t("2026-12-14T09:30:00Z");
+        assert!(!calendar_due(monday_nine, fired, t("2026-12-20T12:00:00Z"), &chrono::Utc), "Sunday");
+        assert!(!calendar_due(monday_nine, fired, t("2026-12-21T08:59:00Z"), &chrono::Utc), "Monday before nine");
+        assert!(calendar_due(monday_nine, fired, t("2026-12-21T09:00:00Z"), &chrono::Utc), "Monday at nine");
+        assert!(!calendar_due(monday_nine, t("2026-12-21T09:00:00Z"), t("2026-12-27T23:59:00Z"), &chrono::Utc), "once a week");
+        let sunday = Calendar { days: CalendarDays::Weekly(6), time: 0 };
+        assert!(calendar_due(sunday, fired, t("2026-12-20T00:00:00Z"), &chrono::Utc), "20 December 2026 is a Sunday");
+    }
+
+    #[test]
+    fn a_monthly_time_is_read_in_the_local_zone() {
+        let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        let ten_hours_east = chrono::FixedOffset::east_opt(10 * 3600).unwrap();
+        let nineteenth_at_nine = Calendar { days: CalendarDays::Monthly(19), time: 9 * 60 };
+        let fired = t("2026-12-19T00:00:00Z");
+        // 18 January 23:00 UTC is 19 January 09:00 at UTC+10.
+        assert!(calendar_due(nineteenth_at_nine, fired, t("2027-01-18T23:00:00Z"), &ten_hours_east));
+        assert!(!calendar_due(nineteenth_at_nine, fired, t("2027-01-18T22:59:00Z"), &ten_hours_east));
+    }
+
+    #[test]
+    fn a_new_schedule_with_a_time_waits_for_it_and_one_without_wakes_at_once() {
+        let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+        let mut o = f.records.load(ORCH).unwrap();
+        let now = t("2026-12-20T14:00:00Z");
+        o.schedule_weekday = Some(0);
+        assert_eq!(schedule_step_in(&o, None, now, &chrono::Utc), ScheduleStep::Wake, "weekly, no time");
+        o.schedule_time = Some(9 * 60);
+        assert_eq!(schedule_step_in(&o, None, now, &chrono::Utc), ScheduleStep::Start, "weekly at nine");
+        o.schedule_weekday = None;
+        assert_eq!(schedule_step_in(&o, None, now, &chrono::Utc), ScheduleStep::Start, "daily at nine");
+        assert_eq!(schedule_step_in(&o, Some(now), t("2026-12-21T08:00:00Z"), &chrono::Utc), ScheduleStep::Wait);
+        assert_eq!(schedule_step_in(&o, Some(now), t("2026-12-21T09:00:00Z"), &chrono::Utc), ScheduleStep::Wake);
+        o.schedule_time = None;
+        o.schedule_minutes = Some(1440);
+        assert_eq!(schedule_step_in(&o, None, now, &chrono::Utc), ScheduleStep::Wake, "every day, no time");
+    }
+
     #[test]
     fn a_monthly_schedule_is_due_once_a_month_on_its_day() {
         let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
         let utc = chrono::Utc;
-        assert!(monthly_due(19, None, t("2026-12-19T09:00:00Z"), &utc), "a new schedule fires");
-        let fired = Some(t("2026-12-19T09:00:00Z"));
-        assert!(!monthly_due(19, fired, t("2026-12-31T09:00:00Z"), &utc), "once a month");
-        assert!(!monthly_due(19, fired, t("2027-01-18T23:59:00Z"), &utc), "not before its day");
-        assert!(monthly_due(19, fired, t("2027-01-19T00:00:00Z"), &utc), "due on its day");
+        let fired = t("2026-12-19T09:00:00Z");
+        assert!(!calendar_due(month(19), fired, t("2026-12-31T09:00:00Z"), &utc), "once a month");
+        assert!(!calendar_due(month(19), fired, t("2027-01-18T23:59:00Z"), &utc), "not before its day");
+        assert!(calendar_due(month(19), fired, t("2027-01-19T00:00:00Z"), &utc), "due on its day");
     }
 
     #[test]
     fn a_day_a_short_month_lacks_wakes_on_that_months_last_day() {
         let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
         let utc = chrono::Utc;
-        let fired = Some(t("2027-01-31T09:00:00Z"));
-        assert!(!monthly_due(31, fired, t("2027-02-27T09:00:00Z"), &utc));
-        assert!(monthly_due(31, fired, t("2027-02-28T09:00:00Z"), &utc), "February 2027 ends on the 28th");
-        let leap = Some(t("2028-01-31T09:00:00Z"));
-        assert!(!monthly_due(31, leap, t("2028-02-28T09:00:00Z"), &utc));
-        assert!(monthly_due(31, leap, t("2028-02-29T09:00:00Z"), &utc), "February 2028 ends on the 29th");
+        let fired = t("2027-01-31T09:00:00Z");
+        assert!(!calendar_due(month(31), fired, t("2027-02-27T09:00:00Z"), &utc));
+        assert!(calendar_due(month(31), fired, t("2027-02-28T09:00:00Z"), &utc), "February 2027 ends on the 28th");
+        let leap = t("2028-01-31T09:00:00Z");
+        assert!(!calendar_due(month(31), leap, t("2028-02-28T09:00:00Z"), &utc));
+        assert!(calendar_due(month(31), leap, t("2028-02-29T09:00:00Z"), &utc), "February 2028 ends on the 29th");
     }
 
     #[test]
     fn a_monthly_day_is_read_in_the_local_zone() {
         let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
         let ten_hours_east = chrono::FixedOffset::east_opt(10 * 3600).unwrap();
-        let fired = Some(t("2026-12-19T09:00:00Z"));
+        let fired = t("2026-12-19T09:00:00Z");
         // 18 January 20:00 UTC is 19 January 06:00 at UTC+10.
         let now = t("2027-01-18T20:00:00Z");
-        assert!(monthly_due(19, fired, now, &ten_hours_east), "the local day has come");
-        assert!(!monthly_due(19, fired, now, &chrono::Utc), "the UTC day has not");
+        assert!(calendar_due(month(19), fired, now, &ten_hours_east), "the local day has come");
+        assert!(!calendar_due(month(19), fired, now, &chrono::Utc), "the UTC day has not");
     }
 
     #[tokio::test]

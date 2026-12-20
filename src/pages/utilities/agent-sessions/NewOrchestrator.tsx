@@ -15,9 +15,12 @@ import {
   ORCHESTRATOR_NAME_MAX,
   STALL_MINUTES_MAX,
   SCHEDULE_MINUTES_FORM_MAX,
+  calendarDayOf,
   ordinalDay,
   scheduleDraftFields,
   scheduleFormOf,
+  scheduleUnitTakesTime,
+  WEEKDAYS,
   type ScheduleForm,
   type ScheduleUnit,
   type Orchestrator,
@@ -37,13 +40,31 @@ const WORKER_MODES = PERMISSION_MODES.filter((m) => m !== "allowAll").map((m) =>
 const SCHEDULE_UNITS: { value: ScheduleUnit; label: string }[] = [
   { value: "minutes", label: "minutes" },
   { value: "hour", label: "hour" },
+  { value: "day", label: "day" },
   { value: "week", label: "week" },
   { value: "month", label: "month" },
 ];
 
-/** The schedule a user gets on turning one on: every 30 minutes. Its day is today's, for a month. */
+/** The weekdays the schedule picker offers, by the backend's number: 0 is Monday. */
+const WEEKDAY_OPTIONS = WEEKDAYS.map((name, i) => ({ value: String(i), label: name }));
+
+/** The schedule a user gets on turning one on: every 30 minutes, no time. Its days are today's, for a week or a month. */
 function newSchedule(): ScheduleForm {
-  return { unit: "minutes", minutes: 30, monthlyDay: new Date().getDate() };
+  return { unit: "minutes", minutes: 30, ...calendarDayOf(new Date()), time: "" };
+}
+
+/** What a daily, weekly or monthly schedule does, in words, under the picker. */
+function scheduleHint(schedule: ScheduleForm): string {
+  const at = schedule.time === "" ? "" : ` at ${schedule.time}`;
+  const first = schedule.time === "" ? "" : " It first wakes at that time, not when you save.";
+  switch (schedule.unit) {
+    case "month":
+      return `Wakes on the ${ordinalDay(schedule.monthlyDay)} of each month${at}. A shorter month wakes on its last day.${first}`;
+    case "week":
+      return `Wakes every ${WEEKDAYS[schedule.weekday]}${at}.${first}`;
+    default:
+      return at === "" ? "Wakes every 24 hours from its first wake. Set a time to wake at the same time each day." : `Wakes every day${at}.${first}`;
+  }
 }
 
 const PRESETS: { value: OrchestratorPreset; label: string; blurb: string }[] = [
@@ -136,7 +157,7 @@ export default function NewOrchestrator({
   ];
   const [choice, setChoice] = useState<ModelChoice>({ model: initial?.model ?? null, effort: initial?.effort ?? null });
   const [mcpServers, setMcpServers] = useState<string[]>(initial?.mcpServers ?? []);
-  const [schedule, setSchedule] = useState<ScheduleForm | null>(() => (initial ? scheduleFormOf(initial, new Date().getDate()) : null));
+  const [schedule, setSchedule] = useState<ScheduleForm | null>(() => (initial ? scheduleFormOf(initial, new Date()) : null));
   const [checkCommands, setCheckCommands] = useState<Record<string, string>>(initial?.checkCommands ?? {});
   const [inScope, setInScope] = useState<ScopeProject[]>([]);
   // Kept as typed, so commas and spaces survive; read into the policy on save.
@@ -212,7 +233,7 @@ export default function NewOrchestrator({
 
   // Picking Month sets the day to today. The form then shows that day.
   function pickScheduleUnit(unit: ScheduleUnit) {
-    setSchedule((s) => (s === null ? s : { ...s, unit, monthlyDay: unit === "month" ? new Date().getDate() : s.monthlyDay }));
+    setSchedule((s) => (s === null || s.unit === unit ? s : { ...s, unit, ...calendarDayOf(new Date()) }));
   }
 
   async function choosePreset(next: OrchestratorPreset) {
@@ -544,11 +565,41 @@ export default function NewOrchestrator({
               disabled={schedule === null}
               onChange={pickScheduleUnit}
             />
+            {schedule?.unit === "week" && (
+              <>
+                <span>on</span>
+                <FooterSelect
+                  label="Weekday"
+                  value={String(schedule.weekday)}
+                  options={WEEKDAY_OPTIONS}
+                  onChange={(day: string) => setSchedule((s) => s && { ...s, weekday: Number(day) })}
+                />
+              </>
+            )}
+            {schedule !== null && scheduleUnitTakesTime(schedule.unit) && (
+              <>
+                <span>at</span>
+                <input
+                  type="time"
+                  aria-label="Time to wake"
+                  value={schedule.time}
+                  onChange={(e) => setSchedule((s) => s && { ...s, time: e.target.value })}
+                  className="px-2 py-1 rounded-md bg-bg-input border border-border-strong/40 text-text-base"
+                />
+                {schedule.time !== "" && (
+                  <button
+                    type="button"
+                    onClick={() => setSchedule((s) => s && { ...s, time: "" })}
+                    className="text-[12px] text-text-muted hover:text-text-base"
+                  >
+                    Clear time
+                  </button>
+                )}
+              </>
+            )}
           </div>
-          {schedule?.unit === "month" && (
-            <p className="mt-1 text-[12px] text-text-muted">
-              Wakes on the {ordinalDay(schedule.monthlyDay)} of each month. A shorter month wakes on its last day.
-            </p>
+          {schedule !== null && scheduleUnitTakesTime(schedule.unit) && (
+            <p className="mt-1 text-[12px] text-text-muted">{scheduleHint(schedule)}</p>
           )}
           <p className="mt-1 text-[12px] text-text-muted">If the computer sleeps through a wake, Automatic runs one wake after it wakes up. It does not catch up on each missed wake.</p>
         </Field>

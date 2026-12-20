@@ -69,10 +69,18 @@ export interface OrchestratorDraft {
   policy: OrchestratorPolicy;
   /** Library MCP servers each run gets, such as a task manager's. */
   mcpServers: string[];
-  /** Wake every this many minutes, or null for no schedule. Set one of the two schedule fields, not both. */
+  /** Wake every this many minutes, or null. Set at most one of minutes, weekday and monthly day. */
   scheduleMinutes: number | null;
-  /** Wake once a month on this day, 1 to 31, or null. Set instead of `scheduleMinutes`. */
+  /** Wake once a month on this day, 1 to 31, or null. */
   scheduleMonthlyDay?: number | null;
+  /** Wake once a week on this weekday, 0 (Monday) to 6 (Sunday), or null. */
+  scheduleWeekday?: number | null;
+  /**
+   * The local time a daily, weekly or monthly schedule wakes at, in minutes
+   * after midnight, or null. Alone it means every day at this time. Never
+   * set with `scheduleMinutes`.
+   */
+  scheduleTime?: number | null;
   /** The shell command that checks a project's work, by project key. */
   checkCommands: Record<string, string>;
 }
@@ -316,11 +324,12 @@ export function orchestratorSummaryLine(o: OrchestratorSummary): string {
 }
 
 /** The schedule fields of an orchestrator, as an indicator reads them. */
-export type ScheduleFields = Pick<OrchestratorDraft, "scheduleMinutes"> & Partial<Pick<OrchestratorDraft, "scheduleMonthlyDay">>;
+export type ScheduleFields = Pick<OrchestratorDraft, "scheduleMinutes"> &
+  Partial<Pick<OrchestratorDraft, "scheduleMonthlyDay" | "scheduleWeekday" | "scheduleTime">>;
 
 /**
  * The words for an orchestrator's schedule, for its indicator's label and
- * tooltip, such as "Wakes every 30 min" or "Wakes on the 19th of each month".
+ * tooltip, such as "Wakes every 30 min" or "Wakes every Monday at 09:00".
  * Null: no schedule. A paused orchestrator keeps its schedule but does not
  * wake until the user resumes it, so the label says so.
  */
@@ -331,11 +340,34 @@ export function scheduleLabel(schedule: ScheduleFields, paused: boolean): string
 }
 
 function scheduleWhen(schedule: ScheduleFields): string | null {
-  if (schedule.scheduleMonthlyDay != null) return `Wakes on the ${ordinalDay(schedule.scheduleMonthlyDay)} of each month`;
+  const at = schedule.scheduleTime != null ? ` at ${timeOfDay(schedule.scheduleTime)}` : "";
+  if (schedule.scheduleMonthlyDay != null) return `Wakes on the ${ordinalDay(schedule.scheduleMonthlyDay)} of each month${at}`;
+  if (schedule.scheduleWeekday != null) return `Wakes every ${WEEKDAYS[schedule.scheduleWeekday] ?? "week"}${at}`;
+  if (schedule.scheduleTime != null) return `Wakes every day${at}`;
   if (schedule.scheduleMinutes === null) return null;
   if (schedule.scheduleMinutes === HOUR_MINUTES) return "Wakes every hour";
+  if (schedule.scheduleMinutes === DAY_MINUTES) return "Wakes every day";
   if (schedule.scheduleMinutes === WEEK_MINUTES) return "Wakes every week";
   return `Wakes every ${schedule.scheduleMinutes} min`;
+}
+
+/** Weekday names by the backend's number: 0 is Monday. */
+export const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] as const;
+
+/** Minutes after midnight as a 24-hour "HH:MM" time, such as "09:05". */
+export function timeOfDay(minutes: number): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+}
+
+/** An "HH:MM" time as minutes after midnight. Null for an empty or malformed time. */
+export function minutesOfTime(time: string): number | null {
+  const match = /^(\d{2}):(\d{2})$/.exec(time);
+  if (match === null) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return null;
+  return hours * 60 + minutes;
 }
 
 /**
@@ -361,11 +393,11 @@ export const STALL_MINUTES_MAX = 1440;
 /** The longest minute schedule, in minutes: one week. Mirrors `MAX_SCHEDULE`. */
 export const SCHEDULE_MINUTES_MAX = 10080;
 
-/** The longest "every N minutes" the form offers: one day. Hour, week and month are presets. */
+/** The longest "every N minutes" the form offers: one day. Hour, day, week and month are presets. */
 export const SCHEDULE_MINUTES_FORM_MAX = 1440;
 
 /** How often a schedule wakes, as the form picks it. */
-export type ScheduleUnit = "minutes" | "hour" | "week" | "month";
+export type ScheduleUnit = "minutes" | "hour" | "day" | "week" | "month";
 
 /** A schedule as the form holds it. The form holds `null` for no schedule. */
 export interface ScheduleForm {
@@ -374,44 +406,70 @@ export interface ScheduleForm {
   minutes: number;
   /** The day of the month, 1 to 31. Used when `unit` is "month". */
   monthlyDay: number;
+  /** The weekday, 0 (Monday) to 6 (Sunday). Used when `unit` is "week". */
+  weekday: number;
+  /** The local time to wake at, "HH:MM", or "" for none. Used for day, week and month. */
+  time: string;
+}
+
+/** The units that take a time of day. */
+export function scheduleUnitTakesTime(unit: ScheduleUnit): boolean {
+  return unit === "day" || unit === "week" || unit === "month";
 }
 
 const HOUR_MINUTES = 60;
+const DAY_MINUTES = 1440;
 const WEEK_MINUTES = 10080;
 /** The count a new "every N minutes" schedule starts from. */
 const DEFAULT_MINUTES = 30;
 
-/**
- * The form's schedule for a saved or new orchestrator. `today` is the day of
- * the month, used for a schedule that has no day of its own.
- */
-export function scheduleFormOf(
-  saved: Pick<OrchestratorDraft, "scheduleMinutes" | "scheduleMonthlyDay">,
-  today: number,
-): ScheduleForm | null {
-  if (saved.scheduleMonthlyDay != null) {
-    return { unit: "month", minutes: DEFAULT_MINUTES, monthlyDay: saved.scheduleMonthlyDay };
-  }
-  if (saved.scheduleMinutes == null) return null;
-  if (saved.scheduleMinutes === HOUR_MINUTES) return { unit: "hour", minutes: DEFAULT_MINUTES, monthlyDay: today };
-  if (saved.scheduleMinutes === WEEK_MINUTES) return { unit: "week", minutes: DEFAULT_MINUTES, monthlyDay: today };
-  return { unit: "minutes", minutes: saved.scheduleMinutes, monthlyDay: today };
+/** The day of the month and the weekday (0 is Monday) of `date`. */
+export function calendarDayOf(date: Date): { monthlyDay: number; weekday: number } {
+  return { monthlyDay: date.getDate(), weekday: (date.getDay() + 6) % 7 };
 }
 
-/** The schedule fields the draft sends for the form's schedule. `null` sends no schedule. */
-export function scheduleDraftFields(
-  schedule: ScheduleForm | null,
-): Pick<OrchestratorDraft, "scheduleMinutes" | "scheduleMonthlyDay"> {
-  if (schedule === null) return { scheduleMinutes: null, scheduleMonthlyDay: null };
+/**
+ * The form's schedule for a saved orchestrator. `today` fills the day of
+ * the month and the weekday a schedule has none of. A schedule saved as
+ * "every week" before weekdays existed reads as a week on today's weekday.
+ */
+export function scheduleFormOf(
+  saved: Pick<OrchestratorDraft, "scheduleMinutes" | "scheduleMonthlyDay" | "scheduleWeekday" | "scheduleTime">,
+  today: Date,
+): ScheduleForm | null {
+  const base = { minutes: DEFAULT_MINUTES, ...calendarDayOf(today), time: saved.scheduleTime != null ? timeOfDay(saved.scheduleTime) : "" };
+  if (saved.scheduleMonthlyDay != null) return { ...base, unit: "month", monthlyDay: saved.scheduleMonthlyDay };
+  if (saved.scheduleWeekday != null) return { ...base, unit: "week", weekday: saved.scheduleWeekday };
+  if (saved.scheduleTime != null) return { ...base, unit: "day" };
+  if (saved.scheduleMinutes == null) return null;
+  if (saved.scheduleMinutes === HOUR_MINUTES) return { ...base, unit: "hour" };
+  if (saved.scheduleMinutes === DAY_MINUTES) return { ...base, unit: "day" };
+  if (saved.scheduleMinutes === WEEK_MINUTES) return { ...base, unit: "week" };
+  return { ...base, unit: "minutes", minutes: saved.scheduleMinutes };
+}
+
+type ScheduleDraft = Required<Pick<OrchestratorDraft, "scheduleMinutes" | "scheduleMonthlyDay" | "scheduleWeekday" | "scheduleTime">>;
+
+/**
+ * The schedule fields the draft sends for the form's schedule. `null` sends
+ * no schedule. A day with no time wakes every 24 hours; with a time it wakes
+ * at that time each day.
+ */
+export function scheduleDraftFields(schedule: ScheduleForm | null): ScheduleDraft {
+  const none: ScheduleDraft = { scheduleMinutes: null, scheduleMonthlyDay: null, scheduleWeekday: null, scheduleTime: null };
+  if (schedule === null) return none;
+  const scheduleTime = scheduleUnitTakesTime(schedule.unit) ? minutesOfTime(schedule.time) : null;
   switch (schedule.unit) {
     case "minutes":
-      return { scheduleMinutes: schedule.minutes, scheduleMonthlyDay: null };
+      return { ...none, scheduleMinutes: schedule.minutes };
     case "hour":
-      return { scheduleMinutes: HOUR_MINUTES, scheduleMonthlyDay: null };
+      return { ...none, scheduleMinutes: HOUR_MINUTES };
+    case "day":
+      return scheduleTime === null ? { ...none, scheduleMinutes: DAY_MINUTES } : { ...none, scheduleTime };
     case "week":
-      return { scheduleMinutes: WEEK_MINUTES, scheduleMonthlyDay: null };
+      return { ...none, scheduleWeekday: schedule.weekday, scheduleTime };
     case "month":
-      return { scheduleMinutes: null, scheduleMonthlyDay: schedule.monthlyDay };
+      return { ...none, scheduleMonthlyDay: schedule.monthlyDay, scheduleTime };
   }
 }
 

@@ -1109,6 +1109,8 @@ mod tests {
             mcp_servers: vec![],
             schedule_minutes: None,
             schedule_monthly_day: None,
+            schedule_weekday: None,
+            schedule_time: None,
             check_commands: Default::default(),
         };
         records.insert(&Orchestrator::create(ID, draft, "t").unwrap()).unwrap();

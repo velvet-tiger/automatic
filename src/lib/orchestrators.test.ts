@@ -4,6 +4,7 @@ import {
   actionText,
   ignoredFoldersText,
   ignoreScopeProjects,
+  minutesOfTime,
   ordinalDay,
   orchestratorSummaryLine,
   orchestratorsForView,
@@ -12,9 +13,11 @@ import {
   scheduleDraftFields,
   scheduleFormOf,
   scheduleLabel,
+  timeOfDay,
   trustButtonLabel,
   untrustedNotice,
   type OrchestratorSummary,
+  type ScheduleForm,
 } from "./orchestrators";
 
 const base = {
@@ -86,6 +89,11 @@ describe("scheduleLabel", () => {
 
   it("has no label without a schedule", () => {
     expect(scheduleLabel({ scheduleMinutes: null, scheduleMonthlyDay: null }, false)).toBeNull();
+    expect(scheduleLabel({ scheduleMinutes: 1440 }, false)).toBe("Wakes every day");
+    expect(scheduleLabel({ scheduleMinutes: null, scheduleTime: 540 }, false)).toBe("Wakes every day at 09:00");
+    expect(scheduleLabel({ scheduleMinutes: null, scheduleWeekday: 0 }, false)).toBe("Wakes every Monday");
+    expect(scheduleLabel({ scheduleMinutes: null, scheduleWeekday: 6, scheduleTime: 1110 }, true)).toBe("Wakes every Sunday at 18:30 when resumed");
+    expect(scheduleLabel({ scheduleMinutes: null, scheduleMonthlyDay: 1, scheduleTime: 0 }, false)).toBe("Wakes on the 1st of each month at 00:00");
   });
 });
 
@@ -172,32 +180,55 @@ describe("untrusted scope projects", () => {
 });
 
 describe("schedule form", () => {
+  // 3 December 2026 is a Thursday: weekday 3.
+  const today = new Date(2026, 11, 3);
+  const none = { scheduleMinutes: null, scheduleMonthlyDay: null, scheduleWeekday: null, scheduleTime: null };
+  const form = (over: Partial<ScheduleForm>): ScheduleForm => ({ unit: "minutes", minutes: 15, monthlyDay: 3, weekday: 3, time: "", ...over });
+
   it("reads a saved schedule into the form's unit", () => {
-    expect(scheduleFormOf({ scheduleMinutes: 45, scheduleMonthlyDay: null }, 3)).toEqual({ unit: "minutes", minutes: 45, monthlyDay: 3 });
-    expect(scheduleFormOf({ scheduleMinutes: 60, scheduleMonthlyDay: null }, 3)?.unit).toBe("hour");
-    expect(scheduleFormOf({ scheduleMinutes: 10080, scheduleMonthlyDay: null }, 3)?.unit).toBe("week");
-    expect(scheduleFormOf({ scheduleMinutes: null, scheduleMonthlyDay: 19 }, 3)).toEqual({ unit: "month", minutes: 30, monthlyDay: 19 });
-    expect(scheduleFormOf({ scheduleMinutes: null, scheduleMonthlyDay: null }, 3)).toBeNull();
+    expect(scheduleFormOf({ ...none, scheduleMinutes: 45 }, today)).toEqual(form({ minutes: 45 }));
+    expect(scheduleFormOf({ ...none, scheduleMinutes: 60 }, today)?.unit).toBe("hour");
+    expect(scheduleFormOf({ ...none, scheduleMinutes: 1440 }, today)?.unit).toBe("day");
+    expect(scheduleFormOf({ ...none, scheduleTime: 540 }, today)).toEqual(form({ unit: "day", minutes: 30, time: "09:00" }));
+    expect(scheduleFormOf({ ...none, scheduleMinutes: 10080 }, today)).toEqual(form({ unit: "week", minutes: 30 }));
+    expect(scheduleFormOf({ ...none, scheduleWeekday: 0, scheduleTime: 545 }, today)).toEqual(
+      form({ unit: "week", minutes: 30, weekday: 0, time: "09:05" }),
+    );
+    expect(scheduleFormOf({ ...none, scheduleMonthlyDay: 19 }, today)).toEqual(form({ unit: "month", minutes: 30, monthlyDay: 19 }));
+    expect(scheduleFormOf(none, today)).toBeNull();
   });
 
   it("sends the fields for the form's schedule, and none for no schedule", () => {
-    expect(scheduleDraftFields(null)).toEqual({ scheduleMinutes: null, scheduleMonthlyDay: null });
-    expect(scheduleDraftFields({ unit: "minutes", minutes: 15, monthlyDay: 3 })).toEqual({ scheduleMinutes: 15, scheduleMonthlyDay: null });
-    expect(scheduleDraftFields({ unit: "hour", minutes: 15, monthlyDay: 3 })).toEqual({ scheduleMinutes: 60, scheduleMonthlyDay: null });
-    expect(scheduleDraftFields({ unit: "week", minutes: 15, monthlyDay: 3 })).toEqual({ scheduleMinutes: 10080, scheduleMonthlyDay: null });
-    expect(scheduleDraftFields({ unit: "month", minutes: 15, monthlyDay: 19 })).toEqual({ scheduleMinutes: null, scheduleMonthlyDay: 19 });
+    expect(scheduleDraftFields(null)).toEqual(none);
+    expect(scheduleDraftFields(form({}))).toEqual({ ...none, scheduleMinutes: 15 });
+    expect(scheduleDraftFields(form({ unit: "hour", time: "09:00" }))).toEqual({ ...none, scheduleMinutes: 60 });
+    expect(scheduleDraftFields(form({ unit: "day" }))).toEqual({ ...none, scheduleMinutes: 1440 });
+    expect(scheduleDraftFields(form({ unit: "day", time: "18:30" }))).toEqual({ ...none, scheduleTime: 1110 });
+    expect(scheduleDraftFields(form({ unit: "week", weekday: 4 }))).toEqual({ ...none, scheduleWeekday: 4 });
+    expect(scheduleDraftFields(form({ unit: "week", weekday: 0, time: "00:00" }))).toEqual({ ...none, scheduleWeekday: 0, scheduleTime: 0 });
+    expect(scheduleDraftFields(form({ unit: "month", monthlyDay: 19, time: "23:59" }))).toEqual({ ...none, scheduleMonthlyDay: 19, scheduleTime: 1439 });
   });
 
   it("keeps each saved schedule when it is read and sent again", () => {
     const saved = [
-      { scheduleMinutes: 30, scheduleMonthlyDay: null },
-      { scheduleMinutes: 60, scheduleMonthlyDay: null },
-      { scheduleMinutes: 10080, scheduleMonthlyDay: null },
-      { scheduleMinutes: null, scheduleMonthlyDay: 31 },
+      { ...none, scheduleMinutes: 30 },
+      { ...none, scheduleMinutes: 60 },
+      { ...none, scheduleMinutes: 1440 },
+      { ...none, scheduleTime: 540 },
+      { ...none, scheduleWeekday: 6 },
+      { ...none, scheduleWeekday: 2, scheduleTime: 75 },
+      { ...none, scheduleMonthlyDay: 31 },
+      { ...none, scheduleMonthlyDay: 1, scheduleTime: 600 },
     ];
     for (const fields of saved) {
-      expect(scheduleDraftFields(scheduleFormOf(fields, 1))).toEqual(fields);
+      expect(scheduleDraftFields(scheduleFormOf(fields, today))).toEqual(fields);
     }
+  });
+
+  it("reads an HH:MM time and refuses a malformed one", () => {
+    expect(minutesOfTime("09:05")).toBe(545);
+    expect(timeOfDay(545)).toBe("09:05");
+    for (const bad of ["", "9:05", "24:00", "12:60", "noon"]) expect(minutesOfTime(bad)).toBeNull();
   });
 });
 
