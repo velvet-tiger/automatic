@@ -48,6 +48,9 @@ import {
   type SettingTone,
 } from "../../../lib/agentSessions";
 import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
+import { useFavouriteProjects } from "../../../lib/favouriteProjects";
+import type { SidebarGroup } from "../../../lib/useProjectGroups";
+import { projectPickerOptions } from "./projectPickerOptions";
 import { openSettingsPage } from "../../../lib/settingsNavigation";
 import ModelPicker from "./ModelPicker";
 import { addAttachments, fileName, type ComposerAttachment } from "./attachments";
@@ -84,7 +87,8 @@ export interface ProjectOption {
 /**
  * A new chat: a heading that names the project, with the message box below
  * it in the middle of the pane. The project name in the heading picks the
- * project. Below the box, one row holds where the session runs (and the
+ * project, from a list in the Workspace sidebar's sections: Favourites,
+ * each project group, then Other Projects. Below the box, one row holds where the session runs (and the
  * worktree's branch) and the permission mode. The first
  * message starts a session in the chosen project with the chosen agent,
  * then sends the message. The first session in a folder asks the user to
@@ -130,6 +134,7 @@ export interface ProjectOption {
 export default function NewSession({
   agents,
   projects,
+  groups = [],
   preferredProject,
   draft = null,
   onDraftUsed,
@@ -138,6 +143,8 @@ export default function NewSession({
 }: {
   agents: AgentSetup[];
   projects: ProjectOption[];
+  /** The project groups. The project picker lists projects under them. */
+  groups?: readonly SidebarGroup[];
   /** The project the session list is filtered to, or null. */
   preferredProject: string | null;
   /** A first message written for the user, or null. */
@@ -238,6 +245,7 @@ export default function NewSession({
   // Archived projects are not offered, but an open archived project stays
   // chosen, so the heading still names it.
   const pickable = projects.filter((p) => p.archived !== true || p.key === chosenProject);
+  const favourites = useFavouriteProjects();
 
   /** The unsent message of the project shown. */
   const unsent = drafts[chosenProject] ?? savedDraft(chosenProject);
@@ -546,7 +554,7 @@ export default function NewSession({
                     label="Project"
                     size="heading"
                     value={chosenProject}
-                    options={pickable.map((p) => ({ value: p.key, label: p.name }))}
+                    options={projectPickerOptions(pickable, favourites, groups)}
                     onChange={chooseProject}
                     disabled={locked}
                   />

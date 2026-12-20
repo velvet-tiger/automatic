@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FAVOURITES_STORAGE_KEY, loadFavourites, parseFavourites, saveFavourites, withFavourite } from "./favouriteProjects";
+import { act, renderHook } from "@testing-library/react";
+import {
+  FAVOURITES_STORAGE_KEY,
+  loadFavourites,
+  parseFavourites,
+  saveFavourites,
+  useFavouriteProjects,
+  withFavourite,
+} from "./favouriteProjects";
 
 describe("parseFavourites", () => {
   let warn: ReturnType<typeof vi.spyOn>;
@@ -80,10 +88,29 @@ describe("saveFavourites and loadFavourites", () => {
 
   it("logs and keeps going when storage cannot be written", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+    // restoreAllMocks does not undo this spy on the test localStorage, so
+    // it is restored here before later tests read storage.
+    const setItem = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
       throw new Error("quota exceeded");
     });
-    expect(() => saveFavourites(["key-a"])).not.toThrow();
-    expect(warn).toHaveBeenCalledTimes(1);
+    try {
+      expect(() => saveFavourites(["key-a"])).not.toThrow();
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+});
+
+describe("useFavouriteProjects", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("reads the saved favourites and follows each save", () => {
+    saveFavourites(["a"]);
+    const { result } = renderHook(() => useFavouriteProjects());
+    expect(result.current).toEqual(["a"]);
+
+    act(() => saveFavourites(["a", "b"]));
+    expect(result.current).toEqual(["a", "b"]);
   });
 });
