@@ -44,7 +44,7 @@ Not in the library:
 ## How the app will consume the library (Phase 3, not yet implemented)
 
 - On a schedule and on user demand from Settings, the app polls the library repo's GitHub Releases for a newer version than `bundled_library::version()`.
-- When a newer release is available, the app downloads `library-vX.Y.Z.zip` and `library-vX.Y.Z.zip.minisig`, verifies the signature with `minisign-verify` against a public key baked into the binary, and rehashes every file against the archive's own `manifest.json`.
+- When a newer release is available, the app downloads `library-vX.Y.Z.zip` and `library-vX.Y.Z.zip.minisig`, verifies the signature with `minisign-verify` against the Ed25519 keys in `src-tauri/keys/library-keys.json`, and rehashes every file against the archive's own `manifest.json`. If the release also lists `library-vX.Y.Z.zip.sigs.json`, its ML-DSA-65 signature and statement must verify too (VEL-743, see `automatic-meta/general/plans/signing-pqc/plan.md`).
 - If verification succeeds, the loaders are re-run with `force: true` pointing at the newly-extracted archive as content source. `~/.automatic/library/…` is refreshed in place.
 - If any check fails, the on-disk library is untouched and the app keeps its bundled version until the next scheduled attempt.
 

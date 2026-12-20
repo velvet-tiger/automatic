@@ -867,7 +867,7 @@ mod tests {
 
     #[test]
     fn minisign_key_id_is_read_from_the_public_key() {
-        // The production library key, copied from `src-tauri/keys/library.pub`.
+        // The production library key, from `src-tauri/keys/library-keys.json`.
         let pub_text = "untrusted comment: minisign public key 5DBEC2DF81A8DFE8\n\
                         RWTo36iB38K+XRDgwj+kR8XVEGU20l+PkcEO7Fm4EzqOYaRrQsvPNq79\n";
         assert_eq!(minisign_key_id(pub_text).unwrap(), "5DBEC2DF81A8DFE8");

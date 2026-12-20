@@ -1,0 +1,8 @@
+[
+  {
+    "alg": "ed25519-minisign",
+    "key_id": "5DBEC2DF81A8DFE8",
+    "role": "active",
+    "public_key": "untrusted comment: minisign public key 5DBEC2DF81A8DFE8\nRWTo36iB38K+XRDgwj+kR8XVEGU20l+PkcEO7Fm4EzqOYaRrQsvPNq79\n"
+  }
+]
