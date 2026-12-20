@@ -43,7 +43,7 @@ describe("layoutLanes", () => {
     const { rows } = layoutLanes(history("m:a,f", "f:b", "a:b", "b:"));
     expect(rows[0]!.merge).toBe(true);
     expect(rows[0]!.lane).toBe(0);
-    expect(lines(rows[0]!.bottom)).toEqual(["0>0", "0>1", "1>1"]);
+    expect(lines(rows[0]!.bottom)).toEqual(["0>0", "0>1"]);
     expect(rows[1]!.lane).toBe(1);
     expect(rows[2]!.lane).toBe(0);
     expect(lines(rows[3]!.top)).toEqual(["0>0", "1>0"]);
@@ -55,7 +55,7 @@ describe("layoutLanes", () => {
   it("lays out an octopus merge with one lane per extra parent", () => {
     const { rows, width } = layoutLanes(history("o:a,b,c", "a:r", "b:r", "c:r", "r:"));
     expect(rows[0]!.merge).toBe(true);
-    expect(lines(rows[0]!.bottom)).toEqual(["0>0", "0>1", "0>2", "1>1", "2>2"]);
+    expect(lines(rows[0]!.bottom)).toEqual(["0>0", "0>1", "0>2"]);
     expect(rows.slice(1, 4).map((r) => r.lane)).toEqual([0, 1, 2]);
     expect(lines(rows[4]!.top)).toEqual(["0>0", "1>0", "2>0"]);
     expect(width).toBe(3);
@@ -104,6 +104,15 @@ describe("layoutLanes", () => {
     expect(rows[1]!.lane).toBe(0);
     expect(lines(rows[1]!.top)).toEqual(["1>0"]);
     expect(layoutLanes(history("a:"), "missing").rows[0]!.lane).toBe(0);
+  });
+
+  it("starts a merged lane with the curve alone, so no line pokes above it", () => {
+    // The second parent h takes the kept first column, which has no line yet.
+    const { rows } = layoutLanes(history("m:x,h", "h:base", "x:base", "base:"), "h");
+    expect(rows[0]!.lane).toBe(1);
+    expect(lines(rows[0]!.bottom)).toEqual(["1>0", "1>1"]);
+    expect(rows[1]!.lane).toBe(0);
+    expect(lines(rows[1]!.top)).toEqual(["0>0", "1>1"]);
   });
 
   it("lays out nothing for no commits", () => {

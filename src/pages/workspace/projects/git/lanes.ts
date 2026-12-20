@@ -128,9 +128,10 @@ export function layoutLanes(commits: readonly LaneCommit[], first: string | null
       const waiting = lanes.findIndex((l) => l !== null && l.waitsFor === parent);
       const target = waiting >= 0 ? waiting : open(parent);
       const joined = lanes[target]!;
+      // The curve alone starts a newly opened lane, or the kept first lane.
+      // A straight line in the same half would start at the dot's height and
+      // poke above the curve.
       bottom.push({ from: lane, to: target, color: joined.color });
-      // A newly opened lane, or the kept first lane, starts its line here.
-      if (waiting < 0 || !joined.drawn) bottom.push({ from: target, to: target, color: joined.color });
       joined.drawn = true;
     }
 
