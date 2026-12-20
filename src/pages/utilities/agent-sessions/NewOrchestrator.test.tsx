@@ -225,6 +225,40 @@ describe("NewOrchestrator", () => {
     expect(draftSent()).toMatchObject({ scheduleMinutes: null, scheduleMonthlyDay: day });
   });
 
+  it("saves a daily schedule at a time, and every 24 hours without one", async () => {
+    renderForm();
+    await screen.findByLabelText("Playbook instructions");
+    fireEvent.click(screen.getByLabelText("Wake on a schedule, every"));
+    fireEvent.click(screen.getByRole("button", { name: "Schedule unit" }));
+    fireEvent.click(screen.getByRole("option", { name: "day" }));
+    expect(screen.getByText("Wakes every 24 hours from its first wake. Set a time to wake at the same time each day.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Time to wake"), { target: { value: "09:30" } });
+    expect(screen.getByText("Wakes every day at 09:30. It first wakes at that time, not when you save.")).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Daily" } });
+    await addProject("App");
+    await clickCreate();
+    await waitFor(() => expect(draftSent()).toBeTruthy());
+    expect(draftSent()).toMatchObject({ scheduleMinutes: null, scheduleTime: 570, scheduleWeekday: null, scheduleMonthlyDay: null });
+  });
+
+  it("saves a weekly schedule on the chosen weekday, and drops a cleared time", async () => {
+    renderForm();
+    await screen.findByLabelText("Playbook instructions");
+    fireEvent.click(screen.getByLabelText("Wake on a schedule, every"));
+    fireEvent.click(screen.getByRole("button", { name: "Schedule unit" }));
+    fireEvent.click(screen.getByRole("option", { name: "week" }));
+    fireEvent.click(screen.getByRole("button", { name: "Weekday" }));
+    fireEvent.click(screen.getByRole("option", { name: "Friday" }));
+    fireEvent.change(screen.getByLabelText("Time to wake"), { target: { value: "17:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clear time" }));
+    expect(screen.getByText("Wakes every Friday.")).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Weekly" } });
+    await addProject("App");
+    await clickCreate();
+    await waitFor(() => expect(draftSent()).toBeTruthy());
+    expect(draftSent()).toMatchObject({ scheduleMinutes: null, scheduleWeekday: 4, scheduleTime: null });
+  });
+
   it("sets a check command per project and merge rules for a merge queue", async () => {
     renderForm();
     await screen.findByLabelText("Playbook instructions");

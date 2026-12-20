@@ -187,6 +187,10 @@ export interface MapOrchestrator {
   scheduleMinutes: number | null;
   /** Wake on this day of the month, or null. Set instead of `scheduleMinutes`. */
   scheduleMonthlyDay: number | null;
+  /** Wake on this weekday, 0 (Monday) to 6 (Sunday), or null. */
+  scheduleWeekday: number | null;
+  /** The local time it wakes at, in minutes after midnight, or null. */
+  scheduleTime: number | null;
 }
 
 /** Everything the map shows, before layout. */
@@ -402,6 +406,8 @@ function toMapOrchestrator(o: OrchestratorSummary, shown: ReadonlySet<string>, p
     approvals: o.approvals,
     scheduleMinutes: o.scheduleMinutes,
     scheduleMonthlyDay: o.scheduleMonthlyDay ?? null,
+    scheduleWeekday: o.scheduleWeekday ?? null,
+    scheduleTime: o.scheduleTime ?? null,
   };
 }
 
