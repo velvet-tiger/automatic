@@ -34,6 +34,7 @@ import {
   hasConversation,
   isEntryVisible,
   providerLabel,
+  planSummaryFor,
   requestAskerLabel,
   runningSubagents,
   sidebarSubagents,
@@ -515,6 +516,7 @@ export default function SessionPanel({
                   key={pending.requestId}
                   pending={pending}
                   asker={requestAskerLabel(view.entries, pending)}
+                  summary={planSummaryFor(view.entries, pending)}
                   onAnswer={(answers) => onAnswerQuestion(pending.requestId, answers)}
                 />
               ))}
@@ -876,6 +878,7 @@ function SubagentDetail({ subagent, verbosity, onRunCommand, requests }: {
           <QuestionCard
             key={pending.requestId}
             pending={pending}
+            summary={planSummaryFor(subagent.entries, {})}
             onAnswer={(answers) => requests.onAnswerQuestion(pending.requestId, answers)}
           />
         ))}
@@ -1101,15 +1104,19 @@ function PermissionCard({
 /**
  * The agent's questions, one block each, with Submit and Skip. Submit is
  * ready once every question has an answer. `asker` names the subagent that
- * asked, when one did.
+ * asked, when one did. `summary` is the Problem and Solution of the plan the
+ * agent wrote just before asking, shown above the questions so a long plan
+ * needs no scrolling back; null hides it.
  */
 function QuestionCard({
   pending,
   asker = null,
+  summary = null,
   onAnswer,
 }: {
   pending: PendingQuestion;
   asker?: string | null;
+  summary?: string | null;
   onAnswer: (answers: Answers | null) => void;
 }) {
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
@@ -1124,6 +1131,20 @@ function QuestionCard({
         <CircleHelp size={14} className="text-warning shrink-0" />
         {pending.questions.length === 1 ? "The agent has a question" : "The agent has some questions"}
       </p>
+      {summary && (
+        <details open className="group rounded-md border border-border-strong/40 bg-bg-base">
+          <summary className="flex items-center gap-1 cursor-pointer select-none px-3 py-1.5 text-[11px] uppercase tracking-wide text-text-muted hover:text-text-base">
+            <ChevronRight size={12} className="shrink-0 transition-transform group-open:rotate-90" />
+            Plan summary
+          </summary>
+          <div className="max-h-64 overflow-y-auto px-3 pb-2">
+            <MarkdownPreview
+              content={summary}
+              className="text-[12px] text-text-base break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+            />
+          </div>
+        </details>
+      )}
       {pending.questions.map((question) => {
         const draft = draftOf(question.id);
         return (
