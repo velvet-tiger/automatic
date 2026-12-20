@@ -601,6 +601,31 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
 pub struct TrustedFolders {
     /// Folder (canonical path) to when it was trusted, RFC 3339.
     pub folders: BTreeMap<String, String>,
+    /// Folder (canonical path) to its git trust, for git actions in the Git
+    /// area. Kept apart from `folders`, so adding it changed no agent
+    /// session trust. A folder's git actions need both entries.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub git: BTreeMap<String, GitTrustRecord>,
+}
+
+use crate::core::git_ops::fingerprint::FINGERPRINT_FORM;
+
+fn first_form() -> u32 {
+    1
+}
+
+/// What the user saw when they trusted a folder for git actions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitTrustRecord {
+    /// The repository's git fingerprint (`git_ops::fingerprint`).
+    pub fingerprint: String,
+    /// When, RFC 3339.
+    pub trusted_at: String,
+    /// The fingerprint's form ([`FINGERPRINT_FORM`]). Records saved before
+    /// it was kept are form 1.
+    #[serde(default = "first_form")]
+    pub form: u32,
 }
 
 impl TrustedFolders {
@@ -613,6 +638,31 @@ impl TrustedFolders {
         let mut next = self.clone();
         next.folders.insert(folder.to_string_lossy().into_owned(), when.to_string());
         next
+    }
+
+    /// A copy with `folder` and its git trust removed.
+    pub fn without(&self, folder: &Path) -> Self {
+        let key = folder.to_string_lossy().into_owned();
+        let mut next = self.clone();
+        next.folders.remove(&key);
+        next.git.remove(&key);
+        next
+    }
+
+    /// Whether `folder` is trusted, and trusted for git actions with
+    /// exactly `fingerprint`.
+    pub fn git_trusted(&self, folder: &Path, fingerprint: &str) -> bool {
+        let key = folder.to_string_lossy().into_owned();
+        self.folders.contains_key(&key)
+            && self
+                .git
+                .get(&key)
+                .is_some_and(|r| r.form == FINGERPRINT_FORM && r.fingerprint == fingerprint)
+    }
+
+    /// Whether `folder` was trusted for git actions with any fingerprint.
+    pub fn git_recorded(&self, folder: &Path) -> bool {
+        self.git.contains_key(&folder.to_string_lossy().into_owned())
     }
 }
 
@@ -724,12 +774,10 @@ impl TrustStore {
     pub fn forget(&self, folder: &Path) -> Result<(), String> {
         let key = canonical(folder).unwrap_or_else(|_| folder.to_path_buf());
         let current = self.load()?;
-        if !current.contains(&key) {
+        if !current.contains(&key) && !current.git_recorded(&key) {
             return Ok(());
         }
-        let mut next = current.clone();
-        next.folders.remove(&key.to_string_lossy().into_owned());
-        self.save(&next)
+        self.save(&current.without(&key))
     }
 
     /// The trust of a pull request worktree that was just created: always
@@ -744,10 +792,8 @@ impl TrustStore {
     pub fn pull_request_worktree_trust(&self, worktree: &Path) -> Result<FolderTrust, String> {
         let folder = canonical(worktree)?;
         let current = self.load()?;
-        if current.contains(&folder) {
-            let mut next = current.clone();
-            next.folders.remove(&folder.to_string_lossy().into_owned());
-            self.save(&next)?;
+        if current.contains(&folder) || current.git_recorded(&folder) {
+            self.save(&current.without(&folder))?;
         }
         Ok(FolderTrust {
             trusted: false,
@@ -755,6 +801,89 @@ impl TrustStore {
             fingerprint: settings_fingerprint(&folder),
             folder: folder.to_string_lossy().into_owned(),
         })
+    }
+
+    /// Trust `folder` for git actions with `git_fingerprint`, the
+    /// repository's fingerprint as it is now. The caller checked that it is
+    /// the one the user was shown. When the folder is not trusted yet, it is
+    /// trusted for agent sessions too, if its agent settings still match
+    /// `settings_fingerprint`, the [`FolderTrust::fingerprint`] the user was
+    /// shown. Safe to repeat.
+    pub fn trust_git(&self, folder: &Path, settings_fingerprint_shown: Option<&str>, git_fingerprint: &str) -> Result<(), String> {
+        let folder = canonical(folder)?;
+        let settings_now = settings_fingerprint(&folder);
+        let _changing = lock_changes();
+        let current = self.load()?;
+        if current.git_trusted(&folder, git_fingerprint) {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut next = if current.contains(&folder) {
+            current.clone()
+        } else if settings_fingerprint_shown == Some(settings_now.as_str()) {
+            current.with(&folder, &now)
+        } else {
+            return Err("The folder's agent settings changed while you were reviewing them. Review them again.".into());
+        };
+        next.git.insert(
+            folder.to_string_lossy().into_owned(),
+            GitTrustRecord {
+                fingerprint: git_fingerprint.to_string(),
+                trusted_at: now,
+                form: FINGERPRINT_FORM,
+            },
+        );
+        self.save(&next)
+    }
+
+    /// Record `after` as `folder`'s git fingerprint, but only while the
+    /// trusted one is still `before`. For a change the user made through
+    /// the Git area itself, such as a new remote address, so their own edit
+    /// does not ask for trust again. Returns whether it was recorded. When
+    /// the record holds anything else, such as a fingerprint another
+    /// change already replaced, nothing changes and the folder needs trust
+    /// again as usual.
+    pub fn replace_git_fingerprint(&self, folder: &Path, before: &str, after: &str) -> Result<bool, String> {
+        let folder = canonical(folder)?;
+        let _changing = lock_changes();
+        let current = self.load()?;
+        if !current.git_trusted(&folder, before) {
+            return Ok(false);
+        }
+        if before == after {
+            return Ok(true);
+        }
+        let mut next = current.clone();
+        next.git.insert(
+            folder.to_string_lossy().into_owned(),
+            GitTrustRecord {
+                fingerprint: after.to_string(),
+                trusted_at: chrono::Utc::now().to_rfc3339(),
+                form: FINGERPRINT_FORM,
+            },
+        );
+        self.save(&next)?;
+        Ok(true)
+    }
+
+    /// Whether `folder` is trusted for git actions with exactly
+    /// `git_fingerprint`.
+    pub fn is_git_trusted(&self, folder: &Path, git_fingerprint: &str) -> Result<bool, String> {
+        Ok(self.load()?.git_trusted(&canonical(folder)?, git_fingerprint))
+    }
+
+    /// Whether `folder`'s git trust was recorded with an older fingerprint
+    /// form, so it needs trust again because Automatic now checks more,
+    /// not because the repository changed.
+    pub fn git_record_outdated(&self, folder: &Path) -> Result<bool, String> {
+        let key = canonical(folder)?.to_string_lossy().into_owned();
+        Ok(self.load()?.git.get(&key).is_some_and(|r| r.form < FINGERPRINT_FORM))
+    }
+
+    /// Whether `folder` was trusted for git actions with some fingerprint,
+    /// so a mismatch means its git settings changed since.
+    pub fn git_recorded(&self, folder: &Path) -> Result<bool, String> {
+        Ok(self.load()?.git_recorded(&canonical(folder)?))
     }
 
     pub fn is_trusted(&self, folder: &Path) -> Result<bool, String> {
@@ -795,6 +924,99 @@ mod tests {
         fs::create_dir_all(dir.path().join(".claude")).unwrap();
         fs::write(dir.path().join(".claude").join("settings.json"), "{\"hooks\":{}}").unwrap();
         assert_eq!(settings_fingerprint(dir.path()), "e82a1c92b748e42d3528ac0a739dc4deb01d0f7b147c8abf4f5c24f530a8a34c");
+    }
+
+    #[test]
+    fn git_trust_is_kept_apart_from_agent_trust() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("project");
+        fs::create_dir_all(folder.join(".git")).unwrap();
+        let store = TrustStore::at(tmp.path().join("trusted-folders.json"));
+        // A list saved before git trust existed still loads.
+        let key = fs::canonicalize(&folder).unwrap();
+        fs::write(
+            tmp.path().join("trusted-folders.json"),
+            serde_json::to_string(&json!({ "folders": { key.to_string_lossy(): "2026-01-01T00:00:00Z" } })).unwrap(),
+        )
+        .unwrap();
+        assert!(store.is_trusted(&folder).unwrap());
+        assert!(!store.is_git_trusted(&folder, "fp1").unwrap());
+        assert!(!store.git_recorded(&folder).unwrap());
+
+        store.trust_git(&folder, None, "fp1").unwrap();
+        assert!(store.is_git_trusted(&folder, "fp1").unwrap());
+        assert!(!store.is_git_trusted(&folder, "fp2").unwrap(), "a changed fingerprint is not trusted");
+        assert!(store.git_recorded(&folder).unwrap());
+        // Agent trust kept its original time.
+        assert_eq!(store.load().unwrap().folders[&key.to_string_lossy().into_owned()], "2026-01-01T00:00:00Z");
+
+        store.forget(&folder).unwrap();
+        assert!(!store.is_trusted(&folder).unwrap());
+        assert!(!store.git_recorded(&folder).unwrap());
+    }
+
+    #[test]
+    fn a_record_of_an_older_fingerprint_form_says_the_check_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("project");
+        fs::create_dir_all(folder.join(".git")).unwrap();
+        let key = fs::canonicalize(&folder).unwrap().to_string_lossy().into_owned();
+        // Saved before the form was kept: form 1.
+        fs::write(
+            tmp.path().join("trusted-folders.json"),
+            serde_json::to_string(&json!({
+                "folders": { &key: "2026-01-01T00:00:00Z" },
+                "git": { &key: { "fingerprint": "fp", "trustedAt": "2026-01-01T00:00:00Z" } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let store = TrustStore::at(tmp.path().join("trusted-folders.json"));
+        assert!(!store.is_git_trusted(&folder, "fp").unwrap(), "an old form is never trusted");
+        assert!(store.git_record_outdated(&folder).unwrap());
+        assert!(!store.replace_git_fingerprint(&folder, "fp", "fp2").unwrap());
+        store.trust_git(&folder, None, "fp").unwrap();
+        assert!(store.is_git_trusted(&folder, "fp").unwrap());
+        assert!(!store.git_record_outdated(&folder).unwrap());
+        assert_eq!(store.load().unwrap().git[&key].form, FINGERPRINT_FORM);
+    }
+
+    #[test]
+    fn a_fingerprint_is_replaced_only_while_the_trusted_one_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("project");
+        fs::create_dir_all(folder.join(".git")).unwrap();
+        let store = TrustStore::at(tmp.path().join("trusted-folders.json"));
+        // Never trusted: nothing is recorded.
+        assert!(!store.replace_git_fingerprint(&folder, "fp1", "fp2").unwrap());
+        assert!(!store.git_recorded(&folder).unwrap());
+
+        let shown = settings_fingerprint(&fs::canonicalize(&folder).unwrap());
+        store.trust_git(&folder, Some(&shown), "fp1").unwrap();
+        assert!(store.replace_git_fingerprint(&folder, "fp1", "fp2").unwrap());
+        assert!(store.is_git_trusted(&folder, "fp2").unwrap());
+        // The record moved on, so a replace that expected the old one does
+        // nothing.
+        assert!(!store.replace_git_fingerprint(&folder, "fp1", "fp3").unwrap());
+        assert!(store.is_git_trusted(&folder, "fp2").unwrap());
+        assert!(!store.is_git_trusted(&folder, "fp3").unwrap());
+    }
+
+    #[test]
+    fn git_trust_of_a_new_folder_checks_its_agent_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("project");
+        fs::create_dir_all(folder.join(".git")).unwrap();
+        let store = TrustStore::at(tmp.path().join("trusted-folders.json"));
+        assert!(store.trust_git(&folder, None, "fp").is_err());
+        assert!(store.trust_git(&folder, Some("stale"), "fp").is_err());
+        let shown = settings_fingerprint(&fs::canonicalize(&folder).unwrap());
+        store.trust_git(&folder, Some(&shown), "fp").unwrap();
+        assert!(store.is_trusted(&folder).unwrap());
+        assert!(store.is_git_trusted(&folder, "fp").unwrap());
+        // A saved list with no git trust leaves the field out.
+        let text = serde_json::to_string(&TrustedFolders::default()).unwrap();
+        assert_eq!(text, "{\"folders\":{}}");
     }
 
     fn details(found: &[RepoSetting]) -> Vec<(SettingKind, &str)> {

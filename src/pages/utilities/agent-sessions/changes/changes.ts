@@ -138,7 +138,8 @@ function parseLine(value: unknown): DiffLine {
   };
 }
 
-function parseBody(value: unknown): DiffBody {
+/** A diff body as the session and Git area diff commands report it, checked. */
+export function parseDiffBody(value: unknown): DiffBody {
   if (!isRecord(value)) throw new Error("The diff reply has no body.");
   switch (value.type) {
     case "binary":
@@ -166,7 +167,7 @@ export function parseFileDiff(value: unknown): FileDiff {
   return {
     path: text(value.path, "file path"),
     kind: oneOf(value.kind, CHANGE_KINDS, "change kind"),
-    body: parseBody(value.body),
+    body: parseDiffBody(value.body),
   };
 }
 

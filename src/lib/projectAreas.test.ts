@@ -18,11 +18,12 @@ describe("parseLastAreas", () => {
   afterEach(() => warn.mockRestore());
 
   it("reads saved areas and drops values that are not areas", () => {
-    expect(parseLastAreas('{"key-a":"sessions","key-b":"settings","key-c":"chat","key-d":3,"key-e":"servers","key-f":"pulls"}')).toEqual({
+    expect(parseLastAreas('{"key-a":"sessions","key-b":"settings","key-c":"chat","key-d":3,"key-e":"servers","key-f":"pulls","key-g":"git"}')).toEqual({
       "key-a": "sessions",
       "key-b": "settings",
       "key-e": "servers",
       "key-f": "pulls",
+      "key-g": "git",
     });
     expect(warn).not.toHaveBeenCalled();
   });
@@ -72,26 +73,31 @@ describe("withLastArea", () => {
 
 describe("shownArea", () => {
   it("shows the chosen area while its feature is on", () => {
-    expect(shownArea("sessions", true, false, false)).toBe("sessions");
-    expect(shownArea("settings", true, true, false)).toBe("settings");
-    expect(shownArea("servers", false, true, false)).toBe("servers");
+    expect(shownArea("sessions", true, false, false, false)).toBe("sessions");
+    expect(shownArea("settings", true, true, false, false)).toBe("settings");
+    expect(shownArea("servers", false, true, false, false)).toBe("servers");
   });
 
   it("shows Settings for Sessions while agents are off", () => {
-    expect(shownArea("sessions", false, true, false)).toBe("settings");
+    expect(shownArea("sessions", false, true, false, false)).toBe("settings");
   });
 
   it("shows Settings for Sessions while the setting loads", () => {
-    expect(shownArea("sessions", null, true, false)).toBe("settings");
+    expect(shownArea("sessions", null, true, false, false)).toBe("settings");
   });
 
   it("shows Settings for Servers while the Dev Servers plugin is off", () => {
-    expect(shownArea("servers", true, false, false)).toBe("settings");
+    expect(shownArea("servers", true, false, false, false)).toBe("settings");
   });
 
   it("shows Pull Requests while the GitHub plugin is on, and Settings while it is off", () => {
-    expect(shownArea("pulls", false, false, true)).toBe("pulls");
-    expect(shownArea("pulls", true, true, false)).toBe("settings");
+    expect(shownArea("pulls", false, false, true, false)).toBe("pulls");
+    expect(shownArea("pulls", true, true, false, false)).toBe("settings");
+  });
+
+  it("shows Git while the Git plugin is on, and Settings while it is off", () => {
+    expect(shownArea("git", false, false, false, true)).toBe("git");
+    expect(shownArea("git", true, true, true, false)).toBe("settings");
   });
 });
 

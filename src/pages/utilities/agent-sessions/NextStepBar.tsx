@@ -8,20 +8,26 @@ import {
   type NextStep,
   type NextStepAction,
   type NextStepActions,
+  type NextStepGit,
   type NextStepSend,
   type NextStepSummary,
 } from "./nextStep";
 import { useOptionalRail } from "./rail/RailContext";
+import { SessionCommitBox, SessionGitResult, SessionMergePanel } from "./git/SessionGitPanels";
 
 /**
- * The session's next step, read from git each time `enabled` turns on.
- * `null` while it loads, when it is off, and when the read fails. A failed
- * read is logged rather than shown, because the bar only saves clicks.
+ * The session's next step, read from git each time `enabled` turns on,
+ * and again each time `refresh` changes, such as after a git action.
+ * `null` while it loads, when it is off, and when the read fails. A
+ * failed read is logged rather than shown, because the bar only saves
+ * clicks. A read again keeps the last step until the new one arrives.
  */
-export function useNextStep(sessionId: string, enabled: boolean): NextStep | null {
+export function useNextStep(sessionId: string, enabled: boolean, refresh = 0): NextStep | null {
   const [step, setStep] = useState<NextStep | null>(null);
   useEffect(() => {
     setStep(null);
+  }, [sessionId, enabled]);
+  useEffect(() => {
     if (!enabled) return;
     let current = true;
     invoke<unknown>("agent_session_next_step", { sessionId })
@@ -32,7 +38,7 @@ export function useNextStep(sessionId: string, enabled: boolean): NextStep | nul
     return () => {
       current = false;
     };
-  }, [sessionId, enabled]);
+  }, [sessionId, enabled, refresh]);
   return step;
 }
 
@@ -41,6 +47,10 @@ function describe(action: NextStepAction): string {
   switch (action.kind) {
     case "send":
       return `Sends: ${action.message}`;
+    case "commitBox":
+      return "Opens the commit box. Commits run this repository's hooks and signing.";
+    case "mergePreview":
+      return "Shows the commits that come in and any conflicts, then merges.";
     case "archive":
       return "Archives this chat. Removes its worktree if it has no changes and the setting is on. You can unarchive it from the session list.";
   }
@@ -58,7 +68,7 @@ const ACTION_BUTTON_CLASS = `${ACTION_BUTTON_BASE} px-2 rounded-md`;
  * and the arrow beside it opens a menu of all the choices. Escape or a
  * press outside closes the menu.
  */
-function SplitActionButton({ action, onRun }: { action: NextStepSend; onRun: (action: NextStepAction) => void }) {
+function SplitActionButton({ action, onRun }: { action: NextStepSend | NextStepGit; onRun: (action: NextStepAction) => void }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -137,7 +147,7 @@ function SplitActionButton({ action, onRun }: { action: NextStepSend; onRun: (ac
 
 /** One next-step button, split into a button and a menu when it has choices. */
 function ActionButton({ action, onRun }: { action: NextStepAction; onRun: (action: NextStepAction) => void }) {
-  if (action.kind === "send" && action.choices && action.choices.length > 0) {
+  if (action.kind !== "archive" && action.choices && action.choices.length > 0) {
     return <SplitActionButton action={action} onRun={onRun} />;
   }
   return (
@@ -193,6 +203,22 @@ export default function NextStepBar({
   const summary = nextStepSummary(step, sessionFolder);
   // Pinning opens the sidebar too.
   const openChanges = () => (rail ? rail.pin("changes") : onOpenSidebar());
+  // The commit box or merge preview a direct button opened, while that
+  // button still shows. A step that moves on, such as a commit that leaves
+  // nothing to commit, closes it.
+  const [opened, setOpened] = useState<NextStepGit | null>(null);
+  const open = opened !== null && actions.actions.some((a) => a.kind === opened.kind) ? opened : null;
+  const run = (action: NextStepAction) => {
+    if (action.kind === "commitBox" || action.kind === "mergePreview") {
+      setOpened((current) => (current?.kind === action.kind ? null : action));
+      return;
+    }
+    onRun(action);
+  };
+  const ask = (action: NextStepGit) => () => {
+    setOpened(null);
+    onRun(action.ask);
+  };
 
   if (actions.quiet) {
     return (
@@ -201,19 +227,20 @@ export default function NextStepBar({
           <SummaryText summary={summary} onOpenChanges={openChanges} />
         </span>
         {actions.actions.map((action) => (
-          <ActionButton key={action.id} action={action} onRun={onRun} />
+          <ActionButton key={action.id} action={action} onRun={run} />
         ))}
       </p>
     );
   }
 
   return (
+    <div className="space-y-2">
     <section aria-label="Next step" className="flex flex-wrap items-center gap-1.5 text-[12px] text-text-muted">
       <span className="truncate min-w-0 mr-1">
         <SummaryText summary={summary} onOpenChanges={openChanges} />
       </span>
       {actions.actions.map((action) => (
-        <ActionButton key={action.id} action={action} onRun={onRun} />
+        <ActionButton key={action.id} action={action} onRun={run} />
       ))}
       <button
         type="button"
@@ -225,5 +252,11 @@ export default function NextStepBar({
         <X size={11} />
       </button>
     </section>
+    {open?.kind === "commitBox" && (
+      <SessionCommitBox origin="bar" beforeSession={step.beforeSessionFiles} onAsk={ask(open)} onDone={() => setOpened(null)} />
+    )}
+    {open?.kind === "mergePreview" && <SessionMergePanel origin="bar" onAsk={ask(open)} onDone={() => setOpened(null)} />}
+    <SessionGitResult origin="bar" />
+    </div>
   );
 }

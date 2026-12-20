@@ -1,0 +1,132 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { parseGitStatus, parseGitTrust, type GitStatus, type GitTrustState } from "../../../workspace/projects/git/gitTypes";
+import { readValue, useGitRead } from "../../../workspace/projects/git/useGitRead";
+import { GitWriteProvider } from "../../../workspace/projects/git/useGitWrite";
+import { hasChanges } from "../../../workspace/projects/git/writeLogic";
+import { useOptionalRail } from "../rail/RailContext";
+
+/**
+ * Direct git actions for one agent session, while the Git plugin is on.
+ * They run in the worktree Automatic made for the session, else the
+ * project folder; the backend picks the folder from the session's record.
+ */
+export interface SessionGit {
+  projectKey: string;
+  sessionId: string;
+  /** The checkout's status. Null while it is read, or when it is not a repository. */
+  status: GitStatus | null;
+  /** Why the status could not be read. Null when it was. */
+  statusError: string | null;
+  /** Whether git actions may run there, and what they would run. Null while it is read. */
+  trust: GitTrustState | null;
+  /** Read the status and trust again. */
+  reread: () => void;
+  /** Goes up each time the session's git state should be read again, for reads of its own. */
+  version: number;
+  /**
+   * Files that were already changed when the session started, from the
+   * Next Step bar's last read. Null before the bar has read them.
+   */
+  beforeSession: readonly string[] | null;
+  /** The branch the session's work merges into, from the Next Step bar's last read. Null before it. */
+  mainBranch: string | null;
+  /** Where the last git action started, so its result shows there only. */
+  origin: SessionGitOrigin | null;
+  /** Record that a git action starts at `origin`. */
+  claim: (origin: SessionGitOrigin) => void;
+  /** Open the project's Git area. Null where the view has no way to open it. */
+  openGitArea: (() => void) | null;
+}
+
+/** The places a session's git action can start. */
+export type SessionGitOrigin = "bar" | "rail";
+
+const SessionGitContext = createContext<SessionGit | null>(null);
+
+/** The session's direct git actions, or null while the Git plugin is off. */
+export function useOptionalSessionGit(): SessionGit | null {
+  return useContext(SessionGitContext);
+}
+
+/**
+ * Provides the session's direct git actions while `enabled`, which is the
+ * Git plugin being on for a known project. Off, it reads nothing and
+ * provides null, so every caller keeps its old behaviour. It always
+ * renders the same tree, so turning it on does not remount the session.
+ *
+ * After each git action it reads the session's git state again, tells the
+ * rail to read its git history again, and calls `onChanged`, which reads
+ * the Next Step bar again. It also reads again when a turn ends.
+ */
+export function SessionGitProvider({
+  enabled,
+  projectKey,
+  sessionId,
+  turnActive,
+  beforeSession = null,
+  mainBranch = null,
+  openGitArea,
+  onChanged,
+  children,
+}: {
+  enabled: boolean;
+  projectKey: string;
+  sessionId: string;
+  /** The agent is working on a turn. The state is read again when it ends. */
+  turnActive: boolean;
+  /** See {@link SessionGit.beforeSession}. */
+  beforeSession?: readonly string[] | null;
+  /** See {@link SessionGit.mainBranch}. */
+  mainBranch?: string | null;
+  openGitArea?: () => void;
+  onChanged: () => void;
+  children: ReactNode;
+}) {
+  const [version, setVersion] = useState(0);
+  const reread = useCallback(() => setVersion((v) => v + 1), []);
+  const [origin, claim] = useState<SessionGitOrigin | null>(null);
+  const rail = useOptionalRail();
+  const railRefresh = rail?.refresh;
+  const changed = useCallback(() => {
+    reread();
+    railRefresh?.();
+    onChanged();
+  }, [reread, railRefresh, onChanged]);
+
+  // The agent may commit or change files during a turn.
+  const wasActive = useRef(turnActive);
+  useEffect(() => {
+    if (wasActive.current && !turnActive) reread();
+    wasActive.current = turnActive;
+  }, [turnActive, reread]);
+
+  const args = { project: projectKey, session: sessionId };
+  const identity = `${projectKey}\n${sessionId}`;
+  const statusRead = useGitRead(enabled ? "git_status" : null, args, parseGitStatus, identity, version);
+  const trustRead = useGitRead(enabled ? "git_trust" : null, args, parseGitTrust, identity, version);
+  const status = enabled ? readValue(statusRead) : null;
+  const trust = enabled ? readValue(trustRead) : null;
+  const statusError = enabled && statusRead.status === "failed" ? statusRead.error : null;
+
+  const value = useMemo<SessionGit | null>(
+    () =>
+      enabled
+        ? { projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, claim, openGitArea: openGitArea ?? null }
+        : null,
+    [enabled, projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, openGitArea],
+  );
+
+  return (
+    <SessionGitContext.Provider value={value}>
+      <GitWriteProvider
+        project={projectKey}
+        session={sessionId}
+        canWrite={enabled && trust?.trusted === true}
+        dirty={status !== null && hasChanges(status)}
+        onChanged={changed}
+      >
+        {children}
+      </GitWriteProvider>
+    </SessionGitContext.Provider>
+  );
+}

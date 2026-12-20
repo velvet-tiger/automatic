@@ -203,6 +203,7 @@ function App() {
   // null until plugin state is read.
   const githubPrsState = usePluginState("github_prs");
   const githubPrsEnabled = githubPrsState === true;
+  const gitAreaEnabled = usePlugin("git");
 
   // ── Active tab + section state ───────────────────────────────────────────
   const [activeTab, setActiveTab] = useState(() => {
@@ -252,14 +253,14 @@ function App() {
 
   const sidebarCollapsed = sidebarBySection[activeSection] ?? false;
 
-  // ── Open project and its area (Settings, Sessions, Servers or Pull Requests)
+  // ── Open project and its area (Settings, Sessions, Servers, Pull Requests or Git)
   const projectPageShown = activeTab === "projects";
   const {
     openKey: activeProjectKey,
     area: projectArea,
     projectOpened,
     requestArea,
-  } = useProjectArea(projectPageShown, agentSessionsEnabled, devServersEnabled, githubPrsEnabled);
+  } = useProjectArea(projectPageShown, agentSessionsEnabled, devServersEnabled, githubPrsEnabled, gitAreaEnabled);
   // A new terminal tab starts in the open session's folder while a sessions
   // view shows one, else in the selected project's folder. Read when the tab opens.
   const activeProjectKeyRef = useRef(activeProjectKey);
@@ -278,13 +279,19 @@ function App() {
     agentSessionsEnabled === true &&
     projectPageShown &&
     activeProjectKey !== null &&
-    shownArea(projectArea, agentSessionsEnabled, devServersEnabled, githubPrsEnabled) === "sessions";
+    shownArea(projectArea, agentSessionsEnabled, devServersEnabled, githubPrsEnabled, gitAreaEnabled) === "sessions";
   /** A project's Pull Requests area is in front. */
   const pullsAreaShown =
     githubPrsEnabled &&
     projectPageShown &&
     activeProjectKey !== null &&
-    shownArea(projectArea, agentSessionsEnabled, devServersEnabled, githubPrsEnabled) === "pulls";
+    shownArea(projectArea, agentSessionsEnabled, devServersEnabled, githubPrsEnabled, gitAreaEnabled) === "pulls";
+  /** A project's Git area is in front. */
+  const gitAreaShown =
+    gitAreaEnabled &&
+    projectPageShown &&
+    activeProjectKey !== null &&
+    shownArea(projectArea, agentSessionsEnabled, devServersEnabled, githubPrsEnabled, gitAreaEnabled) === "git";
   /** The All pull requests view (every project's, or a group's) is in front. */
   const allPullsShown = githubPrsEnabled && activeTab === ALL_PULLS_TAB;
   /** The All sessions view (every project's sessions) is in front. */
@@ -555,10 +562,16 @@ function App() {
   /**
    * A project picked in the tree. In a Sessions area the next project opens
    * on Sessions too. From a Pull Requests area or All pull requests it opens
-   * on Pull Requests.
+   * on Pull Requests, and from a Git area on Git.
    */
   const openProjectFromTree = (projectKey: string) => {
-    const area: ProjectArea | null = sessionsAreaShown ? "sessions" : pullsAreaShown || allPullsShown ? "pulls" : null;
+    const area: ProjectArea | null = sessionsAreaShown
+      ? "sessions"
+      : pullsAreaShown || allPullsShown
+        ? "pulls"
+        : gitAreaShown
+          ? "git"
+          : null;
     openProject(projectKey, area, null);
   };
 
@@ -1098,6 +1111,7 @@ function App() {
                 onShowScopePulls={githubPrsEnabled ? () => setActiveTabWithSection(ALL_PULLS_TAB) : undefined}
                 onOpenSettings={(projectKey, tab) => openProjectArea(projectKey, "settings", tab)}
                 onShowInProject={(projectKey) => openProjectArea(projectKey, "sessions")}
+                onOpenGit={gitAreaEnabled ? (projectKey) => openProjectArea(projectKey, "git") : undefined}
               />
             </div>
           )}

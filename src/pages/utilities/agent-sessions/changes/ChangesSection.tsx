@@ -12,10 +12,10 @@ import {
   splitPath,
   type ChangedFile,
   type ChangeKind,
-  type DiffLine,
   type FileDiff,
   type SessionChanges,
 } from "./changes";
+import DiffBodyView from "./DiffBodyView";
 
 type Loaded<T> = { status: "loading" } | { status: "loaded"; value: T } | { status: "failed"; error: string };
 
@@ -27,14 +27,6 @@ const KIND_CLASS: Record<ChangeKind, string> = {
   deleted: "text-danger",
   conflicted: "text-danger",
 };
-
-const LINE_CLASS: Record<DiffLine["kind"], string> = {
-  context: "text-text-muted",
-  added: "bg-success/10 text-text-base",
-  removed: "bg-danger/10 text-text-base",
-};
-
-const LINE_SIGN: Record<DiffLine["kind"], string> = { context: " ", added: "+", removed: "-" };
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -222,52 +214,5 @@ function FileDiffView({ sessionId, file }: { sessionId: string; file: ChangedFil
   }
   if (diff.status === "failed") return <p className="px-1.5 py-1 text-[11px] text-danger">Could not read the diff: {diff.error}</p>;
 
-  const body = diff.value.body;
-  if (body.type !== "text") {
-    const message = {
-      binary: "This is a binary file, so no diff is shown.",
-      tooLarge: "This file changed too much to show here.",
-      empty: "No line changes. Only the file's mode or type changed.",
-    }[body.type];
-    return <p className="px-1.5 py-1 text-[11px] text-text-muted">{message}</p>;
-  }
-
-  return (
-    <div
-      role="region"
-      aria-label={`Diff of ${path}`}
-      className="my-1 max-h-[60vh] overflow-auto custom-scrollbar rounded-md border border-border-strong/40 bg-bg-base font-mono text-[11px] leading-[16px] select-text"
-    >
-      <table className="min-w-full border-collapse">
-        <tbody>
-          {body.hunks.map((hunk, h) => (
-            <HunkRows key={h} header={hunk.header} lines={hunk.lines} />
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function HunkRows({ header, lines }: { header: string; lines: DiffLine[] }) {
-  return (
-    <>
-      <tr>
-        <td colSpan={2} className="px-2 py-0.5 text-text-muted bg-bg-sidebar whitespace-pre">
-          {header}
-        </td>
-      </tr>
-      {lines.map((line, i) => (
-        <tr key={i} className={LINE_CLASS[line.kind]}>
-          <td className="w-px pl-2 pr-1.5 text-right text-text-muted/70 tabular-nums select-none align-top">
-            {line.kind === "removed" ? line.oldLine : line.newLine}
-          </td>
-          <td className="pr-2 whitespace-pre">
-            <span className="select-none">{LINE_SIGN[line.kind]}</span>
-            {line.text}
-          </td>
-        </tr>
-      ))}
-    </>
-  );
+  return <DiffBodyView path={path} body={diff.value.body} />;
 }

@@ -50,6 +50,9 @@ use std::sync::OnceLock;
 
 /// The first git that reads `GIT_CONFIG_COUNT`.
 const MIN_VERSION_CONFIG_ENV: GitVersion = GitVersion(2, 31);
+/// The first git with `git worktree list -z`, which keeps a folder name
+/// holding a newline from reading as another line.
+pub(crate) const MIN_VERSION_WORKTREE_LIST_Z: GitVersion = GitVersion(2, 36);
 /// The first git that reads `GIT_NO_LAZY_FETCH`.
 const MIN_VERSION_NO_LAZY_FETCH: GitVersion = GitVersion(2, 44);
 /// The first git with `git config --show-scope`, which [`REPO_CONFIG_ARGS`]
@@ -445,6 +448,191 @@ pub(crate) fn check_git_merges(
         return Err(format!(
             "A git merge driver has a name that is not valid UTF-8, so Automatic cannot turn it \
              off. Rename that driver, in your git config or in this repository's, to {purpose}."
+        ));
+    }
+    Ok(())
+}
+
+/// A `git` command for a write the user started in the Git area, in a
+/// folder they trusted for git actions (`git_ops::write`).
+///
+/// Unlike every other builder here, it keeps the user's own config, hooks,
+/// signing and credential helpers on, so the write runs as it would in the
+/// user's terminal. It still:
+///
+/// - removes the variables a calling git process sets to point git at
+///   another repository ([`CALLER_VARIABLES`]), and any inherited
+///   `GIT_CONFIG_COUNT`, so config a calling git passed down is dropped;
+/// - never opens an editor or a pager: `core.editor` and `sequence.editor`
+///   are `false`, and so are `GIT_EDITOR` and `GIT_SEQUENCE_EDITOR`, which
+///   beat both settings. A message goes in a file;
+/// - never asks for a password on a terminal (`GIT_TERMINAL_PROMPT=0`);
+/// - never reaches the network: these writes are local, so every transport
+///   is refused (`GIT_ALLOW_PROTOCOL=none`) and a partial clone never
+///   fetches a missing object (`GIT_NO_LAZY_FETCH=1`). Otherwise a
+///   checkout in a partial clone would run whatever `remote.*.url` names,
+///   such as an `ext::` command;
+/// - opens no console window on Windows.
+///
+/// `extra` are `GIT_CONFIG_*` entries set on top, which beat the
+/// repository's config and pass down to submodules.
+///
+/// Check the git first with [`check_git_writes`]. Callers pass every value
+/// from a user after `--end-of-options` or `--`.
+pub(crate) fn trusted_write_command(git: &GitInstall, dir: &Path, extra: &[(String, String)]) -> Command {
+    let mut command = trusted_base(git);
+    command
+        .env("GIT_ALLOW_PROTOCOL", "none")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .arg("--no-pager")
+        .args(["-c", "core.editor=false"])
+        .args(["-c", "sequence.editor=false"])
+        .args(["-c", "protocol.allow=never"])
+        .arg("-C")
+        .arg(git_dir_arg(dir));
+    set_config_entries(&mut command, extra);
+    command
+}
+
+/// The transports a network action in the Git area may use. Never `ext`,
+/// which runs a command, or `fd`. `GIT_ALLOW_PROTOCOL` beats every
+/// `protocol.*.allow` setting, so a repository cannot turn them back on.
+pub(crate) const NETWORK_PROTOCOLS: &str = "https:http:ssh:git:file";
+
+/// A `git` command for a network action the user started in the Git area
+/// (fetch, pull, push), in a folder they trusted for git actions.
+///
+/// Like [`trusted_write_command`], it keeps the user's config, hooks and
+/// credential helpers, so `pre-push` and their SSH setup run as in their
+/// terminal, and it cuts off a calling git process and every editor. It
+/// differs in what reaches the network:
+///
+/// - only [`NETWORK_PROTOCOLS`] may be used, whatever the config says;
+/// - a partial clone may fetch the objects it lacks, from the same
+///   remotes, under the same limit;
+/// - git never asks on a terminal (`GIT_TERMINAL_PROMPT=0`), and no askpass
+///   program the app inherited runs: `GIT_ASKPASS` and `SSH_ASKPASS` are
+///   removed. The caller also runs git with no controlling terminal, so
+///   SSH cannot ask either. A prompt then fails, and the caller says how
+///   to sign in from a terminal.
+///
+/// `extra` are `GIT_CONFIG_*` entries set on top. Callers pass every value
+/// from a user after `--end-of-options` or `--`, and never a credential.
+pub(crate) fn trusted_network_command(git: &GitInstall, dir: &Path, extra: &[(String, String)]) -> Command {
+    let mut command = trusted_base(git);
+    command
+        .env("GIT_ALLOW_PROTOCOL", NETWORK_PROTOCOLS)
+        .env_remove("GIT_NO_LAZY_FETCH")
+        .env_remove("GIT_ASKPASS")
+        .env_remove("SSH_ASKPASS")
+        .env_remove("SSH_ASKPASS_REQUIRE")
+        .arg("--no-pager")
+        .args(["-c", "core.editor=false"])
+        .args(["-c", "sequence.editor=false"])
+        .arg("-C")
+        .arg(git_dir_arg(dir));
+    set_config_entries(&mut command, extra);
+    command
+}
+
+/// [`trusted_network_command`] with every hook off, as
+/// [`trusted_write_command_without_hooks`] has. For the part of a pull
+/// that updates the working tree.
+pub(crate) fn trusted_network_command_without_hooks(
+    git: &GitInstall,
+    dir: &Path,
+    config: &RepoConfig,
+    extra: &[(String, String)],
+) -> Result<Command, String> {
+    let mut settings = trusted_no_hook_settings(git, config)?;
+    settings.extend(extra.iter().cloned());
+    Ok(trusted_network_command(git, dir, &settings))
+}
+
+/// [`no_hook_settings`] for a folder the user trusted: every hook off, but
+/// commit signing left as the user set it. A merge, rebase, cherry-pick or
+/// revert in the Git area then signs its commits as the user's terminal
+/// would. The signing program comes from the user's config or from the
+/// repository's, which is in the trust fingerprint. A tree write cannot
+/// change either: the repository's config lives in the git folder, and the
+/// Git area refuses those operations when that config includes another
+/// file, which could sit in the working tree
+/// (`git_ops::operation::includes_refusal`).
+fn trusted_no_hook_settings(git: &GitInstall, config: &RepoConfig) -> Result<Vec<(String, String)>, String> {
+    let mut settings = no_hook_settings(git, config)?;
+    settings.retain(|(key, _)| key != "commit.gpgSign");
+    Ok(settings)
+}
+
+/// git with the caller cut off, no editor and no terminal prompt: what
+/// every trusted builder shares.
+fn trusted_base(git: &GitInstall) -> Command {
+    let mut command = Command::new(&git.path);
+    hide_console_window(&mut command);
+    for variable in CALLER_VARIABLES {
+        command.env_remove(variable);
+    }
+    command
+        .env_remove("GIT_CONFIG_COUNT")
+        .env("GIT_EDITOR", "false")
+        .env("GIT_SEQUENCE_EDITOR", "false")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    command
+}
+
+/// Set `extra` as `GIT_CONFIG_*` entries on `command`.
+fn set_config_entries(command: &mut Command, extra: &[(String, String)]) {
+    if !extra.is_empty() {
+        command.env("GIT_CONFIG_COUNT", extra.len().to_string());
+        for (index, (key, value)) in extra.iter().enumerate() {
+            command
+                .env(format!("GIT_CONFIG_KEY_{index}"), key)
+                .env(format!("GIT_CONFIG_VALUE_{index}"), value);
+        }
+    }
+}
+
+/// [`trusted_write_command`] with every hook turned off, as
+/// [`commit_command`] turns them off: `core.hooksPath` points at a file,
+/// and every hook event and each config-based hook `config` names is
+/// disabled. Signing stays on ([`trusted_no_hook_settings`]). The settings
+/// go in `GIT_CONFIG_*` entries, so a hook name holding `=` cannot escape. For writes that change the working tree
+/// (`git_ops::write`), which could replace a hook file in the tree and then
+/// run it. Check the git first with [`check_git_commits`].
+pub(crate) fn trusted_write_command_without_hooks(
+    git: &GitInstall,
+    dir: &Path,
+    config: &RepoConfig,
+    extra: &[(String, String)],
+) -> Result<Command, String> {
+    let mut settings = trusted_no_hook_settings(git, config)?;
+    settings.extend(extra.iter().cloned());
+    Ok(trusted_write_command(git, dir, &settings))
+}
+
+/// [`probe_command`] cut off from a calling git process, as
+/// [`isolated_git_command`] is: inherited `GIT_DIR`, `GIT_WORK_TREE` and
+/// the rest of [`CALLER_VARIABLES`] are removed, and inherited
+/// `GIT_CONFIG_*` entries are dropped.
+pub(crate) fn isolated_probe_command(git: &GitInstall, dir: &Path) -> Result<Command, String> {
+    let mut command = probe_command(git, dir)?;
+    for variable in CALLER_VARIABLES {
+        command.env_remove(variable);
+    }
+    // The probe adds no entries of its own, so a count of 0 drops the
+    // inherited ones.
+    command.env("GIT_CONFIG_COUNT", "0");
+    Ok(command)
+}
+
+/// Refuse a git too old for the Git area's writes, which read paths with
+/// `rev-parse --path-format=absolute` (git 2.31). `purpose` ends the
+/// message's last sentence.
+pub(crate) fn check_git_writes(version: GitVersion, purpose: &str) -> Result<(), String> {
+    if version < MIN_VERSION_CONFIG_ENV {
+        return Err(format!(
+            "Git actions in Automatic need git {MIN_VERSION_CONFIG_ENV} or later, and git \
+             {version} is installed. Update git to {purpose}."
         ));
     }
     Ok(())
@@ -1227,6 +1415,20 @@ fn shell_quote(path: &Path) -> String {
 
 #[cfg(test)]
 impl GitInstall {
+    /// The git program this install runs.
+    pub(crate) fn path_for_tests(&self) -> &Path {
+        &self.path
+    }
+
+    /// This install's version, run from `path`, such as a wrapper script
+    /// that counts calls.
+    pub(crate) fn at_path(&self, path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            version: self.version,
+        }
+    }
+
     /// This git, reporting `version` instead of its own.
     pub(crate) fn with_version(&self, version: GitVersion) -> Self {
         Self {
@@ -1312,6 +1514,91 @@ fn is_executable_file(path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn network_actions_allow_only_plain_transports_and_never_prompt() {
+        let Some(git) = git_install() else { return };
+        let command = trusted_network_command(git, Path::new("/repo"), &[]);
+        let removed = |name: &str| command.get_envs().any(|(k, v)| k == name && v.is_none());
+        let set = |name: &str| {
+            command
+                .get_envs()
+                .find(|(k, _)| *k == name)
+                .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        for variable in CALLER_VARIABLES {
+            assert!(removed(variable), "{} is removed", variable);
+        }
+        for variable in ["GIT_CONFIG_COUNT", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "GIT_NO_LAZY_FETCH"] {
+            assert!(removed(variable), "{} is removed", variable);
+        }
+        assert_eq!(set("GIT_ALLOW_PROTOCOL").as_deref(), Some("https:http:ssh:git:file"));
+        assert!(!NETWORK_PROTOCOLS.split(':').any(|p| p == "ext" || p == "fd"));
+        assert_eq!(set("GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
+        assert_eq!(set("GIT_EDITOR").as_deref(), Some("false"));
+        let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            args,
+            ["--no-pager", "-c", "core.editor=false", "-c", "sequence.editor=false", "-C", "/repo"]
+        );
+        let quiet = trusted_network_command_without_hooks(git, Path::new("/repo"), &RepoConfig::default(), &[]).unwrap();
+        assert!(quiet.get_envs().any(|(k, v)| k == "GIT_CONFIG_KEY_0" && v == Some(OsStr::new("core.hooksPath"))));
+    }
+
+    #[test]
+    fn trusted_writes_keep_user_config_but_cut_off_callers_and_editors() {
+        let Some(git) = git_install() else { return };
+        let command = trusted_write_command(git, Path::new("/repo"), &[]);
+        let removed = |name: &str| command.get_envs().any(|(k, v)| k == name && v.is_none());
+        for variable in CALLER_VARIABLES {
+            assert!(removed(variable), "{} is removed", variable);
+        }
+        assert!(removed("GIT_CONFIG_COUNT"));
+        let set = |name: &str| {
+            command
+                .get_envs()
+                .find(|(k, _)| *k == name)
+                .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(set("GIT_EDITOR").as_deref(), Some("false"));
+        assert_eq!(set("GIT_SEQUENCE_EDITOR").as_deref(), Some("false"));
+        assert_eq!(set("GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
+        // None of the read builder's protections that would turn off the
+        // user's own hooks, signing or transports.
+        assert_eq!(set("GIT_OPTIONAL_LOCKS"), None);
+        // Local writes never reach the network, lazy fetches included.
+        assert_eq!(set("GIT_ALLOW_PROTOCOL").as_deref(), Some("none"));
+        assert_eq!(set("GIT_NO_LAZY_FETCH").as_deref(), Some("1"));
+        let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            args,
+            [
+                "--no-pager",
+                "-c",
+                "core.editor=false",
+                "-c",
+                "sequence.editor=false",
+                "-c",
+                "protocol.allow=never",
+                "-C",
+                "/repo"
+            ]
+        );
+        let quiet = trusted_write_command_without_hooks(git, Path::new("/repo"), &RepoConfig::default(), &[("core.fsmonitor".into(), String::new())]).unwrap();
+        let envs: std::collections::HashMap<String, String> = quiet
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+            .collect();
+        let count: usize = envs["GIT_CONFIG_COUNT"].parse().unwrap();
+        let pairs: Vec<(&String, &String)> = (0..count)
+            .map(|i| (&envs[&format!("GIT_CONFIG_KEY_{i}")], &envs[&format!("GIT_CONFIG_VALUE_{i}")]))
+            .collect();
+        assert!(pairs.iter().any(|(k, v)| *k == "core.hooksPath" && **v == git.path.to_string_lossy()));
+        assert!(pairs.iter().any(|(k, v)| *k == "hook.post-checkout.enabled" && *v == "false"));
+        assert!(pairs.iter().any(|(k, v)| *k == "core.fsmonitor" && v.is_empty()), "extra entries are kept");
+        assert!(check_git_writes(GitVersion(2, 30), "x").is_err());
+        assert!(check_git_writes(GitVersion(2, 31), "x").is_ok());
+    }
 
     #[test]
     fn remote_fetch_commands_blank_lfs_and_allow_one_protocol() {

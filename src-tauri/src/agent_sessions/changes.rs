@@ -22,9 +22,7 @@
 //! is pure and tested without git.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use serde::Serialize;
 
@@ -33,16 +31,14 @@ use crate::agent_sessions::guarded_git::{is_commit_hash, GuardedGit};
 use crate::agent_sessions::next_step::agent_config_paths;
 use crate::agent_sessions::transcript::SessionRecord;
 use crate::core::git_guard::git_install;
+pub use crate::core::git_ops::diff::{DiffBody, DiffLine, Hunk, LineKind, MAX_DIFF_LINES, MAX_UNTRACKED_BYTES};
+use crate::core::git_ops::diff::{parse_patch, read_untracked, split_nul, untracked_body, Untracked};
 use crate::core::Project;
 
 /// Ends the "Update git to ..." sentence when git is too old.
 const PURPOSE: &str = "see what a session changed";
 /// Files the list shows. A session that touched more is cut short.
 pub const MAX_FILES: usize = 500;
-/// Added plus removed lines above which a file's diff is not shown.
-pub const MAX_DIFF_LINES: u64 = 5000;
-/// Bytes of an untracked file read to show it as added.
-pub const MAX_UNTRACKED_BYTES: u64 = 512 * 1024;
 /// Characters of a commit hash the view shows.
 const SHORT_HASH: usize = 8;
 
@@ -151,48 +147,6 @@ impl SessionChanges {
             deletions: 0,
         }
     }
-}
-
-/// One line of a diff.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum LineKind {
-    Context,
-    Added,
-    Removed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiffLine {
-    pub kind: LineKind,
-    pub text: String,
-    /// Line number in the base. `None` for an added line.
-    pub old_line: Option<u64>,
-    /// Line number in the working tree. `None` for a removed line.
-    pub new_line: Option<u64>,
-}
-
-/// One `@@` block of a diff.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Hunk {
-    /// The `@@ -a,b +c,d @@ context` line as git printed it.
-    pub header: String,
-    pub lines: Vec<DiffLine>,
-}
-
-/// What a file's diff holds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub enum DiffBody {
-    Text { hunks: Vec<Hunk> },
-    Binary,
-    /// Over [`MAX_DIFF_LINES`] lines, or over [`MAX_UNTRACKED_BYTES`] for
-    /// an untracked file.
-    TooLarge,
-    /// Changed only in mode, or emptied and refilled the same.
-    Empty,
 }
 
 /// The diff of one changed file.
@@ -416,68 +370,13 @@ fn count_untracked_lines(folder: &Path, path: &str) -> Option<u64> {
     }
 }
 
-fn untracked_body(folder: &Path, path: &str) -> Result<DiffBody, String> {
-    Ok(match read_untracked(folder, path)? {
-        Untracked::Text(text) => added_file_body(&text),
-        Untracked::Binary => DiffBody::Binary,
-        Untracked::TooLarge => DiffBody::TooLarge,
-    })
-}
-
-enum Untracked {
-    Text(String),
-    Binary,
-    TooLarge,
-}
-
-/// Read untracked `path` inside `folder`. Refuses a path that leaves the
-/// folder, and never follows a link: a link shows as binary.
-fn read_untracked(folder: &Path, path: &str) -> Result<Untracked, String> {
-    let relative = Path::new(path);
-    if !relative.components().all(|c| matches!(c, Component::Normal(_))) {
-        return Err(format!("'{}' is not a path inside the session folder", path));
-    }
-    let full: PathBuf = folder.join(relative);
-    let meta = fs::symlink_metadata(&full).map_err(|e| format!("Could not read {}: {}", full.display(), e))?;
-    if !meta.file_type().is_file() {
-        return Ok(Untracked::Binary);
-    }
-    if meta.len() > MAX_UNTRACKED_BYTES {
-        return Ok(Untracked::TooLarge);
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(&full)
-        .and_then(|f| f.take(MAX_UNTRACKED_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("Could not read {}: {}", full.display(), e))?;
-    if bytes.len() as u64 > MAX_UNTRACKED_BYTES {
-        return Ok(Untracked::TooLarge);
-    }
-    // Git treats a NUL in the first 8000 bytes as binary.
-    if bytes.iter().take(8000).any(|b| *b == 0) {
-        return Ok(Untracked::Binary);
-    }
-    Ok(String::from_utf8(bytes).map(Untracked::Text).unwrap_or(Untracked::Binary))
-}
-
 // ── Parsing ───────────────────────────────────────────────────────────────────
-
-fn split_nul(output: &[u8]) -> Vec<String> {
-    output
-        .split(|b| *b == 0)
-        .filter(|part| !part.is_empty())
-        .map(|part| String::from_utf8_lossy(part).into_owned())
-        .collect()
-}
 
 /// `git diff --name-status -z --no-renames`: a status letter, then a path.
 fn parse_name_status(output: &[u8]) -> Vec<(ChangeKind, String)> {
-    let parts = split_nul(output);
-    parts
-        .chunks(2)
-        .filter_map(|pair| match pair {
-            [status, path] => Some((change_kind(status), path.clone())),
-            _ => None,
-        })
+    crate::core::git_ops::diff::parse_name_status(output)
+        .into_iter()
+        .map(|(status, path)| (change_kind(&status), path))
         .collect()
 }
 
@@ -518,83 +417,6 @@ fn merge_tracked(
             ChangedFile::listed(path.clone(), *kind, insertions, deletions)
         })
         .collect()
-}
-
-/// Parse a unified patch for one file. Headers before the first `@@` are
-/// skipped; `\ No newline at end of file` markers are dropped.
-fn parse_patch(output: &[u8]) -> DiffBody {
-    let text = String::from_utf8_lossy(output);
-    let mut hunks: Vec<Hunk> = Vec::new();
-    let mut in_header = true;
-    let (mut old_no, mut new_no) = (0u64, 0u64);
-    for line in text.lines() {
-        if line.starts_with("diff --git ") {
-            in_header = true;
-            continue;
-        }
-        if let Some((old_start, new_start)) = parse_hunk_header(line) {
-            in_header = false;
-            old_no = old_start;
-            new_no = new_start;
-            hunks.push(Hunk { header: line.to_string(), lines: Vec::new() });
-            continue;
-        }
-        if in_header {
-            if line.starts_with("Binary files ") || line == "GIT binary patch" {
-                return DiffBody::Binary;
-            }
-            continue;
-        }
-        let Some(hunk) = hunks.last_mut() else { continue };
-        let (kind, body) = match line.as_bytes().first() {
-            Some(b'+') => (LineKind::Added, &line[1..]),
-            Some(b'-') => (LineKind::Removed, &line[1..]),
-            Some(b' ') => (LineKind::Context, &line[1..]),
-            // An empty context line, when a tool stripped its space.
-            None => (LineKind::Context, ""),
-            _ => continue,
-        };
-        let (old_line, new_line) = match kind {
-            LineKind::Added => (None, Some(new_no)),
-            LineKind::Removed => (Some(old_no), None),
-            LineKind::Context => (Some(old_no), Some(new_no)),
-        };
-        if old_line.is_some() {
-            old_no += 1;
-        }
-        if new_line.is_some() {
-            new_no += 1;
-        }
-        hunk.lines.push(DiffLine { kind, text: body.to_string(), old_line, new_line });
-    }
-    if hunks.is_empty() {
-        DiffBody::Empty
-    } else {
-        DiffBody::Text { hunks }
-    }
-}
-
-/// The old and new start lines of `@@ -a[,b] +c[,d] @@...`.
-fn parse_hunk_header(line: &str) -> Option<(u64, u64)> {
-    let rest = line.strip_prefix("@@ -")?;
-    let (ranges, _) = rest.split_once(" @@")?;
-    let (old, new) = ranges.split_once(" +")?;
-    let start = |range: &str| range.split(',').next()?.parse::<u64>().ok();
-    Some((start(old)?, start(new)?))
-}
-
-/// An untracked file shown as one hunk of added lines.
-fn added_file_body(text: &str) -> DiffBody {
-    if text.is_empty() {
-        return DiffBody::Empty;
-    }
-    let lines: Vec<DiffLine> = text
-        .lines()
-        .enumerate()
-        .map(|(i, line)| DiffLine { kind: LineKind::Added, text: line.to_string(), old_line: None, new_line: Some(i as u64 + 1) })
-        .collect();
-    let header = format!("@@ -0,0 +1,{} @@", lines.len());
-    DiffBody::Text { hunks: vec![Hunk { header, lines }] }
 }
 
 #[cfg(test)]

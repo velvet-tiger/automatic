@@ -1,0 +1,292 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../../../test/tauriMock";
+import GitArea from "./GitArea";
+import { branchesReply, commitReply, detailReply, H1, logReply, statusReply, textDiff } from "./fixtures";
+import { useRefreshTick } from "./useRefreshTick";
+
+function routes(over: Record<string, unknown> = {}) {
+  mockInvoke({
+    git_status: statusReply(),
+    git_branches: branchesReply(),
+    git_log: logReply(),
+    git_commit_detail: (args: InvokeArgs) => detailReply(String(args?.hash)),
+    git_file_diff: (args: InvokeArgs) => ({ ...textDiff, path: String(args?.path) }),
+    git_remotes: [{ name: "origin", fetchUrl: "git@github.com:o/r.git", pushUrl: null, github: { owner: "o", name: "r" }, pushBlock: null }],
+    git_stashes: [{ hash: H1, message: "WIP before rebase", branch: "main", timestamp: "2026-12-01T10:00:00Z", files: 3 }],
+    git_tags: [{ name: "v1", annotated: true, target: H1, date: "2026-12-01T10:00:00Z", subject: "Release one" }],
+    ...over,
+  });
+}
+
+function calls(command: string): InvokeArgs[] {
+  return invokeMock.mock.calls.filter(([cmd]) => cmd === command).map(([, args]) => args as InvokeArgs);
+}
+
+function lastCall(command: string): InvokeArgs {
+  const all = calls(command);
+  return all[all.length - 1];
+}
+
+describe("GitArea", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    routes();
+  });
+
+  it("says when the folder is not a repository", async () => {
+    routes({ git_status: null });
+    render(<GitArea projectKey="key-a" />);
+    expect(await screen.findByText("This project's folder is not in a git repository, or git is not installed.")).toBeInTheDocument();
+  });
+
+  it("shows the branch, upstream counts and last fetch, with network controls off until trusted", async () => {
+    render(<GitArea projectKey="key-a" />);
+    expect(await screen.findByText("2 to push")).toBeInTheDocument();
+    expect(screen.getByText("3 to pull")).toBeInTheDocument();
+    expect(screen.getByText("origin/main")).toBeInTheDocument();
+    expect(screen.getByText("Never fetched")).toBeInTheDocument();
+    expect(calls("git_status")[0]).toEqual({ project: "key-a" });
+    // No trust reply here: Fetch, Pull and Push show, but stay off.
+    for (const name of ["Fetch", "Pull", "Push 2"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute("title", "Trust this folder to use git actions");
+    }
+  });
+
+  it("says when this git cannot show which worktree has each branch", async () => {
+    const note = "Git 2.36 or later is needed to show which worktree has each branch checked out. Update git to see it.";
+    routes({ git_branches: { ...branchesReply(), worktreesUnavailable: note } });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));
+    expect(await screen.findByRole("note")).toHaveTextContent(note);
+  });
+
+  it("shows no worktree note when git lists them", async () => {
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));
+    await screen.findByRole("list", { name: "Local branches" });
+    expect(screen.queryByText(/Git 2.36 or later/)).toBeNull();
+  });
+
+  it("names an operation in progress", async () => {
+    routes({ git_status: statusReply({ operation: "rebase" }), git_operation: () => Promise.reject(new Error("no access")) });
+    render(<GitArea projectKey="key-a" />);
+    expect(await screen.findByText("A rebase is in progress. Automatic could not read it: no access")).toBeInTheDocument();
+  });
+
+  it("lists changes and shows the diff of the chosen file", async () => {
+    render(<GitArea projectKey="key-a" />);
+    // The buttons that choose a file; the action buttons carry their own names.
+    const fileButtons = (list: HTMLElement) => within(list).getAllByRole("button").filter((b) => !b.hasAttribute("aria-label"));
+    const staged = await screen.findByRole("list", { name: "Staged" });
+    expect(fileButtons(staged).map((b) => b.textContent)).toEqual(["Asrc/new.rs"]);
+    const notStaged = screen.getByRole("list", { name: "Not staged" });
+    expect(fileButtons(notStaged).map((b) => b.textContent)).toEqual(["Msrc/lib.rs", "?notes.txt"]);
+    // The first file is chosen at first.
+    await waitFor(() => expect(calls("git_file_diff")[0]).toEqual({ project: "key-a", path: "src/new.rs", source: "staged", hash: null }));
+    fireEvent.click(fileButtons(notStaged)[1]!);
+    await waitFor(() => expect(lastCall("git_file_diff")).toMatchObject({ path: "notes.txt", source: "untracked" }));
+    expect(await screen.findByRole("region", { name: "Diff of notes.txt" })).toHaveTextContent("new line");
+  });
+
+  it("says when there are no changes", async () => {
+    routes({ git_status: statusReply({ staged: [], unstaged: [], untracked: [] }) });
+    render(<GitArea projectKey="key-a" />);
+    expect(await screen.findByText("No changes. The working tree matches the last commit.")).toBeInTheDocument();
+  });
+
+  it("shows branches with their tracking state and session worktrees", async () => {
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));
+    const local = await screen.findByRole("list", { name: "Local branches" });
+    expect(local).toHaveTextContent("origin/main · 2 to push · 3 to pull");
+    expect(local).toHaveTextContent("session worktree");
+    expect(local).toHaveTextContent("No upstream");
+    expect(screen.getByRole("list", { name: "Remote branches on origin" })).toHaveTextContent("origin/main");
+  });
+
+  it("shows remotes, stashes and tags", async () => {
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Remotes" }));
+    expect(await screen.findByRole("list", { name: "Remotes" })).toHaveTextContent("GitHub");
+    fireEvent.click(screen.getByRole("tab", { name: "Stashes" }));
+    expect(await screen.findByRole("list", { name: "Stashes" })).toHaveTextContent("WIP before rebase");
+    expect(screen.getByRole("list", { name: "Stashes" })).toHaveTextContent("on main");
+    fireEvent.click(screen.getByRole("tab", { name: "Tags" }));
+    expect(await screen.findByRole("list", { name: "Tags" })).toHaveTextContent("annotated");
+  });
+
+  it("shows the history as a tree, filters it, finds in it and shows a commit", async () => {
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    const list = await screen.findByRole("list", { name: "Commits" });
+    expect(list.querySelectorAll("li")).toHaveLength(4);
+    expect(list.querySelectorAll("svg")).toHaveLength(4);
+    expect(list).toHaveTextContent("HEAD → main");
+    expect(list).toHaveTextContent("session");
+    expect(calls("git_log")).toHaveLength(1);
+    expect(calls("git_log")[0]).toEqual({ project: "key-a", scope: "all", branch: null, find: null, skip: 0, limit: 200 });
+
+    // List mode draws no tree.
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
+    expect(screen.getByRole("list", { name: "Commits" }).querySelectorAll("svg")).toHaveLength(0);
+
+    // The branch filter is Automatic's own list.
+    fireEvent.click(screen.getByRole("button", { name: "Branches shown" }));
+    fireEvent.click(screen.getByRole("option", { name: "session/1" }));
+    await waitFor(() => expect(lastCall("git_log")).toMatchObject({ scope: "branch", branch: "refs/heads/session/1" }));
+    expect(screen.getByRole("button", { name: "Branches shown" })).toHaveTextContent("session/1 and main");
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(screen.getByRole("searchbox", { name: "Find a commit, author or file" }), { target: { value: "fix" } });
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(lastCall("git_log")).toMatchObject({ find: "fix" }));
+
+    fireEvent.click(within(screen.getByRole("list", { name: "Commits" })).getByRole("button", { name: /Merge branch 'x'/ }));
+    expect(await screen.findByText("Brings in x.")).toBeInTheDocument();
+    expect(screen.getByText(/Parents/)).toHaveTextContent("Parents 3333333 and 4444444");
+    fireEvent.click(screen.getByRole("button", { name: /src\/x\.rs/ }));
+    await waitFor(() => expect(lastCall("git_file_diff")).toMatchObject({ source: "commit", path: "src/x.rs" }));
+  });
+
+  it("shows a history read error", async () => {
+    routes({ git_log: () => Promise.reject(new Error("boom")) });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    expect(await screen.findByText("Could not read the history: boom")).toBeInTheDocument();
+  });
+});
+
+describe("GitArea links and refresh", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    routes();
+  });
+
+  it("opens the session that works on a session worktree's branch", async () => {
+    const openSession = vi.fn();
+    const sessions = [
+      { id: "old", folder: "/repo/.automatic/worktrees/session-1", worktreeBranch: null, updatedAt: "2026-11-01T00:00:00Z" },
+      { id: "s1", folder: "/elsewhere", worktreeBranch: "session/1", updatedAt: "2026-12-01T00:00:00Z" },
+    ];
+    render(<GitArea projectKey="key-a" links={{ sessions, openSession }} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));
+    const local = await screen.findByRole("list", { name: "Local branches" });
+    const buttons = within(local).getAllByRole("button", { name: "Open session" });
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(buttons[0]!);
+    expect(openSession).toHaveBeenCalledWith("s1");
+  });
+
+  it("shows no session link while agents are off", async () => {
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));
+    await screen.findByRole("list", { name: "Local branches" });
+    expect(screen.queryByRole("button", { name: "Open session" })).toBeNull();
+  });
+
+  it("links a GitHub remote to the Pull Requests area while that plugin is on", async () => {
+    const openPulls = vi.fn();
+    const { unmount } = render(<GitArea projectKey="key-a" links={{ openPulls }} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Remotes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pull requests" }));
+    expect(openPulls).toHaveBeenCalledTimes(1);
+    unmount();
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Remotes" }));
+    await screen.findByRole("list", { name: "Remotes" });
+    expect(screen.queryByRole("button", { name: "Pull requests" })).toBeNull();
+  });
+
+  it("draws only the rows on screen and loads the next page near the end", async () => {
+    const hash = (i: number) => i.toString(16).padStart(40, "0");
+    const page = (from: number, count: number, hasMore: boolean) => ({
+      commits: Array.from({ length: count }, (_, k) => commitReply(hash(from + k + 1), [hash(from + k + 2)], `commit ${from + k}`)),
+      hasMore,
+      capped: false,
+    });
+    routes({ git_log: (args: InvokeArgs) => (args?.skip === 0 ? page(0, 60, true) : page(60, 10, false)) });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    const list = await screen.findByRole("list", { name: "Commits" });
+    expect(list.querySelectorAll("li").length).toBeLessThan(60);
+    expect(list.style.height).toBe(`${60 * 28}px`);
+    fireEvent.scroll(list.parentElement!, { target: { scrollTop: 50 * 28 } });
+    await waitFor(() => expect(lastCall("git_log")).toMatchObject({ skip: 60, limit: 200 }));
+    await waitFor(() => expect(screen.getByRole("list", { name: "Commits" }).style.height).toBe(`${70 * 28}px`));
+    // The appended rows draw once scrolled to.
+    fireEvent.scroll(list.parentElement!, { target: { scrollTop: 69 * 28 } });
+    expect(await screen.findByText("commit 69")).toBeInTheDocument();
+    expect(screen.queryByText("commit 0")).toBeNull();
+    expect(screen.getByRole("list", { name: "Commits" }).querySelectorAll("li").length).toBeLessThan(70);
+  });
+
+  it("chooses a commit when its ref label is clicked", async () => {
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    fireEvent.click(await screen.findByRole("button", { name: "v1" }));
+    await waitFor(() => expect(lastCall("git_commit_detail")).toMatchObject({ hash: "3".repeat(40) }));
+  });
+
+  it("reads the status again on focus, and the history again when a ref moves", async () => {
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    await screen.findByRole("list", { name: "Commits" });
+    expect(calls("git_status")).toHaveLength(1);
+    expect(calls("git_log")).toHaveLength(1);
+
+    // Focus with nothing moved: the status is read again, the history is not.
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(calls("git_status")).toHaveLength(2));
+    await waitFor(() => expect(calls("git_branches").length).toBeGreaterThanOrEqual(2));
+    expect(calls("git_log")).toHaveLength(1);
+
+    const moved = branchesReply();
+    (moved.local as { head: string }[])[0]!.head = "9".repeat(40);
+    routes({ git_branches: moved });
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(calls("git_log")).toHaveLength(2));
+    expect(lastCall("git_log")).toMatchObject({ skip: 0, limit: 200 });
+  });
+});
+
+describe("useRefreshTick", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("ticks on an interval, on focus, and stops while the page is hidden", () => {
+    vi.useFakeTimers();
+    const { result, unmount } = renderHook(() => useRefreshTick(1000));
+    expect(result.current).toBe(0);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(result.current).toBe(1);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(result.current).toBe(2);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    act(() => vi.advanceTimersByTime(5000));
+    expect(result.current).toBe(2);
+    visibility.mockReturnValue("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(result.current).toBe(3);
+    visibility.mockRestore();
+    unmount();
+  });
+});

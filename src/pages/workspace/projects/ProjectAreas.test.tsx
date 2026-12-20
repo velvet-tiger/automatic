@@ -47,10 +47,28 @@ vi.mock("../../../plugins/github-prs/PullRequests", () => ({
   ),
 }));
 
+vi.mock("./git/GitArea", () => ({
+  default: ({ projectKey, links }: { projectKey: string; links?: { openPulls?: () => void; openSession?: (id: string) => void } }) => (
+    <div data-testid="git-pane">
+      {projectKey}
+      {links?.openPulls && (
+        <button type="button" onClick={links.openPulls}>
+          Pulls link
+        </button>
+      )}
+      {links?.openSession && (
+        <button type="button" onClick={() => links.openSession?.("s1")}>
+          Session link
+        </button>
+      )}
+    </div>
+  ),
+}));
+
 /** The project the session provider shows, as App last passed it. */
-const provider = vi.hoisted(() => ({ projectFilter: "key-a" as string | null }));
+const provider = vi.hoisted(() => ({ projectFilter: "key-a" as string | null, open: vi.fn() }));
 vi.mock("../../utilities/agent-sessions/AgentSessionsProvider", () => ({
-  useAgentSessions: () => ({ projectFilter: provider.projectFilter }),
+  useAgentSessions: () => ({ projectFilter: provider.projectFilter, open: provider.open }),
 }));
 
 import ProjectAreas from "./ProjectAreas";
@@ -71,13 +89,14 @@ const running = (over: Partial<SessionSummary>): SessionSummary => ({
   ...over,
 });
 
-/** Set the Enable agents setting, the Dev Servers plugin and the GitHub plugin, and load them. */
-async function setAgents(enabled: boolean, servers = false, pulls = false) {
+/** Set the Enable agents setting, the Dev Servers, GitHub and Git plugins, and load them. */
+async function setAgents(enabled: boolean, servers = false, pulls = false, git = false) {
   mockInvoke({
     read_settings: { agent_sessions_enabled: enabled },
     list_app_plugins: [
       { id: "dev-servers", enabled: servers },
       { id: "github_prs", enabled: pulls },
+      { id: "git", enabled: git },
     ],
   });
   await act(() => loadAgentSessionsEnabled());
@@ -293,6 +312,60 @@ describe("ProjectAreas", () => {
     renderAreas({ projectKey: null, area: "pulls" });
     expect(screen.getByTestId("settings-area")).toBeVisible();
     expect(screen.queryByTestId("pulls-pane")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Project area" })).toBeNull();
+  });
+
+  it("adds Git after Pull Requests while the Git plugin is on, and asks for it on click", async () => {
+    await setAgents(true, true, true, true);
+    const onOpenArea = renderAreas();
+    const switcher = screen.getByRole("group", { name: "Project area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Settings", "Servers", "Pull Requests", "Git"]);
+    fireEvent.click(within(switcher).getByRole("button", { name: "Git" }));
+    expect(onOpenArea).toHaveBeenCalledWith("git");
+  });
+
+  it("shows the project's repository in the Git area, and keeps the editor mounted", async () => {
+    await setAgents(false, false, false, true);
+    renderAreas({ area: "git" });
+    expect(screen.getByTestId("git-pane")).toHaveTextContent("key-a");
+    expect(screen.getByTestId("settings-area")).not.toBeVisible();
+  });
+
+  it("links the Git area to the project's sessions and pull requests while those are on", async () => {
+    await setAgents(true, false, true, true);
+    const onOpenArea = renderAreas({ area: "git" });
+    fireEvent.click(screen.getByRole("button", { name: "Pulls link" }));
+    expect(onOpenArea).toHaveBeenCalledWith("pulls");
+    fireEvent.click(screen.getByRole("button", { name: "Session link" }));
+    expect(provider.open).toHaveBeenCalledWith("s1");
+    expect(onOpenArea).toHaveBeenCalledWith("sessions");
+  });
+
+  it("gives the Git area no links while agents and the GitHub plugin are off", async () => {
+    await setAgents(false, false, false, true);
+    renderAreas({ area: "git" });
+    expect(screen.queryByRole("button", { name: "Pulls link" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Session link" })).toBeNull();
+  });
+
+  it("says a project with no folder has no repository", async () => {
+    await setAgents(false, false, false, true);
+    renderAreas({ area: "git", directory: null, hasFolder: false });
+    expect(screen.queryByTestId("git-pane")).toBeNull();
+    expect(screen.getByText("This project has no folder, so it has no repository to show.")).toBeInTheDocument();
+  });
+
+  it("shows Settings for a saved Git area while the Git plugin is off", async () => {
+    await setAgents(true);
+    renderAreas({ area: "git" });
+    expect(screen.getByTestId("settings-area")).toBeVisible();
+    expect(screen.queryByTestId("git-pane")).toBeNull();
+  });
+
+  it("gives the new project wizard no Git area", async () => {
+    await setAgents(false, false, false, true);
+    renderAreas({ projectKey: null, area: "git" });
+    expect(screen.queryByTestId("git-pane")).toBeNull();
     expect(screen.queryByRole("group", { name: "Project area" })).toBeNull();
   });
 });

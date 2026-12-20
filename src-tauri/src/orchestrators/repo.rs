@@ -40,18 +40,7 @@ pub enum Rebased {
     Conflict,
 }
 
-/// A branch name safe to put in a ref: no leading `-`, no spaces, no `..`,
-/// no control characters.
-pub fn check_branch(name: &str) -> Result<(), String> {
-    let bad = name.is_empty()
-        || name.starts_with('-')
-        || name.contains("..")
-        || name.chars().any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c));
-    if bad {
-        return Err(format!("'{}' is not a branch name Automatic will use", name));
-    }
-    Ok(())
-}
+pub use crate::core::git_ops::check_branch;
 
 /// A full commit hash, SHA-1 or SHA-256, in lower case.
 fn check_commit(hash: &str) -> Result<(), String> {
@@ -304,14 +293,6 @@ pub(crate) mod tests {
         std::fs::write(dir.join(file), text).unwrap();
         git(dir, &["add", file]);
         git(dir, &["commit", "-q", "-m", file]);
-    }
-
-    #[test]
-    fn branch_names_that_could_be_options_are_refused() {
-        for bad in ["-x", "a b", "a..b", "a:b", ""] {
-            assert!(check_branch(bad).is_err(), "{}", bad);
-        }
-        assert!(check_branch("session/20261212-ab12").is_ok());
     }
 
     #[test]

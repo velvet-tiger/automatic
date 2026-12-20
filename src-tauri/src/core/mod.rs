@@ -38,6 +38,7 @@ pub(crate) mod frontmatter_scalar;
 pub(crate) mod auto_commit;
 pub mod git_activity;
 pub(crate) mod git_guard;
+pub mod git_ops;
 pub mod github;
 pub mod gitignore;
 pub mod worktreeinclude;

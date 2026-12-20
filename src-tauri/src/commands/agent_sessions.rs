@@ -1913,7 +1913,7 @@ fn reveal_file(app: &AppHandle, file: &Path) -> Result<(), String> {
 }
 
 /// The app's side effects for a chip's [`crate::core::FileOpenPlan`].
-struct AppFileOpenEffects<'a>(&'a AppHandle);
+pub(crate) struct AppFileOpenEffects<'a>(pub(crate) &'a AppHandle);
 
 impl crate::core::FileOpenEffects for AppFileOpenEffects<'_> {
     fn reveal(&self, file: &Path) -> Result<(), String> {
