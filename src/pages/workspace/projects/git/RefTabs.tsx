@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
 import { FooterSelect } from "../../../../components/FooterSelect";
 import {
   parseBranches,
@@ -20,7 +21,7 @@ import {
 import { useGitWrite } from "./useGitWrite";
 import { ActionButton, ConfirmPanel, NameForm, OptionBox, RowMenu, SubmitButton, useCopy } from "./writeParts";
 import { hasChanges, LOCAL_PUSH_REASON, localNameFor, pushBlockText } from "./writeLogic";
-import { isoAgo, shortHash, trackText } from "./logic";
+import { groupByPrefix, isoAgo, parseOpenGroups, shortHash, trackText, type BranchListEntry, type ListedBranch } from "./logic";
 import { Box, EmptyLine, Pill, ReadView, SectionHead } from "./parts";
 import { useGitRead } from "./useGitRead";
 import { sessionForBranch, type GitLinks } from "./links";
@@ -65,6 +66,99 @@ export function byRemote(branches: readonly RemoteBranch[]): [string, RemoteBran
   return [...groups.entries()];
 }
 
+/** A remote branch's name without its remote, so `origin/claude/x` groups under `claude`. */
+function withoutRemote(branch: RemoteBranch): string {
+  const lead = `${branch.remote}/`;
+  return branch.name.startsWith(lead) ? branch.name.slice(lead.length) : branch.name;
+}
+
+/** localStorage key, per project, for the branch groups the user opened. */
+const OPEN_GROUPS_STORAGE_KEY = "automatic.git.openBranchGroups";
+
+function loadOpenGroups(projectKey: string): Set<string> {
+  try {
+    return new Set(parseOpenGroups(localStorage.getItem(`${OPEN_GROUPS_STORAGE_KEY}.${projectKey}`)));
+  } catch (err) {
+    console.error("Could not read the open branch groups:", err);
+    return new Set();
+  }
+}
+
+function saveOpenGroups(projectKey: string, open: ReadonlySet<string>): void {
+  try {
+    localStorage.setItem(`${OPEN_GROUPS_STORAGE_KEY}.${projectKey}`, JSON.stringify([...open]));
+  } catch (err) {
+    console.error("Could not save the open branch groups:", err);
+  }
+}
+
+/** Which branch groups are open. Groups start closed; the choice is kept per project across visits. */
+interface OpenGroups {
+  isOpen: (id: string) => boolean;
+  toggle: (id: string) => void;
+}
+
+function useOpenGroups(projectKey: string): OpenGroups {
+  const [state, setState] = useState(() => ({ key: projectKey, open: loadOpenGroups(projectKey) }));
+  const open = state.key === projectKey ? state.open : loadOpenGroups(projectKey);
+  return {
+    isOpen: (id) => open.has(id),
+    toggle: (id) => {
+      const next = new Set(open);
+      if (!next.delete(id)) next.add(id);
+      saveOpenGroups(projectKey, next);
+      setState({ key: projectKey, open: next });
+    },
+  };
+}
+
+/**
+ * A branch list with branches that share a prefix under a header that opens
+ * and closes them. `row` draws one branch; `nested` is true inside a group.
+ */
+function GroupedList<T>({
+  label,
+  entries,
+  groupId,
+  groups,
+  row,
+}: {
+  label: string;
+  entries: BranchListEntry<T>[];
+  groupId: (prefix: string) => string;
+  groups: OpenGroups;
+  row: (item: ListedBranch<T>, nested: boolean) => ReactNode;
+}) {
+  return (
+    <ul aria-label={label}>
+      {entries.map((entry) => {
+        if (entry.kind === "branch") return row(entry.item, false);
+        const id = groupId(entry.prefix);
+        const open = groups.isOpen(id);
+        return (
+          <li key={`group:${entry.prefix}`} className="border-b border-border-strong/40 last:border-b-0">
+            <button
+              type="button"
+              aria-expanded={open}
+              onClick={() => groups.toggle(id)}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] hover:bg-surface-hover"
+            >
+              <ChevronRight size={13} aria-hidden="true" className={`shrink-0 text-text-muted transition-transform ${open ? "rotate-90" : ""}`} />
+              <span className="min-w-0 flex-1 truncate font-mono text-text-base">{entry.prefix}/</span>
+              <Sub>{`${entry.items.length} branches`}</Sub>
+            </button>
+            {open && (
+              <ul aria-label={`${entry.prefix}/ branches`} className="border-t border-border-strong/40">
+                {entry.items.map((item) => row(item, true))}
+              </ul>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /** What a local branch row shows below it: a form or a question. */
 type BranchPanel = { kind: "rename" } | { kind: "delete" } | { kind: "switch" } | { kind: "integrate"; action: IntegrateAction } | null;
 
@@ -79,6 +173,7 @@ function BranchLists({ projectKey, branches, status, links, remotes }: { project
     if (result.ok) setAsking(null);
   };
   const askCheckout = (branch: RemoteBranch) => (write.dirty ? setAsking(branch) : void checkout(branch, "bring"));
+  const groups = useOpenGroups(projectKey);
   return (
     <div className="overflow-y-auto custom-scrollbar h-full pr-1">
       <div className="flex items-center gap-2">
@@ -97,11 +192,15 @@ function BranchLists({ projectKey, branches, status, links, remotes }: { project
         <EmptyLine>No branches yet. The first commit makes one.</EmptyLine>
       ) : (
         <Box>
-          <ul aria-label="Local branches">
-            {branches.local.map((branch) => (
-              <LocalBranchRow key={branch.fullRef} projectKey={projectKey} branch={branch} status={status} links={links} now={now} remotes={remotes} />
-            ))}
-          </ul>
+          <GroupedList
+            label="Local branches"
+            entries={groupByPrefix(branches.local, (b) => b.name)}
+            groupId={(prefix) => `local:${prefix}`}
+            groups={groups}
+            row={({ branch, label }, nested) => (
+              <LocalBranchRow key={branch.fullRef} projectKey={projectKey} branch={branch} label={label} nested={nested} status={status} links={links} now={now} remotes={remotes} />
+            )}
+          />
         </Box>
       )}
       <p className="mt-2 text-[11px] text-text-muted">A branch checked out in another worktree cannot be switched to here.</p>
@@ -109,14 +208,18 @@ function BranchLists({ projectKey, branches, status, links, remotes }: { project
         <div key={remote}>
           <SectionHead label="Remote branches" note={remote} />
           <Box>
-            <ul aria-label={`Remote branches on ${remote}`}>
-              {list.map((branch) => {
+            <GroupedList
+              label={`Remote branches on ${remote}`}
+              entries={groupByPrefix(list, (b) => withoutRemote(b))}
+              groupId={(prefix) => `remote:${remote}:${prefix}`}
+              groups={groups}
+              row={({ branch, label }, nested) => {
                 const local = localNameFor(branch);
                 const exists = localNames.has(local);
                 return (
-                  <li key={branch.fullRef} className="border-b border-border-strong/40 last:border-b-0">
-                    <div className="flex items-center gap-2 px-3 py-2 text-[12px]">
-                      <span className="min-w-0 flex-1 truncate font-mono text-text-base">{branch.name}</span>
+                  <li key={branch.fullRef} title={nested ? branch.name : undefined} className="border-b border-border-strong/40 last:border-b-0">
+                    <div className={`flex items-center gap-2 py-2 pr-3 text-[12px] ${nested ? "pl-8" : "pl-3"}`}>
+                      <span className="min-w-0 flex-1 truncate font-mono text-text-base">{nested ? label : branch.name}</span>
                       <Sub>{shortHash(branch.head)}</Sub>
                       <Sub>{isoAgo(branch.date, now)}</Sub>
                       {!local.endsWith("HEAD") && (
@@ -135,8 +238,8 @@ function BranchLists({ projectKey, branches, status, links, remotes }: { project
                     )}
                   </li>
                 );
-              })}
-            </ul>
+              }}
+            />
           </Box>
         </div>
       ))}
@@ -147,6 +250,8 @@ function BranchLists({ projectKey, branches, status, links, remotes }: { project
 function LocalBranchRow({
   projectKey,
   branch,
+  label,
+  nested,
   status,
   links,
   now,
@@ -154,6 +259,10 @@ function LocalBranchRow({
 }: {
   projectKey: string;
   branch: LocalBranch;
+  /** The name the row shows: the full name, or the part after its group's prefix. */
+  label: string;
+  /** Whether the row sits inside a group, so it is indented. */
+  nested: boolean;
   status: GitStatus;
   links: GitLinks;
   now: number;
@@ -207,10 +316,10 @@ function LocalBranchRow({
   ];
 
   return (
-    <li title={branch.worktree ?? undefined} className="border-b border-border-strong/40 last:border-b-0">
-      <div className="flex items-center gap-2 px-3 py-2 text-[12px]">
+    <li title={branch.worktree ?? (nested ? branch.name : undefined)} className="border-b border-border-strong/40 last:border-b-0">
+      <div className={`flex items-center gap-2 py-2 pr-3 text-[12px] ${nested ? "pl-8" : "pl-3"}`}>
         <span className="min-w-0 flex-1 flex items-center gap-1.5">
-          <span className="truncate font-mono text-text-base">{branch.name}</span>
+          <span className="truncate font-mono text-text-base">{label}</span>
           {branch.current && <Pill tone="info">current</Pill>}
           {branch.sessionWorktree && <Pill tone="info">session worktree</Pill>}
           {elsewhere && !branch.sessionWorktree && <Pill tone="muted">in another worktree</Pill>}

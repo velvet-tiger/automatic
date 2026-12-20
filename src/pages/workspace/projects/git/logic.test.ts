@@ -9,8 +9,10 @@ import {
   filterArgs,
   filterLabel,
   filterOptions,
+  groupByPrefix,
   nearEnd,
   operationText,
+  parseOpenGroups,
   refsSignature,
   trackText,
   visibleRange,
@@ -109,6 +111,41 @@ describe("header and row wording", () => {
       ["origin", 2],
       ["up", 1],
     ]);
+  });
+});
+
+describe("branch groups", () => {
+  const view = (names: string[]) =>
+    groupByPrefix(names, (n) => n).map((e) => (e.kind === "branch" ? e.item.label : `${e.prefix}: ${e.items.map((i) => i.label).join(", ")}`));
+
+  it("groups branches that share a prefix, after the branches on their own", () => {
+    expect(view(["claude/b", "main", "session/x", "claude/a", "fix/one", "dev", "claude/deep/c", "session/y"])).toEqual([
+      "main",
+      "fix/one",
+      "dev",
+      "claude: b, a, deep/c",
+      "session: x, y",
+    ]);
+  });
+
+  it("leaves names with an empty prefix or an empty rest on their own", () => {
+    expect(view(["/a", "/b", "x/", "x/"])).toEqual(["/a", "/b", "x/", "x/"]);
+    expect(view([])).toEqual([]);
+  });
+
+  it("groups by the name it is given, so remote branches group without their remote", () => {
+    const entries = groupByPrefix(["origin/claude/a", "origin/claude/b", "origin/main"], (n) => n.slice("origin/".length));
+    expect(entries.map((e) => (e.kind === "branch" ? e.item.branch : `${e.prefix}:${e.items.map((i) => i.branch).join(",")}`))).toEqual([
+      "origin/main",
+      "claude:origin/claude/a,origin/claude/b",
+    ]);
+  });
+
+  it("reads the stored open groups, and treats anything else as none open", () => {
+    expect(parseOpenGroups('["local:claude", 3, "remote:origin:x"]')).toEqual(["local:claude", "remote:origin:x"]);
+    expect(parseOpenGroups(null)).toEqual([]);
+    expect(parseOpenGroups("{")).toEqual([]);
+    expect(parseOpenGroups('{"a":1}')).toEqual([]);
   });
 });
 

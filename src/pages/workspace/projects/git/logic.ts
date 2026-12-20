@@ -220,3 +220,55 @@ export function refText(kind: RefKind, name: string, head: boolean): string {
 export function isSessionBranch(name: string, branches: Branches | null): boolean {
   return branches?.local.some((b) => b.name === name && b.sessionWorktree) ?? false;
 }
+
+// ── Branch groups ─────────────────────────────────────────────────────────────
+
+/** A branch in a list, with the name its row shows. Inside a group the prefix is left off. */
+export interface ListedBranch<T> {
+  branch: T;
+  label: string;
+}
+
+/** One entry of a branch list: a branch on its own, or the branches that share a prefix. */
+export type BranchListEntry<T> = { kind: "branch"; item: ListedBranch<T> } | { kind: "group"; prefix: string; items: ListedBranch<T>[] };
+
+/**
+ * Groups branches by the part of the name before the first "/". Branches
+ * without a "/", and any prefix only one branch uses, stay on their own,
+ * first and in the order given. Groups follow, sorted by prefix, with their
+ * branches in the order given. `nameOf` gives the name to group by, so a
+ * remote branch can be grouped without its remote.
+ */
+export function groupByPrefix<T>(branches: readonly T[], nameOf: (branch: T) => string): BranchListEntry<T>[] {
+  const groups = new Map<string, ListedBranch<T>[]>();
+  const single: T[] = [];
+  for (const branch of branches) {
+    const name = nameOf(branch);
+    const slash = name.indexOf("/");
+    if (slash <= 0 || slash === name.length - 1) {
+      single.push(branch);
+      continue;
+    }
+    const prefix = name.slice(0, slash);
+    groups.set(prefix, [...(groups.get(prefix) ?? []), { branch, label: name.slice(slash + 1) }]);
+  }
+  const lone = new Set(single);
+  for (const items of groups.values()) if (items.length === 1) lone.add(items[0]!.branch);
+  const entries: BranchListEntry<T>[] = branches.filter((b) => lone.has(b)).map((branch) => ({ kind: "branch", item: { branch, label: nameOf(branch) } }));
+  const shared = [...groups.entries()].filter(([, items]) => items.length > 1).sort(([a], [b]) => a.localeCompare(b));
+  for (const [prefix, items] of shared) entries.push({ kind: "group", prefix, items });
+  return entries;
+}
+
+/** The stored list of open branch groups. Anything but a list of strings means none are open. */
+export function parseOpenGroups(raw: string | null): string[] {
+  if (raw === null) return [];
+  try {
+    const value: unknown = JSON.parse(raw);
+    return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
+    // A damaged value only loses which groups were open.
+    return [];
+  }
+}
