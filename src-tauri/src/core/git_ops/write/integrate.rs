@@ -19,7 +19,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::network::RemoteCommit;
-use super::undo::{MoveAction, Recorded};
+use super::undo::{MoveAction, PendingStart, Recorded};
 use super::{args, Kind, MessageFile, WriteRepo};
 use crate::core::git_ops::status::Operation;
 use crate::core::git_ops::validate::check_hash;
@@ -88,6 +88,9 @@ pub enum IntegrateOutcome {
         branch: String,
         before: String,
         after: String,
+        /// Why Undo cannot reverse it, or `None` when it can or there is
+        /// nothing to reverse.
+        not_undoable: Option<String>,
     },
     /// It stopped on conflicts in these files, which the conflict view
     /// shows. Nothing is committed yet.
@@ -289,9 +292,14 @@ impl WriteRepo<'_> {
         })
     }
 
-    /// Record a finished operation for Undo, and pass it on.
+    /// Record a finished operation for Undo, and pass it on. One that
+    /// left its branch where it was, as a Skip that ends a sequence, is not
+    /// recorded: it would hide the real last action.
     pub(crate) fn recorded(&self, outcome: IntegrateOutcome, summary: String) -> IntegrateOutcome {
-        if let IntegrateOutcome::Done { operation, branch, before, after } = &outcome {
+        if let IntegrateOutcome::Done { operation, branch, before, after, .. } = &outcome {
+            if before == after {
+                return outcome;
+            }
             let moved = Recorded::BranchMoved {
                 action: MoveAction::for_operation(*operation),
                 branch: branch.clone(),
@@ -301,6 +309,38 @@ impl WriteRepo<'_> {
             self.record(moved, summary);
         }
         outcome
+    }
+
+    /// Remember where `branch` was before an operation the Git area
+    /// started that stopped on conflicts, so Continue can record it for
+    /// Undo ([`PendingStart`]). Any other outcome clears what was
+    /// remembered.
+    pub(crate) fn remember_start(&self, outcome: &IntegrateOutcome, branch: &str, before: &str) {
+        let Some(log) = &self.undo else { return };
+        let pending = match outcome {
+            IntegrateOutcome::Stopped { operation, .. } => self.start_key(*operation).map(|key| PendingStart {
+                operation: *operation,
+                branch: branch.to_string(),
+                before: before.to_string(),
+                key,
+            }),
+            _ => None,
+        };
+        if let Err(e) = log.set_pending(pending) {
+            eprintln!("[automatic] git: could not record the operation's start for Undo: {}", e);
+        }
+    }
+
+    /// What the operation in progress brings in, which ties a
+    /// [`PendingStart`] to it: a merge's or pick's incoming commit, or a
+    /// rebase's new base. `None` when it cannot be read.
+    pub(crate) fn start_key(&self, operation: Operation) -> Option<String> {
+        let state = self.repo.operation_state().ok()??;
+        if state.operation != operation {
+            return None;
+        }
+        let commit = if operation == Operation::Rebase { state.onto } else { state.incoming };
+        commit.map(|c| c.hash)
     }
 
     /// Merge the local branch `branch`, still at `branch_head`, into the
@@ -320,9 +360,10 @@ impl WriteRepo<'_> {
         a.push(message.arg());
         a.extend(args(["--end-of-options", &theirs]));
         let outcome = match self.run(&a, "merge", Kind::Tree) {
-            Ok(_) => self.finished(Operation::Merge, &current, before)?,
+            Ok(_) => self.finished(Operation::Merge, &current, before.clone())?,
             Err(e) => self.stopped_or(e)?,
         };
+        self.remember_start(&outcome, &current, &before);
         Ok(self.recorded(outcome, format!("Merge {branch} into {current}")))
     }
 
@@ -349,9 +390,10 @@ impl WriteRepo<'_> {
         let mut a = rebase_args();
         a.extend(args(["--end-of-options", &onto, branch]));
         let outcome = match self.run(&a, "rebase", Kind::Tree) {
-            Ok(_) => self.finished(Operation::Rebase, branch, before)?,
+            Ok(_) => self.finished(Operation::Rebase, branch, before.clone())?,
             Err(e) => self.stopped_or(e)?,
         };
+        self.remember_start(&outcome, branch, &before);
         Ok(self.recorded(outcome, format!("Rebase {branch} onto {current}")))
     }
 
@@ -385,7 +427,7 @@ impl WriteRepo<'_> {
         a.extend(args(["--end-of-options", &commit]));
         let before = check_hash(current_head)?;
         let outcome = match self.run(&a, action.verb(), Kind::Tree) {
-            Ok(_) => self.finished(action.operation(), &current, before)?,
+            Ok(_) => self.finished(action.operation(), &current, before.clone())?,
             Err(e) => {
                 if self.repo.status()?.operation == Some(action.operation()) && self.repo.is_empty_pick()? {
                     // git stopped with nothing in conflict and nothing to
@@ -400,6 +442,7 @@ impl WriteRepo<'_> {
                 self.stopped_or(e)?
             }
         };
+        self.remember_start(&outcome, &current, &before);
         let verb = if action == PickAction::Revert { "Revert" } else { "Cherry-pick" };
         Ok(self.recorded(outcome, format!("{verb} {short} onto {current}")))
     }
@@ -417,6 +460,7 @@ impl WriteRepo<'_> {
             branch: branch.to_string(),
             before,
             after,
+            not_undoable: None,
         })
     }
 }

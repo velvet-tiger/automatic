@@ -108,6 +108,28 @@ impl LoggedAction {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct LogFile {
     actions: Vec<LoggedAction>,
+    /// The operation the Git area started that stopped on conflicts, and
+    /// is not finished yet. See [`PendingStart`].
+    #[serde(default)]
+    pending: Option<PendingStart>,
+}
+
+/// A merge, rebase, cherry-pick, revert or pull the Git area started that
+/// stopped on conflicts: where its branch was before it, in the app's own
+/// log. Continue and Skip take Undo's "before" only from here, never from
+/// the repository's state files, which a downloaded repository controls.
+/// An operation started outside the Git area has none, so Undo cannot
+/// reverse it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingStart {
+    pub operation: Operation,
+    pub branch: String,
+    pub before: String,
+    /// What the operation brings in, as its state named it when it
+    /// stopped: the merged or picked commit, or a rebase's new base. Ties
+    /// this entry to that one operation.
+    pub key: String,
 }
 
 /// The machine-local log of one checkout's actions: a JSON file under
@@ -169,6 +191,22 @@ impl UndoLog {
         let extra = file.actions.len().saturating_sub(MAX_LOGGED);
         file.actions.drain(..extra);
         self.save(&file)
+    }
+
+    /// The operation the Git area started and has not finished, if any.
+    pub fn pending(&self) -> Result<Option<PendingStart>, String> {
+        Ok(self.load()?.pending)
+    }
+
+    /// Set or clear the pending start.
+    pub fn set_pending(&self, pending: Option<PendingStart>) -> Result<(), String> {
+        let _changing = Self::lock();
+        let mut file = self.load()?;
+        if file.pending != pending {
+            file.pending = pending;
+            self.save(&file)?;
+        }
+        Ok(())
     }
 
     /// Remove the newest action when it is `action`, after an undo.

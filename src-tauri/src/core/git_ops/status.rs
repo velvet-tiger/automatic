@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::remotes::{push_block, PushBlock};
 use super::GitRepo;
@@ -57,7 +57,7 @@ pub struct StatusEntry {
 }
 
 /// A merge, rebase, cherry-pick or revert that stopped part way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Operation {
     Merge,

@@ -80,7 +80,14 @@ describe("Git area conflicts", () => {
     routes({
       git_status: statusReply({ operation: "merge", conflicted: [] }),
       git_operation: operationReply({ conflicts: [] }),
-      git_continue: { kind: "done", operation: "merge", branch: "main", before: H1, after: H2 },
+      git_continue: {
+        kind: "done",
+        operation: "merge",
+        branch: "main",
+        before: H2,
+        after: H2,
+        notUndoable: "The merge was started outside the Git area, so Undo cannot reverse it.",
+      },
     });
     render(<GitArea projectKey="key-a" />);
     const banner = await screen.findByRole("region", { name: "Operation in progress" });
@@ -89,7 +96,7 @@ describe("Git area conflicts", () => {
     expect(go).toBeEnabled();
     fireEvent.click(go);
     await waitFor(() => expect(calls("git_continue")[0]).toEqual({ project: "key-a", operation: "merge" }));
-    expect(await screen.findByText("Merged into main.")).toBeInTheDocument();
+    expect(await screen.findByText("Merged into main. The merge was started outside the Git area, so Undo cannot reverse it.")).toBeInTheDocument();
   });
 
   it("turns every conflict action off for an operation Automatic leaves to the terminal", async () => {

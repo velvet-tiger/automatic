@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::integrate::{operation_word, IntegrateOutcome};
 use super::{args, Kind, WriteRepo};
-use crate::core::git_ops::operation::{read_state_hash, ConflictFile, OperationState};
+use crate::core::git_ops::operation::{ConflictFile, OperationState};
 use crate::core::git_ops::status::Operation;
 use crate::core::git_ops::validate::{check_repo_path, literal_pathspec};
 
@@ -191,7 +191,9 @@ impl WriteRepo<'_> {
         self.check_operation(operation)?;
         let verb = verb(operation);
         let a = args([verb, "--abort"]);
-        self.run(&a, verb, Kind::Tree).map(|_| ())
+        self.run(&a, verb, Kind::Tree)?;
+        self.forget_start();
+        Ok(())
     }
 
     /// Continue `operation` once no file is left in conflict: make its
@@ -234,14 +236,10 @@ impl WriteRepo<'_> {
     /// where it ended: finished, recorded for Undo, or stopped again on
     /// conflicts.
     fn step_on(&self, operation: Operation, branch: Option<String>, flag: &str) -> Result<IntegrateOutcome, String> {
-        let paths = self.repo.repo_paths()?;
-        // Where the branch was before the operation, for Undo.
-        let before = match operation {
-            Operation::Rebase => paths
-                .path("rebase-merge")
-                .and_then(|dir| read_state_hash(&dir.join("orig-head"))),
-            _ => self.repo.resolve("HEAD")?,
-        };
+        // Where the branch was before the operation, for Undo: only from
+        // the app's own record of starting it, never from the repository's
+        // state files.
+        let started = self.started_here(operation, branch.as_deref());
         let verb = verb(operation);
         let a = args([verb, flag]);
         if let Err(e) = self.run_continue(&a, verb) {
@@ -260,14 +258,46 @@ impl WriteRepo<'_> {
                 _ => Err(e),
             };
         }
-        match (branch, before) {
-            (Some(branch), Some(before)) => {
+        self.forget_start();
+        let Some(branch) = branch else {
+            // Detached HEAD: no branch moved, and nothing Undo can use.
+            return Ok(IntegrateOutcome::Detached { operation });
+        };
+        match started {
+            Some(before) => {
                 let outcome = self.finished(operation, &branch, before)?;
                 let summary = format!("Finish the {} on {branch}", operation_word(operation));
                 Ok(self.recorded(outcome, summary))
             }
-            // Detached HEAD: no branch moved, and nothing Undo can use.
-            _ => Ok(IntegrateOutcome::Detached { operation }),
+            None => {
+                let mut outcome = self.finished(operation, &branch, String::new())?;
+                if let IntegrateOutcome::Done { not_undoable, before, after, .. } = &mut outcome {
+                    before.clone_from(after);
+                    *not_undoable = Some(format!(
+                        "The {} was started outside the Git area, so Undo cannot reverse it.",
+                        operation_word(operation)
+                    ));
+                }
+                Ok(outcome)
+            }
+        }
+    }
+
+    /// Where `branch` was before `operation`, when the Git area started
+    /// that operation itself and its log still says so
+    /// ([`super::undo::PendingStart`]). `None` for one started elsewhere.
+    fn started_here(&self, operation: Operation, branch: Option<&str>) -> Option<String> {
+        let pending = self.undo.as_ref()?.pending().ok()??;
+        let key = self.start_key(operation)?;
+        (pending.operation == operation && Some(pending.branch.as_str()) == branch && pending.key == key).then_some(pending.before)
+    }
+
+    /// Clear the pending start once its operation finished or stopped.
+    fn forget_start(&self) {
+        if let Some(log) = &self.undo {
+            if let Err(e) = log.set_pending(None) {
+                eprintln!("[automatic] git: could not clear the operation's start for Undo: {}", e);
+            }
         }
     }
 }

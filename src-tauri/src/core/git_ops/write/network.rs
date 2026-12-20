@@ -769,7 +769,9 @@ impl WriteRepo<'_> {
         let what = if mode == PullMode::Merge { "merge" } else { "rebase" };
         let run = self.run_network(&a, what, Kind::Tree, progress)?;
         if !run.success {
-            return match self.stopped_or(pull_error(&run))? {
+            let outcome = self.stopped_or(pull_error(&run))?;
+            self.remember_start(&outcome, branch, &ours);
+            return match outcome {
                 super::integrate::IntegrateOutcome::Stopped { operation, conflicts } => {
                     Ok(PullOutcome::Stopped { operation, conflicts })
                 }

@@ -299,13 +299,15 @@ export function integrateNotice(outcome: IntegrateOutcome): string {
       return stoppedText(outcome.operation, outcome.conflicts.length);
     case "detached":
       return `The ${OPERATION_NAME[outcome.operation].toLowerCase()} finished on a detached HEAD.`;
-    case "done":
-      return {
+    case "done": {
+      const done = {
         merge: `Merged into ${outcome.branch}.`,
         rebase: `Rebased ${outcome.branch}. It is checked out now.`,
         cherryPick: `Cherry-picked onto ${outcome.branch}.`,
         revert: `Reverted on ${outcome.branch}.`,
       }[outcome.operation];
+      return outcome.notUndoable === null ? done : `${done} ${outcome.notUndoable}`;
+    }
   }
 }
 

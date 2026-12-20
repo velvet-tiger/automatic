@@ -66,7 +66,14 @@ fn plant_traps(root: &Path) -> PathBuf {
         "reference-transaction",
     ] {
         let path = hooks.join(hook);
-        std::fs::write(&path, format!("#!/bin/sh\ntouch '{}/{hook}'\n", marks.display())).unwrap();
+        // reference-transaction logs the refs it was told about, so a test
+        // can tell a fetch's remote-tracking refs from a branch update.
+        let script = if hook == "reference-transaction" {
+            format!("#!/bin/sh\nwhile read old new ref; do echo \"$ref\" >> '{}/{hook}'; done\n", marks.display())
+        } else {
+            format!("#!/bin/sh\ntouch '{}/{hook}'\n", marks.display())
+        };
+        std::fs::write(&path, script).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -148,10 +155,10 @@ fn merge_rebase_cherry_pick_and_revert_run_no_hook_and_open_no_editor() {
     if !git_available() {
         return;
     }
-    let (_tmp, root) = diverged();
+    let (tmp, root) = diverged();
     let marks = plant_traps(&root);
     let repo = open(&root);
-    let w = trusted(&repo);
+    let w = trusted(&repo).with_undo_log(UndoLog::for_checkout(&tmp.path().join("undo"), &root));
 
     // Merge, stopped on a conflict, resolved and continued.
     let main = head_of(&root, "main");
@@ -160,7 +167,7 @@ fn merge_rebase_cherry_pick_and_revert_run_no_hook_and_open_no_editor() {
     assert_eq!(conflicts_of(&outcome), ["a.txt"]);
     without_traps(&marks, || w.keep_side(Operation::Merge, "a.txt", Side::Theirs).unwrap());
     match without_traps(&marks, || w.continue_operation(Operation::Merge).unwrap()) {
-        IntegrateOutcome::Done { operation, branch, before, after } => {
+        IntegrateOutcome::Done { operation, branch, before, after, .. } => {
             assert_eq!((operation, branch.as_str(), before.as_str()), (Operation::Merge, "main", main.as_str()));
             assert_eq!(after, head_of(&root, "main"));
         }
@@ -945,6 +952,7 @@ fn an_empty_pick_is_skipped_not_continued() {
     let main = head_of(&root, "main");
     let pick = w.pick(PickAction::CherryPick, &head_of(&root, "feature~1"), None, &main).unwrap();
     assert!(matches!(pick, IntegrateOutcome::Stopped { .. }), "{pick:?}");
+    assert_eq!(log.pending().unwrap().map(|p| p.before), Some(main.clone()), "the app started it");
     w.keep_side(Operation::CherryPick, "a.txt", Side::Ours).unwrap();
     let state = repo.operation_state().unwrap().unwrap();
     assert!(state.empty);
@@ -952,6 +960,8 @@ fn an_empty_pick_is_skipped_not_continued() {
     assert!(err.contains("Skip this commit"), "{err}");
     let skipped = w.skip_operation(Operation::CherryPick).unwrap();
     assert!(matches!(skipped, IntegrateOutcome::Done { .. }), "{skipped:?}");
+    assert_eq!(log.last().unwrap(), None, "a skip that moved nothing is not recorded");
+    assert_eq!(log.pending().unwrap(), None);
     assert_eq!(repo.status().unwrap().operation, None);
     assert_eq!(head_of(&root, "HEAD"), main);
     assert!(w.skip_operation(Operation::Merge).is_err());
@@ -985,34 +995,115 @@ fn the_merge_follows_merge_ff_as_the_preview_says() {
     assert!(preview.blocked.unwrap().contains("merge.ff to only"));
 }
 
-/// Pull with a merge or a rebase, conflicting and continued, runs no hook
-/// and opens no editor.
+/// Clear the trap marks, run `action`, and fail when any hook or editor
+/// ran, except reference-transaction for remote-tracking refs: a pull's
+/// fetch step updates refs only, so it keeps the trusted hooks, as a fetch
+/// does (Phase 3). The merge or rebase step runs none.
+fn only_fetch_hooks<T>(marks: &Path, action: impl FnOnce() -> T) -> T {
+    for entry in std::fs::read_dir(marks).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    let out = action();
+    let others: Vec<String> = ran(marks).into_iter().filter(|h| h != "reference-transaction").collect();
+    assert!(others.is_empty(), "something ran: {others:?}");
+    let refs = std::fs::read_to_string(marks.join("reference-transaction")).unwrap_or_default();
+    // The fetch brings a new commit in every caller, so the trap must have
+    // seen its remote-tracking ref: proof the trap is live.
+    assert!(refs.lines().any(|r| r == "refs/remotes/origin/main"), "the fetch's ref update was not seen: {refs:?}");
+    assert!(refs.lines().all(|r| r.starts_with("refs/remotes/")), "a hook saw a local ref update: {refs}");
+    out
+}
+
+/// Pull with a merge or a rebase runs no hook and opens no editor: a clean
+/// merge, which would fire pre-merge-commit, prepare-commit-msg,
+/// commit-msg and post-merge, and a conflicting merge or rebase, continued.
 #[test]
 fn pull_with_merge_or_rebase_runs_no_hook_and_opens_no_editor() {
     if !git_available() {
         return;
     }
-    for (mode, operation) in [(PullMode::Merge, Operation::Merge), (PullMode::Rebase, Operation::Rebase)] {
-        let (_tmp, root, bare) = with_origin();
+    let setup = |theirs: &str, mine: &str| {
+        let (tmp, root, bare) = with_origin();
         let marks = plant_traps(&root);
         git(&root, &["push", "-q", "--no-verify", "origin", "main"]);
         let other = other_clone(&bare, "other");
-        commit_file(&other, "a.txt", "THEIRS\n");
+        commit_file(&other, theirs, "THEIRS\n");
         git(&other, &["push", "-q", "--no-verify", "origin", "main"]);
-        commit_file(&root, "a.txt", "MINE\n");
+        commit_file(&root, mine, "MINE\n");
+        (tmp, root, marks)
+    };
+    // Clean: the merge commit is made in the same command.
+    let (_tmp, root, marks) = setup("theirs.txt", "mine.txt");
+    let repo = open(&root);
+    let outcome = only_fetch_hooks(&marks, || trusted(&repo).pull(PullMode::Merge, &quiet()).unwrap());
+    assert!(matches!(outcome, PullOutcome::Merged { .. }), "{outcome:?}");
+    assert_eq!(git(&root, &["rev-list", "--count", "--merges", "HEAD^!"]), "1");
+
+    for (mode, operation) in [(PullMode::Merge, Operation::Merge), (PullMode::Rebase, Operation::Rebase)] {
+        let (_tmp, root, marks) = setup("a.txt", "a.txt");
         let repo = open(&root);
         let w = trusted(&repo);
-        for entry in std::fs::read_dir(&marks).unwrap() {
-            std::fs::remove_file(entry.unwrap().path()).unwrap();
-        }
-        let outcome = w.pull(mode, &quiet()).unwrap();
+        let outcome = only_fetch_hooks(&marks, || w.pull(mode, &quiet()).unwrap());
         assert!(matches!(outcome, PullOutcome::Stopped { .. }), "{outcome:?}");
-        // The fetch step updates refs only, so it keeps the trusted hooks,
-        // as a fetch does (Phase 3). The merge or rebase step runs none.
-        let ran_now = ran(&marks);
-        assert!(ran_now.iter().all(|h| h == "reference-transaction"), "{ran_now:?}");
         without_traps(&marks, || w.keep_side(operation, "a.txt", Side::Theirs).unwrap());
         let done = without_traps(&marks, || w.continue_operation(operation).unwrap());
         assert!(matches!(done, IntegrateOutcome::Done { .. }), "{done:?}");
     }
+}
+
+/// Undo's "before" for an operation finished by Continue comes only from
+/// the app's own record of starting it, never from rebase-merge/orig-head.
+/// An operation started outside the app, with a planted orig-head, is not
+/// recorded at all.
+#[test]
+fn continue_takes_undos_start_from_the_apps_log_not_the_repository() {
+    if !git_available() {
+        return;
+    }
+    let (tmp, root) = diverged();
+    let log = UndoLog::for_checkout(&tmp.path().join("undo"), &root);
+    let repo = open(&root);
+    let w = trusted(&repo).with_undo_log(log.clone());
+    let main = head_of(&root, "main");
+    let feature = head_of(&root, "feature");
+    let first = head_of(&root, "main~1");
+    w.rebase_branch("feature", &feature, &main).unwrap();
+    assert_eq!(log.pending().unwrap().map(|p| p.before), Some(feature.clone()));
+    // The repository now claims feature started at main~1. git checks
+    // orig-head against the branch when it finishes, so both are planted.
+    std::fs::write(root.join(".git/rebase-merge/orig-head"), format!("{first}\n")).unwrap();
+    git(&root, &["update-ref", "refs/heads/feature", &first]);
+    w.keep_side(Operation::Rebase, "a.txt", Side::Theirs).unwrap();
+    let IntegrateOutcome::Done { before, not_undoable, .. } = w.continue_operation(Operation::Rebase).unwrap() else {
+        panic!("not finished")
+    };
+    assert_eq!((before.as_str(), not_undoable), (feature.as_str(), None));
+    match log.last().unwrap().unwrap().action {
+        Recorded::BranchMoved { before, .. } => assert_eq!(before, Some(feature.clone()), "not the planted orig-head"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(log.pending().unwrap(), None);
+
+    // Started in a terminal, with a planted orig-head: finished, not recorded.
+    let recorded = log.last().unwrap();
+    git(&root, &["switch", "-q", "-c", "topic", &first]);
+    commit_file(&root, "a.txt", "TOPIC\n");
+    git(&root, &["switch", "-q", "main"]);
+    let out = std::process::Command::new("git")
+        .args(["rebase", "main", "topic"])
+        .current_dir(&root)
+        .env("GIT_EDITOR", "false")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    // The repository's state says topic started at feature's commit; git
+    // checks orig-head against the branch, so both are planted.
+    std::fs::write(root.join(".git/rebase-merge/orig-head"), format!("{feature}\n")).unwrap();
+    git(&root, &["update-ref", "refs/heads/topic", &feature]);
+    w.keep_side(Operation::Rebase, "a.txt", Side::Theirs).unwrap();
+    match w.continue_operation(Operation::Rebase).unwrap() {
+        IntegrateOutcome::Done { not_undoable, .. } => assert!(not_undoable.unwrap().contains("started outside the Git area")),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(log.last().unwrap(), recorded, "nothing new to undo");
 }

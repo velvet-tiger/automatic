@@ -276,7 +276,7 @@ export interface IntegratePreview {
 
 /** What a merge, rebase, cherry-pick, revert or continue did. */
 export type IntegrateOutcome =
-  | { kind: "done"; operation: Operation; branch: string; before: string; after: string }
+  | { kind: "done"; operation: Operation; branch: string; before: string; after: string; notUndoable: string | null }
   | { kind: "stopped"; operation: Operation; conflicts: string[] }
   | { kind: "upToDate" }
   | { kind: "detached"; operation: Operation };
@@ -732,7 +732,14 @@ export function parseIntegrateOutcome(value: unknown): IntegrateOutcome {
   const v = record(value, "outcome");
   const kind = oneOf(v.kind, ["done", "stopped", "upToDate", "detached"] as const, "outcome");
   if (kind === "done") {
-    return { kind, operation: oneOf(v.operation, OPERATIONS, "operation"), branch: text(v.branch, "branch"), before: text(v.before, "old commit"), after: text(v.after, "new commit") };
+    return {
+      kind,
+      operation: oneOf(v.operation, OPERATIONS, "operation"),
+      branch: text(v.branch, "branch"),
+      before: text(v.before, "old commit"),
+      after: text(v.after, "new commit"),
+      notUndoable: textOrNull(v.notUndoable, "undo note"),
+    };
   }
   if (kind === "stopped") return { kind, operation: oneOf(v.operation, OPERATIONS, "operation"), conflicts: texts(v.conflicts, "conflicts") };
   if (kind === "detached") return { kind, operation: oneOf(v.operation, OPERATIONS, "operation") };
