@@ -12,25 +12,47 @@ Global MCP discovery paths were corrected 2026-08-26.
 
 | Agent | Last checked | Findings |
 |---|---|---|
-| Claude Code | 2026-12-13 | 2.1.339 to 2.1.346 (Dec 7-11): project skill, command and agent files with frontmatter over 64 KB no longer load (2.1.339). Hooks get `model` and `context_window` (2.1.345). Behavioral, no action.
-| Codex CLI | 2026-12-13 | 0.175.0 to 0.177.4 (Dec 9-12): skill descriptions hidden from the model by default (0.176.0, #65812). Behavioral, VEL-687. Plugin hooks in `plugin.json` and `-c`/`--config` deprecation: no impact.
-| Cursor | 2026-12-13 | Dec 7 changelog (Multiplayer Agents): shared agents skip personal skills. Banner says "Cursor is now Grok Build" (VEL-606). No relevant change.
-| Kiro | 2026-12-13 | CLI 3.9.0 to 3.10.2, IDE 1.7.2 and 1.7.25, Crew 0.15.0 (Dec 7-11): Crew-started Kiro CLI sessions refuse checkout agent specs that declare MCP servers or hooks. Crew only, not standalone CLI. Behavioral, no ticket.
-| Gemini CLI | 2026-12-13 | v0.72.1, v0.73.0, v0.74.0-preview.0 (Dec 7-8): promotes last run's preview fixes. No relevant change.
-| GitHub Copilot | 2026-12-13 | VS Code 1.149.1, 1.150.0 (Dec 8-9): experimental multi-root Agents sessions load `AGENTS.md` and copilot-instructions only from the default folder. MCP reference unchanged. Behavioral, spec note only.
-| Cline | 2026-12-13 | No release since v4.1.28 (Nov 26). No relevant change.
-| Kilo Code | 2026-12-13 | v7.8.44 (Dec 6): org policy and BYOK restrictions. No relevant change.
-| Junie | 2026-12-13 | No plugin build after Nov 18. Docs dated Dec 9, so no change can be dated. Stdio `timeout` stripped by `junie.rs` though docs support it; Air `~/.jetbrains/mcp/mcp.json`; MCP page moved. VEL-688.
-| Kimi Code | 2026-12-13 | CLI 2.9.1, 2.10.0, Desktop 1.6.1, 1.7.0 (Dec 7-10): MCP schema fixes, hook reload. No relevant change.
-| Warp | 2026-12-13 | 2026.12.10: cloud agents load skills scoped to the working directory. No relevant change.
-| Goose | 2026-12-13 | v1.63.0 (Dec 10): subdirectory hints delivered in tool results. No relevant change.
-| OpenCode | 2026-12-13 | v2.4.6, v2.5.0, v2.5.1 (Dec 8-9), cli-rs previews: remote MCP pooling with optional `pool: false`, stricter `plugin.use`. No relevant change.
-| Droid | 2026-12-13 | v1.29.0 to v1.32.1 (Dec 8-11): subagents run `SubagentStop` instead of `Stop`; MCP tool names changed in 1.32.0, old names restored in 1.32.1. Behavioral, no action.
-| Antigravity | 2026-12-13 | App v2.39.0, v2.40.0 (Dec 8, 11): plugin `hooks.json`, failing pre-tool hook lets the tool run. MCP docs unchanged. No relevant change.
-| Z Code | 2026-12-13 | 4.2.0 (Dec 8): sub-agent naming rules, hook script checks. Automatic writes no Z Code hooks or sub-agents. No relevant change.
-| ThinkRail | 2026-12-13 | v0.6.0-nightly.6 to .10 (Dec 7-12): extensions page, save prompt as skill. Nightly only. No action.
-| Pi | 2026-12-13 | pi v1.9.0 to v1.10.0 (Dec 9-11): codemode prompt section, extension API. `mcp.json` shape unchanged. No adapter change since Nov 21. No relevant change.
-| Zed | 2026-12-13 | v1.32.0, v1.33.0-pre (Dec 9): experimental npm permissions, MCP timeout notify. No `context_servers` change. No relevant change.
+| Claude Code | 2026-12-20 | 2.1.347 to 2.1.353 (Dec 14-18): with `CLAUDE_CONFIG_DIR` set, `~/.claude` instructions and rules stop loading (2.1.347), which affects extra agent plans. Behavioral, VEL-752. `$N` in commands is one digit; skills over MCP generally available (VEL-742). No other action.
+| Codex CLI | 2026-12-20 | 0.178.0, 0.179.0 (Dec 15, 17): opt-in `includeWorkspaceRoots` on hooks (#66725), `skills.list` covers all sources. Gap noted, no ticket.
+| Cursor | 2026-12-20 | No changelog entry after Dec 7. No relevant change.
+| Kiro | 2026-12-20 | CLI 3.10.3 to 3.13.0, IDE 1.7.43 and 1.7.54, Crew 0.16.0 (Dec 14-18): V3 `postToolUse` hooks can send findings to the model; `--workspace-trust=untrusted` skips workspace config. Behavioral, no ticket.
+| Gemini CLI | 2026-12-20 | v0.74.0, v0.74.1, v0.75.0-preview.1 (Dec 15-17). No relevant change.
+| GitHub Copilot | 2026-12-20 | CLI 1.0.126 to 1.0.129 (Dec 14-18), VS Code 1.151 (Dec 15): CLI also loads `.copilot/skills/` and `.copilot/mcp-config.json` in trusted workspaces, adds `auth.redirectPath`, and supports Agent Plugins 1.1 (VEL-753). Local harness removal still Feb 2027.
+| Cline | 2026-12-20 | v4.1.29, v4.1.30, CLI 3.0.77 (Dec 16): folder trust prompt; headless runs in untrusted folders exit 1. Behavioral, VEL-754.
+| Kilo Code | 2026-12-20 | v7.9.0, v7.10.0 (Dec 15, 18): organization MCP and shell policy, autocomplete removed. No relevant change.
+| Junie | 2026-12-20 | All 51 docs pages now carry the date Dec 15, so no change can be dated. Documented MCP paths match `junie.rs`. No relevant change found.
+| Kimi Code | 2026-12-20 | CLI 2.10.1, Desktop 1.7.1 (Dec 15): MCP config changes apply automatically, `[[skills.config]]` disables skills in the user `config.toml`. No action.
+| Warp | 2026-12-20 | No release after 2026.12.10. MCP paths unchanged. No relevant change.
+| Goose | 2026-12-20 | v1.64.0 (Dec 17): `PostToolUse` hooks get the tool result and error; skill discovery skips hidden folders below each root. No relevant change.
+| OpenCode | 2026-12-20 | v2.6.0 to v2.6.5 (Dec 17-19): MCP server skills on by default, subagent nesting depth 2, GUI plugins rewritten. No relevant change.
+| Droid | 2026-12-20 | v1.33.0 (Dec 12): older MCP tool names accepted again, untrusted workspace settings cannot allowlist commands. No relevant change.
+| Antigravity | 2026-12-20 | App v2.40.1 to v2.42.0, CLI 1.5.30 (Dec 12-17): MCP paths unchanged. No relevant change.
+| Z Code | 2026-12-20 | 4.2.1 (Dec 15): fixes only. MCP docs match `zcode.rs` (`mcp.servers`). No relevant change.
+| ThinkRail | 2026-12-20 | v0.6.0-nightly.11 to .16 (Dec 13-18): UI work, pi 1.10.0. Nightly only. No action.
+| Pi | 2026-12-20 | No pi release after v1.10.0 (Dec 11) and no adapter commit since Nov 21. No relevant change.
+| Zed | 2026-12-20 | v1.33.0, v1.34.0-pre (Dec 16). No `context_servers` change. No relevant change.
+
+## Run 2026-12-20 (window 2026-12-13 to 2026-12-20)
+
+Tickets: **VEL-752** (new, Claude Code extra plans lose `~/.claude` instructions, Medium), **VEL-753** (new, Agent Plugin import refuses 1.1.0 packages, Medium), **VEL-754** (new, Cline folder trust, Low).
+
+Comment candidates, not posted because this routine only creates tickets: **VEL-728** (existing plans are affected too, see VEL-752), **VEL-742** (skills over MCP are now generally available in Claude Code 2.1.353 and on by default in OpenCode 2.6.0), **VEL-397** (target Agent Plugins 1.1.0).
+
+## Spec corrections needed, 2026-12-20
+
+- `automatic-meta/general/agents/claude-code.md`: `CLAUDE_CONFIG_DIR` replaces `~/.claude` for instructions and rules (VEL-752).
+- `automatic-meta/general/agents/agent-plugins.md`: spec is now 1.1.0, with `hooks.json` (VEL-753).
+- `automatic-meta/general/agents/cline.md`: folder trust and `CLINE_TRUST_WORKSPACE` (VEL-754).
+- `automatic-meta/general/agents/github-copilot.md`: `.copilot/skills/` and `.copilot/mcp-config.json` in trusted workspaces (CLI 1.0.129).
+- `automatic-meta/general/agents/codex-cli.md`: `includeWorkspaceRoots` hook field (0.178.0).
+- Task baseline table: Warp project MCP is written to `.warp/.mcp.json`, and Z Code uses the nested `mcp.servers` key. The code already does both.
+
+## Sources unreachable or limited, 2026-12-20
+
+- Research used `gh api` release bodies and PR text, and direct downloads of vendor pages. Long release notes were filtered by keyword, not read in full: Claude Code, Codex, OpenCode, Kilo, Copilot CLI, Zed, Cline, Gemini CLI.
+- Not read: item lists behind "Improvements" and "Fixes" on the Kiro and Antigravity changelogs, Copilot post bodies (titles only), Cursor docs on docs.grok.com, Codex alphas (no notes), Goose docs, most Junie pages.
+- The claims behind all three tickets were checked against vendor text and Automatic's code. None was tested in a live agent.
+- agent-config.com Week 51 (Dec 14) covers releases up to Claude Code 2.1.346 and Codex 0.177.4, which the last run covered.
 
 ## Run 2026-12-13 (window 2026-12-06 to 2026-12-13)
 
