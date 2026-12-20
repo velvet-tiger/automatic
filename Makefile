@@ -1,4 +1,4 @@
-.PHONY: help dev build install-app check clean install test tauri-dev tauri-build frontend-dev frontend-build rust-check cli dev-signing-setup dev-secrets-import licenses licenses-check no-native-tls fresh
+.PHONY: help dev build install-app check clean install test tauri-dev tauri-build frontend-dev frontend-build rust-check cli dev-signing-setup dev-secrets-import licenses licenses-check no-native-tls pqc-sign-check fresh
 
 # Default target
 .DEFAULT_GOAL := help
@@ -43,7 +43,23 @@ no-native-tls: ## Fail if native-tls or OpenSSL is built for any target (VEL-730
 rust-check: ## Check Rust code compilation
 	cd src-tauri && cargo check
 
-check: frontend-build rust-check licenses-check no-native-tls ## Run all checks (frontend + backend + Rust crate licences + TLS stack)
+# tools/pqc-sign compiles src-tauri/src/core/pqc_sig.rs, so the signer and
+# the app's verifier must build and pass together, on the same AWS-LC.
+PQC_SIGN_LOCK_CRATES := aws-lc-rs aws-lc-sys
+
+pqc-sign-check: ## Test tools/pqc-sign and check it locks the same aws-lc-rs and aws-lc-sys as the app (VEL-750)
+	cd tools/pqc-sign && cargo test --locked
+	@for crate in $(PQC_SIGN_LOCK_CRATES); do \
+		app=$$(awk -v c="$$crate" '$$0 == "name = \"" c "\"" { getline; print $$3 }' src-tauri/Cargo.lock); \
+		tool=$$(awk -v c="$$crate" '$$0 == "name = \"" c "\"" { getline; print $$3 }' tools/pqc-sign/Cargo.lock); \
+		if [ -z "$$app" ] || [ "$$app" != "$$tool" ]; then \
+			echo "FAIL: $$crate is $$app in src-tauri/Cargo.lock but $$tool in tools/pqc-sign/Cargo.lock. Bump both together."; \
+			exit 1; \
+		fi; \
+	done; \
+	echo 'OK: tools/pqc-sign locks the same aws-lc-rs and aws-lc-sys as the app'
+
+check: frontend-build rust-check licenses-check no-native-tls pqc-sign-check ## Run all checks (frontend + backend + Rust crate licences + TLS stack + signer)
 
 build: ## Build the full Tauri application
 	npm run tauri build

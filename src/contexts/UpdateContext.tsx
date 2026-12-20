@@ -3,7 +3,9 @@
  *
  * Responsibilities:
  *  - Check for updates once per hour while the window is visible.
- *  - Download the update silently in the background as soon as one is found.
+ *  - Download and install the update silently in the background as soon as
+ *    one is found. The Rust `install_app_update` command does the whole flow,
+ *    so the app's own signature checks always run before installing.
  *  - Expose `status` so the rest of the UI can react (toast, Settings page).
  *  - When a new update arrives while one is already downloaded, discard the
  *    stale pending object and replace it with the new one.
@@ -28,7 +30,7 @@ import {
   ReactNode,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { check, type Update } from "@tauri-apps/plugin-updater";
+import { listen } from "@tauri-apps/api/event";
 import { trackUpdateChecked, trackUpdateInstalled } from "../lib/analytics";
 
 export type UpdateStatus =
@@ -42,6 +44,19 @@ export type UpdateStatus =
 export interface UpdateInfo {
   version: string;
   notes?: string;
+}
+
+/** Matches `AppUpdateInfo` in src-tauri/src/commands/app_update.rs. */
+interface AppUpdateInfo {
+  version: string;
+  notes: string | null;
+}
+
+/** Emitted by `install_app_update` when a newer version is found. */
+const UPDATE_FOUND_EVENT = "app-update-found";
+
+function toUpdateInfo(info: AppUpdateInfo): UpdateInfo {
+  return { version: info.version, notes: info.notes ?? undefined };
 }
 
 interface UpdateContextValue {
@@ -73,9 +88,6 @@ export function UpdateProvider({ children }: UpdateProviderProps) {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
 
-  // Held in a ref so the interval callback always sees the latest value without
-  // triggering an effect re-run.
-  const pendingUpdateRef = useRef<Update | null>(null);
   // Guard against concurrent calls (e.g. manual + automatic firing together).
   const checkInProgressRef = useRef(false);
 
@@ -87,27 +99,19 @@ export function UpdateProvider({ children }: UpdateProviderProps) {
     setErrorMessage("");
 
     try {
-      const update = await check();
+      // Checks, downloads, verifies and installs. The found event moves the
+      // status to "downloading" while the command runs.
+      const installed = await invoke<AppUpdateInfo | null>("install_app_update");
 
-      if (!update) {
+      if (!installed) {
         setStatus("up-to-date");
         trackUpdateChecked("not_available");
         return;
       }
 
-      // A new update is available — discard any previously held pending update
-      // and start a fresh download.
-      pendingUpdateRef.current = null;
-      setUpdateInfo({ version: update.version, notes: update.body ?? undefined });
-      trackUpdateChecked("available");
-
-      setStatus("downloading");
-      await update.downloadAndInstall();
-
-      // Store the installed update object so Settings can reference it if needed.
-      pendingUpdateRef.current = update;
+      setUpdateInfo(toUpdateInfo(installed));
       setStatus("ready");
-      trackUpdateInstalled(update.version);
+      trackUpdateInstalled(installed.version);
     } catch (e) {
       setErrorMessage(String(e));
       setStatus("error");
@@ -115,6 +119,18 @@ export function UpdateProvider({ children }: UpdateProviderProps) {
     } finally {
       checkInProgressRef.current = false;
     }
+  }, []);
+
+  // A newer version was found and its download has started.
+  useEffect(() => {
+    const unlisten = listen<AppUpdateInfo>(UPDATE_FOUND_EVENT, (event) => {
+      setUpdateInfo(toUpdateInfo(event.payload));
+      setStatus("downloading");
+      trackUpdateChecked("available");
+    });
+    return () => {
+      unlisten.then((stop) => stop());
+    };
   }, []);
 
   const restartApp = useCallback(() => {

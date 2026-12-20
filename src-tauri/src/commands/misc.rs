@@ -298,6 +298,26 @@ mod tests {
             .any(|finding| finding.code == "prompt-override"));
     }
 
+    /// The plugin reads `tauri.conf.json` through this type, so a misspelt
+    /// key would leave the option off without any error (VEL-747).
+    #[test]
+    fn updater_config_requires_a_signed_version() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).expect("tauri.conf.json");
+        let updater = conf
+            .pointer("/plugins/updater")
+            .cloned()
+            .expect("tauri.conf.json has plugins.updater");
+        let config: tauri_plugin_updater::Config =
+            serde_json::from_value(updater).expect("plugins.updater parses as the plugin config");
+
+        assert!(
+            config.require_signed_version,
+            "requireSignedVersion must stay on, or a forged latest.json can pair a new version with an old signed bundle"
+        );
+        assert!(!config.allow_downgrades, "downgrades must stay off");
+    }
+
     #[test]
     fn scan_asset_content_rejects_unknown_kind() {
         let result = scan_asset_content("unknown-kind".to_string(), "hello".to_string());
