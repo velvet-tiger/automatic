@@ -143,6 +143,34 @@ describe("MarkdownPreview links", () => {
     expect(screen.getByText("[label](https://example.com)").tagName).toBe("CODE");
   });
 
+  it("opens a pull request link with the pull request handler, not the browser", () => {
+    const onOpenPullRequest = vi.fn();
+    render(<MarkdownPreview content="Review: https://github.com/acme/app/pull/1008" onOpenPullRequest={onOpenPullRequest} />);
+
+    fireEvent.click(screen.getByRole("link", { name: "https://github.com/acme/app/pull/1008" }));
+
+    expect(onOpenPullRequest).toHaveBeenCalledWith({ repo: "acme/app", number: 1008 });
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+
+  it("opens a pull request link in the browser without a pull request handler", () => {
+    render(<MarkdownPreview content="[PR](https://github.com/acme/app/pull/1008)" />);
+
+    fireEvent.click(screen.getByRole("link", { name: "PR" }));
+
+    expect(openUrl).toHaveBeenCalledWith("https://github.com/acme/app/pull/1008");
+  });
+
+  it("opens other links in the browser when it has a pull request handler", () => {
+    const onOpenPullRequest = vi.fn();
+    render(<MarkdownPreview content="[issue](https://github.com/acme/app/issues/3)" onOpenPullRequest={onOpenPullRequest} />);
+
+    fireEvent.click(screen.getByRole("link", { name: "issue" }));
+
+    expect(openUrl).toHaveBeenCalledWith("https://github.com/acme/app/issues/3");
+    expect(onOpenPullRequest).not.toHaveBeenCalled();
+  });
+
   it("links the items of a list", () => {
     render(<MarkdownPreview content={"Sources:\n- [One](https://one.example)\n- [Two](https://two.example)"} />);
 

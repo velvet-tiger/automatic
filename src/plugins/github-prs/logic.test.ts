@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALL_PULLS, filterPulls, ownerGroups, pickFromValue, pickValue, pullsInScope, reviewProject, scopeId, mergeQuestion, patchLineKind, reviewBaseRef, reviewPrompt, fitsExternalRef, reviewRef, reviewSessionsFor, reviewTitle, shortAge, toggleReason } from "./logic";
+import { ALL_PULLS, filterPulls, ownerGroups, pickFromValue, pickValue, pullsInScope, reviewProject, scopeId, mergeQuestion, parsePullUrl, patchLineKind, reviewBaseRef, reviewPrompt, fitsExternalRef, reviewRef, reviewSessionsFor, reviewTitle, shortAge, toggleReason } from "./logic";
 import type { SessionSummary } from "../../lib/agentSessions";
 import type { PullSummary } from "./types";
 
@@ -268,5 +268,32 @@ describe("agent review sessions", () => {
       session("tagged-elsewhere", { worktreeBranch: "review/pr-135", externalRef: "acme/api#135" }),
     ];
     expect(ids(reviewSessionsFor(target, sessions))).toEqual(["by-key", "by-name"]);
+  });
+});
+
+describe("parsePullUrl", () => {
+  it("reads the repository and number of a pull request link", () => {
+    expect(parsePullUrl("https://github.com/aurabx/aura/pull/1008")).toEqual({ repo: "aurabx/aura", number: 1008 });
+  });
+
+  it("reads a link to a tab, query or comment of the pull request", () => {
+    expect(parsePullUrl("https://github.com/acme/my.app/pull/7/files")).toEqual({ repo: "acme/my.app", number: 7 });
+    expect(parsePullUrl("https://github.com/acme/app/pull/7?w=1#discussion_r1")).toEqual({ repo: "acme/app", number: 7 });
+  });
+
+  it.each([
+    "http://github.com/acme/app/pull/7",
+    "https://gitlab.com/acme/app/pull/7",
+    "https://github.com.evil.example/acme/app/pull/7",
+    "https://user@github.com/acme/app/pull/7",
+    "https://github.com:8443/acme/app/pull/7",
+    "https://github.com/acme/app/issues/7",
+    "https://github.com/acme/app/pull/0",
+    "https://github.com/acme/app/pull/7x",
+    "https://github.com/acme/app/pulls",
+    "https://github.com/acme/app",
+    "not a url",
+  ])("refuses %s", (url) => {
+    expect(parsePullUrl(url)).toBeNull();
   });
 });

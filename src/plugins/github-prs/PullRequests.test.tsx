@@ -9,6 +9,7 @@ import { deferred, detail, inbox, OFFLINE, REJECTED, SIGNED_IN, SIGNED_OUT, summ
 import { INBOX_STORAGE_KEY, INBOX_STORAGE_VERSION, inboxState, refreshInbox, resetInboxStoreForTests } from "./inboxStore";
 import { pullPage, resetPullPageStoreForTests } from "./pullPageStore";
 import { InboxPoller } from "./useInboxPoller";
+import { requestOpenPull, resetOpenPullForTests } from "./openPull";
 import { loadPullRequestRefreshRates, resetPullRequestRefreshRatesForTests } from "../../lib/pullRequestRefreshSetting";
 import type { PullScope } from "./logic";
 import type { Inbox, MergeOutcome } from "./types";
@@ -33,6 +34,7 @@ beforeEach(() => {
   localStorage.clear();
   resetInboxStoreForTests();
   resetPullPageStoreForTests();
+  resetOpenPullForTests();
 });
 afterEach(() => vi.useRealTimers());
 
@@ -314,6 +316,39 @@ describe("reason chips", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review requested" }));
     fireEvent.click(screen.getByRole("button", { name: "Mine" }));
     expect(screen.getByText("Mentions me")).toBeInTheDocument();
+  });
+});
+
+describe("opening a pull request from elsewhere", () => {
+  const pullApi = {
+    github_status: SIGNED_IN,
+    github_inbox: inbox(summary(1, "First change")),
+    github_pull_detail: (args: InvokeArgs) => ({ ...detail(args?.number as number, "Change"), body: `Body ${String(args?.number)}` }),
+    github_pull_files: { files: [], truncated: false },
+  };
+
+  it("opens a pull request asked for before the page mounted, even one outside the list", async () => {
+    mockInvoke(pullApi);
+    requestOpenPull({ repo: "acme/web", number: 42 });
+    renderPage();
+    expect(await screen.findByText("Body 42")).toBeInTheDocument();
+  });
+
+  it("opens a pull request asked for while the page shows", async () => {
+    mockInvoke(pullApi);
+    renderPage();
+    await screen.findByText("First change");
+    act(() => requestOpenPull({ repo: "acme/web", number: 1 }));
+    expect(await screen.findByText("Body 1")).toBeInTheDocument();
+  });
+
+  it("leaves the request to the unscoped page when scoped to a project", async () => {
+    mockInvoke(pullApi);
+    requestOpenPull({ repo: "acme/web", number: 42 });
+    renderPage({ kind: "project", key: TAG.key });
+    await screen.findByText("First change");
+    await act(async () => {});
+    expect(screen.queryByText("Body 42")).not.toBeInTheDocument();
   });
 });
 

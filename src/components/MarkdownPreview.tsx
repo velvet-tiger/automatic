@@ -11,6 +11,8 @@ import { handleExternalLinkClick, isOpenableExternalUrl } from "../lib/externalL
 import { isExactFileName, isKnownFileName } from "../lib/fileIcons";
 import { parseCodeSpanFileRef, parseFileLinkTarget } from "../lib/fileRefs";
 import { runnableBlockCommand } from "../lib/terminal";
+import { parsePullUrl } from "../plugins/github-prs/logic";
+import type { PullRef } from "../plugins/github-prs/openPull";
 
 // ── Shared markdown renderer ──────────────────────────────────────────────────
 // Parses CommonMark plus GitHub extensions (tables, task lists, strikethrough,
@@ -28,6 +30,9 @@ import { runnableBlockCommand } from "../lib/terminal";
  * returns why it refused the command, or null once it ran or the user
  * cancelled. `renderCodeBlock`, with `codeBlockActions`, may draw a fenced
  * block its own way (see {@link CodeBlockRenderer}).
+ * `onOpenPullRequest` receives a click on a github.com pull request link,
+ * such as `https://github.com/acme/app/pull/135`, in place of opening the
+ * browser. Without it, those links open the browser like any other.
  */
 export function MarkdownPreview({
   content,
@@ -35,25 +40,29 @@ export function MarkdownPreview({
   codeBlockActions = false,
   onRunCommand,
   renderCodeBlock,
+  onOpenPullRequest,
 }: {
   content: string;
   className?: string;
   codeBlockActions?: boolean;
   onRunCommand?: (command: string) => Promise<string | null>;
   renderCodeBlock?: CodeBlockRenderer;
+  onOpenPullRequest?: (pull: PullRef) => void;
 }) {
   return (
     <div className={className ?? "px-6 py-5"}>
       <RunCommandContext.Provider value={onRunCommand ?? null}>
         <CodeBlockRendererContext.Provider value={renderCodeBlock ?? null}>
-          <Markdown
-            remarkPlugins={REMARK_PLUGINS}
-            remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
-            urlTransform={transformUrl}
-            components={codeBlockActions ? COMPONENTS_WITH_ACTIONS : COMPONENTS}
-          >
-            {content}
-          </Markdown>
+          <OpenPullContext.Provider value={onOpenPullRequest ?? null}>
+            <Markdown
+              remarkPlugins={REMARK_PLUGINS}
+              remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
+              urlTransform={transformUrl}
+              components={codeBlockActions ? COMPONENTS_WITH_ACTIONS : COMPONENTS}
+            >
+              {content}
+            </Markdown>
+          </OpenPullContext.Provider>
         </CodeBlockRendererContext.Provider>
       </RunCommandContext.Provider>
     </div>
@@ -73,6 +82,9 @@ const CodeBlockRendererContext = createContext<CodeBlockRenderer | null>(null);
 
 /** The Run button's handler for the blocks of one preview. The components are shared, so it travels by context. */
 const RunCommandContext = createContext<((command: string) => Promise<string | null>) | null>(null);
+
+/** The pull request link handler for the links of one preview. The components are shared, so it travels by context. */
+const OpenPullContext = createContext<((pull: PullRef) => void) | null>(null);
 
 /** What the Run button says about a block with more than one line, which it does not run. */
 export const MULTILINE_RUN_REFUSAL =
@@ -140,11 +152,25 @@ function ActionCodeBlock({ node }: PreProps) {
 }
 
 /**
- * A link opens only with a scheme Automatic allows. A link to a file shows as
- * a file chip, named by the file rather than the link text. Others show their
- * label.
+ * A link opens only with a scheme Automatic allows. A github.com pull request
+ * link opens the Pull Requests page when the preview has a handler for it. A
+ * link to a file shows as a file chip, named by the file rather than the link
+ * text. Others show their label.
  */
 function Link({ href, children }: React.ComponentPropsWithoutRef<"a"> & ExtraProps) {
+  const openPull = useContext(OpenPullContext);
+  const pull = openPull !== null && href ? parsePullUrl(href) : null;
+  if (openPull !== null && pull !== null) {
+    const onClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+      event.preventDefault();
+      openPull(pull);
+    };
+    return (
+      <a href={href} onClick={onClick} title="Open in Pull Requests" className="text-brand hover:underline">
+        {children}
+      </a>
+    );
+  }
   if (href && isOpenableExternalUrl(href)) {
     return <a href={href} onClick={handleExternalLinkClick(href)} className="text-brand hover:underline">{children}</a>;
   }
