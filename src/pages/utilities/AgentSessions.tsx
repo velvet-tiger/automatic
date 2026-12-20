@@ -23,6 +23,7 @@ import {
 } from "../../lib/agentSessions";
 import type { ProjectEditorTab } from "../../lib/contextRail";
 import { useSessionStartLayers } from "../../lib/sessionDefaultsSetting";
+import { useProjectGroups } from "../../lib/useProjectGroups";
 import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
 import NewOrchestrator from "./agent-sessions/NewOrchestrator";
 import NewSession from "./agent-sessions/NewSession";
@@ -107,6 +108,7 @@ export default function AgentSessions({
       : projects.filter((p) => p.key === projectFilter);
 
   const startLayers = useSessionStartLayers();
+  const { groups: projectGroups } = useProjectGroups();
   const terminal = useOptionalTerminal();
 
   // Automatic's messages to an orchestrator run name workers by id; the chat names them by title.
@@ -262,6 +264,7 @@ export default function AgentSessions({
           <NewSession
             agents={agents}
             projects={formProjects}
+            groups={projectGroups}
             preferredProject={projectFilter}
             draft={draft}
             onDraftUsed={clearDraft}

@@ -5,8 +5,13 @@
  * user starred them.
  */
 
+import { useEffect, useState } from "react";
+
 /** Where the favourite projects are kept. */
 export const FAVOURITES_STORAGE_KEY = "automatic.favouriteProjects";
+
+/** The window event sent after the favourites are saved. */
+export const FAVOURITES_UPDATED_EVENT = "favourites-updated";
 
 /**
  * Read the saved favourites. Missing storage gives an empty list. Text that
@@ -62,7 +67,11 @@ export function loadFavourites(): readonly string[] {
   return parseFavourites(raw);
 }
 
-/** Save `list` as the favourite projects. Logs when storage cannot be written. */
+/**
+ * Save `list` as the favourite projects, then send
+ * {@link FAVOURITES_UPDATED_EVENT} so other lists can show the change.
+ * Logs when storage cannot be written.
+ */
 export function saveFavourites(list: readonly string[]): void {
   try {
     localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(list));
@@ -70,4 +79,16 @@ export function saveFavourites(list: readonly string[]): void {
     // The star still applies for this visit.
     console.warn("[favourite-projects] could not save the favourites", err);
   }
+  window.dispatchEvent(new CustomEvent(FAVOURITES_UPDATED_EVENT));
+}
+
+/** The saved favourites, read again each time they are saved. */
+export function useFavouriteProjects(): readonly string[] {
+  const [favourites, setFavourites] = useState<readonly string[]>(() => loadFavourites());
+  useEffect(() => {
+    const reload = () => setFavourites(loadFavourites());
+    window.addEventListener(FAVOURITES_UPDATED_EVENT, reload);
+    return () => window.removeEventListener(FAVOURITES_UPDATED_EVENT, reload);
+  }, []);
+  return favourites;
 }

@@ -16,12 +16,27 @@ import { DropdownMenu } from "./DropdownMenu";
  * heading's text size, with a dotted underline and a larger chevron. The
  * list keeps its normal size. An option with `group` draws in bold as the
  * start of a group, and one with `indent` sits indented under it. Both
- * stay choices.
+ * stay choices. Options that share a `section` are listed under that
+ * section's title, which is not a choice. A section starts where the
+ * previous option's section differs, so a value can be listed in more than
+ * one section.
  *
  * Enter, Space or Arrow Down opens the list with the current choice focused.
  * Arrow keys, Home and End move between choices. Enter or Space picks one.
  * Escape closes the list and returns focus to the picker.
  */
+/** One choice in a {@link FooterSelect} list. */
+export interface FooterSelectOption<T extends string> {
+  value: T;
+  label: string;
+  /** Draw in bold as the start of a group. Still a choice. */
+  group?: boolean;
+  /** Sit indented under the option above. */
+  indent?: boolean;
+  /** The title of the section this option is listed under. */
+  section?: string;
+}
+
 export function FooterSelect<T extends string>({
   label,
   icon,
@@ -39,7 +54,7 @@ export function FooterSelect<T extends string>({
   label: string;
   icon?: ReactNode;
   value: T;
-  options: { value: T; label: string; group?: boolean; indent?: boolean }[];
+  options: FooterSelectOption<T>[];
   onChange: (value: T) => void;
   disabled?: boolean;
   /** Show only the icon. Needs `icon`. */
@@ -156,39 +171,72 @@ export function FooterSelect<T extends string>({
           className={`absolute ${align === "end" ? "right-0" : "left-0"} z-50 min-w-44 max-w-72 max-h-72 overflow-y-auto py-1 rounded-md font-normal tracking-normal leading-normal bg-bg-input border border-border-strong/40 shadow-lg custom-scrollbar`}
         >
           <div ref={listRef} role="listbox" aria-label={label} onKeyDown={onListKeyDown} className="flex flex-col">
-            {options.map((o) => {
-              const selected = o.value === value;
-              return (
-                <button
-                  key={o.value}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  tabIndex={-1}
-                  title={o.label}
-                  onClick={() => pick(o.value)}
-                  className={`flex w-full items-center gap-2 ${o.indent ? "pl-6 pr-3" : "px-3"} py-1.5 text-left text-[12px] transition-colors focus:outline-none ${
-                    o.group ? "font-semibold" : ""
-                  } ${
-                    selected
-                      ? "text-text-base bg-bg-sidebar"
-                      : "text-text-muted hover:bg-bg-sidebar hover:text-text-base focus:bg-bg-sidebar focus:text-text-base"
-                  }`}
-                >
-                  <Check
-                    size={11}
-                    className={`shrink-0 ${selected ? "opacity-100 text-brand" : "opacity-0"}`}
+            {sectionRuns(options).map((run, runIndex) => (
+              <div
+                key={runIndex}
+                role={run.section === undefined ? "presentation" : "group"}
+                aria-label={run.section}
+                className="flex flex-col"
+              >
+                {run.section !== undefined && (
+                  <div
                     aria-hidden="true"
-                  />
-                  <span className="truncate">{o.label}</span>
-                </button>
-              );
-            })}
+                    className={`px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted/70 ${runIndex === 0 ? "pt-1" : "pt-2.5"}`}
+                  >
+                    {run.section}
+                  </div>
+                )}
+                {run.options.map((o, i) => {
+                  const selected = o.value === value;
+                  return (
+                    <button
+                      key={`${o.value}:${i}`}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      tabIndex={-1}
+                      title={o.label}
+                      onClick={() => pick(o.value)}
+                      className={`flex w-full items-center gap-2 ${o.indent ? "pl-6 pr-3" : "px-3"} py-1.5 text-left text-[12px] transition-colors focus:outline-none ${
+                        o.group ? "font-semibold" : ""
+                      } ${
+                        selected
+                          ? "text-text-base bg-bg-sidebar"
+                          : "text-text-muted hover:bg-bg-sidebar hover:text-text-base focus:bg-bg-sidebar focus:text-text-base"
+                      }`}
+                    >
+                      <Check
+                        size={11}
+                        className={`shrink-0 ${selected ? "opacity-100 text-brand" : "opacity-0"}`}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">{o.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </div>
         </DropdownMenu>
       )}
     </div>
   );
+}
+
+/**
+ * `options` split into runs of neighbours that share a section. Options
+ * without a section form runs with an undefined section, which draw no title.
+ */
+export function sectionRuns<T extends string>(
+  options: readonly FooterSelectOption<T>[],
+): { section: string | undefined; options: FooterSelectOption<T>[] }[] {
+  const runs: { section: string | undefined; options: FooterSelectOption<T>[] }[] = [];
+  for (const option of options) {
+    const last = runs[runs.length - 1];
+    if (last && last.section === option.section) last.options.push(option);
+    else runs.push({ section: option.section, options: [option] });
+  }
+  return runs;
 }
 
 /**

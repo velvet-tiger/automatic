@@ -217,6 +217,36 @@ describe("NewSession draft", () => {
     expect(used).toEqual([1]);
   });
 
+  it("lists favourites, then project groups, then Other Projects in the project picker", async () => {
+    mockScreen(() => ({}));
+    localStorage.setItem("automatic.favouriteProjects", JSON.stringify(["key-web"]));
+    render(
+      <NewSession
+        agents={AGENTS}
+        projects={[
+          { key: "key-app", name: "App", directory: "/tmp/app", readOnly: false },
+          { key: "key-docs", name: "Docs", directory: "/tmp/docs", readOnly: false },
+          { key: "key-web", name: "Web", directory: "/tmp/web", readOnly: false },
+        ]}
+        groups={[{ name: "Automatic", projects: ["key-app", "key-web"] }]}
+        preferredProject={null}
+        onRecheck={async () => {}}
+        onStarted={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    const list = screen.getByRole("listbox", { name: "Project" });
+    const sections = within(list)
+      .getAllByRole("group")
+      .map((g) => [g.getAttribute("aria-label"), within(g).getAllByRole("option").map((o) => o.textContent)]);
+    expect(sections).toEqual([
+      ["Favourites", ["Web"]],
+      ["Automatic", ["App", "Web"]],
+      ["Other Projects", ["Docs"]],
+    ]);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toBeInTheDocument());
+  });
+
   it("an empty draft picks its project and keeps that project's unsent message", async () => {
     mockScreen(() => ({}));
     const projects = [
