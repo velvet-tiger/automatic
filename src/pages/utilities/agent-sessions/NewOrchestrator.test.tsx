@@ -163,7 +163,7 @@ describe("NewOrchestrator", () => {
   it("offers every worker mode but Allow all, and sends the rules the user set", async () => {
     renderForm();
     await screen.findByLabelText("Playbook instructions");
-    await waitFor(() => expect((screen.getByLabelText("Answer questions in sessions you started yourself") as HTMLInputElement).checked).toBe(true));
+    await waitFor(() => expect((screen.getByLabelText("Interact with sessions that the Orchestrator didn't start") as HTMLInputElement).checked).toBe(true));
     expect((screen.getByLabelText("Send messages to the sessions it started") as HTMLInputElement).checked).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Permission mode for it and its sessions" }));
     const modes = (await screen.findAllByRole("option")).map((o) => o.textContent);
@@ -171,7 +171,7 @@ describe("NewOrchestrator", () => {
     expect(modes).toContain("Plan");
     fireEvent.click(screen.getByRole("option", { name: "Plan" }));
     fireEvent.click(screen.getByLabelText("Send messages to the sessions it started"));
-    fireEvent.click(screen.getByLabelText("Answer questions in sessions you started yourself"));
+    fireEvent.click(screen.getByLabelText("Interact with sessions that the Orchestrator didn't start"));
 
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Helper" } });
     await addProject("App");

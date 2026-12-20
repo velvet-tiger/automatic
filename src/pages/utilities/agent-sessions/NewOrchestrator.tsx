@@ -403,7 +403,7 @@ export default function NewOrchestrator({
                 onChange={(allow) => setPolicy({ ...policy, answerQuestion: { allow } })}
               />
               <Toggle
-                label="Answer questions in sessions you started yourself"
+                label="Interact with sessions that the Orchestrator didn't start"
                 checked={policy.actOnUserSessions.allow}
                 onChange={(allow) => setPolicy({ ...policy, actOnUserSessions: { allow } })}
               />
