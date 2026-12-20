@@ -176,7 +176,7 @@ function BranchLists({ projectKey, branches, status, links, remotes }: { project
   const groups = useOpenGroups(projectKey);
   return (
     <div className="overflow-y-auto custom-scrollbar h-full pr-1">
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 mb-1.5">
         <div className="flex-1">
           <SectionHead label="Local branches" note={branches.local.length} />
         </div>
@@ -454,7 +454,7 @@ export function StashesTab({ projectKey, status, tick }: { projectKey: string; s
   const [creating, setCreating] = useState(false);
   return (
     <div className="overflow-y-auto custom-scrollbar h-full pr-1">
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 mb-1.5">
         <div className="flex-1">
           <SectionHead label="Stashes" note={read.status === "loaded" && read.value !== null ? read.value.length : undefined} />
         </div>
@@ -573,7 +573,7 @@ export function TagsTab({ projectKey, tick }: { projectKey: string; tick: number
   const [creating, setCreating] = useState(false);
   return (
     <div className="overflow-y-auto custom-scrollbar h-full pr-1">
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 mb-1.5">
         <div className="flex-1">
           <SectionHead label="Tags" note={read.status === "loaded" && read.value !== null ? read.value.length : undefined} />
         </div>

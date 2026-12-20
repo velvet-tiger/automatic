@@ -189,12 +189,13 @@ export function HeaderActions({ status }: { status: GitStatus }) {
       <ActionButton small={false} onClick={fetch} title="Fetches every remote and removes remote branches that are gone there">
         Fetch
       </ActionButton>
-      <span className="inline-flex items-center gap-0.5">
-        <ActionButton small={false} onClick={pull} disabled={blocked !== null} title={blocked ?? "Fast-forward only"}>
+      <span className="inline-flex items-center">
+        <ActionButton small={false} className="rounded-r-none" onClick={pull} disabled={blocked !== null} title={blocked ?? "Fast-forward only"}>
           Pull
         </ActionButton>
         <RowMenu
           label="Pull options"
+          className="rounded-l-none border-l-0"
           trigger={<ChevronDown size={13} aria-hidden="true" />}
           items={[
             { label: "Pull, fast-forward only", onSelect: pull, write: true, disabledReason: blocked ?? undefined },
