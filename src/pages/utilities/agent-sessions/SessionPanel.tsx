@@ -356,6 +356,21 @@ export default function SessionPanel({
   useEffect(() => {
     follow();
   }, [follow, view.entries, view.permissions, view.questions, view.turnActive, nextStep]);
+  // The bar's commit box and merge preview load after they open, and a git
+  // result shows after its action ends. None of that changes the transcript,
+  // so the bar's own size changes keep the view at the bottom. Only the bar
+  // is watched: a block expanded in the transcript must not pull the view down.
+  const barObserver = useRef<ResizeObserver | null>(null);
+  const nextStepRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      barObserver.current?.disconnect();
+      barObserver.current = null;
+      if (!el || typeof ResizeObserver === "undefined") return;
+      barObserver.current = new ResizeObserver(() => follow());
+      barObserver.current.observe(el);
+    },
+    [follow],
+  );
   const runNextStep = (action: NextStepAction) => {
     switch (action.kind) {
       case "send":
@@ -368,7 +383,9 @@ export default function SessionPanel({
         return;
       case "commitBox":
       case "mergePreview":
-        // The bar opens its own commit box or merge preview.
+        // The bar opens its own commit box or merge preview below itself.
+        // The user asked to see it, so the view follows again.
+        jumpToLatest();
         return;
     }
   };
@@ -507,14 +524,16 @@ export default function SessionPanel({
                 </p>
               )}
               {nextStep && nextActions && (
-                <NextStepBar
-                  step={nextStep}
-                  actions={nextActions}
-                  sessionFolder={session.folder}
-                  onRun={runNextStep}
-                  onOpenSidebar={openSidebar}
-                  onClose={() => setNextStepHidden(true)}
-                />
+                <div ref={nextStepRef}>
+                  <NextStepBar
+                    step={nextStep}
+                    actions={nextActions}
+                    sessionFolder={session.folder}
+                    onRun={runNextStep}
+                    onOpenSidebar={openSidebar}
+                    onClose={() => setNextStepHidden(true)}
+                  />
+                </div>
               )}
               {error && (
                 <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
