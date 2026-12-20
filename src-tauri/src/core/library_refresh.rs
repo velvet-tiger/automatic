@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::bundled_library;
-use super::pqc_sig::{self, KeyList, ALG_ED25519_MINISIGN};
+use super::pqc_sig::{self, KeyList, MlDsaPolicy, ALG_ED25519_MINISIGN};
 
 /// The keys library archives are checked against: Ed25519 minisign keys for
 /// the `.minisig`, and ML-DSA-65 keys for the `.sigs.json` bundle. Each
@@ -43,18 +43,6 @@ fn library_keys() -> Result<&'static KeyList, String> {
         .get_or_init(|| KeyList::parse(LIBRARY_KEYS_JSON))
         .as_ref()
         .map_err(|e| format!("compiled library key list is invalid: {}", e))
-}
-
-/// How a release's ML-DSA-65 bundle is treated. A bundle that is present
-/// always has to verify, in either mode, so a broken signer shows up before
-/// the bundle becomes required.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MlDsaPolicy {
-    /// A missing bundle passes on the Ed25519 signature alone (phase 1).
-    VerifyIfPresent,
-    /// A missing bundle fails (phase 3).
-    #[cfg_attr(not(test), allow(dead_code))]
-    Required,
 }
 
 /// Phase 1 of the rollout. VEL-748 switches this to `Required`.

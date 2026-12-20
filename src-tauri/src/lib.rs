@@ -475,6 +475,7 @@ pub fn run() {
             get_all_activity,
             track_event,
             restart_app,
+            install_app_update,
             read_third_party_licences,
             reveal_library_item,
             open_skill_source_dir,

@@ -9,7 +9,6 @@
     "core:window:allow-set-background-color",
     "core:webview:allow-set-webview-background-color",
     "opener:default",
-    "dialog:default",
-    "updater:default"
+    "dialog:default"
   ]
 }

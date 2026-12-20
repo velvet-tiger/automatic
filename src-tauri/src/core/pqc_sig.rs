@@ -53,6 +53,17 @@ const ML_DSA_65_SIGNATURE_LEN: usize = 3309;
 /// 32-byte Ed25519 key.
 const MINISIGN_PUBLIC_KEY_LEN: usize = 42;
 
+/// How a chain treats a missing ML-DSA-65 bundle. A bundle that is present
+/// always has to verify, in either mode, so a broken signer shows up before
+/// the bundle becomes required.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MlDsaPolicy {
+    /// A missing bundle passes on the Ed25519 signature alone (phase 1).
+    VerifyIfPresent,
+    /// A missing bundle fails (phase 3, VEL-748).
+    Required,
+}
+
 /// A signature bundle: `library-vX.Y.Z.zip.sigs.json`, or one value of
 /// `automatic_signatures` in the update feed's `latest.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

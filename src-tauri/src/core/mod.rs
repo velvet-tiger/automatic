@@ -3,6 +3,7 @@ mod agent_package;
 pub mod ai;
 pub mod ai_generate;
 mod app_plugins;
+pub mod app_update;
 mod archive;
 mod asset_security;
 mod asset_security_rules;
