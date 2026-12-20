@@ -160,10 +160,13 @@ export function SessionMergePanel({ origin, onAsk, onDone }: { origin: SessionGi
   return <MergePanel git={git} origin={origin} onAsk={onAsk} onDone={onDone} />;
 }
 
-/** The session's "Merge to main" preview, read again with the session's git state. */
-export function useSessionMergePreview(git: SessionGit) {
+/**
+ * The session's "Merge to main" preview, read again with the session's
+ * git state. `enabled` false reads nothing.
+ */
+export function useSessionMergePreview(git: SessionGit, enabled = true) {
   return useGitRead(
-    "git_session_merge_preview",
+    enabled ? "git_session_merge_preview" : null,
     { project: git.projectKey, session: git.sessionId },
     parseSessionMergePreview,
     `${git.projectKey}\n${git.sessionId}`,

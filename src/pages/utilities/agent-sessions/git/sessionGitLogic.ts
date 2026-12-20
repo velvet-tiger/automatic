@@ -91,6 +91,20 @@ export function railGitBlocks(state: RailGitState): RailGitBlocks {
 }
 
 /**
+ * Whether the rail reads the "Merge to main" preview before the user asks:
+ * only once the session's branch and the main branch are both known and
+ * differ. Otherwise the merge panel reads it when it opens.
+ */
+export function mergePreviewWanted(branch: string | null, main: string | null): boolean {
+  return branch !== null && main !== null && branch !== main;
+}
+
+/** Why "Merge to main" cannot run before any preview: the session works on main itself. Null when that is not known. */
+export function onMainBlock(branch: string | null, main: string | null): string | null {
+  return branch !== null && branch === main ? `This session works on ${main} itself, so there is nothing to merge.` : null;
+}
+
+/**
  * Why "Merge to main" cannot run, read from its preview: `previewError`
  * when it could not be read (such as a session on main itself), nothing
  * to merge, or the preview's own reason. Null when it can run.

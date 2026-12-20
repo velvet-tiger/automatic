@@ -20,6 +20,7 @@ use crate::agent_sessions::transcript::SessionRecord;
 use crate::agent_sessions::trust::TrustStore;
 use crate::core::git_ops::write::integrate::{IntegrateAction, IntegrateOutcome, IntegratePreview};
 use crate::core::git_ops::write::{CancelFlag, WriteRepo};
+use crate::core::git_ops::branches::Branches;
 use crate::core::git_ops::GitRepo;
 
 /// The checkout a git command acts on, and whose trust it needs.
@@ -127,7 +128,15 @@ pub struct MergeTarget {
 /// a plain reason, when there is no branch, no main branch, nothing to
 /// merge into, or no folder with the main branch checked out.
 pub fn merge_target(session: &GitRepo) -> Result<MergeTarget, String> {
-    let branches = session.branches()?;
+    merge_target_in(&session.branches()?)
+}
+
+/// [`merge_target`] from the branches already read, so the decision is
+/// tested without git.
+pub fn merge_target_in(branches: &Branches) -> Result<MergeTarget, String> {
+    if branches.worktrees_unavailable.is_some() {
+        return Err("Git 2.36 or later is needed for this. Update git, or ask the agent instead.".to_string());
+    }
     let branch = branches
         .current
         .clone()
@@ -595,6 +604,19 @@ mod tests {
         );
         let err = session_checkout("other", project, &record, "demo").unwrap_err();
         assert!(err.contains("another project"), "{err}");
+    }
+
+    #[test]
+    fn merge_to_main_needs_a_git_that_lists_worktrees_safely() {
+        let branches = Branches {
+            local: Vec::new(),
+            remote: Vec::new(),
+            current: Some("session/one".into()),
+            main_branch: Some("main".into()),
+            worktrees_unavailable: Some(crate::core::git_ops::branches::WORKTREES_NEED_NEWER_GIT.into()),
+        };
+        let err = merge_target_in(&branches).unwrap_err();
+        assert_eq!(err, "Git 2.36 or later is needed for this. Update git, or ask the agent instead.");
     }
 
     #[test]

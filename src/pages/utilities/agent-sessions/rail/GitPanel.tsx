@@ -6,7 +6,7 @@ import { pushingText, pushLabel } from "../../../workspace/projects/git/writeLog
 import { useOptionalSessionGit, type SessionGit } from "../git/SessionGit";
 import { readValue } from "../../../workspace/projects/git/useGitRead";
 import { SessionCommitBox, SessionGitResult, SessionMergePanel, SessionTrustNotice, useSessionMergePreview } from "../git/SessionGitPanels";
-import { mergeBlockText, railGitBlocks, sessionPush } from "../git/sessionGitLogic";
+import { mergeBlockText, mergePreviewWanted, onMainBlock, railGitBlocks, sessionPush } from "../git/sessionGitLogic";
 import { useRail } from "./RailContext";
 import { Act, Actions, Item, List, Muted, Note, Sub } from "./ui";
 
@@ -95,10 +95,16 @@ function GitActions({ sessionGit, onAskReview }: { sessionGit: SessionGit; onAsk
   const flow = usePushFlow();
   const [open, setOpen] = useState<"commit" | "merge" | null>(null);
   const status = sessionGit.status;
-  const mergeRead = useSessionMergePreview(sessionGit);
-  const merge = readValue(mergeRead);
-  const mergeBlock = mergeBlockText(merge?.preview ?? null, mergeRead.status === "failed" ? mergeRead.error : null);
-  const main = merge?.preview.current ?? "main";
+  // The preview runs merge-tree, so it is read ahead only for a session
+  // branch that is not main; otherwise the merge panel reads it on open.
+  const branch = status?.branch ?? null;
+  const known = mergePreviewWanted(branch, sessionGit.mainBranch);
+  const mergeRead = useSessionMergePreview(sessionGit, known);
+  const merge = known ? readValue(mergeRead) : null;
+  const mergeBlock = known
+    ? mergeBlockText(merge?.preview ?? null, mergeRead.status === "failed" ? mergeRead.error : null)
+    : onMainBlock(branch, sessionGit.mainBranch);
+  const main = merge?.preview.current ?? sessionGit.mainBranch ?? "main";
   const blocks = railGitBlocks({ trusted: sessionGit.trust?.trusted ?? null, running: write.running, status, mergeBlock });
   const toggle = (panel: "commit" | "merge") => setOpen((current) => (current === panel ? null : panel));
   const push = () => {

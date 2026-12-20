@@ -63,6 +63,7 @@ export function branchesReply(): Record<string, unknown> {
     remote: [{ name: "origin/main", fullRef: "refs/remotes/origin/main", remote: "origin", head: H3, date: "2026-11-30T10:00:00Z" }],
     current: "main",
     mainBranch: "main",
+    worktreesUnavailable: null,
   };
 }
 

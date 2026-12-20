@@ -80,6 +80,8 @@ export interface Branches {
   remote: RemoteBranch[];
   current: string | null;
   mainBranch: string | null;
+  /** Why no branch names the worktree it is checked out in, as on a git too old to list them safely. Null when they do. */
+  worktreesUnavailable: string | null;
 }
 
 export interface RemoteInfo {
@@ -468,6 +470,7 @@ export function parseBranches(value: unknown): Branches | null {
       remote: list(v.remote, "remote branches", parseRemoteBranch),
       current: textOrNull(v.current, "current branch"),
       mainBranch: textOrNull(v.mainBranch, "main branch"),
+      worktreesUnavailable: textOrNull(v.worktreesUnavailable, "worktree note"),
     };
   });
 }

@@ -28,6 +28,8 @@ export interface SessionGit {
    * Next Step bar's last read. Null before the bar has read them.
    */
   beforeSession: readonly string[] | null;
+  /** The branch the session's work merges into, from the Next Step bar's last read. Null before it. */
+  mainBranch: string | null;
   /** Where the last git action started, so its result shows there only. */
   origin: SessionGitOrigin | null;
   /** Record that a git action starts at `origin`. */
@@ -62,6 +64,7 @@ export function SessionGitProvider({
   sessionId,
   turnActive,
   beforeSession = null,
+  mainBranch = null,
   openGitArea,
   onChanged,
   children,
@@ -73,6 +76,8 @@ export function SessionGitProvider({
   turnActive: boolean;
   /** See {@link SessionGit.beforeSession}. */
   beforeSession?: readonly string[] | null;
+  /** See {@link SessionGit.mainBranch}. */
+  mainBranch?: string | null;
   openGitArea?: () => void;
   onChanged: () => void;
   children: ReactNode;
@@ -106,9 +111,9 @@ export function SessionGitProvider({
   const value = useMemo<SessionGit | null>(
     () =>
       enabled
-        ? { projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, origin, claim, openGitArea: openGitArea ?? null }
+        ? { projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, claim, openGitArea: openGitArea ?? null }
         : null,
-    [enabled, projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, origin, openGitArea],
+    [enabled, projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, openGitArea],
   );
 
   return (

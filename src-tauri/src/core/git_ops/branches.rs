@@ -71,7 +71,15 @@ pub struct Branches {
     /// The branch work merges into: the one `origin/HEAD` names, else
     /// `main`, else `master`, whichever exists locally first.
     pub main_branch: Option<String>,
+    /// Why no branch says which worktree has it checked out, when this git
+    /// cannot list worktrees safely. `None` when the list was read.
+    pub worktrees_unavailable: Option<String>,
 }
+
+/// Why worktrees are not listed on a git older than
+/// [`MIN_VERSION_WORKTREE_LIST_Z`](crate::core::git_guard::MIN_VERSION_WORKTREE_LIST_Z).
+pub const WORKTREES_NEED_NEWER_GIT: &str =
+    "Git 2.36 or later is needed to show which worktree has each branch checked out. Update git to see it.";
 
 /// A ref as `for-each-ref` printed it with [`BRANCH_FORMAT`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,6 +258,7 @@ pub(crate) fn assemble(
         remote,
         current,
         main_branch,
+        worktrees_unavailable: None,
     }
 }
 
@@ -294,10 +303,10 @@ impl GitRepo {
         } else {
             HashSet::new()
         };
-        // A git too old for `-z` lists no worktrees: every branch then
-        // shows as free here, and git itself still refuses to check out a
-        // branch another worktree has.
-        let worktrees = if self.install.version >= crate::core::git_guard::MIN_VERSION_WORKTREE_LIST_Z {
+        // A git too old for `-z` lists no worktrees, and the reply says so.
+        // git itself still refuses to check out a branch another worktree has.
+        let listed = self.install.version >= crate::core::git_guard::MIN_VERSION_WORKTREE_LIST_Z;
+        let worktrees = if listed {
             parse_worktrees(&self.output(&["worktree", "list", "--porcelain", "-z"], "worktree list")?)
         } else {
             Vec::new()
@@ -314,13 +323,11 @@ impl GitRepo {
         )?;
         let origin = String::from_utf8_lossy(&origin).trim().to_string();
         let origin_head = (!origin.is_empty()).then_some(origin.as_str());
-        Ok(assemble(
-            refs,
-            &merged,
-            &worktrees,
-            &paths.root,
-            origin_head,
-        ))
+        let mut branches = assemble(refs, &merged, &worktrees, &paths.root, origin_head);
+        if !listed {
+            branches.worktrees_unavailable = Some(WORKTREES_NEED_NEWER_GIT.to_string());
+        }
+        Ok(branches)
     }
 
     /// The main branch, as [`Branches::main_branch`] picks it.

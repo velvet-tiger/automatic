@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseGitStatus, type GitStatus } from "../../../workspace/projects/git/gitTypes";
 import { statusReply } from "../../../workspace/projects/git/fixtures";
 import { directGitApplies, nextStepActions, withDirectGit, type NextStep } from "../nextStep";
-import { commitFiles, mergeBlockText, railGitBlocks, sessionFilesToStage, sessionPush } from "./sessionGitLogic";
+import { commitFiles, mergeBlockText, mergePreviewWanted, onMainBlock, railGitBlocks, sessionFilesToStage, sessionPush } from "./sessionGitLogic";
 
 function status(over: Record<string, unknown> = {}): GitStatus {
   const parsed = parseGitStatus(statusReply(over));
@@ -133,5 +133,17 @@ describe("sessionPush", () => {
   it("makes a branch with no upstream track the remote branch", () => {
     expect(sessionPush(status({ branch: "session/s1", upstream: null }))).toEqual({ branch: "session/s1", track: true });
     expect(sessionPush(status())).toEqual({ branch: "main", track: false });
+  });
+});
+
+describe("mergePreviewWanted", () => {
+  it("reads ahead only for a known session branch that is not main", () => {
+    expect(mergePreviewWanted("session/s1", "main")).toBe(true);
+    expect(mergePreviewWanted("main", "main")).toBe(false);
+    expect(mergePreviewWanted("session/s1", null)).toBe(false);
+    expect(mergePreviewWanted(null, "main")).toBe(false);
+    expect(onMainBlock("main", "main")).toBe("This session works on main itself, so there is nothing to merge.");
+    expect(onMainBlock("session/s1", "main")).toBeNull();
+    expect(onMainBlock("session/s1", null)).toBeNull();
   });
 });

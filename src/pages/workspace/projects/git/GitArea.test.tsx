@@ -55,6 +55,21 @@ describe("GitArea", () => {
     }
   });
 
+  it("says when this git cannot show which worktree has each branch", async () => {
+    const note = "Git 2.36 or later is needed to show which worktree has each branch checked out. Update git to see it.";
+    routes({ git_branches: { ...branchesReply(), worktreesUnavailable: note } });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));
+    expect(await screen.findByRole("note")).toHaveTextContent(note);
+  });
+
+  it("shows no worktree note when git lists them", async () => {
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));
+    await screen.findByRole("list", { name: "Local branches" });
+    expect(screen.queryByText(/Git 2.36 or later/)).toBeNull();
+  });
+
   it("names an operation in progress", async () => {
     routes({ git_status: statusReply({ operation: "rebase" }), git_operation: () => Promise.reject(new Error("no access")) });
     render(<GitArea projectKey="key-a" />);

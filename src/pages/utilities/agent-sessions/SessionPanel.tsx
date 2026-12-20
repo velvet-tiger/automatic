@@ -343,8 +343,11 @@ export default function SessionPanel({
   // The files from before the session, kept from the last read for the
   // rail's commit box, which shows between turns too.
   const [beforeSession, setBeforeSession] = useState<readonly string[] | null>(null);
+  const [mainBranch, setMainBranch] = useState<string | null>(null);
   useEffect(() => {
-    if (nextStep !== null && stepInGitFolder) setBeforeSession(nextStep.beforeSessionFiles);
+    if (nextStep === null || !stepInGitFolder) return;
+    setBeforeSession(nextStep.beforeSessionFiles);
+    setMainBranch(nextStep.mainBranch);
   }, [nextStep, stepInGitFolder]);
 
   // New content shows only while the user is at the bottom, so reading
@@ -683,6 +686,7 @@ export default function SessionPanel({
         sessionId={session.id}
         turnActive={turnRunning}
         beforeSession={beforeSession}
+        mainBranch={mainBranch}
         openGitArea={onOpenGitArea}
         onChanged={gitChanged}
       >

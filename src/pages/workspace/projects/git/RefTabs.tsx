@@ -88,6 +88,11 @@ function BranchLists({ projectKey, branches, status, links, remotes }: { project
         <ActionButton onClick={() => setCreating(true)}>New branch</ActionButton>
       </div>
       {creating && <NewBranchForm branches={branches} start={null} onDone={() => setCreating(false)} />}
+      {branches.worktreesUnavailable !== null && (
+        <p role="note" className="mt-1 text-[11px] text-text-muted">
+          {branches.worktreesUnavailable}
+        </p>
+      )}
       {branches.local.length === 0 ? (
         <EmptyLine>No branches yet. The first commit makes one.</EmptyLine>
       ) : (
