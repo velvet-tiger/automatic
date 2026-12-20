@@ -9,6 +9,7 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import type { NextStepState } from "../pages/utilities/agent-sessions/nextStep";
+import { shortHash } from "../pages/workspace/projects/git/logic";
 
 // ── Backend shapes ───────────────────────────────────────────────────────────
 
@@ -674,7 +675,15 @@ export type SessionEvent =
   | { type: "worktreeRestored"; branch: string; branchRecreated: boolean; warnings: string[] }
   /** An orchestrator sent the message that follows, or answered a question.
    * `orchestrator` is its name then. */
-  | { type: "orchestratorActed"; orchestrator: string; action: OrchestratorAction; requestId?: string };
+  | { type: "orchestratorActed"; orchestrator: string; action: OrchestratorAction; requestId?: string }
+  /** The user committed or merged the session's work from Automatic's git
+   * panels. `branch` is the branch committed on, or the session's branch
+   * that was merged; null for a commit on a detached HEAD. `into` is the
+   * branch merged into. `commit` is the commit the action left. */
+  | { type: "gitActed"; action: SessionGitAction; branch: string | null; into?: string; commit: string };
+
+/** A git action a `gitActed` event records. Mirrors `SessionGitAction`. */
+export type SessionGitAction = "commit" | "amend" | "merge";
 
 /**
  * What an orchestrator did in a session. `held` and `resumed` are its own
@@ -2735,6 +2744,8 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return { ...view, entries: [...view.entries, ...worktreeRestoredNotices(event.branch, event.branchRecreated, event.warnings)] };
     case "orchestratorActed":
       return { ...view, entries: [...view.entries, orchestratorNotice(event.orchestrator, event.action)] };
+    case "gitActed":
+      return { ...view, entries: [...view.entries, gitActedNotice(event.action, event.branch, event.into ?? null, event.commit)] };
     case "exited":
       return {
         ...view,
@@ -3102,6 +3113,20 @@ const ORCHESTRATOR_ACTION_TEXT: Record<OrchestratorAction, (name: string) => str
   heldByPause: (name) => `Held: ${name} paused by the user`,
   resumedAfterPause: (name) => `Resumed: ${name} resumed by the user`,
 };
+
+/**
+ * The chat's line for a commit or merge the user made from Automatic's git
+ * panels, such as "Merged session/x into main · 1a2b3c4".
+ */
+export function gitActedNotice(action: SessionGitAction, branch: string | null, into: string | null, commit: string): TranscriptEntry {
+  const on = branch === null ? "" : ` on ${branch}`;
+  const text = {
+    commit: `Committed${on}`,
+    amend: `Changed the last commit${on}`,
+    merge: `Merged ${branch ?? "this session's branch"} into ${into ?? "the main branch"}`,
+  }[action];
+  return { kind: "notice", tone: "info", text: `${text} · ${shortHash(commit)}` };
+}
 
 export function worktreeRestoredNotices(branch: string, branchRecreated: boolean, warnings: string[]): TranscriptEntry[] {
   const text = branchRecreated

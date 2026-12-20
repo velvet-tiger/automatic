@@ -415,6 +415,32 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
     },
+    /// The user ran a git action on the session's work from Automatic's
+    /// own git panels, not through the agent. Automatic records it so the
+    /// chat shows that it happened; the CLI never sees it.
+    #[serde(rename_all = "camelCase")]
+    GitActed {
+        action: SessionGitAction,
+        /// The branch committed on, or the session's branch that was
+        /// merged. `None` for a commit on a detached HEAD.
+        branch: Option<String>,
+        /// The branch merged into, for [`SessionGitAction::Merge`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        into: Option<String>,
+        /// The commit the action left: the new commit, or the merged
+        /// branch's new head.
+        commit: String,
+    },
+}
+
+/// A git action [`SessionEvent::GitActed`] records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionGitAction {
+    Commit,
+    /// The last commit was changed.
+    Amend,
+    Merge,
 }
 
 impl SessionEvent {
@@ -993,6 +1019,19 @@ mod tests {
             (
                 SessionEvent::CompleteMarked { complete: None },
                 json!({ "type": "completeMarked", "complete": null }),
+            ),
+            (
+                SessionEvent::GitActed {
+                    action: SessionGitAction::Merge,
+                    branch: Some("session/x".into()),
+                    into: Some("main".into()),
+                    commit: "abc123".into(),
+                },
+                json!({ "type": "gitActed", "action": "merge", "branch": "session/x", "into": "main", "commit": "abc123" }),
+            ),
+            (
+                SessionEvent::GitActed { action: SessionGitAction::Commit, branch: None, into: None, commit: "def456".into() },
+                json!({ "type": "gitActed", "action": "commit", "branch": null, "commit": "def456" }),
             ),
         ];
         for (event, expected) in cases {

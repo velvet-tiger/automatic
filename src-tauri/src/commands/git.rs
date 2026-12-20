@@ -361,10 +361,27 @@ pub async fn git_discard(project: String, path: String, untracked: bool) -> Resu
 }
 
 /// Commit the staged changes, or change the last commit when `amend`.
-/// With `session`, in the session's checkout.
+/// With `session`, in the session's checkout, and the session's chat
+/// records the commit.
 #[tauri::command]
-pub async fn git_commit(project: String, session: Option<String>, message: String, amend: bool) -> Result<CommitResult, String> {
-    write_at(project, session, move |w| w.commit(&message, amend)).await
+pub async fn git_commit(app: tauri::AppHandle, project: String, session: Option<String>, message: String, amend: bool) -> Result<CommitResult, String> {
+    let Some(session) = session else {
+        return write_repo(project, move |w| w.commit(&message, amend)).await;
+    };
+    let (result, branch) = write_at(project, Some(session.clone()), move |w| {
+        let result = w.commit(&message, amend)?;
+        // The commit is made, so a branch that cannot be read only leaves
+        // it out of the chat's record.
+        let branch = w.repo().head_branch().unwrap_or_else(|e| {
+            eprintln!("[automatic] could not read the branch after a session commit: {}", e);
+            None
+        });
+        Ok((result, branch))
+    })
+    .await?;
+    let event = session_git::committed_event(branch, &result.hash, amend);
+    super::agent_sessions::record_in_session(&app, &session, event).await;
+    Ok(result)
 }
 
 /// What "Change the last commit" would change. `None` inside when there is
@@ -796,16 +813,28 @@ pub async fn git_session_merge_preview(project: String, session: String) -> Resu
 
 /// Merge `session`'s branch, still at `branch_head`, into the main branch,
 /// still at `main_head`, in the folder the main branch is checked out in.
-/// That folder needs its own git trust.
+/// That folder needs its own git trust. The session's chat records a
+/// finished merge.
 #[tauri::command]
-pub async fn git_session_merge(project: String, session: String, branch_head: String, main_head: String) -> Result<IntegrateOutcome, String> {
+pub async fn git_session_merge(
+    app: tauri::AppHandle,
+    project: String,
+    session: String,
+    branch_head: String,
+    main_head: String,
+) -> Result<IntegrateOutcome, String> {
     let store = TrustStore::default_location()?;
     let key = project.clone();
-    run_write(&key, move |cancel| {
+    let id = session.clone();
+    let merged = run_write(&key, move |cancel| {
         let checkout = checkout_for(&project, Some(&session))?;
         session_git::session_merge(&store, &checkout, &branch_head, &main_head, cancel, with_undo)
     })
-    .await
+    .await?;
+    if let Some(event) = merged.event {
+        super::agent_sessions::record_in_session(&app, &id, event).await;
+    }
+    Ok(merged.outcome)
 }
 
 /// Keep `folder`'s git trust after a remote change the user made here,

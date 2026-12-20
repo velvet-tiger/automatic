@@ -374,6 +374,19 @@ describe("applyEvent", () => {
     ]);
   });
 
+  it("records a commit or merge the user made from the git panels in the chat", () => {
+    const view = replay([
+      { type: "gitActed", action: "commit", branch: "session/x", commit: "0123456789abcdef" },
+      { type: "gitActed", action: "amend", branch: null, commit: "fedcba9876543210" },
+      { type: "gitActed", action: "merge", branch: "session/x", into: "main", commit: "c13f579a00000000" },
+    ]);
+    expect(view.entries.map((e) => (e.kind === "notice" ? [e.tone, e.text] : e.kind))).toEqual([
+      ["info", "Committed on session/x · 0123456"],
+      ["info", "Changed the last commit · fedcba9"],
+      ["info", "Merged session/x into main · c13f579"],
+    ]);
+  });
+
   it("says which orchestrator acted, and when the user's pause or resume held or released the session", () => {
     const view = replay([
       { type: "orchestratorActed", orchestrator: "Question helper", action: "answered", requestId: "r1" },

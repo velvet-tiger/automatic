@@ -683,6 +683,19 @@ impl Hub {
         }
     }
 
+    /// Record `event` in session `id`'s transcript when it is live. Returns
+    /// the event when it is not, for the caller to save another way.
+    pub fn record_if_live(&self, id: &str, event: SessionEvent) -> Option<SessionEvent> {
+        let sink = self.sinks.lock().unwrap().get(id).cloned();
+        match sink {
+            Some(sink) => {
+                sink(id, event);
+                None
+            }
+            None => Some(event),
+        }
+    }
+
     /// Work out the stage of worker `session_id` again, after the user
     /// held, released or archived it, so the ledger does not keep the stage
     /// it had before. Does nothing while the service is down or off. A

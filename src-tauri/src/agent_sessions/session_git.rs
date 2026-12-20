@@ -16,6 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::agent_sessions::events::{SessionEvent, SessionGitAction};
 use crate::agent_sessions::transcript::SessionRecord;
 use crate::agent_sessions::trust::TrustStore;
 use crate::core::git_ops::write::integrate::{IntegrateAction, IntegrateOutcome, IntegratePreview};
@@ -201,6 +202,14 @@ pub fn session_merge_preview(store: &TrustStore, checkout: &GitCheckout) -> Resu
     Ok((target.folder, preview))
 }
 
+/// What "Merge to main" did, and what the session's chat records of it.
+#[derive(Debug)]
+pub struct SessionMerge {
+    pub outcome: IntegrateOutcome,
+    /// The chat's record of the merge. `None` when nothing was merged.
+    pub event: Option<SessionEvent>,
+}
+
 /// Run "Merge to main" for the session in `checkout`, on exactly the
 /// commits the preview showed. The main checkout needs its own git trust
 /// in `store`; `prepare` readies the writer, such as with an undo log.
@@ -211,10 +220,39 @@ pub fn session_merge(
     main_head: &str,
     cancel: CancelFlag,
     prepare: impl for<'a> FnOnce(WriteRepo<'a>) -> Result<WriteRepo<'a>, String>,
-) -> Result<IntegrateOutcome, String> {
+) -> Result<SessionMerge, String> {
     let (target, main_repo) = resolve_merge(checkout)?;
     let writer = main_repo.for_writes(|fingerprint| store.is_git_trusted(&target.folder, fingerprint), cancel)?;
-    merge_into_main(&prepare(writer)?, &target, branch_head, main_head)
+    let outcome = merge_into_main(&prepare(writer)?, &target, branch_head, main_head)?;
+    let event = merged_event(&target.branch, &outcome);
+    Ok(SessionMerge { outcome, event })
+}
+
+/// The chat's record of merging the session's branch `branch`, or `None`
+/// when `outcome` merged nothing: it stopped on conflicts, found nothing to
+/// bring in, or moved no branch.
+pub fn merged_event(branch: &str, outcome: &IntegrateOutcome) -> Option<SessionEvent> {
+    match outcome {
+        IntegrateOutcome::Done { branch: into, after, .. } => Some(SessionEvent::GitActed {
+            action: SessionGitAction::Merge,
+            branch: Some(branch.to_string()),
+            into: Some(into.clone()),
+            commit: after.clone(),
+        }),
+        IntegrateOutcome::Stopped { .. } | IntegrateOutcome::UpToDate | IntegrateOutcome::Detached { .. } => None,
+    }
+}
+
+/// The chat's record of a commit made in the session's checkout on
+/// `branch`, `None` on a detached HEAD. `amend` when it changed the last
+/// commit.
+pub fn committed_event(branch: Option<String>, commit: &str, amend: bool) -> SessionEvent {
+    SessionEvent::GitActed {
+        action: if amend { SessionGitAction::Amend } else { SessionGitAction::Commit },
+        branch,
+        into: None,
+        commit: commit.to_string(),
+    }
 }
 
 /// Why the main checkout `main_repo` cannot take the merge of `target`,
@@ -547,9 +585,21 @@ mod tests {
         trust(&f.store, &f.project);
         let (_, preview) = session_merge_preview(&f.store, &checkout).unwrap();
         assert_eq!(preview.blocked, None);
-        let outcome = session_merge(&f.store, &checkout, &preview.branch_head, &preview.current_head, CancelFlag::default(), ready).unwrap();
-        assert!(matches!(outcome, IntegrateOutcome::Done { .. }), "{outcome:?}");
+        let merged = session_merge(&f.store, &checkout, &preview.branch_head, &preview.current_head, CancelFlag::default(), ready).unwrap();
+        let IntegrateOutcome::Done { after, .. } = &merged.outcome else {
+            panic!("{:?}", merged.outcome);
+        };
         assert_eq!(git(&f.project, &["log", "-1", "--format=%s", "main"]), "add b");
+        // The chat records which branch went into which, at the new head.
+        assert_eq!(
+            merged.event,
+            Some(SessionEvent::GitActed {
+                action: SessionGitAction::Merge,
+                branch: Some(preview.branch.clone()),
+                into: Some(preview.current.clone()),
+                commit: after.clone(),
+            })
+        );
     }
 
     #[test]
@@ -627,5 +677,46 @@ mod tests {
         let f = fixture();
         let err = merge_target(&open(&f.project)).unwrap_err();
         assert!(err.contains("nothing to merge"), "{err}");
+    }
+
+    #[test]
+    fn only_a_finished_merge_is_recorded_in_the_chat() {
+        use crate::core::git_ops::status::Operation;
+        let none = [
+            IntegrateOutcome::Stopped { operation: Operation::Merge, conflicts: vec!["a".into()] },
+            IntegrateOutcome::UpToDate,
+            IntegrateOutcome::Detached { operation: Operation::Merge },
+        ];
+        for outcome in none {
+            assert_eq!(merged_event("session/x", &outcome), None, "{outcome:?}");
+        }
+        let done = IntegrateOutcome::Done {
+            operation: Operation::Merge,
+            branch: "main".into(),
+            before: "a1".into(),
+            after: "b2".into(),
+            not_undoable: None,
+        };
+        assert_eq!(
+            merged_event("session/x", &done),
+            Some(SessionEvent::GitActed {
+                action: SessionGitAction::Merge,
+                branch: Some("session/x".into()),
+                into: Some("main".into()),
+                commit: "b2".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_commit_is_recorded_as_a_commit_or_an_amend() {
+        assert_eq!(
+            committed_event(Some("session/x".into()), "c3", false),
+            SessionEvent::GitActed { action: SessionGitAction::Commit, branch: Some("session/x".into()), into: None, commit: "c3".into() }
+        );
+        assert_eq!(
+            committed_event(None, "c4", true),
+            SessionEvent::GitActed { action: SessionGitAction::Amend, branch: None, into: None, commit: "c4".into() }
+        );
     }
 }

@@ -1444,6 +1444,44 @@ async fn archive_finished(sessions: &SessionRegistry, session_id: &str, setting_
     Ok(saved.is_some())
 }
 
+/// Record `event`, which Automatic made, in session `session_id`'s
+/// transcript, and send it to the window. A live session records it
+/// through its own recorder. A stopped one gets it appended to its saved
+/// transcript. A session that starts in the same moment can number its
+/// first event the same; reading the transcript raises a repeated number,
+/// so nothing is lost. A failure is logged, not returned: the caller's
+/// action has already happened.
+pub(crate) async fn record_in_session(app: &AppHandle, session_id: &str, event: SessionEvent) {
+    let Some(event) = app.state::<Hub>().record_if_live(session_id, event) else {
+        return;
+    };
+    match append_saved_event(session_id, event.clone()).await {
+        Ok(seq) => {
+            if let Err(e) = app.emit(SESSION_EVENT, SessionEventPayload { session_id, seq, event }) {
+                eprintln!("[automatic] could not send an agent session event: {}", e);
+            }
+        }
+        Err(e) => eprintln!("[automatic] could not record an event in agent session {}: {}", session_id, e),
+    }
+}
+
+/// Append `event` to stopped session `session_id`'s saved transcript, after
+/// its last saved event. Returns the event's sequence number.
+async fn append_saved_event(session_id: &str, event: SessionEvent) -> Result<u64, String> {
+    let store = TranscriptStore::default_location()?;
+    let id = session_id.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        // A session that has no record, such as one just deleted, gets no
+        // transcript file.
+        store.load_record(&id)?;
+        let seq = store.last_seq(&id)? + 1;
+        store.append_event(&id, &SavedEvent { seq, event })?;
+        Ok(seq)
+    })
+    .await
+    .map_err(|e| format!("could not save the event: {}", e))?
+}
+
 /// Change a saved session's record off the async thread, under the record
 /// lock. Only for a session that is not running: a running one writes its
 /// own copy of the record, so its change goes through it.
