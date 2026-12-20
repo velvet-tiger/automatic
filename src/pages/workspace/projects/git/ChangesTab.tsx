@@ -4,7 +4,7 @@ import { splitPath } from "../../../utilities/agent-sessions/changes/changes";
 import { parseGitFileDiff, parseNothing, type GitStatus, type OperationState, type StatusEntry } from "./gitTypes";
 import { ConflictActions } from "./OperationViews";
 import { KIND_CLASS, KIND_LABEL, KIND_LETTER } from "./logic";
-import { Box, EmptyLine, ErrorLine, LoadingLine, Pill, SectionHead, type PillTone } from "./parts";
+import { Box, EmptyLine, ErrorLine, LoadingLine, Pill, type PillTone } from "./parts";
 import { useGitRead } from "./useGitRead";
 import { useGitWrite } from "./useGitWrite";
 import { ActionButton, ConfirmPanel } from "./writeParts";
@@ -97,11 +97,11 @@ export default function ChangesTab({ projectKey, status, tick, operation = null 
       <div className="min-h-0 overflow-y-auto custom-scrollbar pr-1">
         {status.truncated && <p className="mb-2 text-[11px] text-text-muted">Only the first 2,000 files of each list show.</p>}
         {groups.map((group) => (
-          <div key={group.id}>
-            <div className="flex items-center gap-2">
-              <div className="flex-1">
-                <SectionHead label={group.heading} note={group.rows.length} />
-              </div>
+          <div key={group.id} className="mt-5 first:mt-0">
+            <div className="flex items-center gap-2 mb-1.5 min-h-6">
+              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-text-muted">{group.heading}</span>
+              <span className="text-[11px] text-text-muted tabular-nums">{group.rows.length}</span>
+              <span className="flex-1" />
               {group.id === "staged" && (
                 <ActionButton onClick={() => unstage(null)}>Unstage all</ActionButton>
               )}
@@ -171,7 +171,7 @@ function FileRow({
   const { folder, name } = splitPath(row.entry.path);
   const conflict = group === "conflicts" ? (operation?.conflicts.find((c) => c.path === row.entry.path) ?? null) : null;
   return (
-    <li className={`group flex items-center flex-wrap gap-1 pr-2 border-b border-border-strong/40 last:border-b-0 ${selected ? "bg-bg-sidebar" : "hover:bg-surface-hover"}`}>
+    <li className={`group flex items-center flex-wrap gap-1 pr-2 border-b border-border-strong/40 last:border-b-0 ${selected ? "bg-brand/10" : "hover:bg-surface-hover/60"}`}>
       <button
         type="button"
         onClick={onSelect}
@@ -188,20 +188,26 @@ function FileRow({
         </span>
       </button>
       {conflict !== null && operation !== null && <ConflictActions state={operation} file={conflict} />}
-      {group === "staged" && (
-        <ActionButton onClick={onUnstage} label={`Unstage ${row.entry.path}`}>
-          Unstage
-        </ActionButton>
-      )}
-      {group === "unstaged" && (
-        <>
-          <ActionButton onClick={onStage} label={`Stage ${row.entry.path}`}>
-            Stage
-          </ActionButton>
-          <ActionButton onClick={onDiscard} tone="danger" label={`Discard ${row.entry.path}`} title="Asks first and shows what you will lose">
-            Discard
-          </ActionButton>
-        </>
+      {(group === "staged" || group === "unstaged") && (
+        // Row actions show on hover, keyboard focus or selection, so a long
+        // list reads as a list of files, not a wall of buttons.
+        <span className={`flex items-center gap-1 ${selected ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}>
+          {group === "staged" && (
+            <ActionButton onClick={onUnstage} label={`Unstage ${row.entry.path}`}>
+              Unstage
+            </ActionButton>
+          )}
+          {group === "unstaged" && (
+            <>
+              <ActionButton onClick={onStage} label={`Stage ${row.entry.path}`}>
+                Stage
+              </ActionButton>
+              <ActionButton onClick={onDiscard} tone="danger" label={`Discard ${row.entry.path}`} title="Asks first and shows what you will lose">
+                Discard
+              </ActionButton>
+            </>
+          )}
+        </span>
       )}
     </li>
   );
