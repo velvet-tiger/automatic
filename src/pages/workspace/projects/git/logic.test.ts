@@ -17,7 +17,7 @@ import {
 } from "./logic";
 import { changeGroups } from "./ChangesTab";
 import { byRemote } from "./RefTabs";
-import { countText, parentLabel, segmentPath } from "./HistoryTab";
+import { clampDetailWidth, countText, parentLabel, segmentPath } from "./HistoryTab";
 
 describe("git reply parsers", () => {
   it("reads a status and refuses a malformed one", () => {
@@ -173,5 +173,17 @@ describe("windowing", () => {
   it("draws straight lines in one lane and curves between lanes", () => {
     expect(segmentPath({ from: 0, to: 0, color: 0 }, "top", 28)).toBe("M 10 0 L 10 14");
     expect(segmentPath({ from: 1, to: 0, color: 0 }, "bottom", 28)).toBe("M 24 14 C 24 28, 10 14, 10 28");
+  });
+});
+
+describe("clampDetailWidth", () => {
+  it("keeps a width inside the minimum and 60% of the area", () => {
+    expect(clampDetailWidth(520, 2000)).toBe(520);
+    expect(clampDetailWidth(100, 2000)).toBe(280);
+    expect(clampDetailWidth(1500, 2000)).toBe(1200);
+  });
+
+  it("lets the minimum win when the area is narrow", () => {
+    expect(clampDetailWidth(520, 300)).toBe(280);
   });
 });

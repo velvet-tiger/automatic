@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, Search } from "lucide-react";
 import { FooterSelect } from "../../../../components/FooterSelect";
@@ -47,6 +47,18 @@ const LANE_PAD = 10;
 const LANE_COLORS = ["var(--brand)", "var(--success)", "var(--warning)", "var(--icon-skill)", "var(--icon-mcp)", "var(--icon-rule)", "var(--danger)", "var(--icon-agent)"];
 /** Wait after the last key press before the find text applies, in milliseconds. */
 const FIND_DELAY_MS = 300;
+/**
+ * The detail pane's first width, in pixels. It fits a 72-column commit body
+ * at 12px with the pane's padding and scrollbar, so git's hard line breaks
+ * are the only breaks.
+ */
+const DETAIL_DEFAULT = 520;
+const DETAIL_MIN = 280;
+/** The widest the detail pane may be, as a share of the History area. */
+const DETAIL_MAX_SHARE = 0.6;
+/** Pixels an arrow key moves the divider. */
+const DETAIL_KEY_STEP = 16;
+const DETAIL_WIDTH_KEY = "automatic.git.historyDetailWidth";
 
 type ViewMode = "tree" | "list";
 
@@ -137,6 +149,7 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
     load(history.commits.length, HISTORY_PAGE, false);
   }, [history.loading, history.hasMore, history.commits.length, load]);
 
+  const pane = useDetailWidth();
   const tree = mode === "tree" && find === null;
   const layout = useMemo(() => (tree ? layoutLanes(history.commits, status.head) : null), [tree, history.commits, status.head]);
   const byHash = useMemo(() => new Map(history.commits.map((c, i) => [c.hash, i])), [history.commits]);
@@ -187,8 +200,8 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
         <span className="text-[11px] text-text-muted">{countText(history, mode === "tree" && find !== null)}</span>
       </div>
       {history.error !== null && <ErrorLine>Could not read the history: {history.error}</ErrorLine>}
-      <div className="grid grid-cols-[1fr_360px] gap-4 flex-1 min-h-0">
-        <Box className="min-h-0 flex flex-col">
+      <div ref={pane.areaRef} className="flex flex-1 min-h-0">
+        <Box className="min-h-0 min-w-0 flex-1 flex flex-col">
           {history.commits.length === 0 ? (
             history.loading ? (
               <LoadingLine>Reading the history</LoadingLine>
@@ -210,16 +223,99 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
             />
           )}
         </Box>
-        <Box className="min-h-0 overflow-y-auto custom-scrollbar">
-          {selected === null ? (
-            <EmptyLine>Choose a commit to see its details.</EmptyLine>
-          ) : (
-            <CommitDetailPane projectKey={projectKey} hash={selected} commits={history.commits} status={status} onSelect={selectCommit} />
-          )}
-        </Box>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize commit details"
+          aria-valuenow={pane.width}
+          tabIndex={0}
+          onPointerDown={pane.onPointerDown}
+          onKeyDown={pane.onKeyDown}
+          className="group w-4 shrink-0 flex justify-center cursor-col-resize touch-none focus:outline-none"
+        >
+          <span className="w-px h-full bg-transparent group-hover:bg-brand/50 group-focus-visible:bg-brand/70 transition-colors" />
+        </div>
+        <div className="min-h-0 flex shrink-0" style={{ width: pane.width, maxWidth: `${DETAIL_MAX_SHARE * 100}%` }}>
+          <Box className="min-h-0 flex-1 overflow-y-auto custom-scrollbar">
+            {selected === null ? (
+              <EmptyLine>Choose a commit to see its details.</EmptyLine>
+            ) : (
+              <CommitDetailPane projectKey={projectKey} hash={selected} commits={history.commits} status={status} onSelect={selectCommit} />
+            )}
+          </Box>
+        </div>
       </div>
     </div>
   );
+}
+
+/**
+ * Keeps a detail pane width between the minimum and the largest share of
+ * the area. A narrow area wins over the minimum, so the list keeps some room.
+ */
+export function clampDetailWidth(width: number, areaWidth: number): number {
+  const max = Math.max(DETAIL_MIN, Math.floor(areaWidth * DETAIL_MAX_SHARE));
+  return Math.round(Math.min(max, Math.max(DETAIL_MIN, width)));
+}
+
+/** The saved detail pane width, or the default when none is saved or it is not a number. */
+function savedDetailWidth(): number {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(DETAIL_WIDTH_KEY);
+  } catch {
+    // Storage can be unavailable; the default width applies.
+  }
+  const width = raw === null ? NaN : Number(raw);
+  return Number.isFinite(width) ? width : DETAIL_DEFAULT;
+}
+
+/**
+ * The detail pane's width and its divider's handlers. Dragging or the arrow
+ * keys change it, and the width is saved on this machine when it changes.
+ */
+function useDetailWidth() {
+  const areaRef = useRef<HTMLDivElement | null>(null);
+  const [width, setWidth] = useState(savedDetailWidth);
+  const areaWidth = () => areaRef.current?.clientWidth ?? Infinity;
+  const apply = (next: number) => setWidth(clampDetailWidth(next, areaWidth()));
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DETAIL_WIDTH_KEY, String(width));
+    } catch {
+      // Storage can be unavailable; the width still applies for this visit.
+    }
+  }, [width]);
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const handle = e.currentTarget;
+    handle.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const startWidth = width;
+    const move = (ev: PointerEvent) => apply(startWidth + startX - ev.clientX);
+    const end = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", end);
+      handle.removeEventListener("pointercancel", end);
+      document.body.style.cursor = "";
+    };
+    document.body.style.cursor = "col-resize";
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", end);
+  };
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "ArrowLeft") apply(width + DETAIL_KEY_STEP);
+    else if (e.key === "ArrowRight") apply(width - DETAIL_KEY_STEP);
+    else return;
+    e.preventDefault();
+  };
+
+  return { areaRef, width, onPointerDown, onKeyDown };
 }
 
 /** The line above the list: how many commits show, and why no more load. */
