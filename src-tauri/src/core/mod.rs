@@ -11,6 +11,7 @@ pub mod bundled_app_skills;
 pub mod bundled_library;
 mod bundled_skills;
 pub mod library_refresh;
+pub mod pqc_sig;
 mod library_item_paths;
 pub mod cli_install;
 pub mod cloud_sync;

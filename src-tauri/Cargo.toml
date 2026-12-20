@@ -94,6 +94,9 @@ uuid = { version = "1", features = ["v4"] }
 sha2 = "0.11"
 semver = "1"
 minisign-verify = "0.3"
+# ML-DSA-65 release signatures (`core/pqc_sig.rs`, VEL-750). Already in the
+# lock through rustls. `tools/pqc-sign` pins the same version.
+aws-lc-rs = "1"
 open = "5"
 rand = "0.10"
 aes-gcm = { version = "0.11", features = ["rand_core"] }
