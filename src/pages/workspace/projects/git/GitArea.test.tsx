@@ -107,6 +107,53 @@ describe("GitArea", () => {
     expect(screen.getByRole("list", { name: "Remote branches on origin" })).toHaveTextContent("origin/main");
   });
 
+  it("groups branches by prefix, closed at first, and remembers the groups opened", async () => {
+    localStorage.clear();
+    const reply = branchesReply();
+    const [main, session] = reply.local as Record<string, unknown>[];
+    const agent = (name: string) => ({ ...session, name, fullRef: `refs/heads/${name}`, worktree: null, sessionWorktree: false });
+    const origin = (name: string) => ({ name: `origin/${name}`, fullRef: `refs/remotes/origin/${name}`, remote: "origin", head: H1, date: "2026-11-30T10:00:00Z" });
+    routes({
+      git_branches: {
+        ...reply,
+        local: [main, agent("claude/one"), agent("claude/two"), session],
+        remote: [origin("main"), origin("claude/one"), origin("claude/two")],
+      },
+    });
+    const { unmount } = render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));
+    const local = await screen.findByRole("list", { name: "Local branches" });
+    expect(local).toHaveTextContent("session/1");
+    const header = within(local).getByRole("button", { name: /^claude\// });
+    expect(header).toHaveAttribute("aria-expanded", "false");
+    expect(header).toHaveTextContent("2 branches");
+    expect(within(local).queryByText("one")).toBeNull();
+
+    fireEvent.click(header);
+    expect(header).toHaveAttribute("aria-expanded", "true");
+    const group = within(local).getByRole("list", { name: "claude/ branches" });
+    expect(within(group).getByText("one").closest("li")).toHaveAttribute("title", "claude/one");
+    expect(within(group).getByRole("button", { name: "Switch to claude/two" })).toBeInTheDocument();
+
+    // Remote branches group within their remote, on their own open state.
+    const remote = screen.getByRole("list", { name: "Remote branches on origin" });
+    expect(remote).toHaveTextContent("origin/main");
+    const remoteHeader = within(remote).getByRole("button", { name: /^claude\// });
+    expect(remoteHeader).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(remoteHeader);
+    expect(within(remote).getByRole("button", { name: "Check out origin/claude/one" })).toBeInTheDocument();
+
+    // The open groups come back on the next visit.
+    unmount();
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));
+    const again = await screen.findByRole("list", { name: "Local branches" });
+    expect(within(again).getByRole("button", { name: /^claude\// })).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(within(again).getByRole("button", { name: /^claude\// }));
+    expect(within(again).queryByRole("list", { name: "claude/ branches" })).toBeNull();
+    localStorage.clear();
+  });
+
   it("shows remotes, stashes and tags", async () => {
     render(<GitArea projectKey="key-a" />);
     fireEvent.click(await screen.findByRole("tab", { name: "Remotes" }));
