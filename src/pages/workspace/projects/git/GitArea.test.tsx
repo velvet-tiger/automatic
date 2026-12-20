@@ -91,9 +91,19 @@ describe("GitArea", () => {
     expect(await screen.findByRole("region", { name: "Diff of notes.txt" })).toHaveTextContent("new line");
   });
 
-  it("says when there are no changes", async () => {
+  it("opens on Changes when there are changes", async () => {
+    render(<GitArea projectKey="key-a" />);
+    expect(await screen.findByRole("tab", { name: /Changes/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "History" })).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("opens on History when there are no changes, and says so under Changes", async () => {
     routes({ git_status: statusReply({ staged: [], unstaged: [], untracked: [] }) });
     render(<GitArea projectKey="key-a" />);
+    const tabs = await screen.findAllByRole("tab");
+    expect(tabs.map((t) => t.textContent)).toEqual(["History", "Changes", "Branches", "Remotes", "Stashes", "Tags", "Tools"]);
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(tabs[1]!);
     expect(await screen.findByText("No changes. The working tree matches the last commit.")).toBeInTheDocument();
   });
 

@@ -10,7 +10,7 @@ import { parseGitStatus, parseGitTrust, parseOperationState, type GitStatus } fr
 import { ConflictBanner } from "./OperationViews";
 import ToolsTab from "./ToolsTab";
 import type { GitLinks } from "./links";
-import { branchText, changeCount, fetchedText, GIT_TABS, operationText, orderedGitTabs, REFRESH_INTERVAL_MS, type GitTab } from "./logic";
+import { branchText, changeCount, fetchedText, GIT_TABS, openingGitTab, operationText, orderedGitTabs, REFRESH_INTERVAL_MS, type GitTab } from "./logic";
 import { ErrorLine, LoadingLine, Pill } from "./parts";
 import { readValue, useGitRead } from "./useGitRead";
 import { useRefreshTick } from "./useRefreshTick";
@@ -35,7 +35,9 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
   const [version, setVersion] = useState(0);
   const tick = ticks + version;
   const bump = useCallback(() => setVersion((v) => v + 1), []);
-  const [tab, setTab] = useState<GitTab>("changes");
+  // Null until the user picks a tab. The opening tab is fixed by the first
+  // status read, so a later commit or edit does not move the user.
+  const [picked, setPicked] = useState<GitTab | null>(null);
   const read = useGitRead("git_status", { project: projectKey }, parseGitStatus, projectKey, tick);
   const status = readValue(read);
   const trustRead = useGitRead("git_trust", { project: projectKey }, parseGitTrust, projectKey, tick);
@@ -65,6 +67,8 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
   }
 
   const changes = changeCount(status);
+  if (picked === null) setPicked(openingGitTab(changes));
+  const tab = picked ?? openingGitTab(changes);
   return (
     <GitWriteProvider project={projectKey} canWrite={trust?.trusted === true} dirty={hasChanges(status)} onChanged={bump}>
       <PushFlowProvider>
@@ -95,7 +99,7 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
               type="button"
               role="tab"
               aria-selected={tab === id}
-              onClick={() => setTab(id)}
+              onClick={() => setPicked(id)}
               className={`-mb-px flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium border-b-2 ${
                 tab === id ? "border-brand text-text-base" : "border-transparent text-text-muted hover:text-text-base"
               }`}

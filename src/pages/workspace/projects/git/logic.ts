@@ -35,6 +35,11 @@ export const GIT_TABS: readonly { id: GitTab; label: string }[] = [
  * The tabs in the order the tab bar shows them. With nothing to commit,
  * History comes first, since Changes has nothing in it.
  */
+/** The tab the area opens on: Changes when there is something to commit, else History. */
+export function openingGitTab(changes: number): GitTab {
+  return changes > 0 ? "changes" : "history";
+}
+
 export function orderedGitTabs(changes: number): readonly { id: GitTab; label: string }[] {
   if (changes > 0) return GIT_TABS;
   const history = GIT_TABS.filter((t) => t.id === "history");
