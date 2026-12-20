@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>New session project picker: Design Mockup</title>
+  <!--
+    Static design mockup for the project picker on the New session screen.
+    Not loaded by the app. Open the file in a browser.
+
+    The toggle at the top switches between four states:
+    - Dropdown: short list. Favourites, then projects with open sessions,
+      then a button that opens the full picker.
+    - Dropdown, searching: typing searches every project, flat list.
+    - Picker: the full modal, browsing a group.
+    - Picker, searching: the modal searching every project.
+
+    Rules this mockup follows:
+    - A project is listed once in the dropdown. A favourite with open
+      sessions stays in Favourites and shows its session count there.
+    - The chosen project is always visible. When it is in neither section,
+      it is listed first, under "Current".
+    - Search matches the project name, its folder and its group names, in
+      both the dropdown and the modal. Search covers every project the form
+      may offer, whatever the modal's left rail has selected.
+    - Archived and read-only projects are not offered, as today.
+    - With 8 projects or fewer, the dropdown lists them all by name, with no
+      sections and no button, because the full picker would add nothing.
+    - In the full picker, a click or Enter chooses the project and closes it.
+      The star only stars; it does not choose.
+  -->
+  <style>
+    :root {
+      --brand: #6366f1;
+      --bg-base: #232328;
+      --bg-sidebar: #18181b;
+      --bg-input: #2e2e34;
+      --surface-hover: #3a3a42;
+      --border: rgba(63,63,70,.55);
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --faint: #71717a;
+      --warning: #f59e0b;
+      --success: #22c55e;
+      --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg-base); color: var(--text); font: 13px/1.4 var(--font); }
+    .toggle { display: flex; gap: 6px; padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--bg-sidebar); }
+    .toggle button { background: var(--bg-input); color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font: inherit; cursor: pointer; }
+    .toggle button.on { color: var(--text); border-color: var(--brand); }
+    .stage { position: relative; min-height: 760px; display: flex; justify-content: center; padding-top: 80px; }
+    h1 { font-size: 28px; font-weight: 600; letter-spacing: -.01em; margin: 0; display: flex; align-items: center; gap: 8px; }
+    .chosen { border-bottom: 1px dashed var(--faint); cursor: pointer; }
+    .chev { color: var(--muted); font-size: 18px; }
+    .state { display: none; }
+    .state.on { display: block; }
+
+    /* Dropdown */
+    .menu { position: absolute; top: 140px; left: 50%; transform: translateX(-10%); width: 360px; background: var(--bg-input); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.45); overflow: hidden; }
+    .search { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--border); color: var(--faint); }
+    .search input { flex: 1; background: none; border: 0; color: var(--text); font: inherit; outline: none; }
+    .search kbd, .foot kbd { font: 11px var(--mono); color: var(--faint); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+    .list { max-height: 360px; overflow-y: auto; padding: 4px 0; }
+    .sec { padding: 8px 14px 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+    .row { display: flex; align-items: center; gap: 8px; padding: 6px 14px; cursor: pointer; }
+    .row:hover, .row.active { background: var(--surface-hover); }
+    .row .check { width: 12px; color: var(--brand); }
+    .row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row .meta { color: var(--faint); font-size: 12px; white-space: nowrap; }
+    .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); background: rgba(255,255,255,.06); border-radius: 999px; padding: 1px 7px; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--success); }
+    .dot.idle { background: var(--faint); }
+    mark { background: rgba(99,102,241,.35); color: var(--text); border-radius: 2px; }
+    .foot { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--border); padding: 8px 14px; color: var(--muted); cursor: pointer; }
+    .foot:hover { background: var(--surface-hover); color: var(--text); }
+    .hint { padding: 10px 14px; color: var(--faint); font-size: 12px; }
+
+    /* Modal */
+    .scrim { position: absolute; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: flex-start; justify-content: center; padding-top: 60px; }
+    .modal { width: 820px; height: 560px; background: var(--bg-base); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 24px 64px rgba(0,0,0,.55); display: flex; flex-direction: column; overflow: hidden; }
+    .mhead { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+    .mhead h2 { margin: 0; font-size: 15px; font-weight: 600; }
+    .mhead .search { flex: 1; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); padding: 6px 10px; }
+    .close { color: var(--faint); cursor: pointer; font-size: 16px; }
+    .mbody { flex: 1; display: flex; min-height: 0; }
+    .rail { width: 200px; border-right: 1px solid var(--border); background: var(--bg-sidebar); padding: 8px 6px; overflow-y: auto; }
+    .rail .item { display: flex; justify-content: space-between; padding: 5px 10px; border-radius: 6px; color: var(--muted); cursor: pointer; }
+    .rail .item:hover { background: var(--surface-hover); }
+    .rail .item.on { background: var(--surface-hover); color: var(--text); }
+    .rail .item.dim { opacity: .45; }
+    .rail .count { color: var(--faint); font-size: 12px; }
+    .rail .sec { padding: 12px 10px 4px; }
+    .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .mtool { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; color: var(--faint); font-size: 12px; border-bottom: 1px solid var(--border); }
+    .mtool .sort { color: var(--muted); cursor: pointer; }
+    .mlist { flex: 1; overflow-y: auto; padding: 4px 0; }
+    .prow { display: grid; grid-template-columns: 22px 1fr auto auto; gap: 10px; align-items: center; padding: 8px 16px; cursor: pointer; }
+    .prow:hover, .prow.active { background: var(--surface-hover); }
+    .prow.chosen-row { box-shadow: inset 2px 0 0 var(--brand); }
+    .star { color: var(--faint); cursor: pointer; text-align: center; }
+    .star.on { color: var(--warning); }
+    .pname { font-weight: 500; }
+    .ppath { color: var(--faint); font: 11.5px var(--mono); direction: rtl; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chips { display: flex; gap: 4px; }
+    .chip { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; }
+    .when { color: var(--faint); font-size: 12px; min-width: 64px; text-align: right; }
+    .mfoot { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px; border-top: 1px solid var(--border); color: var(--faint); font-size: 12px; }
+    .btn { background: var(--brand); color: white; border: 0; border-radius: 6px; padding: 6px 14px; font: inherit; cursor: pointer; }
+    .btn.ghost { background: none; color: var(--muted); border: 1px solid var(--border); }
+    .notes { max-width: 820px; margin: 0 auto; padding: 24px 16px 48px; color: var(--muted); }
+    .notes h3 { color: var(--text); font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="toggle">
+    <button data-s="dd" class="on">Dropdown</button>
+    <button data-s="dds">Dropdown, searching</button>
+    <button data-s="m">Picker</button>
+    <button data-s="ms">Picker, searching</button>
+  </div>
+
+  <div class="stage">
+    <h1>What should we build in <span class="chosen">IS4SSR Compliance</span><span class="chev">⌃</span>?</h1>
+
+    <!-- Dropdown -->
+    <div class="state on" id="dd">
+      <div class="menu">
+        <div class="search">⌕ <input placeholder="Search projects" /><kbd>esc</kbd></div>
+        <div class="list">
+          <div class="sec">★ Favourites</div>
+          <div class="row"><span class="check"></span><span class="name">automatic-app</span><span class="badge"><span class="dot"></span>3 open</span></div>
+          <div class="row active"><span class="check">✓</span><span class="name">IS4SSR Compliance</span><span class="badge"><span class="dot idle"></span>1 open</span></div>
+          <div class="row"><span class="check"></span><span class="name">kundu</span></div>
+          <div class="row"><span class="check"></span><span class="name">uhura</span></div>
+          <div class="sec">Open sessions</div>
+          <div class="row"><span class="check"></span><span class="name">automatic-cli</span><span class="badge"><span class="dot idle"></span>2 open</span></div>
+          <div class="row"><span class="check"></span><span class="name">is4ssr platform</span><span class="badge"><span class="dot"></span>1 open</span></div>
+          <div class="row"><span class="check"></span><span class="name">cb website</span><span class="badge"><span class="dot idle"></span>1 open</span></div>
+        </div>
+        <div class="foot"><span>All projects (38)…</span><kbd>⌘O</kbd></div>
+      </div>
+    </div>
+
+    <!-- Dropdown, searching -->
+    <div class="state" id="dds">
+      <div class="menu">
+        <div class="search">⌕ <input value="is4" /><kbd>esc</kbd></div>
+        <div class="list">
+          <div class="row active"><span class="check">✓</span><span class="name"><mark>IS4</mark>SSR Compliance</span><span class="meta">IS4SSR</span></div>
+          <div class="row"><span class="check"></span><span class="name"><mark>is4</mark>ssr platform</span><span class="meta">IS4SSR</span></div>
+          <div class="row"><span class="check"></span><span class="name"><mark>is4</mark>ssr-demo</span><span class="meta">IS4SSR</span></div>
+          <div class="row"><span class="check"></span><span class="name"><mark>is4</mark>ssr-pcli-leadership-programme-explorer</span><span class="meta">IS4SSR</span></div>
+          <div class="row"><span class="check"></span><span class="name">homeground</span><span class="meta">IS4SSR</span></div>
+          <div class="row"><span class="check"></span><span class="name">kundu</span><span class="meta">IS4SSR</span></div>
+          <div class="hint">Last two match the group name.</div>
+        </div>
+        <div class="foot"><span>Search in the full list…</span><kbd>⌘O</kbd></div>
+      </div>
+    </div>
+
+    <!-- Picker -->
+    <div class="state" id="m">
+      <div class="scrim">
+        <div class="modal">
+          <div class="mhead"><h2>Choose a project</h2><div class="search">⌕ <input placeholder="Search by name, folder or group" /></div><span class="close">✕</span></div>
+          <div class="mbody">
+            <div class="rail">
+              <div class="item">All projects <span class="count">38</span></div>
+              <div class="item">★ Favourites <span class="count">4</span></div>
+              <div class="item">Open sessions <span class="count">5</span></div>
+              <div class="sec">Groups</div>
+              <div class="item">Aurabox <span class="count">14</span></div>
+              <div class="item">Automatic <span class="count">6</span></div>
+              <div class="item">Canberra Breast <span class="count">1</span></div>
+              <div class="item on">IS4SSR <span class="count">9</span></div>
+              <div class="item">Literad <span class="count">2</span></div>
+              <div class="item">Other projects <span class="count">7</span></div>
+            </div>
+            <div class="main">
+              <div class="mtool"><span>IS4SSR · 9 projects</span><span class="sort">Sort: Recent activity ▾</span></div>
+              <div class="mlist">
+                <div class="prow chosen-row active"><span class="star on">★</span><div><div class="pname">IS4SSR Compliance</div><div class="ppath">~/working/is4ssr/projects/compliance/v2</div></div><span class="badge"><span class="dot idle"></span>1 open</span><span class="when">2h ago</span></div>
+                <div class="prow"><span class="star">☆</span><div><div class="pname">is4ssr platform</div><div class="ppath">~/working/is4ssr/projects/platform</div></div><span class="badge"><span class="dot"></span>1 open</span><span class="when">running</span></div>
+                <div class="prow"><span class="star on">★</span><div><div class="pname">kundu</div><div class="ppath">~/working/is4ssr/projects/nra/kundu</div></div><span></span><span class="when">3d ago</span></div>
+                <div class="prow"><span class="star">☆</span><div><div class="pname">homeground</div><div class="ppath">~/working/is4ssr/projects/homeground</div></div><span></span><span class="when">1w ago</span></div>
+                <div class="prow"><span class="star">☆</span><div><div class="pname">is4ssr-pcli-leadership-programme-explorer</div><div class="ppath">~/working/is4ssr/projects/pcli/is4ssr-pcli-leadership-programme-explorer</div></div><span></span><span class="when">2w ago</span></div>
+                <div class="prow"><span class="star">☆</span><div><div class="pname">is4ssr-demo</div><div class="ppath">~/working/velvet-tiger/automatic/test-projects/is4ssr-demo</div></div><span></span><span class="when">—</span></div>
+                <div class="prow"><span class="star">☆</span><div><div class="pname">longtable</div><div class="ppath">~/working/is4ssr/projects/longtable</div></div><span></span><span class="when">—</span></div>
+              </div>
+              <div class="mfoot"><span>↑↓ move · ↵ choose · esc close</span><span><button class="btn ghost">Cancel</button></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Picker, searching -->
+    <div class="state" id="ms">
+      <div class="scrim">
+        <div class="modal">
+          <div class="mhead"><h2>Choose a project</h2><div class="search">⌕ <input value="pcli" /></div><span class="close">✕</span></div>
+          <div class="mbody">
+            <div class="rail">
+              <div class="item on">All projects <span class="count">4</span></div>
+              <div class="item dim">★ Favourites <span class="count">0</span></div>
+              <div class="item">Open sessions <span class="count">1</span></div>
+              <div class="sec">Groups</div>
+              <div class="item">IS4SSR <span class="count">4</span></div>
+              <div class="item dim">Aurabox <span class="count">0</span></div>
+              <div class="item dim">Automatic <span class="count">0</span></div>
+            </div>
+            <div class="main">
+              <div class="mtool"><span>4 projects match "pcli"</span><span class="sort">Sort: Best match ▾</span></div>
+              <div class="mlist">
+                <div class="prow active"><span class="star">☆</span><div><div class="pname">is4ssr-<mark>pcli</mark>-leadership-programme-explorer</div><div class="ppath">~/working/is4ssr/projects/<mark>pcli</mark>/is4ssr-pcli-leadership-programme-explorer</div></div><div class="chips"><span class="chip">IS4SSR</span></div><span class="when">2w ago</span></div>
+                <div class="prow"><span class="star">☆</span><div><div class="pname">multi-domain-knowledge-hub</div><div class="ppath">~/working/is4ssr/projects/<mark>pcli</mark>/mdkh/multi-domain-knowledge-hub</div></div><div class="chips"><span class="chip">IS4SSR</span></div><span class="when">running</span></div>
+                <div class="prow"><span class="star">☆</span><div><div class="pname"><mark>pcli</mark>.infrastructure</div><div class="ppath">~/working/is4ssr/projects/<mark>pcli</mark>/mdkh/pcli.infrastructure</div></div><div class="chips"><span class="chip">IS4SSR</span></div><span class="when">5d ago</span></div>
+                <div class="prow"><span class="star">☆</span><div><div class="pname">source_tracker</div><div class="ppath">~/working/is4ssr/projects/<mark>pcli</mark>/source_tracker/source_tracker</div></div><div class="chips"><span class="chip">IS4SSR</span></div><span class="when">—</span></div>
+              </div>
+              <div class="mfoot"><span>Counts show matches in each list. Click one to narrow the results.</span><span><button class="btn ghost">Cancel</button></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    document.querySelectorAll(".toggle button").forEach((b) =>
+      b.addEventListener("click", () => {
+        document.querySelectorAll(".toggle button").forEach((x) => x.classList.toggle("on", x === b));
+        document.querySelectorAll(".state").forEach((s) => s.classList.toggle("on", s.id === b.dataset.s));
+      }),
+    );
+  </script>
+</body>
+</html>

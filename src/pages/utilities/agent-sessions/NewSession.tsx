@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, Copy, Folder, FolderGit2, GitBranch, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import {
   canStartWith,
@@ -45,12 +45,15 @@ import {
   type RepoSetting,
   type SessionRepositories,
   type SessionWorktree,
+  type SessionSummary,
   type SettingTone,
 } from "../../../lib/agentSessions";
 import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
-import { useFavouriteProjects } from "../../../lib/favouriteProjects";
+import { saveFavourites, useFavouriteProjects, withFavourite } from "../../../lib/favouriteProjects";
 import type { SidebarGroup } from "../../../lib/useProjectGroups";
-import { projectPickerOptions } from "./projectPickerOptions";
+import { groupNamesByProject, projectActivity } from "./projectPickerOptions";
+import { ProjectSelect } from "./ProjectSelect";
+import { ProjectPickerModal } from "./ProjectPickerModal";
 import { openSettingsPage } from "../../../lib/settingsNavigation";
 import ModelPicker from "./ModelPicker";
 import { addAttachments, fileName, type ComposerAttachment } from "./attachments";
@@ -84,12 +87,17 @@ export interface ProjectOption {
   archived?: boolean;
 }
 
+/** The default for `sessions`, kept stable so the picker's activity is not recomputed each render. */
+const NO_SESSIONS: readonly SessionSummary[] = [];
+
 /**
  * A new chat: a heading that names the project, with the message box below
  * it in the middle of the pane. The project name in the heading picks the
- * project, from a list in the Workspace sidebar's sections: Favourites,
- * each project group, then Other Projects. Below the box, one row holds where the session runs (and the
- * worktree's branch) and the permission mode. The first
+ * project. Its list shows the favourites, then projects with open
+ * sessions, and searches every project; a button opens the full picker,
+ * which browses every project by list and group. Below the box, one row
+ * holds where the session runs (and the worktree's branch) and the
+ * permission mode. The first
  * message starts a session in the chosen project with the chosen agent,
  * then sends the message. The first session in a folder asks the user to
  * trust it first, and keeps the message until they do. Files dropped here
@@ -135,6 +143,7 @@ export default function NewSession({
   agents,
   projects,
   groups = [],
+  sessions = NO_SESSIONS,
   preferredProject,
   draft = null,
   onDraftUsed,
@@ -143,8 +152,10 @@ export default function NewSession({
 }: {
   agents: AgentSetup[];
   projects: ProjectOption[];
-  /** The project groups. The project picker lists projects under them. */
+  /** The project groups. The full project picker lists projects under them. */
   groups?: readonly SidebarGroup[];
+  /** Every session, for the project picker's open-session badges. */
+  sessions?: readonly SessionSummary[];
   /** The project the session list is filtered to, or null. */
   preferredProject: string | null;
   /** A first message written for the user, or null. */
@@ -244,8 +255,17 @@ export default function NewSession({
     "";
   // Archived projects are not offered, but an open archived project stays
   // chosen, so the heading still names it.
-  const pickable = projects.filter((p) => p.archived !== true || p.key === chosenProject);
+  const pickable = useMemo(
+    () => projects.filter((p) => p.archived !== true || p.key === chosenProject),
+    [projects, chosenProject],
+  );
   const favourites = useFavouriteProjects();
+  const activity = useMemo(() => projectActivity(pickable, sessions), [pickable, sessions]);
+  const groupNames = useMemo(() => groupNamesByProject(groups), [groups]);
+  /** The full project picker's starting search, or null while it is closed. */
+  const [pickerQuery, setPickerQuery] = useState<string | null>(null);
+  const openPicker = useCallback((query: string) => setPickerQuery(query), []);
+  const setFavourite = (key: string, on: boolean) => saveFavourites(withFavourite(favourites, key, on));
 
   /** The unsent message of the project shown. */
   const unsent = drafts[chosenProject] ?? savedDraft(chosenProject);
@@ -550,12 +570,15 @@ export default function NewSession({
               <>
                 <span>What should we build in</span>
                 <span className="flex min-w-0 items-center">
-                  <FooterSelect
-                    label="Project"
-                    size="heading"
+                  <ProjectSelect
                     value={chosenProject}
-                    options={projectPickerOptions(pickable, favourites, groups)}
+                    projects={pickable}
+                    favourites={favourites}
+                    activity={activity}
+                    groupNames={groupNames}
                     onChange={chooseProject}
+                    onOpenPicker={openPicker}
+                    pickerOpen={pickerQuery !== null}
                     disabled={locked}
                   />
                   <span>?</span>
@@ -686,6 +709,22 @@ export default function NewSession({
           )}
         </div>
       </div>
+      {pickerQuery !== null && (
+        <ProjectPickerModal
+          projects={pickable}
+          favourites={favourites}
+          activity={activity}
+          groups={groups}
+          groupNames={groupNames}
+          chosen={chosenProject}
+          initialQuery={pickerQuery}
+          onChoose={(key) => {
+            if (key !== chosenProject) chooseProject(key);
+          }}
+          onFavourite={setFavourite}
+          onClose={() => setPickerQuery(null)}
+        />
+      )}
       {skillsOpen && (
         <SkillsModal
           project={chosenProject}

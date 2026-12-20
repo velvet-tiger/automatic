@@ -11,6 +11,7 @@ import type { AgentId, AgentSetup, ModelOption, SessionDefaults } from "../../..
 import { agentSetup } from "../../../test/agentSetup";
 import { openModelPicker } from "../../../test/footerPickers";
 import { OPEN_SETTINGS_PAGE_EVENT } from "../../../lib/settingsNavigation";
+import { sessionFixture } from "../../../test/agentMapFixtures";
 
 const AGENTS: AgentSetup[] = [
   agentSetup({ agent: "claude", label: "Claude", version: "2" }),
@@ -217,34 +218,95 @@ describe("NewSession draft", () => {
     expect(used).toEqual([1]);
   });
 
-  it("lists favourites, then project groups, then Other Projects in the project picker", async () => {
-    mockScreen(() => ({}));
-    localStorage.setItem("automatic.favouriteProjects", JSON.stringify(["key-web"]));
-    render(
-      <NewSession
-        agents={AGENTS}
-        projects={[
-          { key: "key-app", name: "App", directory: "/tmp/app", readOnly: false },
-          { key: "key-docs", name: "Docs", directory: "/tmp/docs", readOnly: false },
-          { key: "key-web", name: "Web", directory: "/tmp/web", readOnly: false },
-        ]}
-        groups={[{ name: "Automatic", projects: ["key-app", "key-web"] }]}
-        preferredProject={null}
-        onRecheck={async () => {}}
-        onStarted={() => {}}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Project" }));
-    const list = screen.getByRole("listbox", { name: "Project" });
-    const sections = within(list)
-      .getAllByRole("group")
-      .map((g) => [g.getAttribute("aria-label"), within(g).getAllByRole("option").map((o) => o.textContent)]);
-    expect(sections).toEqual([
-      ["Favourites", ["Web"]],
-      ["Automatic", ["App", "Web"]],
-      ["Other Projects", ["Docs"]],
-    ]);
-    await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toBeInTheDocument());
+  describe("project picker", () => {
+    // More projects than the dropdown lists in full.
+    const MANY = Array.from({ length: 10 }, (_, i) => ({
+      key: `key-p${i}`,
+      name: `Project ${i}`,
+      directory: `/work/p${i}`,
+      readOnly: false,
+    }));
+    const renderMany = () =>
+      render(
+        <NewSession
+          agents={AGENTS}
+          projects={MANY}
+          groups={[{ name: "Clients", projects: ["key-p7", "key-p8"] }]}
+          sessions={[sessionFixture("s1", "key-p4"), sessionFixture("s2", "key-p2")]}
+          preferredProject="key-p0"
+          onRecheck={async () => {}}
+          onStarted={() => {}}
+        />,
+      );
+    const rows = () =>
+      within(screen.getByRole("listbox", { name: "Project" }))
+        .queryAllByRole("option")
+        .map((o) => [o.getAttribute("data-section"), o.textContent]);
+
+    it("lists the current project, favourites, then projects with open sessions", async () => {
+      mockScreen(() => ({}));
+      localStorage.setItem("automatic.favouriteProjects", JSON.stringify(["key-p5", "key-p4"]));
+      renderMany();
+      fireEvent.click(screen.getByRole("button", { name: "Project" }));
+      expect(rows()).toEqual([
+        ["Current", "Project 0"],
+        ["Favourites", "Project 41 open"],
+        ["Favourites", "Project 5"],
+        ["Open sessions", "Project 21 open"],
+      ]);
+      expect(screen.getByRole("button", { name: /All projects \(10\)/ })).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toBeInTheDocument());
+    });
+
+    it("searches every project by name, folder and group, and Enter picks the first", async () => {
+      mockScreen(() => ({}));
+      renderMany();
+      fireEvent.click(screen.getByRole("button", { name: "Project" }));
+      const search = screen.getByRole("combobox", { name: "Search projects" });
+      fireEvent.change(search, { target: { value: "clients" } });
+      expect(rows().map(([, text]) => text)).toEqual(["Project 7Clients", "Project 8Clients"]);
+      fireEvent.change(search, { target: { value: "/work/p9" } });
+      expect(rows().map(([, text]) => text)).toEqual(["Project 9"]);
+      fireEvent.keyDown(search, { key: "Enter" });
+      expect(screen.getByRole("button", { name: "Project" })).toHaveTextContent("Project 9");
+      expect(screen.queryByRole("listbox", { name: "Project" })).toBeNull();
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toBeInTheDocument());
+    });
+
+    it("opens the full list with the search typed so far, and picks from it", async () => {
+      mockScreen(() => ({}));
+      renderMany();
+      fireEvent.click(screen.getByRole("button", { name: "Project" }));
+      fireEvent.change(screen.getByRole("combobox", { name: "Search projects" }), { target: { value: "Project 8" } });
+      fireEvent.click(screen.getByRole("button", { name: /Search in the full list/ }));
+      const dialog = screen.getByRole("dialog", { name: "Choose a project" });
+      expect(within(dialog).getByRole("textbox", { name: "Search projects" })).toHaveValue("Project 8");
+      fireEvent.click(within(dialog).getByRole("option", { name: /Project 8/ }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByRole("button", { name: "Project" })).toHaveTextContent("Project 8");
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toBeInTheDocument());
+    });
+
+    it("stars a project from the full list", async () => {
+      mockScreen(() => ({}));
+      renderMany();
+      fireEvent.keyDown(window, { key: "o", metaKey: true });
+      const dialog = screen.getByRole("dialog", { name: "Choose a project" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Add Project 3 to favourites" }));
+      expect(JSON.parse(localStorage.getItem("automatic.favouriteProjects") ?? "[]")).toEqual(["key-p3"]);
+      expect(within(dialog).getByRole("button", { name: "Remove Project 3 from favourites" })).toBeInTheDocument();
+      // Starring does not choose the project.
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      fireEvent.keyDown(within(dialog).getByRole("textbox", { name: "Search projects" }), { key: "Escape" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByRole("button", { name: "Project" })).toHaveTextContent("Project 0");
+      expect(screen.getByRole("button", { name: "Project" })).toHaveFocus();
+      // A second Cmd+O while the picker is open does not stack another.
+      fireEvent.keyDown(window, { key: "o", metaKey: true });
+      fireEvent.keyDown(window, { key: "o", metaKey: true });
+      expect(screen.getAllByRole("dialog")).toHaveLength(1);
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toBeInTheDocument());
+    });
   });
 
   it("an empty draft picks its project and keeps that project's unsent message", async () => {

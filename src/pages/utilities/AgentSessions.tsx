@@ -265,6 +265,7 @@ export default function AgentSessions({
             agents={agents}
             projects={formProjects}
             groups={projectGroups}
+            sessions={sessions}
             preferredProject={projectFilter}
             draft={draft}
             onDraftUsed={clearDraft}
