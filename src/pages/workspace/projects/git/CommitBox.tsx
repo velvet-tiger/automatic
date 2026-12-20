@@ -11,8 +11,21 @@ import { canCommit, commitLabel } from "./writeLogic";
  * The commit box: a message, "Change the last commit", "Write message with
  * AI" when agent features are on, and the commit button. Commits run the
  * repository's hooks and signing; when a hook fails its output shows here.
+ * With `session`, it reads that agent session's checkout; the provider
+ * runs the commit there. `onCommitted` runs after a commit succeeds.
  */
-export function CommitBox({ projectKey, status }: { projectKey: string; status: GitStatus }) {
+export function CommitBox({
+  projectKey,
+  session,
+  status,
+  onCommitted,
+}: {
+  projectKey: string;
+  session?: string;
+  status: GitStatus;
+  onCommitted?: () => void;
+}) {
+  const target = session === undefined ? { project: projectKey } : { project: projectKey, session };
   const write = useGitWrite();
   const [message, setMessage] = useState("");
   const [amend, setAmend] = useState(false);
@@ -38,7 +51,7 @@ export function CommitBox({ projectKey, status }: { projectKey: string; status: 
     setAmendInfo(null);
     if (!on) return;
     try {
-      const info = parseAmendInfo(await invoke<unknown>("git_amend_info", { project: projectKey }));
+      const info = parseAmendInfo(await invoke<unknown>("git_amend_info", target));
       setAmendInfo(info);
       if (info !== null && message.trim() === "") setMessage(info.message);
     } catch (e) {
@@ -53,6 +66,7 @@ export function CommitBox({ projectKey, status }: { projectKey: string; status: 
       setMessage("");
       setAmend(false);
       setAmendInfo(null);
+      onCommitted?.();
     } else {
       setFailure(result.error);
     }
@@ -62,7 +76,7 @@ export function CommitBox({ projectKey, status }: { projectKey: string; status: 
     setWriting(true);
     setFailure(null);
     try {
-      const text = await invoke<unknown>("git_ai_commit_message", { project: projectKey });
+      const text = await invoke<unknown>("git_ai_commit_message", target);
       if (typeof text !== "string") throw new Error("The AI reply was not text.");
       setMessage(text);
     } catch (e) {

@@ -38,19 +38,49 @@ use crate::core::git_ops::write::progress::{ProgressSink, ProgressUpdate};
 use crate::core::git_ops::write::remotes::RemoteChange;
 use crate::core::git_ops::write::{CancelFlag, WriteRepo};
 use crate::core::git_ops::GitRepo;
+use crate::agent_sessions::session_git::{self, GitCheckout};
+use crate::agent_sessions::transcript::TranscriptStore;
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-/// Open the repository of the registered project `project`.
-fn open_project_repo(project: &str) -> Result<Option<GitRepo>, String> {
+/// The checkout a command acts on. Without `session`, the registered
+/// project `project`'s folder. With it, the folder that session's direct
+/// git actions use ([`GitCheckout::for_session`]): read from its saved
+/// record, which must belong to `project`.
+fn checkout_for(project: &str, session: Option<&str>) -> Result<GitCheckout, String> {
     let ident = crate::core::canonical_project_ident(project)?;
     let raw = crate::core::read_project(&ident)?;
-    let project: crate::core::Project =
+    let found: crate::core::Project =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data: {}", e))?;
-    let dir = crate::core::git_activity::project_git_dir(&project)?;
-    GitRepo::open(&dir)
+    let dir = crate::core::git_activity::project_git_dir(&found)?;
+    let Some(id) = session else {
+        return Ok(GitCheckout::Own(dir));
+    };
+    let record = TranscriptStore::default_location()?.load_record(id)?;
+    if crate::core::canonical_project_ident(&record.project)? != ident {
+        return Err("This session belongs to another project.".to_string());
+    }
+    Ok(GitCheckout::for_session(&record, &dir))
+}
+
+/// Run `read` on the repository of [`checkout_for`]'s checkout on a
+/// blocking worker.
+async fn read_at<T, F>(project: String, session: Option<String>, read: F) -> Result<Option<T>, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&GitRepo, &GitCheckout) -> Result<T, String> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        let checkout = checkout_for(&project, session.as_deref())?;
+        match GitRepo::open(checkout.dir())? {
+            Some(repo) => read(&repo, &checkout).map(Some),
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(|e| format!("Git read task failed: {}", e))?
 }
 
 /// Run `read` on the project's repository on a blocking worker.
@@ -59,19 +89,14 @@ where
     T: Send + 'static,
     F: FnOnce(&GitRepo) -> Result<T, String> + Send + 'static,
 {
-    tokio::task::spawn_blocking(move || match open_project_repo(&project)? {
-        Some(repo) => read(&repo).map(Some),
-        None => Ok(None),
-    })
-    .await
-    .map_err(|e| format!("Git read task failed: {}", e))?
+    read_at(project, None, move |repo, _| read(repo)).await
 }
 
 /// The working tree's state: changed files, branch, upstream, any operation
-/// in progress and the last fetch.
+/// in progress and the last fetch. With `session`, the session's checkout.
 #[tauri::command]
-pub async fn git_status(project: String) -> Result<Option<GitStatus>, String> {
-    read_repo(project, |repo| repo.status()).await
+pub async fn git_status(project: String, session: Option<String>) -> Result<Option<GitStatus>, String> {
+    read_at(project, session, |repo, _| repo.status()).await
 }
 
 /// Every local and remote branch.
@@ -160,15 +185,15 @@ pub struct GitTrustState {
     pub git: GitTrustScan,
 }
 
-/// Whether git actions may run in `project`'s folder, and what they would
-/// run there.
+/// Whether git actions may run in `project`'s folder, or with `session` in
+/// the session's checkout, and what they would run there.
 #[tauri::command]
-pub async fn git_trust(project: String) -> Result<Option<GitTrustState>, String> {
+pub async fn git_trust(project: String, session: Option<String>) -> Result<Option<GitTrustState>, String> {
     let store = TrustStore::default_location()?;
-    read_repo(project, move |repo| {
+    read_at(project, session, move |repo, checkout| {
         let git = repo.trust_scan()?;
         let folder = store.folder_trust(repo.dir())?;
-        let trusted = store.is_git_trusted(repo.dir(), &git.fingerprint)?;
+        let trusted = checkout.git_trusted(&store, &git.fingerprint)?;
         let check_changed = !trusted && store.git_record_outdated(repo.dir())?;
         let changed = !trusted && !check_changed && store.git_recorded(repo.dir())?;
         Ok(GitTrustState {
@@ -182,18 +207,19 @@ pub async fn git_trust(project: String) -> Result<Option<GitTrustState>, String>
     .await
 }
 
-/// Trust `project`'s folder for git actions. `git_fingerprint` is the one
-/// [`git_trust`] returned; `settings_fingerprint` is its folder's, needed
-/// when the folder is not yet trusted for agent sessions. Fails when either
-/// changed since.
+/// Trust `project`'s folder, or with `session` the session's checkout,
+/// for git actions. `git_fingerprint` is the one [`git_trust`] returned;
+/// `settings_fingerprint` is its folder's, needed when the folder is not
+/// yet trusted for agent sessions. Fails when either changed since.
 #[tauri::command]
 pub async fn git_trust_folder(
     project: String,
+    session: Option<String>,
     settings_fingerprint: Option<String>,
     git_fingerprint: String,
 ) -> Result<(), String> {
     let store = TrustStore::default_location()?;
-    let done = read_repo(project, move |repo| {
+    let done = read_at(project, session, move |repo, _| {
         // Read before the store's lock is taken: no git runs under it.
         let now = repo.trust_scan()?;
         if let Some(reason) = now.untrustable {
@@ -253,6 +279,49 @@ impl Drop for RunningEntry {
     }
 }
 
+/// Run `job` on a blocking worker as `project`'s one running write. Refused
+/// while another write runs for the same project, whichever checkout it
+/// is in: every checkout of a project shares its refs.
+async fn run_write<T, F>(project: &str, job: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(CancelFlag) -> Result<T, String> + Send + 'static,
+{
+    let key = crate::core::canonical_project_ident(project)?;
+    let (entry, cancel) = RUNNING.start(key)?;
+    let result = tokio::task::spawn_blocking(move || job(cancel))
+        .await
+        .map_err(|e| format!("Git action failed: {}", e))?;
+    drop(entry);
+    result
+}
+
+/// `writer` with the undo log of its checkout.
+fn with_undo(writer: WriteRepo<'_>) -> Result<WriteRepo<'_>, String> {
+    let log = undo_log(writer.top())?;
+    Ok(writer.with_undo_log(log))
+}
+
+/// Run `write` on the repository of [`checkout_for`]'s checkout, after the
+/// trust check ([`GitCheckout::git_trusted`]).
+async fn write_at<T, F>(project: String, session: Option<String>, write: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&WriteRepo<'_>) -> Result<T, String> + Send + 'static,
+{
+    let store = TrustStore::default_location()?;
+    let key = project.clone();
+    run_write(&key, move |cancel| {
+        let checkout = checkout_for(&project, session.as_deref())?;
+        let Some(repo) = GitRepo::open(checkout.dir())? else {
+            return Err("This folder is not in a git repository, or git is not installed.".to_string());
+        };
+        let writer = repo.for_writes(|fingerprint| checkout.git_trusted(&store, fingerprint), cancel)?;
+        write(&with_undo(writer)?)
+    })
+    .await
+}
+
 /// Run `write` on `project`'s repository, on a blocking worker, after the
 /// trust check. Refused while another write runs for the same project.
 async fn write_repo<T, F>(project: String, write: F) -> Result<T, String>
@@ -260,23 +329,7 @@ where
     T: Send + 'static,
     F: FnOnce(&WriteRepo<'_>) -> Result<T, String> + Send + 'static,
 {
-    let key = crate::core::canonical_project_ident(&project)?;
-    let (entry, cancel) = RUNNING.start(key)?;
-    let store = TrustStore::default_location()?;
-    let result = tokio::task::spawn_blocking(move || {
-        let Some(repo) = open_project_repo(&project)? else {
-            return Err("This project's folder is not in a git repository, or git is not installed.".to_string());
-        };
-        let folder = repo.dir().to_path_buf();
-        let writer = repo.for_writes(|fingerprint| store.is_git_trusted(&folder, fingerprint), cancel)?;
-        let log = undo_log(writer.top())?;
-        let writer = writer.with_undo_log(log);
-        write(&writer)
-    })
-    .await
-    .map_err(|e| format!("Git action failed: {}", e))?;
-    drop(entry);
-    result
+    write_at(project, None, write).await
 }
 
 /// Stop the git action running in `project`, if one is. Its command then
@@ -288,16 +341,18 @@ pub fn git_cancel(project: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Stage `paths`, or every change when `paths` is `None`.
+/// Stage `paths`, or every change when `paths` is `None`. With `session`,
+/// in the session's checkout.
 #[tauri::command]
-pub async fn git_stage(project: String, paths: Option<Vec<String>>) -> Result<(), String> {
-    write_repo(project, move |w| w.stage(paths.as_deref())).await
+pub async fn git_stage(project: String, session: Option<String>, paths: Option<Vec<String>>) -> Result<(), String> {
+    write_at(project, session, move |w| w.stage(paths.as_deref())).await
 }
 
-/// Unstage `paths`, or everything when `paths` is `None`.
+/// Unstage `paths`, or everything when `paths` is `None`. With `session`,
+/// in the session's checkout.
 #[tauri::command]
-pub async fn git_unstage(project: String, paths: Option<Vec<String>>) -> Result<(), String> {
-    write_repo(project, move |w| w.unstage(paths.as_deref())).await
+pub async fn git_unstage(project: String, session: Option<String>, paths: Option<Vec<String>>) -> Result<(), String> {
+    write_at(project, session, move |w| w.unstage(paths.as_deref())).await
 }
 
 /// Throw away the unstaged changes to `path`. An untracked file is deleted.
@@ -307,22 +362,24 @@ pub async fn git_discard(project: String, path: String, untracked: bool) -> Resu
 }
 
 /// Commit the staged changes, or change the last commit when `amend`.
+/// With `session`, in the session's checkout.
 #[tauri::command]
-pub async fn git_commit(project: String, message: String, amend: bool) -> Result<CommitResult, String> {
-    write_repo(project, move |w| w.commit(&message, amend)).await
+pub async fn git_commit(project: String, session: Option<String>, message: String, amend: bool) -> Result<CommitResult, String> {
+    write_at(project, session, move |w| w.commit(&message, amend)).await
 }
 
 /// What "Change the last commit" would change. `None` inside when there is
-/// no commit yet.
+/// no commit yet. With `session`, in the session's checkout.
 #[tauri::command]
-pub async fn git_amend_info(project: String) -> Result<Option<Option<AmendInfo>>, String> {
-    read_repo(project, |repo| repo.amend_info()).await
+pub async fn git_amend_info(project: String, session: Option<String>) -> Result<Option<Option<AmendInfo>>, String> {
+    read_at(project, session, |repo, _| repo.amend_info()).await
 }
 
 /// A commit message for the staged changes, written by the active agent.
+/// With `session`, the staged changes of the session's checkout.
 #[tauri::command]
-pub async fn git_ai_commit_message(project: String) -> Result<String, String> {
-    let staged = read_repo(project, |repo| repo.staged_summary())
+pub async fn git_ai_commit_message(project: String, session: Option<String>) -> Result<String, String> {
+    let staged = read_at(project, session, |repo, _| repo.staged_summary())
         .await?
         .ok_or_else(|| "This project's folder is not in a git repository.".to_string())?;
     crate::core::ai_generate::generate_commit_message(&staged).await
@@ -492,11 +549,12 @@ pub async fn git_pull(app: tauri::AppHandle, project: String, mode: Option<Strin
 /// Push `branch` (the current one when `None`) to `remote` (its upstream
 /// or the default when `None`). `track` sets the upstream. `expected`
 /// replaces the remote branch only while it is at that commit, after a
-/// rejected push named it.
+/// rejected push named it. With `session`, from the session's checkout.
 #[tauri::command]
 pub async fn git_push(
     app: tauri::AppHandle,
     project: String,
+    session: Option<String>,
     branch: Option<String>,
     remote: Option<String>,
     track: bool,
@@ -509,7 +567,7 @@ pub async fn git_push(
         expected,
     };
     let progress = progress_for(app, &project);
-    write_repo(project, move |w| push_branch(w, &request, &progress)).await
+    write_at(project, session, move |w| push_branch(w, &request, &progress)).await
 }
 
 /// Push tag `name` alone to `remote`, or to the default remote.
@@ -704,6 +762,66 @@ pub async fn git_open_file(app: tauri::AppHandle, project: String, path: String,
     .await?;
     let (editor_id, file, plan) = found.ok_or_else(|| "This project's folder is not in a git repository.".to_string())?;
     crate::core::carry_out_file_plan(plan, &editor_id, &file, &super::agent_sessions::AppFileOpenEffects(&app))
+}
+
+// ── Phase 5: direct git actions from agent sessions ──────────────────────────
+
+/// What "Merge to main" from a session would do, and where it runs.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMergePreview {
+    /// The folder the main branch is checked out in, where the merge runs.
+    pub folder: String,
+    pub preview: IntegratePreview,
+}
+
+/// The session's merge target and the main checkout's repository. The
+/// target comes from the session's checkout, never from the page.
+fn session_merge_target(project: &str, session: &str) -> Result<(session_git::MergeTarget, GitRepo), String> {
+    let checkout = checkout_for(project, Some(session))?;
+    let session_repo = GitRepo::open(checkout.dir())?
+        .ok_or_else(|| "This session's folder is not in a git repository, or git is not installed.".to_string())?;
+    let target = session_git::merge_target(&session_repo)?;
+    let main_repo = GitRepo::open(&target.folder)?
+        .ok_or_else(|| format!("{} is not in a git repository.", target.folder.display()))?;
+    Ok((target, main_repo))
+}
+
+/// What merging `session`'s branch into the main branch would do: the
+/// commits that come in and the files predicted to conflict. The merge
+/// runs in the folder the main branch is checked out in, and the preview
+/// says why it cannot run, such as uncommitted changes there or a folder
+/// not trusted for git actions.
+#[tauri::command]
+pub async fn git_session_merge_preview(project: String, session: String) -> Result<SessionMergePreview, String> {
+    let store = TrustStore::default_location()?;
+    tokio::task::spawn_blocking(move || {
+        let (target, main_repo) = session_merge_target(&project, &session)?;
+        let scan = main_repo.trust_scan()?;
+        let trusted = scan.untrustable.is_none() && store.is_git_trusted(&target.folder, &scan.fingerprint)?;
+        let preview = session_git::merge_preview(&main_repo, &target, trusted)?;
+        Ok(SessionMergePreview {
+            folder: target.folder.to_string_lossy().into_owned(),
+            preview,
+        })
+    })
+    .await
+    .map_err(|e| format!("Git read task failed: {}", e))?
+}
+
+/// Merge `session`'s branch, still at `branch_head`, into the main branch,
+/// still at `main_head`, in the folder the main branch is checked out in.
+/// That folder needs its own git trust.
+#[tauri::command]
+pub async fn git_session_merge(project: String, session: String, branch_head: String, main_head: String) -> Result<IntegrateOutcome, String> {
+    let store = TrustStore::default_location()?;
+    let key = project.clone();
+    run_write(&key, move |cancel| {
+        let (target, main_repo) = session_merge_target(&project, &session)?;
+        let writer = main_repo.for_writes(|fingerprint| store.is_git_trusted(&target.folder, fingerprint), cancel)?;
+        session_git::merge_into_main(&with_undo(writer)?, &target, &branch_head, &main_head)
+    })
+    .await
 }
 
 /// Keep `folder`'s git trust after a remote change the user made here,

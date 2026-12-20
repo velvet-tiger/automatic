@@ -178,6 +178,7 @@ export default function ProjectAreas({
         <div className="flex-1 min-h-0">
           <AgentSessions
             onOpenSettings={(_projectKey, tab) => onOpenArea("settings", tab)}
+            onOpenGit={gitEnabled ? () => onOpenArea("git") : undefined}
             newSessionBlocked={newSessionBlockedReason(hasFolder, readOnly)}
           />
         </div>

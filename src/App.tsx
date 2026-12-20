@@ -1111,6 +1111,7 @@ function App() {
                 onShowScopePulls={githubPrsEnabled ? () => setActiveTabWithSection(ALL_PULLS_TAB) : undefined}
                 onOpenSettings={(projectKey, tab) => openProjectArea(projectKey, "settings", tab)}
                 onShowInProject={(projectKey) => openProjectArea(projectKey, "sessions")}
+                onOpenGit={gitAreaEnabled ? (projectKey) => openProjectArea(projectKey, "git") : undefined}
               />
             </div>
           )}

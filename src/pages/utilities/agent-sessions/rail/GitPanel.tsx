@@ -1,4 +1,11 @@
+import { useState } from "react";
 import { reviewChangesInstruction } from "../../../../lib/contextRail";
+import { PushFlowProvider, PushPanel, usePushFlow } from "../../../workspace/projects/git/NetworkActions";
+import { useGitWrite } from "../../../workspace/projects/git/useGitWrite";
+import { pushingText, pushLabel } from "../../../workspace/projects/git/writeLogic";
+import { useOptionalSessionGit, type SessionGit } from "../git/SessionGit";
+import { SessionCommitBox, SessionGitResult, SessionMergePanel, SessionTrustNotice } from "../git/SessionGitPanels";
+import { railGitBlocks, sessionPush } from "../git/sessionGitLogic";
 import { useRail } from "./RailContext";
 import { Act, Actions, Item, List, Muted, Note, Sub } from "./ui";
 
@@ -9,11 +16,17 @@ const COMMITS_SHOWN = 5;
  * The git state the session works in: branch, uncommitted files, ahead and
  * behind, and the last commits. A session in a worktree shows its worktree,
  * read by the backend from the session record; any other session shows the
- * project folder.
+ * project folder. While the Git plugin is on, it also commits, merges into
+ * main and pushes there, and links to the project's Git area.
  */
 export function GitPanel({ onDone }: { onDone?: () => void }) {
   const rail = useRail();
+  const sessionGit = useOptionalSessionGit();
   const { git, worktree } = rail;
+  const askReview = () => {
+    rail.insert(reviewChangesInstruction(worktree !== null));
+    onDone?.();
+  };
 
   return (
     <>
@@ -31,16 +44,15 @@ export function GitPanel({ onDone }: { onDone?: () => void }) {
           <List label="Repository">
             <Item title={git.activity.repo.branch ?? "Detached HEAD"} mono detail={repoLine(git.activity.repo)} />
           </List>
-          <Actions>
-            <Act
-              onClick={() => {
-                rail.insert(reviewChangesInstruction(worktree !== null));
-                onDone?.();
-              }}
-            >
-              Ask the agent to review these changes
-            </Act>
-          </Actions>
+          {sessionGit === null ? (
+            <Actions>
+              <Act onClick={askReview}>Ask the agent to review these changes</Act>
+            </Actions>
+          ) : (
+            <PushFlowProvider>
+              <GitActions sessionGit={sessionGit} onAskReview={askReview} />
+            </PushFlowProvider>
+          )}
           {git.activity.commits.length > 0 && (
             <>
               <Sub>Recent commits</Sub>
@@ -53,7 +65,66 @@ export function GitPanel({ onDone }: { onDone?: () => void }) {
           )}
         </>
       )}
+      {sessionGit?.openGitArea && (
+        <Actions>
+          <button
+            type="button"
+            onClick={() => {
+              sessionGit.openGitArea?.();
+              onDone?.();
+            }}
+            className="text-[11px] text-brand hover:underline"
+          >
+            Open the Git area →
+          </button>
+        </Actions>
+      )}
     </>
+  );
+}
+
+/**
+ * Commit…, Merge into main…, Push and "Ask the agent to review", for the
+ * Git plugin. Each git button is off, with the reason as its tooltip,
+ * while the folder is not trusted, while a git action runs, or when it has
+ * nothing to do. Commit and Merge open the same boxes as the Next Step bar.
+ */
+function GitActions({ sessionGit, onAskReview }: { sessionGit: SessionGit; onAskReview: () => void }) {
+  const write = useGitWrite();
+  const flow = usePushFlow();
+  const [open, setOpen] = useState<"commit" | "merge" | null>(null);
+  const status = sessionGit.status;
+  const blocks = railGitBlocks({ trusted: sessionGit.trust?.trusted ?? null, running: write.running, status });
+  const toggle = (panel: "commit" | "merge") => setOpen((current) => (current === panel ? null : panel));
+  const push = () => {
+    if (status === null) return;
+    flow.push({ ...sessionPush(status), remote: null, label: pushingText(status) });
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <div className="px-2">
+        <SessionTrustNotice git={sessionGit} />
+      </div>
+      <Actions>
+        <Act primary onClick={() => toggle("commit")} disabled={blocks.commit !== null} title={blocks.commit ?? undefined} aria-expanded={open === "commit"}>
+          Commit…
+        </Act>
+        <Act onClick={() => toggle("merge")} disabled={blocks.merge !== null} title={blocks.merge ?? undefined} aria-expanded={open === "merge"}>
+          Merge into main…
+        </Act>
+        <Act onClick={push} disabled={blocks.push !== null} title={blocks.push ?? undefined}>
+          {status === null ? "Push" : pushLabel(status)}
+        </Act>
+        <Act onClick={onAskReview}>Ask the agent to review</Act>
+      </Actions>
+      <div className="px-2 space-y-1.5">
+        {open === "commit" && <SessionCommitBox onDone={() => setOpen(null)} />}
+        {open === "merge" && <SessionMergePanel onDone={() => setOpen(null)} />}
+        <PushPanel projectKey={sessionGit.projectKey} />
+        <SessionGitResult />
+      </div>
+    </div>
   );
 }
 

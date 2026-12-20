@@ -78,7 +78,9 @@ import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
 import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { useNextStep } from "./NextStepBar";
-import { nextStepActions, type NextStepAction } from "./nextStep";
+import { directGitApplies, nextStepActions, withDirectGit, type NextStepAction } from "./nextStep";
+import { SessionGitProvider } from "./git/SessionGit";
+import { usePlugin } from "../../../plugins/usePlugin";
 import { appendToMessage, quoteText, type ProjectEditorTab } from "../../../lib/contextRail";
 import ColumnResizeHandle from "../../../components/ColumnResizeHandle";
 import ContextRail from "./rail/ContextRail";
@@ -129,6 +131,7 @@ export default function SessionPanel({
   aboveComposer = null,
   engineLinks,
   onRunCommand,
+  onOpenGitArea,
 }: {
   session: SessionSummary;
   /** Every agent CLI and whether it can start, for the agent picker. */
@@ -139,6 +142,8 @@ export default function SessionPanel({
   projectDirectory: string | null;
   /** Open the session's project in the project editor, at `tab` when given. */
   onOpenProject: (tab?: ProjectEditorTab) => void;
+  /** Open the session's project in its Git area. Undefined hides the links to it. */
+  onOpenGitArea?: () => void;
   /** Open this session in its project's own Sessions area. Undefined hides
    * the button, as in a project's own area or for an unknown project. */
   onShowInProject?: () => void;
@@ -326,8 +331,17 @@ export default function SessionPanel({
     checkedSubagents.current = true;
     if (subagentsRunning.length > 0) setSidebarOpen(true);
   }, [loading, subagentsRunning.length]);
-  const nextStep = useNextStep(session.id, nextStepWanted);
-  const nextActions = nextStep && nextStepWanted && !nextStepHidden ? nextStepActions(nextStep) : null;
+  // With the Git plugin on, Commit and Merge open Automatic's own commit
+  // box and merge preview, and each git action reads the step again.
+  const directGit = usePlugin("git") && hasRail;
+  const [gitVersion, setGitVersion] = useState(0);
+  const gitChanged = useCallback(() => setGitVersion((v) => v + 1), []);
+  const nextStep = useNextStep(session.id, nextStepWanted, gitVersion);
+  const stepActions = nextStep && nextStepWanted && !nextStepHidden ? nextStepActions(nextStep) : null;
+  const nextActions =
+    stepActions && nextStep && directGit && directGitApplies(nextStep, Boolean(session.worktreeBranch))
+      ? withDirectGit(stepActions)
+      : stepActions;
 
   // New content shows only while the user is at the bottom, so reading
   // earlier text is not pulled away. The Next Step bar counts: its git read
@@ -344,6 +358,10 @@ export default function SessionPanel({
         return;
       case "archive":
         onArchive();
+        return;
+      case "commitBox":
+      case "mergePreview":
+        // The bar opens its own commit box or merge preview.
         return;
     }
   };
@@ -655,7 +673,16 @@ export default function SessionPanel({
       openSkills={() => setSkillsOpen(true)}
       onPinned={openSidebar}
     >
-      {panel}
+      <SessionGitProvider
+        enabled={directGit}
+        projectKey={session.project}
+        sessionId={session.id}
+        turnActive={turnRunning}
+        openGitArea={onOpenGitArea}
+        onChanged={gitChanged}
+      >
+        {panel}
+      </SessionGitProvider>
     </RailProvider>
   );
 }

@@ -55,8 +55,23 @@ export interface NextStepSend {
   choices?: NextStepSend[];
 }
 
+/**
+ * A button that opens Automatic's own commit box or merge preview, while
+ * the Git plugin is on. `ask` is the message the button sends otherwise,
+ * offered there as "Ask the agent instead".
+ */
+export interface NextStepGit {
+  id: string;
+  label: string;
+  kind: "commitBox" | "mergePreview";
+  ask: NextStepSend;
+  /** Other ways to do the same step, each sent to the agent, in a menu beside the button. */
+  choices?: NextStepSend[];
+}
+
 export type NextStepAction =
   | NextStepSend
+  | NextStepGit
   /** Archives the chat. */
   | { id: string; label: string; kind: "archive" };
 
@@ -397,4 +412,39 @@ export function nextStepSummary(step: NextStep, sessionFolder: string): NextStep
   if (step.branch) parts.push(step.head ? `${step.head} on ${step.branch}` : step.branch);
   if (step.inWorktree) parts.push(`worktree ${displayFolder(step.folder, sessionFolder)}`);
   return { files: null, text: parts.join(" · ") };
+}
+
+/**
+ * Whether the session's direct git actions act on the folder `step` was
+ * read in. They act on the worktree Automatic made for the session, else
+ * the project folder. A worktree the agent made itself is neither, so its
+ * buttons keep sending messages.
+ */
+export function directGitApplies(step: NextStep, sessionHasWorktree: boolean): boolean {
+  return step.inWorktree === sessionHasWorktree;
+}
+
+/** The primary step a direct button replaces: what it sends, and the rest of its menu. */
+function splitPrimary(action: NextStepSend): { ask: NextStepSend; choices: NextStepSend[] | undefined } {
+  const ask = action.choices?.find((c) => c.id === action.id) ?? { ...action, choices: undefined };
+  const rest = (action.choices ?? []).filter((c) => c.id !== action.id);
+  return { ask, choices: rest.length > 0 ? rest : undefined };
+}
+
+/**
+ * `actions` with the Commit and Merge buttons opening Automatic's own
+ * commit box and merge preview, for the Git plugin. Their other choices
+ * stay in the menu and still go to the agent. Every other button is
+ * unchanged, so each state keeps one primary button.
+ */
+export function withDirectGit(actions: NextStepActions): NextStepActions {
+  return {
+    ...actions,
+    actions: actions.actions.map((action): NextStepAction => {
+      if (action.kind !== "send") return action;
+      if (action.id === "commit") return { id: action.id, label: action.label, kind: "commitBox", ...splitPrimary(action) };
+      if (action.id === "merge") return { id: action.id, label: action.label, kind: "mergePreview", ...splitPrimary(action) };
+      return action;
+    }),
+  };
 }

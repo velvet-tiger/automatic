@@ -73,18 +73,22 @@ export function useGitWrite(): GitWrite {
 }
 
 /**
- * Provides git actions for `project`. `canWrite` comes from the folder's
- * trust; the engine checks trust again on every action. `onChanged` runs
- * after every action, so the area reads the repository again.
+ * Provides git actions for `project`, or with `session` for that agent
+ * session's checkout. `canWrite` comes from the folder's trust; the engine
+ * checks trust again on every action. `onChanged` runs after every action,
+ * so the area reads the repository again.
  */
 export function GitWriteProvider({
   project,
+  session,
   canWrite,
   dirty = false,
   onChanged,
   children,
 }: {
   project: string;
+  /** The agent session whose checkout the actions run in. Every command run through this provider must take it. */
+  session?: string;
   canWrite: boolean;
   /** See {@link GitWrite.dirty}. */
   dirty?: boolean;
@@ -129,7 +133,8 @@ export function GitWriteProvider({
       setError(null);
       setNoticeState(null);
       try {
-        const value = parse(await invoke<unknown>(command, { project, ...args }));
+        const target = session === undefined ? { project } : { project, session };
+        const value = parse(await invoke<unknown>(command, { ...target, ...args }));
         return { ok: true, value };
       } catch (e) {
         const message = errorText(e);
@@ -144,7 +149,7 @@ export function GitWriteProvider({
         onChanged();
       }
     },
-    [canWrite, project, onChanged],
+    [canWrite, project, session, onChanged],
   );
 
   const cancel = useCallback(() => {

@@ -10,9 +10,26 @@ import { displayKey, localRemotesText, trustSummary } from "./writeLogic";
  * The notice above a folder that is not trusted for git actions, or whose
  * git settings changed since it was. "Review and trust" lists what git
  * would run and, when the folder is new, its agent settings too, then
- * records trust. `onTrusted` reads the trust again.
+ * records trust. `onTrusted` reads the trust again. With `session`, the
+ * folder is that agent session's checkout, and `area` names where the
+ * notice shows.
  */
-export function TrustNotice({ project, trust, onTrusted }: { project: string; trust: GitTrustState; onTrusted: () => void }) {
+export function TrustNotice({
+  project,
+  session,
+  trust,
+  onTrusted,
+  area = "the Git area",
+  className = "mx-4 mt-3",
+}: {
+  project: string;
+  session?: string;
+  trust: GitTrustState;
+  onTrusted: () => void;
+  area?: string;
+  /** Spacing around the notice. */
+  className?: string;
+}) {
   const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -23,6 +40,7 @@ export function TrustNotice({ project, trust, onTrusted }: { project: string; tr
     try {
       await invoke("git_trust_folder", {
         project,
+        ...(session === undefined ? {} : { session }),
         settingsFingerprint: trust.folder.trusted ? null : trust.folder.fingerprint,
         gitFingerprint: trust.git.fingerprint,
       });
@@ -36,7 +54,7 @@ export function TrustNotice({ project, trust, onTrusted }: { project: string; tr
   };
 
   return (
-    <div role="region" aria-label="Folder trust" className="mx-4 mt-3 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base">
+    <div role="region" aria-label="Folder trust" className={`${className} rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base`}>
       <div className="flex items-start gap-2 flex-wrap">
         <ShieldAlert size={14} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
         <p className="flex-1 min-w-[240px] leading-relaxed">
@@ -44,8 +62,8 @@ export function TrustNotice({ project, trust, onTrusted }: { project: string; tr
             {trust.checkChanged
               ? "Automatic now checks more git settings. Review and trust this folder again."
               : trust.changed
-                ? "This repository's git settings or hooks changed since you trusted it, so the Git area is read-only."
-                : "This folder is not trusted, so the Git area is read-only."}
+                ? `This repository's git settings or hooks changed since you trusted it, so ${area} is read-only.`
+                : `This folder is not trusted, so ${area} is read-only.`}
           </b>{" "}
           Trusting it lets Automatic run git here the way your terminal does, with your own git settings and this repository's hooks and settings
           {trust.git.submodules > 0 ? ", and its submodules' too" : ""}.{" "}

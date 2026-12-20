@@ -511,6 +511,8 @@ pub fn run() {
             git_operation,
             git_integrate_preview,
             git_merge_branch,
+            git_session_merge_preview,
+            git_session_merge,
             git_rebase_branch,
             git_cherry_pick,
             git_revert,

@@ -818,3 +818,18 @@ export function parseGitProgress(value: unknown, project: string): GitProgress |
   const percent = typeof value.percent === "number" && value.percent >= 0 && value.percent <= 100 ? Math.round(value.percent) : null;
   return { phase: value.phase, percent };
 }
+
+/** "Merge to main" from an agent session: the folder it runs in, and what it would do. */
+export interface SessionMergePreview {
+  /** The folder the main branch is checked out in. */
+  folder: string;
+  preview: IntegratePreview;
+}
+
+/** `git_session_merge_preview`'s reply. */
+export function parseSessionMergePreview(value: unknown): SessionMergePreview {
+  const v = record(value, "merge preview");
+  const preview = parseIntegratePreview(v.preview);
+  if (preview === null) throw new Error("The git reply has no merge preview.");
+  return { folder: text(v.folder, "folder"), preview };
+}

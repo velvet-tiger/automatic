@@ -66,6 +66,7 @@ pub mod registry;
 pub mod restart;
 pub mod retry;
 pub mod session;
+pub mod session_git;
 pub mod setup;
 pub mod transcript;
 pub mod trust;

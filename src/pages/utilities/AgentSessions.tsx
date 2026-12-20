@@ -49,14 +49,18 @@ import type { EngineLinks } from "./agent-sessions/EngineMessageCard";
  * session's Context Rail. `onShowInProject` opens the open session in its
  * project's own Sessions area. Views that show more than one project pass
  * it; the button shows only for a session whose project is known.
+ * `onOpenGit` opens the open session's project in its Git area, from the
+ * session's git actions while the Git plugin is on.
  */
 export default function AgentSessions({
   onOpenSettings,
   onShowInProject,
+  onOpenGit,
   newSessionBlocked = null,
 }: {
   onOpenSettings: (projectKey: string, tab?: ProjectEditorTab) => void;
   onShowInProject?: (project: string) => void;
+  onOpenGit?: (projectKey: string) => void;
   newSessionBlocked?: string | null;
 }) {
   const {
@@ -127,6 +131,7 @@ export default function AgentSessions({
       projectName={projectName(openSession.project)}
       projectDirectory={projectDirectory(openSession.project)}
       onOpenProject={(tab) => onOpenSettings(openSession.project, tab)}
+      onOpenGitArea={onOpenGit ? () => onOpenGit(openSession.project) : undefined}
       onShowInProject={showInProject}
       view={feed.view}
       loading={!feed.loaded}
