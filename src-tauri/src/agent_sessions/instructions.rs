@@ -68,8 +68,9 @@ worktree, say so.";
 
 /// The end of the window block, true for every session in the window.
 const WINDOW_TAIL: &str = "\
-- Name files by their path relative to the session folder. The chat shows those paths as \
-clickable chips.
+- Name every file by its full path from the session folder, such as `src/pages/Home.tsx`, \
+never by its bare name such as `Home.tsx`. This applies in plans and lists too. The chat shows \
+those paths as clickable chips.
 - A message the user sends while you work changes the current task. It is not a separate task \
 in a queue.
 - When the user needs to run a command, give it in its own ```bash block on one line, in plain \
