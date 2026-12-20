@@ -83,6 +83,7 @@ import { directGitApplies, nextStepActions, withDirectGit, type NextStepAction }
 import { renderSessionCodeBlock } from "./git/GitTaskCard";
 import { SessionGitProvider } from "./git/SessionGit";
 import { usePlugin } from "../../../plugins/usePlugin";
+import { requestOpenPull } from "../../../plugins/github-prs/openPull";
 import { appendToMessage, quoteText, type ProjectEditorTab } from "../../../lib/contextRail";
 import ColumnResizeHandle from "../../../components/ColumnResizeHandle";
 import ContextRail from "./rail/ContextRail";
@@ -934,6 +935,9 @@ function sameEntryProps(before: EntryProps, after: EntryProps): boolean {
 const Entry = memo(EntryView, sameEntryProps);
 
 function EntryView({ entry, engineLinks, onRunCommand, renderDetail, waiting }: EntryProps) {
+  // With the Pull Requests plugin on, a github.com pull request link in a
+  // reply opens Automatic's Pull Requests page instead of the browser.
+  const pullsEnabled = usePlugin("github_prs");
   switch (entry.kind) {
     case "user":
       return <UserBubble text={entry.text} attachments={entry.attachments} />;
@@ -954,6 +958,7 @@ function EntryView({ entry, engineLinks, onRunCommand, renderDetail, waiting }: 
             codeBlockActions
             onRunCommand={onRunCommand}
             renderCodeBlock={renderSessionCodeBlock}
+            onOpenPullRequest={pullsEnabled ? requestOpenPull : undefined}
           />
         </div>
       );

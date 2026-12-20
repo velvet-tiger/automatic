@@ -67,6 +67,7 @@ import PullRequests from "./plugins/github-prs/PullRequests";
 import { InboxPoller } from "./plugins/github-prs/useInboxPoller";
 import { InboxTaskLog } from "./plugins/github-prs/InboxTaskLog";
 import { clearInbox } from "./plugins/github-prs/inboxStore";
+import { onOpenPullRequested } from "./plugins/github-prs/openPull";
 import { usePlugin, usePluginState } from "./plugins/usePlugin";
 import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail, GitPullRequest } from "lucide-react";
 import { flag } from "./lib/flags";
@@ -511,6 +512,10 @@ function App() {
     setActiveSection(section);
     setActiveTab(tabId);
   }, [reopenProjectOnEntry]);
+
+  // A pull request link in a session's chat opens the Pull Requests page,
+  // which takes the request when it mounts.
+  useEffect(() => onOpenPullRequested(() => setActiveTabWithSection("github-prs")), [setActiveTabWithSection]);
 
   /** Opens the Agent Map. Undefined while the map is off, so no Map button shows. */
   const showScopeMap = agentMapEnabled === true ? () => setActiveTabWithSection(ALL_MAP_TAB) : undefined;

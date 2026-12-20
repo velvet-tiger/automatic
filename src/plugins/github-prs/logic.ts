@@ -311,3 +311,28 @@ export function shortAge(iso: string, now: Date = new Date()): string {
   if (hours < 48) return `${hours}h`;
   return `${Math.round(hours / 24)}d`;
 }
+
+/** A GitHub owner or repository name: letters, digits, `.`, `-` and `_`. */
+const REPO_PART = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * The pull request a github.com URL points at, such as
+ * `https://github.com/acme/app/pull/135` or its `/files` tab, as
+ * `{ repo: "acme/app", number: 135 }`. Null for any other URL, including
+ * other hosts, `http:`, and URLs with a user name or port, so a link that
+ * only looks like GitHub never opens the Pull Requests page.
+ */
+export function parsePullUrl(url: string): { repo: string; number: number } | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" || parsed.hostname !== "github.com") return null;
+  if (parsed.port !== "" || parsed.username !== "" || parsed.password !== "") return null;
+  const [owner, name, kind, num] = parsed.pathname.split("/").slice(1);
+  if (!owner || !name || kind !== "pull" || !num) return null;
+  if (!REPO_PART.test(owner) || !REPO_PART.test(name) || !/^[1-9][0-9]{0,9}$/.test(num)) return null;
+  return { repo: `${owner}/${name}`, number: Number(num) };
+}

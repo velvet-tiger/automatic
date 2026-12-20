@@ -23,6 +23,7 @@ import {
   type PullScope,
 } from "./logic";
 import { clearInbox, refreshInbox, useInboxState, usePullRequestsViewOpen } from "./inboxStore";
+import { usePullRequestedToOpen } from "./openPull";
 import PullDetailPane from "./PullDetailPane";
 import { pullFingerprint } from "./pullPageStore";
 import {
@@ -59,6 +60,10 @@ const DECISION_LABEL: Record<ReviewDecision, string | null> = {
  * place of the list while the scope's projects are unread, or could not be
  * read.
  *
+ * The page with no scope also opens the pull requests other screens ask
+ * for (see `requestOpenPull`), such as a link in a session's chat. These
+ * may be outside the list.
+ *
  * The list comes from the shared inbox store. Opening the page shows the
  * last stored list at once, as the account that fetched it, while the
  * sign-in is checked behind it. It loads a list only when none is stored.
@@ -90,6 +95,15 @@ export default function PullRequests({
   if (shownScopeId !== currentScopeId) {
     setShownScopeId(currentScopeId);
     setSelected(null);
+  }
+
+  // Only the unscoped page takes requests: a scoped page could hide the
+  // pull request's repository.
+  const requested = usePullRequestedToOpen(scope === undefined);
+  const [shownRequest, setShownRequest] = useState<typeof requested>(null);
+  if (requested !== shownRequest) {
+    setShownRequest(requested);
+    if (requested !== null) setSelected({ repo: requested.repo, number: requested.number });
   }
 
   // A sign-in check that failed without GitHub rejecting the token, such
