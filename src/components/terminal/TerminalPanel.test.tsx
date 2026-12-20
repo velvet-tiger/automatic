@@ -8,7 +8,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { listen } from "@tauri-apps/api/event";
 import { TerminalProvider, useTerminal } from "./TerminalContext";
-import TerminalPanel, { TerminalToggleButton, useTerminalShortcut } from "./TerminalPanel";
+import TerminalPanel, { COLLAPSED_HEIGHT, TerminalToggleButton, useTerminalShortcut } from "./TerminalPanel";
 
 /** What each stand-in view's sink received, as [terminal id, data]. */
 const sinkWrites = vi.hoisted(() => [] as [string, string][]);
@@ -96,6 +96,13 @@ function panel(): HTMLElement {
   if (!section) throw new Error("the terminal panel is not rendered");
   return section;
 }
+/** Hidden with tabs left: only the tab bar shows, and it stays usable. */
+function expectCollapsed(): void {
+  expect(panel()).toHaveAttribute("aria-hidden", "false");
+  expect(panel().style.height).toBe(`${COLLAPSED_HEIGHT}px`);
+  expect(screen.getByRole("button", { name: "Show terminal" })).toBeTruthy();
+  expect(screen.queryByRole("separator", { name: "Resize the terminal" })).toBeNull();
+}
 const calls = (command: string) => invokeMock.mock.calls.filter(([cmd]) => cmd === command);
 /** Every write into any terminal. Chat never writes; it runs commands in tabs of their own. */
 const writes = () => calls("terminal_write");
@@ -127,6 +134,7 @@ describe("TerminalPanel", () => {
   it("shows on the button with one tab in the project folder, and hides without ending the shell", async () => {
     renderPanel();
     expect(panel()).toHaveAttribute("aria-hidden", "true");
+    expect(panel().style.height).toBe("0px");
 
     fireEvent.click(screen.getByRole("button", { name: "Show terminal (Ctrl+`)" }));
     expect(panel()).toHaveAttribute("aria-hidden", "false");
@@ -135,10 +143,11 @@ describe("TerminalPanel", () => {
     expect(screen.getByRole("tab", { name: "foo" })).toHaveAttribute("aria-selected", "true");
 
     fireEvent.click(screen.getByRole("button", { name: "Hide terminal (Ctrl+`)" }));
-    expect(panel()).toHaveAttribute("aria-hidden", "true");
+    expectCollapsed();
 
     fireEvent.click(screen.getByRole("button", { name: "Show terminal (Ctrl+`)" }));
     expect(panel()).toHaveAttribute("aria-hidden", "false");
+    expect(panel().style.height).not.toBe(`${COLLAPSED_HEIGHT}px`);
     expect(calls("terminal_open")).toHaveLength(1);
     expect(calls("terminal_close")).toHaveLength(0);
   });
@@ -197,7 +206,60 @@ describe("TerminalPanel", () => {
     await screen.findByTestId("view-term-1");
 
     fireEvent.keyDown(window, { key: "`", code: "Backquote", ctrlKey: true });
+    expectCollapsed();
+  });
+
+  it("opens again from the collapsed bar's chevron", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Show terminal (Ctrl+`)" }));
+    await screen.findByTestId("view-term-1");
+    fireEvent.click(screen.getByRole("button", { name: "Hide terminal" }));
+    expectCollapsed();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show terminal" }));
+    expect(screen.getByRole("button", { name: "Hide terminal" })).toBeTruthy();
+    expect(panel().style.height).not.toBe(`${COLLAPSED_HEIGHT}px`);
+    expect(calls("terminal_open")).toHaveLength(1);
+  });
+
+  it("opens on the clicked tab from the collapsed bar, and focuses it", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Show terminal (Ctrl+`)" }));
+    await screen.findByTestId("view-term-1");
+    fireEvent.click(screen.getByRole("button", { name: "bang" }));
+    await screen.findByTestId("view-term-2");
+    fireEvent.click(screen.getByRole("button", { name: "Hide terminal" }));
+    expectCollapsed();
+
+    fireEvent.click(screen.getByRole("tab", { name: "foo" }));
+    expect(screen.getByRole("button", { name: "Hide terminal" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "foo" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("view-term-1")).toHaveAttribute("data-focus", "requested");
+    expect(screen.getByTestId("view-term-2")).toHaveAttribute("data-focus", "none");
+  });
+
+  it("opens with a new tab from the collapsed bar's +", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Show terminal (Ctrl+`)" }));
+    await screen.findByTestId("view-term-1");
+    fireEvent.click(screen.getByRole("button", { name: "Hide terminal" }));
+    expectCollapsed();
+
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    expect(screen.getByRole("button", { name: "Hide terminal" })).toBeTruthy();
+    expect(await screen.findByTestId("view-term-2")).toHaveAttribute("data-focus", "requested");
+  });
+
+  it("hides fully when the last tab closes from the collapsed bar", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Show terminal (Ctrl+`)" }));
+    await screen.findByTestId("view-term-1");
+    fireEvent.click(screen.getByRole("button", { name: "Hide terminal" }));
+    expectCollapsed();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close foo" }));
     expect(panel()).toHaveAttribute("aria-hidden", "true");
+    expect(panel().style.height).toBe("0px");
   });
 
   it("ends the shell when its tab closes, and hides with the last tab", async () => {
