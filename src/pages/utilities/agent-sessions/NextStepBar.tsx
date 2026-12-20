@@ -210,7 +210,10 @@ export default function NextStepBar({
   const open = opened !== null && actions.actions.some((a) => a.kind === opened.kind) ? opened : null;
   const run = (action: NextStepAction) => {
     if (action.kind === "commitBox" || action.kind === "mergePreview") {
-      setOpened((current) => (current?.kind === action.kind ? null : action));
+      const closing = open?.kind === action.kind;
+      setOpened(closing ? null : action);
+      // The panel opens below the bar, so the chat is told to bring it into view.
+      if (!closing) onRun(action);
       return;
     }
     onRun(action);

@@ -271,6 +271,39 @@ describe("Next Step bar with the Git plugin on", () => {
     expect(await screen.findByText("Merged into main.")).toBeInTheDocument();
   });
 
+  it("scrolls the chat down to the merge preview it opens, after the user scrolled up", async () => {
+    await backend(true, { agent_session_next_step: unmerged, git_session_merge_preview: mergePreview() });
+    const scrollTo = vi.fn();
+    const original = HTMLElement.prototype.scrollTo;
+    HTMLElement.prototype.scrollTo = scrollTo;
+    try {
+      renderPanel();
+      const merge = await screen.findByRole("button", { name: "Merge to main" });
+      // The user scrolls up to read earlier text.
+      const conversation = merge.closest(".overflow-y-auto");
+      if (!(conversation instanceof HTMLElement)) throw new Error("no conversation scroller");
+      conversation.scrollTop = 100;
+      fireEvent.wheel(conversation, { deltaY: -50 });
+      expect(screen.getByRole("button", { name: "Jump to latest" })).toBeInTheDocument();
+      scrollTo.mockClear();
+
+      fireEvent.click(merge);
+      expect(await screen.findByRole("region", { name: "Merge to main" })).toBeInTheDocument();
+      expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" }));
+      expect(screen.queryByRole("button", { name: "Jump to latest" })).not.toBeInTheDocument();
+
+      // Closing the preview is not a request to see anything.
+      conversation.scrollTop = 100;
+      fireEvent.wheel(conversation, { deltaY: -50 });
+      scrollTo.mockClear();
+      fireEvent.click(merge);
+      expect(screen.queryByRole("region", { name: "Merge to main" })).not.toBeInTheDocument();
+      expect(scrollTo).not.toHaveBeenCalled();
+    } finally {
+      HTMLElement.prototype.scrollTo = original;
+    }
+  });
+
   it("merges with the main checkout's trust while the session's own folder is not trusted", async () => {
     await backend(true, {
       agent_session_next_step: unmerged,
