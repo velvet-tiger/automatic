@@ -38,8 +38,12 @@ export interface SessionGit {
   openGitArea: (() => void) | null;
 }
 
-/** The places a session's git action can start. */
-export type SessionGitOrigin = "bar" | "rail";
+/**
+ * The places a session's git action can start: the Next Step bar, the
+ * rail, or one git card in the chat, named by its own id so its result
+ * shows on that card only.
+ */
+export type SessionGitOrigin = "bar" | "rail" | `chat:${string}`;
 
 const SessionGitContext = createContext<SessionGit | null>(null);
 

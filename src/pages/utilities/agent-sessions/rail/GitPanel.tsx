@@ -1,12 +1,7 @@
-import { useState } from "react";
 import { reviewChangesInstruction } from "../../../../lib/contextRail";
-import { PushFlowProvider, PushPanel, usePushFlow } from "../../../workspace/projects/git/NetworkActions";
-import { useGitWrite } from "../../../workspace/projects/git/useGitWrite";
-import { pushingText, pushLabel } from "../../../workspace/projects/git/writeLogic";
-import { useOptionalSessionGit, type SessionGit } from "../git/SessionGit";
-import { readValue } from "../../../workspace/projects/git/useGitRead";
-import { SessionCommitBox, SessionGitResult, SessionMergePanel, SessionTrustNotice, useSessionMergePreview } from "../git/SessionGitPanels";
-import { mergeBlockText, mergePreviewWanted, onMainBlock, railGitBlocks, sessionPush } from "../git/sessionGitLogic";
+import { PushFlowProvider } from "../../../workspace/projects/git/NetworkActions";
+import { useOptionalSessionGit } from "../git/SessionGit";
+import { SessionGitActions } from "../git/SessionGitActions";
 import { useRail } from "./RailContext";
 import { Act, Actions, Item, List, Muted, Note, Sub } from "./ui";
 
@@ -51,7 +46,7 @@ export function GitPanel({ onDone }: { onDone?: () => void }) {
             </Actions>
           ) : (
             <PushFlowProvider>
-              <GitActions sessionGit={sessionGit} onAskReview={askReview} />
+              <SessionGitActions git={sessionGit} origin="rail" extra={<Act onClick={askReview}>Ask the agent to review</Act>} />
             </PushFlowProvider>
           )}
           {git.activity.commits.length > 0 && (
@@ -81,62 +76,6 @@ export function GitPanel({ onDone }: { onDone?: () => void }) {
         </Actions>
       )}
     </>
-  );
-}
-
-/**
- * Commit…, Merge into main…, Push and "Ask the agent to review", for the
- * Git plugin. Each git button is off, with the reason as its tooltip,
- * while the folder is not trusted, while a git action runs, or when it has
- * nothing to do. Commit and Merge open the same boxes as the Next Step bar.
- */
-function GitActions({ sessionGit, onAskReview }: { sessionGit: SessionGit; onAskReview: () => void }) {
-  const write = useGitWrite();
-  const flow = usePushFlow();
-  const [open, setOpen] = useState<"commit" | "merge" | null>(null);
-  const status = sessionGit.status;
-  // The preview runs merge-tree, so it is read ahead only for a session
-  // branch that is not main; otherwise the merge panel reads it on open.
-  const branch = status?.branch ?? null;
-  const known = mergePreviewWanted(branch, sessionGit.mainBranch);
-  const mergeRead = useSessionMergePreview(sessionGit, known);
-  const merge = known ? readValue(mergeRead) : null;
-  const mergeBlock = known
-    ? mergeBlockText(merge?.preview ?? null, mergeRead.status === "failed" ? mergeRead.error : null)
-    : onMainBlock(branch, sessionGit.mainBranch);
-  const main = merge?.preview.current ?? sessionGit.mainBranch ?? "main";
-  const blocks = railGitBlocks({ trusted: sessionGit.trust?.trusted ?? null, running: write.running, status, mergeBlock });
-  const toggle = (panel: "commit" | "merge") => setOpen((current) => (current === panel ? null : panel));
-  const push = () => {
-    if (status === null) return;
-    sessionGit.claim("rail");
-    flow.push({ ...sessionPush(status), remote: null, label: pushingText(status) });
-  };
-
-  return (
-    <div className="space-y-1.5">
-      <div className="px-2">
-        <SessionTrustNotice git={sessionGit} />
-      </div>
-      <Actions>
-        <Act primary onClick={() => toggle("commit")} disabled={blocks.commit !== null} title={blocks.commit ?? undefined} aria-expanded={open === "commit"}>
-          Commit…
-        </Act>
-        <Act onClick={() => toggle("merge")} disabled={blocks.merge !== null} title={blocks.merge ?? undefined} aria-expanded={open === "merge"}>
-          Merge into {main}…
-        </Act>
-        <Act onClick={push} disabled={blocks.push !== null} title={blocks.push ?? undefined}>
-          {status === null ? "Push" : pushLabel(status)}
-        </Act>
-        <Act onClick={onAskReview}>Ask the agent to review</Act>
-      </Actions>
-      <div className="px-2 space-y-1.5">
-        {open === "commit" && <SessionCommitBox origin="rail" onDone={() => setOpen(null)} />}
-        {open === "merge" && <SessionMergePanel origin="rail" onDone={() => setOpen(null)} />}
-        <PushPanel projectKey={sessionGit.projectKey} session={sessionGit.sessionId} className="" />
-        <SessionGitResult origin="rail" />
-      </div>
-    </div>
   );
 }
 

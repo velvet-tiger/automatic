@@ -2,7 +2,18 @@ import { describe, expect, it } from "vitest";
 import { parseGitStatus, type GitStatus } from "../../../workspace/projects/git/gitTypes";
 import { statusReply } from "../../../workspace/projects/git/fixtures";
 import { directGitApplies, nextStepActions, withDirectGit, type NextStep } from "../nextStep";
-import { commitFiles, mergeBlockText, mergePreviewWanted, onMainBlock, railGitBlocks, sessionFilesToStage, sessionPush } from "./sessionGitLogic";
+import {
+  commitFiles,
+  gitTaskMarker,
+  mergeBlockText,
+  mergePreviewWanted,
+  onMainBlock,
+  parsePushCommand,
+  pushMatchesSession,
+  railGitBlocks,
+  sessionFilesToStage,
+  sessionPush,
+} from "./sessionGitLogic";
 
 function status(over: Record<string, unknown> = {}): GitStatus {
   const parsed = parseGitStatus(statusReply(over));
@@ -145,5 +156,74 @@ describe("mergePreviewWanted", () => {
     expect(onMainBlock("main", "main")).toBe("This session works on main itself, so there is nothing to merge.");
     expect(onMainBlock("session/s1", "main")).toBeNull();
     expect(onMainBlock("session/s1", null)).toBeNull();
+  });
+});
+
+describe("gitTaskMarker", () => {
+  it("reads one known word from an automatic-git block", () => {
+    expect(gitTaskMarker("automatic-git", "push\n")).toBe("push");
+    expect(gitTaskMarker("Automatic-Git", " Commit ")).toBe("commit");
+    expect(gitTaskMarker("automatic-git", "merge")).toBe("merge");
+  });
+
+  it("ignores other languages, other words and extra text", () => {
+    expect(gitTaskMarker("bash", "push")).toBeNull();
+    expect(gitTaskMarker("automatic-git", "rebase")).toBeNull();
+    expect(gitTaskMarker("automatic-git", "push\ncommit")).toBeNull();
+    expect(gitTaskMarker("automatic-git", "")).toBeNull();
+  });
+});
+
+describe("parsePushCommand", () => {
+  it("reads a plain push with an optional remote, branch and tracking flag", () => {
+    expect(parsePushCommand("git push")).toEqual({ remote: null, branch: null });
+    expect(parsePushCommand("git push origin dev")).toEqual({ remote: "origin", branch: "dev" });
+    expect(parsePushCommand("  git push -u origin HEAD ")).toEqual({ remote: "origin", branch: "HEAD" });
+    expect(parsePushCommand("git push --set-upstream origin")).toEqual({ remote: "origin", branch: null });
+  });
+
+  it("refuses anything the card cannot run exactly", () => {
+    for (const command of [
+      "git push --force origin dev",
+      "git push -f",
+      "git push --force-with-lease",
+      "git push --tags",
+      "git push origin dev:main",
+      "git push origin a b",
+      "git push origin dev && echo done",
+      "git push origin $(git branch --show-current)",
+      "git push 'origin' dev",
+      "git pull",
+      "git commit -m x",
+      "sudo git push",
+      "git push origin dev\ngit push",
+    ]) {
+      expect(parsePushCommand(command), command).toBeNull();
+    }
+  });
+});
+
+describe("pushMatchesSession", () => {
+  const onDev = status({ branch: "dev", upstream: "origin/dev" });
+
+  it("matches the session's branch on the remote its Push uses", () => {
+    expect(pushMatchesSession({ remote: "origin", branch: "dev" }, onDev)).toBe(true);
+    expect(pushMatchesSession({ remote: null, branch: null }, onDev)).toBe(true);
+    expect(pushMatchesSession({ remote: "origin", branch: "HEAD" }, onDev)).toBe(true);
+  });
+
+  it("matches a first push that will start tracking", () => {
+    expect(pushMatchesSession({ remote: "origin", branch: "dev" }, status({ branch: "dev", upstream: null }))).toBe(true);
+  });
+
+  it("does not match another branch, another remote, or an unknown remote", () => {
+    expect(pushMatchesSession({ remote: "origin", branch: "main" }, onDev)).toBe(false);
+    expect(pushMatchesSession({ remote: "fork", branch: "dev" }, onDev)).toBe(false);
+    expect(pushMatchesSession({ remote: "origin", branch: "dev" }, status({ branch: "dev", pushRemote: null }))).toBe(false);
+  });
+
+  it("does not match a detached HEAD or an upstream with another name", () => {
+    expect(pushMatchesSession({ remote: null, branch: null }, status({ branch: null }))).toBe(false);
+    expect(pushMatchesSession({ remote: null, branch: null }, status({ branch: "dev", upstream: "origin/main", upstreamSameName: false }))).toBe(false);
   });
 });

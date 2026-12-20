@@ -26,34 +26,50 @@ import { runnableBlockCommand } from "../lib/terminal";
  * `runnableBlockCommand`). It receives the block's one-line command,
  * cleaned and without `console` prompts (see `shellBlockCommand`), and
  * returns why it refused the command, or null once it ran or the user
- * cancelled.
+ * cancelled. `renderCodeBlock`, with `codeBlockActions`, may draw a fenced
+ * block its own way (see {@link CodeBlockRenderer}).
  */
 export function MarkdownPreview({
   content,
   className,
   codeBlockActions = false,
   onRunCommand,
+  renderCodeBlock,
 }: {
   content: string;
   className?: string;
   codeBlockActions?: boolean;
   onRunCommand?: (command: string) => Promise<string | null>;
+  renderCodeBlock?: CodeBlockRenderer;
 }) {
   return (
     <div className={className ?? "px-6 py-5"}>
       <RunCommandContext.Provider value={onRunCommand ?? null}>
-        <Markdown
-          remarkPlugins={REMARK_PLUGINS}
-          remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
-          urlTransform={transformUrl}
-          components={codeBlockActions ? COMPONENTS_WITH_ACTIONS : COMPONENTS}
-        >
-          {content}
-        </Markdown>
+        <CodeBlockRendererContext.Provider value={renderCodeBlock ?? null}>
+          <Markdown
+            remarkPlugins={REMARK_PLUGINS}
+            remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
+            urlTransform={transformUrl}
+            components={codeBlockActions ? COMPONENTS_WITH_ACTIONS : COMPONENTS}
+          >
+            {content}
+          </Markdown>
+        </CodeBlockRendererContext.Provider>
       </RunCommandContext.Provider>
     </div>
   );
 }
+
+/**
+ * Draws one fenced block, given its language, its text, and the block
+ * the preview would draw otherwise. Return `fallback` to keep that block.
+ * It is called while rendering, so it should return an element and keep
+ * any hooks inside that element's component.
+ */
+export type CodeBlockRenderer = (block: { lang: string; code: string }, fallback: React.ReactNode) => React.ReactNode;
+
+/** The custom block renderer for the blocks of one preview. The components are shared, so it travels by context. */
+const CodeBlockRendererContext = createContext<CodeBlockRenderer | null>(null);
 
 /** The Run button's handler for the blocks of one preview. The components are shared, so it travels by context. */
 const RunCommandContext = createContext<((command: string) => Promise<string | null>) | null>(null);
@@ -118,7 +134,9 @@ function PlainCodeBlock({ node }: PreProps) {
 
 function ActionCodeBlock({ node }: PreProps) {
   const { lang, code } = fencedCode(node);
-  return <CodeBlock lang={lang} code={code} />;
+  const render = useContext(CodeBlockRendererContext);
+  const block = <CodeBlock lang={lang} code={code} />;
+  return render === null ? block : render({ lang, code }, block);
 }
 
 /**
