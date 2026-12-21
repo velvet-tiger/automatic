@@ -38,6 +38,7 @@ use crate::core::git_ops::write::progress::{ProgressSink, ProgressUpdate};
 use crate::core::git_ops::write::remotes::RemoteChange;
 use crate::core::git_ops::write::{CancelFlag, WriteRepo};
 use crate::core::git_ops::GitRepo;
+use crate::agent_sessions::events::SessionGitAction;
 use crate::agent_sessions::session_git::{self, GitCheckout};
 use crate::agent_sessions::transcript::TranscriptStore;
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
@@ -416,7 +417,7 @@ pub async fn git_commit(app: tauri::AppHandle, project: String, session: Option<
     let Some(session) = session else {
         return write_repo(project, move |w| w.commit(&message, amend)).await;
     };
-    let (result, branch) = write_at(project, Some(session.clone()), move |w| {
+    let made = write_at(project, Some(session.clone()), move |w| {
         let result = w.commit(&message, amend)?;
         // The commit is made, so a branch that cannot be read only leaves
         // it out of the chat's record.
@@ -426,10 +427,19 @@ pub async fn git_commit(app: tauri::AppHandle, project: String, session: Option<
         });
         Ok((result, branch))
     })
-    .await?;
-    let event = session_git::committed_event(branch, &result.hash, amend);
-    super::agent_sessions::record_in_session(&app, &session, event).await;
-    Ok(result)
+    .await;
+    match made {
+        Ok((result, branch)) => {
+            let event = session_git::committed_event(branch, &result.hash, amend);
+            super::agent_sessions::record_in_session(&app, &session, event).await;
+            Ok(result)
+        }
+        Err(e) => {
+            let action = if amend { SessionGitAction::Amend } else { SessionGitAction::Commit };
+            super::agent_sessions::record_in_session(&app, &session, session_git::failed_event(action, &e)).await;
+            Err(e)
+        }
+    }
 }
 
 /// What "Change the last commit" would change. `None` inside when there is
@@ -615,7 +625,8 @@ pub async fn git_pull(app: tauri::AppHandle, project: String, mode: Option<Strin
 /// Push `branch` (the current one when `None`) to `remote` (its upstream
 /// or the default when `None`). `track` sets the upstream. `expected`
 /// replaces the remote branch only while it is at that commit, after a
-/// rejected push named it. With `session`, from the session's checkout.
+/// rejected push named it. With `session`, from the session's checkout,
+/// and the session's chat records the push, its refusal or its error.
 #[tauri::command]
 pub async fn git_push(
     app: tauri::AppHandle,
@@ -632,8 +643,18 @@ pub async fn git_push(
         track,
         expected,
     };
-    let progress = progress_for(app, &project);
-    write_at(project, session, move |w| push_branch(w, &request, &progress)).await
+    let progress = progress_for(app.clone(), &project);
+    let pushed = write_at(project, session.clone(), move |w| push_branch(w, &request, &progress)).await;
+    if let Some(session) = session {
+        let event = match &pushed {
+            Ok(outcome) => session_git::pushed_event(outcome),
+            Err(e) => Some(session_git::failed_event(SessionGitAction::Push, e)),
+        };
+        if let Some(event) = event {
+            super::agent_sessions::record_in_session(&app, &session, event).await;
+        }
+    }
+    pushed
 }
 
 /// Push tag `name` alone to `remote`, or to the default remote.
@@ -880,11 +901,17 @@ pub async fn git_session_merge(
         let found = project_checkout(&project, Some(&session))?;
         session_git::session_merge(&store, &found.checkout, found.merge_hints(), &branch_head, &main_head, cancel, with_undo)
     })
-    .await?;
-    if let Some(event) = merged.event {
-        super::agent_sessions::record_in_session(&app, &id, event).await;
+    .await;
+    match merged {
+        Ok(merged) => {
+            super::agent_sessions::record_in_session(&app, &id, merged.event).await;
+            Ok(merged.outcome)
+        }
+        Err(e) => {
+            super::agent_sessions::record_in_session(&app, &id, session_git::failed_event(SessionGitAction::Merge, &e)).await;
+            Err(e)
+        }
     }
-    Ok(merged.outcome)
 }
 
 /// Keep `folder`'s git trust after a remote change the user made here,

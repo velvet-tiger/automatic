@@ -784,11 +784,28 @@ export type SessionEvent =
   /** An orchestrator sent the message that follows, or answered a question.
    * `orchestrator` is its name then. */
   | { type: "orchestratorActed"; orchestrator: string; action: OrchestratorAction; requestId?: string }
-  /** The user committed or merged the session's work from Automatic's git
-   * panels. `branch` is the branch committed on, or the session's branch
-   * that was merged; null for a commit on a detached HEAD. `into` is the
-   * branch merged into. `commit` is the commit the action left. */
-  | { type: "gitActed"; action: SessionGitAction; branch: string | null; into?: string; commit: string };
+  /** The user committed, merged or pushed the session's work from
+   * Automatic's git panels. `branch` is the branch committed on, the
+   * session's branch that was merged, or the remote branch pushed to; null
+   * for a commit on a detached HEAD. `into` is the branch merged into, or
+   * the remote pushed to. `commit` is the commit the action left; null for
+   * a push. `note` is what the user should know about the result. */
+  | { type: "gitActed"; action: SessionGitAction; branch: string | null; into?: string; commit: string | null; note?: string }
+  /** A git action from Automatic's git panels did not finish. `reason`
+   * says why; `conflicts` counts conflicted files and `error` is git's or
+   * Automatic's reason, where they apply. */
+  | {
+      type: "gitStopped";
+      action: SessionGitAction;
+      reason: GitStopReason;
+      branch?: string;
+      into?: string;
+      conflicts?: number;
+      error?: string;
+    }
+  /** Archiving removed or kept the session's worktree, and deleted or kept
+   * its branch. */
+  | { type: "worktreeCleanedUp"; branchName: string; worktree: WorktreeRemoval; branch: BranchRemoval; problem?: string };
 
 /** What archived or unarchived a session. Mirrors `ArchiveSource` in `agent_sessions/events.rs`. */
 export type ArchiveSource = "chat" | "sessionList" | "finished" | "orchestrator" | "resume";
@@ -796,8 +813,11 @@ export type ArchiveSource = "chat" | "sessionList" | "finished" | "orchestrator"
 /** Where in the window the user archives or unarchives a session. Mirrors `ArchiveFrom`. */
 export type ArchiveFrom = "chat" | "sessionList";
 
-/** A git action a `gitActed` event records. Mirrors `SessionGitAction`. */
-export type SessionGitAction = "commit" | "amend" | "merge";
+/** A git action a `gitActed` or `gitStopped` event records. Mirrors `SessionGitAction`. */
+export type SessionGitAction = "commit" | "amend" | "merge" | "push";
+
+/** Why a git action did not finish. Mirrors `GitStopReason` in `agent_sessions/events.rs`. */
+export type GitStopReason = "conflicts" | "nothingToDo" | "detached" | "rejected" | "failed";
 
 /**
  * What an orchestrator did in a session. `held` and `resumed` are its own
@@ -2531,7 +2551,7 @@ function asSentence(text: string): string {
  * What to tell the user about what archiving did with the session's worktree
  * and branch, or null when there is nothing worth saying.
  */
-export function archiveCleanupMessage(cleanup: ArchiveCleanup | null): string | null {
+export function archiveCleanupMessage(cleanup: Omit<ArchiveCleanup, "folder"> | null): string | null {
   if (cleanup === null) return null;
   const problem = cleanup.problem === null ? null : asSentence(cleanup.problem);
   const text = [worktreeSentence(cleanup.worktree), branchSentence(cleanup.branchName, cleanup.branch, cleanup.worktree), problem]
@@ -2605,6 +2625,7 @@ export type TranscriptEntry =
  */
 export type NoticeTopic =
   | "git"
+  | "gitStopped"
   | "worktree"
   | "problem"
   | "permission"
@@ -2624,20 +2645,24 @@ export interface GitNoticeDetail {
   action: SessionGitAction;
   branch: string | null;
   into: string | null;
-  /** The start of the commit's hash. */
-  hash: string;
+  /** The start of the commit's hash. Null for a push, which reports none. */
+  hash: string | null;
+  /** What the user should know about the result. Null when there is nothing to add. */
+  note: string | null;
 }
 
 /** A line Automatic adds to the chat. `text` is the whole line as plain text. */
 export type NoticeEntry =
-  | { kind: "notice"; topic: Exclude<NoticeTopic, "git">; text: string }
-  | { kind: "notice"; topic: "git"; text: string; git: GitNoticeDetail };
+  | { kind: "notice"; topic: Exclude<NoticeTopic, "git" | "gitStopped">; text: string }
+  | { kind: "notice"; topic: "git"; text: string; git: GitNoticeDetail }
+  | { kind: "notice"; topic: "gitStopped"; text: string; action: SessionGitAction };
 
 /** How the chat draws a notice. */
 export type NoticeLayout = "card" | "divider";
 
 const NOTICE_LAYOUT: Record<NoticeTopic, NoticeLayout> = {
   git: "card",
+  gitStopped: "card",
   worktree: "card",
   problem: "card",
   permission: "divider",
@@ -3011,7 +3036,18 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
     case "orchestratorActed":
       return { ...view, entries: [...view.entries, orchestratorNotice(event.orchestrator, event.action)] };
     case "gitActed":
-      return { ...view, entries: [...view.entries, gitActedNotice(event.action, event.branch, event.into ?? null, event.commit)] };
+      return {
+        ...view,
+        entries: [...view.entries, gitActedNotice(event.action, event.branch, event.into ?? null, event.commit, event.note ?? null)],
+      };
+    case "gitStopped":
+      return { ...view, entries: [...view.entries, { kind: "notice", topic: "gitStopped", text: gitStoppedText(event), action: event.action }] };
+    case "worktreeCleanedUp": {
+      const problem = event.problem ?? null;
+      const text = archiveCleanupMessage({ branchName: event.branchName, worktree: event.worktree, branch: event.branch, problem });
+      if (text === null) return view;
+      return { ...view, entries: [...view.entries, { kind: "notice", topic: problem === null ? "worktree" : "problem", text }] };
+    }
     case "exited":
       return {
         ...view,
@@ -3495,18 +3531,58 @@ const ORCHESTRATOR_ACTION_TEXT: Record<OrchestratorAction, (name: string) => str
 };
 
 /**
- * The chat's line for a commit or merge the user made from Automatic's git
- * panels, such as "Merged session/x into main · 1a2b3c4".
+ * The chat's line for a commit, merge or push the user made from
+ * Automatic's git panels, such as "Merged session/x into main · 1a2b3c4".
+ * `note`, when given, follows as its own sentence.
  */
-export function gitActedNotice(action: SessionGitAction, branch: string | null, into: string | null, commit: string): TranscriptEntry {
+export function gitActedNotice(
+  action: SessionGitAction,
+  branch: string | null,
+  into: string | null,
+  commit: string | null,
+  note: string | null = null,
+): TranscriptEntry {
   const on = branch === null ? "" : ` on ${branch}`;
   const text = {
     commit: `Committed${on}`,
     amend: `Changed the last commit${on}`,
     merge: `Merged ${branch ?? "this session's branch"} into ${into ?? "the main branch"}`,
+    push: `Pushed ${branch ?? "this session's branch"}${into === null ? "" : ` to ${into}`}`,
   }[action];
-  const hash = shortHash(commit);
-  return { kind: "notice", topic: "git", text: `${text} · ${hash}`, git: { action, branch, into, hash } };
+  const hash = commit === null ? null : shortHash(commit);
+  const line = [hash === null ? text : `${text} · ${hash}`, note].filter((part): part is string => part !== null).join(". ");
+  return { kind: "notice", topic: "git", text: line, git: { action, branch, into, hash, note } };
+}
+
+/**
+ * The chat's line for a git action from Automatic's git panels that did not
+ * finish, in the words its panel used, such as "The merge of session/x into
+ * main stopped on 2 files with conflicts. …".
+ */
+export function gitStoppedText(event: Extract<SessionEvent, { type: "gitStopped" }>): string {
+  const branch = event.branch ?? null;
+  const into = event.into ?? null;
+  const subject = {
+    commit: "The commit",
+    amend: "The change to the last commit",
+    merge: `The merge of ${branch ?? "this session's branch"} into ${into ?? "the main branch"}`,
+    push: `The push of ${branch ?? "this session's branch"}${into === null ? "" : ` to ${into}`}`,
+  }[event.action];
+  switch (event.reason) {
+    case "conflicts": {
+      const count = event.conflicts ?? 0;
+      const files = count === 1 ? "1 file" : `${count} files`;
+      return `${subject} stopped on ${files} with conflicts. Nothing is committed yet. Resolve them in the Changes tab, then continue.`;
+    }
+    case "nothingToDo":
+      return `${subject} had nothing to bring in. Nothing changed.`;
+    case "detached":
+      return `${subject} finished on a detached HEAD, so no branch moved.`;
+    case "rejected":
+      return `${subject} was refused, because ${into ?? "the remote"} has commits this branch does not have.`;
+    case "failed":
+      return event.error === undefined ? `${subject} failed.` : `${subject} failed: ${asSentence(event.error)}`;
+  }
 }
 
 /** The chat line for an archive or unarchive, naming what did it. */

@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::mode::PermissionMode;
+use crate::sync::{BranchRemoval, WorktreeRemoval};
 use super::next_step::NextStepState;
 use super::usage::{ContextUsage, UsageLimit};
 use super::AgentKind;
@@ -442,16 +443,62 @@ pub enum SessionEvent {
     #[serde(rename_all = "camelCase")]
     GitActed {
         action: SessionGitAction,
-        /// The branch committed on, or the session's branch that was
-        /// merged. `None` for a commit on a detached HEAD.
+        /// The branch committed on, the session's branch that was merged,
+        /// or the remote branch pushed to. `None` for a commit on a
+        /// detached HEAD.
         branch: Option<String>,
-        /// The branch merged into, for [`SessionGitAction::Merge`].
+        /// The branch merged into, for [`SessionGitAction::Merge`], or the
+        /// remote pushed to, for [`SessionGitAction::Push`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         into: Option<String>,
         /// The commit the action left: the new commit, or the merged
-        /// branch's new head.
-        commit: String,
+        /// branch's new head. `None` for a push, which reports no commit.
+        commit: Option<String>,
+        /// What the user should know about the result, such as why Undo
+        /// cannot reverse a merge. `None` when there is nothing to add.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
+    /// The user started a git action on the session's work from
+    /// Automatic's git panels, and it did not finish: it stopped, had
+    /// nothing to do, or failed. Automatic records it so the chat keeps the
+    /// result after the panel that showed it is gone; the CLI never sees it.
+    #[serde(rename_all = "camelCase")]
+    GitStopped {
+        action: SessionGitAction,
+        reason: GitStopReason,
+        /// As for [`SessionEvent::GitActed`], when known. A failure found
+        /// before the branch was read has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        /// As for [`SessionEvent::GitActed`], when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        into: Option<String>,
+        /// How many files have conflicts, for [`GitStopReason::Conflicts`].
+        #[serde(default, skip_serializing_if = "is_zero")]
+        conflicts: usize,
+        /// git's or Automatic's reason, for [`GitStopReason::Failed`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Archiving removed the worktree Automatic made for the session, or
+    /// kept it, and deleted or kept its branch. Automatic records it so the
+    /// chat keeps what happened to the work's folder; the CLI never sees it.
+    #[serde(rename_all = "camelCase")]
+    WorktreeCleanedUp {
+        /// The session's branch.
+        branch_name: String,
+        worktree: WorktreeRemoval,
+        branch: BranchRemoval,
+        /// What went wrong, for the user. `None` when nothing did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
+    },
+}
+
+/// Serde's `skip_serializing_if` for a count that is left out at zero.
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// What archived or unarchived a session, as
@@ -480,6 +527,24 @@ pub enum SessionGitAction {
     /// The last commit was changed.
     Amend,
     Merge,
+    /// The session's branch was pushed.
+    Push,
+}
+
+/// Why a git action [`SessionEvent::GitStopped`] records did not finish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GitStopReason {
+    /// A merge stopped on conflicts. Nothing is committed yet.
+    Conflicts,
+    /// A merge had nothing to bring in. Nothing changed.
+    NothingToDo,
+    /// A merge finished on a detached HEAD, so no branch moved.
+    Detached,
+    /// The remote refused a push, because it has commits the branch lacks.
+    Rejected,
+    /// git or Automatic refused or failed. `error` says why.
+    Failed,
 }
 
 impl SessionEvent {
@@ -1072,18 +1137,76 @@ mod tests {
                     action: SessionGitAction::Merge,
                     branch: Some("session/x".into()),
                     into: Some("main".into()),
-                    commit: "abc123".into(),
+                    commit: Some("abc123".into()),
+                    note: Some("Undo cannot reverse it.".into()),
                 },
-                json!({ "type": "gitActed", "action": "merge", "branch": "session/x", "into": "main", "commit": "abc123" }),
+                json!({ "type": "gitActed", "action": "merge", "branch": "session/x", "into": "main", "commit": "abc123",
+                        "note": "Undo cannot reverse it." }),
             ),
             (
-                SessionEvent::GitActed { action: SessionGitAction::Commit, branch: None, into: None, commit: "def456".into() },
+                SessionEvent::GitActed { action: SessionGitAction::Commit, branch: None, into: None, commit: Some("def456".into()), note: None },
                 json!({ "type": "gitActed", "action": "commit", "branch": null, "commit": "def456" }),
+            ),
+            (
+                SessionEvent::GitActed {
+                    action: SessionGitAction::Push,
+                    branch: Some("session/x".into()),
+                    into: Some("origin".into()),
+                    commit: None,
+                    note: None,
+                },
+                json!({ "type": "gitActed", "action": "push", "branch": "session/x", "into": "origin", "commit": null }),
+            ),
+            (
+                SessionEvent::GitStopped {
+                    action: SessionGitAction::Merge,
+                    reason: GitStopReason::Conflicts,
+                    branch: Some("session/x".into()),
+                    into: Some("main".into()),
+                    conflicts: 2,
+                    error: None,
+                },
+                json!({ "type": "gitStopped", "action": "merge", "reason": "conflicts", "branch": "session/x", "into": "main",
+                        "conflicts": 2 }),
+            ),
+            (
+                SessionEvent::GitStopped {
+                    action: SessionGitAction::Push,
+                    reason: GitStopReason::Failed,
+                    branch: None,
+                    into: None,
+                    conflicts: 0,
+                    error: Some("no network".into()),
+                },
+                json!({ "type": "gitStopped", "action": "push", "reason": "failed", "error": "no network" }),
+            ),
+            (
+                SessionEvent::WorktreeCleanedUp {
+                    branch_name: "session/x".into(),
+                    worktree: WorktreeRemoval::Removed,
+                    branch: BranchRemoval::KeptUnmerged,
+                    problem: None,
+                },
+                json!({ "type": "worktreeCleanedUp", "branchName": "session/x", "worktree": "removed", "branch": "kept_unmerged" }),
             ),
         ];
         for (event, expected) in cases {
             assert_eq!(serde_json::to_value(&event).unwrap(), expected);
         }
+        // A git event saved before notes and pushes existed loads unchanged.
+        let old = json!({ "type": "gitActed", "action": "merge", "branch": "session/x", "into": "main", "commit": "abc123" });
+        let loaded: SessionEvent = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(
+            loaded,
+            SessionEvent::GitActed {
+                action: SessionGitAction::Merge,
+                branch: Some("session/x".into()),
+                into: Some("main".into()),
+                commit: Some("abc123".into()),
+                note: None,
+            }
+        );
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), old);
         // A prompt saved before attachments or origins existed still loads, as the user's.
         let old: SessionEvent = serde_json::from_value(json!({ "type": "userPrompt", "text": "hi" })).unwrap();
         assert_eq!(old, SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![], origin: None });

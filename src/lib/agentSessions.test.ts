@@ -414,10 +414,72 @@ describe("applyEvent", () => {
     ]);
     // The chat draws the branches and hash as chips, so they travel apart too.
     expect(view.entries.map((e) => (e.kind === "notice" && e.topic === "git" ? e.git : null))).toEqual([
-      { action: "commit", branch: "session/x", into: null, hash: "0123456" },
-      { action: "amend", branch: null, into: null, hash: "fedcba9" },
-      { action: "merge", branch: "session/x", into: "main", hash: "c13f579" },
+      { action: "commit", branch: "session/x", into: null, hash: "0123456", note: null },
+      { action: "amend", branch: null, into: null, hash: "fedcba9", note: null },
+      { action: "merge", branch: "session/x", into: "main", hash: "c13f579", note: null },
     ]);
+  });
+
+  it("keeps a merge's note and a push, which has no commit", () => {
+    const view = replay([
+      { type: "gitActed", action: "merge", branch: "session/x", into: "main", commit: "c13f579a00000000", note: "Undo cannot reverse it." },
+      { type: "gitActed", action: "push", branch: "session/x", into: "origin", commit: null },
+    ]);
+    expect(view.entries.map((e) => (e.kind === "notice" ? [e.topic, e.text] : e.kind))).toEqual([
+      ["git", "Merged session/x into main · c13f579. Undo cannot reverse it."],
+      ["git", "Pushed session/x to origin"],
+    ]);
+    expect(view.entries.map((e) => (e.kind === "notice" && e.topic === "git" ? e.git : null))).toEqual([
+      { action: "merge", branch: "session/x", into: "main", hash: "c13f579", note: "Undo cannot reverse it." },
+      { action: "push", branch: "session/x", into: "origin", hash: null, note: null },
+    ]);
+  });
+
+  it("keeps the result of a git action that did not finish", () => {
+    const view = replay([
+      { type: "gitStopped", action: "merge", reason: "conflicts", branch: "session/x", into: "main", conflicts: 2 },
+      { type: "gitStopped", action: "merge", reason: "conflicts", branch: "session/x", into: "main", conflicts: 1 },
+      { type: "gitStopped", action: "merge", reason: "nothingToDo", branch: "session/x", into: "main" },
+      { type: "gitStopped", action: "merge", reason: "detached", branch: "session/x", into: "main" },
+      { type: "gitStopped", action: "push", reason: "rejected", branch: "session/x", into: "origin" },
+      { type: "gitStopped", action: "commit", reason: "failed", error: "nothing to commit" },
+      { type: "gitStopped", action: "merge", reason: "failed" },
+    ]);
+    expect(view.entries).toEqual([
+      {
+        kind: "notice",
+        topic: "gitStopped",
+        action: "merge",
+        text: "The merge of session/x into main stopped on 2 files with conflicts. Nothing is committed yet. Resolve them in the Changes tab, then continue.",
+      },
+      {
+        kind: "notice",
+        topic: "gitStopped",
+        action: "merge",
+        text: "The merge of session/x into main stopped on 1 file with conflicts. Nothing is committed yet. Resolve them in the Changes tab, then continue.",
+      },
+      { kind: "notice", topic: "gitStopped", action: "merge", text: "The merge of session/x into main had nothing to bring in. Nothing changed." },
+      { kind: "notice", topic: "gitStopped", action: "merge", text: "The merge of session/x into main finished on a detached HEAD, so no branch moved." },
+      {
+        kind: "notice",
+        topic: "gitStopped",
+        action: "push",
+        text: "The push of session/x to origin was refused, because origin has commits this branch does not have.",
+      },
+      { kind: "notice", topic: "gitStopped", action: "commit", text: "The commit failed: nothing to commit." },
+      { kind: "notice", topic: "gitStopped", action: "merge", text: "The merge of this session's branch into the main branch failed." },
+    ]);
+  });
+
+  it("keeps what archiving did with the worktree, and shows a problem as one", () => {
+    const view = replay([
+      { type: "worktreeCleanedUp", branchName: "session/x", worktree: "removed", branch: "deleted" },
+      { type: "worktreeCleanedUp", branchName: "session/x", worktree: "failed", branch: "kept_with_worktree", problem: "git said no" },
+      { type: "worktreeCleanedUp", branchName: "session/x", worktree: "already_gone", branch: "already_gone" },
+    ]);
+    expect(view.entries.map((e) => (e.kind === "notice" ? e.topic : e.kind))).toEqual(["worktree", "problem"]);
+    expect(view.entries[0]).toMatchObject({ text: expect.stringContaining("Deleted branch session/x.") });
+    expect(view.entries[1]).toMatchObject({ text: expect.stringContaining("git said no.") });
   });
 
   it("says which orchestrator acted, and when the user's pause or resume held or released the session", () => {
