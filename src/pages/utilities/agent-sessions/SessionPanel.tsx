@@ -82,6 +82,7 @@ import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { useNextStep } from "./NextStepBar";
 import { commitRequest, directGitApplies, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
 import { renderSessionCodeBlock } from "./git/GitTaskCard";
+import { keepFirstGitTask } from "./git/sessionGitLogic";
 import { SessionGitProvider } from "./git/SessionGit";
 import { usePlugin } from "../../../plugins/usePlugin";
 import { requestOpenPull } from "../../../plugins/github-prs/openPull";
@@ -976,7 +977,7 @@ function EntryView({ entry, engineLinks, onRunCommand, renderDetail, waiting }: 
       return (
         <div {...{ [ASSISTANT_REPLY_ATTR]: "" }}>
           <MarkdownPreview
-            content={entry.text}
+            content={keepFirstGitTask(entry.text)}
             className="text-text-base break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
             codeBlockActions
             onRunCommand={onRunCommand}
