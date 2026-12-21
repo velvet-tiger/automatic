@@ -35,6 +35,10 @@ enum SpecVersion {
     V1_1_0,
 }
 
+/// Maps a version to its schema URL for one component file, or `None` when
+/// that version does not define the file.
+type ComponentSchema = fn(SpecVersion) -> Option<&'static str>;
+
 /// Oldest first. Error messages list the versions in this order.
 const SPEC_VERSIONS: &[SpecVersion] = &[SpecVersion::V1_0_0, SpecVersion::V1_1_0];
 
@@ -86,13 +90,19 @@ impl SpecVersion {
         SPEC_VERSIONS.iter().copied().find(|v| v.plugin_schema() == url)
     }
 
-    /// The version whose `mcp.json` or `hooks.json` schema is `url`, if any.
-    /// Used only to name the version in a mismatch error.
-    fn from_component_schema(url: &str) -> Option<Self> {
+    /// The version whose schema for one component file is `url`, if any.
+    /// `schema_of` picks the file, so a `hooks.json` schema URL in `mcp.json`
+    /// is not taken for a version mismatch. Used only to name the version in
+    /// a mismatch error.
+    fn from_component_schema(url: &str, schema_of: ComponentSchema) -> Option<Self> {
         SPEC_VERSIONS
             .iter()
             .copied()
-            .find(|v| v.mcp_schema() == url || v.hooks_schema() == Some(url))
+            .find(|v| schema_of(*v) == Some(url))
+    }
+
+    fn mcp_schema_opt(self) -> Option<&'static str> {
+        Some(self.mcp_schema())
     }
 }
 
@@ -818,10 +828,10 @@ fn report_skipped_hooks(root: &Path, spec: SpecVersion, warnings: &mut Vec<Strin
             " Agent Plugins {} does not define hooks.",
             spec.label()
         )),
-        Some(expected) => {
-            if let Err(e) = read_hooks_schema(root)
-                .and_then(|obj| check_component_schema(&obj, "hooks.json", expected, spec))
-            {
+        Some(_) => {
+            if let Err(e) = read_hooks_schema(root).and_then(|obj| {
+                check_component_schema(&obj, "hooks.json", SpecVersion::hooks_schema, spec)
+            }) {
                 warning.push_str(&format!(" The hooks are also invalid: {}.", e));
             }
         }
@@ -893,7 +903,7 @@ fn read_mcp_file(
     if let Some(key) = obj.keys().find(|k| *k != "$schema" && *k != "mcpServers") {
         return Err(format!("mcp.json has an unknown field '{}'", key));
     }
-    check_component_schema(obj, "mcp.json", spec.mcp_schema(), spec)?;
+    check_component_schema(obj, "mcp.json", SpecVersion::mcp_schema_opt, spec)?;
     match obj.get("mcpServers") {
         Some(Value::Object(servers)) => Ok(servers.clone()),
         Some(_) => Err("mcp.json 'mcpServers' must be an object".to_string()),
@@ -901,20 +911,22 @@ fn read_mcp_file(
     }
 }
 
-/// Require a component file's `$schema` to be `expected`, the schema of the
-/// version `plugin.json` targets (spec section 10.1). A schema from another
-/// supported version gets an error that names both versions.
+/// Require a component file's `$schema` to be that file's schema for the
+/// version `plugin.json` targets (spec section 10.1). The same file's schema
+/// from another supported version gets an error that names both versions.
 fn check_component_schema(
     obj: &Map<String, Value>,
     file: &str,
-    expected: &str,
+    schema_of: ComponentSchema,
     spec: SpecVersion,
 ) -> Result<(), String> {
+    let expected = schema_of(spec)
+        .ok_or_else(|| format!("Agent Plugins {} does not define {}", spec.label(), file))?;
     let actual = obj.get("$schema").and_then(Value::as_str);
     if actual == Some(expected) {
         return Ok(());
     }
-    match actual.and_then(SpecVersion::from_component_schema) {
+    match actual.and_then(|url| SpecVersion::from_component_schema(url, schema_of)) {
         Some(other) => Err(format!(
             "{} targets Agent Plugins {}, but plugin.json targets {}. Both must use the same version",
             file,
@@ -2185,6 +2197,37 @@ mod tests {
                 .warnings
                 .iter()
                 .any(|w| w.contains("mcp.json targets Agent Plugins 1.0.0, but plugin.json targets 1.1.0")));
+        });
+    }
+
+    #[test]
+    fn another_files_schema_url_is_not_called_a_version_mismatch() {
+        with_package(|root| {
+            write_plugin(root, &plugin_json_1_1("demo"));
+            let doc = json!({
+                "$schema": SpecVersion::V1_1_0.hooks_schema(),
+                "mcpServers": {"r": {"type": "sse", "url": "https://e.com/s"}}
+            });
+            write(&root.join("mcp.json"), &doc.to_string());
+            let hooks = json!({"$schema": SpecVersion::V1_1_0.mcp_schema(), "hooks": {}});
+            write(&root.join("hooks.json"), &hooks.to_string());
+            let package = read(root).unwrap();
+            assert!(package.mcp_servers.is_empty());
+            assert!(
+                package.warnings.iter().any(|w| w.contains("mcp.json '$schema' must be")),
+                "{:?}",
+                package.warnings
+            );
+            assert!(
+                package.warnings.iter().any(|w| w.contains("hooks.json '$schema' must be")),
+                "{:?}",
+                package.warnings
+            );
+            assert!(
+                !package.warnings.iter().any(|w| w.contains("targets Agent Plugins")),
+                "{:?}",
+                package.warnings
+            );
         });
     }
 
