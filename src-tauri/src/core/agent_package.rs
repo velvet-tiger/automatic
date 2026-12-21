@@ -86,6 +86,14 @@ impl SpecVersion {
         self == SpecVersion::V1_1_0
     }
 
+    /// Whether a malformed `plugin.json` `extensions` rejects the package.
+    /// 1.0.0 section 8.1 says to report and ignore a non-object value and
+    /// not to look inside namespace values. 1.1.0 drops that exception, so
+    /// sections 5.2 and 8.1 make any schema violation there fatal.
+    fn manifest_extensions_fatal(self) -> bool {
+        self == SpecVersion::V1_1_0
+    }
+
     fn from_plugin_schema(url: &str) -> Option<Self> {
         SPEC_VERSIONS.iter().copied().find(|v| v.plugin_schema() == url)
     }
@@ -503,8 +511,20 @@ fn validate_optional_fields(
     if let Some(author) = obj.get("author") {
         validate_author(author)?;
     }
-    if obj.get("extensions").is_some_and(|ext| !ext.is_object()) {
-        warnings.push("plugin.json 'extensions' is not an object. It was ignored.".to_string());
+    match obj.get("extensions") {
+        Some(ext) if spec.manifest_extensions_fatal() => {
+            if !is_extensions_object(ext) {
+                return Err(
+                    "plugin.json 'extensions' must be an object whose values are objects"
+                        .to_string(),
+                );
+            }
+        }
+        Some(ext) if !ext.is_object() => {
+            warnings
+                .push("plugin.json 'extensions' is not an object. It was ignored.".to_string());
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -1004,17 +1024,21 @@ fn ensure_only_fields(
 /// are objects; anything else makes the entry invalid. The data is not
 /// stored, because Automatic implements no extension namespace.
 fn validate_server_extensions(value: Option<&Value>) -> Result<(), String> {
-    let Some(value) = value else {
-        return Ok(());
-    };
-    let valid = value
-        .as_object()
-        .is_some_and(|namespaces| namespaces.values().all(Value::is_object));
-    if valid {
-        Ok(())
-    } else {
-        Err("'extensions' must be an object whose values are objects".to_string())
+    match value {
+        Some(value) if !is_extensions_object(value) => {
+            Err("'extensions' must be an object whose values are objects".to_string())
+        }
+        _ => Ok(()),
     }
+}
+
+/// The 1.1.0 shape of every `extensions` field (section 8.1): an object
+/// keyed by namespace whose values are objects. The values' contents are
+/// never looked at.
+fn is_extensions_object(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|namespaces| namespaces.values().all(Value::is_object))
 }
 
 fn map_stdio(obj: &Map<String, Value>, paths: &PackagePaths) -> Result<Value, String> {
@@ -2021,6 +2045,34 @@ mod tests {
     }
 
     #[test]
+    fn malformed_manifest_extensions_only_warn_in_1_0_0() {
+        with_package(|root| {
+            let mut manifest = plugin_json("demo");
+            manifest["extensions"] = json!({"com.example": 1});
+            write_plugin(root, &manifest);
+            let package = read(root).unwrap();
+            assert!(package.warnings.is_empty(), "{:?}", package.warnings);
+        });
+    }
+
+    #[test]
+    fn malformed_manifest_extensions_reject_a_1_1_0_package() {
+        with_package(|root| {
+            for bad in [json!("nope"), json!([]), json!({"com.example": 1})] {
+                let mut manifest = plugin_json_1_1("demo");
+                manifest["extensions"] = bad.clone();
+                write_plugin(root, &manifest);
+                let err = read(root).unwrap_err();
+                assert!(err.contains("'extensions'"), "{}: {}", bad, err);
+            }
+            let mut manifest = plugin_json_1_1("demo");
+            manifest["extensions"] = json!({"com.example": {"any": [1, "x"]}});
+            write_plugin(root, &manifest);
+            assert!(read(root).is_ok());
+        });
+    }
+
+    #[test]
     fn inline_mcp_servers_in_plugin_json_are_ignored() {
         with_package(|root| {
             let mut manifest = plugin_json("demo");
@@ -2272,6 +2324,44 @@ mod tests {
             let package = read(root).unwrap();
             assert!(package.warnings.iter().any(|w| w.contains("not imported")
                 && w.contains("1.0.0 does not define hooks")));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hooks_json_outside_the_package_is_not_read() {
+        with_package(|root| {
+            let outside = TempDir::new().unwrap();
+            write_plugin(root, &plugin_json_1_1("demo"));
+            let hooks = json!({"$schema": SpecVersion::V1_1_0.hooks_schema(), "hooks": {}});
+            write(&outside.path().join("hooks.json"), &hooks.to_string());
+            std::os::unix::fs::symlink(outside.path().join("hooks.json"), root.join("hooks.json"))
+                .unwrap();
+            let package = read(root).unwrap();
+            assert!(
+                package.warnings.iter().any(|w| w.contains("not imported")
+                    && w.contains("points outside the package folder")),
+                "{:?}",
+                package.warnings
+            );
+        });
+    }
+
+    #[test]
+    fn oversized_hooks_json_is_not_read() {
+        with_package(|root| {
+            write_plugin(root, &plugin_json_1_1("demo"));
+            let big = " ".repeat(MAX_MANIFEST_BYTES as usize + 1);
+            write(&root.join("hooks.json"), &big);
+            let package = read(root).unwrap();
+            assert!(
+                package
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("not imported") && w.contains("too large")),
+                "{:?}",
+                package.warnings
+            );
         });
     }
 
