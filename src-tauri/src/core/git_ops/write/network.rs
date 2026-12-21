@@ -84,7 +84,21 @@ pub enum PullOutcome {
         ahead: u64,
         behind: u64,
     },
+    /// A rebase would rewrite commits that other local branches point at,
+    /// such as a session branch merged into this one. Those branches would
+    /// then show as not merged, though their changes stay in this branch.
+    /// Nothing changed here. Pull again with `strand_ok` to rebase anyway.
+    #[serde(rename_all = "camelCase")]
+    WouldStrand {
+        /// The branches, sorted, up to [`MAX_STRANDED_LISTED`].
+        branches: Vec<String>,
+        /// How many there are in all.
+        total: u64,
+    },
 }
+
+/// The most branches a rebase warning names.
+pub const MAX_STRANDED_LISTED: usize = 20;
 
 /// How a pull brings in commits when both sides have some.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,6 +402,30 @@ impl GitRepo {
         }
     }
 
+    /// The local branches, other than `rebased`, whose tips are in
+    /// `base..tip`. A rebase of `rebased` onto `base` copies those commits,
+    /// so these branches would stop being part of it and show as not
+    /// merged. Sorted, up to [`MAX_STRANDED_LISTED`], with the full count.
+    /// A branch at `base` or behind it is not counted: the rebase keeps it.
+    pub(crate) fn stranded_branches(&self, base: &str, tip: &str, rebased: &str) -> Result<(Vec<String>, u64), String> {
+        let merged = format!("--merged={}", check_hash(tip)?);
+        let not_merged = format!("--no-merged={}", check_hash(base)?);
+        let out = self.output(
+            &["for-each-ref", "--format=%(refname)", &merged, &not_merged, "refs/heads/"],
+            "for-each-ref",
+        )?;
+        let mut names: Vec<String> = String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|line| line.strip_prefix("refs/heads/"))
+            .filter(|name| *name != rebased)
+            .map(str::to_string)
+            .collect();
+        names.sort();
+        let total = names.len() as u64;
+        names.truncate(MAX_STRANDED_LISTED);
+        Ok((names, total))
+    }
+
     /// Refuse to fetch from `remotes` when a fetch refspec of one writes
     /// anywhere but its own remote branches (`refs/remotes/<name>/`) or
     /// tags, or the remote is a mirror. Such a refspec would let a fetch,
@@ -663,8 +701,10 @@ impl WriteRepo<'_> {
     /// what happens: nothing, a merge or a rebase. A merge or rebase needs
     /// a clean working tree, runs with hooks off as every tree write does,
     /// and may stop on conflicts. A pull that uncommitted changes would
-    /// overwrite stops before changing anything, as git does.
-    pub fn pull(&self, mode: PullMode, progress: &Arc<dyn ProgressSink>) -> Result<PullOutcome, String> {
+    /// overwrite stops before changing anything, as git does. A rebase
+    /// that would rewrite commits other local branches point at stops
+    /// first with [`PullOutcome::WouldStrand`], unless `strand_ok`.
+    pub fn pull(&self, mode: PullMode, strand_ok: bool, progress: &Arc<dyn ProgressSink>) -> Result<PullOutcome, String> {
         let branch = self.repo.current_branch()?;
         let Some(upstream) = self.repo.upstream_of(&branch)? else {
             return Err(format!(
@@ -716,6 +756,10 @@ impl WriteRepo<'_> {
                     ahead,
                     behind,
                 }),
+                PullMode::Rebase if !strand_ok => match self.repo.stranded_branches(&theirs, &ours, &branch)? {
+                    (_, 0) => self.pull_diverged(mode, &branch, &short, ours, theirs, progress),
+                    (branches, total) => Ok(PullOutcome::WouldStrand { branches, total }),
+                },
                 PullMode::Merge | PullMode::Rebase => self.pull_diverged(mode, &branch, &short, ours, theirs, progress),
             };
         }

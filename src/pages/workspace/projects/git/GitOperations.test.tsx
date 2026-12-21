@@ -233,6 +233,8 @@ describe("Git area merge, rebase, cherry-pick and revert", () => {
     fastForward: false,
     conflicts: ["src/lib.rs"],
     blocked: null,
+    stranded: [] as string[],
+    strandedTotal: 0,
   });
 
   /** The branches reply with a plain `feature` branch beside main. */
@@ -274,6 +276,17 @@ describe("Git area merge, rebase, cherry-pick and revert", () => {
     fireEvent.click(within(panel).getByRole("button", { name: "Rebase" }));
     await waitFor(() => expect(calls("git_rebase_branch")[0]).toEqual({ project: "key-a", branch: "feature", branchHead: H2, currentHead: H1 }));
     expect(await screen.findByText("Rebased feature. It is checked out now.")).toBeInTheDocument();
+  });
+
+  it("warns in a rebase preview about branches the rebase would leave looking unmerged", async () => {
+    routes({ git_branches: withFeature(), git_integrate_preview: { ...preview("rebase"), stranded: ["session/9"], strandedTotal: 1 } });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));
+    fireEvent.click(await screen.findByRole("button", { name: "More for feature" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rebase onto main (switches to feature)" }));
+    const panel = await screen.findByRole("alertdialog", { name: "Rebase feature" });
+    expect(within(panel).getByRole("note")).toHaveTextContent("This branch is part of feature: session/9. A rebase copies its commits, so afterwards it shows as not merged");
+    expect(within(panel).getByRole("button", { name: "Rebase" })).toBeEnabled();
   });
 
   it("keeps Merge off when the preview says it cannot run", async () => {
@@ -420,8 +433,40 @@ describe("Git area pull options and push remotes", () => {
     render(<GitArea projectKey="key-a" />);
     fireEvent.click(await screen.findByRole("button", { name: "Pull options" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Pull with rebase" }));
-    await waitFor(() => expect(calls("git_pull")[0]).toEqual({ project: "key-a", mode: "rebase" }));
+    await waitFor(() => expect(calls("git_pull")[0]).toEqual({ project: "key-a", mode: "rebase", strandOk: false }));
     expect(await screen.findByText(/The rebase stopped on 1 conflict/)).toBeInTheDocument();
+  });
+
+  it("asks before a rebase pull leaves merged branches looking unmerged, then rebases only when told to", async () => {
+    routes({
+      git_pull: (args: InvokeArgs) =>
+        args?.strandOk === true ? { kind: "rebased", from: H1, to: H2 } : { kind: "wouldStrand", branches: ["session/a", "session/b"], total: 3 },
+    });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Pull options" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Pull with rebase" }));
+    const panel = await screen.findByRole("alertdialog", { name: "Rebase would unmerge branches" });
+    expect(panel).toHaveTextContent("The rebase did not start.");
+    expect(panel).toHaveTextContent("These branches are part of main: session/a, session/b and 1 more.");
+    expect(panel).toHaveTextContent("A merge keeps them merged.");
+    fireEvent.click(within(panel).getByRole("button", { name: "Rebase anyway" }));
+    await waitFor(() => expect(calls("git_pull")[1]).toEqual({ project: "key-a", mode: "rebase", strandOk: true }));
+    expect(await screen.findByText("Pulled and replayed this branch's commits on top of the upstream's.")).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog", { name: "Rebase would unmerge branches" })).not.toBeInTheDocument();
+  });
+
+  it("offers a merge pull instead when a rebase pull would unmerge a branch", async () => {
+    routes({
+      git_pull: (args: InvokeArgs) => (args?.mode === "merge" ? { kind: "merged", from: H1, to: H2 } : { kind: "wouldStrand", branches: ["session/a"], total: 1 }),
+    });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Pull options" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Pull with rebase" }));
+    const panel = await screen.findByRole("alertdialog", { name: "Rebase would unmerge branches" });
+    expect(panel).toHaveTextContent("This branch is part of main: session/a. A rebase copies its commits");
+    fireEvent.click(within(panel).getByRole("button", { name: "Pull with merge" }));
+    await waitFor(() => expect(calls("git_pull")[1]).toEqual({ project: "key-a", mode: "merge", strandOk: false }));
+    expect(await screen.findByText("Pulled and merged the upstream's commits into this branch.")).toBeInTheDocument();
   });
 
   it("leaves remotes Automatic will not push to out of the Choose a remote list, with the reason", async () => {

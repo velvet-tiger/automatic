@@ -453,7 +453,7 @@ fn pull_merges_or_rebases_when_both_sides_moved() {
         git(&other, &["push", "-q", "origin", "main"]);
         let mine = commit_file(&root, "mine.txt", "m\n");
         let repo = open(&root);
-        let outcome = trusted(&repo).pull(mode, &quiet()).unwrap();
+        let outcome = trusted(&repo).pull(mode, false, &quiet()).unwrap();
         match (mode, &outcome) {
             (PullMode::Merge, PullOutcome::Merged { from, to }) => {
                 assert_eq!(from, &mine);
@@ -476,7 +476,7 @@ fn pull_merges_or_rebases_when_both_sides_moved() {
         git(&other, &["push", "-q", "origin", "main"]);
         commit_file(&root, "a.txt", "MINE\n");
         let repo = open(&root);
-        match trusted(&repo).pull(mode, &quiet()).unwrap() {
+        match trusted(&repo).pull(mode, false, &quiet()).unwrap() {
             PullOutcome::Stopped { operation: op, conflicts } => {
                 assert_eq!(op, operation);
                 assert_eq!(conflicts, ["a.txt"]);
@@ -487,9 +487,81 @@ fn pull_merges_or_rebases_when_both_sides_moved() {
         trusted(&repo).abort_operation(operation).unwrap();
         // A dirty tree is refused before anything is changed.
         std::fs::write(root.join("a.txt"), "dirty\n").unwrap();
-        let err = trusted(&repo).pull(mode, &quiet()).unwrap_err();
+        let err = trusted(&repo).pull(mode, false, &quiet()).unwrap_err();
         assert!(err.contains("not committed"), "{err}");
     }
+}
+
+#[test]
+fn pull_with_rebase_asks_before_stranding_a_merged_branch() {
+    if !git_available() {
+        return;
+    }
+    let setup = || {
+        let (tmp, root, bare) = with_origin();
+        // A branch at the old upstream commit: the rebase keeps it, so it is not named.
+        git(&root, &["branch", "behind"]);
+        let other = other_clone(&bare, "other");
+        commit_file(&other, "theirs.txt", "t\n");
+        git(&other, &["push", "-q", "origin", "main"]);
+        git(&root, &["switch", "-q", "-c", "session/x"]);
+        commit_file(&root, "x.txt", "x\n");
+        git(&root, &["switch", "-q", "main"]);
+        git(&root, &["merge", "-q", "--no-ff", "--no-edit", "session/x"]);
+        (tmp, root)
+    };
+    let merged_into_main = |root: &Path| git_ok(root, &["merge-base", "--is-ancestor", "session/x", "main"]);
+
+    let (_tmp, root) = setup();
+    let before = head_of(&root, "main");
+    let repo = open(&root);
+    match trusted(&repo).pull(PullMode::Rebase, false, &quiet()).unwrap() {
+        PullOutcome::WouldStrand { branches, total } => {
+            assert_eq!(branches, ["session/x"]);
+            assert_eq!(total, 1);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(head_of(&root, "main"), before, "nothing changes before the user confirms");
+
+    // A merge pull is never held, and keeps the branch merged.
+    assert!(matches!(trusted(&repo).pull(PullMode::Merge, false, &quiet()).unwrap(), PullOutcome::Merged { .. }));
+    assert!(merged_into_main(&root));
+
+    // Confirmed, the rebase runs and the branch is no longer part of main.
+    let (_tmp2, root2) = setup();
+    let repo2 = open(&root2);
+    assert!(matches!(trusted(&repo2).pull(PullMode::Rebase, true, &quiet()).unwrap(), PullOutcome::Rebased { .. }));
+    assert!(!merged_into_main(&root2));
+}
+
+#[test]
+fn rebase_preview_names_branches_it_would_strand() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = clean_feature();
+    git(&root, &["switch", "-q", "feature"]);
+    git(&root, &["branch", "part"]);
+    commit_file(&root, "g.txt", "g\n");
+    git(&root, &["switch", "-q", "main"]);
+    let repo = open(&root);
+    let rebase = repo.integrate_preview(IntegrateAction::Rebase, "feature").unwrap();
+    assert_eq!((rebase.stranded, rebase.stranded_total), (vec!["part".to_string()], 1));
+    let merge = repo.integrate_preview(IntegrateAction::Merge, "feature").unwrap();
+    assert_eq!((merge.stranded, merge.stranded_total), (Vec::<String>::new(), 0));
+}
+
+/// Whether the git command `args` in `dir` exits with success.
+fn git_ok(dir: &Path, args: &[&str]) -> bool {
+    std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .status()
+        .expect("run git")
+        .success()
 }
 
 fn undo_once(repo: &crate::core::git_ops::GitRepo, log: &UndoLog) -> Result<(), String> {
@@ -1035,7 +1107,7 @@ fn pull_with_merge_or_rebase_runs_no_hook_and_opens_no_editor() {
     // Clean: the merge commit is made in the same command.
     let (_tmp, root, marks) = setup("theirs.txt", "mine.txt");
     let repo = open(&root);
-    let outcome = only_fetch_hooks(&marks, || trusted(&repo).pull(PullMode::Merge, &quiet()).unwrap());
+    let outcome = only_fetch_hooks(&marks, || trusted(&repo).pull(PullMode::Merge, false, &quiet()).unwrap());
     assert!(matches!(outcome, PullOutcome::Merged { .. }), "{outcome:?}");
     assert_eq!(git(&root, &["rev-list", "--count", "--merges", "HEAD^!"]), "1");
 
@@ -1043,7 +1115,7 @@ fn pull_with_merge_or_rebase_runs_no_hook_and_opens_no_editor() {
         let (_tmp, root, marks) = setup("a.txt", "a.txt");
         let repo = open(&root);
         let w = trusted(&repo);
-        let outcome = only_fetch_hooks(&marks, || w.pull(mode, &quiet()).unwrap());
+        let outcome = only_fetch_hooks(&marks, || w.pull(mode, false, &quiet()).unwrap());
         assert!(matches!(outcome, PullOutcome::Stopped { .. }), "{outcome:?}");
         without_traps(&marks, || w.keep_side(operation, "a.txt", Side::Theirs).unwrap());
         let done = without_traps(&marks, || w.continue_operation(operation).unwrap());

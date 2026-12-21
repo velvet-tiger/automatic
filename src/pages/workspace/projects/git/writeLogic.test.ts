@@ -6,6 +6,7 @@ import {
   canContinue,
   previewLines,
   pushBlockText,
+  strandText,
   sidesNote,
   commitLabel,
   discardPreview,
@@ -15,6 +16,7 @@ import {
   progressText,
   pullBlocked,
   pullNotice,
+  pullWarns,
   pushingText,
   pushLabel,
   refNameProblem,
@@ -170,9 +172,20 @@ describe("operations", () => {
       fastForward: true,
       conflicts: null,
       blocked: null,
+      stranded: [],
+      strandedTotal: 0,
     };
     expect(previewLines(preview)).toEqual(["2 commits from f come into main. It moves forward, with no merge commit.", "This git cannot predict conflicts. Update git to see them first."]);
     expect(previewLines({ ...preview, total: 0 })).toEqual(["main already has every commit of f. There is nothing to merge."]);
+  });
+
+  it("names the branches a rebase would leave looking unmerged, and how many more there are", () => {
+    expect(strandText(["session/a"], 1, "dev")).toBe(
+      "This branch is part of dev: session/a. A rebase copies its commits, so afterwards it shows as not merged, though the changes stay in dev. A merge keeps it merged.",
+    );
+    expect(strandText(["a", "b"], 5, "dev")).toContain("These branches are part of dev: a, b and 3 more.");
+    expect(pullWarns({ kind: "wouldStrand", branches: ["a"], total: 1 })).toBe(true);
+    expect(pullNotice({ kind: "wouldStrand", branches: ["a"], total: 1 })).toMatch(/^Nothing was changed\. This branch is part of the current branch: a\./);
   });
 
   it("gives each push refusal its own reason", () => {

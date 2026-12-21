@@ -131,14 +131,14 @@ fn pull_fast_forwards_and_refuses_anything_else() {
     let repo = open(&root);
 
     assert_eq!(
-        trusted(&repo).pull(PullMode::FastForward, &quiet()).unwrap(),
+        trusted(&repo).pull(PullMode::FastForward, false, &quiet()).unwrap(),
         PullOutcome::UpToDate
     );
 
     let theirs = commit_file(&other, "b.txt", "b\n");
     git(&other, &["push", "-q", "origin", "main"]);
     let before = rev(&root, "HEAD").unwrap();
-    match trusted(&repo).pull(PullMode::FastForward, &quiet()).unwrap() {
+    match trusted(&repo).pull(PullMode::FastForward, false, &quiet()).unwrap() {
         PullOutcome::Updated { from, to, commits } => {
             assert_eq!((from, to.clone(), commits), (before, theirs.clone(), 1));
         }
@@ -152,7 +152,7 @@ fn pull_fast_forwards_and_refuses_anything_else() {
     git(&other, &["push", "-q", "origin", "main"]);
     let mine = commit_file(&root, "d.txt", "d\n");
     assert_eq!(
-        trusted(&repo).pull(PullMode::FastForward, &quiet()).unwrap(),
+        trusted(&repo).pull(PullMode::FastForward, false, &quiet()).unwrap(),
         PullOutcome::Diverged {
             upstream: "origin/main".into(),
             ahead: 1,
@@ -176,7 +176,7 @@ fn a_pull_that_would_overwrite_uncommitted_changes_stops_with_their_names() {
     let head = rev(&root, "HEAD").unwrap();
 
     let repo = open(&root);
-    let err = trusted(&repo).pull(PullMode::FastForward, &quiet()).unwrap_err();
+    let err = trusted(&repo).pull(PullMode::FastForward, false, &quiet()).unwrap_err();
     assert!(
         err.starts_with("Pull stopped before changing anything"),
         "{err}"
@@ -1121,7 +1121,7 @@ fn a_fetch_refspec_that_writes_local_branches_is_refused() {
     git(&root, &["switch", "-q", "main"]);
     git(&root, &["branch", "--set-upstream-to=origin/main"]);
     assert!(trusted(&repo)
-        .pull(PullMode::FastForward, &quiet())
+        .pull(PullMode::FastForward, false, &quiet())
         .unwrap_err()
         .contains("could overwrite"));
     assert_eq!(rev(&root, "refs/heads/work").unwrap(), mine);
@@ -1146,10 +1146,10 @@ fn pull_refuses_an_upstream_that_names_no_remote() {
         &root,
         &["config", "branch.main.remote", "../other-place.git"],
     );
-    assert!(trusted(&repo).pull(PullMode::FastForward, &quiet()).is_err());
+    assert!(trusted(&repo).pull(PullMode::FastForward, false, &quiet()).is_err());
     // So is a name this repository does not define.
     git(&root, &["config", "branch.main.remote", "elsewhere"]);
-    let err = trusted(&repo).pull(PullMode::FastForward, &quiet()).unwrap_err();
+    let err = trusted(&repo).pull(PullMode::FastForward, false, &quiet()).unwrap_err();
     assert!(
         err.contains("not one of this repository's remotes"),
         "{err}"

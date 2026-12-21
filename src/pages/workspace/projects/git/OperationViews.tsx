@@ -27,6 +27,7 @@ import {
   OPERATION_NAME,
   previewLines,
   sidesNote,
+  strandText,
 } from "./writeLogic";
 import type { GitLinks } from "./links";
 
@@ -253,6 +254,11 @@ export function IntegratePanel({ projectKey, action, branch, onDone }: { project
         </Box>
       )}
       {more > 0 && <p className="text-[11px] text-text-muted">and {commitsText(more)} more.</p>}
+      {preview.strandedTotal > 0 && (
+        <p role="note" className="text-[11px] text-warning">
+          {strandText(preview.stranded, preview.strandedTotal, preview.branch)}
+        </p>
+      )}
       {preview.blocked !== null && <p className="text-[11px] text-warning">{preview.blocked}</p>}
       <p className="text-[11px] text-text-muted">Hooks such as pre-merge-commit and post-rewrite do not run from the Git area. Run the {verb.toLowerCase()} from the Terminal when you need them.</p>
       <div className="flex justify-end gap-2">

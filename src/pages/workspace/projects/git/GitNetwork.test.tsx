@@ -61,7 +61,7 @@ describe("Git area network actions", () => {
     fireEvent.click(await header());
     await waitFor(() => expect(calls("git_fetch")[0]).toEqual({ project: "key-a", remote: null }));
     fireEvent.click(screen.getByRole("button", { name: "Pull" }));
-    await waitFor(() => expect(calls("git_pull")[0]).toEqual({ project: "key-a", mode: "fastForward" }));
+    await waitFor(() => expect(calls("git_pull")[0]).toEqual({ project: "key-a", mode: "fastForward", strandOk: false }));
     expect(await screen.findByText("Pulled 3 commits.")).toBeInTheDocument();
   });
 
