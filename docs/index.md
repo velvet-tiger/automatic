@@ -23,6 +23,7 @@ Reference and design documentation for the Automatic desktop app. Source-of-trut
 
 - [CLI](./cli.md) — the `automatic` command-line interface shipped in the desktop binary.
 - [Code Signing](./code-signing.md) — `automatic-dev` certificate setup for local builds.
+- [Release signature keys](../tools/pqc-sign/README.md): `pqc-sign`, and the "Updater ML-DSA key" checklist for turning on ML-DSA-65 signatures in `latest.json`.
 - [Test Coverage](./test-coverage.md) — current coverage analysis and gaps.
 - [Featured Community Items](./featured-community.md) — curating the Community > Featured page.
 
