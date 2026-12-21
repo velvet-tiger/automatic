@@ -77,6 +77,11 @@ export interface PullSummary {
   deletions: number;
   headRef: string;
   baseRef: string;
+  /**
+   * The head branch is in another repository, such as a fork. Its name is
+   * then not one of this repository's branches, so it never identifies a session.
+   */
+  isCrossRepository: boolean;
   labels: Label[];
   reasons: InboxReason[];
   projects: ProjectTag[];
@@ -127,6 +132,11 @@ export interface PullDetail {
   headRef: string;
   baseRef: string;
   headRefOid: string;
+  /**
+   * The head branch is in another repository, such as a fork. Its name is
+   * then not one of this repository's branches, so it never identifies a session.
+   */
+  isCrossRepository: boolean;
   labels: Label[];
   viewerCanUpdate: boolean;
   viewerDidAuthor: boolean;

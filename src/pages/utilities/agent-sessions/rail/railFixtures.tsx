@@ -137,6 +137,7 @@ export function sessionPull(over: Partial<PullSummary> = {}): PullSummary {
     deletions: 0,
     headRef: WORKTREE.branch,
     baseRef: "main",
+    isCrossRepository: false,
     labels: [],
     reasons: ["authored"],
     projects: [{ key: PROJECT_KEY, name: "App", repository: null, readOnly: false, owner: "acme" }],

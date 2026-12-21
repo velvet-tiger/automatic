@@ -141,6 +141,10 @@ pub struct PullSummary {
     pub deletions: u64,
     pub head_ref: String,
     pub base_ref: String,
+    /// The head branch is in another repository, such as a fork. Its
+    /// name is then not one of this repository's branches, so it never
+    /// identifies an Automatic session.
+    pub is_cross_repository: bool,
     pub labels: Vec<Label>,
     /// Why it is listed, in a fixed order.
     pub reasons: Vec<InboxReason>,
@@ -248,6 +252,10 @@ pub struct PullDetail {
     /// The head commit the user is looking at. A merge or review names it,
     /// so GitHub refuses either one if the branch moved since.
     pub head_ref_oid: String,
+    /// The head branch is in another repository, such as a fork. Its
+    /// name is then not one of this repository's branches, so it never
+    /// identifies an Automatic session.
+    pub is_cross_repository: bool,
     pub labels: Vec<Label>,
     pub viewer_can_update: bool,
     pub viewer_did_author: bool,

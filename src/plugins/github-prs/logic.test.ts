@@ -19,6 +19,7 @@ const pull = (over: Partial<PullSummary>): PullSummary => ({
   deletions: 0,
   headRef: "feature",
   baseRef: "main",
+  isCrossRepository: false,
   labels: [],
   reasons: [],
   projects: [],
@@ -301,6 +302,12 @@ describe("the session that opened a pull request", () => {
     ];
     expect(authorSessionFor(target, sessions)?.id).toBe("new");
     expect(authorSessionFor(target, [sessions[0]!])?.id).toBe("old");
+  });
+
+  it("never matches a pull request from a fork, whatever its branch is called", () => {
+    expect(authorSessionFor({ ...target, isCrossRepository: true }, [session("s")])).toBeNull();
+    const fork = pull({ number: 5, headRef: "session/20261218-a1b2", projects: [web], isCrossRepository: true });
+    expect(pullsForBranch([fork], "session/20261218-a1b2", "k-web")).toEqual([]);
   });
 
   it("counts an archived session, since sessions are archived before their pull requests merge", () => {

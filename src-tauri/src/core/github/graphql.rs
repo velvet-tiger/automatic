@@ -28,7 +28,7 @@ const INBOX_SEARCHES: [(&str, &str); 4] = [
 
 /// The fields the inbox list shows, for each pull request a search finds.
 const PULL_FIELDS: &str = "id number title url isDraft createdAt updatedAt reviewDecision mergeable \
-additions deletions headRefName baseRefName \
+additions deletions headRefName baseRefName isCrossRepository \
 author { login avatarUrl } repository { nameWithOwner } \
 labels(first: 10) { nodes { name color } } \
 commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
@@ -52,7 +52,7 @@ pub(crate) fn inbox_query() -> String {
 pub(crate) const DETAIL_QUERY: &str = "query Detail($owner: String!, $name: String!, $number: Int!) { \
 repository(owner: $owner, name: $name) { nameWithOwner viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed \
 pullRequest(number: $number) { number title url body state isDraft createdAt updatedAt reviewDecision mergeable \
-additions deletions changedFiles headRefName baseRefName headRefOid viewerCanUpdate viewerDidAuthor \
+additions deletions changedFiles headRefName baseRefName headRefOid isCrossRepository viewerCanUpdate viewerDidAuthor \
 author { login avatarUrl } labels(first: 20) { nodes { name color } } \
 latestReviews(first: 30) { nodes { author { login avatarUrl } state body submittedAt } } \
 commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { totalCount nodes { \
@@ -192,6 +192,7 @@ pub(crate) struct SearchPull {
     pub deletions: u64,
     pub head_ref_name: String,
     pub base_ref_name: String,
+    pub is_cross_repository: bool,
     pub author: Option<Actor>,
     pub repository: RepoName,
     #[serde(default)]
@@ -287,6 +288,7 @@ fn summary_of(pull: SearchPull, reason: InboxReason, tags: &impl Fn(&str) -> Vec
         deletions: pull.deletions,
         head_ref: pull.head_ref_name,
         base_ref: pull.base_ref_name,
+        is_cross_repository: pull.is_cross_repository,
         labels: pull.labels.map(|l| l.into_items().collect()).unwrap_or_default(),
         reasons: vec![reason],
     }
@@ -332,6 +334,7 @@ pub(crate) struct DetailPull {
     pub head_ref_name: String,
     pub base_ref_name: String,
     pub head_ref_oid: String,
+    pub is_cross_repository: bool,
     pub viewer_can_update: bool,
     pub viewer_did_author: bool,
     pub author: Option<Actor>,
@@ -452,6 +455,7 @@ pub(crate) fn map_detail(data: DetailData, projects: Vec<ProjectTag>) -> Result<
         head_ref: pull.head_ref_name,
         base_ref: pull.base_ref_name,
         head_ref_oid: pull.head_ref_oid,
+        is_cross_repository: pull.is_cross_repository,
         labels: pull.labels.map(|l| l.into_items().collect()).unwrap_or_default(),
         viewer_can_update: pull.viewer_can_update,
         viewer_did_author: pull.viewer_did_author,
@@ -529,7 +533,7 @@ mod tests {
           { "__typename": "PullRequest", "id": "PR_1", "number": 7, "title": "Add login", "url": "https://github.com/acme/web/pull/7",
             "isDraft": false, "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z",
             "reviewDecision": "REVIEW_REQUIRED", "mergeable": "MERGEABLE", "additions": 10, "deletions": 2,
-            "headRefName": "login", "baseRefName": "main",
+            "headRefName": "login", "baseRefName": "main", "isCrossRepository": false,
             "author": { "login": "ana", "avatarUrl": "https://avatars.githubusercontent.com/u/1" },
             "repository": { "nameWithOwner": "acme/web" },
             "labels": { "nodes": [ { "name": "feature", "color": "00ff00" } ] },
@@ -539,7 +543,7 @@ mod tests {
           { "__typename": "PullRequest", "id": "PR_2", "number": 3, "title": "Fix crash", "url": "https://github.com/acme/api/pull/3",
             "isDraft": true, "createdAt": "2026-11-01T00:00:00Z", "updatedAt": "2026-12-11T00:00:00Z",
             "reviewDecision": null, "mergeable": "CONFLICTING", "additions": 1, "deletions": 1,
-            "headRefName": "fix", "baseRefName": "main", "author": null,
+            "headRefName": "fix", "baseRefName": "main", "isCrossRepository": true, "author": null,
             "repository": { "nameWithOwner": "acme/api" }, "labels": { "nodes": [] },
             "commits": { "nodes": [ { "commit": { "statusCheckRollup": null } } ] } },
           { "__typename": "Issue" }
@@ -549,7 +553,7 @@ mod tests {
           { "__typename": "PullRequest", "id": "PR_1", "number": 7, "title": "Add login", "url": "https://github.com/acme/web/pull/7",
             "isDraft": false, "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z",
             "reviewDecision": "REVIEW_REQUIRED", "mergeable": "SOMETHING_NEW", "additions": 10, "deletions": 2,
-            "headRefName": "login", "baseRefName": "main",
+            "headRefName": "login", "baseRefName": "main", "isCrossRepository": false,
             "author": { "login": "ana", "avatarUrl": null },
             "repository": { "nameWithOwner": "acme/web" },
             "labels": { "nodes": [] }, "commits": { "nodes": [] } }
@@ -572,12 +576,14 @@ mod tests {
         }
         assert_eq!(query.matches("search(").count(), 4);
         assert!(query.contains("viewer { login }"), "viewer missing from {query}");
+        assert_eq!(query.matches("isCrossRepository").count(), 4);
         assert_eq!(query.matches('{').count(), query.matches('}').count());
     }
 
     #[test]
     fn the_detail_query_has_balanced_braces() {
         assert_eq!(DETAIL_QUERY.matches('{').count(), DETAIL_QUERY.matches('}').count());
+        assert!(DETAIL_QUERY.contains("isCrossRepository"));
     }
 
     #[test]
@@ -597,6 +603,7 @@ mod tests {
         assert_eq!(pulls[0].mergeable, Mergeable::Conflicting);
         assert!(pulls[0].is_draft);
         assert!(pulls[0].projects.is_empty());
+        assert!(pulls[0].is_cross_repository);
 
         let web = &pulls[1];
         assert_eq!(web.number, 7);
@@ -605,6 +612,7 @@ mod tests {
         assert_eq!(web.review_decision, Some(ReviewDecision::ReviewRequired));
         assert_eq!(web.labels, vec![Label { name: "feature".into(), color: "00ff00".into() }]);
         assert_eq!(web.projects, vec![tag("web")]);
+        assert!(!web.is_cross_repository);
         assert_eq!(web.author.as_ref().map(|a| a.login.as_str()), Some("ana"));
     }
 
@@ -626,7 +634,7 @@ mod tests {
         "number": 7, "title": "Add login", "url": "https://github.com/acme/web/pull/7", "body": "Adds **login**.",
         "state": "OPEN", "isDraft": false, "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z",
         "reviewDecision": "APPROVED", "mergeable": "MERGEABLE", "additions": 10, "deletions": 2, "changedFiles": 3,
-        "headRefName": "login", "baseRefName": "main", "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+        "headRefName": "login", "baseRefName": "main", "isCrossRepository": false, "headRefOid": "0123456789abcdef0123456789abcdef01234567",
         "viewerCanUpdate": true, "viewerDidAuthor": false,
         "author": { "login": "ana", "avatarUrl": null }, "labels": { "nodes": [] },
         "latestReviews": { "nodes": [ { "author": { "login": "bo", "avatarUrl": null }, "state": "APPROVED",
@@ -662,6 +670,7 @@ mod tests {
         assert_eq!(detail.reviews.len(), 1);
         assert_eq!(detail.reviews[0].state, "APPROVED");
         assert_eq!(detail.head_ref_oid, "0123456789abcdef0123456789abcdef01234567");
+        assert!(!detail.is_cross_repository);
         assert!(detail.viewer_can_update);
         assert!(detail.viewer_can_merge);
     }

@@ -292,6 +292,7 @@ describe("PullPanel", () => {
     storePulls(
       sessionPull({ mergeable: "CONFLICTING", reviewDecision: "APPROVED" }),
       sessionPull({ number: 8, title: "Another branch", headRef: "session/other" }),
+      sessionPull({ number: 9, title: "From a fork", isCrossRepository: true }),
     );
     await mockRail({ list_app_plugins: PULLS_PLUGINS });
     const spies = renderInRail(<PullPanel />, WORKTREE);
@@ -299,6 +300,7 @@ describe("PullPanel", () => {
     expect(list).toHaveTextContent("#7 Fix the login drawer");
     expect(list).toHaveTextContent("acme/app · Approved · Merge conflicts");
     expect(list).not.toHaveTextContent("Another branch");
+    expect(list).not.toHaveTextContent("From a fork");
 
     fireEvent.click(screen.getByRole("button", { name: "Ask the agent to fix the conflicts" }));
     expect(spies.insert).toHaveBeenCalledWith(expect.stringContaining("Pull request #7 in acme/app has merge conflicts"));

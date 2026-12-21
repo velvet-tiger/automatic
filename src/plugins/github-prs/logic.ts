@@ -233,14 +233,16 @@ export function reviewSessionsFor(
  * the pull request's head branch, in one of the pull request's projects.
  * Archived sessions count, since a session is often archived before its
  * pull request merges. An orchestrator's workers are left out, as in
- * [`reviewSessionsFor`]. Null when no session matches, such as for a pull
- * request opened outside Automatic or from a project-folder session.
+ * [`reviewSessionsFor`]. A pull request from a fork never matches: anyone
+ * can name a fork's branch after a session, so the name proves nothing.
+ * Null when no session matches, such as for a pull request opened outside
+ * Automatic or from a project-folder session.
  */
 export function authorSessionFor(
-  pull: Pick<PullSummary, "headRef" | "projects">,
+  pull: Pick<PullSummary, "headRef" | "isCrossRepository" | "projects">,
   sessions: readonly SessionSummary[],
 ): SessionSummary | null {
-  if (pull.headRef === "") return null;
+  if (pull.headRef === "" || pull.isCrossRepository) return null;
   const inProject = (project: string) => pull.projects.some((p) => p.key === project || p.name === project);
   const matches = sessions.filter(
     (s) => !s.orchestratorId && s.worktreeBranch === pull.headRef && inProject(s.project),
@@ -261,13 +263,18 @@ export function isReviewBranch(branch: string): boolean {
 /**
  * The open pull requests in `pulls` whose head branch is `branch`, in
  * project `project` (its local key or name). The reverse of
- * [`authorSessionFor`], for the session's own Pull request panel. Newest
- * update first.
+ * [`authorSessionFor`], for the session's own Pull request panel. Pull
+ * requests from forks are left out, as there. Newest update first.
  */
 export function pullsForBranch(pulls: readonly PullSummary[], branch: string, project: string): PullSummary[] {
   if (branch === "") return [];
   return pulls
-    .filter((p) => p.headRef === branch && p.projects.some((t) => t.key === project || t.name === project))
+    .filter(
+      (p) =>
+        !p.isCrossRepository &&
+        p.headRef === branch &&
+        p.projects.some((t) => t.key === project || t.name === project),
+    )
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 

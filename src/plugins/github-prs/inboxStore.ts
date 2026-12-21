@@ -21,9 +21,10 @@ export const INBOX_STORAGE_KEY = "automatic.githubPrs.inbox";
 
 /**
  * Bump when the stored shape changes, so older entries are dropped.
- * Version 2 added the inbox's own login.
+ * Version 2 added the inbox's own login. Version 3 added
+ * `isCrossRepository`, which session matching needs.
  */
-export const INBOX_STORAGE_VERSION = 2;
+export const INBOX_STORAGE_VERSION = 3;
 
 export interface InboxState {
   /** The last list that loaded, or null when none has. */

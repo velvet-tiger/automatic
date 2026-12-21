@@ -53,6 +53,8 @@ function isPullSummary(value: unknown): boolean {
     typeof value.repo === "string" &&
     typeof value.updatedAt === "string" &&
     typeof value.isDraft === "boolean" &&
+    typeof value.headRef === "string" &&
+    typeof value.isCrossRepository === "boolean" &&
     isActorOrNull(value.author) &&
     isStringOrNull(value.reviewDecision) &&
     isStringOrNull(value.checks) &&
