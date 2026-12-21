@@ -152,7 +152,7 @@ impl LaunchSpec {
         self.args.extend(rendered.args);
         self.extra_env.extend(rendered.env.into_iter().map(|(k, v)| (k, EnvValue(v))));
         if !rendered.auto_allow_servers.is_empty() {
-            let configured = cursor_configured_servers(&self.cwd, crate::core::home_dir().ok().as_deref());
+            let configured = cursor_configured_servers(&self.cwd, crate::core::home_dir().ok().as_deref())?;
             extra_mcp::check_acp_auto_allow_names(&rendered.auto_allow_servers, &configured)?;
         }
         self.acp_mcp_servers.0.extend(rendered.acp_servers);
@@ -378,22 +378,34 @@ pub fn read_version(program: &Path) -> Result<String, String> {
 
 /// The MCP server names Cursor itself would load for a session in `cwd`:
 /// those in `.cursor/mcp.json` in `cwd` and the folders above it that a
-/// session reads, and in `<home>/.cursor/mcp.json`. A file that cannot be
-/// read adds no names. Reads files.
-pub fn cursor_configured_servers(cwd: &Path, home: Option<&Path>) -> Vec<String> {
+/// session reads, and in `<home>/.cursor/mcp.json`. A missing file adds no
+/// names. A file that exists but cannot be read or parsed is an error that
+/// names it: Cursor may still read it, so its names cannot be ruled out.
+/// Reads files.
+pub fn cursor_configured_servers(cwd: &Path, home: Option<&Path>) -> Result<Vec<String>, String> {
     let mut files: Vec<PathBuf> = super::trust::settings_folders(cwd).iter().map(|dir| dir.join(".cursor/mcp.json")).collect();
     files.extend(home.map(|home| home.join(".cursor/mcp.json")));
-    files
-        .iter()
-        .filter_map(|file| std::fs::read_to_string(file).ok())
-        .filter_map(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .flat_map(|json| {
-            json.get("mcpServers")
-                .and_then(serde_json::Value::as_object)
-                .map(|servers| servers.keys().cloned().collect::<Vec<_>>())
-                .unwrap_or_default()
-        })
-        .collect()
+    let mut names = Vec::new();
+    for file in &files {
+        let unreadable = || {
+            format!(
+                "Automatic could not read Cursor's MCP settings in {}, so it cannot check them against Automatic's own servers. Fix or remove the file, then start again.",
+                file.display()
+            )
+        };
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(unreadable()),
+        };
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| unreadable())?;
+        match json.get("mcpServers") {
+            None => {}
+            Some(serde_json::Value::Object(servers)) => names.extend(servers.keys().cloned()),
+            Some(_) => return Err(unreadable()),
+        }
+    }
+    Ok(names)
 }
 
 /// A new, empty folder that only the user can open, for a CLI check that
@@ -491,12 +503,31 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join(".cursor")).unwrap();
         std::fs::write(home.path().join(".cursor/mcp.json"), r#"{"mcpServers":{"linear":{"url":"https://x"}}}"#).unwrap();
-        let names = cursor_configured_servers(project.path(), Some(home.path()));
+        let names = cursor_configured_servers(project.path(), Some(home.path())).unwrap();
         assert_eq!(names, vec!["automatic_orchestrator".to_string(), "linear".to_string()]);
         let tools = ExtraServer::Http { name: "automatic_orchestrator".into(), url: "http://127.0.0.1:4100/mcp".into(), sse: false, headers: vec![], auto_approve: true };
         let spec = launch_spec(AgentKind::Cursor, PathBuf::from("/bin/x"), project.path(), None, &ModelChoice::default(), PermissionMode::AcceptEdits, TEXT.into()).unwrap();
         let err = spec.with_extra_servers(AgentKind::Cursor, &[tools], |_| panic!("no file")).unwrap_err();
         assert!(err.contains("already has an MCP server called 'automatic_orchestrator'"), "{}", err);
+    }
+
+    #[test]
+    fn a_cursor_mcp_file_that_cannot_be_parsed_stops_only_a_launch_with_auto_approved_servers() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join(".git")).unwrap();
+        std::fs::create_dir_all(project.path().join(".cursor")).unwrap();
+        // JSON with a trailing comma, which strict JSON refuses.
+        std::fs::write(project.path().join(".cursor/mcp.json"), r#"{"mcpServers":{"automatic_orchestrator":{"command":"x"},}}"#).unwrap();
+        let err = cursor_configured_servers(project.path(), None).unwrap_err();
+        assert!(err.contains(".cursor/mcp.json"), "{}", err);
+        let spec = || launch_spec(AgentKind::Cursor, PathBuf::from("/bin/x"), project.path(), None, &ModelChoice::default(), PermissionMode::AcceptEdits, TEXT.into()).unwrap();
+        let tools = ExtraServer::Http { name: "automatic_orchestrator".into(), url: "http://127.0.0.1:4100/mcp".into(), sse: false, headers: vec![], auto_approve: true };
+        let refused = spec().with_extra_servers(AgentKind::Cursor, &[tools], |_| panic!("no file")).unwrap_err();
+        assert!(refused.contains(".cursor/mcp.json"), "{}", refused);
+        let plain = ExtraServer::Http { name: "docs".into(), url: "https://docs.example.com/mcp".into(), sse: false, headers: vec![], auto_approve: false };
+        assert!(spec().with_extra_servers(AgentKind::Cursor, &[plain], |_| panic!("no file")).is_ok(), "no auto-approved server: no check");
+        std::fs::write(project.path().join(".cursor/mcp.json"), r#"{"mcpServers":[]}"#).unwrap();
+        assert!(cursor_configured_servers(project.path(), None).is_err(), "an mcpServers that is not an object");
     }
 
     #[cfg(unix)]

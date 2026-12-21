@@ -64,7 +64,7 @@ pub fn prepare_launch(
     if !trust.is_trusted_for(project_dir, kind)? {
         if trust.is_trusted(project_dir)? {
             return Err(format!(
-                "Review and trust the folder '{}' again before starting a Cursor session there. It holds Cursor settings that Automatic did not show when you trusted it.",
+                "The folder '{}' holds Cursor settings that Automatic did not show when you trusted it. To review and trust them, start a new Cursor session in this project from New session.",
                 project_dir.display()
             ));
         }
@@ -569,7 +569,7 @@ mod tests {
         std::fs::write(&path, serde_json::json!({ "folders": { key: "2026-01-01T00:00:00Z" } }).to_string()).unwrap();
         let trust = TrustStore::at(path);
         let err = prepare_launch(AgentKind::Cursor, None, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::AcceptEdits, &SessionFacts::default()).unwrap_err();
-        assert!(err.contains("trust the folder") && err.contains("again"), "{}", err);
+        assert!(err.contains("start a new Cursor session") && err.contains("from New session"), "{}", err);
     }
 
     #[tokio::test]
