@@ -228,6 +228,101 @@ export function reviewSessionsFor(
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
+/**
+ * The session that opened `pull`: the newest one whose worktree branch is
+ * the pull request's head branch, in one of the pull request's projects.
+ * Archived sessions count, since a session is often archived before its
+ * pull request merges. An orchestrator's workers are left out, as in
+ * [`reviewSessionsFor`]. Null when no session matches, such as for a pull
+ * request opened outside Automatic or from a project-folder session.
+ */
+export function authorSessionFor(
+  pull: Pick<PullSummary, "headRef" | "projects">,
+  sessions: readonly SessionSummary[],
+): SessionSummary | null {
+  if (pull.headRef === "") return null;
+  const inProject = (project: string) => pull.projects.some((p) => p.key === project || p.name === project);
+  const matches = sessions.filter(
+    (s) => !s.orchestratorId && s.worktreeBranch === pull.headRef && inProject(s.project),
+  );
+  if (matches.length === 0) return null;
+  return [...matches].sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0]!;
+}
+
+/**
+ * Whether `branch` is the branch of an agent review worktree, which
+ * Automatic names `review/pr-<number>` (see [`reviewSessionsFor`]). Such a
+ * session reviews a pull request rather than opening one.
+ */
+export function isReviewBranch(branch: string): boolean {
+  return /^review\/pr-\d+$/.test(branch);
+}
+
+/**
+ * The open pull requests in `pulls` whose head branch is `branch`, in
+ * project `project` (its local key or name). The reverse of
+ * [`authorSessionFor`], for the session's own Pull request panel. Newest
+ * update first.
+ */
+export function pullsForBranch(pulls: readonly PullSummary[], branch: string, project: string): PullSummary[] {
+  if (branch === "") return [];
+  return pulls
+    .filter((p) => p.headRef === branch && p.projects.some((t) => t.key === project || t.name === project))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/** What needs the user on a pull request, worst first: conflicts and failing checks, then requested changes. */
+export type PullAttention = "bad" | "warn" | null;
+
+/** How much `pull` needs the user. See [`PullAttention`]. */
+export function pullAttention(pull: Pick<PullSummary, "mergeable" | "checks" | "reviewDecision">): PullAttention {
+  if (pull.mergeable === "CONFLICTING" || pull.checks === "FAILURE" || pull.checks === "ERROR") return "bad";
+  if (pull.reviewDecision === "CHANGES_REQUESTED") return "warn";
+  return null;
+}
+
+/**
+ * The short state words of `pull` for one line, in reading order: draft,
+ * review decision, conflicts, then checks. Unknown states add nothing.
+ */
+export function pullStateParts(
+  pull: Pick<PullSummary, "isDraft" | "reviewDecision" | "mergeable" | "checks">,
+): string[] {
+  const parts: string[] = [];
+  if (pull.isDraft) parts.push("Draft");
+  if (pull.reviewDecision === "APPROVED") parts.push("Approved");
+  else if (pull.reviewDecision === "CHANGES_REQUESTED") parts.push("Changes requested");
+  else if (pull.reviewDecision === "REVIEW_REQUIRED") parts.push("Review required");
+  if (pull.mergeable === "CONFLICTING") parts.push("Merge conflicts");
+  if (pull.checks === "FAILURE" || pull.checks === "ERROR") parts.push("Checks failing");
+  else if (pull.checks === "PENDING" || pull.checks === "EXPECTED") parts.push("Checks running");
+  else if (pull.checks === "SUCCESS") parts.push("Checks passed");
+  return parts;
+}
+
+/** A branch name plain enough to quote to an agent. */
+const PLAIN_REF = /^[A-Za-z0-9._/-]{1,200}$/;
+
+/**
+ * The message that asks a session's agent to resolve `pull`'s merge
+ * conflicts. It merges rather than rebases, so the push needs no force.
+ * The base branch name comes from GitHub, so it is named only when it holds
+ * plain ref characters. Otherwise the agent is told to look it up, and no
+ * text from the name reaches the message.
+ */
+export function fixConflictsInstruction(pull: Pick<PullSummary, "repo" | "number" | "baseRef">): string {
+  const number = Math.trunc(pull.number);
+  const repo = PLAIN_REF.test(pull.repo) ? ` in ${pull.repo}` : "";
+  const base = PLAIN_REF.test(pull.baseRef) ? `\`${pull.baseRef}\`` : null;
+  const merge = base
+    ? `Fetch, merge \`origin/${pull.baseRef}\` into this branch`
+    : "Find the pull request's base branch with `gh pr view`, fetch, merge it into this branch";
+  return (
+    `Pull request #${number}${repo} has merge conflicts with its base branch${base ? ` ${base}` : ""}. ` +
+    `${merge}, resolve the conflicts, run the tests, and push. Do not rebase or force push.`
+  );
+}
+
 /** Turn a reason chip on or off. */
 export function toggleReason(reasons: readonly InboxReason[], reason: InboxReason): InboxReason[] {
   return reasons.includes(reason) ? reasons.filter((r) => r !== reason) : [...reasons, reason];

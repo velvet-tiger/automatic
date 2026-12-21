@@ -13,10 +13,13 @@ import { GitPanel } from "./GitPanel";
 import { LoadoutPanel } from "./LoadoutPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { NotesPanel } from "./NotesPanel";
+import { PullPanel } from "./PullPanel";
 import { ServersPanel } from "./ServersPanel";
 import { SyncPanel } from "./SyncPanel";
 import { UsagePanel } from "./UsagePanel";
-import { mockRail, PROJECT_KEY, project, renderInRail, SESSION_ID } from "./railFixtures";
+import { mockRail, PROJECT_KEY, project, PULLS_PLUGINS, renderInRail, SESSION_ID, sessionPull, storePulls, WORKTREE } from "./railFixtures";
+import { resetInboxStoreForTests } from "../../../../plugins/github-prs/inboxStore";
+import { resetOpenPullForTests, takePendingPull } from "../../../../plugins/github-prs/openPull";
 
 const calls = (command: string) => invokeMock.mock.calls.filter(([cmd]) => cmd === command);
 
@@ -276,6 +279,51 @@ describe("GitPanel", () => {
     expect(calls("get_project_git_activity")).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "Ask the agent to review these changes" }));
     expect(spies.insert).toHaveBeenCalledWith("Review the uncommitted changes in this worktree for correctness before we commit.");
+  });
+});
+
+describe("PullPanel", () => {
+  beforeEach(() => {
+    resetInboxStoreForTests();
+    resetOpenPullForTests();
+  });
+
+  it("shows the branch's pull request, opens it, and asks the agent to fix its conflicts", async () => {
+    storePulls(
+      sessionPull({ mergeable: "CONFLICTING", reviewDecision: "APPROVED" }),
+      sessionPull({ number: 8, title: "Another branch", headRef: "session/other" }),
+    );
+    await mockRail({ list_app_plugins: PULLS_PLUGINS });
+    const spies = renderInRail(<PullPanel />, WORKTREE);
+    const list = await screen.findByRole("list", { name: "Pull requests" });
+    expect(list).toHaveTextContent("#7 Fix the login drawer");
+    expect(list).toHaveTextContent("acme/app · Approved · Merge conflicts");
+    expect(list).not.toHaveTextContent("Another branch");
+
+    fireEvent.click(screen.getByRole("button", { name: "Ask the agent to fix the conflicts" }));
+    expect(spies.insert).toHaveBeenCalledWith(expect.stringContaining("Pull request #7 in acme/app has merge conflicts"));
+
+    fireEvent.click(within(list).getByRole("button", { name: "Open" }));
+    expect(takePendingPull()).toEqual({ repo: "acme/app", number: 7 });
+  });
+
+  it("says when no pull request comes from the branch, and refreshes the list", async () => {
+    storePulls(sessionPull({ headRef: "session/other" }));
+    await mockRail({ list_app_plugins: PULLS_PLUGINS, github_inbox: { login: "ana", pulls: [sessionPull()], truncated: false, projects: [] } });
+    renderInRail(<PullPanel />, WORKTREE);
+    expect(await screen.findByText(/No open pull request comes from the branch/)).toHaveTextContent(WORKTREE.branch);
+    expect(screen.queryByRole("button", { name: /fix the conflicts/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("list", { name: "Pull requests" })).toHaveTextContent("#7 Fix the login drawer");
+    expect(calls("github_inbox")).toHaveLength(1);
+  });
+
+  it("matches nothing while the Pull Requests plugin is off", async () => {
+    storePulls(sessionPull());
+    await mockRail();
+    renderInRail(<PullPanel />, WORKTREE);
+    expect(await screen.findByText(/No open pull request comes from the branch/)).toBeInTheDocument();
   });
 });
 

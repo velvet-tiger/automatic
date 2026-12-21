@@ -6,6 +6,7 @@ import {
   FileDiff,
   Gauge,
   GitBranch,
+  GitPullRequest,
   NotebookPen,
   RotateCw,
   Settings2,
@@ -19,6 +20,7 @@ import {
   type RailChipId,
 } from "../../../../lib/contextRail";
 import { contextPercent, severityOf } from "../../../../lib/agentSessions";
+import { isReviewBranch, pullAttention } from "../../../../plugins/github-prs/logic";
 import type { RailValue } from "./RailContext";
 import { Dot } from "./ui";
 
@@ -28,7 +30,10 @@ import { Dot } from "./ui";
  * after a sync the running session has not picked up yet. The
  * feature chip needs the Build plugin. The dev servers chip needs the
  * plugin and at least one configured server, and stays while a read of
- * them fails, so the failure shows.
+ * them fails, so the failure shows. The pull request chip needs the
+ * Pull Requests plugin and a session worktree, since a pull request is
+ * matched by the worktree's branch. An agent review worktree has none: it
+ * reviews a pull request, and the Pull Requests page links it.
  */
 export function availableChips(rail: RailValue): RailChipId[] {
   return RAIL_CHIPS.map((c) => c.id).filter((id) => {
@@ -42,6 +47,8 @@ export function availableChips(rail: RailValue): RailChipId[] {
           rail.serversOn &&
           (rail.servers.status === "failed" || (rail.servers.status === "loaded" && rail.servers.value.length > 0))
         );
+      case "pulls":
+        return rail.pullsOn && rail.worktree !== null && !isReviewBranch(rail.worktree.branch);
       default:
         return true;
     }
@@ -61,6 +68,12 @@ export function chipTone(id: RailChipId, rail: RailValue): "plain" | "warn" | "b
     return severity === "danger" ? "bad" : severity === "warning" ? "warn" : "plain";
   }
   if (id === "feature" && rail.feature) return "strong";
+  if (id === "pulls") {
+    const attention = rail.pulls.list.map(pullAttention);
+    if (attention.includes("bad")) return "bad";
+    if (attention.includes("warn")) return "warn";
+    return rail.pulls.list.length > 0 ? "strong" : "plain";
+  }
   if (id === "servers" && rail.servers.status !== "loading" && rail.servers.error !== null) return "bad";
   return "plain";
 }
@@ -85,7 +98,8 @@ function Label({ show, children }: { show: boolean; children: ReactNode }) {
 /**
  * The inside of a chip: an icon, a short label and, where useful, a count.
  * `showLabel` off shows the icon and count only. Git, Feature and Sync
- * health always show their text, because it is the value, not a label.
+ * health always show their text, because it is the value, not a label, as
+ * does the number of a single pull request.
  */
 export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; rail: RailValue; showLabel?: boolean }) {
   switch (id) {
@@ -178,6 +192,22 @@ export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; ra
           <GitBranch size={12} aria-hidden="true" />
           <span className="max-w-[180px] truncate font-mono text-[11px]">{branch}</span>
           {repo && repo.uncommitted_files > 0 && <Count>+{repo.uncommitted_files}</Count>}
+        </>
+      );
+    }
+    case "pulls": {
+      const list = rail.pulls.list;
+      return (
+        <>
+          <GitPullRequest size={12} aria-hidden="true" />
+          {list.length === 1 ? (
+            <>
+              <Label show={false}>Pull request </Label>#{list[0]!.number}
+            </>
+          ) : (
+            <Label show={showLabel}>{list.length === 0 ? "No PR" : "Pull requests"}</Label>
+          )}
+          {list.length > 1 && <Count>{list.length}</Count>}
         </>
       );
     }

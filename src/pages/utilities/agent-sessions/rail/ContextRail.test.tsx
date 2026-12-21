@@ -10,7 +10,8 @@ import { clearGitActivityCache } from "../../../workspace/projects/editor/usePro
 import type { SessionUsage } from "../../../../lib/agentSessions";
 import ContextRail from "./ContextRail";
 import { PinnedPanels } from "./RailPanel";
-import { mockRail, PROJECT_KEY, project, renderInRail } from "./railFixtures";
+import { mockRail, PROJECT_KEY, project, PULLS_PLUGINS, renderInRail, sessionPull, storePulls, WORKTREE } from "./railFixtures";
+import { resetInboxStoreForTests } from "../../../../plugins/github-prs/inboxStore";
 
 /**
  * Run `fn` with layout widths stubbed: measured chips, the bare and wide
@@ -123,6 +124,64 @@ describe("ContextRail", () => {
   it("hides the Feature chip when the project does not use the Build tool", async () => {
     await renderRail({ read_project: JSON.stringify(project({ tools: [] })) });
     expect(chip("feature")).toBeNull();
+  });
+
+  describe("Pull request chip", () => {
+    beforeEach(() => resetInboxStoreForTests());
+
+    async function renderWorktreeRail(worktree: typeof WORKTREE | null, plugins = PULLS_PLUGINS) {
+      await mockRail({ list_app_plugins: plugins });
+      renderInRail(
+        <>
+          <ContextRail />
+          <PinnedPanels />
+        </>,
+        worktree,
+      );
+      await waitFor(() => expect(chip("loadout")).not.toBeNull());
+    }
+
+    it("shows the number of the branch's pull request, red when it has conflicts", async () => {
+      storePulls(sessionPull({ mergeable: "CONFLICTING" }));
+      await renderWorktreeRail(WORKTREE);
+      await waitFor(() => expect(chip("pulls")).toHaveTextContent("#7"));
+      expect(chip("pulls")).toHaveClass("text-danger");
+    });
+
+    it("says No PR when the branch has none", async () => {
+      storePulls(sessionPull({ headRef: "session/other" }));
+      await renderWorktreeRail(WORKTREE);
+      await waitFor(() => expect(chip("pulls")).toHaveTextContent("No PR"));
+      expect(chip("pulls")).toHaveClass("text-text-muted");
+    });
+
+    it("is hidden for a project-folder session", async () => {
+      storePulls(sessionPull());
+      await renderWorktreeRail(null);
+      expect(chip("pulls")).toBeNull();
+    });
+
+    it("is hidden for an agent review worktree", async () => {
+      storePulls(sessionPull({ headRef: "review/pr-7" }));
+      await renderWorktreeRail({ ...WORKTREE, branch: "review/pr-7" });
+      expect(chip("pulls")).toBeNull();
+    });
+
+    it("is hidden while the Pull Requests plugin is off", async () => {
+      storePulls(sessionPull());
+      await renderWorktreeRail(WORKTREE, [{ id: "build", enabled: true }]);
+      expect(chip("pulls")).toBeNull();
+    });
+
+    it("pins into the sidebar like the other panels", async () => {
+      storePulls(sessionPull());
+      await renderWorktreeRail(WORKTREE);
+      await waitFor(() => expect(chip("pulls")).toHaveTextContent("#7"));
+      fireEvent.click(chip("pulls")!);
+      fireEvent.click(within(screen.getByRole("dialog", { name: "Pull request" })).getByRole("button", { name: "Pin" }));
+      expect(screen.getByRole("region", { name: "Pull request" })).toHaveTextContent("#7 Fix the login drawer");
+      expect(JSON.parse(localStorage.getItem("automatic.agentSessions.rail.pinnedPanels")!)).toEqual(["pulls"]);
+    });
   });
 
   it("shows the Dev servers chip only when servers are configured", async () => {

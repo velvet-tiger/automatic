@@ -16,6 +16,7 @@ export type RailChipId =
   | "memory"
   | "servers"
   | "git"
+  | "pulls"
   | "changes"
   | "loadout";
 
@@ -29,6 +30,7 @@ export const RAIL_CHIPS: readonly { id: RailChipId; label: string }[] = [
   { id: "memory", label: "Memory" },
   { id: "servers", label: "Dev servers" },
   { id: "git", label: "Git" },
+  { id: "pulls", label: "Pull request" },
   { id: "changes", label: "Changes" },
   { id: "loadout", label: "Agent loadout" },
 ];

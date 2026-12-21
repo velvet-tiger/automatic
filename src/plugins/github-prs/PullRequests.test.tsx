@@ -660,6 +660,60 @@ describe("scoped lists", () => {
     }
   });
 
+  it("shows the session that opened a pull request, and opens it in its project", async () => {
+    const onOpenSession = vi.fn();
+    const author = {
+      id: "author-1",
+      agent: "claude",
+      project: TAG.key,
+      folder: "/web/.automatic/worktrees/session-20261218-a1b2",
+      title: "Fix the login drawer",
+      agentSessionId: null,
+      startedAt: "2026-12-18T01:00:00Z",
+      updatedAt: "2026-12-18T01:00:00Z",
+      running: false,
+      activity: "idle",
+      activitySince: "2026-12-18T01:00:00Z",
+      backgroundTasks: 0,
+      worktreeBranch: "session/20261218-a1b2",
+      archived: true,
+    };
+    const branch = { headRef: "session/20261218-a1b2" };
+    mockInvoke({
+      github_status: SIGNED_IN,
+      read_settings: { agent_sessions_enabled: true },
+      agent_session_list: [author],
+      agent_session_transcript: [],
+      github_inbox: inbox({ ...summary(1, "First change"), ...branch }, summary(2, "Second change")),
+      github_pull_detail: (args: InvokeArgs) =>
+        args?.number === 1 ? { ...detail(1, "First change"), ...branch } : detail(2, "Second change"),
+      github_pull_files: { files: [], truncated: false },
+    });
+    await act(() => loadAgentSessionsEnabled());
+    try {
+      render(
+        <AgentSessionsProvider active={false}>
+          <PullRequests onOpenSession={onOpenSession} />
+        </AgentSessionsProvider>,
+      );
+      await screen.findByText("Opened by session");
+      expect(screen.getAllByText("Opened by session")).toHaveLength(1);
+
+      fireEvent.click(screen.getByText("First change"));
+      const section = await screen.findByRole("region", { name: "Opened by" });
+      expect(section).toHaveTextContent("Fix the login drawer");
+      fireEvent.click(within(section).getByRole("button", { name: "Open" }));
+      await waitFor(() => expect(onOpenSession).toHaveBeenCalledWith(TAG.key));
+      expect(invokeMock.mock.calls.some(([cmd, args]) => cmd === "agent_session_transcript" && (args as InvokeArgs)?.sessionId === "author-1")).toBe(true);
+
+      fireEvent.click(screen.getAllByText("Second change")[0]!);
+      await screen.findByRole("heading", { name: "Second change" });
+      expect(screen.queryByRole("region", { name: "Opened by" })).not.toBeInTheDocument();
+    } finally {
+      resetAgentSessionsEnabledForTests();
+    }
+  });
+
   it("shows the scope's notice in place of the list", async () => {
     mockInvoke({ github_status: SIGNED_IN, github_inbox: scopedInbox() });
     const { rerender } = render(page({ kind: "keys", keys: new Set() }, { kind: "loading" }));

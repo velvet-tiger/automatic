@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { MemoryRecord } from "../../../../components/MemoryBrowser";
 import type { McpConnectionStatus } from "../../../../components/McpConnectionBadge";
@@ -6,6 +6,9 @@ import type { DevServerStatus } from "../../../../plugins/dev-servers/types";
 import type { Feature } from "../../../../plugins/build/Features";
 import type { SessionUsage } from "../../../../lib/agentSessions";
 import { usePlugin } from "../../../../plugins/usePlugin";
+import { useInboxState } from "../../../../plugins/github-prs/inboxStore";
+import { pullsForBranch } from "../../../../plugins/github-prs/logic";
+import type { PullSummary } from "../../../../plugins/github-prs/types";
 import {
   pickFeature,
   savedFeatureChoice,
@@ -29,6 +32,22 @@ import {
   type DocsIndex,
   type Loaded,
 } from "./useRailSources";
+
+/**
+ * The open pull requests from a session's worktree branch, read from the
+ * shared pull request list that the Pull Requests plugin refreshes.
+ */
+export interface SessionPulls {
+  /** The matching pull requests, newest update first. Empty before the list loads. */
+  list: PullSummary[];
+  /** Whether a pull request list has loaded, so an empty `list` means none. */
+  loaded: boolean;
+  /** When the list loaded, in ms since the epoch. */
+  refreshedAt: number | null;
+  loading: boolean;
+  /** Why the last refresh failed. */
+  error: string | null;
+}
 
 /** How long a confirmation such as "Attached to the next message" stays on screen. */
 const NOTICE_MS = 2_500;
@@ -61,6 +80,10 @@ export interface RailValue {
   reloadServers: () => Promise<void>;
   /** The worktree's git state for a worktree session, else the project folder's. */
   git: ProjectGitState;
+  /** True when the Pull Requests plugin is on. */
+  pullsOn: boolean;
+  /** The open pull requests from this session's worktree branch. */
+  pulls: SessionPulls;
   /** The session's plan and context reading, or null before the agent reports it. */
   usage: SessionUsage | null;
   /** The model the session uses now. Limits for other models are not shown. */
@@ -161,6 +184,8 @@ export function RailProvider(props: RailProviderProps) {
   const mcpStatus = useMcpLocalStatus(projectKey, enabled);
   const buildPlugin = usePlugin("build");
   const serversOn = usePlugin("dev-servers");
+  const pullsOn = usePlugin("github_prs");
+  const pulls = useSessionPulls(projectKey, pullsOn ? props.worktree?.branch ?? null : null);
   // The feature tools refuse a project without the Build tool, so the chip
   // needs both the plugin and the project's tool.
   const buildOn = enabled && buildPlugin && (project.project?.tools ?? []).includes("build");
@@ -246,6 +271,8 @@ export function RailProvider(props: RailProviderProps) {
           servers,
           reloadServers,
           git: inWorktree ? worktreeGit : projectGit,
+          pullsOn,
+          pulls,
           usage: props.usage,
           selectedModel: props.selectedModel,
           running: props.running,
@@ -271,6 +298,20 @@ export function RailProvider(props: RailProviderProps) {
         };
 
   return <RailCtx.Provider value={value}>{props.children}</RailCtx.Provider>;
+}
+
+/**
+ * The open pull requests from `branch` in project `projectKey`, from the
+ * shared pull request list. Starts no request of its own. A null branch,
+ * such as a project-folder session or the plugin turned off, matches none.
+ */
+function useSessionPulls(projectKey: string, branch: string | null): SessionPulls {
+  const { inbox, refreshedAt, loading, error } = useInboxState();
+  const list = useMemo(
+    () => (inbox && branch ? pullsForBranch(inbox.pulls, branch, projectKey) : []),
+    [inbox, branch, projectKey],
+  );
+  return { list, loaded: inbox !== null, refreshedAt, loading, error };
 }
 
 /** The rail's state. Throws outside `RailProvider` or in a session with no rail. */

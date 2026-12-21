@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Circle, FolderGit2, GitPullRequest, Loader2, RefreshCw, XCircle } from "lucide-react";
 import { FooterSelect } from "../../components/FooterSelect";
 import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
-import { mostUrgentState, sessionState, type SessionSummary } from "../../lib/agentSessions";
+import { isArchivedSession, mostUrgentState, sessionState, type SessionSummary } from "../../lib/agentSessions";
 import SessionDot from "../../pages/utilities/agent-sessions/SessionDot";
 import { useSessionList } from "../../pages/utilities/agent-sessions/useSessionList";
 import {
@@ -15,6 +15,7 @@ import {
   pullsInScope,
   REASONS,
   reviewSessionsFor,
+  authorSessionFor,
   scopeId,
   shortAge,
   toggleReason,
@@ -343,6 +344,7 @@ export default function PullRequests({
               active={selected?.repo === pull.repo && selected.number === pull.number}
               onSelect={() => setSelected({ repo: pull.repo, number: pull.number })}
               reviews={agentsEnabled ? reviewSessionsFor(pull, sessions) : NO_SESSIONS}
+              author={agentsEnabled ? authorSessionFor(pull, sessions) : null}
             />
           ))}
         </ul>
@@ -424,21 +426,26 @@ function ChecksIcon({ state }: { state: ChecksState | null }) {
 /**
  * One pull request in the list. `reviews` are its agent review sessions:
  * when there are any, an "Agent review" tag shows, with the dot of the most
- * urgent running one.
+ * urgent running one. `author` is the session that opened it, if any: a
+ * "Opened by session" tag shows, with its dot while it is not archived or on hold.
  */
 function PullRow({
   pull,
   active,
   onSelect,
   reviews,
+  author,
 }: {
   pull: PullSummary;
   active: boolean;
   onSelect: () => void;
   reviews: readonly SessionSummary[];
+  author: SessionSummary | null;
 }) {
   const decision = pull.reviewDecision ? DECISION_LABEL[pull.reviewDecision] : null;
   const reviewState = mostUrgentState(reviews.filter((s) => s.onHold !== true).map(sessionState));
+  const authorState =
+    author && author.onHold !== true && !isArchivedSession(author) ? mostUrgentState([sessionState(author)]) : null;
   return (
     <li>
       <button
@@ -463,6 +470,16 @@ function PullRow({
         <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
           {pull.isDraft && <span className="px-1.5 rounded bg-bg-input text-text-muted">Draft</span>}
           {decision && <span className="px-1.5 rounded bg-bg-input text-text-muted">{decision}</span>}
+          {author && (
+            <span data-author-session title={author.title ?? undefined} className="px-1.5 rounded bg-bg-input text-text-muted">
+              {authorState !== null && (
+                <span className="mr-1">
+                  <SessionDot state={authorState} />
+                </span>
+              )}
+              Opened by session
+            </span>
+          )}
           {reviews.length > 0 && (
             <span data-agent-review className="px-1.5 rounded bg-bg-input text-text-muted">
               {reviewState !== null && (

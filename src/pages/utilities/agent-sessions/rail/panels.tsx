@@ -8,6 +8,7 @@ import { GitPanel } from "./GitPanel";
 import { LoadoutPanel } from "./LoadoutPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { NotesPanel } from "./NotesPanel";
+import { PullPanel } from "./PullPanel";
 import { ServersPanel } from "./ServersPanel";
 import { SyncPanel } from "./SyncPanel";
 import { UsagePanel } from "./UsagePanel";
@@ -73,6 +74,14 @@ export const PANELS: Record<RailChipId, PanelSpec> = {
     Body: GitPanel,
     footer: (rail) => (rail.worktree ? "This session's worktree" : "Project folder"),
     tab: "activity",
+  },
+  pulls: {
+    title: "Pull request",
+    Body: PullPanel,
+    footer: (rail) =>
+      rail.pulls.refreshedAt === null
+        ? "Not checked yet"
+        : `Checked at ${new Date(rail.pulls.refreshedAt).toLocaleTimeString()}`,
   },
   changes: {
     title: "Changes",

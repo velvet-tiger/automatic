@@ -10,6 +10,8 @@ import { render } from "@testing-library/react";
 import { mockInvoke, type InvokeRoute } from "../../../../test/tauriMock";
 import { refreshPlugins } from "../../../../plugins/usePlugin";
 import type { Project } from "../../../workspace/projects/types";
+import { INBOX_STORAGE_KEY, INBOX_STORAGE_VERSION, resetInboxStoreForTests } from "../../../../plugins/github-prs/inboxStore";
+import type { PullSummary } from "../../../../plugins/github-prs/types";
 import { RailProvider } from "./RailContext";
 
 export const PROJECT_KEY = "key-app";
@@ -113,3 +115,51 @@ export function renderInRail(
   );
   return spies;
 }
+
+/** The worktree of a test session, on branch `session/20261218-a1b2`. */
+export const WORKTREE = { branch: "session/20261218-a1b2", folder: "/work/app/.automatic/worktrees/session-20261218-a1b2" };
+
+/** An open pull request from the test session's worktree branch, in the test project. */
+export function sessionPull(over: Partial<PullSummary> = {}): PullSummary {
+  return {
+    number: 7,
+    title: "Fix the login drawer",
+    url: "https://github.com/acme/app/pull/7",
+    repo: "acme/app",
+    author: null,
+    isDraft: false,
+    createdAt: "2026-12-18T00:00:00Z",
+    updatedAt: "2026-12-18T00:00:00Z",
+    reviewDecision: null,
+    mergeable: "MERGEABLE",
+    checks: null,
+    additions: 1,
+    deletions: 0,
+    headRef: WORKTREE.branch,
+    baseRef: "main",
+    labels: [],
+    reasons: ["authored"],
+    projects: [{ key: PROJECT_KEY, name: "App", repository: null, readOnly: false, owner: "acme" }],
+    ...over,
+  };
+}
+
+/** Store `pulls` as the shared pull request list, as if it loaded a minute ago. */
+export function storePulls(...pulls: PullSummary[]): void {
+  localStorage.setItem(
+    INBOX_STORAGE_KEY,
+    JSON.stringify({
+      version: INBOX_STORAGE_VERSION,
+      refreshedAt: Date.now() - 60_000,
+      inbox: { login: "ana", pulls, truncated: false, projects: [] },
+    }),
+  );
+  resetInboxStoreForTests();
+}
+
+/** The plugin switches with the Pull Requests plugin on as well. */
+export const PULLS_PLUGINS = [
+  { id: "build", enabled: true },
+  { id: "dev-servers", enabled: true },
+  { id: "github_prs", enabled: true },
+];

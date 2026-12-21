@@ -26,6 +26,7 @@ import {
   patchLineKind,
   reviewProject,
   reviewSessionsFor,
+  authorSessionFor,
   reviewStepLabel,
   type PatchLineKind,
   type PullScope,
@@ -170,6 +171,7 @@ export default function PullDetailPane({
   const agentProject = reviewProject(detail.projects, scope);
   const open = detail.state === "OPEN";
   const reviews = reviewSessionsFor(detail, sessions);
+  const author = authorSessionFor(detail, sessions);
 
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0">
@@ -189,8 +191,23 @@ export default function PullDetailPane({
           onMerged={afterChange}
           onStale={reload}
         />
+        {agentsEnabled && author && (
+          <LinkedSessions
+            label="Opened by"
+            fallbackTitle="Session"
+            sessions={[author]}
+            projects={detail.projects}
+            onOpenSession={onOpenSession}
+          />
+        )}
         {agentsEnabled && reviews.length > 0 && (
-          <AgentReviews reviews={reviews} projects={detail.projects} onOpenSession={onOpenSession} />
+          <LinkedSessions
+            label="Agent reviews"
+            fallbackTitle="Review session"
+            sessions={reviews}
+            projects={detail.projects}
+            onOpenSession={onOpenSession}
+          />
         )}
         {error && <ErrorLine text={`Could not load the latest version, so this is the last one that loaded. ${error}`} />}
         {notice && <p className="text-[12px] text-success">{notice}</p>}
@@ -301,17 +318,23 @@ function HeaderActions({
 }
 
 /**
- * The agent review sessions of the open pull request: each one's title, a
- * state line as in the session list, and Open, which opens the session in
- * its project's Sessions area. A session saved under a project name opens
- * the tagged project of that name.
+ * Agent sessions linked to the open pull request, under heading `label`:
+ * the session that opened it, or the sessions that review it. Each shows
+ * its title (`fallbackTitle` when it has none), a state line as in the
+ * session list, and Open, which opens the session in its project's
+ * Sessions area. A session saved under a project name opens the tagged
+ * project of that name.
  */
-function AgentReviews({
-  reviews,
+function LinkedSessions({
+  label,
+  fallbackTitle,
+  sessions,
   projects,
   onOpenSession,
 }: {
-  reviews: readonly SessionSummary[];
+  label: string;
+  fallbackTitle: string;
+  sessions: readonly SessionSummary[];
   projects: readonly ProjectTag[];
   onOpenSession: (projectKey: string) => void;
 }) {
@@ -323,17 +346,17 @@ function AgentReviews({
       await open(session.id);
       onOpenSession(projects.find((p) => p.name === session.project)?.key ?? session.project);
     } catch (e: unknown) {
-      setError(`Could not open the review session: ${String(e)}`);
+      setError(`Could not open the session: ${String(e)}`);
     }
   };
   return (
-    <section aria-label="Agent reviews" className="pt-1 space-y-1">
-      <div className={sectionLabel}>Agent reviews</div>
+    <section aria-label={label} className="pt-1 space-y-1">
+      <div className={sectionLabel}>{label}</div>
       <ul className={`${panel} divide-y divide-border-strong/40`}>
-        {reviews.map((session) => (
-          <li key={session.id} data-review-session={session.id} className="flex items-center gap-3 px-3 py-1.5">
+        {sessions.map((session) => (
+          <li key={session.id} data-linked-session={session.id} className="flex items-center gap-3 px-3 py-1.5">
             <div className="min-w-0 flex-1">
-              <div className="text-[12px] text-text-base truncate">{session.title ?? "Review session"}</div>
+              <div className="text-[12px] text-text-base truncate">{session.title ?? fallbackTitle}</div>
               <SessionStatus session={session}>
                 {agentLabel(session.agent)}
                 {!session.running && " · Not running"}
