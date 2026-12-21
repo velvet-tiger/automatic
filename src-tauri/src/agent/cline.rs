@@ -82,9 +82,12 @@ impl Agent for Cline {
         }
     }
 
+    /// Cline gates folder trust itself (since 4.1.29, CLI 3.0.77, Desktop
+    /// 0.0.52), so the note tells the user what the gate does to the files
+    /// Automatic syncs. Automatic never writes Cline's trust list.
     fn mcp_note(&self) -> Option<&'static str> {
         Some(
-            "Cline reads MCP servers from a global CLI settings file, not per project. Assign servers in Providers > Cline > MCP; Automatic writes to ~/.cline/data/settings/cline_mcp_settings.json (or $CLINE_DIR).",
+            "Cline reads MCP servers from a global CLI settings file, not per project. Assign servers in Providers > Cline > MCP; Automatic writes to ~/.cline/data/settings/cline_mcp_settings.json (or $CLINE_DIR). Cline loads synced rules, skills and hooks only after you trust the project folder in Cline. Automatic does not set that trust for you. Headless CLI runs in an untrusted folder exit with code 1 unless CLINE_TRUST_WORKSPACE=1 is set.",
         )
     }
 
@@ -507,6 +510,13 @@ mod tests {
     fn test_mcp_capability_disabled() {
         assert!(!Cline.capabilities().mcp_servers);
         assert!(Cline.mcp_note().is_some());
+    }
+
+    #[test]
+    fn test_note_covers_trust_and_cline_trust_workspace() {
+        let note = Cline.mcp_note().expect("Cline should carry an MCP note");
+        assert!(note.contains("trust"));
+        assert!(note.contains("CLINE_TRUST_WORKSPACE=1"));
     }
 
     #[test]
