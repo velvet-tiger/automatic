@@ -172,7 +172,8 @@ pub fn apply_global_mcp_to_plan(agent_id: &str, plan_id: &str) -> Result<(), Str
 /// Write `desired` into each extra plan's file of `agent_id` (only
 /// `only` when given), with the same merge and ownership rules as the
 /// default file, and keep each plan's ownership in `entry.plans`. Codex
-/// plans also get the default rules and hooks mirrored. A plan whose folder
+/// plans also get the default rules and hooks mirrored, and Claude Code
+/// plans the default instructions and rules linked. A plan whose folder
 /// is missing is skipped and logged. Failures are reported per plan.
 fn apply_to_plans(
     agent: &dyn agent::Agent,
@@ -218,13 +219,15 @@ fn apply_to_plans(
             }
             Err(e) => result.error = Some(e),
         }
-        if kind == crate::agent_sessions::AgentKind::Codex {
-            if let Err(e) = plan_homes::mirror_codex_plan(plan) {
-                result.error = Some(match result.error.take() {
-                    Some(first) => format!("{} {}", first, e),
-                    None => e,
-                });
-            }
+        let defaults = match kind {
+            crate::agent_sessions::AgentKind::Codex => plan_homes::mirror_codex_plan(plan),
+            crate::agent_sessions::AgentKind::Claude => plan_homes::link_claude_plan(plan),
+        };
+        if let Err(e) = defaults {
+            result.error = Some(match result.error.take() {
+                Some(first) => format!("{} {}", first, e),
+                None => e,
+            });
         }
         if let Some(e) = &result.error {
             eprintln!("global_mcp: plan {} of {}: {}", plan.label, agent_id, e);
@@ -257,11 +260,14 @@ fn plan_drift(agent: &dyn agent::Agent, agent_id: &str, desired: &Map<String, Va
                 problems.push(format!("MCP servers no longer selected: {}", remove.join(", ")));
             }
         }
-        if kind == crate::agent_sessions::AgentKind::Codex {
-            match plan_homes::codex_default_home() {
-                Ok(default) => problems.extend(plan_homes::codex_mirror_drift(&default, &home)),
-                Err(e) => problems.push(e),
-            }
+        let default_home = match kind {
+            crate::agent_sessions::AgentKind::Codex => plan_homes::codex_default_home(),
+            crate::agent_sessions::AgentKind::Claude => crate::core::claude_config_dir(),
+        };
+        match (kind, default_home) {
+            (crate::agent_sessions::AgentKind::Codex, Ok(default)) => problems.extend(plan_homes::codex_mirror_drift(&default, &home)),
+            (crate::agent_sessions::AgentKind::Claude, Ok(default)) => problems.extend(plan_homes::claude_defaults_drift(&default, &home)),
+            (_, Err(e)) => problems.push(e),
         }
         if !problems.is_empty() {
             drift.push(PlanDrift { plan: plan.id, label: plan.label, problems });
@@ -411,6 +417,11 @@ pub fn reapply_all_agents() -> Vec<(String, String)> {
     // also when no global MCP server was ever chosen for Codex.
     if state.record("codex").is_none() {
         failures.extend(plan_homes::mirror_codex_plans().into_iter().map(|(label, e)| ("codex".to_string(), format!("{}: {}", label, e))));
+    }
+    // Claude Code plans load the Default plan's instructions and rules on
+    // the same terms.
+    if state.record("claude").is_none() {
+        failures.extend(plan_homes::link_claude_plans().into_iter().map(|(label, e)| ("claude".to_string(), format!("{}: {}", label, e))));
     }
     failures
 }
@@ -1185,5 +1196,45 @@ mod tests {
         assert!(!status.in_sync);
         assert_eq!(status.plans[0].label, "Work");
         assert!(status.plans[0].problems.iter().any(|p| p.contains("rules/automatic-team.rules")), "{:?}", status.plans);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_plan_gets_the_default_instructions_on_sync_and_drift_names_them() {
+        let _home = crate::core::temp_test_home();
+        use crate::agent_sessions::{setup, AgentKind};
+        let work = setup::add_plan(AgentKind::Claude, "Work").unwrap();
+        let home = std::path::Path::new(&work.home);
+        let rules_target = crate::core::claude_config_dir().unwrap().join("rules");
+        let forget = || {
+            std::fs::remove_file(home.join("CLAUDE.md")).unwrap();
+            std::fs::remove_file(home.join("rules")).unwrap();
+        };
+        let linked = || {
+            assert!(std::fs::read_to_string(home.join("CLAUDE.md")).unwrap().contains("CLAUDE.md"));
+            assert_eq!(std::fs::read_link(home.join("rules")).unwrap(), rules_target);
+        };
+
+        // With no Claude MCP record, a global sync still links the plan.
+        assert!(load_global_mcp_state().unwrap().record("claude").is_none());
+        forget();
+        assert!(reapply_all_agents().is_empty());
+        linked();
+
+        // With a record, an apply links it, and the status names what is missing.
+        seed_registry("alpha");
+        apply_global_mcp("claude", vec!["alpha".to_string()]).expect("apply");
+        assert!(global_mcp_status("claude").unwrap().in_sync);
+        forget();
+        let status = global_mcp_status("claude").unwrap();
+        assert!(!status.in_sync);
+        assert_eq!(status.plans[0].label, "Work");
+        let problems = &status.plans[0].problems;
+        assert!(problems.iter().any(|p| p.contains("CLAUDE.md")), "{:?}", problems);
+        assert!(problems.iter().any(|p| p.contains("rules")), "{:?}", problems);
+        let report = apply_global_mcp("claude", vec!["alpha".to_string()]).expect("apply");
+        assert!(report.plans.iter().all(|p| p.error.is_none()), "{:?}", report.plans.iter().map(|p| &p.error).collect::<Vec<_>>());
+        linked();
+        assert!(global_mcp_status("claude").unwrap().in_sync);
     }
 }
