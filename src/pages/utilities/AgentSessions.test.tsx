@@ -13,7 +13,7 @@ import SessionList from "./agent-sessions/SessionList";
 import { railRoutes } from "./agent-sessions/rail/railFixtures";
 import type { AgentSetup, FolderTrust, ModelOption, SavedEvent, SessionSummary } from "../../lib/agentSessions";
 import type { Approval, OrchestratorSummary } from "../../lib/orchestrators";
-import { announceAgentClis, saveEffort, saveModel } from "../../lib/agentSessions";
+import { announceAgentClis, PROMPT_PENDING_NOTICE, saveEffort, saveModel } from "../../lib/agentSessions";
 import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../lib/agentSessionsSetting";
 import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests, setOrchestratorsEnabled } from "../../lib/orchestratorsSetting";
@@ -454,6 +454,65 @@ describe("AgentSessions", () => {
     await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
     expect(screen.queryByText("Trust this folder?")).toBeNull();
     expect(callsTo("agent_session_trust_folder")).toHaveLength(0);
+  });
+
+  it("opens a new session once its first message is sent", async () => {
+    let started = false;
+    mockInvoke(
+      routes({
+        agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] },
+        agent_session_start: () => {
+          started = true;
+          return SESSION_ID;
+        },
+        agent_session_prompt: "pending",
+        agent_session_list: () => (started ? [summary({ running: true })] : []),
+      }),
+    );
+    render(page());
+    await screen.findByRole("button", { name: "Model" });
+    typeAndSend("Hello");
+    expect(await screen.findByText("Done, the build passes.")).toBeTruthy();
+    expect(screen.getByText(PROMPT_PENDING_NOTICE)).toBeTruthy();
+  });
+
+  it("leaves the user in the session they opened while a new one was starting", async () => {
+    const OTHER_ID = "5b2c9d10-3e4f-4a5b-8c6d-7e8f9a0b1c2d";
+    const other = summary({ id: OTHER_ID, title: "Write the docs", startedAt: "2026-12-06T00:00:00Z" });
+    let started = false;
+    let finishSend: (status: string) => void = () => {};
+    mockInvoke(
+      routes({
+        agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] },
+        agent_session_start: () => {
+          started = true;
+          return SESSION_ID;
+        },
+        // The agent is slow to take its first message.
+        agent_session_prompt: () => new Promise((resolve) => (finishSend = resolve)),
+        agent_session_list: () => (started ? [summary({ running: true }), other] : [other]),
+        agent_session_transcript: (args: InvokeArgs) =>
+          args?.sessionId === OTHER_ID ? [{ seq: 1, event: { type: "messageChunk", text: "The docs are written." } }] : transcript,
+      }),
+    );
+    render(page());
+    await screen.findByRole("button", { name: "Model" });
+    typeAndSend("Hello");
+    await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
+
+    fireEvent.click(await screen.findByRole("button", { name: /Write the docs/ }));
+    expect(await screen.findByText("The docs are written.")).toBeTruthy();
+
+    await act(async () => finishSend("pending"));
+    await waitFor(() => expect(callsTo("agent_session_list").length).toBeGreaterThan(1));
+    expect(screen.getByText("The docs are written.")).toBeTruthy();
+    expect(screen.queryByText("Done, the build passes.")).toBeNull();
+    // The new session's problem waits for it, not shown in the other one.
+    expect(screen.queryByText(PROMPT_PENDING_NOTICE)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Fix the build/ }));
+    expect(await screen.findByText("Done, the build passes.")).toBeTruthy();
+    expect(screen.getByText(PROMPT_PENDING_NOTICE)).toBeTruthy();
   });
 
   it("shows the fix for a signed-out agent and keeps Start off", async () => {

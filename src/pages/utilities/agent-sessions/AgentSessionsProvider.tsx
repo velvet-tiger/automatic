@@ -64,6 +64,12 @@ export interface AgentSessionsState {
   sessionError: string | null;
   setSessionError: (message: string | null) => void;
   /**
+   * Keep `message` as `sessionId`'s error until the user opens it. For a
+   * session that failed while another one was open, such as a new
+   * session whose first message failed after the user moved on.
+   */
+  holdSessionError: (sessionId: string, message: string) => void;
+  /**
    * What archiving did with the session's worktree and branch, or where a
    * moved session went, in words, or null. Cleared by the next archive or
    * move, and when the user opens a session or the new-session form.
@@ -178,6 +184,8 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   const [creatingOrchestrator, setCreatingOrchestrator] = useState(false);
   // The listener reads the open session id without re-subscribing.
   const openId = useRef<string | null>(null);
+  /** Errors waiting for their session to open, by session id. */
+  const heldErrors = useRef(new Map<string, string>());
   // Both settings are read separately: hooks cannot sit behind a condition.
   const agentsOn = useAgentSessionsEnabled() === true;
   const orchestratorSettingOn = useOrchestratorsEnabled() === true;
@@ -364,7 +372,9 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   /** Follow a session's live events, then read what was saved. */
   const loadFeed = useCallback(async (sessionId: string) => {
     openId.current = sessionId;
-    setSessionError(null);
+    const held = heldErrors.current.get(sessionId) ?? null;
+    heldErrors.current.delete(sessionId);
+    setSessionError(held);
     setFeed(newFeed(sessionId));
     try {
       const saved = await loadTranscript(sessionId);
@@ -384,6 +394,10 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     },
     [loadFeed],
   );
+
+  const holdSessionError = useCallback((sessionId: string, message: string) => {
+    heldErrors.current.set(sessionId, message);
+  }, []);
 
   const showNew = useCallback(() => {
     openId.current = null;
@@ -601,6 +615,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     error,
     sessionError,
     setSessionError,
+    holdSessionError,
     notice,
     refreshAgents,
     refreshSessions,
