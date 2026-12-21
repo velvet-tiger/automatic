@@ -993,7 +993,7 @@ fn track_requested_protocol_version(protocol_version: &Mutex<Option<String>>, re
         .pointer("/params/protocolVersion")
         .and_then(Value::as_str)
     {
-        *protocol_version.lock().unwrap() = Some(version.to_string());
+        *protocol_version.lock().unwrap() = validated_protocol_version(version.to_string());
     }
 }
 
@@ -1012,7 +1012,26 @@ fn track_negotiated_protocol_version(
         return;
     }
     if let Some(version) = negotiated_version_in(body, content_type) {
-        *protocol_version.lock().unwrap() = Some(version);
+        *protocol_version.lock().unwrap() = validated_protocol_version(version);
+    }
+}
+
+/// Checks that HTTP can carry `version` in a header.
+///
+/// Returns `None` for a version it cannot carry, and logs that once to
+/// stderr, because stdout carries the JSON-RPC relay. Each stored version
+/// passes through here once, so a bad value logs once. The send path then
+/// falls back to MCP_PROTOCOL_VERSION without logging.
+pub(crate) fn validated_protocol_version(version: String) -> Option<String> {
+    match HeaderValue::from_str(&version) {
+        Ok(_) => Some(version),
+        Err(e) => {
+            eprintln!(
+                "mcp-proxy: ignoring protocol version {:?}, which is not a valid header value: {}",
+                version, e
+            );
+            None
+        }
     }
 }
 
@@ -1020,7 +1039,7 @@ fn track_negotiated_protocol_version(
 ///
 /// Reads a JSON body, or the `data:` events of an SSE body. Returns `None`
 /// when no message has a string `result.protocolVersion`.
-fn negotiated_version_in(body: &str, content_type: &str) -> Option<String> {
+pub(crate) fn negotiated_version_in(body: &str, content_type: &str) -> Option<String> {
     let messages = if content_type.contains("text/event-stream") {
         parse_sse_events(body)
     } else {
@@ -1037,20 +1056,13 @@ fn negotiated_version_in(body: &str, content_type: &str) -> Option<String> {
 
 /// The `mcp-protocol-version` header value for `version`.
 ///
-/// `None` gives MCP_PROTOCOL_VERSION. So does a version that HTTP cannot
-/// carry, and that case is logged to stderr, because stdout carries the
-/// JSON-RPC relay.
-fn protocol_version_header_value(version: Option<&str>) -> HeaderValue {
-    let Some(version) = version else {
-        return HeaderValue::from_static(MCP_PROTOCOL_VERSION);
-    };
-    HeaderValue::from_str(version).unwrap_or_else(|e| {
-        eprintln!(
-            "mcp-proxy: not sending protocol version {:?}, which is not a valid header value: {}",
-            version, e
-        );
-        HeaderValue::from_static(MCP_PROTOCOL_VERSION)
-    })
+/// `None` gives MCP_PROTOCOL_VERSION. So does a value HTTP cannot carry. A
+/// stored version is already checked by [`validated_protocol_version`], so
+/// this fallback only guards a value that was not checked.
+pub(crate) fn protocol_version_header_value(version: Option<&str>) -> HeaderValue {
+    version
+        .and_then(|v| HeaderValue::from_str(v).ok())
+        .unwrap_or_else(|| HeaderValue::from_static(MCP_PROTOCOL_VERSION))
 }
 
 // ── Request helper ───────────────────────────────────────────────────────────
@@ -2397,6 +2409,21 @@ mod tests {
             protocol_version_header_value(Some("2025-03-26\nX: y")),
             MCP_PROTOCOL_VERSION
         );
+    }
+
+    #[test]
+    fn an_unusable_negotiated_version_is_not_kept() {
+        let slot: Mutex<Option<String>> = Mutex::new(Some("2025-11-25".to_string()));
+        let initialize: Value = serde_json::from_str(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
+        )
+        .unwrap();
+        // The JSON escape makes the agreed version contain a newline.
+        let answer = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26\nX: y"}}"#;
+        track_negotiated_protocol_version(&slot, &initialize, answer, "application/json");
+        assert!(slot.lock().unwrap().is_none());
+        let sent = protocol_version_header_value(slot.lock().unwrap().as_deref());
+        assert_eq!(sent, MCP_PROTOCOL_VERSION);
     }
 
     /// The `mcp-protocol-version` value of a raw HTTP request, if it has one.

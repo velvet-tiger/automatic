@@ -27,6 +27,9 @@ use serde_json::Value;
 
 use super::store_reads::StoreRead;
 use super::McpServerConnection;
+use crate::proxy::{
+    negotiated_version_in, protocol_version_header_value, validated_protocol_version,
+};
 
 const MCP_PROTOCOL_VERSION_HEADER: &str = "mcp-protocol-version";
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
@@ -405,15 +408,20 @@ pub async fn probe_mcp_endpoint(
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
 
-    let body = if status.is_success() {
-        drop(response);
-        String::new()
+    // The agreed version is needed only for the session DELETE, so an answer
+    // without a session does not read its body. An SSE stream never ends, so
+    // the SSE answer is not read for a version.
+    let (body, agreed_version) = if !status.is_success() {
+        (read_body_snippet(response).await, None)
+    } else if session_id.is_some() && !matches!(transport, McpTransport::Sse) {
+        (String::new(), read_negotiated_version(response).await)
     } else {
-        read_body_snippet(response).await
+        drop(response);
+        (String::new(), None)
     };
 
     if let Some(session_id) = &session_id {
-        close_session(&client, url, headers, session_id).await;
+        close_session(&client, url, headers, session_id, agreed_version.as_deref()).await;
     }
 
     Ok(ProbeOutcome {
@@ -444,6 +452,38 @@ async fn read_body_snippet(mut response: reqwest::Response) -> String {
         .collect()
 }
 
+/// The protocol version an `initialize` answer agrees, read from the start of
+/// its body.
+///
+/// Reads chunk by chunk and stops once a message in the body carries a
+/// version, so an event stream that stays open is not waited on. Reads at
+/// most [`BODY_READ_LIMIT`] bytes. A version HTTP cannot carry is logged once
+/// and gives `None`.
+async fn read_negotiated_version(mut response: reqwest::Response) -> Option<String> {
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let mut bytes: Vec<u8> = Vec::new();
+    while bytes.len() < BODY_READ_LIMIT {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let room = BODY_READ_LIMIT - bytes.len();
+                bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                let text = String::from_utf8_lossy(&bytes);
+                if let Some(version) = negotiated_version_in(&text, &content_type) {
+                    return validated_protocol_version(version);
+                }
+            }
+            // The read is best-effort: a failed or ended body has no version.
+            Ok(None) | Err(_) => break,
+        }
+    }
+    None
+}
+
 fn initialize_request() -> Value {
     serde_json::json!({
         "jsonrpc": "2.0",
@@ -462,11 +502,25 @@ fn initialize_request() -> Value {
 
 /// Close the session a probe opened. Failures are ignored: the server ends
 /// idle sessions itself, and the status does not depend on this.
-async fn close_session(client: &reqwest::Client, url: &str, mut headers: HeaderMap, session_id: &str) {
+///
+/// The DELETE carries the version the probe's initialize answer agreed, as
+/// the MCP spec asks for every request after initialize. The constant applies
+/// when no usable version was agreed.
+async fn close_session(
+    client: &reqwest::Client,
+    url: &str,
+    mut headers: HeaderMap,
+    session_id: &str,
+    agreed_version: Option<&str>,
+) {
     let Ok(value) = HeaderValue::from_str(session_id) else {
         return;
     };
     headers.insert(HeaderName::from_static(SESSION_HEADER), value);
+    headers.insert(
+        HeaderName::from_static(MCP_PROTOCOL_VERSION_HEADER),
+        protocol_version_header_value(agreed_version),
+    );
     headers.remove(CONTENT_TYPE);
     let _ = client
         .delete(url)
@@ -1673,6 +1727,56 @@ mod tests {
         let delete = requests[1].to_lowercase();
         assert!(delete.starts_with("delete /mcp"), "{delete}");
         assert!(delete.contains("mcp-session-id: abc123"));
+    }
+
+    #[tokio::test]
+    async fn probe_sends_the_version_its_initialize_agreed_on_the_delete() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        // The server agrees 2025-03-26. The probe itself asks for the constant.
+        let answer = r#"{"jsonrpc":"2.0","id":"automatic-auth-check","result":{"protocolVersion":"2025-03-26","capabilities":{}}}"#;
+        let first_response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: abc123\r\nContent-Length: {}\r\n\r\n{}",
+            answer.len(),
+            answer
+        );
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            while requests.len() < 2 {
+                let accepted = tokio::time::timeout(Duration::from_secs(2), listener.accept()).await;
+                let Ok(Ok((mut stream, _))) = accepted else { break };
+                loop {
+                    let request = read_request(&mut stream).await;
+                    if request.is_empty() {
+                        break;
+                    }
+                    let response: Vec<u8> = if requests.is_empty() {
+                        first_response.clone().into_bytes()
+                    } else {
+                        b"HTTP/1.1 204 No Content\r\n\r\n".to_vec()
+                    };
+                    requests.push(request);
+                    let _ = stream.write_all(&response).await;
+                    if requests.len() == 2 {
+                        break;
+                    }
+                }
+            }
+            requests
+        });
+
+        let url = format!("http://{}/mcp", addr);
+        let outcome = probe(&url, HeaderMap::new()).await.expect("outcome");
+        assert_eq!(outcome.session_id.as_deref(), Some("abc123"));
+
+        let requests = server.await.expect("requests");
+        assert_eq!(requests.len(), 2, "the probe and a DELETE");
+        let initialize = requests[0].to_lowercase();
+        assert!(initialize.contains("mcp-protocol-version: 2025-06-18"), "{initialize}");
+        let delete = requests[1].to_lowercase();
+        assert!(delete.starts_with("delete /mcp"), "{delete}");
+        assert!(delete.contains("mcp-protocol-version: 2025-03-26"), "{delete}");
     }
 
     #[tokio::test]
