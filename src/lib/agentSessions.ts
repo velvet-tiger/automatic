@@ -633,6 +633,9 @@ export type SessionEvent =
   /** The session moved to another agent CLI, with this model and effort.
    * The next message carries the conversation so far. */
   | { type: "agentChanged"; agent: AgentId; plan?: string | null; model: string | null; effort: string | null }
+  /** The user moved the session to another project. It now runs in
+   * `folder`, and the next message carries the conversation so far. */
+  | { type: "projectMoved"; project: string; projectName: string; folder: string }
   /** The user renamed the session. The list shows the new title. */
   | { type: "renamed"; title: string }
   /** The git work state the Next Step check found. Not shown in the chat. */
@@ -726,9 +729,12 @@ export interface SessionSummary {
   effort?: string | null;
   /** The mode last in force. Missing in records saved before modes existed. */
   permissionMode?: PermissionMode;
-  /** The session switched agent and the next message carries the
-   * conversation. Missing in records saved before switching existed. */
+  /** The session switched agent or moved project, and the next message
+   * carries the conversation. Missing in records saved before switching existed. */
   handoverPending?: boolean;
+  /** The folder the session ran in before it moved project, while the
+   * handover is pending. Missing otherwise. */
+  movedFrom?: string | null;
   /** The branch of the worktree Automatic made for this session, when
    * `folder` is that worktree. Missing or null for a project-folder session. */
   worktreeBranch?: string | null;
@@ -2183,6 +2189,16 @@ export function setPermissionMode(sessionId: string, mode: PermissionMode): Prom
   return invoke<void>("agent_session_set_permission_mode", { sessionId, mode });
 }
 
+/**
+ * Move a saved session to `project` (a project key). It then runs in that
+ * project's folder, and the next message carries the conversation so far.
+ * A running session restarts there; a stopped one stays stopped. Refused
+ * while a turn runs or a request waits for the user.
+ */
+export function moveSessionToProject(sessionId: string, project: string): Promise<void> {
+  return invoke<void>("agent_session_move_project", { sessionId, project });
+}
+
 /** Continue a saved session that is not running. */
 export function resumeSession(sessionId: string): Promise<void> {
   return invoke<void>("agent_session_resume", { sessionId });
@@ -2667,6 +2683,18 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ],
       };
     }
+    case "projectMoved":
+      return {
+        ...view,
+        entries: [
+          ...view.entries,
+          {
+            kind: "notice",
+            tone: "info",
+            text: `Moved to ${event.projectName}. The agent now works in ${event.folder}. Your next message sends it the conversation so far.`,
+          },
+        ],
+      };
     case "renamed":
     case "backgroundTasksChanged":
     case "workStateChanged":

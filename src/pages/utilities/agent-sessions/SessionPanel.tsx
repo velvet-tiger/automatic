@@ -202,6 +202,9 @@ export default function SessionPanel({
   const conversationRef = useRef<HTMLDivElement>(null);
   const { following, onScroll, onWheel, onKeyDown, follow, jumpToLatest } = useFollowLatest(conversationRef);
   const running = session.running && !view.exited;
+  // A session that moved project or switched agent has no CLI session yet;
+  // Resume starts a new one, and the next message hands over.
+  const canResume = Boolean(session.agentSessionId) || session.handoverPending === true;
   const dictation = useDictation({ value: input, onChange: setInput, enabled: running });
   const dotState = sessionDotState(session);
   const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
@@ -431,7 +434,7 @@ export default function SessionPanel({
           )}
           {session.worktreeBranch && <WorktreeLabel branch={session.worktreeBranch} folder={session.folder} />}
           <div className="ml-auto shrink-0 flex items-center gap-1">
-            {!running && session.agentSessionId && (
+            {!running && canResume && (
               <button
                 onClick={() => {
                   setResuming(true);
@@ -597,7 +600,7 @@ export default function SessionPanel({
                   ? "Add to what the agent is doing"
                   : running
                     ? "Reply to the agent"
-                    : session.agentSessionId
+                    : canResume
                       ? "This session has ended. Resume it to continue."
                       : "This session has ended."
               }

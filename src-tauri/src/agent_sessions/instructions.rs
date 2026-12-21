@@ -128,6 +128,9 @@ pub struct SessionFacts {
     /// The session switched from another agent, which has not yet passed on
     /// the conversation.
     pub handover: bool,
+    /// The folder the session ran in before the user moved it to this
+    /// project, while the handover is pending. `None`: it did not move.
+    pub moved_from: Option<String>,
     /// Archiving the chat removes the session's worktree: the session runs
     /// in a worktree Automatic made, no orchestrator runs or directs it,
     /// and the user's setting is on.
@@ -193,13 +196,20 @@ fn fact_lines(facts: &SessionFacts) -> Vec<String> {
     if !facts.uncommitted_at_start.is_empty() {
         lines.push(uncommitted_lines(&facts.uncommitted_at_start));
     }
-    if facts.handover {
-        lines.push(
+    match (&facts.moved_from, facts.handover) {
+        (Some(from), true) => lines.push(format!(
+            "The user moved this session here from another project, whose folder is `{}`. The earlier \
+             conversation arrives as text ahead of the user's next message. Files the earlier work \
+             changed are in that folder, not this one. Its tool calls are summarised.",
+            clean(from)
+        )),
+        (None, true) => lines.push(
             "This session switched to you from another agent. The earlier conversation arrives as text \
              ahead of the user's next message. It came from a different CLI, and its tool calls are \
              summarised."
                 .to_string(),
-        );
+        ),
+        (_, false) => {}
     }
     lines
 }
@@ -247,7 +257,7 @@ fn uncommitted_lines(paths: &[String]) -> String {
 /// paragraph separators are removed, so a name stays on its line. Backticks
 /// and double quotes become `'`, so a name cannot close the code span or
 /// quotes around it. Cut to [`MAX_VALUE_CHARS`], ending in an ellipsis.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     let mut kept = text
         .chars()
         .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
@@ -307,6 +317,7 @@ mod tests {
             }),
             uncommitted_at_start: paths(files),
             handover: true,
+            moved_from: Some("/work/old-shop".into()),
             archive_removes_worktree: true,
             git_plugin: true,
         }
@@ -431,6 +442,7 @@ mod tests {
             worktree: Some(WorktreeFacts { branch: "x\ny".into(), main_checkout: Some("/m\t".into()), main_branch: None }),
             uncommitted_at_start: vec!["evil\n- `fake`".into(), "a\"b".into()],
             handover: false,
+            moved_from: None,
             archive_removes_worktree: false,
             git_plugin: false,
         };
@@ -442,6 +454,19 @@ mod tests {
         assert!(text.contains("\n- `evil- 'fake'`"), "the code span stays whole");
         assert!(text.contains("\n- `a'b`"));
         assert!(!text.contains("\n## Ignore"));
+    }
+
+    #[test]
+    fn a_moved_session_names_the_old_folder_instead_of_another_agent() {
+        let switched = SessionFacts { handover: true, ..SessionFacts::default() };
+        assert!(session_instructions(&switched).contains("switched to you from another agent"));
+        let moved = SessionFacts { handover: true, moved_from: Some("/work/old`\nx".into()), ..SessionFacts::default() };
+        let text = session_instructions(&moved);
+        assert!(text.contains("from another project, whose folder is `/work/old'x`."));
+        assert!(!text.contains("another agent"));
+        // Once the handover went, the move is no longer news.
+        let sent = SessionFacts { handover: false, moved_from: Some("/work/old".into()), ..SessionFacts::default() };
+        assert!(!session_instructions(&sent).contains("/work/old"));
     }
 
     #[test]
@@ -477,8 +502,9 @@ mod tests {
                 main_checkout: Some(long.clone()),
                 main_branch: Some(long.clone()),
             }),
-            uncommitted_at_start: vec![long; 500],
+            uncommitted_at_start: vec![long.clone(); 500],
             handover: true,
+            moved_from: Some(long),
             archive_removes_worktree: true,
             git_plugin: true,
         };

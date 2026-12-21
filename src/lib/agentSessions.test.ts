@@ -1832,6 +1832,17 @@ describe("plans", () => {
     expect(parseSessionDefaults({ agent: "codex", plan: "../x" }).plan).toBeUndefined();
   });
 
+  it("tells the user where a moved session now works", () => {
+    const view = applyEvent(EMPTY_SESSION, { type: "projectMoved", project: "k1", projectName: "Shop", folder: "/work/shop" });
+    expect(view.entries).toEqual([
+      {
+        kind: "notice",
+        tone: "info",
+        text: "Moved to Shop. The agent now works in /work/shop. Your next message sends it the conversation so far.",
+      },
+    ]);
+  });
+
   it("keeps the plan a switch moved to", () => {
     const view = applyEvent(EMPTY_SESSION, { type: "agentChanged", agent: "claude", plan: WORK, model: null, effort: null });
     expect(view.agentPlan).toBe(WORK);

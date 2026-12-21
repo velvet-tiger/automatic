@@ -740,7 +740,7 @@ fn saved(events: &[SessionEvent]) -> Vec<super::transcript::SavedEvent> {
 /// Start `kind`, hand it `earlier` as the conversation so far, ask it for
 /// the word, and return its transcript after it stops.
 async fn take_over(kind: AgentKind, project: &Path, earlier: &[SessionEvent], word: &str) -> Vec<SessionEvent> {
-    let context = super::handover::handover_text(&saved(earlier), super::handover::HANDOVER_LIMIT)
+    let context = super::handover::handover_text(&saved(earlier), super::handover::HANDOVER_LIMIT, None)
         .expect("there is a conversation to hand over");
     let mut live = Live::start(kind, project).await;
     live.send(SessionCommand::PromptWithContext {

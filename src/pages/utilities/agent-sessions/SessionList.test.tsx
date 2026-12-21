@@ -2,10 +2,10 @@
  * The Sessions area's saved sessions: Archive and Delete on every
  * session, archived sessions in a collapsed group, and a confirmation before
  * a delete or an archive that cuts off work in progress. A right-click menu
- * puts a session On hold or takes it off hold.
+ * puts a session On hold or takes it off hold, and moves it to another project.
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs, type InvokeRoute } from "../../../test/tauriMock";
 import { AgentSessionsProvider } from "./AgentSessionsProvider";
 import SessionList from "./SessionList";
@@ -388,6 +388,40 @@ describe("SessionList holds", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Remove from hold" }));
     await waitFor(() => expect(screen.queryByText("On hold")).toBeNull());
     expect(argsTo("agent_session_set_on_hold")).toEqual([{ sessionId: FIX, onHold: false }]);
+  });
+
+  /** Records each move on the saved sessions, as the backend does. */
+  const moving: Record<string, InvokeRoute> = {
+    agent_session_move_project: (args: InvokeArgs) => {
+      saved = saved.map((s) => (s.id === args?.sessionId ? { ...s, project: String(args?.project) } : s));
+    },
+  };
+
+  it("moves a session to another project from its right-click menu", async () => {
+    renderList([session({})], moving, "key-app");
+    await screen.findByText("Fix the build");
+    openMenu("Fix the build");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Move to project…" }));
+    const picker = screen.getByRole("menu", { name: "Move to project" });
+    // Only the other project is offered.
+    expect(within(picker).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Docs"]);
+    fireEvent.click(within(picker).getByRole("menuitem", { name: "Docs" }));
+    await waitFor(() => expect(screen.queryByText("Fix the build")).toBeNull());
+    expect(argsTo("agent_session_move_project")).toEqual([{ sessionId: FIX, project: "key-docs" }]);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("does not offer a move while the agent is working, or for an orchestrator's session", async () => {
+    renderList([
+      session({ running: true, activity: "working" }),
+      session({ id: REFACTOR, title: "Refactor", orchestratorId: "o1" }),
+    ]);
+    await screen.findByText("Fix the build");
+    openMenu("Fix the build");
+    expect(screen.queryByRole("menuitem", { name: "Move to project…" })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    openMenu("Refactor");
+    expect(screen.queryByRole("menuitem", { name: "Move to project…" })).toBeNull();
   });
 
   /** Records each complete mark on the saved sessions, as the backend does. */

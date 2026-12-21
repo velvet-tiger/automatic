@@ -544,14 +544,17 @@ pub async fn agent_session_resume(
     let store = TranscriptStore::default_location()?;
     let record = store.load_record(&session_id)?;
     refuse_orchestrator_run(&record)?;
-    let resume = record
-        .agent_session_id
-        .clone()
-        .ok_or("This session ended before the agent started, so there is nothing to resume")?;
+    // A session that moved project or switched agent has no CLI session
+    // to resume: a new one starts, and the next message hands over.
+    let resume = match (record.agent_session_id.clone(), record.handover_pending) {
+        (Some(resume), _) => Some(resume),
+        (None, true) => None,
+        (None, false) => return Err("This session ended before the agent started, so there is nothing to resume".into()),
+    };
     let mut notices = vec![SessionEvent::Resumed];
     notices.extend(restore_removed_worktree(&record).await?);
     let cut_off = record.held_with.clone();
-    launch(&app, &sessions, record, Some(resume), notices).await?;
+    launch(&app, &sessions, record, resume, notices).await?;
     if let Some(text) = cut_off.as_ref().and_then(hold::continue_prompt) {
         continue_after_hold(&app, &sessions, &session_id, text).await;
     }
@@ -689,10 +692,131 @@ fn switched_record(old: &SessionRecord, kind: AgentKind, plan: Option<String>, c
 /// The conversation to send ahead of `session_id`'s next message, if the
 /// session switched agent since its last one.
 fn pending_handover(store: &TranscriptStore, session_id: &str) -> Result<Option<String>, String> {
-    if !store.load_record(session_id)?.handover_pending {
+    let record = store.load_record(session_id)?;
+    if !record.handover_pending {
         return Ok(None);
     }
-    Ok(handover_text(&store.read_events(session_id)?, HANDOVER_LIMIT))
+    Ok(handover_text(&store.read_events(session_id)?, HANDOVER_LIMIT, record.moved_from.as_deref()))
+}
+
+/// Move a saved session to another project. It then runs in that project's
+/// folder with a new CLI session, because neither CLI resumes a session
+/// from another folder; the user's next message carries the conversation
+/// so far as text, as after a switch of agent. A worktree the session ran
+/// in stays where it is.
+///
+/// A running session that waits for the user stops and starts again in the
+/// new folder. A stopped one stays stopped until the user resumes it.
+/// Refused while a turn runs or a request waits for the user, and for
+/// archived sessions and sessions an orchestrator runs or directs. The
+/// launch in the new folder is checked first, so a refused move leaves the
+/// session as it was.
+#[tauri::command]
+pub async fn agent_session_move_project(
+    app: AppHandle,
+    sessions: State<'_, SessionRegistry>,
+    hub: State<'_, Hub>,
+    session_id: String,
+    project: String,
+) -> Result<(), String> {
+    let old = load_saved_record(&session_id).await?;
+    refuse_move(&old, &project)?;
+    let running = match sessions.activity(&session_id) {
+        None => false,
+        Some(SessionActivity::Waiting) => true,
+        Some(_) => return Err("Wait for the agent to finish, or stop it, before moving the session".into()),
+    };
+    let target_project = project.clone();
+    let target = tauri::async_runtime::spawn_blocking(move || read_move_target(&target_project))
+        .await
+        .map_err(|e| format!("could not read the project: {}", e))??;
+    let moved = moved_record(&old, &project, &target);
+    // The same checks the launch makes, before anything stops or changes.
+    let check = moved.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let trust = TrustStore::default_location()?;
+        // Only checks: the launch that follows renders the real facts.
+        registry::prepare_launch(check.agent, check.plan.as_deref(), Path::new(&check.folder), &trust, None, &check.choice(), check.permission_mode, &SessionFacts::default())
+    })
+    .await
+    .map_err(|e| format!("could not check the agent: {}", e))??;
+
+    let event = SessionEvent::ProjectMoved { project: project.clone(), project_name: target.project_name.clone(), folder: moved.folder.clone() };
+    if running {
+        sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
+        launch(&app, &sessions, moved, None, vec![event]).await?;
+    } else {
+        // Applied to the record as saved now, so a change made since it was
+        // read is kept.
+        let changed = update_saved_record(&session_id, move |current| Some(moved_record(&current, &project, &target))).await?;
+        if changed.is_none() {
+            return Err("The session could not be moved".into());
+        }
+        record_in_session(&app, &session_id, event).await;
+    }
+    hub.refresh_work(&session_id);
+    Ok(())
+}
+
+/// Why `record` cannot move to `project`, if it cannot. Pure.
+fn refuse_move(record: &SessionRecord, project: &str) -> Result<(), String> {
+    refuse_orchestrator_run(record)?;
+    if record.orchestrator_id.is_some() || record.reviews.is_some() {
+        return Err("An orchestrator directs this session, so it cannot move to another project".into());
+    }
+    if record.archived {
+        return Err("Unarchive the session before moving it".into());
+    }
+    if record.project == project {
+        return Err("The session is already in this project".into());
+    }
+    Ok(())
+}
+
+/// What a session needs to know about the project it moves to: its folder,
+/// its name for the chat, and the folder's state now, which the Changes
+/// view and the Next Step bar measure the session's work from.
+#[derive(Debug, Clone)]
+struct MoveTarget {
+    folder: String,
+    project_name: String,
+    worktrees_at_start: Vec<String>,
+    head_at_start: Option<String>,
+    dirty_at_start: Option<FileFingerprints>,
+}
+
+/// Read [`MoveTarget`] for `project`. Blocks.
+fn read_move_target(project: &str) -> Result<MoveTarget, String> {
+    let folder = project_folder(project)?;
+    let ident = crate::core::canonical_project_ident(project)?;
+    let project_name = crate::agent_sessions::rail::read_project(&ident)?.name;
+    Ok(MoveTarget {
+        worktrees_at_start: next_step::worktrees_now(&folder),
+        head_at_start: crate::agent_sessions::changes::head_now(&folder),
+        dirty_at_start: before_session::dirty_now(&folder, project),
+        project_name,
+        folder: folder.to_string_lossy().into_owned(),
+    })
+}
+
+/// `old` moved to `project`: the new folder and its state now, a new CLI
+/// session, and the conversation still to hand over. The worktree branch
+/// is cleared, because the session no longer runs in that worktree, and
+/// the last work state, because it described the old folder. Pure.
+fn moved_record(old: &SessionRecord, project: &str, target: &MoveTarget) -> SessionRecord {
+    SessionRecord {
+        project: project.to_string(),
+        folder: target.folder.clone(),
+        agent_session_id: None,
+        handover_pending: true,
+        moved_from: Some(old.folder.clone()),
+        worktree_branch: None,
+        worktrees_at_start: Some(target.worktrees_at_start.clone()),
+        head_at_start: target.head_at_start.clone(),
+        dirty_at_start: target.dirty_at_start.clone(),
+        work_state: None,
+        ..old.clone()
+    }
 }
 
 /// Resume every session that was running when the app last quit or
@@ -1018,6 +1142,7 @@ fn facts_from(record: &SessionRecord, reads: LaunchReads) -> SessionFacts {
         worktree,
         uncommitted_at_start,
         handover: record.handover_pending,
+        moved_from: record.moved_from.clone(),
         archive_removes_worktree: removable_worktree_branch(record, reads.archive_setting_on).is_some(),
         git_plugin: reads.git_plugin,
     }
@@ -2489,6 +2614,65 @@ mod tests {
         assert!(text.contains("User: The codeword is HERON"), "{}", text);
     }
 
+    fn move_target() -> MoveTarget {
+        MoveTarget {
+            folder: "/work/shop".into(),
+            project_name: "Shop".into(),
+            worktrees_at_start: vec!["/work/shop-wt".into()],
+            head_at_start: Some("abc123".into()),
+            dirty_at_start: None,
+        }
+    }
+
+    #[test]
+    fn a_moved_record_runs_in_the_new_folder_and_hands_over() {
+        let mut old = claude_record();
+        old.folder = "/work/proj/.automatic/worktrees/session-x".into();
+        old.worktree_branch = Some("session/x".into());
+        old.head_at_start = Some("old-head".into());
+        old.work_state = Some(NextStepState::Uncommitted);
+        old.complete_override = Some(false);
+        let moved = moved_record(&old, "shop-key", &move_target());
+        assert_eq!(moved.project, "shop-key");
+        assert_eq!(moved.folder, "/work/shop");
+        assert_eq!(moved.moved_from.as_deref(), Some("/work/proj/.automatic/worktrees/session-x"));
+        assert!(moved.handover_pending && moved.agent_session_id.is_none());
+        assert_eq!(moved.worktree_branch, None, "the old worktree is left behind");
+        assert_eq!(moved.worktrees_at_start, Some(vec!["/work/shop-wt".to_string()]));
+        assert_eq!(moved.head_at_start.as_deref(), Some("abc123"));
+        assert_eq!(moved.work_state, None);
+        // The rest carries over.
+        assert_eq!(moved.title.as_deref(), Some("Fix the build"));
+        assert_eq!((moved.agent, moved.choice(), moved.permission_mode), (old.agent, old.choice(), old.permission_mode));
+        assert_eq!(moved.complete_override, Some(false));
+    }
+
+    #[test]
+    fn a_move_is_refused_for_orchestrated_archived_or_same_project_sessions() {
+        assert_eq!(refuse_move(&claude_record(), "other"), Ok(()));
+        assert!(refuse_move(&claude_record(), "proj").unwrap_err().contains("already in this project"));
+        let archived = SessionRecord { archived: true, ..claude_record() };
+        assert!(refuse_move(&archived, "other").unwrap_err().contains("Unarchive"));
+        let directed = SessionRecord { orchestrator_id: Some("o1".into()), ..claude_record() };
+        assert!(refuse_move(&directed, "other").unwrap_err().contains("orchestrator"));
+        let review = SessionRecord { reviews: Some("s1".into()), ..claude_record() };
+        assert!(refuse_move(&review, "other").unwrap_err().contains("orchestrator"));
+        let run = SessionRecord { orchestrator_run: Some("o1".into()), ..claude_record() };
+        assert!(refuse_move(&run, "other").is_err());
+    }
+
+    #[test]
+    fn a_moved_session_hands_over_with_its_old_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let recorder = Recorder::new(store.clone(), claude_record(), 0);
+        recorder.record(&SessionEvent::UserPrompt { text: "The codeword is HERON".into(), attachments: vec![], origin: None });
+        store.save_record(&moved_record(&store.load_record(ID).unwrap(), "shop-key", &move_target())).unwrap();
+        let text = pending_handover(&store, ID).unwrap().expect("a handover");
+        assert!(text.contains("another project's folder, `/work/proj`"), "{}", text);
+        assert!(text.contains("User: The codeword is HERON"), "{}", text);
+    }
+
     fn git(dir: &Path, args: &[&str]) {
         let output = std::process::Command::new("git")
             .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
@@ -2560,6 +2744,7 @@ mod tests {
                 }),
                 uncommitted_at_start: Vec::new(),
                 handover: true,
+                moved_from: None,
                 archive_removes_worktree: true,
                 git_plugin: true,
             }

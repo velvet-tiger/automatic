@@ -9,6 +9,7 @@ import {
   listAgents,
   listSessions,
   loadTranscript,
+  moveSessionToProject,
   newFeed,
   ArchiveCleanupUnreadable,
   archiveCleanupMessage,
@@ -62,9 +63,9 @@ export interface AgentSessionsState {
   sessionError: string | null;
   setSessionError: (message: string | null) => void;
   /**
-   * What archiving did with the session's worktree and branch, in words, or
-   * null. Cleared by the next archive, and when the user opens a session or
-   * the new-session form.
+   * What archiving did with the session's worktree and branch, or where a
+   * moved session went, in words, or null. Cleared by the next archive or
+   * move, and when the user opens a session or the new-session form.
    */
   notice: string | null;
   refreshAgents: () => Promise<void>;
@@ -87,6 +88,11 @@ export interface AgentSessionsState {
   setArchived: (sessionId: string, archived: boolean) => Promise<void>;
   /** Put a saved session On hold, or take it off hold. Holding ends a running session first. */
   setOnHold: (sessionId: string, onHold: boolean) => Promise<void>;
+  /**
+   * Move a saved session to another project, by key. It then runs in that
+   * project's folder. A running session restarts there.
+   */
+  moveToProject: (sessionId: string, project: string) => Promise<void>;
   /** Mark a saved session complete (true) or not complete (false), or clear the mark (null). */
   setComplete: (sessionId: string, complete: boolean | null) => Promise<void>;
   /** Give a saved session a name. A running session keeps running. */
@@ -523,6 +529,22 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     [refreshSessions],
   );
 
+  const moveToProject = useCallback(
+    async (sessionId: string, project: string) => {
+      setSessionError(null);
+      setNotice(null);
+      const name = projects.find((p) => p.key === project)?.name ?? project;
+      try {
+        await moveSessionToProject(sessionId, project);
+        setNotice(`The session moved to ${name}.`);
+      } catch (e: unknown) {
+        setSessionError(`Could not move the session to ${name}: ${String(e)}`);
+      }
+      await refreshSessions();
+    },
+    [projects, refreshSessions],
+  );
+
   const setComplete = useCallback(
     async (sessionId: string, complete: boolean | null) => {
       setSessionError(null);
@@ -582,6 +604,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     clearDraft,
     setArchived,
     setOnHold,
+    moveToProject,
     setComplete,
     rename,
     removeSession,

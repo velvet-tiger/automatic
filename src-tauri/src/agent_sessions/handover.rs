@@ -18,6 +18,8 @@ pub const HANDOVER_LIMIT: usize = 200_000;
 
 const OPENING: &str = "You are taking over a conversation the user had with another coding agent in this folder. \
 Any files it changed are already changed on disk. The conversation so far:";
+const MOVED_OPENING: &str = "You are taking over a conversation the user had with a coding agent in another project's \
+folder, `{from}`. Files it changed are in that folder, not this one. The conversation so far:";
 const CUT: &str = "[The earliest part of the conversation was left out to keep this short.]";
 const CLOSING: &str = "[End of the earlier conversation. The user's new message follows.]";
 
@@ -33,7 +35,9 @@ enum Block {
 
 /// The handover for `events`, or `None` when there is no conversation to
 /// hand over. `limit` caps the conversation part, in characters.
-pub fn handover_text(events: &[SavedEvent], limit: usize) -> Option<String> {
+/// `moved_from`, when set, is the folder the conversation happened in
+/// before the user moved the session to another project.
+pub fn handover_text(events: &[SavedEvent], limit: usize, moved_from: Option<&str>) -> Option<String> {
     let blocks = blocks(events);
     if blocks.is_empty() {
         return None;
@@ -43,7 +47,11 @@ pub fn handover_text(events: &[SavedEvent], limit: usize) -> Option<String> {
         Some((start, _)) if body.chars().count() > limit => format!("{}\n\n{}", CUT, &body[start..]),
         _ => body,
     };
-    Some(format!("{}\n\n{}\n\n{}", OPENING, body, CLOSING))
+    let opening = match moved_from {
+        Some(from) => MOVED_OPENING.replace("{from}", &super::instructions::clean(from)),
+        None => OPENING.to_string(),
+    };
+    Some(format!("{}\n\n{}\n\n{}", opening, body, CLOSING))
 }
 
 fn blocks(events: &[SavedEvent]) -> Vec<Block> {
@@ -146,7 +154,7 @@ mod tests {
             SessionEvent::ToolCall { tool_call_id: "s1".into(), name: "Glob".into(), title: "*".into(), subagent_id: Some("a1".into()) },
             SessionEvent::MessageChunk { text: "Done.".into(), subagent_id: None },
         ]);
-        let text = handover_text(&events, HANDOVER_LIMIT).unwrap();
+        let text = handover_text(&events, HANDOVER_LIMIT, None).unwrap();
         let body = text.strip_prefix(OPENING).unwrap().strip_suffix(CLOSING).unwrap().trim();
         assert_eq!(
             body,
@@ -175,7 +183,7 @@ mod tests {
                 skipped: true,
             },
         ]);
-        let text = handover_text(&events, HANDOVER_LIMIT).unwrap();
+        let text = handover_text(&events, HANDOVER_LIMIT, None).unwrap();
         assert!(
             text.contains(
                 "[The user answered the agent's questions]\nQ: Which colour?\nA: Red, Blue\nQ: Token?\nA: (a secret, not kept)"
@@ -196,13 +204,22 @@ mod tests {
             ],
             origin: None,
         }]);
-        let text = handover_text(&events, HANDOVER_LIMIT).unwrap();
+        let text = handover_text(&events, HANDOVER_LIMIT, None).unwrap();
         assert!(text.contains("User: Look at these\n[Attached files: /x/1-a.png, /x/2-notes.txt]"), "{}", text);
     }
 
     #[test]
+    fn a_moved_session_says_where_the_earlier_work_happened() {
+        let events = saved(vec![SessionEvent::UserPrompt { text: "Hi".into(), attachments: vec![], origin: None }]);
+        let text = handover_text(&events, HANDOVER_LIMIT, Some("/work/old`\nshop")).unwrap();
+        assert!(text.starts_with("You are taking over a conversation the user had with a coding agent in another project's folder, `/work/old'shop`."));
+        assert!(text.contains("Files it changed are in that folder, not this one."));
+        assert!(text.contains("User: Hi"));
+    }
+
+    #[test]
     fn nothing_to_hand_over_without_a_conversation() {
-        assert_eq!(handover_text(&saved(vec![SessionEvent::TurnStarted]), HANDOVER_LIMIT), None);
+        assert_eq!(handover_text(&saved(vec![SessionEvent::TurnStarted]), HANDOVER_LIMIT, None), None);
     }
 
     #[test]
@@ -211,7 +228,7 @@ mod tests {
             SessionEvent::UserPrompt { text: "first ".repeat(50), attachments: vec![], origin: None },
             SessionEvent::UserPrompt { text: "last é".into(), attachments: vec![], origin: None },
         ]);
-        let text = handover_text(&events, 20).unwrap();
+        let text = handover_text(&events, 20, None).unwrap();
         assert!(text.contains(CUT));
         assert!(text.contains("User: last é"));
         assert!(!text.contains("first first"));

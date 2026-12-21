@@ -76,6 +76,12 @@ pub struct SessionRecord {
     /// the conversation so far. The next message carries it.
     #[serde(default)]
     pub handover_pending: bool,
+    /// The folder the session ran in before the user moved it to another
+    /// project, while the handover is still pending. The handover then tells
+    /// the agent the earlier work happened in that folder. Cleared with
+    /// `handover_pending`. `None` in records saved before moves existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<String>,
     /// The user archived the session. It leaves the session list but keeps
     /// its transcript, until the user unarchives it or deletes it. Records
     /// saved before archiving existed load as not archived.
@@ -364,6 +370,7 @@ impl SessionRecord {
             permission_mode,
             live: false,
             handover_pending: false,
+            moved_from: None,
             archived: false,
             on_hold: false,
             worktree_branch: None,
@@ -443,6 +450,7 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
             title: record.title.clone().filter(|t| !t.trim().is_empty()).or_else(|| title_from(text)),
             updated_at: now.to_string(),
             handover_pending: false,
+            moved_from: None,
             on_hold: false,
             held_by: None,
             hold_reason: None,
@@ -596,6 +604,7 @@ mod tests {
             permission_mode: PermissionMode::Ask,
             live: false,
             handover_pending: false,
+            moved_from: None,
             archived: false,
             on_hold: false,
             worktree_branch: None,
@@ -728,6 +737,9 @@ mod tests {
         let pending = SessionRecord { handover_pending: true, ..record() };
         let after = updated_record(&pending, &SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: None }, "now").unwrap();
         assert!(!after.handover_pending);
+        let moved = SessionRecord { handover_pending: true, moved_from: Some("/old".into()), ..record() };
+        let after = updated_record(&moved, &SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: None }, "now").unwrap();
+        assert_eq!(after.moved_from, None);
         // Older records have no such field and load as not pending.
         let mut json = serde_json::to_value(record()).unwrap();
         json.as_object_mut().unwrap().remove("handoverPending");

@@ -27,6 +27,7 @@ import ContextMenu from "../../../components/ContextMenu";
 import SessionStatus from "./SessionStatus";
 import SessionTitleInput from "./SessionTitleInput";
 import { NEW_SESSION_SHORTCUT_LABEL } from "./useNewSessionShortcut";
+import type { ProjectOption } from "./NewSession";
 
 /** An action on a saved session's row. */
 type SessionAction = "archive" | "delete" | "hold";
@@ -34,8 +35,33 @@ type SessionAction = "archive" | "delete" | "hold";
 /** A row action waiting for the user to confirm it. */
 type PendingAction = { sessionId: string; action: SessionAction };
 
-/** The context menu, open for one session at a point on screen. */
-type OpenMenu = { sessionId: string; x: number; y: number };
+/**
+ * The context menu, open for one session at a point on screen. `view` is
+ * "move" while it lists the projects the session can move to.
+ */
+type OpenMenu = { sessionId: string; x: number; y: number; view?: "move" };
+
+/**
+ * The projects `session` can move to, sorted by name: every project but its own,
+ * leaving out read-only and archived ones, which take no sessions. A session
+ * saved before keys existed names its project, so the name is matched too.
+ * Pure.
+ */
+function moveTargets(session: SessionSummary, projects: readonly ProjectOption[]): ProjectOption[] {
+  return projects
+    .filter((p) => p.key !== session.project && p.name !== session.project && !p.readOnly && p.archived !== true)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Whether the menu offers to move `session`. Not while a turn runs or a
+ * request waits for the user, which the move would cut off, and not for a
+ * session an orchestrator directs. Pure.
+ */
+function canMove(session: SessionSummary): boolean {
+  if (session.orchestratorId || session.reviews) return false;
+  return !session.running || session.activity === "waiting";
+}
 
 /**
  * The colour of each status heading. It matches the dot on the group's rows
@@ -93,8 +119,11 @@ function confirmNote(session: SessionSummary, action: SessionAction): string {
  * in the main pane.
  *
  * Right-clicking a session, or pressing the Menu key on it, opens a menu with
- * Rename, Mark complete or Mark not complete, and Put on hold or Remove from
- * hold. Rename turns the title into a text box and never stops the session.
+ * Rename, Mark complete or Mark not complete, Put on hold or Remove from
+ * hold, and Move to project. Move to project lists the other projects; the
+ * session then runs in the chosen project's folder (see
+ * `moveSessionToProject`). Rename turns the title into a text box and never
+ * stops the session.
  * Holding ends a running session first, and asks first when the session is
  * mid-turn or waiting on the user. A held session sits in On hold until the
  * user sends it a message or resumes it. A session is complete when its work
@@ -141,6 +170,8 @@ export default function SessionList() {
     scopeFilter,
     setArchived,
     setOnHold,
+    moveToProject,
+    projects,
     setComplete,
     rename,
     removeSession,
@@ -374,6 +405,7 @@ export default function SessionList() {
     ));
 
   const menuSession = menu ? sessions.find((s) => s.id === menu.sessionId) : undefined;
+  const targets = menuSession ? moveTargets(menuSession, projects) : [];
 
   return (
     <div className="space-y-3">
@@ -469,8 +501,25 @@ export default function SessionList() {
       {projectFilter !== null && visible.length === 0 && (
         <p className="px-3 text-[12px] text-text-muted">No sessions in this project</p>
       )}
-      {menu && menuSession && (
+      {menu && menuSession && menu.view === "move" && (
         <ContextMenu
+          key="move"
+          x={menu.x}
+          y={menu.y}
+          label="Move to project"
+          onClose={closeMenu}
+          items={targets.map((target) => ({
+            label: target.name,
+            onSelect: () => {
+              closeMenu();
+              void moveToProject(menuSession.id, target.key);
+            },
+          }))}
+        />
+      )}
+      {menu && menuSession && menu.view !== "move" && (
+        <ContextMenu
+          key="actions"
           x={menu.x}
           y={menu.y}
           label="Session actions"
@@ -513,6 +562,9 @@ export default function SessionList() {
                     requestAction(menuSession, "hold");
                   },
                 },
+            ...(canMove(menuSession) && targets.length > 0
+              ? [{ label: "Move to project…", onSelect: () => setMenu({ ...menu, view: "move" as const }) }]
+              : []),
           ]}
         />
       )}
