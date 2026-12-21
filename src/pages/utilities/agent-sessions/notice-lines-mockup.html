@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Chat notice lines — Design Mockup</title>
+  <!--
+    Static design mockup for the chat's notice lines (transcript "notice"
+    entries such as "Merged session/x into main · 1a2b3c4") and the quiet
+    Next Step bar under the last reply. Not loaded by the app. Open the
+    file in a browser. The toggles at the top switch style and theme.
+  -->
+  <style>
+    :root {
+      --brand: #6366f1;
+      --bg-base: #fafafa;
+      --bg-input: #ffffff;
+      --bg-sidebar: #f4f4f5;
+      --surface-hover: #f0f0f2;
+      --border: rgba(212,212,216,.7);
+      --text: #18181b;
+      --muted: #71717a;
+      --success: #16a34a;
+      --success-soft: rgba(22,163,74,.10);
+      --danger: #dc2626;
+      --danger-soft: rgba(220,38,38,.08);
+      --brand-soft: rgba(99,102,241,.10);
+      --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    body.dark {
+      --bg-base: #232328;
+      --bg-input: #2e2e34;
+      --bg-sidebar: #18181b;
+      --surface-hover: #3a3a42;
+      --border: rgba(63,63,70,.55);
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --success: #22c55e;
+      --success-soft: rgba(34,197,94,.12);
+      --danger: #ef4444;
+      --danger-soft: rgba(239,68,68,.12);
+      --brand-soft: rgba(99,102,241,.18);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: #e4e4e7; font-family: var(--font); color: var(--text); }
+    body.dark { background: #0c0c0e; }
+    body { padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+    button { font-family: inherit; }
+
+    .banner { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; justify-content: space-between;
+      padding: 12px 16px; border-radius: 10px; background: var(--bg-input); border: 1px solid var(--border); }
+    .banner h1 { margin: 0; font-size: 14px; }
+    .banner p { margin: 4px 0 0; font-size: 12px; color: var(--muted); max-width: 720px; }
+    .toggles { display: flex; gap: 8px; flex-wrap: wrap; }
+    .toggle { display: inline-flex; padding: 3px; border-radius: 8px; background: var(--bg-sidebar); border: 1px solid var(--border); }
+    .toggle button { border: 0; background: transparent; color: var(--muted); font-size: 12px; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+    .toggle button.active { background: var(--bg-input); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+
+    .chat { background: var(--bg-base); border: 1px solid var(--border); border-radius: 12px; padding: 24px 32px; max-width: 900px;
+      font-size: 13px; line-height: 1.6; display: flex; flex-direction: column; gap: 12px; }
+    .chat > p { margin: 0; }
+    .note { font-size: 11px; color: var(--muted); font-style: italic; margin: 4px 0 -4px; }
+    .mono { font-family: var(--mono); font-size: 11px; }
+
+    /* Existing git card, for reference */
+    .gitcard { background: var(--bg-input); border: 1px solid var(--border); border-radius: 6px; padding: 8px 8px 4px; }
+    .gitcard .head { display: flex; gap: 6px; align-items: center; padding: 0 8px; font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+    .gitcard .head .mono { text-transform: none; letter-spacing: 0; }
+    .gitcard .body { padding: 6px 8px 0; font-size: 12px; }
+    .gitcard .btns { display: flex; gap: 6px; padding: 8px; }
+    .gitcard .result { display: flex; gap: 6px; align-items: center; padding: 4px 8px 6px; font-size: 12px; }
+    .btn { border: 1px solid var(--border); background: var(--bg-input); color: var(--text); font-size: 11px; padding: 2px 8px; border-radius: 6px; cursor: pointer; }
+    .btn:hover { background: var(--surface-hover); }
+    .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+    .btn.dim { color: var(--muted); }
+    .x { border: 0; background: transparent; color: var(--muted); width: 20px; height: 20px; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+    .x:hover { background: var(--surface-hover); color: var(--text); }
+    svg.i { width: 12px; height: 12px; flex-shrink: 0; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+    .chip { font-family: var(--mono); font-size: 10.5px; padding: 0 5px; border-radius: 4px; background: var(--bg-sidebar); border: 1px solid var(--border); color: var(--text); white-space: nowrap; }
+    .hash { color: var(--muted); }
+    .time { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; padding-left: 12px; }
+
+    /* ── Option A: event row ───────────────────────────────── */
+    .a-notice { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+    .a-notice .ic { width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--bg-sidebar); border: 1px solid var(--border); color: var(--muted); flex-shrink: 0; }
+    .a-notice.git .ic { background: var(--brand-soft); border-color: transparent; color: var(--brand); }
+    .a-notice.ok .ic { background: var(--success-soft); border-color: transparent; color: var(--success); }
+    .a-notice.err { color: var(--danger); }
+    .a-notice.err .ic { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
+    .a-notice b { font-weight: 500; color: var(--text); }
+    .a-notice.err b { color: var(--danger); }
+
+    .a-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted);
+      padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); }
+    .a-bar .ic { width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--success-soft); color: var(--success); flex-shrink: 0; }
+    .a-bar .what { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; flex-wrap: wrap; }
+    .a-bar .what b { color: var(--text); font-weight: 500; }
+    .a-bar .path { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+    .a-bar .acts { display: flex; gap: 6px; align-items: center; }
+
+    /* ── Option B: centred divider ─────────────────────────── */
+    .b-notice { display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--muted); margin: 4px 0; }
+    .b-notice::before, .b-notice::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+    .b-notice .inner { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-input); white-space: nowrap; max-width: 80%; overflow: hidden; }
+    .b-notice.git .inner svg { color: var(--brand); }
+    .b-notice.err .inner { color: var(--danger); border-color: rgba(220,38,38,.3); background: var(--danger-soft); }
+    .b-notice b { font-weight: 500; color: var(--text); }
+
+    .b-bar { display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .b-bar .line { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: center; }
+    .b-bar .line .ok { color: var(--success); display: inline-flex; }
+    .b-bar .line b { color: var(--text); font-weight: 500; }
+    .b-bar .acts { display: flex; gap: 6px; }
+
+    /* ── Option C: mini card, like the git card ────────────── */
+    .c-notice { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 6px 10px; border-radius: 6px;
+      background: var(--bg-input); border: 1px solid var(--border); border-left: 3px solid var(--border); }
+    .c-notice .label { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); display: inline-flex; gap: 5px; align-items: center; min-width: 64px; }
+    .c-notice.git { border-left-color: var(--brand); }
+    .c-notice.git .label { color: var(--brand); }
+    .c-notice.err { border-left-color: var(--danger); background: var(--danger-soft); }
+    .c-notice.err .label, .c-notice.err .text { color: var(--danger); }
+    .c-notice .text { color: var(--text); }
+
+    .c-bar { background: var(--bg-input); border: 1px solid var(--border); border-left: 3px solid var(--success); border-radius: 6px; padding: 8px 10px; font-size: 12px; }
+    .c-bar .top { display: flex; align-items: center; gap: 6px; }
+    .c-bar .label { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--success); display: inline-flex; gap: 5px; align-items: center; }
+    .c-bar .meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; color: var(--muted); margin: 6px 0 8px; }
+    .c-bar .acts { display: flex; gap: 6px; }
+
+    .opt { display: none; flex-direction: column; gap: 12px; }
+    .opt.show { display: flex; }
+  </style>
+</head>
+<body>
+  <!-- Lucide icon sprites -->
+  <svg width="0" height="0" style="position:absolute">
+    <symbol id="merge" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></symbol>
+    <symbol id="commit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><line x1="3" x2="9" y1="12" y2="12"/><line x1="15" x2="21" y1="12" y2="12"/></symbol>
+    <symbol id="branch" viewBox="0 0 24 24"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="square" viewBox="0 0 24 24"><rect width="14" height="14" x="5" y="5" rx="2"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
+    <symbol id="alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+    <symbol id="xi" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  </svg>
+
+  <div class="banner">
+    <div>
+      <h1>Chat notice lines</h1>
+      <p>Three ways to draw transcript notices (git actions, Stopped, permission and model changes, errors) and the quiet Next Step bar. Each notice gets an icon by kind. Branches and hashes become chips. The bar keeps the same buttons.</p>
+    </div>
+    <div class="toggles">
+      <div class="toggle" id="opt">
+        <button data-v="a" class="active">A · Event row</button>
+        <button data-v="b">B · Centred divider</button>
+        <button data-v="c">C · Mini card</button>
+        <button data-v="mix">Mix</button>
+        <button data-v="now">Today</button>
+      </div>
+      <div class="toggle" id="theme">
+        <button data-v="light" class="active">Light</button>
+        <button data-v="dark">Dark</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="chat">
+    <p>To test it, merge this branch into main, then build as usual:</p>
+    <div class="gitcard">
+      <div class="head"><svg class="i"><use href="#branch"/></svg>Git <span class="mono">session/20261220-f211</span></div>
+      <div class="body">Merge this branch into the main branch.</div>
+      <div class="btns"><button class="btn dim">Commit…</button><button class="btn primary" style="opacity:.45">Merge into main…</button><button class="btn">Push</button></div>
+      <div class="result"><svg class="i" style="color:var(--success)"><use href="#check"/></svg>Merged into main.<button class="x" style="margin-left:auto"><svg class="i"><use href="#xi"/></svg></button></div>
+    </div>
+    <p>After the merge, you can archive this chat.</p>
+
+    <!-- Option A -->
+    <div class="opt show" data-opt="a">
+      <div class="a-notice git"><span class="ic"><svg class="i"><use href="#merge"/></svg></span><span>Merged <span class="chip">session/20261220-f211</span> into <span class="chip">main</span></span><span class="chip hash">36a2bcb</span></div>
+      <div class="a-bar">
+        <span class="ic"><svg class="i"><use href="#check"/></svg></span>
+        <span class="what"><b>Merged into main</b><span class="chip hash">f6a5cabf</span>on<span class="chip">session/20261220-f211</span><span title="/Users/xtfer/working/velvet-tiger/automatic/automatic-app/.automatic/worktrees/session-20261220-f211" class="mono path">…/.automatic/worktrees/session-20261220-f211</span></span>
+        <span class="acts"><button class="btn">Delete worktree</button><button class="btn">Archive chat</button></span>
+      </div>
+      <p class="note">Other notices in the same style:</p>
+      <div class="a-notice"><span class="ic"><svg class="i"><use href="#commit"/></svg></span><span>Committed on <span class="chip">session/20261220-f211</span></span><span class="chip hash">f6a5cab</span></div>
+      <div class="a-notice"><span class="ic"><svg class="i"><use href="#shield"/></svg></span><span>Permission mode: <b>Accept edits</b>. It applies from your next message.</span></div>
+      <div class="a-notice"><span class="ic"><svg class="i"><use href="#square"/></svg></span><span>Stopped.</span></div>
+      <div class="a-notice err"><span class="ic"><svg class="i"><use href="#alert"/></svg></span><span>The turn failed: <b>overloaded_error</b></span></div>
+    </div>
+
+    <!-- Option B -->
+    <div class="opt" data-opt="b">
+      <div class="b-notice git"><span class="inner"><svg class="i"><use href="#merge"/></svg>Merged <b>session/20261220-f211</b> into <b>main</b> <span class="mono hash">36a2bcb</span></span></div>
+      <div class="b-bar">
+        <span class="line"><span class="ok"><svg class="i"><use href="#check"/></svg></span><b>Merged into main</b> · <span class="mono">f6a5cabf</span> on <span class="mono">session/20261220-f211</span> · worktree still exists</span>
+        <span class="acts"><button class="btn">Delete worktree</button><button class="btn">Archive chat</button></span>
+      </div>
+      <p class="note">Other notices in the same style:</p>
+      <div class="b-notice"><span class="inner"><svg class="i"><use href="#commit"/></svg>Committed on <b>session/20261220-f211</b> <span class="mono hash">f6a5cab</span></span></div>
+      <div class="b-notice"><span class="inner"><svg class="i"><use href="#shield"/></svg>Permission mode: <b>Accept edits</b></span></div>
+      <div class="b-notice"><span class="inner"><svg class="i"><use href="#square"/></svg>Stopped</span></div>
+      <div class="b-notice err"><span class="inner"><svg class="i"><use href="#alert"/></svg>The turn failed: overloaded_error</span></div>
+    </div>
+
+    <!-- Option C -->
+    <div class="opt" data-opt="c">
+      <div class="c-notice git"><span class="label"><svg class="i"><use href="#merge"/></svg>Merged</span><span class="text"><span class="chip">session/20261220-f211</span> into <span class="chip">main</span></span><span class="chip hash">36a2bcb</span></div>
+      <div class="c-bar">
+        <div class="top"><span class="label"><svg class="i"><use href="#check"/></svg>Merged into main</span></div>
+        <div class="meta"><span class="chip hash">f6a5cabf</span>on<span class="chip">session/20261220-f211</span><svg class="i"><use href="#folder"/></svg><span class="mono" title="full path on hover">…/worktrees/session-20261220-f211</span></div>
+        <div class="acts"><button class="btn">Delete worktree</button><button class="btn">Archive chat</button></div>
+      </div>
+      <p class="note">Other notices in the same style:</p>
+      <div class="c-notice git"><span class="label"><svg class="i"><use href="#commit"/></svg>Commit</span><span class="text">on <span class="chip">session/20261220-f211</span></span><span class="chip hash">f6a5cab</span></div>
+      <div class="c-notice"><span class="label"><svg class="i"><use href="#shield"/></svg>Mode</span><span class="text">Accept edits. It applies from your next message.</span></div>
+      <div class="c-notice"><span class="label"><svg class="i"><use href="#square"/></svg>Stopped</span></div>
+      <div class="c-notice err"><span class="label"><svg class="i"><use href="#alert"/></svg>Error</span><span class="text">The turn failed: overloaded_error</span></div>
+    </div>
+
+    <!-- Mix: dividers for session changes, cards for work results and problems -->
+    <div class="opt" data-opt="mix">
+      <p class="note">Cards: results of work and anything that needs you.</p>
+      <div class="c-notice git"><span class="label"><svg class="i"><use href="#merge"/></svg>Merged</span><span class="text"><span class="chip">session/20261220-f211</span> into <span class="chip">main</span></span><span class="chip hash">36a2bcb</span></div>
+      <div class="c-bar">
+        <div class="top"><span class="label"><svg class="i"><use href="#check"/></svg>Merged into main</span></div>
+        <div class="meta"><span class="chip hash">f6a5cabf</span>on<span class="chip">session/20261220-f211</span><svg class="i"><use href="#folder"/></svg><span class="mono" title="full path on hover">…/worktrees/session-20261220-f211</span></div>
+        <div class="acts"><button class="btn">Delete worktree</button><button class="btn">Archive chat</button></div>
+      </div>
+      <div class="c-notice git"><span class="label"><svg class="i"><use href="#commit"/></svg>Commit</span><span class="text">on <span class="chip">session/20261220-f211</span></span><span class="chip hash">f6a5cab</span></div>
+      <div class="c-notice"><span class="label"><svg class="i"><use href="#folder"/></svg>Worktree</span><span class="text">Made the removed worktree again on branch <span class="chip">session/20261220-f211</span></span></div>
+      <div class="c-notice err"><span class="label"><svg class="i"><use href="#alert"/></svg>Error</span><span class="text">The turn failed: overloaded_error</span></div>
+      <p class="note">Dividers: the session changed. What comes after runs differently.</p>
+      <div class="b-notice"><span class="inner"><svg class="i"><use href="#shield"/></svg>Permission mode: <b>Accept edits</b></span></div>
+      <div class="b-notice"><span class="inner"><svg class="i"><use href="#commit"/></svg>Model: <b>Opus 5.5</b> · Effort: <b>High</b></span></div>
+      <div class="b-notice"><span class="inner"><svg class="i"><use href="#square"/></svg>Stopped</span></div>
+      <div class="b-notice"><span class="inner"><svg class="i"><use href="#folder"/></svg>Compacted the conversation from 180k to 24k tokens</span></div>
+      <div class="b-notice"><span class="inner"><svg class="i"><use href="#branch"/></svg>Sent by <b>release-orchestrator</b></span></div>
+      <div class="b-notice"><span class="inner"><svg class="i"><use href="#check"/></svg>Resumed this session</span></div>
+    </div>
+
+    <!-- Today -->
+    <div class="opt" data-opt="now">
+      <p style="font-size:12px;color:var(--muted)">Merged session/20261220-f211 into main · 36a2bcb</p>
+      <p style="font-size:12px;color:var(--muted);display:flex;gap:6px;align-items:center;flex-wrap:wrap">Merged into main · f6a5cabf on session/20261220-f211 · worktree /Users/xtfer/working/velvet-tiger/automatic/automatic-ap… <button class="btn">Delete worktree</button><button class="btn">Archive chat</button><button class="x"><svg class="i"><use href="#xi"/></svg></button></p>
+    </div>
+  </div>
+
+  <script>
+    for (const id of ["opt", "theme"]) {
+      const group = document.getElementById(id);
+      group.addEventListener("click", (e) => {
+        const b = e.target.closest("button"); if (!b) return;
+        group.querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
+        if (id === "theme") document.body.classList.toggle("dark", b.dataset.v === "dark");
+        else document.querySelectorAll(".opt").forEach((o) => o.classList.toggle("show", o.dataset.opt === b.dataset.v));
+      });
+    }
+  </script>
+</body>
+</html>

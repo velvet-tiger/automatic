@@ -1,18 +1,21 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ChevronDown, X } from "lucide-react";
+import { ChevronDown, CircleCheck, FolderGit2, GitBranch, X } from "lucide-react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
 import {
   nextStepSummary,
   offersKind,
   parseNextStep,
+  shortFolder,
   type NextStep,
   type NextStepAction,
   type NextStepActions,
   type NextStepGit,
   type NextStepSend,
   type NextStepSummary,
+  type NextStepTone,
 } from "./nextStep";
+import { GitChip } from "./NoticeLine";
 import { useOptionalRail } from "./rail/RailContext";
 import { SessionCommitBox, SessionGitResult, SessionMergePanel } from "./git/SessionGitPanels";
 
@@ -176,11 +179,46 @@ function SummaryText({ summary, onOpenChanges }: { summary: NextStepSummary; onO
   );
 }
 
+/** The card's left edge and icon for each tone. */
+const TONE_STYLE: Record<NextStepTone, { edge: string; icon: string }> = {
+  done: { edge: "border-l-success", icon: "text-success" },
+  pending: { edge: "border-l-brand", icon: "text-brand" },
+  idle: { edge: "border-l-border-strong", icon: "text-text-muted" },
+};
+
+/** The commit, branch and worktree the header names, as chips. */
+function SummaryDetail({ summary, folder }: { summary: NextStepSummary; folder: string }) {
+  const detail = summary.detail;
+  if (detail === null) return null;
+  return (
+    <>
+      {detail.branch && (
+        <span className="flex min-w-0 items-center gap-1.5">
+          {detail.head && (
+            <>
+              <GitChip muted>{detail.head}</GitChip>
+              on
+            </>
+          )}
+          <GitChip>{detail.branch}</GitChip>
+        </span>
+      )}
+      {detail.worktree && (
+        <span title={folder} className="flex min-w-0 items-center gap-1">
+          <FolderGit2 size={11} className="shrink-0" />
+          <span className="truncate font-mono text-[11px]">{shortFolder(detail.worktree)}</span>
+        </span>
+      )}
+    </>
+  );
+}
+
 /**
  * The Next Step bar, under the agent's last reply when a turn ends. One
- * line: what git says about the work, then a small button for each likely
- * next step. Every button is optional and nothing runs on its own. A quiet
- * state shows as muted text with the same buttons and no close button.
+ * card: what git says about the work, with the commit, branch and worktree
+ * as chips, then a small button for each likely next step. Every button is
+ * optional and nothing runs on its own. Its left edge is green when the
+ * work is done. A quiet state has no close button.
  * The file count opens the Changes panel: pinned in the sidebar when the
  * session has a rail, else the sidebar, which then shows Changes itself.
  */
@@ -224,38 +262,48 @@ export default function NextStepBar({
     onRun(action.ask);
   };
 
-  if (actions.quiet) {
-    return (
-      <p aria-label="Next step" className="flex flex-wrap items-center gap-1.5 text-[12px] text-text-muted">
-        <span className="mr-1">
-          <SummaryText summary={summary} onOpenChanges={openChanges} />
-        </span>
-        {actions.actions.map((action) => (
-          <ActionButton key={action.id} action={action} onRun={run} />
-        ))}
-      </p>
-    );
-  }
+  const tone = TONE_STYLE[summary.tone];
+  const ToneIcon = summary.tone === "done" ? CircleCheck : GitBranch;
+  const card = (
+    <section
+      aria-label="Next step"
+      className={`rounded-md border border-border-strong/40 border-l-[3px] ${tone.edge} bg-bg-input px-3 py-2 text-[12px] text-text-muted`}
+    >
+      <div className="flex items-start gap-2">
+        <ToneIcon size={13} className={`mt-[2px] shrink-0 ${tone.icon}`} />
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="font-medium text-text-base">
+            <SummaryText summary={summary} onOpenChanges={openChanges} />
+          </span>
+          <SummaryDetail summary={summary} folder={step.folder} />
+        </div>
+        {!actions.quiet && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Hide until the next reply"
+            title="Hide until the next reply"
+            className="shrink-0 -mr-1 flex items-center justify-center w-[20px] h-[20px] rounded-md hover:bg-surface-hover hover:text-text-base transition-colors"
+          >
+            <X size={11} />
+          </button>
+        )}
+      </div>
+      {actions.actions.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-[21px]">
+          {actions.actions.map((action) => (
+            <ActionButton key={action.id} action={action} onRun={run} />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+
+  if (actions.quiet) return card;
 
   return (
     <div className="space-y-2">
-    <section aria-label="Next step" className="flex flex-wrap items-center gap-1.5 text-[12px] text-text-muted">
-      <span className="truncate min-w-0 mr-1">
-        <SummaryText summary={summary} onOpenChanges={openChanges} />
-      </span>
-      {actions.actions.map((action) => (
-        <ActionButton key={action.id} action={action} onRun={run} />
-      ))}
-      <button
-        type="button"
-        onClick={onClose}
-        aria-label="Hide until the next reply"
-        title="Hide until the next reply"
-        className="shrink-0 flex items-center justify-center w-[20px] h-[20px] rounded-md hover:bg-surface-hover hover:text-text-base transition-colors"
-      >
-        <X size={11} />
-      </button>
-    </section>
+    {card}
     {open?.kind === "commitBox" && (
       <SessionCommitBox origin="bar" beforeSession={step.beforeSessionFiles} onAsk={ask(open)} onDone={() => setOpened(null)} />
     )}
