@@ -125,13 +125,24 @@ function unsettledWork(session: SessionSummary): string | null {
 }
 
 /**
- * The line beside a row's confirm button. Archiving a session with a worktree
- * says the worktree may go too. The setting decides that, so this says "may".
+ * Whether ending `session` now would cut off a turn in progress or a request
+ * waiting on the user. A running session that is only waiting for a message
+ * has nothing to lose, so ending it is not worth a warning. Pure.
+ */
+function cutsOffWork(session: SessionSummary): boolean {
+  return session.running && session.activity !== "waiting";
+}
+
+/**
+ * The line beside a row's confirm button. It says the session stops first
+ * only when that cuts off work (see cutsOffWork). Archiving a session with a
+ * worktree says the worktree may go too. The setting decides that, so this
+ * says "may".
  */
 function confirmNote(session: SessionSummary, action: SessionAction): string {
   const unsettled = action === "archive" ? unsettledWork(session) : null;
-  if (unsettled !== null) return session.running ? `Stops the session first. ${unsettled}` : unsettled;
-  if (!session.running) return "Are you sure?";
+  if (unsettled !== null) return cutsOffWork(session) ? `Stops the session first. ${unsettled}` : unsettled;
+  if (!cutsOffWork(session)) return "Are you sure?";
   if (action === "archive" && session.worktreeBranch) return "Stops the session first. Its worktree may also be removed.";
   return "Stops the session first.";
 }
@@ -255,9 +266,8 @@ export default function SessionList() {
    * progress, or archives a worktree whose work is not settled.
    */
   const requestAction = (session: SessionSummary, action: SessionAction) => {
-    const cutsOffWork = session.running && session.activity !== "waiting";
     const archivesUnsettled = action === "archive" && unsettledWork(session) !== null;
-    if (action === "delete" || cutsOffWork || archivesUnsettled) setPending({ sessionId: session.id, action });
+    if (action === "delete" || cutsOffWork(session) || archivesUnsettled) setPending({ sessionId: session.id, action });
     else void runAction(session, action);
   };
 

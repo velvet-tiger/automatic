@@ -122,8 +122,9 @@ describe("SessionList saved sessions", () => {
     renderList([session({ running: true, activity: "waiting", worktreeBranch: "session/x", workState: "unmerged" })]);
     fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
     expect(
-      screen.getByText("Stops the session first. Its work is not merged yet. Its worktree may be removed, but the branch is kept."),
+      screen.getByText("Its work is not merged yet. Its worktree may be removed, but the branch is kept."),
     ).toBeTruthy();
+    expect(screen.queryByText(/Stops the session first/)).toBeNull();
     expect(argsTo("agent_session_set_archived")).toHaveLength(0);
 
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
@@ -165,11 +166,27 @@ describe("SessionList saved sessions", () => {
     );
   });
 
-  it("asks before deleting a running session, and says it stops the session first", async () => {
-    renderList([session({ running: true, activity: "waiting" })]);
+  it("asks before deleting a mid-turn session, and says it stops the session first", async () => {
+    renderList([session({ running: true, activity: "working" })]);
     fireEvent.click(await screen.findByRole("button", { name: "Delete session" }));
     expect(screen.getByText("Stops the session first.")).toBeTruthy();
     expect(argsTo("agent_session_delete")).toHaveLength(0);
+  });
+
+  it("asks before deleting a waiting session without saying it stops a busy session", async () => {
+    renderList([session({ running: true, activity: "waiting" })]);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete session" }));
+    expect(screen.getByText("Are you sure?")).toBeTruthy();
+    expect(screen.queryByText(/Stops the session first/)).toBeNull();
+    expect(argsTo("agent_session_delete")).toHaveLength(0);
+  });
+
+  it("says a mid-turn worktree session stops first before naming its unmerged work", async () => {
+    renderList([session({ running: true, activity: "working", worktreeBranch: "session/x", workState: "unmerged" })]);
+    fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    expect(
+      screen.getByText("Stops the session first. Its work is not merged yet. Its worktree may be removed, but the branch is kept."),
+    ).toBeTruthy();
   });
 
   it("offers Delete but not Unarchive on a running archived session", async () => {
