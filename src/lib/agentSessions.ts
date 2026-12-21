@@ -1447,6 +1447,8 @@ export interface SessionWorktree {
   branch: string;
   /** Steps after creating it that did not work. The worktree is usable. */
   warnings: string[];
+  /** The branch Automatic started `branch` from, which the session merges back into. Null from a detached HEAD. */
+  startBranch?: string | null;
   /** Already trusted when its settings add nothing to the trusted project folder's. */
   trust: FolderTrust;
 }
@@ -1485,6 +1487,8 @@ export interface CheckedOutWorktree {
   branch: string;
   /** Steps after checking it out that did not work. */
   warnings: string[];
+  /** The branch Automatic started `branch` from. Null from a detached HEAD. */
+  startBranch?: string | null;
 }
 
 /**
@@ -1542,7 +1546,7 @@ export function startSession(
   agent: AgentId,
   choice: ModelChoice = DEFAULT_CHOICE,
   permissionMode: PermissionMode = DEFAULT_MODE,
-  worktree: { folder: string; branch: string } | null = null,
+  worktree: { folder: string; branch: string; startBranch?: string | null } | null = null,
   plan: string | null = null,
   labels: { title?: string; externalRef?: string } = {},
 ): Promise<string> {

@@ -519,7 +519,7 @@ export default function NewSession({
   const startAndSend = async (wt: SessionWorktree | null, message: string) => {
     const files = attachments.map((a) => a.path);
     const id = await step("start", () =>
-      startSession(chosenProject, agent, choice, mode, wt && { folder: wt.folder, branch: wt.branch }, plan),
+      startSession(chosenProject, agent, choice, mode, wt && { folder: wt.folder, branch: wt.branch, startBranch: wt.startBranch ?? null }, plan),
     );
     update((p, now) => finishStep(p, "start", now));
     const problems: string[] = [];

@@ -159,7 +159,10 @@ fn record_project_key(ident: &str) -> String {
 fn worker_record(id: &str, start: &WorkerStart, (folder, branch, at_start): WorkerFolder, now: &str) -> SessionRecord {
     let mut record = SessionRecord::new(id, start.agent, &start.project, &folder.to_string_lossy(), &start.choice, start.mode, now);
     record.plan = start.plan.clone();
-    record.worktree_branch = branch;
+    if let Some(made) = branch {
+        record.worktree_branch = Some(made.branch);
+        record.worktree_start_branch = made.start_branch;
+    }
     record.worktrees_at_start = at_start;
     record.orchestrator_id = Some(start.orchestrator_id.clone());
     record.external_ref = start.external_ref.clone();
@@ -268,8 +271,8 @@ impl AppControl {
         let parsed: crate::core::Project =
             serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
         let branch = worktree_branch();
-        let folder = worker_worktree(&parsed, &project_dir, repository, &trust, &branch)?;
-        Ok((folder, Some(branch), None))
+        let (folder, start_branch) = worker_worktree(&parsed, &project_dir, repository, &trust, &branch)?;
+        Ok((folder, Some(WorkerBranch { branch, start_branch }), None))
     }
 }
 
@@ -289,14 +292,15 @@ fn check_project_trusted(trust: &TrustStore, project_dir: &std::path::Path) -> R
 /// on `branch`, from `repository` when the folder holds repositories but is
 /// not one. Refused unless `trust` trusts the project folder. The worktree
 /// is trusted only when its agent settings add nothing to the project
-/// folder's. Returns the worktree folder. Blocks.
+/// folder's. Returns the worktree folder and the branch it started from.
+/// Blocks.
 fn worker_worktree(
     project: &crate::core::Project,
     project_dir: &std::path::Path,
     repository: Option<&str>,
     trust: &TrustStore,
     branch: &str,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, Option<String>), String> {
     check_project_trusted(trust, project_dir)?;
     let created = crate::sync::create_session_worktree(project, repository, branch)?;
     let folder = PathBuf::from(&created.folder);
@@ -307,13 +311,21 @@ fn worker_worktree(
             folder.display()
         ));
     }
-    sessions_cmd::worktree_of(project_dir, &folder)
+    Ok((sessions_cmd::worktree_of(project_dir, &folder)?, created.start_branch))
 }
 
 /// Where a new worker runs: its folder, the branch of the worktree made for
 /// it, and the project's worktrees at its start when it runs in the
 /// project folder.
-type WorkerFolder = (PathBuf, Option<String>, Option<Vec<String>>);
+type WorkerFolder = (PathBuf, Option<WorkerBranch>, Option<Vec<String>>);
+
+/// The branch of a worktree made for a worker, and the branch it started
+/// from ([`crate::sync::CreatedWorktree::start_branch`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkerBranch {
+    branch: String,
+    start_branch: Option<String>,
+}
 
 /// A branch name for a worker's worktree: `session/<date>-<4 hex>`, as the
 /// GUI names one.
@@ -378,12 +390,7 @@ impl SessionControl for AppControl {
             .await
             .map_err(|e| format!("could not prepare the session folder: {}", e))??;
             let id = uuid::Uuid::new_v4().to_string();
-            let start_branch = match branch {
-                Some(_) => sessions_cmd::recorded_start_branch(&folder).await,
-                None => None,
-            };
-            let mut record = worker_record(&id, &start, (folder, branch, at_start), &chrono::Utc::now().to_rfc3339());
-            record.worktree_start_branch = start_branch;
+            let record = worker_record(&id, &start, (folder, branch, at_start), &chrono::Utc::now().to_rfc3339());
             sessions_cmd::launch(&self.app, &self.sessions(), record, None, Vec::new()).await?;
             self.hub().notice(
                 &id,
@@ -1334,12 +1341,14 @@ mod tests {
             reviews: Some("author".into()),
             title: "Review: Fix the login".into(),
         };
-        let folder = (PathBuf::from("/work/p-wt"), Some("work".into()), Some(vec!["other".into()]));
+        let made = WorkerBranch { branch: "work".into(), start_branch: Some("dev".into()) };
+        let folder = (PathBuf::from("/work/p-wt"), Some(made), Some(vec!["other".into()]));
         let record = worker_record("w1", &start, folder, "t0");
         assert_eq!(record.title.as_deref(), Some("Review: Fix the login"));
         assert_eq!((record.orchestrator_id.as_deref(), record.external_ref.as_deref()), (Some("orch"), Some("VEL-1")));
         assert_eq!(record.reviews.as_deref(), Some("author"));
         assert_eq!((record.folder.as_str(), record.worktree_branch.as_deref()), ("/work/p-wt", Some("work")));
+        assert_eq!(record.worktree_start_branch.as_deref(), Some("dev"), "the start Automatic chose is kept");
         assert_eq!(record.worktrees_at_start, Some(vec!["other".to_string()]));
         assert_eq!((record.agent, record.permission_mode), (crate::agent_sessions::AgentKind::Codex, PermissionMode::AcceptEdits));
         assert_eq!(record.plan.as_deref(), Some("0123456789abcdef0123456789abcdef"));
@@ -1567,7 +1576,8 @@ mod tests {
             }
         }
         trust.trust(&folder, &trust.folder_trust(&folder).unwrap().fingerprint).unwrap();
-        let wt = worker_worktree(&project, &folder, Some("crm"), &trust, "session/b").unwrap();
+        let (wt, start_branch) = worker_worktree(&project, &folder, Some("crm"), &trust, "session/b").unwrap();
+        assert!(start_branch.is_some(), "the branch the crm checkout was on");
         assert_eq!(wt, folder.join(crate::core::SESSION_WORKTREE_DIR).join("crm/session-b"));
         assert_eq!(verified_main_checkout(&folder, &wt).unwrap(), folder.join("crm"));
         assert!(trust.is_trusted(&wt).unwrap(), "a worktree adding no settings is trusted from the project folder");

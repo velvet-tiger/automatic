@@ -261,6 +261,11 @@ pub struct CreatedWorktree {
     /// Steps after `git worktree add` that did not work. The worktree is
     /// usable, but the user should know.
     pub warnings: Vec<String>,
+    /// The branch Automatic started `branch` from: the "Merge into" branch,
+    /// or the branch the main checkout was on. `None` from a detached
+    /// `HEAD`, and for a pull request worktree. The session's record keeps
+    /// it, since the agent can rewrite the repository config.
+    pub start_branch: Option<String>,
 }
 
 /// Which repositories a session worktree of a project can be made from.
@@ -348,13 +353,12 @@ pub fn check_out_session_worktree(
     let mut warnings = Vec::new();
     hide_session_worktrees(&root, &main, &mut warnings);
     run_worktree_add(&git, &main, &folder, &["-b", &branch], &start)?;
-    if let Some(base) = &start_branch {
-        record_start_branch(&git, &branch, base, &mut warnings);
-    }
+    save_start_branch(&git, &branch, start_branch.as_deref(), &mut warnings);
     Ok(CreatedWorktree {
         folder: folder.to_string_lossy().into_owned(),
         branch,
         warnings,
+        start_branch,
     })
 }
 
@@ -374,6 +378,7 @@ pub fn copy_session_worktree_config(
         folder: folder.to_string_lossy().into_owned(),
         branch: checked_out.branch,
         warnings,
+        start_branch: checked_out.start_branch,
     })
 }
 
@@ -578,6 +583,7 @@ fn create_review_worktree_with(
         folder: folder.to_string_lossy().into_owned(),
         branch,
         warnings,
+        start_branch: None,
     })
 }
 
@@ -1223,6 +1229,10 @@ pub struct RestoredWorktree {
     /// Steps after `git worktree add` that did not work. The worktree is
     /// usable, but the user should know.
     pub warnings: Vec<String>,
+    /// When the branch was made again, the branch it started from, as for
+    /// [`CreatedWorktree::start_branch`]. The session's record must take
+    /// it, since the old start no longer applies. `None` otherwise.
+    pub start_branch: Option<String>,
 }
 
 /// Make the session worktree `folder` again, after it was removed, so the
@@ -1284,12 +1294,12 @@ pub fn restore_session_worktree(
         ));
     }
     let branch_recreated = !has_local_branch(&git, &branch)?;
+    let mut start_branch = None;
     if branch_recreated {
-        let (start, start_branch) = session_start_point(&git, project)?;
+        let (start, chosen) = session_start_point(&git, project)?;
         run_worktree_add(&git, &main, folder, &["-b", &branch], &start)?;
-        if let Some(base) = &start_branch {
-            record_start_branch(&git, &branch, base, &mut warnings);
-        }
+        save_start_branch(&git, &branch, chosen.as_deref(), &mut warnings);
+        start_branch = chosen;
     } else {
         run_worktree_add(&git, &main, folder, &[], &branch)?;
     }
@@ -1297,6 +1307,7 @@ pub fn restore_session_worktree(
     Ok(RestoredWorktree {
         branch_recreated,
         warnings,
+        start_branch,
     })
 }
 
@@ -1846,9 +1857,23 @@ fn recorded_start_branch(git: &WorktreeGit, branch: &str) -> Result<Option<Strin
     }
 }
 
+/// Make the repository config say that `branch` started from `base`, or,
+/// with no `base`, hold no start branch for it, so a value planted before
+/// the branch was made cannot outlive it. A failure only adds to
+/// `warnings`: the session can still start, and its record holds the start.
+fn save_start_branch(git: &WorktreeGit, branch: &str, base: Option<&str>, warnings: &mut Vec<String>) {
+    match base {
+        Some(base) => record_start_branch(git, branch, base, warnings),
+        None => {
+            if let Err(e) = forget_start_branch(git, branch) {
+                warnings.push(format!("Automatic could not clear an old start branch for {}: {}", branch, e));
+            }
+        }
+    }
+}
+
 /// Record, in the repository config, that `branch` started from `base`.
-/// A failure only adds to `warnings`: the session can still start, and its
-/// merge branch is then detected.
+/// A failure only adds to `warnings`.
 fn record_start_branch(git: &WorktreeGit, branch: &str, base: &str, warnings: &mut Vec<String>) {
     let recorded = git.command().and_then(|mut command| {
         run_ok(
@@ -5277,6 +5302,7 @@ mod tests {
         let created = create_session_worktree(&project, None, "session/x").expect("create");
 
         assert!(created.warnings.is_empty(), "{:?}", created.warnings);
+        assert_eq!(created.start_branch.as_deref(), Some("dev"));
         assert_eq!(head_of(Path::new(&created.folder)), dev);
         assert_eq!(config_value(&f.main, "branch.session/x.automaticBase").as_deref(), Some("dev"));
     }
@@ -5286,11 +5312,16 @@ mod tests {
         let _home = core::temp_test_home();
         let f = fixture("wt-start-detached");
         git(&f.main, &["switch", "-q", "--detach"]);
+        // Planted before the branch exists; `worktree add -b` keeps it.
+        git(&f.main, &["config", "--local", "--add", "branch.session/x.automaticBase", "feature"]);
+        git(&f.main, &["config", "--local", "--add", "branch.session/x.automaticBase", "other"]);
         let project = load_project("wt-start-detached");
 
-        create_session_worktree(&project, None, "session/x").expect("create");
+        let created = create_session_worktree(&project, None, "session/x").expect("create");
 
-        assert_eq!(config_value(&f.main, "branch.session/x.automaticBase"), None);
+        assert_eq!(created.start_branch, None);
+        assert!(created.warnings.is_empty(), "{:?}", created.warnings);
+        assert!(config_values(&f.main, "branch.session/x.automaticBase").is_empty());
     }
 
     #[test]
@@ -5382,6 +5413,8 @@ mod tests {
 
         let created = created.expect("the worktree is still made");
         assert!(Path::new(&created.folder).is_dir());
+        // The record takes the start Automatic chose, not the config.
+        assert_eq!(created.start_branch.as_deref(), Some("main"));
         assert_eq!(created.warnings.len(), 1, "{:?}", created.warnings);
         assert!(created.warnings[0].contains("started from main"), "{:?}", created.warnings);
         assert_eq!(config_value(&f.main, "branch.session/x.automaticBase"), None);
@@ -5404,6 +5437,26 @@ mod tests {
         assert!(restored.branch_recreated);
         assert_eq!(branch_head(&f.main, "refs/heads/session/x"), dev);
         assert_eq!(config_value(&f.main, "branch.session/x.automaticBase").as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn a_restored_branch_records_the_branch_it_starts_from_now() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-restore-moved");
+        git(&f.main, &["switch", "-q", "-c", "dev"]);
+        let project = load_project("wt-restore-moved");
+        let created = create_session_worktree(&project, None, "session/x").expect("create");
+        assert_eq!(created.start_branch.as_deref(), Some("dev"));
+        let folder = PathBuf::from(created.folder);
+        git(&f.main, &["worktree", "remove", "--force", folder.to_str().unwrap()]);
+        git(&f.main, &["branch", "-D", "session/x"]);
+        git(&f.main, &["switch", "-q", "main"]);
+
+        let restored = restore_session_worktree(&project, &folder, "session/x").expect("restore");
+
+        assert!(restored.branch_recreated);
+        assert_eq!(restored.start_branch.as_deref(), Some("main"));
+        assert_eq!(config_values(&f.main, "branch.session/x.automaticBase"), vec!["main".to_string()]);
     }
 
     #[test]

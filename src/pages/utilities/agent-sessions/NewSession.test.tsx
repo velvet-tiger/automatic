@@ -526,7 +526,7 @@ function deferred<T>() {
 
 describe("NewSession start-up steps", () => {
   const FOLDER = "/tmp/app/.automatic/worktrees/session-1";
-  const CHECKED_OUT = { folder: FOLDER, branch: "session/1", warnings: [] };
+  const CHECKED_OUT = { folder: FOLDER, branch: "session/1", warnings: [], startBranch: "dev" };
   const TRUSTED = { folder: FOLDER, trusted: true, fingerprint: "wt-fp", settings: [] };
   const FINISHED = { ...CHECKED_OUT, warnings: ["git may list the worktree."], trust: TRUSTED };
 
@@ -618,6 +618,10 @@ describe("NewSession start-up steps", () => {
       worktree: FOLDER,
       agent: "claude",
     });
+    // The start branch Automatic chose goes to the session's record.
+    expect(
+      (invokeMock.mock.calls.find((c) => c[0] === "agent_session_start")?.[1] as { worktree: unknown }).worktree,
+    ).toEqual({ folder: FOLDER, branch: "session/1", startBranch: "dev" });
     // The worktree's warnings still reach the chat.
     expect(started[0]).toEqual(["session-1", "The worktree was created, but: git may list the worktree."]);
   });

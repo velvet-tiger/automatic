@@ -231,22 +231,6 @@ pub fn session_next_step(record: &SessionRecord) -> Result<NextStep, String> {
     next_step_for(record, &project)
 }
 
-/// The start branch the repository config holds for the branch checked
-/// out in the new session worktree `folder`, for the session's record.
-/// Read when the session starts, before its agent runs, so the agent
-/// cannot have changed it. `None` when git is missing or HEAD is detached.
-/// Blocks.
-pub fn start_branch_now(folder: &Path) -> Result<Option<String>, String> {
-    let Some(install) = git_install() else {
-        return Ok(None);
-    };
-    let git = GuardedGit::open(install, folder, PURPOSE)?;
-    match git.current_branch()? {
-        Some(branch) => git.start_branch_of(&branch),
-        None => Ok(None),
-    }
-}
-
 /// Refuse, with the reason, when `record`'s project has a "Merge into"
 /// setting naming a branch the repository of `folder` does not have.
 /// `Ok` otherwise, including when git cannot read `folder`. Blocks.
@@ -986,18 +970,6 @@ mod tests {
         p.merge_branch = Some("dev".into());
         let err = check_merge_setting_in(&p, &wt).unwrap_err();
         assert!(err.contains("names the branch dev"), "{err}");
-    }
-
-    #[test]
-    fn the_start_branch_now_is_what_the_repository_config_holds() {
-        if !crate::core::git_guard::git_available() {
-            return;
-        }
-        let (_tmp, root) = repo();
-        let wt = worktree(&root, "session/one");
-        assert_eq!(start_branch_now(&wt), Ok(None));
-        git(&root, &["config", "--local", "branch.session/one.automaticBase", "main"]);
-        assert_eq!(start_branch_now(&wt).unwrap().as_deref(), Some("main"));
     }
 
     #[test]

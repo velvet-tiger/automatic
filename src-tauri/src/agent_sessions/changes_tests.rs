@@ -338,3 +338,33 @@ fn a_worktree_forks_from_the_merge_into_branch_then_the_recorded_start() {
     let changes = read_changes(&folder, true, None, None, None, &p).unwrap();
     assert_eq!((changes.base_kind, changes.main_branch), (BaseKind::Head, None));
 }
+
+#[test]
+fn a_session_record_carries_its_start_branch_into_the_fork_point() {
+    let (_dir, root) = repo();
+    git(&root, &["switch", "-q", "-c", "dev"]);
+    fs::write(root.join("dev.txt"), "d\n").unwrap();
+    git(&root, &["add", "dev.txt"]);
+    git(&root, &["commit", "-q", "-m", "dev work"]);
+    git(&root, &["switch", "-q", "main"]);
+    let folder = root.join(".automatic/worktrees/fix");
+    git(&root, &["worktree", "add", "-q", "-b", "fix", &folder.to_string_lossy(), "dev"]);
+    // The repository config names main, as an agent could have set it.
+    git(&root, &["config", "--local", "branch.fix.automaticBase", "main"]);
+    let mut record = crate::agent_sessions::transcript::SessionRecord::new(
+        "00000000-0000-4000-8000-000000000000",
+        crate::agent_sessions::AgentKind::Claude,
+        "demo",
+        &folder.to_string_lossy(),
+        &Default::default(),
+        Default::default(),
+        "2026-12-21T00:00:00Z",
+    );
+    record.worktree_branch = Some("fix".into());
+    record.worktree_start_branch = Some("dev".into());
+
+    let changes = changes_for(&record, &project(&root)).unwrap();
+
+    assert_eq!((changes.base_kind, changes.main_branch.as_deref()), (BaseKind::ForkPoint, Some("dev")));
+    assert!(paths(&changes).is_empty(), "dev.txt is not the session's work: {:?}", paths(&changes));
+}

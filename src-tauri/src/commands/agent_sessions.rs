@@ -4,7 +4,7 @@
 // frontend as one `agent-session-event` with `{ sessionId, seq, event }`, and
 // is saved to the session's transcript first.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -291,7 +291,12 @@ pub async fn agent_session_create_worktree(
 /// the second step cannot reach a worktree the first did not make, such as
 /// a pull request's. Kept until the app quits, as the new session screen
 /// keeps its worktree.
-static CHECKED_OUT: std::sync::LazyLock<Mutex<HashSet<PathBuf>>> = std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Each maps to the start branch the checkout chose, which the second step
+/// returns, so it never has to be read back from the repository config.
+static CHECKED_OUT: std::sync::LazyLock<Mutex<CheckedOut>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Checked-out worktree folders and the start branch of each.
+type CheckedOut = HashMap<PathBuf, Option<String>>;
 
 /// The first step of `agent_session_create_worktree`: check out a worktree
 /// for a session on the new branch `branch`, from `project`'s folder or
@@ -316,7 +321,7 @@ fn check_out_worktree(
     project: &str,
     branch: &str,
     repository: Option<&str>,
-    checked_out: &Mutex<HashSet<PathBuf>>,
+    checked_out: &Mutex<CheckedOut>,
 ) -> Result<CreatedWorktree, String> {
     if crate::sync::is_pull_request_branch(branch.trim()) {
         return Err(format!("'{}' is kept for pull request worktrees. Choose another branch name.", branch.trim()));
@@ -327,7 +332,7 @@ fn check_out_worktree(
     let created = crate::sync::check_out_session_worktree(&parsed, repository, branch)?;
     let folder = std::fs::canonicalize(&created.folder)
         .map_err(|e| format!("Cannot resolve the new worktree {}: {}", created.folder, e))?;
-    checked_out.lock().unwrap().insert(folder);
+    checked_out.lock().unwrap().insert(folder, created.start_branch.clone());
     Ok(created)
 }
 
@@ -363,7 +368,7 @@ fn finish_worktree(
     worktree: &Path,
     kind: Option<AgentKind>,
     trust: &TrustStore,
-    checked_out: &Mutex<HashSet<PathBuf>>,
+    checked_out: &Mutex<CheckedOut>,
 ) -> Result<SessionWorktree, String> {
     let folder = worktree_of(main, worktree)?;
     let raw = crate::core::read_project(project)?;
@@ -371,10 +376,10 @@ fn finish_worktree(
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
     let branch = crate::sync::session_worktree_branch(&folder)?;
     crate::sync::ensure_session_worktree_place(&parsed, &folder, &branch)?;
-    if !checked_out.lock().unwrap().contains(&folder) {
+    let Some(start_branch) = checked_out.lock().unwrap().get(&folder).cloned() else {
         return Err(format!("{} was not checked out for a new session", folder.display()));
-    }
-    let made = CreatedWorktree { folder: folder.to_string_lossy().into_owned(), branch, warnings: Vec::new() };
+    };
+    let made = CreatedWorktree { folder: folder.to_string_lossy().into_owned(), branch, warnings: Vec::new(), start_branch };
     let created = crate::sync::copy_session_worktree_config(&parsed, made)?;
     let worktree = PathBuf::from(&created.folder);
     trust.trust_matching_worktree(main, &worktree)?;
@@ -487,6 +492,10 @@ pub(crate) fn worktree_of(project_dir: &Path, worktree: &Path) -> Result<PathBuf
 pub struct StartWorktree {
     folder: String,
     branch: String,
+    /// The branch Automatic started `branch` from, as the worktree command
+    /// returned it ([`CreatedWorktree::start_branch`]).
+    #[serde(default)]
+    start_branch: Option<String>,
 }
 
 /// Codex's model lists by plan (`None`: the Default plan), each kept after
@@ -597,12 +606,13 @@ pub async fn agent_session_start(
     let title = title.as_deref().map(transcript::chosen_title).transpose()?;
     let external_ref = external_ref.as_deref().map(start_external_ref).transpose()?;
     let project_dir = project_folder(&project)?;
-    let (folder, worktree_branch, worktrees_at_start) = match worktree {
+    let (folder, worktree_branch, start_branch, worktrees_at_start) = match worktree {
         Some(w) => {
-            let folder = tauri::async_runtime::spawn_blocking(move || worktree_of(&project_dir, Path::new(&w.folder)))
+            let path = PathBuf::from(&w.folder);
+            let folder = tauri::async_runtime::spawn_blocking(move || worktree_of(&project_dir, &path))
                 .await
                 .map_err(|e| format!("could not check the worktree: {}", e))??;
-            (folder, Some(w.branch), None)
+            (folder, Some(w.branch), w.start_branch, None)
         }
         None => {
             // The Next Step bar finds a worktree the agent makes by what is
@@ -611,7 +621,7 @@ pub async fn agent_session_start(
             let at_start = tauri::async_runtime::spawn_blocking(move || crate::agent_sessions::next_step::worktrees_now(&dir))
                 .await
                 .map_err(|e| format!("could not list the project's worktrees: {}", e))?;
-            (project_dir, None, Some(at_start))
+            (project_dir, None, None, Some(at_start))
         }
     };
     let id = uuid::Uuid::new_v4().to_string();
@@ -625,9 +635,7 @@ pub async fn agent_session_start(
         &chrono::Utc::now().to_rfc3339(),
     );
     record.plan = plan;
-    if worktree_branch.is_some() {
-        record.worktree_start_branch = recorded_start_branch(&folder).await;
-    }
+    record.worktree_start_branch = start_branch;
     record.worktree_branch = worktree_branch;
     record.worktrees_at_start = worktrees_at_start;
     record.title = title;
@@ -649,26 +657,6 @@ pub async fn agent_session_start(
     .map_err(|e| format!("could not read the session folder's uncommitted files: {}", e))?;
     launch(&app, &sessions, record, None, Vec::new()).await?;
     Ok(id)
-}
-
-/// The start branch to save in the record of a new session in the
-/// worktree `folder`, read before its agent starts
-/// ([`start_branch_now`](crate::agent_sessions::next_step::start_branch_now)).
-/// A failed read is logged and saves none, so the session still starts
-/// and its merge branch is detected.
-pub(crate) async fn recorded_start_branch(folder: &Path) -> Option<String> {
-    let dir = folder.to_path_buf();
-    let read = tauri::async_runtime::spawn_blocking(move || crate::agent_sessions::next_step::start_branch_now(&dir))
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|read| read);
-    match read {
-        Ok(branch) => branch,
-        Err(e) => {
-            eprintln!("[automatic] could not read the start branch of {}: {}", folder.display(), e);
-            None
-        }
-    }
 }
 
 /// An `external_ref` for a session the user starts, trimmed: one line with
@@ -705,10 +693,10 @@ pub async fn agent_session_resume(
         (None, false) => return Err("This session ended before the agent started, so there is nothing to resume".into()),
     };
     let mut notices = vec![SessionEvent::Resumed];
-    let (record, unarchived) = unarchived_for_resume(record);
+    let (mut record, unarchived) = unarchived_for_resume(record);
     let was_archived = unarchived.is_some();
     notices.extend(unarchived);
-    notices.extend(restore_removed_worktree(&record).await?);
+    notices.extend(restore_removed_worktree(&mut record).await?);
     let cut_off = record.held_with.clone();
     if let Err(e) = launch(&app, &sessions, record, resume, notices).await {
         // A start that failed after saving the record left it unarchived,
@@ -762,8 +750,10 @@ async fn continue_after_hold(app: &AppHandle, sessions: &SessionRegistry, sessio
 /// it has since been removed, so the session can resume where it ran.
 /// Returns the event that tells the user, or `None` when nothing was
 /// missing. Re-trusts the new worktree when it adds no settings to the
-/// trusted project folder, as for a newly made worktree.
-async fn restore_removed_worktree(record: &SessionRecord) -> Result<Option<SessionEvent>, String> {
+/// trusted project folder, as for a newly made worktree. When the branch
+/// had to be made again, `record` takes the branch it started from now,
+/// so the session merges back where its new branch began.
+async fn restore_removed_worktree(record: &mut SessionRecord) -> Result<Option<SessionEvent>, String> {
     let Some(branch) = record.worktree_branch.clone() else {
         return Ok(None);
     };
@@ -774,21 +764,32 @@ async fn restore_removed_worktree(record: &SessionRecord) -> Result<Option<Sessi
     let project = record.project.clone();
     let project_dir = project_folder(&project)?;
     let trust = TrustStore::default_location()?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let restored = tauri::async_runtime::spawn_blocking(move || {
         let raw = crate::core::read_project(&project)?;
         let parsed: crate::core::Project =
             serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
         let restored = crate::sync::restore_session_worktree(&parsed, &folder, &branch)
             .map_err(|e| format!("Could not make this session's removed worktree again: {}", e))?;
         trust.trust_matching_worktree(&project_dir, &folder)?;
-        Ok(Some(SessionEvent::WorktreeRestored {
-            branch,
-            branch_recreated: restored.branch_recreated,
-            warnings: restored.warnings,
-        }))
+        Ok::<_, String>(restored)
     })
     .await
-    .map_err(|e| format!("could not restore the worktree: {}", e))?
+    .map_err(|e| format!("could not restore the worktree: {}", e))??;
+    Ok(Some(take_restored_worktree(record, restored)))
+}
+
+/// Bring `record` in step with the worktree `restored` made again, and
+/// return the event that tells the user. A branch made again started from
+/// where restore chose, so the record's start branch becomes that one.
+fn take_restored_worktree(record: &mut SessionRecord, restored: crate::sync::RestoredWorktree) -> SessionEvent {
+    if restored.branch_recreated {
+        record.worktree_start_branch = restored.start_branch;
+    }
+    SessionEvent::WorktreeRestored {
+        branch: record.worktree_branch.clone().unwrap_or_default(),
+        branch_recreated: restored.branch_recreated,
+        warnings: restored.warnings,
+    }
 }
 
 /// Whether anything, even a broken link, is at `path`.
@@ -2950,6 +2951,19 @@ mod tests {
     }
 
     #[test]
+    fn a_recreated_branch_gives_the_record_its_new_start_branch() {
+        let mut record = worktree_record(ID, "/work/proj/.automatic/worktrees/session-x");
+        record.worktree_start_branch = Some("dev".into());
+        let kept = crate::sync::RestoredWorktree { branch_recreated: false, warnings: Vec::new(), start_branch: None };
+        take_restored_worktree(&mut record, kept);
+        assert_eq!(record.worktree_start_branch.as_deref(), Some("dev"), "a kept branch keeps its start");
+        let made = crate::sync::RestoredWorktree { branch_recreated: true, warnings: Vec::new(), start_branch: Some("main".into()) };
+        let event = take_restored_worktree(&mut record, made);
+        assert_eq!(record.worktree_start_branch.as_deref(), Some("main"));
+        assert!(matches!(event, SessionEvent::WorktreeRestored { branch_recreated: true, .. }), "{event:?}");
+    }
+
+    #[test]
     fn launch_tells_the_branch_the_session_merges_into() {
         if !crate::core::git_guard::git_available() {
             return;
@@ -3198,7 +3212,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (main, _) = registered_repository(&tmp, "finish-steps");
         let trust = TrustStore::default_location().unwrap();
-        let checked_out = Mutex::new(HashSet::new());
+        let checked_out = Mutex::new(HashMap::new());
         let made = check_out_worktree("finish-steps", "session/x", None, &checked_out).expect("check out");
         let folder = PathBuf::from(&made.folder);
         assert!(crate::sync::unsynced_linked_worktree(&folder).is_some(), "the config was copied at checkout");
@@ -3207,6 +3221,10 @@ mod tests {
             finish_worktree("finish-steps", &main, &folder, Some(AgentKind::Claude), &trust, &checked_out).expect("finish");
         assert_eq!(PathBuf::from(&finished.created.folder), std::fs::canonicalize(&folder).unwrap());
         assert_eq!(finished.created.branch, "session/x");
+        // The start branch the checkout chose comes back from the second
+        // step, so the session record never reads it from the repository.
+        assert!(made.start_branch.is_some());
+        assert_eq!(finished.created.start_branch, made.start_branch);
         assert_eq!(crate::sync::unsynced_linked_worktree(&folder), None, "the config was not copied");
         // The trust covers the copied files: it matches a fresh read now.
         let now = trust.folder_trust_for(&folder, Some(AgentKind::Claude)).unwrap();
@@ -3223,7 +3241,7 @@ mod tests {
         let (main, _) = registered_repository(&tmp, "finish-ours");
         registered_repository(&tmp, "finish-other");
         let trust = TrustStore::default_location().unwrap();
-        let checked_out = Mutex::new(HashSet::new());
+        let checked_out = Mutex::new(HashMap::new());
         // Checked out, but for another project.
         let theirs = check_out_worktree("finish-other", "session/x", None, &checked_out).expect("check out");
         let folder = PathBuf::from(&theirs.folder);
@@ -3245,14 +3263,14 @@ mod tests {
         let trust = TrustStore::default_location().unwrap();
         // The project folder is trusted, so a finished worktree would inherit it.
         trust.trust(&main, &crate::agent_sessions::trust::settings_fingerprint(&main)).unwrap();
-        let checked_out = Mutex::new(HashSet::new());
+        let checked_out = Mutex::new(HashMap::new());
         let untrusted = |folder: &Path| !trust.is_trusted(folder).unwrap();
 
         // A pull request worktree in the session worktrees folder, even when listed.
         let review = main.join(".automatic/worktrees/review-pr-1");
         git(&main, &["worktree", "add", "-q", "-b", "review/pr-1", review.to_str().unwrap(), "HEAD"]);
         let review = std::fs::canonicalize(&review).unwrap();
-        checked_out.lock().unwrap().insert(review.clone());
+        checked_out.lock().unwrap().insert(review.clone(), None);
         let err = finish_worktree("finish-only", &main, &review, None, &trust, &checked_out).unwrap_err();
         assert!(err.contains("holds a pull request"), "{err}");
         assert!(untrusted(&review), "the pull request worktree was trusted");
@@ -3262,7 +3280,7 @@ mod tests {
         let outside = tmp.path().join("elsewhere");
         git(&main, &["worktree", "add", "-q", "-b", "session/out", outside.to_str().unwrap(), "HEAD"]);
         let outside = std::fs::canonicalize(&outside).unwrap();
-        checked_out.lock().unwrap().insert(outside.clone());
+        checked_out.lock().unwrap().insert(outside.clone(), None);
         let err = finish_worktree("finish-only", &main, &outside, None, &trust, &checked_out).unwrap_err();
         assert!(err.contains("is not a session worktree of this project"), "{err}");
         assert!(untrusted(&outside));
