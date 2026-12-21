@@ -17,7 +17,7 @@
 //! [`GIT_PROGRESS_EVENT`] events. A remote change made here keeps the
 //! folder's git trust when it changed nothing else ([`keep_trust`]).
 
-use crate::core::git_ops::branches::Branches;
+use crate::core::git_ops::branches::{Branches, MergeHints};
 use crate::core::git_ops::diff::{DiffSource, GitFileDiff};
 use crate::core::git_ops::log::{CommitDetail, LogPage, LogScope};
 use crate::core::git_ops::remotes::RemoteInfo;
@@ -50,22 +50,41 @@ use std::sync::{Arc, Mutex};
 /// git actions use ([`GitCheckout::for_session`]): read from its saved
 /// record, which must belong to `project`.
 fn checkout_for(project: &str, session: Option<&str>) -> Result<GitCheckout, String> {
-    Ok(project_checkout(project, session)?.0)
+    Ok(project_checkout(project, session)?.checkout)
 }
 
-/// [`checkout_for`], with the project it read.
-fn project_checkout(project: &str, session: Option<&str>) -> Result<(GitCheckout, crate::core::Project), String> {
+/// What [`project_checkout`] read.
+struct ProjectCheckout {
+    checkout: GitCheckout,
+    project: crate::core::Project,
+    /// The session's saved record, when a session was named.
+    record: Option<crate::agent_sessions::transcript::SessionRecord>,
+}
+
+impl ProjectCheckout {
+    /// The merge branch hints of the project and the session's record.
+    fn merge_hints(&self) -> MergeHints<'_> {
+        match &self.record {
+            Some(record) => record.merge_hints(&self.project),
+            None => MergeHints::setting(self.project.merge_branch.as_deref()),
+        }
+    }
+}
+
+/// [`checkout_for`], with the project and record it read.
+fn project_checkout(project: &str, session: Option<&str>) -> Result<ProjectCheckout, String> {
     let ident = crate::core::canonical_project_ident(project)?;
     let raw = crate::core::read_project(&ident)?;
     let found: crate::core::Project =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data: {}", e))?;
     let dir = crate::core::git_activity::project_git_dir(&found)?;
     let Some(id) = session else {
-        return Ok((GitCheckout::Own(dir), found));
+        return Ok(ProjectCheckout { checkout: GitCheckout::Own(dir), project: found, record: None });
     };
     let record = TranscriptStore::default_location()?.load_record(id)?;
     let record_ident = crate::core::canonical_project_ident(&record.project)?;
-    Ok((session_git::session_checkout(&ident, &dir, &record, &record_ident)?, found))
+    let checkout = session_git::session_checkout(&ident, &dir, &record, &record_ident)?;
+    Ok(ProjectCheckout { checkout, project: found, record: Some(record) })
 }
 
 /// Run `read` on the project's repository, with the project, on a
@@ -76,9 +95,9 @@ where
     F: FnOnce(&GitRepo, &crate::core::Project) -> Result<T, String> + Send + 'static,
 {
     tokio::task::spawn_blocking(move || {
-        let (checkout, found) = project_checkout(&project, None)?;
-        match GitRepo::open(checkout.dir())? {
-            Some(repo) => read(&repo, &found).map(Some),
+        let found = project_checkout(&project, None)?;
+        match GitRepo::open(found.checkout.dir())? {
+            Some(repo) => read(&repo, &found.project).map(Some),
             None => Ok(None),
         }
     })
@@ -831,8 +850,8 @@ pub struct SessionMergePreview {
 pub async fn git_session_merge_preview(project: String, session: String) -> Result<SessionMergePreview, String> {
     let store = TrustStore::default_location()?;
     tokio::task::spawn_blocking(move || {
-        let (checkout, found) = project_checkout(&project, Some(&session))?;
-        let (folder, preview) = session_git::session_merge_preview(&store, &checkout, found.merge_branch.as_deref())?;
+        let found = project_checkout(&project, Some(&session))?;
+        let (folder, preview) = session_git::session_merge_preview(&store, &found.checkout, found.merge_hints())?;
         Ok(SessionMergePreview {
             folder: folder.to_string_lossy().into_owned(),
             preview,
@@ -858,8 +877,8 @@ pub async fn git_session_merge(
     let key = project.clone();
     let id = session.clone();
     let merged = run_write(&key, move |cancel| {
-        let (checkout, found) = project_checkout(&project, Some(&session))?;
-        session_git::session_merge(&store, &checkout, found.merge_branch.as_deref(), &branch_head, &main_head, cancel, with_undo)
+        let found = project_checkout(&project, Some(&session))?;
+        session_git::session_merge(&store, &found.checkout, found.merge_hints(), &branch_head, &main_head, cancel, with_undo)
     })
     .await?;
     if let Some(event) = merged.event {

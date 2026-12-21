@@ -32,6 +32,7 @@ use crate::agent_sessions::next_step::agent_config_paths;
 use crate::agent_sessions::transcript::SessionRecord;
 use crate::core::git_guard::git_install;
 pub use crate::core::git_ops::diff::{DiffBody, DiffLine, Hunk, LineKind, MAX_DIFF_LINES, MAX_UNTRACKED_BYTES};
+use crate::core::git_ops::branches::MergeHints;
 use crate::core::git_ops::diff::{parse_patch, read_untracked, split_nul, untracked_body, Untracked};
 use crate::core::Project;
 
@@ -187,6 +188,7 @@ fn changes_for(record: &SessionRecord, project: &Project) -> Result<SessionChang
     read_changes(
         Path::new(&record.folder),
         record.worktree_branch.is_some(),
+        record.worktree_start_branch.as_deref(),
         record.head_at_start.as_deref(),
         record.dirty_at_start.as_ref(),
         project,
@@ -201,6 +203,7 @@ pub fn session_file_diff(record: &SessionRecord, path: &str) -> Result<FileDiff,
     read_file_diff(
         Path::new(&record.folder),
         record.worktree_branch.is_some(),
+        record.worktree_start_branch.as_deref(),
         record.head_at_start.as_deref(),
         &project,
         path,
@@ -210,15 +213,17 @@ pub fn session_file_diff(record: &SessionRecord, path: &str) -> Result<FileDiff,
 // ── Reading ───────────────────────────────────────────────────────────────────
 
 /// `dirty_at_start` is the record of the files that were uncommitted when
-/// the session started, when there is one.
+/// the session started, when there is one. `recorded_start` is the start
+/// branch the session's record holds.
 fn read_changes(
     folder: &Path,
     in_worktree: bool,
+    recorded_start: Option<&str>,
     head_at_start: Option<&str>,
     dirty_at_start: Option<&FileFingerprints>,
     project: &Project,
 ) -> Result<SessionChanges, String> {
-    let Some((git, base)) = open_with_base(folder, in_worktree, head_at_start, project.merge_branch.as_deref())? else {
+    let Some((git, base)) = open_with_base(folder, in_worktree, head_at_start, MergeHints { setting: project.merge_branch.as_deref(), recorded_start })? else {
         return Ok(SessionChanges::unavailable(folder, in_worktree));
     };
     let mut files = list_files(&git, &base, folder, project)?;
@@ -250,11 +255,12 @@ fn read_changes(
 fn read_file_diff(
     folder: &Path,
     in_worktree: bool,
+    recorded_start: Option<&str>,
     head_at_start: Option<&str>,
     project: &Project,
     path: &str,
 ) -> Result<FileDiff, String> {
-    let Some((git, base)) = open_with_base(folder, in_worktree, head_at_start, project.merge_branch.as_deref())? else {
+    let Some((git, base)) = open_with_base(folder, in_worktree, head_at_start, MergeHints { setting: project.merge_branch.as_deref(), recorded_start })? else {
         return Err("Git cannot read this session's folder".into());
     };
     let file = list_files(&git, &base, folder, project)?
@@ -284,7 +290,7 @@ fn open_with_base<'a>(
     folder: &'a Path,
     in_worktree: bool,
     head_at_start: Option<&str>,
-    merge_setting: Option<&str>,
+    hints: MergeHints,
 ) -> Result<Option<(GuardedGit<'a>, Base)>, String> {
     if !folder.is_dir() {
         return Ok(None);
@@ -296,25 +302,25 @@ fn open_with_base<'a>(
     if !git.is_work_tree()? {
         return Ok(None);
     }
-    let base = resolve_base(&git, in_worktree, head_at_start, merge_setting)?;
+    let base = resolve_base(&git, in_worktree, head_at_start, hints)?;
     Ok(Some((git, base)))
 }
 
 /// The base for a session, in the order the module docs give.
-/// `merge_setting` is the project's "Merge into" branch. When it names a
-/// missing branch there is no fork point, and the next base is used: the
+/// `hints` hold the project's "Merge into" branch and the recorded start
+/// branch. When the setting names a missing branch there is no fork point, and the next base is used: the
 /// list only shows changes, and the merge itself refuses with the reason.
 fn resolve_base(
     git: &GuardedGit,
     in_worktree: bool,
     head_at_start: Option<&str>,
-    merge_setting: Option<&str>,
+    hints: MergeHints,
 ) -> Result<Base, String> {
     let Some(head) = git.head_commit()? else {
         return Ok(Base { kind: BaseKind::NoCommits, hash: None, main_branch: None });
     };
     if in_worktree {
-        if let Some(main) = git.merge_branch(merge_setting)?.found() {
+        if let Some(main) = git.merge_branch(hints)?.found() {
             if let Some(fork) = git.merge_base_with(&main)? {
                 return Ok(Base { kind: BaseKind::ForkPoint, hash: Some(fork), main_branch: Some(main) });
             }

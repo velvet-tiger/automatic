@@ -98,6 +98,13 @@ pub struct SessionRecord {
     /// the session started on.
     #[serde(default)]
     pub worktree_branch: Option<String>,
+    /// The branch `worktree_branch` was started from, read from the
+    /// repository config when the session started, before its agent ran.
+    /// The session's work merges into it when the project has no "Merge
+    /// into" setting. Kept here because the agent can rewrite the
+    /// repository config. `None` in records saved before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_start_branch: Option<String>,
     /// The linked worktrees of the session folder when the session started,
     /// so the Next Step bar can find one the agent made. `None` in records
     /// saved before the snapshot existed, and those never guess.
@@ -374,6 +381,7 @@ impl SessionRecord {
             archived: false,
             on_hold: false,
             worktree_branch: None,
+            worktree_start_branch: None,
             worktrees_at_start: None,
             orchestrator_id: None,
             external_ref: None,
@@ -422,6 +430,16 @@ impl SessionRecord {
     pub fn released_by(&self, by: &str, reason: Option<HoldReason>) -> Option<SessionRecord> {
         let still = self.on_hold && self.held_by.as_deref() == Some(by) && self.hold_reason == reason;
         still.then(|| self.released())
+    }
+
+    /// What the project and this record say about the branch the session
+    /// merges into: `project`'s "Merge into" setting and the recorded
+    /// start branch.
+    pub fn merge_hints<'a>(&'a self, project: &'a crate::core::Project) -> crate::core::git_ops::branches::MergeHints<'a> {
+        crate::core::git_ops::branches::MergeHints {
+            setting: project.merge_branch.as_deref(),
+            recorded_start: self.worktree_start_branch.as_deref(),
+        }
     }
 
     ///The model and effort to start the CLI with.
@@ -608,6 +626,7 @@ mod tests {
             archived: false,
             on_hold: false,
             worktree_branch: None,
+            worktree_start_branch: None,
             worktrees_at_start: None,
             orchestrator_id: None,
             external_ref: None,

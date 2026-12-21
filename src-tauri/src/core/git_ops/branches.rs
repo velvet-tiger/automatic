@@ -91,17 +91,33 @@ pub struct Branches {
 }
 
 impl Branches {
-    /// The branch the current branch merges into, with `setting` the
-    /// project's "Merge into" branch. See [`pick_merge_branch`].
-    pub fn merge_branch(&self, setting: Option<&str>) -> MergeBranch {
+    /// The branch the current branch merges into. See [`pick_merge_branch`].
+    pub fn merge_branch(&self, hints: MergeHints) -> MergeBranch {
         let names: Vec<&str> = self.local.iter().map(|b| b.name.as_str()).collect();
-        pick_merge_branch(setting, self.start_branch.as_deref(), self.origin_head.as_deref(), &names)
+        pick_merge_branch(hints, self.start_branch.as_deref(), self.origin_head.as_deref(), &names)
     }
 
     /// Set [`Branches::main_branch`] from the project's "Merge into" branch
     /// `setting`. A setting that names a missing branch leaves it `None`.
     pub fn apply_merge_setting(&mut self, setting: Option<&str>) {
-        self.main_branch = self.merge_branch(setting).found();
+        self.main_branch = self.merge_branch(MergeHints::setting(setting)).found();
+    }
+}
+
+/// What Automatic itself knows about the branch a session merges into.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MergeHints<'a> {
+    /// The project's "Merge into" setting.
+    pub setting: Option<&'a str>,
+    /// The branch the session started from, as saved in its record.
+    pub recorded_start: Option<&'a str>,
+}
+
+impl<'a> MergeHints<'a> {
+    /// Hints with the project's "Merge into" `setting` only, for a read
+    /// that is not about one session.
+    pub fn setting(setting: Option<&'a str>) -> Self {
+        Self { setting, recorded_start: None }
     }
 }
 
@@ -134,6 +150,18 @@ impl MergeBranch {
             Self::NoneFound => Ok(None),
             Self::ConfiguredMissing(name) => Err(configured_branch_missing(&name)),
         }
+    }
+}
+
+/// The one value `git config --get-all` printed, or `None` when it printed
+/// none or several. Automatic writes one value; several mean someone else
+/// planted them, so none is trusted.
+pub(crate) fn single_config_value(stdout: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stdout);
+    let values: Vec<&str> = text.lines().map(str::trim).filter(|v| !v.is_empty()).collect();
+    match values.as_slice() {
+        [one] => Some(one.to_string()),
+        _ => None,
     }
 }
 
@@ -260,26 +288,30 @@ pub fn is_session_worktree(path: &str) -> bool {
 /// 1. `setting`, the project's committed "Merge into" branch. When it is
 ///    set but not a local branch, the result is
 ///    [`MergeBranch::ConfiguredMissing`], never a guess.
-/// 2. `start_branch`, the branch the session branch was started from, as
-///    recorded in the repository config. A downloaded repository can set
-///    it, so it counts only when it is a valid branch name that exists
-///    locally.
+/// 2. The branch the session branch was started from:
+///    `hints.recorded_start`, which Automatic saved in the session's record,
+///    else `repo_start`, the value in the repository config. The agent
+///    and a downloaded repository can both write the repository config, so
+///    it is used only for a session with no record of its own. Either
+///    counts only when it is a valid branch name that exists locally.
 /// 3. [`pick_main_branch`]: `origin/HEAD`'s branch, else `main`, else
 ///    `master`.
 pub(crate) fn pick_merge_branch(
-    setting: Option<&str>,
-    start_branch: Option<&str>,
+    hints: MergeHints,
+    repo_start: Option<&str>,
     origin_head: Option<&str>,
     local: &[&str],
 ) -> MergeBranch {
-    if let Some(name) = setting {
+    if let Some(name) = hints.setting {
         return if local.contains(&name) {
             MergeBranch::Found(name.to_string())
         } else {
             MergeBranch::ConfiguredMissing(name.to_string())
         };
     }
-    let recorded = start_branch
+    let recorded = hints
+        .recorded_start
+        .or(repo_start)
         .filter(|name| super::validate::check_new_branch(name).is_ok())
         .filter(|name| local.contains(name));
     match recorded {
@@ -443,21 +475,20 @@ impl GitRepo {
         Ok(branches)
     }
 
-    /// The branch the current branch merges into, with `setting` the
-    /// project's "Merge into" branch. See [`pick_merge_branch`].
-    pub fn merge_branch(&self, setting: Option<&str>) -> Result<MergeBranch, String> {
-        Ok(self.branches()?.merge_branch(setting))
+    /// The branch the current branch merges into. See [`pick_merge_branch`].
+    pub fn merge_branch(&self, hints: MergeHints) -> Result<MergeBranch, String> {
+        Ok(self.branches()?.merge_branch(hints))
     }
 
     /// The branch recorded, in the repository config, as the one local
     /// branch `branch` was started from. Unchecked: the repository may
-    /// have been downloaded with any value there.
+    /// have been downloaded with any value there. See
+    /// [`single_config_value`].
     pub(crate) fn start_branch_of(&self, branch: &str) -> Result<Option<String>, String> {
         let key = format!("branch.{branch}.{START_BRANCH_KEY}");
-        // `git config --get` exits 1 when the key is not set.
-        let out = self.output_allowing(&["config", "--local", "--get", &key], "config", Some(1))?;
-        let value = String::from_utf8_lossy(&out).trim().to_string();
-        Ok((!value.is_empty()).then_some(value))
+        // `git config --get-all` exits 1 when the key is not set.
+        let out = self.output_allowing(&["config", "--local", "--get-all", &key], "config", Some(1))?;
+        Ok(single_config_value(&out))
     }
 }
 
@@ -664,14 +695,14 @@ mod tests {
     #[test]
     fn the_merge_setting_wins_when_its_branch_exists() {
         assert_eq!(
-            pick_merge_branch(Some("dev"), Some("main"), Some("origin/main"), &["main", "dev"]),
+            pick_merge_branch(MergeHints::setting(Some("dev")), Some("main"), Some("origin/main"), &["main", "dev"]),
             MergeBranch::Found("dev".into())
         );
     }
 
     #[test]
     fn a_merge_setting_naming_a_missing_branch_is_never_replaced_by_a_guess() {
-        let picked = pick_merge_branch(Some("dev"), Some("main"), Some("origin/main"), &["main"]);
+        let picked = pick_merge_branch(MergeHints::setting(Some("dev")), Some("main"), Some("origin/main"), &["main"]);
         assert_eq!(picked, MergeBranch::ConfiguredMissing("dev".into()));
         assert_eq!(picked.clone().found(), None);
         let err = picked.into_result().unwrap_err();
@@ -681,7 +712,7 @@ mod tests {
     #[test]
     fn the_start_branch_comes_next() {
         assert_eq!(
-            pick_merge_branch(None, Some("dev"), Some("origin/main"), &["main", "dev"]),
+            pick_merge_branch(MergeHints::setting(None), Some("dev"), Some("origin/main"), &["main", "dev"]),
             MergeBranch::Found("dev".into())
         );
     }
@@ -691,7 +722,7 @@ mod tests {
         let local = ["main", "-x", "a..b"];
         for recorded in ["gone", "-x", "a..b", "x@{1}", ""] {
             assert_eq!(
-                pick_merge_branch(None, Some(recorded), None, &local),
+                pick_merge_branch(MergeHints::setting(None), Some(recorded), None, &local),
                 MergeBranch::Found("main".into()),
                 "{recorded:?}"
             );
@@ -699,12 +730,57 @@ mod tests {
     }
 
     #[test]
+    fn the_start_branch_in_the_session_record_wins_over_the_repository_config() {
+        let hints = MergeHints { setting: None, recorded_start: Some("dev") };
+        assert_eq!(
+            pick_merge_branch(hints, Some("release"), None, &["main", "dev", "release"]),
+            MergeBranch::Found("dev".into())
+        );
+        // Without a record, the repository config counts.
+        assert_eq!(
+            pick_merge_branch(MergeHints::default(), Some("release"), None, &["main", "dev", "release"]),
+            MergeBranch::Found("release".into())
+        );
+        // A recorded branch that is gone falls through to detection, not to
+        // the repository's value.
+        let hints = MergeHints { setting: None, recorded_start: Some("gone") };
+        assert_eq!(pick_merge_branch(hints, Some("release"), None, &["main", "release"]), MergeBranch::Found("main".into()));
+    }
+
+    #[test]
+    fn only_a_single_config_value_is_trusted() {
+        assert_eq!(single_config_value(b"dev\n").as_deref(), Some("dev"));
+        assert_eq!(single_config_value(b"dev\nmain\n"), None);
+        assert_eq!(single_config_value(b""), None);
+    }
+
+    #[test]
+    fn the_merge_setting_replaces_the_detected_main_branch() {
+        let refs = parse_branch_refs(
+            [
+                record(&["refs/heads/main", H, "", "", "*", "2026-12-01T10:00:00Z", ""]),
+                record(&["refs/heads/dev", H, "", "", " ", "2026-12-01T10:00:00Z", ""]),
+            ]
+            .concat()
+            .as_bytes(),
+        );
+        let mut branches = assemble(refs, &HashSet::new(), &[], Path::new("/repo"), None, None);
+        assert_eq!(branches.main_branch.as_deref(), Some("main"));
+        branches.apply_merge_setting(Some("dev"));
+        assert_eq!(branches.main_branch.as_deref(), Some("dev"));
+        branches.apply_merge_setting(Some("gone"));
+        assert_eq!(branches.main_branch, None);
+        branches.apply_merge_setting(None);
+        assert_eq!(branches.main_branch.as_deref(), Some("main"));
+    }
+
+    #[test]
     fn detection_is_the_last_layer() {
         assert_eq!(
-            pick_merge_branch(None, None, Some("origin/trunk"), &["trunk", "main"]),
+            pick_merge_branch(MergeHints::setting(None), None, Some("origin/trunk"), &["trunk", "main"]),
             MergeBranch::Found("trunk".into())
         );
-        assert_eq!(pick_merge_branch(None, None, None, &["dev"]), MergeBranch::NoneFound);
+        assert_eq!(pick_merge_branch(MergeHints::setting(None), None, None, &["dev"]), MergeBranch::NoneFound);
         assert_eq!(MergeBranch::NoneFound.into_result(), Ok(None));
     }
 }

@@ -679,3 +679,29 @@ fn huge_output_is_cut_off_rather_than_read_whole() {
         &detail.message[..60]
     );
 }
+
+#[test]
+fn a_branch_scope_shows_the_merge_into_branch_in_place_of_main() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    git(&root, &["checkout", "-q", "-b", "dev"]);
+    let dev = commit(&root, "d.txt", "d\n");
+    git(&root, &["checkout", "-q", "main"]);
+    let main = commit(&root, "m.txt", "m\n");
+    git(&root, &["checkout", "-q", "-b", "feature"]);
+    let repo = open(&root);
+    let hashes = |setting: Option<&str>| -> Vec<String> {
+        repo.log(&LogScope::Branch("refs/heads/feature".into()), None, 0, 100, setting)
+            .unwrap()
+            .commits
+            .into_iter()
+            .map(|c| c.hash)
+            .collect()
+    };
+    let with_dev = hashes(Some("dev"));
+    assert!(with_dev.contains(&dev), "{with_dev:?}");
+    let detected = hashes(None);
+    assert!(!detected.contains(&dev) && detected.contains(&main), "{detected:?}");
+}

@@ -19,6 +19,7 @@ use crate::agent_sessions::events::{Answers, ArchiveSource, PromptOrigin, Sessio
 use crate::agent_sessions::handover::{handover_text, HANDOVER_LIMIT};
 use crate::agent_sessions::before_session::{self, FileFingerprints};
 use crate::agent_sessions::guarded_git::GuardedGit;
+use crate::core::git_ops::branches::MergeHints;
 use crate::agent_sessions::hold::{self, HeldWith, HoldReason};
 use crate::agent_sessions::instructions::{SessionFacts, WorktreeFacts};
 use crate::agent_sessions::mode::PermissionMode;
@@ -624,6 +625,9 @@ pub async fn agent_session_start(
         &chrono::Utc::now().to_rfc3339(),
     );
     record.plan = plan;
+    if worktree_branch.is_some() {
+        record.worktree_start_branch = recorded_start_branch(&folder).await;
+    }
     record.worktree_branch = worktree_branch;
     record.worktrees_at_start = worktrees_at_start;
     record.title = title;
@@ -645,6 +649,26 @@ pub async fn agent_session_start(
     .map_err(|e| format!("could not read the session folder's uncommitted files: {}", e))?;
     launch(&app, &sessions, record, None, Vec::new()).await?;
     Ok(id)
+}
+
+/// The start branch to save in the record of a new session in the
+/// worktree `folder`, read before its agent starts
+/// ([`start_branch_now`](crate::agent_sessions::next_step::start_branch_now)).
+/// A failed read is logged and saves none, so the session still starts
+/// and its merge branch is detected.
+pub(crate) async fn recorded_start_branch(folder: &Path) -> Option<String> {
+    let dir = folder.to_path_buf();
+    let read = tauri::async_runtime::spawn_blocking(move || crate::agent_sessions::next_step::start_branch_now(&dir))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|read| read);
+    match read {
+        Ok(branch) => branch,
+        Err(e) => {
+            eprintln!("[automatic] could not read the start branch of {}: {}", folder.display(), e);
+            None
+        }
+    }
 }
 
 /// An `external_ref` for a session the user starts, trimmed: one line with
@@ -970,6 +994,7 @@ fn moved_record(old: &SessionRecord, project: &str, target: &MoveTarget) -> Sess
         handover_pending: true,
         moved_from: Some(old.folder.clone()),
         worktree_branch: None,
+        worktree_start_branch: None,
         worktrees_at_start: Some(target.worktrees_at_start.clone()),
         head_at_start: target.head_at_start.clone(),
         dirty_at_start: target.dirty_at_start.clone(),
@@ -1267,8 +1292,11 @@ fn read_for_launch(record: &SessionRecord) -> LaunchReads {
     });
     // Read in the worktree, whose branch the merge branch belongs to.
     let merge_branch = main_checkout.as_ref().and_then(|_| {
-        let setting = project.as_ref().and_then(|p| p.merge_branch.as_deref());
-        session_merge_branch(Path::new(&record.folder), setting)
+        let hints = MergeHints {
+            setting: project.as_ref().and_then(|p| p.merge_branch.as_deref()),
+            recorded_start: record.worktree_start_branch.as_deref(),
+        };
+        session_merge_branch(Path::new(&record.folder), hints)
             .map_err(|e| log("the branch the session merges into", e))
             .ok()
             .flatten()
@@ -1315,13 +1343,12 @@ fn facts_from(record: &SessionRecord, reads: LaunchReads) -> SessionFacts {
 /// Why launch reads git, for the "Update git to ..." message.
 const LAUNCH_GIT_PURPOSE: &str = "tell a session's agent about its folder";
 
-/// The branch the branch checked out in `folder` merges into, with
-/// `setting` the project's "Merge into" branch, read with guarded,
-/// time-limited git. `Ok(None)` when git is missing or no branch is found;
+/// The branch the branch checked out in `folder` merges into, picked with
+/// `hints`, read with guarded, time-limited git. `Ok(None)` when git is missing or no branch is found;
 /// an error when the configured branch is missing. Blocks.
-fn session_merge_branch(folder: &Path, setting: Option<&str>) -> Result<Option<String>, String> {
+fn session_merge_branch(folder: &Path, hints: MergeHints) -> Result<Option<String>, String> {
     let Some(install) = crate::core::git_guard::git_install() else { return Ok(None) };
-    GuardedGit::open(install, folder, LAUNCH_GIT_PURPOSE)?.merge_branch(setting)?.into_result()
+    GuardedGit::open(install, folder, LAUNCH_GIT_PURPOSE)?.merge_branch(hints)?.into_result()
 }
 
 /// The fingerprints, now, of the files `at_start` holds, in the session
@@ -1698,7 +1725,7 @@ fn remove_worktree_of(
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", record.project, e))?;
     let folder = PathBuf::from(&record.folder);
     let in_use = || folder_in_use_now(record, sessions);
-    let mut removal = crate::sync::remove_session_worktree(&parsed, &folder, branch, &in_use);
+    let mut removal = crate::sync::remove_session_worktree(&parsed, &folder, branch, record.worktree_start_branch.as_deref(), &in_use);
     let folder_gone = matches!(
         removal.worktree,
         crate::sync::WorktreeRemoval::Removed
@@ -2920,6 +2947,31 @@ mod tests {
         // The repository's own project accepts both, as before.
         assert!(worktree_of(&crm, &session).is_ok());
         assert!(worktree_of(&crm, &elsewhere).is_ok());
+    }
+
+    #[test]
+    fn launch_tells_the_branch_the_session_merges_into() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap().join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&root, &["branch", "dev"]);
+        git(&root, &["branch", "release"]);
+        git(&root, &["worktree", "add", "-q", "-b", "session/x", ".automatic/worktrees/session-x"]);
+        let folder = root.join(".automatic/worktrees/session-x");
+        let read = |setting, recorded_start| session_merge_branch(&folder, MergeHints { setting, recorded_start });
+
+        // Not the main checkout's branch: detection, then the record, then the setting.
+        git(&root, &["switch", "-q", "release"]);
+        assert_eq!(read(None, None).unwrap().as_deref(), Some("main"));
+        assert_eq!(read(None, Some("dev")).unwrap().as_deref(), Some("dev"));
+        assert_eq!(read(Some("release"), Some("dev")).unwrap().as_deref(), Some("release"));
+        let err = read(Some("gone"), None).unwrap_err();
+        assert!(err.contains("names the branch gone"), "{err}");
     }
 
     fn worktree_record(id: &str, folder: &str) -> SessionRecord {

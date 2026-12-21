@@ -29,6 +29,7 @@ use crate::agent_sessions::guarded_git::GuardedGit;
 use crate::agent_sessions::transcript::SessionRecord;
 use crate::core::git_activity::{read_git_activity, GitActivity};
 use crate::core::git_guard::git_install;
+use crate::core::git_ops::branches::MergeHints;
 use crate::core::Project;
 
 /// Ends the "Update git to ..." sentence when git is too old.
@@ -117,6 +118,9 @@ pub struct StartRecord<'a> {
     /// The files that were uncommitted. Given only when the bar reads the
     /// session folder, which is where they were recorded.
     pub dirty: Option<&'a FileFingerprints>,
+    /// The branch the session's worktree was started from. Given only for
+    /// the worktree Automatic made for the session.
+    pub branch: Option<&'a str>,
 }
 
 /// What [`classify`] decides from.
@@ -227,19 +231,40 @@ pub fn session_next_step(record: &SessionRecord) -> Result<NextStep, String> {
     next_step_for(record, &project)
 }
 
+/// The start branch the repository config holds for the branch checked
+/// out in the new session worktree `folder`, for the session's record.
+/// Read when the session starts, before its agent runs, so the agent
+/// cannot have changed it. `None` when git is missing or HEAD is detached.
+/// Blocks.
+pub fn start_branch_now(folder: &Path) -> Result<Option<String>, String> {
+    let Some(install) = git_install() else {
+        return Ok(None);
+    };
+    let git = GuardedGit::open(install, folder, PURPOSE)?;
+    match git.current_branch()? {
+        Some(branch) => git.start_branch_of(&branch),
+        None => Ok(None),
+    }
+}
+
 /// Refuse, with the reason, when `record`'s project has a "Merge into"
 /// setting naming a branch the repository of `folder` does not have.
 /// `Ok` otherwise, including when git cannot read `folder`. Blocks.
 pub fn check_merge_setting(record: &SessionRecord, folder: &Path) -> Result<(), String> {
     let ident = crate::core::canonical_project_ident(&record.project)?;
     let project = crate::agent_sessions::rail::read_project(&ident)?;
+    check_merge_setting_in(&project, folder)
+}
+
+/// [`check_merge_setting`] for a project already read.
+fn check_merge_setting_in(project: &Project, folder: &Path) -> Result<(), String> {
     let (Some(setting), Some(install)) = (project.merge_branch.as_deref(), git_install()) else {
         return Ok(());
     };
     if !folder.is_dir() {
         return Ok(());
     }
-    GuardedGit::open(install, folder, PURPOSE)?.merge_branch(Some(setting))?.into_result().map(|_| ())
+    GuardedGit::open(install, folder, PURPOSE)?.merge_branch(MergeHints::setting(Some(setting)))?.into_result().map(|_| ())
 }
 
 /// [`session_next_step`] for a project already read.
@@ -250,12 +275,12 @@ fn next_step_for(record: &SessionRecord, project: &Project) -> Result<NextStep, 
         if !session_folder.exists() {
             return removed_worktree_step(&session_folder, branch, project);
         }
-        return read_next_step(&session_folder, true, project, StartRecord { head: None, dirty });
+        return read_next_step(&session_folder, true, project, StartRecord { head: None, dirty, branch: record.worktree_start_branch.as_deref() });
     }
     match newest_new_worktree(record, &session_folder, project)? {
         Some(worktree) => read_next_step(&worktree, true, project, StartRecord::default()),
         None => {
-            let start = StartRecord { head: record.head_at_start.as_deref(), dirty };
+            let start = StartRecord { head: record.head_at_start.as_deref(), dirty, branch: None };
             read_next_step(&session_folder, false, project, start)
         }
     }
@@ -339,7 +364,8 @@ fn read_next_step(folder: &Path, in_worktree: bool, project: &Project, start: St
     };
     // A setting that names a missing branch shows no bar; the merge itself
     // refuses and says why.
-    let main_branch = git.merge_branch(project.merge_branch.as_deref())?.found();
+    let hints = MergeHints { setting: project.merge_branch.as_deref(), recorded_start: start.branch };
+    let main_branch = git.merge_branch(hints)?.found();
     let ahead_of_main = match (&main_branch, activity.repo.has_commits) {
         (Some(main), true) => git.ahead_of(main)?,
         _ => None,
@@ -765,7 +791,7 @@ mod tests {
         std::fs::write(root.join("todo.txt"), "mine").unwrap();
         let at_start = dirty(&root, &p);
         let start_head = head(&root);
-        let start = StartRecord { head: Some(&start_head), dirty: Some(&at_start) };
+        let start = StartRecord { head: Some(&start_head), dirty: Some(&at_start), branch: None };
 
         // The session commits its work on main.
         std::fs::write(root.join("b.txt"), "b").unwrap();
@@ -777,7 +803,7 @@ mod tests {
         assert_eq!(step.session_commits, Some(1));
 
         // Without the record, every uncommitted file counts, as before.
-        let legacy = StartRecord { head: Some(&start_head), dirty: None };
+        let legacy = StartRecord { head: Some(&start_head), dirty: None, branch: None };
         let step = read_next_step(&root, false, &p, legacy).unwrap();
         assert_eq!((step.state, step.uncommitted_files), (NextStepState::Uncommitted, 2));
 
@@ -851,7 +877,7 @@ mod tests {
         let (_tmp, root) = repo();
         let p = project(&root);
         let start_head = head(&root);
-        let start = StartRecord { head: Some(&start_head), dirty: None };
+        let start = StartRecord { head: Some(&start_head), dirty: None, branch: None };
         assert_eq!(read_next_step(&root, false, &p, start).unwrap().session_commits, Some(0));
         for name in ["b", "c"] {
             std::fs::write(root.join(name), name).unwrap();
@@ -865,12 +891,12 @@ mod tests {
         git(&root, &["commit", "-q", "-m", "other"]);
         assert_eq!(read_next_step(&root, false, &p, start).unwrap().session_commits, None);
         let gone = "0".repeat(40);
-        let start = StartRecord { head: Some(&gone), dirty: None };
+        let start = StartRecord { head: Some(&gone), dirty: None, branch: None };
         assert_eq!(read_next_step(&root, false, &p, start).unwrap().session_commits, None);
 
         // A worktree is measured against main instead.
         let wt = worktree(&root, "fix/scroll");
-        let start = StartRecord { head: Some(&start_head), dirty: None };
+        let start = StartRecord { head: Some(&start_head), dirty: None, branch: None };
         assert_eq!(read_next_step(&wt, true, &p, start).unwrap().session_commits, None);
     }
 
@@ -944,6 +970,48 @@ mod tests {
         p.merge_branch = Some("gone".into());
         let step = read_next_step(&wt, true, &p, StartRecord::default()).unwrap();
         assert_eq!((step.state, step.main_branch), (NextStepState::None, None));
+    }
+
+    #[test]
+    fn a_missing_merge_into_branch_is_refused_with_its_name() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let wt = worktree(&root, "session/one");
+        let mut p = project(&root);
+        assert_eq!(check_merge_setting_in(&p, &wt), Ok(()));
+        p.merge_branch = Some("main".into());
+        assert_eq!(check_merge_setting_in(&p, &wt), Ok(()));
+        p.merge_branch = Some("dev".into());
+        let err = check_merge_setting_in(&p, &wt).unwrap_err();
+        assert!(err.contains("names the branch dev"), "{err}");
+    }
+
+    #[test]
+    fn the_start_branch_now_is_what_the_repository_config_holds() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let wt = worktree(&root, "session/one");
+        assert_eq!(start_branch_now(&wt), Ok(None));
+        git(&root, &["config", "--local", "branch.session/one.automaticBase", "main"]);
+        assert_eq!(start_branch_now(&wt).unwrap().as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn the_bar_uses_the_recorded_start_branch_over_the_repository_config() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        git(&root, &["branch", "dev"]);
+        let wt = worktree(&root, "session/one");
+        git(&root, &["config", "--local", "branch.session/one.automaticBase", "dev"]);
+        let start = StartRecord { branch: Some("main"), ..StartRecord::default() };
+        let step = read_next_step(&wt, true, &project(&root), start).unwrap();
+        assert_eq!(step.main_branch.as_deref(), Some("main"));
     }
 
     #[test]

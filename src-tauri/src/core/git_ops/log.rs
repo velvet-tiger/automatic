@@ -296,7 +296,7 @@ impl GitRepo {
             LogScope::Current => args.extend(["--end-of-options", "HEAD"].map(String::from)),
             LogScope::Branch(reference) => {
                 args.extend(["--end-of-options".to_string(), reference.clone()]);
-                if let Some(main) = self.merge_branch(merge_setting)?.found() {
+                if let Some(main) = self.merge_branch(super::branches::MergeHints::setting(merge_setting))?.found() {
                     let main_ref = format!("refs/heads/{main}");
                     if &main_ref != reference {
                         args.push(main_ref);

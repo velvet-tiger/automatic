@@ -15,7 +15,7 @@ use crate::core::git_guard::{
     check_git_reads_repo_config, check_git_supports, git_command, parse_repo_config, GitInstall, RepoConfig,
     REPO_CONFIG_ARGS,
 };
-use crate::core::git_ops::branches::{pick_merge_branch, MergeBranch, START_BRANCH_KEY};
+use crate::core::git_ops::branches::{pick_merge_branch, single_config_value, MergeBranch, MergeHints, START_BRANCH_KEY};
 use crate::core::remote_sources::run_git_limited;
 
 /// A local read. A repository slower than this is reported as unreadable.
@@ -77,9 +77,9 @@ impl<'a> GuardedGit<'a> {
         )
     }
 
-    /// The branch the branch checked out here merges into, with `setting`
-    /// the project's "Merge into" branch. See [`pick_merge_branch`].
-    pub(crate) fn merge_branch(&self, setting: Option<&str>) -> Result<MergeBranch, String> {
+    /// The branch the branch checked out here merges into. See
+    /// [`pick_merge_branch`].
+    pub(crate) fn merge_branch(&self, hints: MergeHints) -> Result<MergeBranch, String> {
         let origin = self.run(&["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], "symbolic-ref")?;
         let origin_head = origin.status.success().then(|| String::from_utf8_lossy(&origin.stdout).trim().to_string());
         let start_branch = match self.current_branch()? {
@@ -89,18 +89,19 @@ impl<'a> GuardedGit<'a> {
         let local = self.run_ok(&["for-each-ref", "--format=%(refname)", "refs/heads"], "for-each-ref")?;
         let local = String::from_utf8_lossy(&local.stdout).into_owned();
         let names: Vec<&str> = local.lines().filter_map(|line| line.strip_prefix("refs/heads/")).collect();
-        Ok(pick_merge_branch(setting, start_branch.as_deref(), origin_head.as_deref(), &names))
+        Ok(pick_merge_branch(hints, start_branch.as_deref(), origin_head.as_deref(), &names))
     }
 
     /// The branch recorded, in the repository config, as the one local
     /// branch `branch` was started from. Unchecked: the repository may
-    /// have been downloaded with any value there.
-    fn start_branch_of(&self, branch: &str) -> Result<Option<String>, String> {
+    /// have been downloaded with any value there. See
+    /// [`single_config_value`].
+    pub(crate) fn start_branch_of(&self, branch: &str) -> Result<Option<String>, String> {
         let key = format!("branch.{branch}.{START_BRANCH_KEY}");
-        let output = self.run(&["config", "--local", "--get", &key], "config")?;
-        // `git config --get` exits 1 when the key is not set.
+        let output = self.run(&["config", "--local", "--get-all", &key], "config")?;
+        // `git config --get-all` exits 1 when the key is not set.
         match output.status.code() {
-            Some(0) => Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_string()).filter(|v| !v.is_empty())),
+            Some(0) => Ok(single_config_value(&output.stdout)),
             Some(1) => Ok(None),
             _ => Err(self.failure("config", &output)),
         }
@@ -190,10 +191,15 @@ impl<'a> GuardedGit<'a> {
         Ok(String::from_utf8_lossy(&output.stdout).trim().parse().ok())
     }
 
-    /// Whether the repository has local branch `name`.
+    /// Whether the repository has local branch `name`, matched exactly:
+    /// `rev-parse` would also take another ref whose name ends that way,
+    /// such as the tag `refs/tags/refs/heads/<name>`.
     pub(crate) fn has_local_branch(&self, name: &str) -> Result<bool, String> {
         let local = format!("refs/heads/{}", name);
-        Ok(self.run(&["rev-parse", "--verify", "--quiet", &local], "rev-parse")?.status.success())
+        let output = self.run_ok(&["for-each-ref", "--format=%(refname)", &local], "for-each-ref")?;
+        // The pattern also matches refs below `local`, which git allows only
+        // when `local` itself does not exist.
+        Ok(String::from_utf8_lossy(&output.stdout).lines().any(|line| line == local))
     }
 
     /// The commits HEAD has that local branch `main` does not.

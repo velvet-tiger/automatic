@@ -378,7 +378,12 @@ impl SessionControl for AppControl {
             .await
             .map_err(|e| format!("could not prepare the session folder: {}", e))??;
             let id = uuid::Uuid::new_v4().to_string();
-            let record = worker_record(&id, &start, (folder, branch, at_start), &chrono::Utc::now().to_rfc3339());
+            let start_branch = match branch {
+                Some(_) => sessions_cmd::recorded_start_branch(&folder).await,
+                None => None,
+            };
+            let mut record = worker_record(&id, &start, (folder, branch, at_start), &chrono::Utc::now().to_rfc3339());
+            record.worktree_start_branch = start_branch;
             sessions_cmd::launch(&self.app, &self.sessions(), record, None, Vec::new()).await?;
             self.hub().notice(
                 &id,

@@ -58,7 +58,7 @@ use std::process::Command;
 use serde::Serialize;
 
 use crate::core::git_guard::{self, GitInstall, RepoConfig};
-use crate::core::git_ops::branches::{pick_merge_branch, MergeBranch, START_BRANCH_KEY};
+use crate::core::git_ops::branches::{pick_merge_branch, single_config_value, MergeBranch, MergeHints, START_BRANCH_KEY};
 use crate::core::{self, Project, ProjectMode, ProjectSummary};
 
 use super::engine::{fixed_sync_paths, sync_to_directory};
@@ -1323,23 +1323,10 @@ fn session_worktree_repository(root: &Path, folder: &Path) -> Result<Option<Stri
     }
 }
 
-/// Whether the repository has a local branch named `branch`.
+/// Whether the repository has a local branch named `branch`. Matched
+/// exactly, as [`local_branch_commit`] does.
 fn has_local_branch(git: &WorktreeGit, branch: &str) -> Result<bool, String> {
-    let output = git
-        .command()?
-        .args(["rev-parse", "--verify", "--quiet"])
-        .arg(format!("refs/heads/{}", branch))
-        .output()
-        .map_err(|e| format!("Cannot run git: {}", e))?;
-    match output.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(format!(
-            "git could not check for the branch {}: {}",
-            branch,
-            String::from_utf8_lossy(&output.stderr).trim()
-        )),
-    }
+    Ok(local_branch_commit(git, branch)?.is_some())
 }
 
 /// What [`remove_session_worktree`] did with a session's worktree folder.
@@ -1489,9 +1476,10 @@ pub fn remove_session_worktree(
     project: &Project,
     folder: &Path,
     branch: &str,
+    recorded_start: Option<&str>,
     in_use: &dyn Fn() -> bool,
 ) -> SessionWorktreeRemoval {
-    match try_remove_session_worktree(project, folder, branch, in_use) {
+    match try_remove_session_worktree(project, folder, branch, recorded_start, in_use) {
         Ok(removal) => removal,
         Err(problem) => SessionWorktreeRemoval::failed(problem),
     }
@@ -1501,6 +1489,7 @@ fn try_remove_session_worktree(
     project: &Project,
     folder: &Path,
     branch: &str,
+    recorded_start: Option<&str>,
     in_use: &dyn Fn() -> bool,
 ) -> Result<SessionWorktreeRemoval, String> {
     core::ensure_project_writable(project)?;
@@ -1529,7 +1518,10 @@ fn try_remove_session_worktree(
     // still points there, so a commit added since is never lost.
     let branch_commit = local_branch_commit(&git, &branch)?;
     let branch_merged = match &branch_commit {
-        Some(commit) => merged_into_main(&git, project.merge_branch.as_deref(), &branch, commit)?,
+        Some(commit) => {
+            let hints = MergeHints { setting: project.merge_branch.as_deref(), recorded_start };
+            merged_into_main(&git, hints, &branch, commit)?
+        }
         None => false,
     };
     // Checked last, so the removal follows the clean check closely.
@@ -1807,11 +1799,10 @@ fn gitlinks(git: &WorktreeGit) -> Result<Vec<String>, String> {
     Ok(paths)
 }
 
-/// The branch local branch `branch` merges into, with `setting` the
-/// project's "Merge into" branch. Reads `origin/HEAD`, the start branch
+/// The branch local branch `branch` merges into, picked with `hints`. Reads `origin/HEAD`, the start branch
 /// recorded for `branch` and the local branches, then picks with
 /// [`pick_merge_branch`], as the Next Step bar does.
-fn merge_branch_of(git: &WorktreeGit, setting: Option<&str>, branch: &str) -> Result<MergeBranch, String> {
+fn merge_branch_of(git: &WorktreeGit, hints: MergeHints, branch: &str) -> Result<MergeBranch, String> {
     let origin = git
         .command()?
         .args(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
@@ -1825,7 +1816,7 @@ fn merge_branch_of(git: &WorktreeGit, setting: Option<&str>, branch: &str) -> Re
     )?;
     let local = String::from_utf8_lossy(&local.stdout).into_owned();
     let names: Vec<&str> = local.lines().filter_map(|line| line.strip_prefix("refs/heads/")).collect();
-    Ok(pick_merge_branch(setting, start_branch.as_deref(), origin_head.as_deref(), &names))
+    Ok(pick_merge_branch(hints, start_branch.as_deref(), origin_head.as_deref(), &names))
 }
 
 /// The repository config key that records the branch `branch` started from.
@@ -1834,17 +1825,18 @@ fn start_branch_key(branch: &str) -> String {
 }
 
 /// The branch recorded as the one `branch` started from. Unchecked: the
-/// repository may have been downloaded with any value there.
+/// repository may have been downloaded with any value there. See
+/// [`single_config_value`].
 fn recorded_start_branch(git: &WorktreeGit, branch: &str) -> Result<Option<String>, String> {
     let output = git
         .command()?
-        .args(["config", "--local", "--get"])
+        .args(["config", "--local", "--get-all"])
         .arg(start_branch_key(branch))
         .output()
         .map_err(|e| format!("Cannot run git: {}", e))?;
-    // `git config --get` exits 1 when the key is not set.
+    // `git config --get-all` exits 1 when the key is not set.
     match output.status.code() {
-        Some(0) => Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_string()).filter(|v| !v.is_empty())),
+        Some(0) => Ok(single_config_value(&output.stdout)),
         Some(1) => Ok(None),
         _ => Err(format!(
             "git could not read the start branch of {}: {}",
@@ -1860,7 +1852,7 @@ fn recorded_start_branch(git: &WorktreeGit, branch: &str) -> Result<Option<Strin
 fn record_start_branch(git: &WorktreeGit, branch: &str, base: &str, warnings: &mut Vec<String>) {
     let recorded = git.command().and_then(|mut command| {
         run_ok(
-            command.args(["config", "--local"]).arg(start_branch_key(branch)).arg(base),
+            command.args(["config", "--local", "--replace-all"]).arg(start_branch_key(branch)).arg(base),
             "record the start branch",
         )
     });
@@ -1878,11 +1870,12 @@ fn record_start_branch(git: &WorktreeGit, branch: &str, base: &str, warnings: &m
 fn forget_start_branch(git: &WorktreeGit, branch: &str) -> Result<(), String> {
     let output = git
         .command()?
-        .args(["config", "--local", "--unset"])
+        .args(["config", "--local", "--unset-all"])
         .arg(start_branch_key(branch))
         .output()
         .map_err(|e| format!("Cannot run git: {}", e))?;
-    // `--unset` exits 5 when the key is not set.
+    // `--unset-all` exits 5 only when the key is not set: it removes every
+    // value, however many a repository planted.
     match output.status.code() {
         Some(0) | Some(5) => Ok(()),
         _ => Err(format!(
@@ -1900,10 +1893,11 @@ fn forget_start_branch(git: &WorktreeGit, branch: &str) -> Result<(), String> {
 /// on, and nothing when it is detached.
 fn session_start_point(git: &WorktreeGit, project: &Project) -> Result<(String, Option<String>), String> {
     if let Some(name) = project.merge_branch.as_deref() {
-        if !has_local_branch(git, name)? {
-            return Err(core::git_ops::branches::configured_branch_missing(name));
-        }
-        return Ok((format!("refs/heads/{}", name), Some(name.to_string())));
+        // The branch's commit, not its name, so git cannot read the name as
+        // some other ref.
+        let commit = local_branch_commit(git, name)?
+            .ok_or_else(|| core::git_ops::branches::configured_branch_missing(name))?;
+        return Ok((commit, Some(name.to_string())));
     }
     let head = git
         .command()?
@@ -1925,31 +1919,36 @@ fn session_start_point(git: &WorktreeGit, project: &Project) -> Result<(String, 
 }
 
 /// The commit local branch `branch` points at, or `None` when there is no
-/// such branch.
+/// such branch. Matched exactly against `refs/heads/<branch>`: `rev-parse`
+/// would also take another ref whose name ends that way, such as the tag
+/// `refs/tags/refs/heads/<branch>`, which a downloaded repository can hold.
 fn local_branch_commit(git: &WorktreeGit, branch: &str) -> Result<Option<String>, String> {
-    let output = git
-        .command()?
-        .args(["rev-parse", "--verify", "--quiet"])
-        .arg(format!("refs/heads/{}^{{commit}}", branch))
-        .output()
-        .map_err(|e| format!("Cannot run git: {}", e))?;
-    match output.status.code() {
-        Some(0) => Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_string())),
-        Some(1) => Ok(None),
-        _ => Err(format!(
-            "git could not check for the branch {}: {}",
-            branch,
-            String::from_utf8_lossy(&output.stderr).trim()
-        )),
+    let reference = format!("refs/heads/{}", branch);
+    let output = run_ok(
+        git.command()?.args(["for-each-ref", "--format=%(refname)%00%(objectname)", &reference]),
+        "look up the branch",
+    )?;
+    // The pattern also matches refs below `reference`, which git allows only
+    // when `reference` itself does not exist.
+    let listed = String::from_utf8_lossy(&output.stdout).into_owned();
+    let commit = listed
+        .lines()
+        .filter_map(|line| line.split_once('\0'))
+        .find(|(name, _)| *name == reference)
+        .map(|(_, commit)| commit.to_string());
+    match commit {
+        Some(commit) if crate::agent_sessions::guarded_git::is_commit_hash(&commit) => Ok(Some(commit)),
+        Some(commit) => Err(format!("git gave '{}' as the commit of the branch {}", commit, branch)),
+        None => Ok(None),
     }
 }
 
 /// Whether the branch `branch` merges into has `commit`, the head of
-/// `branch`. `setting` is the project's "Merge into" branch. False when
+/// `branch`, picked with `hints`. False when
 /// there is no such branch, including a configured one that is missing, or
 /// `branch` is that branch.
-fn merged_into_main(git: &WorktreeGit, setting: Option<&str>, branch: &str, commit: &str) -> Result<bool, String> {
-    let Some(main) = merge_branch_of(git, setting, branch)?.found() else {
+fn merged_into_main(git: &WorktreeGit, hints: MergeHints, branch: &str, commit: &str) -> Result<bool, String> {
+    let Some(main) = merge_branch_of(git, hints, branch)?.found() else {
         return Ok(false);
     };
     if main == branch {
@@ -5217,7 +5216,7 @@ mod tests {
         fs::create_dir_all(folder.join("target")).unwrap();
         fs::write(folder.join("target/build.log"), "built\n").unwrap();
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!(removal, SessionWorktreeRemoval { worktree: WorktreeRemoval::Removed, branch: BranchRemoval::Deleted, problem: None });
         assert!(!folder.exists());
@@ -5232,7 +5231,7 @@ mod tests {
         commit_file(&folder, "work.txt", "work\n");
         let head = head_of(&folder);
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::Removed, BranchRemoval::KeptUnmerged));
         assert!(!folder.exists());
@@ -5249,7 +5248,7 @@ mod tests {
         commit_file(&folder, "work.txt", "work\n");
         git(&f.main, &["merge", "-q", "--no-edit", "session/x"]);
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::Removed, BranchRemoval::Deleted));
         assert!(!has_branch(&f.main, "session/x"));
@@ -5324,6 +5323,105 @@ mod tests {
         assert!(!f.main.join(".automatic/worktrees/session-x").exists());
     }
 
+    /// Every value of repository config `key` in `dir`.
+    fn config_values(dir: &Path, key: &str) -> Vec<String> {
+        let output = Command::new("git")
+            .args(["config", "--local", "--get-all", key])
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("run git");
+        String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_tag_named_like_the_merge_into_branch_is_not_taken_for_it() {
+        let _home = core::temp_test_home();
+        let f = fixture_with("wt-start-tag", &[], |p| p.merge_branch = Some("dev".into()));
+        commit_file(&f.main, "tagged.txt", "t\n");
+        git(&f.main, &["tag", "refs/heads/dev"]);
+        let project = load_project("wt-start-tag");
+
+        let err = create_session_worktree(&project, None, "session/x").unwrap_err();
+
+        assert!(err.contains("names the branch dev"), "{err}");
+        assert!(!has_branch(&f.main, "session/x"));
+    }
+
+    #[test]
+    fn planted_start_branch_values_are_replaced_and_all_forgotten() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-start-planted");
+        let key = "branch.session/x.automaticBase";
+        git(&f.main, &["config", "--local", "--add", key, "feature"]);
+        git(&f.main, &["config", "--local", "--add", key, "other"]);
+        let project = load_project("wt-start-planted");
+
+        let created = create_session_worktree(&project, None, "session/x").expect("create");
+        assert!(created.warnings.is_empty(), "{:?}", created.warnings);
+        assert_eq!(config_values(&f.main, key), vec!["main".to_string()]);
+
+        git(&f.main, &["config", "--local", "--add", key, "feature"]);
+        let folder = PathBuf::from(created.folder);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
+        assert_eq!(removal, SessionWorktreeRemoval { worktree: WorktreeRemoval::Removed, branch: BranchRemoval::Deleted, problem: None });
+        assert!(config_values(&f.main, key).is_empty());
+    }
+
+    #[test]
+    fn a_start_branch_that_cannot_be_recorded_only_warns() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-start-locked");
+        let project = load_project("wt-start-locked");
+        let lock = core::git_common_dir(&f.main).unwrap().join("config.lock");
+        fs::write(&lock, "").unwrap();
+
+        let created = check_out_session_worktree(&project, None, "session/x");
+        fs::remove_file(&lock).unwrap();
+
+        let created = created.expect("the worktree is still made");
+        assert!(Path::new(&created.folder).is_dir());
+        assert_eq!(created.warnings.len(), 1, "{:?}", created.warnings);
+        assert!(created.warnings[0].contains("started from main"), "{:?}", created.warnings);
+        assert_eq!(config_value(&f.main, "branch.session/x.automaticBase"), None);
+    }
+
+    #[test]
+    fn a_restored_branch_starts_from_the_merge_into_branch_and_records_it() {
+        let _home = core::temp_test_home();
+        let f = fixture_with("wt-restore-setting", &[], |p| p.merge_branch = Some("dev".into()));
+        git(&f.main, &["branch", "dev"]);
+        let dev = branch_head(&f.main, "refs/heads/dev");
+        commit_file(&f.main, "later.txt", "l\n");
+        let project = load_project("wt-restore-setting");
+        let folder = PathBuf::from(create_session_worktree(&project, None, "session/x").expect("create").folder);
+        git(&f.main, &["worktree", "remove", "--force", folder.to_str().unwrap()]);
+        git(&f.main, &["branch", "-D", "session/x"]);
+
+        let restored = restore_session_worktree(&project, &folder, "session/x").expect("restore");
+
+        assert!(restored.branch_recreated);
+        assert_eq!(branch_head(&f.main, "refs/heads/session/x"), dev);
+        assert_eq!(config_value(&f.main, "branch.session/x.automaticBase").as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn a_restore_is_refused_when_the_merge_into_branch_is_missing() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-restore-missing");
+        let mut project = load_project("wt-restore-missing");
+        let folder = PathBuf::from(create_session_worktree(&project, None, "session/x").expect("create").folder);
+        git(&f.main, &["worktree", "remove", "--force", folder.to_str().unwrap()]);
+        git(&f.main, &["branch", "-D", "session/x"]);
+        project.merge_branch = Some("dev".into());
+
+        let err = restore_session_worktree(&project, &folder, "session/x").unwrap_err();
+
+        assert!(err.contains("names the branch dev"), "{err}");
+        assert!(!has_branch(&f.main, "session/x"));
+    }
+
     #[test]
     fn a_branch_merged_into_its_start_branch_is_deleted_and_its_record_forgotten() {
         let _home = core::temp_test_home();
@@ -5335,7 +5433,7 @@ mod tests {
         // Merged into dev only: main does not have it.
         git(&f.main, &["merge", "-q", "--no-edit", "session/x"]);
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!(removal, SessionWorktreeRemoval { worktree: WorktreeRemoval::Removed, branch: BranchRemoval::Deleted, problem: None });
         assert!(!has_branch(&f.main, "session/x"));
@@ -5347,13 +5445,13 @@ mod tests {
         let _home = core::temp_test_home();
         let (f, project, folder) = removal_fixture("wt-remove-dirty");
         fs::write(folder.join("CLAUDE.md"), "# Edited\n").unwrap();
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::KeptChanges, BranchRemoval::KeptWithWorktree));
         assert_eq!(read(&folder.join("CLAUDE.md")), "# Edited\n");
 
         git(&folder, &["checkout", "--", "CLAUDE.md"]);
         fs::write(folder.join("notes.txt"), "mine\n").unwrap();
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges);
         assert!(folder.join("notes.txt").is_file());
         assert!(has_branch(&f.main, "session/x"));
@@ -5366,7 +5464,7 @@ mod tests {
         git(&folder, &["checkout", "-q", "--detach"]);
         commit_file(&folder, "loose.txt", "loose\n");
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::KeptOffBranch, BranchRemoval::KeptWithWorktree));
         assert!(folder.join("loose.txt").is_file());
@@ -5379,12 +5477,12 @@ mod tests {
         let (f, project, folder) = removal_fixture("wt-remove-gone");
         remove_folder(&folder);
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::AlreadyGone, BranchRemoval::Deleted));
         assert!(!has_branch(&f.main, "session/x"));
         // Nothing left: both already gone.
-        let again = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let again = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!((again.worktree, again.branch), (WorktreeRemoval::AlreadyGone, BranchRemoval::AlreadyGone));
     }
 
@@ -5413,19 +5511,19 @@ mod tests {
 
         // A new file inside the submodule.
         fs::write(folder.join("lib/notes.txt"), "mine\n").unwrap();
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges);
 
         // An edit inside the submodule.
         fs::remove_file(folder.join("lib/notes.txt")).unwrap();
         fs::write(folder.join("lib/README.md"), "edited\n").unwrap();
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges);
         assert_eq!(read(&folder.join("lib/README.md")), "edited\n");
 
         // A clean submodule does not stop the removal.
         git(&folder.join("lib"), &["checkout", "--", "README.md"]);
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{:?}", removal.problem);
         assert!(!folder.exists());
     }
@@ -5437,19 +5535,19 @@ mod tests {
 
         // A worktree made by something else, and the project folder.
         for other in [&f.worktree, &f.main] {
-            let removal = remove_session_worktree(&project, other, "feature", &|| false);
+            let removal = remove_session_worktree(&project, other, "feature", None, &|| false);
             assert_eq!(removal.worktree, WorktreeRemoval::Failed);
             assert!(removal.problem.is_some());
             assert!(other.exists());
         }
         // The right path for another branch.
-        let removal = remove_session_worktree(&project, &folder, "session/y", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/y", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::Failed);
         assert!(folder.exists());
 
         core::set_project_read_only("wt-remove-refused", true).expect("read-only");
         let project = load_project("wt-remove-refused");
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::Failed);
         assert!(folder.exists());
         assert!(has_branch(&f.main, "session/x"));
@@ -5467,7 +5565,7 @@ mod tests {
         let created = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, fake_fetch(pr_head.clone())).expect("create");
         let folder = PathBuf::from(&created.folder);
 
-        let removal = remove_session_worktree(&project, &folder, &created.branch, &|| false);
+        let removal = remove_session_worktree(&project, &folder, &created.branch, None, &|| false);
 
         assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::Removed, BranchRemoval::KeptUnmerged));
         assert!(!folder.exists());
@@ -5481,7 +5579,7 @@ mod tests {
         git(&folder, &["config", "submodule.lib.ignore", "all"]);
         fs::write(folder.join("lib/README.md"), "edited\n").unwrap();
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges, "{:?}", removal.problem);
         assert_eq!(read(&folder.join("lib/README.md")), "edited\n");
@@ -5500,7 +5598,7 @@ mod tests {
         git(&folder, &["commit", "-q", "-m", "bump lib"]);
         assert_eq!(status(&folder), "");
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!(
             (removal.worktree, removal.branch),
@@ -5513,7 +5611,7 @@ mod tests {
         // A detached commit only the submodule's HEAD holds counts too.
         git(&sub, &["checkout", "-q", "--detach"]);
         git(&sub, &["branch", "-q", "-D", "work"]);
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::KeptUnpushedSubmodule);
     }
 
@@ -5527,7 +5625,7 @@ mod tests {
         git(&nested, &["init", "-q"]);
         fs::write(nested.join("draft.txt"), "draft\n").unwrap();
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!(removal.worktree, WorktreeRemoval::KeptNestedRepository, "{:?}", removal.problem);
         assert!(nested.join("draft.txt").is_file());
@@ -5535,7 +5633,7 @@ mod tests {
         // A linked worktree in an ignored folder counts too.
         fs::remove_dir_all(&nested).unwrap();
         git(&folder, &["worktree", "add", "-q", "-b", "inner", "target/inner"]);
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::KeptNestedRepository, "{:?}", removal.problem);
         assert!(folder.join("target/inner").is_dir());
     }
@@ -5552,12 +5650,12 @@ mod tests {
         fs::create_dir_all(skill.parent().unwrap()).unwrap();
         fs::write(&skill, "mine\n").unwrap();
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges, "{:?}", removal.problem);
         assert!(skill.is_file());
 
         fs::remove_dir_all(folder.join(".claude/skills/mine")).unwrap();
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{:?}", removal.problem);
     }
 
@@ -5566,7 +5664,7 @@ mod tests {
         let _home = core::temp_test_home();
         let (f, project, folder) = removal_fixture("wt-remove-in-use");
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| true);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| true);
 
         assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::KeptInUse, BranchRemoval::KeptWithWorktree));
         assert!(folder.is_dir());
@@ -5599,7 +5697,7 @@ mod tests {
         remove_folder(&f.worktree);
         remove_folder(&folder);
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::AlreadyGone, BranchRemoval::Deleted), "{:?}", removal.problem);
         let listed = Command::new("git").args(["worktree", "list", "--porcelain"]).current_dir(&f.main).output().unwrap();
@@ -5618,7 +5716,7 @@ mod tests {
         git(&root.join("web"), &["worktree", "add", "-q", "-b", "other", "../../elsewhere"]);
         let folder = PathBuf::from(create_session_worktree(&project, Some("crm"), "session/x").expect("create").folder);
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::Removed, BranchRemoval::Deleted), "{:?}", removal.problem);
         assert!(!folder.exists());
@@ -5645,7 +5743,7 @@ mod tests {
         git(&folder, &["submodule", "deinit", "-q", "-f", "lib"]);
         assert!(!folder.join("lib/.git").exists());
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!(removal.worktree, WorktreeRemoval::KeptUnpushedSubmodule, "{:?}", removal.problem);
         assert!(folder.is_dir());
@@ -5659,7 +5757,7 @@ mod tests {
         git(&folder, &["commit", "-q", "-m", "drop lib"]);
         assert_eq!(status(&folder), "");
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!(removal.worktree, WorktreeRemoval::KeptUnpushedSubmodule, "{:?}", removal.problem);
         assert!(folder.is_dir());
@@ -5672,7 +5770,7 @@ mod tests {
         let record = worktree_git_dir(&folder).unwrap();
         remove_folder(&folder);
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!(
             (removal.worktree, removal.branch),
@@ -5707,7 +5805,7 @@ mod tests {
         fs::write(&mine, "mine\n").unwrap();
         assert!(!status(&folder).contains("mine"), "the folder is not ignored");
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges, "{:?}", removal.problem);
         assert!(mine.is_file());
 
@@ -5715,7 +5813,7 @@ mod tests {
         fs::remove_dir_all(mine.parent().unwrap()).unwrap();
         fs::create_dir_all(folder.join("target")).unwrap();
         fs::write(folder.join("target/out.o"), "built\n").unwrap();
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{:?}", removal.problem);
     }
 
@@ -5726,7 +5824,7 @@ mod tests {
         let notes = folder.join(".claude/skills/helper/notes.md");
         fs::write(&notes, "notes\n").unwrap();
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges, "{:?}", removal.problem);
         assert!(notes.is_file());
@@ -5758,7 +5856,7 @@ mod tests {
         }
         fs::create_dir_all(skill_dir).unwrap();
         fs::write(&recreated, "mine now\n").unwrap();
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges, "{:?}", removal.problem);
     }
 
@@ -5782,7 +5880,7 @@ mod tests {
         let (_tmp, f, project, folder, commit) = unpushed_submodule_fixture("wt-restore-submodule-kept");
         let record = worktree_git_dir(&folder).unwrap();
         remove_folder(&folder);
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::GoneKeptUnpushedSubmodule, "{:?}", removal.problem);
         // Another stale record, which restore must leave alone too.
         remove_folder(&f.worktree);
@@ -5837,7 +5935,7 @@ mod tests {
         for (name, manage_gitignore) in [("wt-resync-ignored", true), ("wt-resync-untracked", false)] {
             let (_f, project, folder) = resynced_rule_worktree(name, manage_gitignore);
 
-            let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+            let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
             assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{name}: {:?}", removal.problem);
         }
@@ -5852,7 +5950,7 @@ mod tests {
         fs::create_dir_all(modules.join("x")).unwrap();
         std::os::unix::fs::symlink("..", modules.join("x/modules")).unwrap();
 
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
         assert_eq!(removal.worktree, WorktreeRemoval::KeptUnpushedSubmodule, "{:?}", removal.problem);
         assert!(folder.is_dir());
@@ -5860,7 +5958,7 @@ mod tests {
         // A link in place of the whole modules folder counts too.
         fs::remove_dir_all(&modules).unwrap();
         std::os::unix::fs::symlink(".", &modules).unwrap();
-        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::KeptUnpushedSubmodule, "{:?}", removal.problem);
     }
 

@@ -22,7 +22,7 @@ use crate::agent_sessions::transcript::SessionRecord;
 use crate::agent_sessions::trust::TrustStore;
 use crate::core::git_ops::write::integrate::{IntegrateAction, IntegrateOutcome, IntegratePreview};
 use crate::core::git_ops::write::{CancelFlag, WriteRepo};
-use crate::core::git_ops::branches::Branches;
+use crate::core::git_ops::branches::{Branches, MergeHints};
 use crate::core::git_ops::fingerprint::GitTrustScan;
 use crate::core::git_ops::GitRepo;
 
@@ -136,17 +136,17 @@ pub struct MergeTarget {
 
 /// Where merging the branch checked out in `session` into the branch it
 /// merges into would run: the folder that branch is checked out in.
-/// `setting` is the project's "Merge into" branch
-/// ([`Branches::merge_branch`] picks the branch). Refused, with a plain
+/// `hints` hold the project's "Merge into" branch and the session's
+/// recorded start branch ([`Branches::merge_branch`] picks the branch). Refused, with a plain
 /// reason, when there is no branch, the configured branch is missing, there
 /// is nothing to merge into, or no folder has the branch checked out.
-pub fn merge_target(session: &GitRepo, setting: Option<&str>) -> Result<MergeTarget, String> {
-    merge_target_in(&session.branches()?, setting)
+pub fn merge_target(session: &GitRepo, hints: MergeHints) -> Result<MergeTarget, String> {
+    merge_target_in(&session.branches()?, hints)
 }
 
 /// [`merge_target`] from the branches already read, so the decision is
 /// tested without git.
-pub fn merge_target_in(branches: &Branches, setting: Option<&str>) -> Result<MergeTarget, String> {
+pub fn merge_target_in(branches: &Branches, hints: MergeHints) -> Result<MergeTarget, String> {
     if branches.worktrees_unavailable.is_some() {
         return Err("Git 2.36 or later is needed for this. Update git, or ask the agent instead.".to_string());
     }
@@ -155,7 +155,7 @@ pub fn merge_target_in(branches: &Branches, setting: Option<&str>) -> Result<Mer
         .clone()
         .ok_or_else(|| "HEAD is not on a branch here, so there is nothing to merge.".to_string())?;
     let main = branches
-        .merge_branch(setting)
+        .merge_branch(hints)
         .into_result()?
         .ok_or_else(|| "This repository has no main branch to merge into.".to_string())?;
     if branch == main {
@@ -193,12 +193,11 @@ pub fn check_merge_folder(target: &MergeTarget, project_dir: &Path) -> Result<()
 }
 
 /// The session's merge target, checked to be in the project's repository,
-/// and the main checkout's repository. `setting` is the project's "Merge
-/// into" branch.
-fn resolve_merge(checkout: &GitCheckout, setting: Option<&str>) -> Result<(MergeTarget, GitRepo), String> {
+/// and the main checkout's repository. `hints` are as for [`merge_target`].
+fn resolve_merge(checkout: &GitCheckout, hints: MergeHints) -> Result<(MergeTarget, GitRepo), String> {
     let session_repo = GitRepo::open(checkout.dir())?
         .ok_or_else(|| "This session's folder is not in a git repository, or git is not installed.".to_string())?;
-    let target = merge_target(&session_repo, setting)?;
+    let target = merge_target(&session_repo, hints)?;
     check_merge_folder(&target, checkout.project_dir())?;
     let main_repo = GitRepo::open(&target.folder)?
         .ok_or_else(|| format!("{} is not in a git repository.", target.folder.display()))?;
@@ -207,13 +206,13 @@ fn resolve_merge(checkout: &GitCheckout, setting: Option<&str>) -> Result<(Merge
 
 /// What "Merge to main" from the session in `checkout` would do, and the
 /// folder it runs in. The main checkout needs its own git trust in `store`.
-/// `setting` is the project's "Merge into" branch.
+/// `hints` are as for [`merge_target`].
 pub fn session_merge_preview(
     store: &TrustStore,
     checkout: &GitCheckout,
-    setting: Option<&str>,
+    hints: MergeHints,
 ) -> Result<(PathBuf, IntegratePreview), String> {
-    let (target, main_repo) = resolve_merge(checkout, setting)?;
+    let (target, main_repo) = resolve_merge(checkout, hints)?;
     let scan = main_repo.trust_scan()?;
     let trusted = scan.untrustable.is_none() && store.is_git_trusted(&target.folder, &scan.fingerprint)?;
     let preview = merge_preview(&main_repo, &target, trusted)?;
@@ -231,17 +230,17 @@ pub struct SessionMerge {
 /// Run "Merge to main" for the session in `checkout`, on exactly the
 /// commits the preview showed. The main checkout needs its own git trust
 /// in `store`; `prepare` readies the writer, such as with an undo log.
-/// `setting` is the project's "Merge into" branch.
+/// `hints` are as for [`merge_target`].
 pub fn session_merge(
     store: &TrustStore,
     checkout: &GitCheckout,
-    setting: Option<&str>,
+    hints: MergeHints,
     branch_head: &str,
     main_head: &str,
     cancel: CancelFlag,
     prepare: impl for<'a> FnOnce(WriteRepo<'a>) -> Result<WriteRepo<'a>, String>,
 ) -> Result<SessionMerge, String> {
-    let (target, main_repo) = resolve_merge(checkout, setting)?;
+    let (target, main_repo) = resolve_merge(checkout, hints)?;
     let writer = main_repo.for_writes(|fingerprint| store.is_git_trusted(&target.folder, fingerprint), cancel)?;
     let outcome = merge_into_main(&prepare(writer)?, &target, branch_head, main_head)?;
     let event = merged_event(&target.branch, &outcome);
@@ -643,7 +642,7 @@ mod tests {
         let f = fixture();
         trust(&f.store, &f.project);
         commit_in_worktree(&f);
-        let target = merge_target(&open(&f.worktree), None).unwrap();
+        let target = merge_target(&open(&f.worktree), MergeHints::default()).unwrap();
         assert_eq!(target.branch, "session/one");
         assert_eq!(target.main, "main");
         assert_eq!(std::fs::canonicalize(&target.folder).unwrap(), f.project);
@@ -673,7 +672,7 @@ mod tests {
         trust(&f.store, &f.project);
         commit_in_worktree(&f);
         std::fs::write(f.project.join("a.txt"), "changed\n").unwrap();
-        let target = merge_target(&open(&f.worktree), None).unwrap();
+        let target = merge_target(&open(&f.worktree), MergeHints::default()).unwrap();
         let main_repo = open(&target.folder);
         let preview = merge_preview(&main_repo, &target, true).unwrap();
         let reason = preview.blocked.clone().expect("blocked");
@@ -694,7 +693,7 @@ mod tests {
         }
         let f = fixture();
         commit_in_worktree(&f);
-        let target = merge_target(&open(&f.worktree), None).unwrap();
+        let target = merge_target(&open(&f.worktree), MergeHints::default()).unwrap();
         let preview = merge_preview(&open(&target.folder), &target, false).unwrap();
         assert!(preview.blocked.unwrap().contains("is not trusted for git actions"));
     }
@@ -707,7 +706,7 @@ mod tests {
         let f = fixture();
         commit_in_worktree(&f);
         git(&f.project, &["switch", "-q", "-c", "other"]);
-        let err = merge_target(&open(&f.worktree), None).unwrap_err();
+        let err = merge_target(&open(&f.worktree), MergeHints::default()).unwrap_err();
         assert!(err.contains("main is not checked out in any folder"), "{err}");
     }
 
@@ -721,14 +720,28 @@ mod tests {
         // A branch the main checkout is on, recorded as the session's start.
         git(&f.project, &["switch", "-q", "-c", "dev"]);
         git(&f.project, &["config", "--local", "branch.session/one.automaticBase", "dev"]);
-        let target = merge_target(&open(&f.worktree), None).unwrap();
+        let target = merge_target(&open(&f.worktree), MergeHints::default()).unwrap();
         assert_eq!(target.main, "dev");
         // The setting wins over the record.
         git(&f.project, &["switch", "-q", "main"]);
-        assert_eq!(merge_target(&open(&f.worktree), Some("main")).unwrap().main, "main");
+        assert_eq!(merge_target(&open(&f.worktree), MergeHints::setting(Some("main"))).unwrap().main, "main");
         // A record naming a branch that is gone falls back to detection.
         git(&f.project, &["config", "--local", "branch.session/one.automaticBase", "gone"]);
-        assert_eq!(merge_target(&open(&f.worktree), None).unwrap().main, "main");
+        assert_eq!(merge_target(&open(&f.worktree), MergeHints::default()).unwrap().main, "main");
+    }
+
+    #[test]
+    fn the_session_record_wins_over_a_start_branch_the_agent_rewrote() {
+        if !git_available() {
+            return;
+        }
+        let f = fixture();
+        commit_in_worktree(&f);
+        git(&f.project, &["branch", "dev"]);
+        // The agent points the repository config at dev from its worktree.
+        git(&f.worktree, &["config", "--local", "branch.session/one.automaticBase", "dev"]);
+        let recorded = MergeHints { setting: None, recorded_start: Some("main") };
+        assert_eq!(merge_target(&open(&f.worktree), recorded).unwrap().main, "main");
     }
 
     #[test]
@@ -738,7 +751,7 @@ mod tests {
         }
         let f = fixture();
         commit_in_worktree(&f);
-        let err = merge_target(&open(&f.worktree), Some("dev")).unwrap_err();
+        let err = merge_target(&open(&f.worktree), MergeHints::setting(Some("dev"))).unwrap_err();
         assert!(err.contains("names the branch dev"), "{err}");
     }
 
@@ -754,19 +767,19 @@ mod tests {
         let f = fixture();
         commit_in_worktree(&f);
         let checkout = session_worktree(&f);
-        let (folder, preview) = session_merge_preview(&f.store, &checkout, None).unwrap();
+        let (folder, preview) = session_merge_preview(&f.store, &checkout, MergeHints::default()).unwrap();
         assert_eq!(std::fs::canonicalize(folder).unwrap(), f.project);
         assert!(preview.blocked.as_deref().unwrap_or("").contains("is not trusted for git actions"));
         // Trusting the worktree alone does not let it write in main's folder.
         trust(&f.store, &f.worktree);
-        let err = session_merge(&f.store, &checkout, None, &preview.branch_head, &preview.current_head, CancelFlag::default(), ready).unwrap_err();
+        let err = session_merge(&f.store, &checkout, MergeHints::default(), &preview.branch_head, &preview.current_head, CancelFlag::default(), ready).unwrap_err();
         assert!(!err.is_empty());
         assert_eq!(git(&f.project, &["log", "-1", "--format=%s", "main"]), "first");
 
         trust(&f.store, &f.project);
-        let (_, preview) = session_merge_preview(&f.store, &checkout, None).unwrap();
+        let (_, preview) = session_merge_preview(&f.store, &checkout, MergeHints::default()).unwrap();
         assert_eq!(preview.blocked, None);
-        let merged = session_merge(&f.store, &checkout, None, &preview.branch_head, &preview.current_head, CancelFlag::default(), ready).unwrap();
+        let merged = session_merge(&f.store, &checkout, MergeHints::default(), &preview.branch_head, &preview.current_head, CancelFlag::default(), ready).unwrap();
         let IntegrateOutcome::Done { after, .. } = &merged.outcome else {
             panic!("{:?}", merged.outcome);
         };
@@ -802,12 +815,12 @@ mod tests {
         std::fs::write(admin.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         std::fs::write(admin.join("commondir"), "../..\n").unwrap();
         git(&f.project, &["switch", "-q", "-c", "other"]);
-        let target = merge_target(&open(&f.worktree), None).unwrap();
+        let target = merge_target(&open(&f.worktree), MergeHints::default()).unwrap();
         assert_eq!(std::fs::canonicalize(&target.folder).unwrap(), std::fs::canonicalize(&elsewhere).unwrap());
         let err = check_merge_folder(&target, &f.project).unwrap_err();
         assert!(err.contains("not part of this project's repository"), "{err}");
         trust(&f.store, &elsewhere);
-        let err = session_merge_preview(&f.store, &session_worktree(&f), None).unwrap_err();
+        let err = session_merge_preview(&f.store, &session_worktree(&f), MergeHints::default()).unwrap_err();
         assert!(err.contains("not part of this project's repository"), "{err}");
     }
 
@@ -848,7 +861,7 @@ mod tests {
             start_branch: None,
             origin_head: None,
         };
-        let err = merge_target_in(&branches, None).unwrap_err();
+        let err = merge_target_in(&branches, MergeHints::default()).unwrap_err();
         assert_eq!(err, "Git 2.36 or later is needed for this. Update git, or ask the agent instead.");
     }
 
@@ -858,7 +871,7 @@ mod tests {
             return;
         }
         let f = fixture();
-        let err = merge_target(&open(&f.project), None).unwrap_err();
+        let err = merge_target(&open(&f.project), MergeHints::default()).unwrap_err();
         assert!(err.contains("nothing to merge"), "{err}");
     }
 
