@@ -300,6 +300,14 @@ pub async fn agent_session_create_review_worktree(
 ) -> Result<SessionWorktree, String> {
     let slug = crate::core::github::RepoSlug::new(&owner, &repo)?;
     let trust = TrustStore::default_location()?;
+    if purpose == crate::sync::PullRequestPurpose::Fix {
+        // The fix agent pushes to the head branch, so GitHub's current
+        // answer decides, not what the frontend was shown.
+        let pull = crate::core::github::pull_detail(owner.clone(), repo.clone(), number).await?;
+        if let Some(refusal) = crate::core::github::fix_refusal(&pull, &head_oid) {
+            return Err(refusal);
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let raw = crate::core::read_project(&project)?;
         let parsed: crate::core::Project =

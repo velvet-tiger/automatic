@@ -287,7 +287,8 @@ export function isSafeBranchName(name: string): boolean {
  * conflicts, its head branch is in the same repository (a fork's branch
  * cannot be pushed to through `origin`), the viewer can push (write
  * access), and the head branch name is safe to put in the agent's push
- * command.
+ * command. The backend checks the same again against GitHub before it makes
+ * the fix worktree (`fix_refusal` in `core/github/mod.rs`).
  */
 export function canFixWithAgent(
   pull: Pick<PullDetail, "state" | "mergeable" | "isCrossRepository" | "viewerCanMerge" | "headRef">,
