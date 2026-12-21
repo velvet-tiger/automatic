@@ -10,6 +10,9 @@ import { useEffect, useState } from "react";
 /** Where the favourite projects are kept. */
 export const FAVOURITES_STORAGE_KEY = "automatic.favouriteProjects";
 
+/** Where the sidebar keeps whether its Favourites section is folded ("true" or "false"). */
+export const FAVOURITES_COLLAPSED_STORAGE_KEY = "automatic.favouritesCollapsed";
+
 /** The window event sent after the favourites are saved. */
 export const FAVOURITES_UPDATED_EVENT = "favourites-updated";
 

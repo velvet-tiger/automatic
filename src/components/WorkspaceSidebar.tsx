@@ -5,7 +5,7 @@ import { Archive, ChevronDown, ChevronRight, Layers, LayoutGrid, Lock, Plus, Shi
 import { trackProjectDeleted } from "../lib/analytics";
 import { resolveGroupDrop, UNGROUPED_DROP_TARGET } from "../lib/groupDrop";
 import { groupRenamedIn } from "../lib/groupEvents";
-import { loadFavourites, saveFavourites, withFavourite } from "../lib/favouriteProjects";
+import { FAVOURITES_COLLAPSED_STORAGE_KEY, loadFavourites, saveFavourites, withFavourite } from "../lib/favouriteProjects";
 import {
   archivedProjectKeys,
   membersWithoutProject,
@@ -159,6 +159,25 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
 
   // ── Favourites ───────────────────────────────────────────────────────────
   const [favourites, setFavourites] = useState<readonly string[]>(() => loadFavourites());
+  // Kept apart from collapsedGroups, so a group named "Favourites" cannot share its state.
+  const [favouritesCollapsed, setFavouritesCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(FAVOURITES_COLLAPSED_STORAGE_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
+  const toggleFavouritesCollapse = () => {
+    setFavouritesCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(FAVOURITES_COLLAPSED_STORAGE_KEY, String(next));
+      } catch {
+        // Storage can be unavailable. The section still folds for this session.
+      }
+      return next;
+    });
+  };
 
   // ── Group creation state ─────────────────────────────────────────────────
   const [creatingGroup, setCreatingGroup] = useState(false);
@@ -417,13 +436,23 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
   };
 
   // ── Render ───────────────────────────────────────────────────────────────
-  const renderProjectRow = (projectKey: string, sourceGroup: string | null) => {
-    const isActive = activeTab === "projects" && projectKey === activeProjectKey;
+  /**
+   * One project row. `inFavourites` marks a row in the Favourites section,
+   * which hides its star until hover (the heading already says it is a
+   * favourite). The open project is highlighted on one row only: its
+   * Favourites row while that section is open, else its other row.
+   */
+  const renderProjectRow = (projectKey: string, sourceGroup: string | null, inFavourites = false) => {
+    const starred = favourites.includes(projectKey);
+    const shownInFavourites = starred && !favouritesCollapsed && favouriteKeys.includes(projectKey);
+    const isActive =
+      activeTab === "projects" &&
+      projectKey === activeProjectKey &&
+      inFavourites === shownInFavourites;
     const label = labelForKey(projectKey);
     const readOnly = summaries.some((s) => projectKeyOf(s) === projectKey && s.read_only === true);
     const archived = archivedKeys.has(projectKey);
     const held = isHeldProject(summaries, projectKey);
-    const starred = favourites.includes(projectKey);
     const labelText = projectLabelText(label);
     return (
       <div key={projectKey} className="group/project relative">
@@ -465,8 +494,9 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
           </span>
           <StateMark state={sessionStates.get(projectKey) ?? null} />
         </button>
-        {/* A starred project keeps its star showing; an unstarred one shows it on hover or focus.
-            It sits in the left gutter, under the group chevron column. */}
+        {/* In a group, a starred project keeps a muted star showing. In Favourites, and for an
+            unstarred project, the star shows on hover or focus. It sits in the left gutter,
+            under the group chevron column. */}
         <button
           type="button"
           onClick={(event) => {
@@ -475,9 +505,11 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
             toggleFavourite(projectKey);
           }}
           className={`absolute left-[7px] top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded transition-[background-color,color,opacity] hover:bg-bg-sidebar ${
-            starred
-              ? "pointer-events-auto text-warning opacity-100"
-              : "pointer-events-none text-text-muted/50 opacity-0 hover:text-text-base group-hover/project:pointer-events-auto group-hover/project:opacity-100 group-focus-within/project:pointer-events-auto group-focus-within/project:opacity-100"
+            starred && !inFavourites
+              ? "pointer-events-auto text-text-muted/60 opacity-100 hover:text-warning"
+              : `pointer-events-none opacity-0 group-hover/project:pointer-events-auto group-hover/project:opacity-100 group-focus-within/project:pointer-events-auto group-focus-within/project:opacity-100 ${
+                  starred ? "text-text-muted/60 hover:text-warning" : "text-text-muted/50 hover:text-text-base"
+                }`
           }`}
           aria-label={starred ? `Remove ${labelText} from Favourites` : `Add ${labelText} to Favourites`}
           aria-pressed={starred}
@@ -552,15 +584,24 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
         {/* Favourites: starred projects, also listed in their group. No drop target here. */}
         {favouriteKeys.length > 0 && (
           <div className="mb-1 space-y-0.5" role="group" aria-label="Favourites">
-            <div className="flex w-full items-center gap-2 rounded-md py-1.5 pl-3 pr-3 text-[13px] font-medium text-text-muted">
-              {/* Spacer matches group chevron width so labels align */}
-              <span className="inline-block w-3.5 shrink-0" aria-hidden />
+            <button
+              type="button"
+              onClick={toggleFavouritesCollapse}
+              aria-expanded={!favouritesCollapsed}
+              className="flex w-full items-center gap-2 rounded-md py-1.5 pl-3 pr-3 text-[13px] font-medium text-text-muted transition-colors hover:bg-bg-sidebar hover:text-text-base"
+            >
+              {favouritesCollapsed ? (
+                <ChevronRight size={14} className="shrink-0 text-text-muted/60" />
+              ) : (
+                <ChevronDown size={14} className="shrink-0 text-text-muted/60" />
+              )}
               <span className="min-w-0 flex-1 truncate text-left">Favourites</span>
+              {favouritesCollapsed && <StateMark state={groupState(favouriteKeys)} />}
               <span className="shrink-0 text-[11px] tabular-nums text-text-muted/40">
                 {favouriteKeys.length}
               </span>
-            </div>
-            {favouriteKeys.map((projectKey) => renderProjectRow(projectKey, null))}
+            </button>
+            {!favouritesCollapsed && favouriteKeys.map((projectKey) => renderProjectRow(projectKey, null, true))}
           </div>
         )}
 

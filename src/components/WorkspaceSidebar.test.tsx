@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../test/tauriMock";
 import type { SessionSummary } from "../lib/agentSessions";
-import { FAVOURITES_STORAGE_KEY } from "../lib/favouriteProjects";
+import { FAVOURITES_COLLAPSED_STORAGE_KEY, FAVOURITES_STORAGE_KEY } from "../lib/favouriteProjects";
 import { ALL_MAP_TAB, ALL_PULLS_TAB, ALL_SESSIONS_TAB } from "../lib/sections";
 import WorkspaceSidebar from "./WorkspaceSidebar";
 
@@ -37,6 +37,21 @@ function renderSidebar(sessions: SessionSummary[] | null) {
       onFilterByGroup={() => {}}
       activeProjectKey={null}
       sessions={sessions}
+    />,
+  );
+}
+
+/** The sidebar on the Projects tab with `projectKey` open. */
+function renderOpen(projectKey: string) {
+  render(
+    <WorkspaceSidebar
+      activeTab="projects"
+      onTabClick={() => {}}
+      onNavigateToProject={() => {}}
+      activeGroupFilter={null}
+      onFilterByGroup={() => {}}
+      activeProjectKey={projectKey}
+      sessions={null}
     />,
   );
 }
@@ -222,16 +237,20 @@ describe("WorkspaceSidebar favourites", () => {
     expect(JSON.parse(localStorage.getItem(FAVOURITES_STORAGE_KEY)!)).toEqual([]);
   });
 
-  it("keeps a starred project's star showing and hides an unstarred project's star", async () => {
+  it("shows a muted star on a starred group row, and hides stars in Favourites and on unstarred rows", async () => {
     localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(["key-app"]));
     renderSidebar(null);
-    // The starred project shows in its group and in Favourites, so each row has a star.
-    const starred = await screen.findAllByRole("button", { name: "Remove app from Favourites" });
-    expect(starred).toHaveLength(2);
-    for (const star of starred) {
-      expect(star).toHaveClass("opacity-100");
-      expect(star).toHaveAttribute("aria-pressed", "true");
-    }
+    const favourites = await screen.findByRole("group", { name: "Favourites" });
+    const core = screen.getByText("Core").closest<HTMLElement>("[data-sidebar-group]")!;
+    // In its group, the starred project keeps a muted grey star showing.
+    const groupStar = within(core).getByRole("button", { name: "Remove app from Favourites" });
+    expect(groupStar).toHaveClass("opacity-100", "text-text-muted/60");
+    expect(groupStar).not.toHaveClass("text-warning");
+    expect(groupStar).toHaveAttribute("aria-pressed", "true");
+    // In Favourites, the heading says it is a favourite, so the star waits for hover or focus.
+    const favouriteStar = within(favourites).getByRole("button", { name: "Remove app from Favourites" });
+    expect(favouriteStar).toHaveClass("opacity-0", "group-hover/project:opacity-100", "group-focus-within/project:opacity-100");
+    expect(favouriteStar).toHaveAttribute("aria-pressed", "true");
     const unstarred = screen.getByRole("button", { name: "Add cli to Favourites" });
     expect(unstarred).toHaveClass("opacity-0");
     expect(unstarred).toHaveAttribute("aria-pressed", "false");
@@ -241,6 +260,45 @@ describe("WorkspaceSidebar favourites", () => {
       "group-hover/project:pointer-events-auto",
       "group-focus-within/project:opacity-100",
     );
+  });
+
+  it("highlights the open favourite only on its Favourites row", async () => {
+    localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(["key-app"]));
+    renderOpen("key-app");
+    const favourites = await screen.findByRole("group", { name: "Favourites" });
+    const core = screen.getByText("Core").closest<HTMLElement>("[data-sidebar-group]")!;
+    expect(within(favourites).getByText("app").closest("button")!.className).toContain("bg-bg-sidebar text-text-base");
+    expect(within(core).getByText("app").closest("button")!.className).not.toContain("bg-bg-sidebar text-text-base");
+  });
+
+  it("highlights an open project that is not a favourite on its group row", async () => {
+    localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(["key-cli"]));
+    renderOpen("key-app");
+    const core = (await screen.findByText("Core")).closest<HTMLElement>("[data-sidebar-group]")!;
+    expect(within(core).getByText("app").closest("button")!.className).toContain("bg-bg-sidebar text-text-base");
+  });
+
+  it("folds Favourites, remembers it, and moves the highlight to the group row", async () => {
+    localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(["key-app"]));
+    renderOpen("key-app");
+    const favourites = await screen.findByRole("group", { name: "Favourites" });
+    const header = within(favourites).getByRole("button", { name: /^Favourites/ });
+    expect(header).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(header);
+    expect(header).toHaveAttribute("aria-expanded", "false");
+    expect(within(favourites).queryByText("app")).toBeNull();
+    expect(localStorage.getItem(FAVOURITES_COLLAPSED_STORAGE_KEY)).toBe("true");
+    const core = screen.getByText("Core").closest<HTMLElement>("[data-sidebar-group]")!;
+    expect(within(core).getByText("app").closest("button")!.className).toContain("bg-bg-sidebar text-text-base");
+  });
+
+  it("starts with Favourites folded when it was folded before", async () => {
+    localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(["key-app"]));
+    localStorage.setItem(FAVOURITES_COLLAPSED_STORAGE_KEY, "true");
+    renderSidebar(null);
+    const favourites = await screen.findByRole("group", { name: "Favourites" });
+    expect(within(favourites).getByRole("button", { name: /^Favourites/ })).toHaveAttribute("aria-expanded", "false");
+    expect(within(favourites).queryByText("app")).toBeNull();
   });
 
   it("does not show a saved favourite whose project no longer exists", async () => {
