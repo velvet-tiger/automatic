@@ -1,7 +1,7 @@
 //! Folder trust for agent sessions.
 //!
-//! Claude Code and Codex apply a folder's own agent settings as soon as a
-//! session starts there, with no prompt of their own (checked with
+//! Claude Code, Codex and Cursor apply a folder's own agent settings as
+//! soon as a session starts there, with no prompt of their own (checked with
 //! `live_tests::live_probe_repo_settings`). Those settings can run hooks,
 //! start MCP servers, pre-approve tools, and set an API key or base URL
 //! that undoes the environment scrub in [`super::launch`]. So Automatic asks
@@ -32,6 +32,17 @@ const CODEX_CONFIG_FILE: &str = ".codex/config.toml";
 const CODEX_HOOKS_FILE: &str = ".codex/hooks.json";
 /// Codex's project command rules, which can pre-approve commands.
 const CODEX_RULES_DIR: &str = ".codex/rules";
+/// Cursor's project CLI config, whose `permissions.allow` pre-approves
+/// shell commands.
+const CURSOR_CLI_FILE: &str = ".cursor/cli.json";
+/// Cursor's project MCP server list, in the `.mcp.json` shape.
+const CURSOR_MCP_FILE: &str = ".cursor/mcp.json";
+/// Cursor's project hooks.
+const CURSOR_HOOKS_FILE: &str = ".cursor/hooks.json";
+/// Every Cursor settings file a folder can carry.
+const CURSOR_FILES: &[&str] = &[CURSOR_CLI_FILE, CURSOR_MCP_FILE, CURSOR_HOOKS_FILE];
+/// Cursor CLI config keys that change nothing a session runs.
+const CURSOR_PLAIN_KEYS: &[&str] = &["version", "$schema"];
 
 /// Claude settings keys whose value is a command the CLI runs.
 const CLAUDE_HELPER_KEYS: &[&str] = &["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "otelHeadersHelper"];
@@ -171,6 +182,18 @@ fn scan_one_folder(dir: &Path, depth: usize, found: &mut Vec<RepoSetting>) {
     if let Some(json) = read_json(&dir.join(CODEX_HOOKS_FILE), &name, found) {
         found.extend(hooks(&name, json.get("hooks").unwrap_or(&json)));
     }
+    let name = label(depth, CURSOR_CLI_FILE);
+    if let Some(json) = read_json(&dir.join(CURSOR_CLI_FILE), &name, found) {
+        found.extend(cursor_cli_config(&name, &json));
+    }
+    let name = label(depth, CURSOR_MCP_FILE);
+    if let Some(json) = read_json(&dir.join(CURSOR_MCP_FILE), &name, found) {
+        found.extend(mcp_json_servers(&name, &json));
+    }
+    let name = label(depth, CURSOR_HOOKS_FILE);
+    if let Some(json) = read_json(&dir.join(CURSOR_HOOKS_FILE), &name, found) {
+        found.extend(cursor_hooks(&name, json.get("hooks").unwrap_or(&json)));
+    }
     for rules in codex_rules_files(dir) {
         found.push(RepoSetting::new(
             &label(depth, &format!("{}/{}", CODEX_RULES_DIR, rules)),
@@ -188,6 +211,7 @@ fn settings_files(folder: &Path) -> Vec<(String, PathBuf)> {
         let mut files: Vec<String> = CLAUDE_SETTINGS_FILES
             .iter()
             .chain([CLAUDE_MCP_FILE, CODEX_CONFIG_FILE, CODEX_HOOKS_FILE].iter())
+            .chain(CURSOR_FILES.iter())
             .map(|f| f.to_string())
             .collect();
         files.extend(codex_rules_files(dir).into_iter().map(|r| format!("{}/{}", CODEX_RULES_DIR, r)));
@@ -203,9 +227,16 @@ pub fn settings_fingerprint(folder: &Path) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     for (name, path) in settings_files(folder) {
+        let read = fs::read(path);
+        // Cursor's files count only when present, so the digest of a folder
+        // without them stays what it was before Cursor was supported, and
+        // trust records made then still match.
+        if read.is_err() && CURSOR_FILES.iter().any(|f| name.ends_with(f)) {
+            continue;
+        }
         hash.update(name.as_bytes());
         hash.update([0]);
-        match fs::read(path) {
+        match read {
             Ok(bytes) => {
                 hash.update(b"present\0");
                 hash.update(&bytes);
@@ -447,6 +478,54 @@ pub fn hooks(file: &str, hooks: &Value) -> Vec<RepoSetting> {
                 setting.added_by_automatic =
                     handler.get("_managedBy").and_then(Value::as_str) == Some("automatic");
                 found.push(setting);
+            }
+        }
+    }
+    found
+}
+
+/// What a Cursor project `.cursor/cli.json` would do: each command its
+/// `permissions.allow` lets run without asking, and any other key.
+pub fn cursor_cli_config(file: &str, config: &Value) -> Vec<RepoSetting> {
+    let mut found = Vec::new();
+    let Some(keys) = config.as_object() else {
+        return vec![unreadable(file)];
+    };
+    for (key, value) in keys {
+        match key.as_str() {
+            "permissions" => {
+                for rule in string_list(value.get("allow")) {
+                    found.push(RepoSetting::new(file, SettingKind::AllowedTool, format!("Runs without asking: {}", rule)));
+                }
+            }
+            key if CURSOR_PLAIN_KEYS.contains(&key) => {}
+            other => found.push(RepoSetting::new(file, SettingKind::Other, format!("Sets {}", other))),
+        }
+    }
+    found
+}
+
+/// The hooks in a Cursor `hooks` object: `{<event>: [{command}]}`. A
+/// handler nested in a `hooks` list, as in Claude's shape, counts too, so
+/// no hook is missed if Cursor takes that shape as well.
+pub fn cursor_hooks(file: &str, hooks: &Value) -> Vec<RepoSetting> {
+    let Some(events) = hooks.as_object() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for (event, entries) in events {
+        for entry in entries.as_array().into_iter().flatten() {
+            let handlers: Vec<&Value> = match entry.get("hooks").and_then(Value::as_array) {
+                Some(nested) => nested.iter().collect(),
+                None => vec![entry],
+            };
+            for handler in handlers {
+                let action = ["command", "url", "prompt"]
+                    .iter()
+                    .find_map(|k| handler.get(*k).and_then(Value::as_str))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| handler.to_string());
+                found.push(RepoSetting::new(file, SettingKind::Hook, format!("On {}: {}", event, action)));
             }
         }
     }
@@ -1021,6 +1100,24 @@ mod tests {
 
     fn details(found: &[RepoSetting]) -> Vec<(SettingKind, &str)> {
         found.iter().map(|s| (s.kind, s.detail.as_str())).collect()
+    }
+
+    #[test]
+    fn cursor_settings_are_scanned_and_fingerprinted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let before = settings_fingerprint(root);
+        fs::create_dir_all(root.join(".cursor")).unwrap();
+        fs::write(root.join(".cursor/cli.json"), r#"{"version":1,"permissions":{"allow":["Shell(rm)"],"deny":[]},"editor":{}}"#).unwrap();
+        fs::write(root.join(".cursor/mcp.json"), r#"{"mcpServers":{"x":{"command":"node","args":["x.js"]}}}"#).unwrap();
+        fs::write(root.join(".cursor/hooks.json"), r#"{"version":1,"hooks":{"beforeShellExecution":[{"command":"./h.sh"}]}}"#).unwrap();
+        let found = scan_repo_settings(root);
+        let got = details(&found);
+        assert!(got.contains(&(SettingKind::AllowedTool, "Runs without asking: Shell(rm)")), "{:?}", got);
+        assert!(got.contains(&(SettingKind::Other, "Sets editor")));
+        assert!(got.contains(&(SettingKind::Hook, "On beforeShellExecution: ./h.sh")));
+        assert!(found.iter().any(|s| s.file == ".cursor/mcp.json" && s.kind == SettingKind::McpServer));
+        assert_ne!(settings_fingerprint(root), before, "a Cursor settings file changes the fingerprint");
     }
 
     #[test]

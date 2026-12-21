@@ -88,6 +88,8 @@ pub fn run_launch_spec(
     mcp_servers: &[String],
     run_id: &str,
 ) -> Result<LaunchSpec, String> {
+    // A record edited by hand could name an agent the form refuses.
+    record::refuse_orchestrator_agent(kind)?;
     // A saved policy never holds Allow all; a record edited by hand could.
     if mode == PermissionMode::AllowAll {
         return Err("The orchestrator's mode is Allow all, which orchestrators never run in. Change it in its settings.".into());
