@@ -15,13 +15,33 @@ pub struct Refusal {
     pub message: String,
 }
 
+/// The rule that caps how many of an orchestrator's sessions may work at
+/// once. Its refusal is a wait for a free slot, never a question for the
+/// user.
+pub const LIVE_WORKERS_RULE: &str = "limits.max_live_workers";
+
 impl Refusal {
     fn new(rule: &'static str, message: impl Into<String>) -> Self {
         Self { rule, message: message.into() }
     }
 
+    /// Whether this refusal only waits for one of the orchestrator's own
+    /// sessions to free a slot. The user is not asked about it: the router
+    /// wakes the orchestrator when one of its sessions ends a turn, and it
+    /// tries again then.
+    pub fn waits_for_slot(&self) -> bool {
+        self.rule == LIVE_WORKERS_RULE
+    }
+
     /// The text a tool returns: the rule, the reason and what to do instead.
     pub fn tool_text(&self) -> String {
+        if self.waits_for_slot() {
+            return format!(
+                "Refused by policy rule `{}`: {} This is a wait, not a question for the user, so do not escalate it. \
+                 Automatic wakes you when one of your sessions ends a turn or ends. Try again then.",
+                self.rule, self.message
+            );
+        }
         format!(
             "Refused by policy rule `{}`: {} If the user should decide, call orch_escalate.",
             self.rule, self.message
@@ -223,7 +243,7 @@ pub fn check_live_workers(policy: &Policy, load: StartLoad) -> Result<(), Refusa
     if !load.unit_live && load.live_workers >= max {
         let holders = if load.holders.is_empty() { String::new() } else { format!(": {}", load.holders.join(", ")) };
         return Err(Refusal::new(
-            "limits.max_live_workers",
+            LIVE_WORKERS_RULE,
             format!("Its sessions hold {}/{} slots{}. Idle sessions hold none.", load.live_workers, max, holders),
         ));
     }
@@ -423,7 +443,11 @@ mod tests {
             refusal.message,
             "Its sessions hold 4/4 slots: fc80a149 [VEL-674] working, 1b2c3d4e waiting on a question. Idle sessions hold none."
         );
-        assert!(refusal.tool_text().contains("orch_escalate"));
+        assert!(refusal.waits_for_slot());
+        let text = refusal.tool_text();
+        assert!(!text.contains("orch_escalate") && text.contains("do not escalate") && text.contains("Try again"), "{}", text);
+        let other = check_start(&preset(Preset::Triage), "q", IDLE).unwrap_err();
+        assert!(!other.waits_for_slot() && other.tool_text().contains("call orch_escalate"), "other refusals may still ask the user");
         let joins_a_live_unit = StartLoad { live_workers: 4, unit_live: true, ..IDLE };
         assert!(check_start(&policy, "q", joins_a_live_unit).is_ok(), "a review of live work takes no new slot");
     }

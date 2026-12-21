@@ -85,6 +85,8 @@ pub struct Toolbox {
     message_sink: MessageSink,
     /// Hears each run that asks to end, for the router.
     end_run_sink: EndRunSink,
+    /// Hears each orchestrator that waits for a free slot, for the router.
+    slot_wait_sink: SlotWaitSink,
     pause_locks: PauseLocks,
     /// Calls that timed out and still run, by orchestrator id and tool.
     /// See [`OrchestratorMcp::limited`].
@@ -114,6 +116,10 @@ pub type MessageSink = Arc<dyn Fn(PeerMessage) + Send + Sync>;
 
 /// Hears a run that asked to end with `orch_end_run`, for the router.
 pub type EndRunSink = Arc<dyn Fn(Grant) + Send + Sync>;
+
+/// Hears an orchestrator, by id, that was refused because every slot is in
+/// use, so the router wakes it when one of its own sessions frees one.
+pub type SlotWaitSink = Arc<dyn Fn(String) + Send + Sync>;
 
 /// The unit of work `worker` counts in for `orchestrator_id`'s
 /// `max_live_workers`, named by an id. A review shares its author's unit
@@ -473,6 +479,7 @@ impl Toolbox {
         stage_sink: StageSink,
         message_sink: MessageSink,
         end_run_sink: EndRunSink,
+        slot_wait_sink: SlotWaitSink,
     ) -> Self {
         let engine = Arc::new(Engine::new(Arc::clone(&control), records.clone(), ledgers.clone(), work, Arc::clone(&on_change)));
         Self {
@@ -486,6 +493,7 @@ impl Toolbox {
             stage_sink,
             message_sink,
             end_run_sink,
+            slot_wait_sink,
             pause_locks: PauseLocks::default(),
             timed_out: Default::default(),
         }
@@ -1129,11 +1137,22 @@ impl Toolbox {
         // The whole refusal, on one line, so the ledger and the Activity
         // tab say why, such as which sessions hold the slots.
         let outcome = format!("refused by {}: {}", refusal.rule, work_list::plain_line(&refusal.message));
+        // A full slot limit is a wait, not a question: it is logged, but
+        // the user is not asked, and an item an older build left is
+        // cleared. The router wakes the orchestrator when a slot frees.
+        let waits = refusal.waits_for_slot();
         let logged = self.decide(&scope.orchestrator.id, tool, target, reason, &outcome, |l| {
-            l.upsert_approval(&key, &summary, Some(reason), None, &[], &now);
+            if waits {
+                l.resolve_approval(&key);
+            } else {
+                l.upsert_approval(&key, &summary, Some(reason), None, &[], &now);
+            }
         });
         if let Err(e) = logged {
             eprintln!("[automatic] could not log an orchestrator refusal: {}", e);
+        }
+        if waits {
+            (self.slot_wait_sink)(scope.orchestrator.id.clone());
         }
         text
     }
@@ -3402,6 +3421,8 @@ pub(crate) mod tests {
         pub messages: Arc<Mutex<Vec<PeerMessage>>>,
         /// Runs that asked to end, passed on for the router.
         pub end_runs: Arc<Mutex<Vec<Grant>>>,
+        /// Orchestrators that wait for a free slot, passed on for the router.
+        pub slot_waits: Arc<Mutex<Vec<String>>>,
     }
 
     pub fn fixture_with(control: FakeControl, preset: Preset) -> Fixture {
@@ -3435,9 +3456,23 @@ pub(crate) mod tests {
         let end_runs: Arc<Mutex<Vec<Grant>>> = Arc::default();
         let ended = Arc::clone(&end_runs);
         let end_sink: EndRunSink = Arc::new(move |g| ended.lock().unwrap().push(g));
-        let toolbox = Arc::new(Toolbox::new(control.clone(), records.clone(), ledgers.clone(), work, clock, Arc::new(|_: &str| {}), Arc::new(|_| {}), sink, end_sink));
+        let slot_waits: Arc<Mutex<Vec<String>>> = Arc::default();
+        let waiting = Arc::clone(&slot_waits);
+        let slot_sink: SlotWaitSink = Arc::new(move |id| waiting.lock().unwrap().push(id));
+        let toolbox = Arc::new(Toolbox::new(
+            control.clone(),
+            records.clone(),
+            ledgers.clone(),
+            work,
+            clock,
+            Arc::new(|_: &str| {}),
+            Arc::new(|_| {}),
+            sink,
+            end_sink,
+            slot_sink,
+        ));
         let grant = Grant { orchestrator_id: ORCH.into(), run_id: "run-1".into() };
-        Fixture { _dir: dir, control, records, ledgers, toolbox, grant, messages, end_runs }
+        Fixture { _dir: dir, control, records, ledgers, toolbox, grant, messages, end_runs, slot_waits }
     }
 
     fn fixture(preset: Preset) -> Fixture {
@@ -3664,7 +3699,24 @@ pub(crate) mod tests {
             f.toolbox.start_session(&f.grant, start_params(Some(&format!("T-{}", n)))).await.unwrap();
         }
         let err = f.toolbox.start_session(&f.grant, start_params(Some("T-9"))).await.unwrap_err();
-        assert!(err.contains("limits.max_live_workers"), "{}", err);
+        assert!(err.contains("limits.max_live_workers") && err.contains("do not escalate"), "{}", err);
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        assert!(ledger.approvals.is_empty(), "a full slot limit is not put to the user: {:?}", ledger.approvals);
+        assert!(ledger.decisions.last().unwrap().outcome.starts_with("refused by limits.max_live_workers"), "it is still logged");
+        assert_eq!(*f.slot_waits.lock().unwrap(), vec![ORCH.to_string()], "the router hears it waits for a slot");
+    }
+
+    #[tokio::test]
+    async fn a_slot_refusal_clears_an_item_an_older_build_left() {
+        let f = at_the_worker_limit();
+        f.ledgers
+            .update(ORCH, |l| {
+                l.upsert_approval("policy: limits.max_live_workers", "The orchestrator could not start a session", None, None, &[], "t0");
+                Ok(())
+            })
+            .unwrap();
+        f.toolbox.start_session(&f.grant, start_params(None)).await.unwrap_err();
+        assert!(f.ledgers.read(ORCH).unwrap().approvals.is_empty());
     }
 
     #[tokio::test]
