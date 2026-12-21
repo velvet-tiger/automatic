@@ -656,10 +656,29 @@ function replying(text: string): SessionView {
   return { ...EMPTY_SESSION, entries: [{ kind: "user", text: "Ship it", attachments: [] }, { kind: "assistant", text }] };
 }
 
+/** A finished session with two replies, `first` and then `last`. */
+function twoReplies(first: string, last: string): SessionView {
+  return {
+    ...EMPTY_SESSION,
+    entries: [
+      { kind: "user", text: "Fix it", attachments: [] },
+      { kind: "assistant", text: first },
+      { kind: "user", text: "Now ship it", attachments: [] },
+      { kind: "assistant", text: last },
+    ],
+  };
+}
+
+/** Closes the Next Step bar, so the newest reply's git card gets its buttons. */
+async function hideBar() {
+  fireEvent.click(await screen.findByRole("button", { name: "Hide until the next reply" }));
+}
+
 describe("git cards in the chat", () => {
   it("shows an automatic-git block as the session's buttons, with the step first, and pushes from the card", async () => {
     await backend(true, { git_push: { kind: "pushed", remote: "origin", target: "session/s1", setUpstream: true } });
     renderPanel(undefined, undefined, replying("Push the branch when ready.\n\n```automatic-git\npush\n```"));
+    await hideBar();
     const card = await screen.findByRole("group", { name: "Git: Push this branch" });
     const push = await within(card).findByRole("button", { name: "Push" });
     await waitFor(() => expect(push).toBeEnabled());
@@ -677,6 +696,7 @@ describe("git cards in the chat", () => {
     await backend(true);
     const onSend = vi.fn(() => Promise.resolve(true));
     renderPanel(onSend, undefined, replying("Ready to commit.\n\n```automatic-git\ncommit\n```"));
+    await hideBar();
     const card = await screen.findByRole("group", { name: "Git: Commit the session's changes" });
     const commit = within(card).getByRole("button", { name: "Commit" });
     expect(commit.className).toContain("bg-brand");
@@ -696,6 +716,7 @@ describe("git cards in the chat", () => {
     });
     const onSend = vi.fn(() => Promise.resolve(true));
     renderPanel(onSend, undefined, replying("Merge it.\n\n```automatic-git\nmerge\n```"));
+    await hideBar();
     const card = await screen.findByRole("group", { name: "Git: Merge this branch into the main branch" });
     // On once the preview and the last next step are read, though the merge itself is refused.
     const open = await within(card).findByRole("button", { name: "Merge to main…" });
@@ -717,6 +738,7 @@ describe("git cards in the chat", () => {
     await backend(true);
     const onSend = vi.fn(() => Promise.resolve(true));
     renderPanel(onSend, undefined, replying("Ready to commit.\n\n```automatic-git\ncommit\n```"));
+    await hideBar();
     const card = await screen.findByRole("group", { name: "Git: Commit the session's changes" });
     const manual = within(card).getByRole("button", { name: "Commit manually…" });
     await waitFor(() => expect(manual).toBeEnabled());
@@ -738,6 +760,7 @@ describe("git cards in the chat", () => {
   it("turns a bash push of the session's branch into a Push card that shows the command", async () => {
     await backend(true);
     renderPanel(undefined, undefined, replying("Then push:\n\n```bash\ngit push -u origin session/s1\n```"));
+    await hideBar();
     const card = await screen.findByRole("group", { name: "Git: Push this branch" });
     expect(card.textContent).toContain("git push -u origin session/s1");
     expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
@@ -752,6 +775,32 @@ describe("git cards in the chat", () => {
     resetInvokeMock();
     await backend(false);
     renderPanel(undefined, undefined, replying("```bash\ngit push origin session/s1\n```"));
+    expect(await screen.findByRole("button", { name: "Copy" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /^Git:/ })).toBeNull();
+  });
+  it("shows the newest card as a line of text while the Next Step bar shows, and as buttons once the bar is closed", async () => {
+    await backend(true);
+    renderPanel(undefined, undefined, replying("Ready to commit.\n\n```automatic-git\ncommit\n```"));
+    expect(await screen.findByText("Git step: commit the session's changes.")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /^Git:/ })).toBeNull();
+    await hideBar();
+    expect(await screen.findByRole("group", { name: "Git: Commit the session's changes" })).toBeInTheDocument();
+    expect(screen.queryByText("Git step: commit the session's changes.")).toBeNull();
+  });
+
+  it("shows a card in an earlier reply as a line of text, and keeps the newest reply's card", async () => {
+    await backend(true);
+    renderPanel(undefined, undefined, twoReplies("Ready to commit.\n\n```automatic-git\ncommit\n```", "Merge it.\n\n```automatic-git\nmerge\n```"));
+    await hideBar();
+    expect(await screen.findByRole("group", { name: "Git: Merge this branch into the main branch" })).toBeInTheDocument();
+    expect(screen.getByText("Git step: commit the session's changes.")).toBeInTheDocument();
+    expect(screen.getAllByRole("group", { name: /^Git:/ })).toHaveLength(1);
+  });
+
+  it("keeps a code block for a push of the session's branch in an earlier reply", async () => {
+    await backend(true);
+    renderPanel(undefined, undefined, twoReplies("Then push:\n\n```bash\ngit push -u origin session/s1\n```", "Done."));
+    await hideBar();
     expect(await screen.findByRole("button", { name: "Copy" })).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: /^Git:/ })).toBeNull();
   });

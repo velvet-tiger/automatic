@@ -17,26 +17,36 @@ const TASK_TEXT: Record<GitTask, string> = {
 /**
  * Draws a fenced block in an agent's reply as a git card while the
  * session's direct git actions are on (the Git plugin). Use it as the
- * chat's `renderCodeBlock`. It is a plain function, so it is stable and
- * never re-renders the transcript.
+ * chat's `renderCodeBlock` for the one reply whose card keeps its buttons.
+ * It is a plain function, so it is stable and never re-renders the
+ * transcript.
  */
 export const renderSessionCodeBlock: CodeBlockRenderer = ({ lang, code }, fallback) => (
-  <SessionCodeBlock lang={lang} code={code} fallback={fallback} />
+  <SessionCodeBlock lang={lang} code={code} fallback={fallback} live />
 );
 
 /**
- * An `automatic-git` block becomes a card for its step. With no direct
- * git actions (the plugin is off, or the view has none) it becomes a
- * one-line note, so the marker never shows as code. A shell block that is
- * exactly a push of the session's own branch also becomes a Push card.
- * Every other block, and a push block while the status is read, keeps
- * `fallback`.
+ * Draws a git card block as a one-line note, for every other reply. The
+ * Next Step bar and the rail carry the live buttons, so an older card
+ * would repeat them and act on git state that has since changed.
  */
-export function SessionCodeBlock({ lang, code, fallback }: { lang: string; code: string; fallback: ReactNode }) {
+export const renderPastSessionCodeBlock: CodeBlockRenderer = ({ lang, code }, fallback) => (
+  <SessionCodeBlock lang={lang} code={code} fallback={fallback} live={false} />
+);
+
+/**
+ * An `automatic-git` block becomes a card for its step. It becomes a
+ * one-line note instead when `live` is false, or with no direct git
+ * actions (the plugin is off, or the view has none), so the marker never
+ * shows as code. When `live`, a shell block that is exactly a push of the
+ * session's own branch also becomes a Push card. Every other block, and a
+ * push block while the status is read, keeps `fallback`.
+ */
+export function SessionCodeBlock({ lang, code, fallback, live }: { lang: string; code: string; fallback: ReactNode; live: boolean }) {
   const git = useOptionalSessionGit();
   const task = gitTaskMarker(lang, code);
-  if (task !== null) return git === null ? <GitTaskNote task={task} /> : <GitTaskCard git={git} task={task} command={null} />;
-  if (git === null || git.status === null || !isRunnableShellLang(lang)) return fallback;
+  if (task !== null) return git === null || !live ? <GitTaskNote task={task} /> : <GitTaskCard git={git} task={task} command={null} />;
+  if (!live || git === null || git.status === null || !isRunnableShellLang(lang)) return fallback;
   const block = shellBlockCommand(lang, code);
   if (block.kind !== "line") return fallback;
   const push = parsePushCommand(block.command);
