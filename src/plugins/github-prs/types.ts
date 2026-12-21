@@ -127,6 +127,8 @@ export interface PullDetail {
   headRef: string;
   baseRef: string;
   headRefOid: string;
+  /** The head branch is in another repository, such as a fork, so a push to `origin` cannot update it. */
+  isCrossRepository: boolean;
   labels: Label[];
   viewerCanUpdate: boolean;
   viewerDidAuthor: boolean;
@@ -178,8 +180,14 @@ export const submitReview = (repo: string, number: number, event: ReviewEvent, b
 export const mergePull = (repo: string, number: number, method: MergeMethod, headOid: string) =>
   invoke<MergeOutcome>("github_merge_pull", { ...splitRepo(repo), number, method, headOid });
 
-/** A worktree holding the pull request's head, for an agent to review. */
-export const createReviewWorktree = (tag: ProjectTag, pull: PullDetail) =>
+/**
+ * Why an agent works on a pull request: to review it, or to fix its
+ * conflicts with the base branch. Each has its own worktree, branch and refs.
+ */
+export type PullPurpose = "review" | "fix";
+
+/** A worktree holding the pull request's head, for an agent to review it or fix its conflicts. */
+export const createReviewWorktree = (tag: ProjectTag, pull: PullDetail, purpose: PullPurpose) =>
   invoke<SessionWorktree>("agent_session_create_review_worktree", {
     project: tag.key,
     repository: tag.repository,
@@ -187,4 +195,5 @@ export const createReviewWorktree = (tag: ProjectTag, pull: PullDetail) =>
     number: pull.number,
     headOid: pull.headRefOid,
     baseRef: pull.baseRef,
+    purpose,
   });

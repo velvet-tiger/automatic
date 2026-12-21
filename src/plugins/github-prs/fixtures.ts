@@ -76,6 +76,7 @@ export function detail(number: number, title: string): PullDetail {
     headRef: "feature",
     baseRef: "main",
     headRefOid: String(number).repeat(40).slice(0, 40),
+    isCrossRepository: false,
     labels: [],
     viewerCanUpdate: true,
     viewerDidAuthor: false,

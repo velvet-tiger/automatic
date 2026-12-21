@@ -4,8 +4,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { loadSessionDefaults, resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
 import { AgentSessionsProvider } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
 import { saveMode, savedMode } from "../../lib/agentSessions";
-import { useReviewWithAgent } from "./useReviewWithAgent";
-import { resetReviewStoreForTests, reviewKey } from "./reviewStore";
+import { fixMode, useReviewWithAgent } from "./useReviewWithAgent";
+import { fixKey, resetReviewStoreForTests, reviewKey } from "./reviewStore";
 import { detail, TAG } from "./fixtures";
 import { agentSetup } from "../../test/agentSetup";
 
@@ -23,6 +23,18 @@ function Harness({ label = "" }: { label?: string }) {
       <button onClick={() => void agent.trustAndStart()}>trust</button>
       {agent.review && <p>needs trust</p>}
       {agent.error && <p>{agent.error}</p>}
+    </div>
+  );
+}
+
+/** Fix with agent for pull request 1, which has conflicts. */
+function FixHarness() {
+  const fixer = useReviewWithAgent(fixKey("acme/web", 1), vi.fn(), "fix");
+  const pull = { ...detail(1, "First change"), mergeable: "CONFLICTING" as const, headRef: "feature/login" };
+  return (
+    <div>
+      <button onClick={() => void fixer.reviewWithAgent(pull, TAG)}>fix first</button>
+      {fixer.error && <p>{fixer.error}</p>}
     </div>
   );
 }
@@ -181,5 +193,52 @@ describe("useReviewWithAgent", () => {
     await waitFor(() => expect(invokeMock.mock.calls.some(([cmd]) => cmd === "agent_session_start")).toBe(true));
     const start = invokeMock.mock.calls.find(([cmd]) => cmd === "agent_session_start")![1] as Record<string, unknown>;
     expect(start.plan).toBeNull();
+  });
+});
+
+describe("Fix with agent", () => {
+  it("makes a fix worktree and starts a session that may change files, with the fix prompt", async () => {
+    saveMode(TAG.key, "plan");
+    mockInvoke({
+      agent_session_create_review_worktree: {
+        folder: "/w/fix-pr-1",
+        branch: "fix/pr-1",
+        warnings: [],
+        trust: { ...untrusted, folder: "/w/fix-pr-1", trusted: true },
+      },
+      agent_session_list_agents: [agentSetup({ label: "Claude" })],
+      agent_session_models: [],
+      agent_session_start: "session-1",
+      agent_session_prompt: "sent",
+      agent_session_list: [],
+      agent_session_transcript: [],
+    });
+    render(
+      <AgentSessionsProvider active={false}>
+        <FixHarness />
+      </AgentSessionsProvider>,
+    );
+    fireEvent.click(screen.getByText("fix first"));
+    await waitFor(() => expect(invokeMock.mock.calls.some(([cmd]) => cmd === "agent_session_prompt")).toBe(true));
+
+    const made = invokeMock.mock.calls.find(([cmd]) => cmd === "agent_session_create_review_worktree")![1] as Record<string, unknown>;
+    expect(made.purpose).toBe("fix");
+    const start = invokeMock.mock.calls.find(([cmd]) => cmd === "agent_session_start")![1] as Record<string, unknown>;
+    // A Plan last pick gives way to Ask: Plan cannot resolve conflicts.
+    expect(start.permissionMode).toBe("ask");
+    expect(start.worktree).toEqual({ folder: "/w/fix-pr-1", branch: "fix/pr-1" });
+    expect(start.title).toBe("Fix conflicts #1: First change");
+    expect(start.externalRef).toBe("acme/web#1");
+    const prompt = invokeMock.mock.calls.find(([cmd]) => cmd === "agent_session_prompt")![1] as { text: string };
+    expect(prompt.text).toContain("git merge refs/automatic/fix/pr-1/base");
+    expect(prompt.text).toContain("git push origin HEAD:refs/heads/feature/login");
+  });
+
+  it("starts a fix only in a mode that asks before running commands", () => {
+    expect(fixMode("plan")).toBe("ask");
+    expect(fixMode("allowAll")).toBe("ask");
+    expect(fixMode("auto")).toBe("ask");
+    expect(fixMode("ask")).toBe("ask");
+    expect(fixMode("acceptEdits")).toBe("acceptEdits");
   });
 });

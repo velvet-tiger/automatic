@@ -671,14 +671,14 @@ describe("scoped lists", () => {
       expect(screen.getAllByText("Agent review")).toHaveLength(1);
 
       fireEvent.click(screen.getByText("First change"));
-      const section = await screen.findByRole("region", { name: "Agent reviews" });
+      const section = await screen.findByRole("region", { name: "Agent sessions" });
       expect(section).toHaveTextContent("Review #1: First change");
       fireEvent.click(within(section).getByRole("button", { name: "Open" }));
       await waitFor(() => expect(onOpenSession).toHaveBeenCalledWith(TAG.key));
 
       fireEvent.click(screen.getAllByText("Second change")[0]!);
       await screen.findByRole("heading", { name: "Second change" });
-      expect(screen.queryByRole("region", { name: "Agent reviews" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Agent sessions" })).not.toBeInTheDocument();
     } finally {
       resetAgentSessionsEnabledForTests();
     }
@@ -852,6 +852,66 @@ describe("Review with agent", () => {
       expect(screen.queryByText("Trust this folder?")).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Trust and start" })).not.toBeInTheDocument();
       await waitFor(() => expect(reviewRunCountForTests()).toBe(0));
+    } finally {
+      resetAgentSessionsEnabledForTests();
+    }
+  });
+});
+
+describe("Merge with conflicts", () => {
+  function mockConflict(overrides: Partial<ReturnType<typeof detail>> = {}) {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      read_settings: { agent_sessions_enabled: true },
+      github_inbox: inbox(summary(1, "First change")),
+      github_pull_detail: { ...detail(1, "First change"), mergeable: "CONFLICTING", ...overrides },
+      github_pull_files: { files: [], truncated: false },
+      agent_session_list: [],
+      agent_session_transcript: [],
+    });
+  }
+
+  async function openFirst() {
+    fireEvent.click((await screen.findAllByText("First change"))[0]!);
+    await screen.findByRole("heading", { name: "First change" });
+  }
+
+  it("turns Merge off and offers Fix with agent", async () => {
+    mockConflict();
+    await act(() => loadAgentSessionsEnabled());
+    try {
+      renderPage();
+      await openFirst();
+      expect(await screen.findByRole("button", { name: /^Merge$/ })).toBeDisabled();
+      const fix = screen.getByRole("button", { name: /Fix with agent/ });
+      expect(fix).toBeEnabled();
+      expect(fix).toHaveAttribute("title", expect.stringContaining("merges main into this branch"));
+    } finally {
+      resetAgentSessionsEnabledForTests();
+    }
+  });
+
+  it("offers no Fix with agent for a branch in a fork", async () => {
+    mockConflict({ isCrossRepository: true });
+    await act(() => loadAgentSessionsEnabled());
+    try {
+      renderPage();
+      await openFirst();
+      expect(await screen.findByRole("button", { name: /^Merge$/ })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: /Fix with agent/ })).not.toBeInTheDocument();
+    } finally {
+      resetAgentSessionsEnabledForTests();
+    }
+  });
+
+  it("keeps Merge on and shows no Fix with agent without conflicts", async () => {
+    mockConflict({ mergeable: "MERGEABLE" });
+    await act(() => loadAgentSessionsEnabled());
+    try {
+      renderPage();
+      await openFirst();
+      expect(await screen.findByRole("button", { name: /^Merge$/ })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: /Fix with agent/ })).not.toBeInTheDocument();
     } finally {
       resetAgentSessionsEnabledForTests();
     }
