@@ -50,7 +50,9 @@ const transcript: SavedEvent[] = [
 const model = (id: string, label: string, efforts: string[], isDefault = false): ModelOption => ({
   id,
   label,
+  group: null,
   efforts,
+  effortKind: "effort",
   isDefault,
   defaultEffort: null,
 });

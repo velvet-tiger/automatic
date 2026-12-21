@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Model Picker: Design Mockup</title>
+  <!--
+    Static design mockup for the agent session model picker. Not loaded by
+    the app. Open the file in a browser.
+
+    The model lists are the real ones each CLI returned on 2026-12-22:
+    Claude Code 2.1.332 (initialize), Codex (model/list), Cursor (ACP
+    session/new, 60 models).
+
+    Decisions this mockup shows (2026-12-22):
+    - Every model shows its version. Claude's come from its initialize reply.
+      Cursor's names and efforts come from its cursor/list_available_models.
+    - The main column holds pinned models. Automatic keeps the pins, per
+      agent. Cursor's CLI does not say which models are on in the Cursor app.
+    - "All models ›" opens a second column with every model, grouped. Claude
+      groups by family, Codex by line, Cursor by provider from the id prefix.
+      An unknown prefix goes under "Other".
+    - The pin button on a row adds or removes it from the main column.
+    - Starting pins: Claude's 4 aliases; Codex's newest model per line;
+      Cursor's Auto, its CLI default and the first model of each big provider.
+    - Search covers every model and shows a flat list with the group name.
+    - Effort stays on the far right and lists what the chosen model accepts.
+      Cursor reports efforts per model once Automatic sends
+      clientCapabilities._meta.parameterizedModelPicker in ACP initialize.
+    - A bar under the lists makes the current choice Automatic's default for
+      the agent (Settings > Workspace > New session defaults), or resets it.
+  -->
+  <style>
+    :root {
+      --brand: #6366f1;
+      --bg-page: #0c0c0e;
+      --bg-base: #232328;
+      --bg-sidebar: #18181b;
+      --bg-input: #2e2e34;
+      --surface-hover: #3a3a42;
+      --border: rgba(63,63,70,.55);
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --faint: #71717a;
+      --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    body.light {
+      --bg-page: #f4f4f5;
+      --bg-base: #ffffff;
+      --bg-sidebar: #f4f4f5;
+      --bg-input: #ffffff;
+      --surface-hover: #f4f4f5;
+      --border: rgba(212,212,216,.9);
+      --text: #18181b;
+      --muted: #52525b;
+      --faint: #a1a1aa;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: var(--bg-page); color: var(--text); font-family: var(--font); }
+    body { display: flex; flex-direction: column; padding: 24px; gap: 16px; min-height: 100vh; }
+    button, input { font-family: inherit; }
+
+    .banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+      padding: 12px 16px; border-radius: 10px; background: var(--bg-base); border: 1px solid var(--border);
+    }
+    .banner h1 { margin: 0; font-size: 14px; font-weight: 600; }
+    .banner p { margin: 4px 0 0; font-size: 12px; color: var(--muted); max-width: 760px; }
+    .toggle { display: inline-flex; padding: 3px; border-radius: 8px; background: var(--bg-sidebar); border: 1px solid var(--border); }
+    .toggle button { border: 0; background: transparent; color: var(--muted); font-size: 12px; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+    .toggle button.active { background: var(--bg-input); color: var(--text); }
+
+    .stage { position: relative; min-height: 520px; padding: 16px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg-base); }
+
+    /* The footer trigger, as in the session composer. */
+    .trigger {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px;
+      font-size: 12px; color: var(--muted); background: var(--surface-hover); border: 0; cursor: pointer;
+    }
+    .trigger .effort { opacity: .6; }
+
+    /* The panel. */
+    .panel {
+      position: absolute; left: 16px; top: 56px; display: flex; flex-direction: column;
+      border-radius: 10px; background: var(--bg-input); border: 1px solid var(--border);
+      box-shadow: 0 10px 30px rgba(0,0,0,.25); overflow: hidden; font-size: 12px;
+    }
+    .columns { display: flex; max-height: 360px; min-height: 0; }
+    /* width 0 + min-width 100%: the lists set the panel's width, and the bar wraps inside it. */
+    .bar { width: 0; min-width: 100%; flex-wrap: wrap; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border); background: var(--bg-sidebar); }
+    .bar-text { flex: 1 1 160px; min-width: 0; color: var(--muted); font-size: 11.5px; }
+    .bar-btn { border: 1px solid var(--border); background: var(--bg-input); color: var(--text); border-radius: 6px; padding: 4px 10px; font-size: 11.5px; cursor: pointer; white-space: nowrap; }
+    .bar-btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+    .rail { width: 44px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; border-right: 1px solid var(--border); }
+    .rail button {
+      position: relative; width: 32px; height: 32px; border: 0; border-radius: 6px; background: transparent;
+      color: var(--text); opacity: .55; cursor: pointer; font-size: 15px;
+    }
+    .rail button:hover { background: var(--surface-hover); opacity: 1; }
+    .rail button.on { opacity: 1; }
+    .rail button.on::after { content: ""; position: absolute; right: -6px; top: 6px; bottom: 6px; width: 2px; border-radius: 2px; background: var(--brand); }
+
+    .col { display: flex; flex-direction: column; min-width: 0; }
+    .col.models { width: 290px; }
+    .col.more { width: 230px; border-left: 1px solid var(--border); }
+    .col.efforts { width: 176px; border-left: 1px solid var(--border); }
+    .search { margin: 8px 12px 4px; padding-bottom: 6px; display: flex; gap: 8px; align-items: center; border-bottom: 1px solid var(--border); color: var(--muted); }
+    .search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 12px; }
+    .head { display: flex; justify-content: space-between; gap: 8px; padding: 10px 12px 6px; color: var(--muted); font-size: 11px; }
+    .head span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .list { flex: 1; overflow-y: auto; padding: 0 6px 6px; }
+    .sep { height: 1px; margin: 4px 8px; background: var(--border); }
+
+    .row {
+      display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px;
+      background: transparent; color: var(--muted); text-align: left; font-size: 12px; cursor: pointer;
+    }
+    .row:hover, .row.open { background: var(--surface-hover); color: var(--text); }
+    .row.sel { color: var(--text); }
+    .row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row .sub { color: var(--faint); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 110px; }
+    .row .check { color: var(--brand); }
+    .row .chev { color: var(--faint); }
+    .row .icon { width: 13px; text-align: center; flex-shrink: 0; font-size: 11px; }
+    kbd { border-radius: 4px; background: var(--bg-sidebar); padding: 1px 4px; font-family: var(--font); font-size: 10px; color: var(--muted); }
+    .empty { padding: 6px 8px; color: var(--muted); }
+
+    .group-head { padding: 8px 8px 4px; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); }
+    .pin { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border: 0; border-radius: 4px;
+      background: transparent; color: var(--faint); cursor: pointer; opacity: 0; flex-shrink: 0; }
+    .row:hover .pin, .col.more .pin.on { opacity: 1; }
+    .row .note { display: block; color: var(--faint); font-size: 10.5px; margin-top: 1px; }
+    .pin.on { color: var(--brand); }
+    .pin:hover { background: var(--bg-sidebar); color: var(--text); }
+    .col.more { width: 260px; }
+    .notes { font-size: 12px; color: var(--muted); line-height: 1.6; max-width: 900px; }
+    .notes b { color: var(--text); font-weight: 500; }
+  </style>
+</head>
+<body>
+  <div class="banner">
+    <div>
+      <h1>Model picker: versions, pins and an All models column</h1>
+      <p>Click the trigger to open the panel. Switch agents in the left rail. Pin models to keep them in the main list. "All models ›" opens every model. Type in the search box to search every model.</p>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap">
+      <div class="toggle" id="theme">
+        <button data-v="light" class="active">Light</button>
+        <button data-v="dark">Dark</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="stage">
+    <button class="trigger" id="trigger"></button>
+    <div class="panel" id="panel"></div>
+  </div>
+
+  <div class="notes">
+    <p><b>Main column.</b> Default names the model and effort a new session uses, and where that setting comes from. Below it are your pinned models, numbered ⌘1 to ⌘9. Hover a row and click its pin to unpin it.</p>
+    <p><b>All models.</b> Opens a second column with every model, grouped. Click a pin there to add the model to the main column. A chosen model that is not pinned shows its name on the "All models" row.</p>
+    <p><b>Effort.</b> The right column lists the efforts the chosen model accepts, and its default. For Cursor these come from Cursor for each model: Opus 5.5 goes up to Max, GPT models may offer None, older Claude models offer only Thinking on or off, and Composer has none, so the column hides.</p>
+    <p><b>Make default.</b> When the choice differs from the default, the bar under the lists offers to make it the default for new sessions with this agent. It saves Automatic's setting (Settings › Workspace › New session defaults), never the agent's own files. "Reset" goes back to the agent's own default.</p>
+    <p><b>Search.</b> Typing closes the second column and shows one flat list of every match, with its group in grey.</p>
+    <p><b>Starting pins.</b> Claude: its 4 aliases. Codex: the newest model of each line. Cursor: Auto, its CLI default, and the first model of Claude, GPT, Gemini, Grok and Composer in Cursor's order. Your changes replace them.</p>
+  </div>
+
+<script>
+const ICON = { claude: "✳", codex: "◎", cursor: "⬢" };
+
+// ── Cursor: the real cursor/list_available_models reply, 2026-12-22 ──────
+// [id, name, effortOptionId?, defaultEffort?, efforts?]
+const CURSOR_LIST = [["default","Auto"],["grok-4.7","Grok 4.7","reasoning_effort","high",["low","medium","high","xhigh"]],["grok-4.6","Grok 4.6","effort","high",["low","medium","high","xhigh"]],["composer-2.5","Composer 2.5"],["claude-opus-5-6","Claude Opus 5.6","reasoning_effort","high",["low","medium","high","xhigh","max"]],["claude-opus-5-5","Claude Opus 5.5","effort","medium",["low","medium","high","xhigh","max"]],["claude-opus-5","Claude Opus 5","thinking","true",["false","true"]],["claude-opus-4-8","Claude Opus 4.8","thinking","true",["false","true"]],["gemini-4-neon","Gemini Neon","reasoning_effort","high",["low","medium","high","xhigh"]],["gpt-6.2-sol","GPT-6.2 Sol","reasoning","high",["low","medium","high","xhigh","max"]],["gpt-6.1-sol","GPT-6.1 Sol","reasoning","medium",["low","medium","high","xhigh","max"]],["gpt-6-sol","GPT-6 Sol","reasoning","medium",["none","low","medium","high","xhigh","max"]],["gemini-4-carbon","Gemini Carbon","reasoning_effort","medium",["low","medium","high"]],["gemini-helium","Gemini Helium","reasoning_effort","high",["minimal","low","medium","high","xhigh"]],["gemini-4-hydrogen","Gemini Hydrogen","reasoning_effort","high",["low","medium","high","xhigh"]],["gemini-4-argon","Gemini Argon","reasoning_effort","medium",["low","medium","high"]],["gpt-5.6-sol","GPT-5.6 Sol","reasoning","medium",["none","low","medium","high","xhigh","max"]],["gpt-5.5","GPT-5.5","reasoning","medium",["none","low","medium","high","extra-high"]],["claude-fable-5-2","Claude Fable 5.2","effort","high",["low","medium","high","xhigh","max"]],["gpt-6.3-astra","GPT-6.3 Astra","reasoning","high",["low","medium","high","xhigh","max"]],["gpt-6.2-astra","GPT-6.2 Astra","reasoning","high",["low","medium","high","xhigh","max"]],["gpt-6-astra","GPT-6 Astra","reasoning","medium",["low","medium","high","xhigh","max"]],["claude-fable-5-1","Claude Fable 5.1","thinking","true",["false","true"]],["claude-fable-5","Claude Fable 5","thinking","true",["false","true"]],["grok-4.5","Grok 4.5","effort","high",["low","medium","high"]],["gemini-3.8-flash","Gemini 3.8 Flash","reasoning_effort","high",["low","medium","high"]],["muse-spark-1.3","Muse Spark 1.3","effort","high",["minimal","low","medium","high","xhigh","max"]],["gpt-6.1-terra","GPT-6.1 Terra","reasoning","medium",["none","low","medium","high","xhigh","max"]],["gpt-5.6-terra","GPT-5.6 Terra","reasoning","medium",["none","low","medium","high","xhigh","max"]],["claude-sonnet-5-6","Claude Sonnet 5.6","reasoning_effort","high",["low","medium","high","xhigh","max"]],["claude-sonnet-5-5","Claude Sonnet 5.5","reasoning_effort","high",["low","medium","high","xhigh","max"]],["muse-wonder-1.0","Muse Wonder","reasoning_effort","high",["minimal","low","medium","high","xhigh","max"]],["claude-sonnet-5","Claude Sonnet 5","thinking","true",["false","true"]],["claude-sonnet-4-6","Claude Sonnet 4.6","thinking","true",["false","true"]],["gpt-5.3-codex","Codex 5.3","reasoning","medium",["low","medium","high","extra-high"]],["claude-opus-4-7","Claude Opus 4.7","thinking","true",["false","true"]],["gpt-5.4","GPT-5.4","reasoning","medium",["none","low","medium","high","extra-high"]],["claude-opus-4-6","Claude Opus 4.6","thinking","true",["false","true"]],["claude-opus-4-5","Claude Opus 4.5","thinking","true",["false","true"]],["gpt-5.2","GPT-5.2","reasoning","medium",["low","medium","high","extra-high"]],["gpt-6-luna","GPT-6 Luna","reasoning","medium",["none","low","medium","high","xhigh","max"]],["gpt-5.6-luna","GPT-5.6 Luna","reasoning","medium",["none","low","medium","high","xhigh","max"]],["gemini-3.1-pro","Gemini 3.1 Pro"],["gpt-5.4-mini","GPT-5.4 Mini","reasoning","medium",["none","low","medium","high","xhigh"]],["gpt-5.4-nano","GPT-5.4 Nano","reasoning","medium",["none","low","medium","high","xhigh"]],["claude-haiku-5-5","Claude Haiku 5.5","thinking","true",["false","true"]],["claude-haiku-4-5","Claude Haiku 4.5","thinking","true",["false","true"]],["gpt-5.1","GPT-5.1","reasoning","medium",["low","medium","high"]],["gemini-3-flash","Gemini 3 Flash"],["gemini-3.5-flash","Gemini 3.5 Flash"],["claude-sonnet-4","Claude Sonnet 4","thinking","false",["false","true"]],["gemini-2.5-flash","Gemini 2.5 Flash"],["kimi-k3","Kimi K3","reasoning","max",["low","high","max"]],["kimi-k2.7-code","Kimi K2.7 Code"],["glm-5.2","GLM 5.2","reasoning","high",["high","max"]],["glm-5p3","GLM 5.3","reasoning","high",["low","high","max"]],["glm-5p3-flash","GLM 5.3 Flash","reasoning","high",["low","high","max"]],["aws-bedrock-ergo-1-0","Amazon Ergo"],["deepseek-v41-flash-1017","DeepSeek V4.1 Flash 1017","reasoning_effort","high",["none","low","medium","high","max"]],["muse-ember-1.1","Muse Ember 1.1","reasoning_effort","max",["minimal","low","medium","high","xhigh","max"]]];
+const PROVIDERS = { claude: "Claude", gpt: "GPT", gemini: "Gemini", grok: "Grok", composer: "Composer", muse: "Muse", kimi: "Kimi", glm: "GLM", deepseek: "DeepSeek" };
+const providerOf = (id) => PROVIDERS[id.split("-")[0]] ?? "Other";
+const cursorModels = CURSOR_LIST.map(([id, label, option, defaultEffort, efforts]) => ({
+  id, label,
+  group: id === "default" ? null : providerOf(id),
+  // Older Claude models offer only thinking on or off.
+  effortKind: option === "thinking" ? "thinking" : "effort",
+  efforts: efforts ?? [],
+  defaultEffort: defaultEffort ?? null,
+}));
+
+const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const CODEX_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"];
+const withEfforts = (efforts, defaultEffort) => (m) => ({ effortKind: "effort", efforts, defaultEffort, ...m });
+
+// Real lists, 2026-12-22. `group` is the heading in "All models". Null: no heading.
+const MODELS = {
+  claude: {
+    cliDefault: { model: "opus", effort: null, from: "Claude settings" },
+    pins: ["opus", "fable", "sonnet", "haiku"],
+    models: [
+      { id: "opus", label: "Opus 5.5", group: "Opus" },
+      { id: "claude-opus-5", label: "Opus 5", group: "Opus" },
+      { id: "claude-opus-4-8", label: "Opus 4.8", group: "Opus" },
+      { id: "claude-opus-4-7", label: "Opus 4.7", group: "Opus" },
+      { id: "claude-opus-4-6", label: "Opus 4.6", group: "Opus" },
+      { id: "fable", label: "Fable 5.2", group: "Fable" },
+      { id: "claude-fable-5-1", label: "Fable 5.1", group: "Fable" },
+      { id: "claude-fable-5", label: "Fable 5", group: "Fable" },
+      { id: "sonnet", label: "Sonnet 5.5", group: "Sonnet" },
+      { id: "claude-sonnet-5", label: "Sonnet 5", group: "Sonnet" },
+      { id: "haiku", label: "Haiku 5.5", group: "Haiku" },
+      { id: "claude-haiku-4-5-20251001", label: "Haiku 4.5", group: "Haiku" },
+    ].map(withEfforts(CLAUDE_EFFORTS, null)),
+  },
+  codex: {
+    cliDefault: { model: "gpt-6.3-astra", effort: "medium", from: "Codex settings" },
+    pins: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
+    models: [
+      ["gpt-6.3-astra", "GPT-6.3-Astra"], ["gpt-6.2-astra", "GPT-6.2-Astra"], ["gpt-6-astra", "GPT-6-Astra"],
+      ["gpt-6.2-sol", "GPT-6.2-Sol"], ["gpt-6.1-sol", "GPT-6.1-Sol"], ["gpt-6-sol", "GPT-6-Sol"], ["gpt-5.6-sol", "GPT-5.6-Sol"],
+      ["gpt-6.1-terra", "GPT-6.1 Terra"], ["gpt-5.6-terra", "GPT-5.6-Terra"],
+      ["gpt-6-luna", "GPT-6-Luna"], ["gpt-5.6-luna", "GPT-5.6-Luna"],
+    ].map(([id, label]) => ({ id, label, group: id.split("-").pop().replace(/^./, (c) => c.toUpperCase()) }))
+     .map(withEfforts(CODEX_EFFORTS, "medium")),
+  },
+  cursor: {
+    cliDefault: { model: "claude-sonnet-5-5", effort: null, from: "Cursor CLI settings" },
+    pins: ["default", "claude-sonnet-5-5", "claude-opus-5-6", "gpt-6.2-sol", "gemini-4-neon", "grok-4.7", "composer-2.5"],
+    models: cursorModels,
+  },
+};
+
+const state = {
+  agent: "claude", model: null, effort: null, allOpen: false, query: "", panelOpen: true,
+  // Automatic's own default per agent (Settings › Workspace). Null: use the CLI's.
+  defaults: { claude: null, codex: null, cursor: null },
+};
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
+  }
+  for (const c of children) if (c !== null && c !== undefined && c !== false) node.append(c);
+  return node;
+}
+
+function pinIcon() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  for (const [k, v] of Object.entries({ width: "12", height: "12", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" })) svg.setAttribute(k, v);
+  for (const d of ["M12 17v5", "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"]) {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+const list = () => MODELS[state.agent];
+const modelOf = (id) => list().models.find((m) => m.id === id);
+const labelOf = (id) => modelOf(id)?.label ?? id;
+const EFFORT_NAMES = { none: "None", xhigh: "XHigh", "extra-high": "Extra high", true: "On", false: "Off" };
+const effortName = (e) => EFFORT_NAMES[e] ?? e.charAt(0).toUpperCase() + e.slice(1);
+const isPinned = (id) => list().pins.includes(id);
+
+/** The default a new session uses: Automatic's setting, else the CLI's. */
+function currentDefault() {
+  const own = state.defaults[state.agent];
+  return own ? { ...own, from: "Automatic" } : list().cliDefault;
+}
+/** The model and effort the session will run with. */
+function effective() {
+  const d = currentDefault();
+  const model = state.model ?? d.model;
+  const m = modelOf(model);
+  const effort = state.effort ?? (state.model === null ? d.effort : null) ?? m?.defaultEffort ?? null;
+  return { model, effort };
+}
+/** "Claude Opus 5.5 · High". A missing effort shows the model's own default. */
+const choiceText = ({ model, effort }) => {
+  const shown = effort ?? modelOf(model)?.defaultEffort ?? null;
+  return labelOf(model) + (shown ? " · " + effortLabel(modelOf(model), shown) : "");
+};
+const effortLabel = (m, e) => (m?.effortKind === "thinking" ? "Thinking " : "") + effortName(e);
+
+function togglePin(id) {
+  const l = list();
+  l.pins = isPinned(id) ? l.pins.filter((p) => p !== id) : [...l.pins, id];
+  render();
+}
+function pickModel(id) {
+  if (id !== state.model) { state.model = id; state.effort = null; }
+  render();
+}
+
+function modelRow(m, opts = {}) {
+  const sel = m.id === state.model;
+  const pin = m.id === null ? null : el("button", {
+    class: "pin" + (isPinned(m.id) ? " on" : ""),
+    title: isPinned(m.id) ? "Unpin" : "Pin to the list",
+    onclick: (e) => { e.stopPropagation(); togglePin(m.id); },
+  }, pinIcon());
+  return el("div", { class: "row" + (sel ? " sel" : ""), role: "option", onclick: () => pickModel(m.id) },
+    el("span", { class: "icon" }, ICON[state.agent]),
+    opts.note
+      ? el("span", { class: "name" }, m.label, el("span", { class: "note" }, opts.note))
+      : el("span", { class: "name" }, m.label),
+    opts.sub ? el("span", { class: "sub" }, opts.sub) : null,
+    sel ? el("span", { class: "check" }, "✓") : null,
+    pin,
+    opts.key ? el("kbd", {}, "⌘" + opts.key) : null,
+  );
+}
+
+function allRow() {
+  const chosenHidden = state.model !== null && !isPinned(state.model);
+  return el("div", { class: "row" + (state.allOpen ? " open" : "") + (chosenHidden ? " sel" : ""), onclick: () => { state.allOpen = !state.allOpen; render(); } },
+    el("span", { class: "icon" }, ""),
+    el("span", { class: "name" }, "All models"),
+    chosenHidden ? el("span", { class: "sub" }, labelOf(state.model)) : el("span", { class: "sub" }, String(list().models.length)),
+    chosenHidden ? el("span", { class: "check" }, "✓") : null,
+    el("span", { class: "chev" }, "›"),
+  );
+}
+
+function modelsColumn() {
+  const { models } = list();
+  const search = el("input", { placeholder: "Search models...", value: state.query });
+  search.addEventListener("input", (e) => { state.query = e.target.value; state.allOpen = false; render(true); });
+  const body = el("div", { class: "list" });
+  const q = state.query.trim().toLowerCase();
+  if (q) {
+    const hits = models.filter((m) => m.label.toLowerCase().includes(q) || m.id.includes(q));
+    hits.forEach((m, i) => body.append(modelRow(m, { sub: m.group, key: i < 9 ? i + 1 : null })));
+    if (!hits.length) body.append(el("p", { class: "empty" }, "No models match."));
+  } else {
+    const d = currentDefault();
+    body.append(modelRow({ id: null, label: `Default (${choiceText(d)})` }, { note: "Set in " + d.from }));
+    list().pins.forEach((id, i) => {
+      const m = modelOf(id);
+      if (m) body.append(modelRow(m, { key: i < 9 ? i + 1 : null }));
+    });
+    body.append(el("div", { class: "sep" }), allRow());
+  }
+  return [el("div", { class: "col models" }, el("label", { class: "search" }, "⌕", search), body), search];
+}
+
+function allColumn() {
+  if (!state.allOpen || state.query) return null;
+  const body = el("div", { class: "list" });
+  const groups = [];
+  for (const m of list().models) {
+    const g = m.group ?? "";
+    if (!groups.includes(g)) groups.push(g);
+  }
+  // "Other" always last.
+  groups.sort((a, b) => (a === "Other") - (b === "Other"));
+  for (const g of groups) {
+    if (g) body.append(el("div", { class: "group-head" }, g));
+    list().models.filter((m) => (m.group ?? "") === g).forEach((m) => body.append(modelRow(m)));
+  }
+  return el("div", { class: "col more" },
+    el("div", { class: "head" }, el("span", {}, "‹ All models"), el("span", {}, "Pin to add to the list")), body);
+}
+
+function effortColumn() {
+  const { model } = effective();
+  const m = modelOf(model);
+  if (!m || m.efforts.length === 0) return null;
+  const body = el("div", { class: "list" });
+  [null, ...m.efforts].forEach((e) => {
+    const sel = e === state.effort;
+    const text = e === null
+      ? (m.defaultEffort ? `Default (${effortName(m.defaultEffort)})` : "Default")
+      : effortName(e);
+    body.append(el("button", { class: "row" + (sel ? " sel" : ""), onclick: () => { state.effort = e; render(); } },
+      el("span", { class: "name" }, text),
+      sel ? el("span", { class: "check" }, "✓") : null));
+  });
+  const title = m.effortKind === "thinking" ? "Thinking" : "Effort";
+  return el("div", { class: "col efforts" }, el("div", { class: "head" }, el("span", {}, title), el("span", {}, m.label)), body);
+}
+
+/** The bar under the lists: make the current choice the default, or reset it. */
+function defaultBar() {
+  const chosen = effective();
+  const d = currentDefault();
+  const own = state.defaults[state.agent];
+  const differs = chosen.model !== d.model || (chosen.effort ?? null) !== (d.effort ?? modelOf(d.model)?.defaultEffort ?? null);
+  if (!differs && !own) return null;
+  const agentName = { claude: "Claude", codex: "Codex", cursor: "Cursor" }[state.agent];
+  return el("div", { class: "bar" },
+    differs
+      ? el("span", { class: "bar-text" }, `New ${agentName} sessions use ${choiceText(d)}.`)
+      : el("span", { class: "bar-text" }, `${choiceText(d)} is your default for new ${agentName} sessions.`),
+    differs ? el("button", { class: "bar-btn primary", onclick: () => {
+      state.defaults[state.agent] = { model: chosen.model, effort: chosen.effort };
+      state.model = null; state.effort = null; render();
+    } }, "Make " + choiceText(chosen) + " the default") : null,
+    own ? el("button", { class: "bar-btn", onclick: () => { state.defaults[state.agent] = null; render(); } }, "Reset to " + list().cliDefault.from) : null,
+  );
+}
+
+function render(keepSearchFocus = false) {
+  const chosen = effective();
+  const m = modelOf(chosen.model);
+  const trigger = document.getElementById("trigger");
+  trigger.replaceChildren(...[
+    el("span", {}, ICON[state.agent]),
+    el("span", {}, labelOf(chosen.model)),
+    chosen.effort && m?.efforts.length ? el("span", { class: "effort" }, effortLabel(m, chosen.effort)) : null,
+    el("span", {}, "⌄"),
+  ].filter(Boolean));
+  const panel = document.getElementById("panel");
+  panel.style.display = state.panelOpen ? "flex" : "none";
+  const rail = el("div", { class: "rail" }, ...Object.keys(MODELS).map((a) =>
+    el("button", { class: a === state.agent ? "on" : "", title: a, onclick: () => {
+      state.agent = a; state.model = null; state.effort = null; state.allOpen = false; state.query = ""; render();
+    } }, ICON[a])));
+  const [models, search] = modelsColumn();
+  const columns = el("div", { class: "columns" }, rail, models, allColumn() ?? "", effortColumn() ?? "");
+  panel.replaceChildren(columns, defaultBar() ?? "");
+  if (keepSearchFocus) { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }
+}
+
+document.getElementById("trigger").addEventListener("click", () => { state.panelOpen = !state.panelOpen; render(); });
+document.querySelectorAll("#theme button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll("#theme button").forEach((x) => x.classList.toggle("active", x === b));
+  document.body.classList.toggle("light", b.dataset.v === "light");
+}));
+document.body.classList.add("light");
+render();
+</script>
+</body>
+</html>
