@@ -436,6 +436,14 @@ export default function NewSession({
     setup.enabled &&
     canStartWith(setup) &&
     (!inWorktree || (branch.trim() !== "" && worktreeReady));
+  /** Why the start steps' retry cannot start now, as its tooltip, or null when it can. */
+  const retryBlocked = busy
+    ? "The session is still starting."
+    : text.trim() === "" && attachments.length === 0
+      ? "Write a message to start the session."
+      : canSend
+        ? null
+        : "Check the project, agent and branch above, then try again.";
 
   const chooseWhere = (next: Where) => {
     setWhere(next);
@@ -832,7 +840,7 @@ export default function NewSession({
               progress={progress}
               folder={inWorktree ? null : (projects.find((p) => p.key === chosenProject)?.directory ?? null)}
               onRetry={() => void send()}
-              canRetry={canSend && !busy && (text.trim() !== "" || attachments.length > 0)}
+              retryBlocked={retryBlocked}
               onCancel={cancel}
             />
           )}

@@ -38,14 +38,14 @@ function rowOf(step: string): HTMLElement {
 
 function show(
   progress: StartProgress,
-  handlers: { onRetry?: () => void; onCancel?: () => void; canRetry?: boolean; folder?: string | null } = {},
+  handlers: { onRetry?: () => void; onCancel?: () => void; retryBlocked?: string | null; folder?: string | null } = {},
 ) {
   return render(
     <StartSteps
       progress={progress}
       folder={handlers.folder === undefined ? "/work/app" : handlers.folder}
       onRetry={handlers.onRetry ?? (() => {})}
-      canRetry={handlers.canRetry ?? true}
+      retryBlocked={handlers.retryBlocked ?? null}
       onCancel={handlers.onCancel ?? (() => {})}
     />,
   );
@@ -93,7 +93,7 @@ describe("StartSteps", () => {
 
     // Once asked, the running step finishes first, and Cancel goes.
     view.rerender(
-      <StartSteps progress={requestCancel(copyingConfig())} folder="/work/app" onRetry={() => {}} canRetry onCancel={onCancel} />,
+      <StartSteps progress={requestCancel(copyingConfig())} folder="/work/app" onRetry={() => {}} retryBlocked={null} onCancel={onCancel} />,
     );
     expect(screen.getByRole("status")).toHaveTextContent("Cancelling…Copying agent config");
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
@@ -101,7 +101,7 @@ describe("StartSteps", () => {
     let started = finishStep(copyingConfig(), "config", T0 + 900);
     started = finishStep(beginStep(started, "trust", T0 + 900), "trust", T0 + 950, "trusted");
     started = beginStep(started, "start", T0 + 950);
-    view.rerender(<StartSteps progress={started} folder="/work/app" onRetry={() => {}} canRetry onCancel={onCancel} />);
+    view.rerender(<StartSteps progress={started} folder="/work/app" onRetry={() => {}} retryBlocked={null} onCancel={onCancel} />);
     expect(rowOf("trust")).toHaveTextContent("Check folder trusttrusted");
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
@@ -182,9 +182,10 @@ describe("StartSteps", () => {
 describe("StartSteps without a message or a worktree yet", () => {
   it("turns Start again off while it cannot start", () => {
     const onRetry = vi.fn();
-    show(cancelRemaining(newStartProgress(T0), T0 + 10), { onRetry, canRetry: false });
+    show(cancelRemaining(newStartProgress(T0), T0 + 10), { onRetry, retryBlocked: "Write a message to start the session." });
     const again = screen.getByRole("button", { name: "Start again" });
     expect(again).toBeDisabled();
+    expect(again).toHaveAttribute("title", "Write a message to start the session.");
     fireEvent.click(again);
     expect(onRetry).not.toHaveBeenCalled();
   });

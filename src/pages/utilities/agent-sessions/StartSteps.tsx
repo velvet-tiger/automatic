@@ -19,8 +19,8 @@ const TICK_MS = 100;
  * starts: a header that names the running step and the total time, then
  * one row per step with its state and time. A failed step shows its error.
  * `onRetry` starts again with the kept worktree, offered once the start
- * failed or was cancelled, and turned off while `canRetry` is false, such
- * as when the message box is empty. `onCancel` is offered until "Start
+ * failed or was cancelled, and turned off while `retryBlocked` names why
+ * it cannot start, such as an empty message box. The reason is its tooltip. `onCancel` is offered until "Start
  * agent" begins. Details lists the folder, branch and warnings. `folder`
  * is the project folder when the session runs there, or null when it runs
  * in a worktree not checked out yet.
@@ -29,13 +29,13 @@ export default function StartSteps({
   progress,
   folder,
   onRetry,
-  canRetry,
+  retryBlocked,
   onCancel,
 }: {
   progress: StartProgress;
   folder: string | null;
   onRetry: () => void;
-  canRetry: boolean;
+  retryBlocked: string | null;
   onCancel: () => void;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -64,8 +64,8 @@ export default function StartSteps({
           <button
             type="button"
             onClick={onRetry}
-            disabled={!canRetry}
-            title={canRetry ? undefined : "Write a message to start the session."}
+            disabled={retryBlocked !== null}
+            title={retryBlocked ?? undefined}
             className="text-brand hover:underline disabled:opacity-40 disabled:no-underline"
           >
             {progress.outcome === "failed" ? "Try again" : "Start again"}
