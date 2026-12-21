@@ -2053,6 +2053,16 @@ pub async fn agent_session_next_step(
     Ok(step)
 }
 
+/// A session's next step, read ahead of time so the Next Step bar is
+/// ready when the user opens the chat. It only reads: it never saves the
+/// work state and never archives, because the user has not looked at the
+/// session yet. [`agent_session_next_step`] does both when they open it.
+#[tauri::command]
+pub async fn agent_session_peek_next_step(session_id: String) -> Result<crate::agent_sessions::next_step::NextStep, String> {
+    let record = load_saved_record(&session_id).await?;
+    read_step(record).await
+}
+
 /// A saved session's git state, read off the async thread.
 async fn read_step(record: SessionRecord) -> Result<NextStep, String> {
     tauri::async_runtime::spawn_blocking(move || next_step::session_next_step(&record))

@@ -27,6 +27,7 @@ import {
   type SessionSummary,
 } from "../../../lib/agentSessions";
 import { forgetFeatureChoice } from "../../../lib/contextRail";
+import { forgetNextStep, peekNextStep } from "./nextStepCache";
 import {
   listOrchestrators,
   setFocusedSession,
@@ -312,6 +313,11 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       if (payload.sessionId === openId.current) {
         setFeed((prev) => (prev ? withLiveEvent(prev, payload) : prev));
       }
+      // Read the Next Step bar's git state when a turn ends, so it is
+      // ready when the user opens the chat. A new turn changes the work,
+      // so the step kept from the last one is dropped.
+      if (payload.event.type === "turnStarted") forgetNextStep(payload.sessionId);
+      if (payload.event.type === "turnEnded") void peekNextStep(payload.sessionId);
       if (LIST_CHANGING_EVENTS.has(payload.event.type)) {
         void refreshSessions();
         // A worker's or a run's state shows in the pinned orchestrators.
@@ -555,6 +561,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       try {
         await deleteSession(sessionId);
         forgetFeatureChoice(sessionId);
+        forgetNextStep(sessionId);
         if (openId.current === sessionId) showNew();
       } catch (e: unknown) {
         setSessionError(`Could not delete the session: ${String(e)}`);

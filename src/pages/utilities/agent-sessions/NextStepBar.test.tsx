@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SessionPanel from "./SessionPanel";
 import { DIRECTORY, mockRail } from "./rail/railFixtures";
 import { EMPTY_SESSION, type SessionSummary, type SessionView } from "../../../lib/agentSessions";
+import { parseNextStep } from "./nextStep";
+import { forgetNextStep, keepNextStep, startNextStepRead } from "./nextStepCache";
 
 const session: SessionSummary = {
   id: "s1",
@@ -106,6 +108,7 @@ beforeEach(() => {
 afterEach(() => {
   resetInvokeMock();
   localStorage.clear();
+  forgetNextStep("s1");
 });
 
 describe("Next Step bar", () => {
@@ -277,6 +280,19 @@ describe("Next Step bar", () => {
     expect(screen.getByRole("region", { name: "Next step" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Hide until the next reply" }));
     expect(screen.queryByRole("region", { name: "Next step" })).not.toBeInTheDocument();
+  });
+
+  it("shows the step kept from the turn's end at once, then the fresh one", async () => {
+    keepNextStep("s1", parseNextStep({ ...unmerged, aheadOfMain: 9 }), startNextStepRead());
+    let answer: (reply: unknown) => void = () => {};
+    mockInvoke({
+      agent_session_models: [],
+      agent_session_next_step: () => new Promise((resolve) => (answer = resolve)),
+    });
+    renderPanel(ended);
+    expect(await screen.findByText("9 commits not in main")).toBeInTheDocument();
+    answer(unmerged);
+    expect(await screen.findByText("1 commit not in main")).toBeInTheDocument();
   });
 
   it("does not read git while a turn runs or before the first message", async () => {
