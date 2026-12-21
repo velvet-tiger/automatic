@@ -7,9 +7,9 @@ export interface PullRef {
 }
 
 /**
- * Asks to open one pull request on the Pull Requests page, from screens
- * that do not hold the page, such as a session's chat. App listens and
- * shows the page. The page takes the request when it mounts, or at once
+ * Asks to open one pull request in the Workspace's Pull Requests area,
+ * from screens that do not hold it, such as a session's chat. App listens
+ * and shows the area. The page takes the request when it mounts, or at once
  * when it is already showing. A request stays until a page takes it, and a
  * newer request replaces an older one.
  */

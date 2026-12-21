@@ -72,6 +72,7 @@ export default function AgentSessions({
     error,
     sessionError,
     setSessionError,
+    holdSessionError,
     notice,
     refreshAgents,
     refreshSessions,
@@ -270,11 +271,14 @@ export default function AgentSessions({
             draft={draft}
             onDraftUsed={clearDraft}
             onRecheck={refreshAgents}
-            onStarted={(id, sendError) => {
+            onStarted={(id, sendError, formShown) => {
+              // Opening the session shows the error. A user who has moved on
+              // sees it when they open the session.
+              if (sendError !== null) holdSessionError(id, sendError);
               // Open it once the list has it, so the chat replaces this pane.
-              void refreshSessions()
-                .then(() => open(id))
-                .then(() => setSessionError(sendError));
+              // The first message can take a while to send. A user who opened
+              // something else meanwhile stays there.
+              void refreshSessions().then(() => (formShown ? open(id) : undefined));
             }}
           />
         )}

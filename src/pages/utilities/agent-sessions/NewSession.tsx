@@ -162,8 +162,12 @@ export default function NewSession({
   draft?: SessionDraft | null;
   onDraftUsed?: () => void;
   onRecheck: () => Promise<void>;
-  /** The session started. `sendError` says why its first message failed, if it did. */
-  onStarted: (sessionId: string, sendError: string | null) => void;
+  /**
+   * The session started. `sendError` says why its first message failed, if
+   * it did. `formShown` is false when the user left this form while the
+   * session started, so the caller must not pull them back to it.
+   */
+  onStarted: (sessionId: string, sendError: string | null, formShown: boolean) => void;
 }) {
   /** The layers after the project's last pick. */
   const fallbacks = useSessionStartLayers();
@@ -211,6 +215,14 @@ export default function NewSession({
   /** The repository picked for a worktree, when the project folder is not one. */
   const [repository, setRepository] = useState("");
   const [skillsOpen, setSkillsOpen] = useState(false);
+  /** False once the user leaves the form, which unmounts it. A start can outlive it. */
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (preferredProject !== null) setProject(preferredProject);
@@ -457,7 +469,7 @@ export default function NewSession({
     saveDraft(chosenProject, EMPTY_DRAFT);
     updateDraft(chosenProject, () => EMPTY_DRAFT);
     setWorktree(null);
-    onStarted(id, problems.length > 0 ? problems.join("\n") : null);
+    onStarted(id, problems.length > 0 ? problems.join("\n") : null, shown.current);
   };
 
   /** Send `message`, the text typed so far unless given. */

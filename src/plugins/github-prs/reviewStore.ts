@@ -1,12 +1,13 @@
 /**
- * The "Review with agent" runs, one per pull request, kept in a module
+ * The "Review with agent" and "Fix with agent" runs, one of each per pull request, kept in a module
  * store rather than in the pull request pane. The pane unmounts when the
  * user picks another pull request, leaves the page or changes the scope,
  * or when the sign-in is gone. A run still fetching, and a trust review
  * still waiting, then show again when the pane comes back, and a retry
  * reuses the worktree already made.
  *
- * Runs are keyed by `repo#number` ([`reviewKey`]), as the pane is. The
+ * Runs are keyed by `repo#number` ([`reviewKey`]), as the pane is, and fix
+ * runs by [`fixKey`]. The
  * worktree a run made records the head commit it holds, so a retry after
  * the pull request moved makes a new one.
  */
@@ -53,6 +54,11 @@ function subscribe(callback: () => void): () => void {
 /** The store key of pull request `number` of `repo`. */
 export function reviewKey(repo: string, number: number): string {
   return `${repo}#${number}`;
+}
+
+/** The store key of the Fix with agent run of pull request `number` of `repo`. */
+export function fixKey(repo: string, number: number): string {
+  return `${reviewKey(repo, number)}/fix`;
 }
 
 /** The run of `key` now, for code outside React. */

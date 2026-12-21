@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   Bot,
@@ -20,15 +20,16 @@ import { TrustReview } from "../../pages/utilities/agent-sessions/NewSession";
 import type { SessionSummary } from "../../lib/agentSessions";
 import SessionStatus from "../../pages/utilities/agent-sessions/SessionStatus";
 import { useAgentSessions } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
+import DiffBodyView from "../../pages/utilities/agent-sessions/changes/DiffBodyView";
+import { parsePatch } from "../../pages/utilities/agent-sessions/changes/diffLayout";
 import {
+  canFixWithAgent,
   MERGE_LABELS,
   mergeQuestion,
-  patchLineKind,
   reviewProject,
   reviewSessionsFor,
   authorSessionFor,
   reviewStepLabel,
-  type PatchLineKind,
   type PullScope,
 } from "./logic";
 import { openPull, usePullPage } from "./pullPageStore";
@@ -43,7 +44,7 @@ import {
   type ProjectTag,
   type ReviewEvent,
 } from "./types";
-import { forgetReviewRun, reviewKey } from "./reviewStore";
+import { fixKey, forgetReviewRun, reviewKey } from "./reviewStore";
 import { useReviewWithAgent } from "./useReviewWithAgent";
 
 type Tab = "overview" | "files";
@@ -64,13 +65,6 @@ const REVIEW_STATE_LABEL: Record<string, string> = {
   PENDING: "Pending",
 };
 
-const LINE_CLASS: Record<PatchLineKind, string> = {
-  hunk: "text-text-muted bg-bg-sidebar",
-  added: "bg-green-500/10 text-text-base",
-  removed: "bg-red-500/10 text-text-base",
-  context: "text-text-base",
-};
-
 const sectionLabel = "text-[11px] font-semibold uppercase tracking-wide text-text-muted";
 const panel = "bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden";
 const button =
@@ -82,10 +76,12 @@ const primary =
  * The detail of one pull request: Overview (description, checks, reviews)
  * and Files (each file's diff, collapsible), with Review, plus Open on
  * GitHub, Review with agent and Merge in the header. `agentsEnabled` shows Review with agent,
- * for a repository that belongs to a project. `onChanged` runs after a
- * review or merge, so the list refreshes. With `scope`, Review with agent
+ * for a repository that belongs to a project. When GitHub reports
+ * conflicts, Merge is turned off and, with agents on, Fix with agent starts
+ * a session that merges the base branch, resolves the conflicts and pushes.
+ * `onChanged` runs after a review or merge, so the list refreshes. With `scope`, Review with agent
  * starts in a project in scope when the pull request is tagged with one.
- * While agents are on, the agent review sessions of the pull request in
+ * While agents are on, the agent review and fix sessions of the pull request in
  * `sessions` show under the buttons, each with its state and an Open
  * button that shows it in its project's Sessions area.
  *
@@ -131,13 +127,17 @@ export default function PullDetailPane({
   const [tab, setTab] = useState<Tab>("overview");
   const [notice, setNotice] = useState<string | null>(null);
   const agent = useReviewWithAgent(reviewKey(repo, number), onOpenSession);
+  const fixer = useReviewWithAgent(fixKey(repo, number), onOpenSession, "fix");
   const closed = page?.detail ? page.detail.state !== "OPEN" : false;
 
-  // A merged or closed pull request needs no review: its run's messages,
-  // trust review and worktree record go.
+  // A merged or closed pull request needs no review or fix: each run's
+  // messages, trust review and worktree record go.
   useEffect(() => {
     if (closed && agent.step === null) forgetReviewRun(reviewKey(repo, number));
   }, [closed, agent.step, repo, number]);
+  useEffect(() => {
+    if (closed && fixer.step === null) forgetReviewRun(fixKey(repo, number));
+  }, [closed, fixer.step, repo, number]);
 
   useEffect(() => {
     void openPull(login, repo, number, fingerprint);
@@ -188,6 +188,8 @@ export default function PullDetailPane({
           open={open}
           agent={agent}
           agentProject={agentsEnabled && open ? agentProject : null}
+          fixer={fixer}
+          fixProject={agentsEnabled && canFixWithAgent(detail) ? agentProject : null}
           onMerged={afterChange}
           onStale={reload}
         />
@@ -202,8 +204,8 @@ export default function PullDetailPane({
         )}
         {agentsEnabled && reviews.length > 0 && (
           <LinkedSessions
-            label="Agent reviews"
-            fallbackTitle="Review session"
+            label="Agent sessions"
+            fallbackTitle="Agent session"
             sessions={reviews}
             projects={detail.projects}
             onOpenSession={onOpenSession}
@@ -211,25 +213,8 @@ export default function PullDetailPane({
         )}
         {error && <ErrorLine text={`Could not load the latest version, so this is the last one that loaded. ${error}`} />}
         {notice && <p className="text-[12px] text-success">{notice}</p>}
-        {agentsEnabled && open && (agent.error || agent.notice) && (
-          <div className="flex items-start gap-3">
-            <div className="flex-1 min-w-0 space-y-1">
-              {agent.error && <ErrorLine text={agent.error} />}
-              {agent.notice && <p className="text-[12px] text-warning whitespace-pre-line">{agent.notice}</p>}
-            </div>
-            <button className="text-[12px] text-text-muted hover:text-text-base" onClick={agent.clearMessages}>
-              Dismiss
-            </button>
-          </div>
-        )}
-        {agentsEnabled && open && agent.review && (
-          <TrustReview
-            trust={agent.review}
-            busy={agent.busy}
-            onTrust={() => void agent.trustAndStart()}
-            onCancel={agent.cancelTrust}
-          />
-        )}
+        {agentsEnabled && open && <AgentRunStatus run={agent} />}
+        {agentsEnabled && open && <AgentRunStatus run={fixer} />}
         <div className="flex gap-1 pt-1" role="tablist">
           {(["overview", "files"] as Tab[]).map((t) => (
             <button
@@ -268,9 +253,39 @@ export default function PullDetailPane({
   );
 }
 
+type AgentRun = ReturnType<typeof useReviewWithAgent>;
+
+/** An agent run's last error or notice, with Dismiss, and its trust review while one waits. */
+function AgentRunStatus({ run }: { run: AgentRun }) {
+  return (
+    <>
+      {(run.error || run.notice) && (
+        <div className="flex items-start gap-3">
+          <div className="flex-1 min-w-0 space-y-1">
+            {run.error && <ErrorLine text={run.error} />}
+            {run.notice && <p className="text-[12px] text-warning whitespace-pre-line">{run.notice}</p>}
+          </div>
+          <button className="text-[12px] text-text-muted hover:text-text-base" onClick={run.clearMessages}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {run.review && (
+        <TrustReview
+          trust={run.review}
+          busy={run.busy}
+          onTrust={() => void run.trustAndStart()}
+          onCancel={run.cancelTrust}
+        />
+      )}
+    </>
+  );
+}
+
 /**
  * The header button row: Open on GitHub, Review with agent (when
- * `agentProject` is set) and, on the right, the merge method and Merge.
+ * `agentProject` is set) and, on the right, Fix with agent (when
+ * `fixProject` is set), the merge method and Merge.
  * Merge warnings, errors and the confirm step show under the row.
  * Merge shows only for an open pull request the viewer can merge.
  */
@@ -279,13 +294,17 @@ function HeaderActions({
   open,
   agent,
   agentProject,
+  fixer,
+  fixProject,
   onMerged,
   onStale,
 }: {
   detail: PullDetail;
   open: boolean;
-  agent: ReturnType<typeof useReviewWithAgent>;
+  agent: AgentRun;
   agentProject: ReturnType<typeof reviewProject>;
+  fixer: AgentRun;
+  fixProject: ReturnType<typeof reviewProject>;
   onMerged: (message: string) => void;
   onStale: () => void;
 }) {
@@ -310,7 +329,22 @@ function HeaderActions({
             {agent.step ? reviewStepLabel(agent.step, detail.number) : "Review with agent"}
           </button>
         )}
-        {mergeReady && <MergeButtons detail={detail} merge={mergeReady} />}
+        {(mergeReady || fixProject) && (
+          <div className="ml-auto flex items-center gap-2">
+            {fixProject && (
+              <button
+                className={button}
+                disabled={fixer.busy}
+                onClick={() => void fixer.reviewWithAgent(detail, fixProject)}
+                title={`Starts an agent session in ${fixProject.name}, in a new worktree, that merges ${detail.baseRef} into this branch, resolves the conflicts and pushes the result`}
+              >
+                {fixer.step ? <Loader2 size={12} className="animate-spin" /> : <Bot size={12} />}
+                {fixer.step ? reviewStepLabel(fixer.step, detail.number) : "Fix with agent"}
+              </button>
+            )}
+            {mergeReady && <MergeButtons detail={detail} merge={mergeReady} />}
+          </div>
+        )}
       </div>
       {mergeReady && <MergeStatus detail={detail} merge={mergeReady} />}
     </>
@@ -319,9 +353,9 @@ function HeaderActions({
 
 /**
  * Agent sessions linked to the open pull request, under heading `label`:
- * the session that opened it, or the sessions that review it. Each shows
- * its title (`fallbackTitle` when it has none), a state line as in the
- * session list, and Open, which opens the session in its project's
+ * the session that opened it, or the sessions that review or fix it. Each
+ * shows its title (`fallbackTitle` when it has none), a state line as in
+ * the session list, and Open, which opens the session in its project's
  * Sessions area. A session saved under a project name opens the tagged
  * project of that name.
  */
@@ -562,10 +596,14 @@ function useMerge(detail: PullDetail, onMerged: (message: string) => void, onSta
 
 type MergeState = ReturnType<typeof useMerge>;
 
-/** The merge method picker and the Merge button, for the header button row. */
+/**
+ * The merge method picker and the Merge button, for the header button row.
+ * Merge is off while GitHub reports conflicts, since GitHub would refuse it.
+ */
 function MergeButtons({ detail, merge }: { detail: PullDetail; merge: MergeState & { method: MergeMethod } }) {
+  const conflicting = detail.mergeable === "CONFLICTING";
   return (
-    <div className="ml-auto flex items-center gap-2">
+    <>
       <FooterSelect
         label="Merge method"
         value={merge.method}
@@ -574,11 +612,16 @@ function MergeButtons({ detail, merge }: { detail: PullDetail; merge: MergeState
         align="end"
         className="text-[12px] text-text-muted"
       />
-      <button className={primary} disabled={merge.confirming} onClick={() => merge.setConfirming(true)}>
+      <button
+        className={primary}
+        disabled={merge.confirming || conflicting}
+        onClick={() => merge.setConfirming(true)}
+        title={conflicting ? `This branch has conflicts with ${detail.baseRef}. Resolve them before merging.` : undefined}
+      >
         <GitMerge size={12} />
         Merge
       </button>
-    </div>
+    </>
   );
 }
 
@@ -591,7 +634,7 @@ function MergeStatus({ detail, merge }: { detail: PullDetail; merge: MergeState 
       )}
       {detail.isDraft && <p className="text-[12px] text-warning">This is a draft. GitHub will refuse to merge it.</p>}
       {merge.error && <ErrorLine text={merge.error} />}
-      {merge.confirming && (
+      {merge.confirming && detail.mergeable !== "CONFLICTING" && (
         <div className={`${panel} p-3`}>
           <MergeConfirm
             repo={detail.repo}
@@ -693,18 +736,31 @@ function FileDiff({ file, fileCount }: { file: PullFile; fileCount: number }) {
         <span className="ml-auto shrink-0 text-success">+{file.additions}</span>
         <span className="shrink-0 text-danger">−{file.deletions}</span>
       </button>
-      {open &&
-        (file.patch === null ? (
-          <p className="px-3 py-2 text-[11px] text-text-muted border-t border-border-strong/40">No diff to show for this file.</p>
-        ) : (
-          <pre className="border-t border-border-strong/40 overflow-x-auto custom-scrollbar text-[11px] font-mono leading-[1.5]">
-            {file.patch.split("\n").map((line, i) => (
-              <div key={i} className={`px-3 whitespace-pre ${LINE_CLASS[patchLineKind(line)]}`}>
-                {line || " "}
-              </div>
-            ))}
-          </pre>
-        ))}
+      {open && <FilePatch path={file.filename} patch={file.patch} />}
+    </div>
+  );
+}
+
+/** A file's GitHub patch in the shared diff view, or why it cannot show. */
+function FilePatch({ path, patch }: { path: string; patch: string | null }) {
+  const parsed = useMemo(() => {
+    if (patch === null) return null;
+    try {
+      return { hunks: parsePatch(patch), error: null };
+    } catch (err) {
+      // parsePatch throws only on a malformed hunk header; show that rather than wrong line numbers.
+      return { hunks: [], error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [patch]);
+  if (parsed === null) {
+    return <p className="px-3 py-2 text-[11px] text-text-muted border-t border-border-strong/40">No diff to show for this file.</p>;
+  }
+  if (parsed.error !== null) {
+    return <p className="px-3 py-2 text-[11px] text-danger border-t border-border-strong/40">{parsed.error}</p>;
+  }
+  return (
+    <div className="border-t border-border-strong/40 p-2">
+      <DiffBodyView path={path} body={{ type: "text", hunks: parsed.hunks }} className="max-h-[70vh]" />
     </div>
   );
 }

@@ -62,7 +62,7 @@ pub use instruction_preview::{
 };
 pub use worktrees::{
     create_review_worktree, create_session_worktree, remove_session_worktree, restore_session_worktree, session_repositories, sync_linked_worktree, unsynced_linked_worktree,
-    BranchRemoval, CreatedWorktree, PullRequestCheckout, RestoredWorktree, review_base_ref, review_worktree_folder, SessionRepositories, SessionWorktreeRemoval, WorktreeRemoval, WorktreeSync, WorktreeWatch,
+    BranchRemoval, CreatedWorktree, pull_request_base_ref, PullRequestCheckout, PullRequestPurpose, RestoredWorktree, review_worktree_folder, SessionRepositories, SessionWorktreeRemoval, WorktreeRemoval, WorktreeSync, WorktreeWatch,
 };
 pub(crate) use worktrees::{linked_worktrees, main_checkout_of};
 pub use rebuild::{

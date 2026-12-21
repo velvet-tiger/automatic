@@ -88,8 +88,9 @@ const WINDOW_GIT: &str = "\
 - The Git plugin is on. When the user needs to commit, merge this branch into the main branch, or \
 push this branch, explain the step, then write a ```automatic-git block that holds one word: \
 `commit`, `merge` or `push`. Do not use a ```bash block for these. The chat shows it as buttons \
-that run the step in the session folder. Give other git commands, or a push of another branch, as \
-```bash blocks.";
+that run the step in the session folder. Each card has all three buttons, so write at most one \
+block per reply, for the first step, and name any later steps in your text. Give other git \
+commands, or a push of another branch, as ```bash blocks.";
 
 /// The most uncommitted files listed by name. The rest are counted.
 pub const MAX_LISTED_FILES: usize = 20;
@@ -358,6 +359,14 @@ mod tests {
         for word in ["`commit`", "`merge`", "`push`"] {
             assert!(WINDOW_GIT.contains(word), "{word}");
         }
+    }
+
+    /// The chat draws only the first git block in a reply
+    /// (`keepFirstGitTask` in `sessionGitLogic.ts`), so the agent is told
+    /// to write one.
+    #[test]
+    fn the_git_line_asks_for_one_card_per_reply() {
+        assert!(WINDOW_GIT.contains("write at most one block per reply"));
     }
 
     #[test]

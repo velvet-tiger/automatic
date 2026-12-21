@@ -346,12 +346,38 @@ pub struct PullRequestCheckout<'a> {
     pub base_ref: &'a str,
 }
 
-/// The local ref that holds the base branch's commit for the review of pull
-/// request `number`. The agent diffs against it, so its prompt names no
-/// branch the pull request's author chose. The frontend's `reviewBaseRef`
-/// builds the same name.
-pub fn review_base_ref(number: u64) -> String {
-    format!("refs/automatic/review/pr-{}/base", number)
+/// Why a pull request is checked out: for an agent to review it, or to fix
+/// its conflicts with the base branch. Each purpose has its own branch,
+/// folder and refs, so a review and a fix of one pull request can exist side
+/// by side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PullRequestPurpose {
+    Review,
+    Fix,
+}
+
+impl PullRequestPurpose {
+    fn word(self) -> &'static str {
+        match self {
+            PullRequestPurpose::Review => "review",
+            PullRequestPurpose::Fix => "fix",
+        }
+    }
+
+    /// The branch a worktree for this purpose of pull request `number` is
+    /// made on, such as `review/pr-7` or `fix/pr-7`.
+    fn branch(self, number: u64) -> String {
+        format!("{}/pr-{}", self.word(), number)
+    }
+}
+
+/// The local ref that holds the base branch's commit for the review or fix
+/// of pull request `number`. The agent diffs against or merges it, so its
+/// prompt names no branch the pull request's author chose. The frontend's
+/// `pullBaseRef` builds the same name.
+pub fn pull_request_base_ref(purpose: PullRequestPurpose, number: u64) -> String {
+    format!("refs/automatic/{}/pr-{}/base", purpose.word(), number)
 }
 
 /// The refs a review fetch writes in the project repository.
@@ -367,11 +393,12 @@ struct ReviewRefs {
 const PULL_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// Create a session worktree holding a pull request's head commit, on the
-/// new branch `review/pr-<number>`, so an agent can review it.
+/// new branch `<purpose>/pr-<number>` (see [`PullRequestPurpose`]), so an
+/// agent can review it or fix its conflicts.
 ///
 /// The commit is fetched from `https://github.com/<owner>/<name>.git` as
 /// `refs/pull/<number>/head`, with the base branch's commit kept at
-/// [`review_base_ref`], signed in with `auth_header` (see
+/// [`pull_request_base_ref`], signed in with `auth_header` (see
 /// `core::github::fetch_auth_header`), through a scratch repository (see
 /// [`fetch_pull_head`]). The repository's `origin` must name
 /// the same repository. The fetched commit must be `head_oid`, the one the
@@ -383,10 +410,11 @@ const PULL_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 *
 pub fn create_review_worktree(
     project: &Project,
     repository: Option<&str>,
+    purpose: PullRequestPurpose,
     pull: PullRequestCheckout<'_>,
     auth_header: &str,
 ) -> Result<CreatedWorktree, String> {
-    create_review_worktree_with(project, repository, pull, |git, refs| {
+    create_review_worktree_with(project, repository, purpose, pull, |git, refs| {
         fetch_pull_head(git, pull, auth_header, refs)
     })
 }
@@ -397,6 +425,7 @@ pub fn create_review_worktree(
 fn create_review_worktree_with(
     project: &Project,
     repository: Option<&str>,
+    purpose: PullRequestPurpose,
     pull: PullRequestCheckout<'_>,
     fetch: impl FnOnce(&WorktreeGit, &ReviewRefs) -> Result<(), String>,
 ) -> Result<CreatedWorktree, String> {
@@ -418,13 +447,13 @@ fn create_review_worktree_with(
             ))
         }
     }
-    let branch = checked_branch_name(&git, &format!("review/pr-{}", number))?;
+    let branch = checked_branch_name(&git, &purpose.branch(number))?;
     let folder = worktrees_dir.join(worktree_folder_name(&branch)?);
     if let Some(reason) = project_write_refusal(&root, &folder) {
         return Err(format!("Cannot create the worktree: {}", reason));
     }
-    let refs = ReviewRefs { head: review_head_ref(number), base: review_base_ref(number) };
-    clear_earlier_review(project, &git, &main, &folder, &branch, &refs)?;
+    let refs = ReviewRefs { head: pull_request_head_ref(purpose, number), base: pull_request_base_ref(purpose, number) };
+    clear_earlier_review(project, &git, &main, &folder, &branch, &refs, purpose)?;
 
     let fetched = fetch(&git, &refs).and_then(|()| {
         // The base must be there too: the agent's prompt names it.
@@ -462,24 +491,29 @@ fn create_review_worktree_with(
     })
 }
 
-/// The local ref that holds the pull request head a review branch started
-/// at. A review branch still there means nothing was added since.
-fn review_head_ref(number: u64) -> String {
-    format!("refs/automatic/review/pr-{}/head", number)
+/// The local ref that holds the pull request head a review or fix branch
+/// started at. A branch still there means nothing was added since.
+fn pull_request_head_ref(purpose: PullRequestPurpose, number: u64) -> String {
+    format!("refs/automatic/{}/pr-{}/head", purpose.word(), number)
 }
 
-/// The folder a review worktree of pull request `number` goes in, so a
-/// caller can act on it before the worktree exists (for example to drop a
+/// The folder a worktree for `purpose` of pull request `number` goes in, so
+/// a caller can act on it before the worktree exists (for example to drop a
 /// stale trust entry). The same path [`create_review_worktree`] uses.
-pub fn review_worktree_folder(project: &Project, repository: Option<&str>, number: u64) -> Result<PathBuf, String> {
+pub fn review_worktree_folder(
+    project: &Project,
+    repository: Option<&str>,
+    purpose: PullRequestPurpose,
+    number: u64,
+) -> Result<PathBuf, String> {
     let number = core::github::check_number(number)?;
     let root = fs::canonicalize(&project.directory)
         .map_err(|e| format!("Cannot resolve the project folder {}: {}", project.directory, e))?;
     let (_, worktrees_dir) = session_repository(&root, repository)?;
-    Ok(worktrees_dir.join(worktree_folder_name(&format!("review/pr-{}", number))?))
+    Ok(worktrees_dir.join(worktree_folder_name(&purpose.branch(number))?))
 }
 
-/// Remove an earlier review of the same pull request: its worktree at
+/// Remove an earlier review or fix of the same pull request: its worktree at
 /// `folder`, its `branch` and its refs. Only when it holds nothing of the
 /// user's: no uncommitted changes and no commits past the pull request head
 /// it started at. Otherwise refused, naming the folder or branch, so the
@@ -491,6 +525,7 @@ fn clear_earlier_review(
     folder: &Path,
     branch: &str,
     refs: &ReviewRefs,
+    purpose: PullRequestPurpose,
 ) -> Result<(), String> {
     // git still lists a worktree whose folder was deleted by hand.
     run_ok(git.command()?.args(["worktree", "prune"]), "clear removed worktrees")?;
@@ -504,9 +539,10 @@ fn clear_earlier_review(
     }
     let kept = |place: String| {
         format!(
-            "An earlier review of this pull request in {} may hold your own work, so Automatic kept it. \
-             Remove it yourself, or move your work elsewhere, to start a new review.",
-            place
+            "An earlier {word} of this pull request in {} may hold your own work, so Automatic kept it. \
+             Remove it yourself, or move your work elsewhere, to start a new {word}.",
+            place,
+            word = purpose.word()
         )
     };
     let place = if folder_exists { folder.display().to_string() } else { format!("the branch {}", branch) };
@@ -529,11 +565,11 @@ fn clear_earlier_review(
         }
         run_ok(
             git.hookless_command()?.args(["worktree", "remove", "--force"]).arg(&canonical),
-            "remove the earlier review worktree",
+            "remove the earlier worktree",
         )?;
     }
     if branch_exists {
-        run_ok(git.hookless_command()?.args(["branch", "-D", branch]), "remove the earlier review branch")?;
+        run_ok(git.hookless_command()?.args(["branch", "-D", branch]), "remove the earlier branch")?;
     }
     for reference in [&refs.head, &refs.base] {
         delete_ref(git, reference)?;
@@ -4355,7 +4391,7 @@ mod tests {
         let (f, project, slug, head) = review_fixture("wt-review");
         let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head, base_ref: "main" };
 
-        let created = create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).expect("create");
+        let created = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, fake_fetch(head.clone())).expect("create");
 
         let expected = f.main.join(".automatic/worktrees/review-pr-7");
         assert_eq!(PathBuf::from(&created.folder), expected);
@@ -4364,8 +4400,40 @@ mod tests {
         assert_eq!(head_of(&expected), head);
         assert!(expected.join(".mcp.json").is_file(), "the config was not copied");
         // The head and base refs stay with the worktree.
-        assert_eq!(automatic_refs(&f.main), vec![review_base_ref(7), review_head_ref(7)]);
+        assert_eq!(automatic_refs(&f.main), vec![pull_request_base_ref(PullRequestPurpose::Review, 7), pull_request_head_ref(PullRequestPurpose::Review, 7)]);
         assert_eq!(head_of(&expected), head);
+    }
+
+    #[test]
+    fn a_fix_worktree_sits_beside_a_review_of_the_same_pull_request() {
+        let _home = core::temp_test_home();
+        let (f, project, slug, head) = review_fixture("wt-fix");
+        let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head, base_ref: "main" };
+
+        create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, fake_fetch(head.clone()))
+            .expect("review");
+        let fix = create_review_worktree_with(&project, None, PullRequestPurpose::Fix, pull, fake_fetch(head.clone()))
+            .expect("fix");
+
+        let expected = f.main.join(".automatic/worktrees/fix-pr-7");
+        assert_eq!(PathBuf::from(&fix.folder), expected);
+        assert_eq!(fix.branch, "fix/pr-7");
+        assert_eq!(head_of(&expected), head);
+        assert_eq!(
+            review_worktree_folder(&project, None, PullRequestPurpose::Fix, 7).expect("folder"),
+            expected.canonicalize().unwrap()
+        );
+        // The review kept its worktree and refs.
+        assert!(f.main.join(".automatic/worktrees/review-pr-7").is_dir());
+        assert_eq!(
+            automatic_refs(&f.main),
+            vec![
+                pull_request_base_ref(PullRequestPurpose::Fix, 7),
+                pull_request_head_ref(PullRequestPurpose::Fix, 7),
+                pull_request_base_ref(PullRequestPurpose::Review, 7),
+                pull_request_head_ref(PullRequestPurpose::Review, 7),
+            ]
+        );
     }
 
     fn automatic_refs(main: &Path) -> Vec<String> {
@@ -4392,14 +4460,14 @@ mod tests {
         let _home = core::temp_test_home();
         let (f, project, slug, head) = review_fixture("wt-review-again");
         let first = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head, base_ref: "main" };
-        create_review_worktree_with(&project, None, first, fake_fetch(head.clone())).expect("first");
+        create_review_worktree_with(&project, None, PullRequestPurpose::Review, first, fake_fetch(head.clone())).expect("first");
 
         // The author pushed again.
         let newer = commit_file(&f.main, "later.txt", "later\n");
         let second = PullRequestCheckout { repo: &slug, number: 7, head_oid: &newer, base_ref: "main" };
-        let created = create_review_worktree_with(&project, None, second, fake_fetch(newer.clone())).expect("second");
+        let created = create_review_worktree_with(&project, None, PullRequestPurpose::Review, second, fake_fetch(newer.clone())).expect("second");
         assert_eq!(head_of(Path::new(&created.folder)), newer);
-        assert_eq!(automatic_refs(&f.main), vec![review_base_ref(7), review_head_ref(7)]);
+        assert_eq!(automatic_refs(&f.main), vec![pull_request_base_ref(PullRequestPurpose::Review, 7), pull_request_head_ref(PullRequestPurpose::Review, 7)]);
     }
 
     #[test]
@@ -4407,10 +4475,10 @@ mod tests {
         let _home = core::temp_test_home();
         let (_f, project, slug, head) = review_fixture("wt-review-dirty");
         let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head, base_ref: "main" };
-        let created = create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).expect("first");
+        let created = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, fake_fetch(head.clone())).expect("first");
         fs::write(Path::new(&created.folder).join("notes.txt"), "mine\n").unwrap();
 
-        let err = create_review_worktree_with(&project, None, pull, |_, _| panic!("fetched")).unwrap_err();
+        let err = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, |_, _| panic!("fetched")).unwrap_err();
         assert!(err.contains("may hold your own work"), "{err}");
         assert!(err.contains(&created.folder), "the message does not name the folder: {err}");
         assert!(Path::new(&created.folder).join("notes.txt").is_file());
@@ -4421,11 +4489,11 @@ mod tests {
         let _home = core::temp_test_home();
         let (_f, project, slug, head) = review_fixture("wt-review-commits");
         let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head, base_ref: "main" };
-        let created = create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).expect("first");
+        let created = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, fake_fetch(head.clone())).expect("first");
         let folder = PathBuf::from(&created.folder);
         commit_file(&folder, "fix.txt", "fix\n");
 
-        let err = create_review_worktree_with(&project, None, pull, |_, _| panic!("fetched")).unwrap_err();
+        let err = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, |_, _| panic!("fetched")).unwrap_err();
         assert!(err.contains("may hold your own work"), "{err}");
         assert!(folder.join("fix.txt").is_file());
     }
@@ -4435,9 +4503,9 @@ mod tests {
         let _home = core::temp_test_home();
         let (_f, project, slug, head) = review_fixture("wt-review-gone");
         let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head, base_ref: "main" };
-        let created = create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).expect("first");
+        let created = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, fake_fetch(head.clone())).expect("first");
         fs::remove_dir_all(&created.folder).unwrap();
-        let again = create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).expect("again");
+        let again = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, fake_fetch(head.clone())).expect("again");
         assert_eq!(head_of(Path::new(&again.folder)), head);
     }
 
@@ -4468,7 +4536,7 @@ mod tests {
 
         let project = load_project(&project.name);
         let pull = PullRequestCheckout { repo: &slug, number: 5, head_oid: &head, base_ref: "main" };
-        create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).expect("create");
+        create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, fake_fetch(head.clone())).expect("create");
         assert!(!marker.exists(), "the pull request's post-checkout hook ran");
     }
 
@@ -4478,7 +4546,7 @@ mod tests {
         let (_f, project, slug, head) = review_fixture("wt-review-base");
         for base in ["main$(touch pwned)", "-upload-pack=x", "a..b", "main;id"] {
             let pull = PullRequestCheckout { repo: &slug, number: 4, head_oid: &head, base_ref: base };
-            let err = create_review_worktree_with(&project, None, pull, |_, _| panic!("fetched")).unwrap_err();
+            let err = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, |_, _| panic!("fetched")).unwrap_err();
             assert!(err.contains("base branch name"), "{base}: {err}");
         }
     }
@@ -4489,7 +4557,7 @@ mod tests {
         let (f, project, slug, head) = review_fixture("wt-review-moved");
         let seen = "0".repeat(40);
         let pull = PullRequestCheckout { repo: &slug, number: 3, head_oid: &seen, base_ref: "main" };
-        let err = create_review_worktree_with(&project, None, pull, fake_fetch(head)).unwrap_err();
+        let err = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, fake_fetch(head)).unwrap_err();
         assert!(err.contains("changed after you opened it"), "{err}");
         assert!(!f.main.join(".automatic/worktrees/review-pr-3").exists());
         let branch = Command::new("git")
@@ -4506,12 +4574,12 @@ mod tests {
         let (_f, project, _slug, head) = review_fixture("wt-review-origin");
         let other = core::github::RepoSlug::new("acme", "api").unwrap();
         let pull = PullRequestCheckout { repo: &other, number: 1, head_oid: &head, base_ref: "main" };
-        let err = create_review_worktree_with(&project, None, pull, |_, _| panic!("fetched")).unwrap_err();
+        let err = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, |_, _| panic!("fetched")).unwrap_err();
         assert!(err.contains("is not acme/api"), "{err}");
 
         let slug = core::github::RepoSlug::new("acme", "web").unwrap();
         let bad = PullRequestCheckout { repo: &slug, number: 1, head_oid: "HEAD", base_ref: "main" };
-        assert!(create_review_worktree_with(&project, None, bad, |_, _| panic!("fetched")).is_err());
+        assert!(create_review_worktree_with(&project, None, PullRequestPurpose::Review, bad, |_, _| panic!("fetched")).is_err());
     }
 
     #[test]
@@ -4521,7 +4589,7 @@ mod tests {
         core::set_project_read_only("wt-review-ro", true).expect("read-only");
         let project = load_project("wt-review-ro");
         let pull = PullRequestCheckout { repo: &slug, number: 1, head_oid: &head, base_ref: "main" };
-        assert!(create_review_worktree_with(&project, None, pull, |_, _| panic!("fetched")).is_err());
+        assert!(create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, |_, _| panic!("fetched")).is_err());
     }
 
     #[test]
@@ -4615,7 +4683,7 @@ mod tests {
         let install = git_guard::git_install().expect("git");
         let repo = WorktreeGit::open(&f.main, Some(install)).expect("open");
         let pull = PullRequestCheckout { repo: &slug, number: 9, head_oid: &head, base_ref: "main" };
-        let refs = ReviewRefs { head: "refs/automatic/review/pr-9/head".into(), base: review_base_ref(9) };
+        let refs = ReviewRefs { head: "refs/automatic/review/pr-9/head".into(), base: pull_request_base_ref(PullRequestPurpose::Review, 9) };
         pull_through_scratch(&repo, pull, &refs, push_into_scratch(f.main.clone())).expect("fetch");
         assert_eq!(resolve_commit(&repo, &refs.head).unwrap(), head);
         assert_eq!(resolve_commit(&repo, &refs.base).unwrap(), head);
@@ -4623,7 +4691,7 @@ mod tests {
         // A head other than the one the user saw is refused before the local step.
         let seen = "1".repeat(40);
         let moved = PullRequestCheckout { repo: &slug, number: 10, head_oid: &seen, base_ref: "main" };
-        let refs = ReviewRefs { head: "refs/automatic/review/pr-10/head".into(), base: review_base_ref(10) };
+        let refs = ReviewRefs { head: "refs/automatic/review/pr-10/head".into(), base: pull_request_base_ref(PullRequestPurpose::Review, 10) };
         let err = pull_through_scratch(&repo, moved, &refs, push_into_scratch(f.main.clone())).unwrap_err();
         assert!(err.contains("changed after you opened it"), "{err}");
         assert!(resolve_commit(&repo, &refs.head).is_err());
@@ -4672,7 +4740,7 @@ mod tests {
         let install = git_guard::git_install().expect("git");
         let repo = WorktreeGit::open(main, Some(install)).expect("open");
         let pull = PullRequestCheckout { repo: slug, number: 9, head_oid: head, base_ref: "main" };
-        let refs = ReviewRefs { head: review_head_ref(9), base: review_base_ref(9) };
+        let refs = ReviewRefs { head: pull_request_head_ref(PullRequestPurpose::Review, 9), base: pull_request_base_ref(PullRequestPurpose::Review, 9) };
         let source = remote.to_str().unwrap();
         let mut seen = None;
         pull_through_scratch(&repo, pull, &refs, |install, scratch| {
@@ -4814,7 +4882,7 @@ mod tests {
         let repo = WorktreeGit::open(&f.main, Some(install)).expect("open");
         assert_eq!(LentObjects::read(&repo, "main").unwrap().have, Some(local_only));
         let pull = PullRequestCheckout { repo: &slug, number: 9, head_oid: &head, base_ref: "main" };
-        let refs = ReviewRefs { head: review_head_ref(9), base: review_base_ref(9) };
+        let refs = ReviewRefs { head: pull_request_head_ref(PullRequestPurpose::Review, 9), base: pull_request_base_ref(PullRequestPurpose::Review, 9) };
         let source = remote.to_str().unwrap();
         pull_through_scratch(&repo, pull, &refs, |install, scratch| {
             let mut command =
@@ -5073,7 +5141,7 @@ mod tests {
         let pr_head = commit_file(&f.main, "pr.txt", "pr\n");
         git(&f.main, &["checkout", "-q", "main"]);
         let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &pr_head, base_ref: "main" };
-        let created = create_review_worktree_with(&project, None, pull, fake_fetch(pr_head.clone())).expect("create");
+        let created = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, fake_fetch(pr_head.clone())).expect("create");
         let folder = PathBuf::from(&created.folder);
 
         let removal = remove_session_worktree(&project, &folder, &created.branch, &|| false);

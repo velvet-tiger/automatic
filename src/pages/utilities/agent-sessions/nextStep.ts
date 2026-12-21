@@ -94,6 +94,30 @@ export interface NextStepSummary {
   files: string | null;
   /** The rest of the header, after `files` when there is one. */
   text: string;
+  /** Where the work is, for the states that name it. Shown after `text`. */
+  detail: NextStepDetail | null;
+  /** Done, still to do, or nothing either way. Colours the bar. */
+  tone: NextStepTone;
+}
+
+/** The commit, branch and worktree a header names. */
+export interface NextStepDetail {
+  /** The start of the HEAD commit's hash. */
+  head: string | null;
+  branch: string | null;
+  /** The worktree, relative to the session folder when inside it. Null outside a worktree. */
+  worktree: string | null;
+}
+
+export type NextStepTone = "done" | "pending" | "idle";
+
+/** The whole header as one line of plain text, such as "Merged into main · 50a2b9ea on fix/x · worktree wt". */
+export function summaryLine(summary: NextStepSummary): string {
+  const parts = [`${summary.files ?? ""}${summary.text}`];
+  const detail = summary.detail;
+  if (detail?.branch) parts.push(detail.head ? `${detail.head} on ${detail.branch}` : detail.branch);
+  if (detail?.worktree) parts.push(`worktree ${detail.worktree}`);
+  return parts.join(" · ");
 }
 
 const STATES: readonly NextStepState[] = [
@@ -160,6 +184,15 @@ export function parseNextStep(value: unknown): NextStep {
 export function displayFolder(folder: string, sessionFolder: string): string {
   const base = sessionFolder.replace(/\/+$/, "");
   return folder.startsWith(`${base}/`) ? folder.slice(base.length + 1) : folder;
+}
+
+/**
+ * A folder short enough for one line: its last two parts after "…/" when
+ * it has more. The bar shows the full folder on hover.
+ */
+export function shortFolder(folder: string): string {
+  const parts = folder.split("/").filter((part) => part !== "");
+  return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : folder;
 }
 
 function plural(count: number, word: string): string {
@@ -404,33 +437,38 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
  * other states name the commit and branch, and the worktree.
  */
 export function nextStepSummary(step: NextStep, sessionFolder: string): NextStepSummary {
-  const parts: string[] = [];
   const main = step.mainBranch ?? "main";
+  const plain = (tone: NextStepTone, text: string): NextStepSummary => ({ files: null, text, detail: null, tone });
+  const named = (tone: NextStepTone, text: string): NextStepSummary => ({
+    files: null,
+    text,
+    tone,
+    detail: {
+      head: step.head,
+      branch: step.branch,
+      worktree: step.inWorktree ? displayFolder(step.folder, sessionFolder) : null,
+    },
+  });
   switch (step.state) {
     case "uncommitted": {
       const ahead = step.aheadOfMain ?? 0;
       const unmerged = ahead > 0 && step.branch !== step.mainBranch ? ` · ${plural(ahead, "commit")} not in ${main}` : "";
-      return { files: plural(step.uncommittedFiles, "file"), text: ` not committed${unmerged}` };
+      return { files: plural(step.uncommittedFiles, "file"), text: ` not committed${unmerged}`, detail: null, tone: "pending" };
     }
     case "unmerged":
-      return { files: null, text: `${plural(step.aheadOfMain ?? 0, "commit")} not in ${main}` };
+      return plain("pending", `${plural(step.aheadOfMain ?? 0, "commit")} not in ${main}`);
     case "merged":
-      parts.push(`Merged into ${main}`);
-      break;
+      return named("done", `Merged into ${main}`);
     case "untouched":
-      return { files: null, text: "This worktree has not changed and can be deleted at any time." };
+      return plain("idle", "This worktree has not changed and can be deleted at any time.");
     case "finished":
-      return { files: null, text: "This session's worktree has been removed. The chat can be archived." };
+      return plain("done", "This session's worktree has been removed. The chat can be archived.");
     case "clean":
-      if (doneOnMain(step)) return { files: null, text: `Done · ${plural(step.sessionCommits ?? 0, "commit")} in ${main}` };
-      parts.push("Nothing to commit");
-      break;
+      if (doneOnMain(step)) return plain("done", `Done · ${plural(step.sessionCommits ?? 0, "commit")} in ${main}`);
+      return named("idle", "Nothing to commit");
     case "none":
-      return { files: null, text: "" };
+      return plain("idle", "");
   }
-  if (step.branch) parts.push(step.head ? `${step.head} on ${step.branch}` : step.branch);
-  if (step.inWorktree) parts.push(`worktree ${displayFolder(step.folder, sessionFolder)}`);
-  return { files: null, text: parts.join(" · ") };
 }
 
 /**

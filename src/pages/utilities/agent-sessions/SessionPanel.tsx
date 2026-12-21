@@ -65,6 +65,7 @@ import SessionTitleInput from "./SessionTitleInput";
 import SessionDot from "./SessionDot";
 import EngineMessageCard, { OrchestratorMessageCard, SubagentMessageCard, type EngineLinks } from "./EngineMessageCard";
 import UserBubble from "./UserBubble";
+import NoticeLine from "./NoticeLine";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay, FooterLabel } from "./Composer";
@@ -81,6 +82,7 @@ import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { useNextStep } from "./NextStepBar";
 import { commitRequest, directGitApplies, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
 import { renderSessionCodeBlock } from "./git/GitTaskCard";
+import { keepFirstGitTask } from "./git/sessionGitLogic";
 import { SessionGitProvider } from "./git/SessionGit";
 import { usePlugin } from "../../../plugins/usePlugin";
 import { requestOpenPull } from "../../../plugins/github-prs/openPull";
@@ -975,7 +977,7 @@ function EntryView({ entry, engineLinks, onRunCommand, renderDetail, waiting }: 
       return (
         <div {...{ [ASSISTANT_REPLY_ATTR]: "" }}>
           <MarkdownPreview
-            content={entry.text}
+            content={keepFirstGitTask(entry.text)}
             className="text-text-base break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
             codeBlockActions
             onRunCommand={onRunCommand}
@@ -1012,7 +1014,7 @@ function EntryView({ entry, engineLinks, onRunCommand, renderDetail, waiting }: 
     case "subagent":
       return <SubagentGroup subagents={[entry]} renderDetail={renderDetail} waiting={waiting} />;
     case "notice":
-      return <p className={`text-[12px] ${entry.tone === "error" ? "text-danger" : "text-text-muted"}`}>{entry.text}</p>;
+      return <NoticeLine entry={entry} />;
   }
 }
 

@@ -280,10 +280,11 @@ pub async fn agent_session_create_worktree(
 }
 
 /// Create a worktree holding pull request `number` of `owner/repo` at the
-/// head commit `head_oid` the user saw, for an agent to review. The commit
-/// of its base branch `base_ref` is kept at `review_base_ref(number)`. It is made
-/// from `project`'s folder, or from `repository` inside it, on the branch
-/// `review/pr-<number>`. Unlike `agent_session_create_worktree`, the
+/// head commit `head_oid` the user saw, for an agent to review it or fix its
+/// conflicts (`purpose`). The commit of its base branch `base_ref` is kept
+/// at `pull_request_base_ref(purpose, number)`. It is made from `project`'s
+/// folder, or from `repository` inside it, on the branch
+/// `<purpose>/pr-<number>`. Unlike `agent_session_create_worktree`, the
 /// worktree never inherits the project folder's trust, so the user always
 /// reviews it before a session starts.
 #[tauri::command]
@@ -295,9 +296,18 @@ pub async fn agent_session_create_review_worktree(
     number: u64,
     head_oid: String,
     base_ref: String,
+    purpose: crate::sync::PullRequestPurpose,
 ) -> Result<SessionWorktree, String> {
     let slug = crate::core::github::RepoSlug::new(&owner, &repo)?;
     let trust = TrustStore::default_location()?;
+    if purpose == crate::sync::PullRequestPurpose::Fix {
+        // The fix agent pushes to the head branch, so GitHub's current
+        // answer decides, not what the frontend was shown.
+        let pull = crate::core::github::pull_detail(owner.clone(), repo.clone(), number).await?;
+        if let Some(refusal) = crate::core::github::fix_refusal(&pull, &head_oid) {
+            return Err(refusal);
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let raw = crate::core::read_project(&project)?;
         let parsed: crate::core::Project =
@@ -305,10 +315,10 @@ pub async fn agent_session_create_review_worktree(
         // Trust is keyed by path. Drop any entry for the target folder before
         // anything is checked out there, so a failure later cannot leave an
         // earlier review's trust on the new pull request's files.
-        trust.forget(&crate::sync::review_worktree_folder(&parsed, repository.as_deref(), number)?)?;
+        trust.forget(&crate::sync::review_worktree_folder(&parsed, repository.as_deref(), purpose, number)?)?;
         let auth_header = crate::core::github::fetch_auth_header()?;
         let pull = crate::sync::PullRequestCheckout { repo: &slug, number, head_oid: &head_oid, base_ref: &base_ref };
-        let created = crate::sync::create_review_worktree(&parsed, repository.as_deref(), pull, &auth_header)?;
+        let created = crate::sync::create_review_worktree(&parsed, repository.as_deref(), purpose, pull, &auth_header)?;
         // Never trusted from the project folder: the pull request's files
         // come from its author, so the user always reviews this folder.
         let trust = trust.pull_request_worktree_trust(Path::new(&created.folder))?;

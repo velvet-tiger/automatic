@@ -20,7 +20,7 @@ import {
   type RailChipId,
 } from "../../../../lib/contextRail";
 import { contextPercent, severityOf } from "../../../../lib/agentSessions";
-import { isReviewBranch, pullAttention } from "../../../../plugins/github-prs/logic";
+import { isPullWorkBranch, pullAttention } from "../../../../plugins/github-prs/logic";
 import type { RailValue } from "./RailContext";
 import { Dot } from "./ui";
 
@@ -32,8 +32,8 @@ import { Dot } from "./ui";
  * plugin and at least one configured server, and stays while a read of
  * them fails, so the failure shows. The pull request chip needs the
  * Pull Requests plugin and a session worktree, since a pull request is
- * matched by the worktree's branch. An agent review worktree has none: it
- * reviews a pull request, and the Pull Requests page links it.
+ * matched by the worktree's branch. An agent review or fix worktree has
+ * none: it works on a pull request, and the Pull Requests page links it.
  */
 export function availableChips(rail: RailValue): RailChipId[] {
   return RAIL_CHIPS.map((c) => c.id).filter((id) => {
@@ -48,7 +48,7 @@ export function availableChips(rail: RailValue): RailChipId[] {
           (rail.servers.status === "failed" || (rail.servers.status === "loaded" && rail.servers.value.length > 0))
         );
       case "pulls":
-        return rail.pullsOn && rail.worktree !== null && !isReviewBranch(rail.worktree.branch);
+        return rail.pullsOn && rail.worktree !== null && !isPullWorkBranch(rail.worktree.branch);
       default:
         return true;
     }

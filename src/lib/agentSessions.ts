@@ -2425,7 +2425,68 @@ export type TranscriptEntry =
   /** The agent's questions and what the user answered. */
   | { kind: "answers"; questions: AnsweredQuestion[]; skipped: boolean }
   | SubagentEntry
-  | { kind: "notice"; tone: "info" | "error"; text: string };
+  | NoticeEntry;
+
+/**
+ * What a chat notice is about. It picks the notice's icon, and how the chat
+ * draws it: a card for a result of the work or a problem, a divider for a
+ * change to how the session runs from then on. See `noticeLayout`.
+ */
+export type NoticeTopic =
+  | "git"
+  | "worktree"
+  | "problem"
+  | "permission"
+  | "model"
+  | "agent"
+  | "project"
+  | "stopped"
+  | "resumed"
+  | "ended"
+  | "compacted"
+  | "retry"
+  | "orchestrator";
+
+/** The parts of a git notice the chat shows as chips. */
+export interface GitNoticeDetail {
+  action: SessionGitAction;
+  branch: string | null;
+  into: string | null;
+  /** The start of the commit's hash. */
+  hash: string;
+}
+
+/** A line Automatic adds to the chat. `text` is the whole line as plain text. */
+export type NoticeEntry =
+  | { kind: "notice"; topic: Exclude<NoticeTopic, "git">; text: string }
+  | { kind: "notice"; topic: "git"; text: string; git: GitNoticeDetail };
+
+/** How the chat draws a notice. */
+export type NoticeLayout = "card" | "divider";
+
+const NOTICE_LAYOUT: Record<NoticeTopic, NoticeLayout> = {
+  git: "card",
+  worktree: "card",
+  problem: "card",
+  permission: "divider",
+  model: "divider",
+  agent: "divider",
+  project: "divider",
+  stopped: "divider",
+  resumed: "divider",
+  ended: "divider",
+  compacted: "divider",
+  retry: "divider",
+  orchestrator: "divider",
+};
+
+/**
+ * Cards record the work and anything that needs the user, so they are easy
+ * to scan back for. Dividers mark a change to the session itself.
+ */
+export function noticeLayout(topic: NoticeTopic): NoticeLayout {
+  return NOTICE_LAYOUT[topic];
+}
 
 /** A subagent's running totals: tokens used and tool calls made so far. */
 export interface SubagentUsage {
@@ -2677,7 +2738,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
           ...entries,
           {
             kind: "notice",
-            tone: "info",
+            topic: "agent",
             text: `Switched to ${providerLabel(event.agent)}. Your next message sends it the conversation so far.`,
           },
         ],
@@ -2690,7 +2751,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
           ...view.entries,
           {
             kind: "notice",
-            tone: "info",
+            topic: "project",
             text: `Moved to ${event.projectName}. The agent now works in ${event.folder}. Your next message sends it the conversation so far.`,
           },
         ],
@@ -2728,17 +2789,17 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
           ...view.entries,
           {
             kind: "notice",
-            tone: "info",
+            topic: "retry",
             text: `Retrying in ${retryWait(event.delayMs)} (retry ${event.attempt} of ${event.maxRetries}).`,
           },
         ],
       };
     case "retryCancelled":
-      return { ...view, entries: [...view.entries, { kind: "notice", tone: "info", text: "Retry cancelled." }] };
+      return { ...view, entries: [...view.entries, { kind: "notice", topic: "retry", text: "Retry cancelled." }] };
     case "authRequired":
-      return { ...view, entries: [...view.entries, { kind: "notice", tone: "error", text: event.hint }] };
+      return { ...view, entries: [...view.entries, { kind: "notice", topic: "problem", text: event.hint }] };
     case "error":
-      return { ...view, entries: [...view.entries, { kind: "notice", tone: "error", text: event.message }] };
+      return { ...view, entries: [...view.entries, { kind: "notice", topic: "problem", text: event.message }] };
     case "resumedAfterRestart": {
       // Whatever was open when the app quit is gone. A question Codex
       // takes as the next message can still be answered. An idle session
@@ -2756,7 +2817,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         questions: view.questions.filter((q) => q.answerAsMessage),
         entries: repeated
           ? stopSubagents(view.entries)
-          : [...stopSubagents(view.entries), { kind: "notice", tone: "info", text }],
+          : [...stopSubagents(view.entries), { kind: "notice", topic: "resumed", text }],
       };
     }
     case "resumed":
@@ -2766,7 +2827,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ...view,
         exited: false,
         interruptedTurn: false,
-        entries: [...view.entries, { kind: "notice", tone: "info", text: "Resumed this session." }],
+        entries: [...view.entries, { kind: "notice", topic: "resumed", text: "Resumed this session." }],
       };
     case "worktreeRestored":
       return { ...view, entries: [...view.entries, ...worktreeRestoredNotices(event.branch, event.branchRecreated, event.warnings)] };
@@ -2783,7 +2844,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         usage: null,
         permissions: [],
         questions: [],
-        entries: [...stopSubagents(view.entries), { kind: "notice", tone: "info", text: ENDED_TEXT }],
+        entries: [...stopSubagents(view.entries), { kind: "notice", topic: "ended", text: ENDED_TEXT }],
       };
   }
 }
@@ -3197,7 +3258,7 @@ function appendText(entries: TranscriptEntry[], kind: "assistant" | "thought", t
 
 function modeNotice(mode: PermissionMode, nextTurn: boolean): TranscriptEntry {
   const when = nextTurn ? " It applies from your next message." : "";
-  return { kind: "notice", tone: "info", text: `Permission mode: ${modeLabel(mode)}.${when}` };
+  return { kind: "notice", topic: "permission", text: `Permission mode: ${modeLabel(mode)}.${when}` };
 }
 
 /** Names the parts that changed: all of them when `before` is unknown. */
@@ -3210,7 +3271,7 @@ function choiceNotice(before: ModelChoice | null, after: ModelChoice, nextTurn: 
     parts.push(`Effort: ${after.effort === null ? "the session's default" : effortLabel(after.effort)}.`);
   }
   if (nextTurn) parts.push("It applies from your next message.");
-  return { kind: "notice", tone: "info", text: parts.join(" ") };
+  return { kind: "notice", topic: "model", text: parts.join(" ") };
 }
 
 /**
@@ -3227,7 +3288,7 @@ export function compactNotice(
     tokensBefore !== null && tokensAfter !== null
       ? ` from ${formatTokens(tokensBefore)} to ${formatTokens(tokensAfter)} tokens`
       : "";
-  return { kind: "notice", tone: "info", text: `${what}${sizes}.` };
+  return { kind: "notice", topic: "compacted", text: `${what}${sizes}.` };
 }
 
 /**
@@ -3239,7 +3300,7 @@ export function compactNotice(
  * `OrchestratorAction::notice` in src-tauri/src/agent_sessions/events.rs.
  */
 export function orchestratorNotice(orchestrator: string, action: OrchestratorAction): TranscriptEntry {
-  return { kind: "notice", tone: "info", text: ORCHESTRATOR_ACTION_TEXT[action](orchestrator) };
+  return { kind: "notice", topic: "orchestrator", text: ORCHESTRATOR_ACTION_TEXT[action](orchestrator) };
 }
 
 const ORCHESTRATOR_ACTION_TEXT: Record<OrchestratorAction, (name: string) => string> = {
@@ -3262,7 +3323,8 @@ export function gitActedNotice(action: SessionGitAction, branch: string | null, 
     amend: `Changed the last commit${on}`,
     merge: `Merged ${branch ?? "this session's branch"} into ${into ?? "the main branch"}`,
   }[action];
-  return { kind: "notice", tone: "info", text: `${text} · ${shortHash(commit)}` };
+  const hash = shortHash(commit);
+  return { kind: "notice", topic: "git", text: `${text} · ${hash}`, git: { action, branch, into, hash } };
 }
 
 export function worktreeRestoredNotices(branch: string, branchRecreated: boolean, warnings: string[]): TranscriptEntry[] {
@@ -3270,8 +3332,8 @@ export function worktreeRestoredNotices(branch: string, branchRecreated: boolean
     ? `Made the removed worktree again. Branch ${branch} was gone too, so it starts again from the main checkout's HEAD.`
     : `Made the removed worktree again on branch ${branch}.`;
   return [
-    { kind: "notice", tone: "info", text },
-    ...warnings.map((warning): TranscriptEntry => ({ kind: "notice", tone: "error", text: warning })),
+    { kind: "notice", topic: "worktree", text },
+    ...warnings.map((warning): TranscriptEntry => ({ kind: "notice", topic: "problem", text: warning })),
   ];
 }
 
@@ -3282,8 +3344,8 @@ function retryWait(delayMs: number): string {
 }
 
 function turnEndNotice(stop: "cancelled" | "failed", message: string | null): TranscriptEntry {
-  if (stop === "cancelled") return { kind: "notice", tone: "info", text: "Stopped." };
-  return { kind: "notice", tone: "error", text: message ?? "The turn failed." };
+  if (stop === "cancelled") return { kind: "notice", topic: "stopped", text: "Stopped." };
+  return { kind: "notice", topic: "problem", text: message ?? "The turn failed." };
 }
 
 // ── Following one session ────────────────────────────────────────────────────

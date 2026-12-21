@@ -61,9 +61,10 @@ const DECISION_LABEL: Record<ReviewDecision, string | null> = {
  * place of the list while the scope's projects are unread, or could not be
  * read.
  *
- * The page with no scope also opens the pull requests other screens ask
- * for (see `requestOpenPull`), such as a link in a session's chat. These
- * may be outside the list.
+ * With `takesOpenRequests`, the page also opens the pull requests other
+ * screens ask for (see `requestOpenPull`), such as a link in a session's
+ * chat. These may be outside the list or the scope. Only the Workspace's
+ * Pull Requests area sets it, so one page takes each request.
  *
  * The list comes from the shared inbox store. Opening the page shows the
  * last stored list at once, as the account that fetched it, while the
@@ -75,10 +76,12 @@ export default function PullRequests({
   onOpenSession,
   scope,
   scopeNotice,
+  takesOpenRequests = false,
 }: {
   onOpenSession: (projectKey: string) => void;
   scope?: PullScope;
   scopeNotice?: { kind: "loading" } | { kind: "error"; message: string };
+  takesOpenRequests?: boolean;
 }) {
   const [status, setStatus] = useState<GitHubStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -98,9 +101,11 @@ export default function PullRequests({
     setSelected(null);
   }
 
-  // Only the unscoped page takes requests: a scoped page could hide the
-  // pull request's repository.
-  const requested = usePullRequestedToOpen(scope === undefined);
+  // The detail pane shows the pull request even when the list or scope
+  // does not hold it, so a group's page can take requests too. It waits
+  // while the scope is unread: the read changes the scope, which would
+  // close the pull request it had just opened.
+  const requested = usePullRequestedToOpen(takesOpenRequests && scopeNotice === undefined);
   const [shownRequest, setShownRequest] = useState<typeof requested>(null);
   if (requested !== shownRequest) {
     setShownRequest(requested);

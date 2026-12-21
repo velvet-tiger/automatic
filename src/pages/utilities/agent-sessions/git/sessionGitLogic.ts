@@ -158,6 +158,49 @@ export function gitTaskMarker(lang: string, code: string): GitTask | null {
   return GIT_TASKS.find((task) => task === word) ?? null;
 }
 
+/** An opening or closing code fence: up to three spaces, then three or more backticks or tildes, then the info string. */
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+/**
+ * `markdown` with only its first git card block kept. Every card holds
+ * all of Commit, Merge and Push, so a second `automatic-git` block in the
+ * same reply would only repeat the same buttons. Later blocks that hold a
+ * known step word are removed, lines and all. Other fenced blocks, and
+ * `automatic-git` blocks the card does not read, stay as written. An
+ * unclosed fence runs to the end of the text, as in CommonMark.
+ */
+export function keepFirstGitTask(markdown: string): string {
+  const lines = markdown.split("\n");
+  const kept: string[] = [];
+  let seenTask = false;
+  let i = 0;
+  while (i < lines.length) {
+    const open = FENCE.exec(lines[i]);
+    if (open === null) {
+      kept.push(lines[i]);
+      i += 1;
+      continue;
+    }
+    const end = closingFence(lines, i + 1, open[1]);
+    const block = lines.slice(i, end + 1);
+    const lang = open[2].trim().split(/\s+/)[0] ?? "";
+    const task = gitTaskMarker(lang, lines.slice(i + 1, end).join("\n"));
+    if (task === null || !seenTask) kept.push(...block);
+    if (task !== null) seenTask = true;
+    i = end + 1;
+  }
+  return kept.join("\n");
+}
+
+/** The index of the line that closes a fence opened with `marker`, or `lines.length` when none does. */
+function closingFence(lines: string[], from: number, marker: string): number {
+  for (let j = from; j < lines.length; j += 1) {
+    const close = FENCE.exec(lines[j]);
+    if (close !== null && close[1][0] === marker[0] && close[1].length >= marker.length && close[2].trim() === "") return j;
+  }
+  return lines.length;
+}
+
 /** A `git push` command an agent wrote, with the remote and branch it names. */
 export interface PushCommand {
   remote: string | null;

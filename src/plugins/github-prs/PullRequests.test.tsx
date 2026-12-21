@@ -16,10 +16,14 @@ import type { PullScope } from "./logic";
 import type { Inbox, MergeOutcome } from "./types";
 import { agentSetup } from "../../test/agentSetup";
 
-function page(scope?: PullScope, scopeNotice?: { kind: "loading" } | { kind: "error"; message: string }) {
+function page(
+  scope?: PullScope,
+  scopeNotice?: { kind: "loading" } | { kind: "error"; message: string },
+  takesOpenRequests = false,
+) {
   return (
     <AgentSessionsProvider active={false}>
-      <PullRequests onOpenSession={vi.fn()} scope={scope} scopeNotice={scopeNotice} />
+      <PullRequests onOpenSession={vi.fn()} scope={scope} scopeNotice={scopeNotice} takesOpenRequests={takesOpenRequests} />
     </AgentSessionsProvider>
   );
 }
@@ -333,22 +337,42 @@ describe("opening a pull request from elsewhere", () => {
   it("opens a pull request asked for before the page mounted, even one outside the list", async () => {
     mockInvoke(pullApi);
     requestOpenPull({ repo: "acme/web", number: 42 });
-    renderPage();
+    render(page(undefined, undefined, true));
     expect(await screen.findByText("Body 42")).toBeInTheDocument();
   });
 
   it("opens a pull request asked for while the page shows", async () => {
     mockInvoke(pullApi);
-    renderPage();
+    render(page(undefined, undefined, true));
     await screen.findByText("First change");
     act(() => requestOpenPull({ repo: "acme/web", number: 1 }));
     expect(await screen.findByText("Body 1")).toBeInTheDocument();
   });
 
-  it("leaves the request to the unscoped page when scoped to a project", async () => {
+  it("opens a pull request outside the scope of a group's page", async () => {
     mockInvoke(pullApi);
     requestOpenPull({ repo: "acme/web", number: 42 });
-    renderPage({ kind: "project", key: TAG.key });
+    render(page({ kind: "keys", keys: new Set([TAG.key]) }, undefined, true));
+    expect(await screen.findByText("Body 42")).toBeInTheDocument();
+  });
+
+  it("waits for a group's projects before it opens a pull request", async () => {
+    mockInvoke(pullApi);
+    requestOpenPull({ repo: "acme/web", number: 42 });
+    const view = render(page({ kind: "keys", keys: new Set() }, { kind: "loading" }, true));
+    await act(async () => {});
+    expect(screen.queryByText("Body 42")).not.toBeInTheDocument();
+    view.rerender(page({ kind: "keys", keys: new Set([TAG.key]) }, undefined, true));
+    expect(await screen.findByText("Body 42")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["the Tools page", undefined],
+    ["a project's page", { kind: "project", key: TAG.key } as const],
+  ])("leaves the request alone on %s", async (_name, scope) => {
+    mockInvoke(pullApi);
+    requestOpenPull({ repo: "acme/web", number: 42 });
+    renderPage(scope);
     await screen.findByText("First change");
     await act(async () => {});
     expect(screen.queryByText("Body 42")).not.toBeInTheDocument();
@@ -647,14 +671,14 @@ describe("scoped lists", () => {
       expect(screen.getAllByText("Agent review")).toHaveLength(1);
 
       fireEvent.click(screen.getByText("First change"));
-      const section = await screen.findByRole("region", { name: "Agent reviews" });
+      const section = await screen.findByRole("region", { name: "Agent sessions" });
       expect(section).toHaveTextContent("Review #1: First change");
       fireEvent.click(within(section).getByRole("button", { name: "Open" }));
       await waitFor(() => expect(onOpenSession).toHaveBeenCalledWith(TAG.key));
 
       fireEvent.click(screen.getAllByText("Second change")[0]!);
       await screen.findByRole("heading", { name: "Second change" });
-      expect(screen.queryByRole("region", { name: "Agent reviews" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Agent sessions" })).not.toBeInTheDocument();
     } finally {
       resetAgentSessionsEnabledForTests();
     }
@@ -882,6 +906,66 @@ describe("Review with agent", () => {
       expect(screen.queryByText("Trust this folder?")).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Trust and start" })).not.toBeInTheDocument();
       await waitFor(() => expect(reviewRunCountForTests()).toBe(0));
+    } finally {
+      resetAgentSessionsEnabledForTests();
+    }
+  });
+});
+
+describe("Merge with conflicts", () => {
+  function mockConflict(overrides: Partial<ReturnType<typeof detail>> = {}) {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      read_settings: { agent_sessions_enabled: true },
+      github_inbox: inbox(summary(1, "First change")),
+      github_pull_detail: { ...detail(1, "First change"), mergeable: "CONFLICTING", ...overrides },
+      github_pull_files: { files: [], truncated: false },
+      agent_session_list: [],
+      agent_session_transcript: [],
+    });
+  }
+
+  async function openFirst() {
+    fireEvent.click((await screen.findAllByText("First change"))[0]!);
+    await screen.findByRole("heading", { name: "First change" });
+  }
+
+  it("turns Merge off and offers Fix with agent", async () => {
+    mockConflict();
+    await act(() => loadAgentSessionsEnabled());
+    try {
+      renderPage();
+      await openFirst();
+      expect(await screen.findByRole("button", { name: /^Merge$/ })).toBeDisabled();
+      const fix = screen.getByRole("button", { name: /Fix with agent/ });
+      expect(fix).toBeEnabled();
+      expect(fix).toHaveAttribute("title", expect.stringContaining("merges main into this branch"));
+    } finally {
+      resetAgentSessionsEnabledForTests();
+    }
+  });
+
+  it("offers no Fix with agent for a branch in a fork", async () => {
+    mockConflict({ isCrossRepository: true });
+    await act(() => loadAgentSessionsEnabled());
+    try {
+      renderPage();
+      await openFirst();
+      expect(await screen.findByRole("button", { name: /^Merge$/ })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: /Fix with agent/ })).not.toBeInTheDocument();
+    } finally {
+      resetAgentSessionsEnabledForTests();
+    }
+  });
+
+  it("keeps Merge on and shows no Fix with agent without conflicts", async () => {
+    mockConflict({ mergeable: "MERGEABLE" });
+    await act(() => loadAgentSessionsEnabled());
+    try {
+      renderPage();
+      await openFirst();
+      expect(await screen.findByRole("button", { name: /^Merge$/ })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: /Fix with agent/ })).not.toBeInTheDocument();
     } finally {
       resetAgentSessionsEnabledForTests();
     }

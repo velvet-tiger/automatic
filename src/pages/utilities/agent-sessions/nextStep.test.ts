@@ -7,6 +7,8 @@ import {
   displayFolder,
   nextStepActions,
   nextStepSummary,
+  shortFolder,
+  summaryLine,
   parseNextStep,
   quotePath,
   type NextStep,
@@ -279,15 +281,14 @@ describe("nextStepActions", () => {
 });
 
 describe("nextStepSummary", () => {
-  const line = (over: Partial<NextStep>) => {
-    const summary = nextStepSummary(step(over), SESSION);
-    return `${summary.files ?? ""}${summary.text}`;
-  };
+  const line = (over: Partial<NextStep>) => summaryLine(nextStepSummary(step(over), SESSION));
 
   it("counts uncommitted files as a link, and adds commits not in main", () => {
     expect(nextStepSummary(step({ state: "uncommitted", uncommittedFiles: 2, aheadOfMain: 0 }), SESSION)).toEqual({
       files: "2 files",
       text: " not committed",
+      detail: null,
+      tone: "pending",
     });
     expect(line({ state: "uncommitted", uncommittedFiles: 1, aheadOfMain: 2 })).toBe(
       "1 file not committed · 2 commits not in main",
@@ -297,7 +298,7 @@ describe("nextStepSummary", () => {
   });
 
   it("counts unmerged commits without the hash or worktree", () => {
-    expect(nextStepSummary(step(), SESSION)).toEqual({ files: null, text: "1 commit not in main" });
+    expect(nextStepSummary(step(), SESSION)).toEqual({ files: null, text: "1 commit not in main", detail: null, tone: "pending" });
     expect(line({ aheadOfMain: 2, mainBranch: "master" })).toBe("2 commits not in master");
   });
 
@@ -321,6 +322,34 @@ describe("nextStepSummary", () => {
     expect(line({ state: "merged" })).toBe("Merged into main · 50a2b9ea on fix/scroll · worktree .claude/worktrees/scroll");
     expect(line({ state: "untouched" })).toBe("This worktree has not changed and can be deleted at any time.");
     expect(line({ state: "none" })).toBe("");
+  });
+
+  it("names the commit, branch and worktree apart, so the bar can show them as chips", () => {
+    expect(nextStepSummary(step({ state: "merged" }), SESSION)).toEqual({
+      files: null,
+      text: "Merged into main",
+      detail: { head: "50a2b9ea", branch: "fix/scroll", worktree: ".claude/worktrees/scroll" },
+      tone: "done",
+    });
+    const onMain = { state: "clean", inWorktree: false, folder: SESSION, branch: "main", sessionCommits: 0 } as const;
+    expect(nextStepSummary(step(onMain), SESSION).detail).toEqual({ head: "50a2b9ea", branch: "main", worktree: null });
+  });
+
+  it("marks finished work as done, work still to do as pending, and the rest as idle", () => {
+    const tone = (over: Partial<NextStep>) => nextStepSummary(step(over), SESSION).tone;
+    expect(tone({ state: "merged" })).toBe("done");
+    expect(tone({ state: "finished" })).toBe("done");
+    expect(tone({ state: "clean", inWorktree: false, folder: SESSION, branch: "main", sessionCommits: 1 })).toBe("done");
+    expect(tone({ state: "uncommitted", uncommittedFiles: 1 })).toBe("pending");
+    expect(tone({ state: "unmerged" })).toBe("pending");
+    expect(tone({ state: "untouched" })).toBe("idle");
+    expect(tone({ state: "clean" })).toBe("idle");
+  });
+
+  it("shortens a long folder to its last two parts", () => {
+    expect(shortFolder("/Users/me/work/app/.automatic/worktrees/session-1")).toBe("…/worktrees/session-1");
+    expect(shortFolder(".claude/worktrees/scroll")).toBe("…/worktrees/scroll");
+    expect(shortFolder("worktrees/scroll")).toBe("worktrees/scroll");
   });
 
   it("shows a worktree outside the session folder in full", () => {

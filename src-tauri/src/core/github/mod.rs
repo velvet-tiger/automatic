@@ -199,6 +199,33 @@ pub async fn pull_detail(owner: String, repo: String, number: u64) -> Result<Pul
     graphql::map_detail(data, projects::tags_for(&repos, &slug.full()))
 }
 
+/// Why an agent may not fix the conflicts of `pull`, or None when it may.
+/// The fix agent pushes to the head branch through `origin`, so the pull
+/// request must be open, its head branch must be in the same repository
+/// (not a fork), the viewer must have write access, and the branch name
+/// must be safe to put in a refspec. GitHub must not report it as free of
+/// conflicts, and its head must still be `head_oid`, the commit the user
+/// saw. The frontend checks the same with `canFixWithAgent`; this is the
+/// check the backend relies on.
+pub fn fix_refusal(pull: &PullDetail, head_oid: &str) -> Option<String> {
+    let refusal = if pull.state != PullState::Open {
+        "The pull request is no longer open."
+    } else if pull.is_cross_repository {
+        "The pull request's branch is in another repository, so an agent cannot push a fix to it."
+    } else if !pull.viewer_can_merge {
+        "You need write access to the repository to push a fix to the pull request's branch."
+    } else if check_base_ref(&pull.head_ref).is_err() {
+        "The pull request's branch name is not one Automatic can use safely."
+    } else if pull.mergeable == Mergeable::Mergeable {
+        "GitHub reports no conflicts on this pull request, so there is nothing to fix."
+    } else if pull.head_ref_oid != head_oid {
+        "The pull request changed after you opened it. Refresh and try again."
+    } else {
+        return None;
+    };
+    Some(refusal.to_string())
+}
+
 /// One pull request's changed files, with their diffs, up to the limits in
 /// [`rest`].
 pub async fn pull_files(owner: String, repo: String, number: u64) -> Result<PullFiles, String> {
@@ -315,6 +342,60 @@ pub(crate) fn env_https_proxy() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn conflicting_pull() -> PullDetail {
+        PullDetail {
+            number: 7,
+            title: "Add login".into(),
+            url: "https://github.com/acme/web/pull/7".into(),
+            repo: "acme/web".into(),
+            state: PullState::Open,
+            body: String::new(),
+            author: None,
+            is_draft: false,
+            created_at: String::new(),
+            updated_at: String::new(),
+            review_decision: None,
+            mergeable: Mergeable::Conflicting,
+            checks_state: None,
+            checks: Vec::new(),
+            checks_truncated: false,
+            reviews: Vec::new(),
+            additions: 0,
+            deletions: 0,
+            changed_files: 0,
+            head_ref: "feature/login".into(),
+            base_ref: "main".into(),
+            head_ref_oid: "a".repeat(40),
+            is_cross_repository: false,
+            labels: Vec::new(),
+            viewer_can_update: true,
+            viewer_did_author: false,
+            viewer_can_merge: true,
+            merge_methods: Vec::new(),
+            projects: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_fix_is_allowed_only_for_an_open_same_repository_pull_request_the_viewer_can_push_to() {
+        let head = "a".repeat(40);
+        assert_eq!(fix_refusal(&conflicting_pull(), &head), None);
+        // GitHub may still be working out whether it conflicts.
+        assert_eq!(fix_refusal(&PullDetail { mergeable: Mergeable::Unknown, ..conflicting_pull() }, &head), None);
+
+        let refused = [
+            PullDetail { state: PullState::Merged, ..conflicting_pull() },
+            PullDetail { is_cross_repository: true, ..conflicting_pull() },
+            PullDetail { viewer_can_merge: false, ..conflicting_pull() },
+            PullDetail { head_ref: "main; rm -rf ~".into(), ..conflicting_pull() },
+            PullDetail { mergeable: Mergeable::Mergeable, ..conflicting_pull() },
+            PullDetail { head_ref_oid: "b".repeat(40), ..conflicting_pull() },
+        ];
+        for pull in refused {
+            assert!(fix_refusal(&pull, &head).is_some(), "{:?}", pull);
+        }
+    }
 
     #[test]
     fn fetch_settings_scope_the_token_to_the_exact_url() {

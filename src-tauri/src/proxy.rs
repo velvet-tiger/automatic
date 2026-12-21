@@ -974,6 +974,97 @@ pub(crate) fn ensure_proxy_may_use(
     )))
 }
 
+// ── Protocol version ─────────────────────────────────────────────────────────
+//
+// MCP says a client sends the protocol version the server agreed in
+// `initialize`. Until the answer arrives, the version is the one the client
+// asked for. The proxy keeps the version in shared state, as it keeps the
+// session id, and sends MCP_PROTOCOL_VERSION while no version is known.
+
+/// Sets the protocol version to the one an `initialize` request asks for.
+///
+/// Other requests leave the version alone, and so does an `initialize`
+/// request without a string `params.protocolVersion`.
+fn track_requested_protocol_version(protocol_version: &Mutex<Option<String>>, request: &Value) {
+    if request.get("method").and_then(Value::as_str) != Some("initialize") {
+        return;
+    }
+    if let Some(version) = request
+        .pointer("/params/protocolVersion")
+        .and_then(Value::as_str)
+    {
+        *protocol_version.lock().unwrap() = validated_protocol_version(version.to_string());
+    }
+}
+
+/// Replaces the protocol version with the one a successful `initialize`
+/// answer agreed.
+///
+/// Call this only for a successful answer. Other requests, and answers that
+/// name no version, leave the version alone.
+fn track_negotiated_protocol_version(
+    protocol_version: &Mutex<Option<String>>,
+    request: &Value,
+    body: &str,
+    content_type: &str,
+) {
+    if request.get("method").and_then(Value::as_str) != Some("initialize") {
+        return;
+    }
+    if let Some(version) = negotiated_version_in(body, content_type) {
+        *protocol_version.lock().unwrap() = validated_protocol_version(version);
+    }
+}
+
+/// Checks that HTTP can carry `version` in a header.
+///
+/// Returns `None` for a version it cannot carry, and logs that once to
+/// stderr, because stdout carries the JSON-RPC relay. Each stored version
+/// passes through here once, so a bad value logs once. The send path then
+/// falls back to MCP_PROTOCOL_VERSION without logging.
+pub(crate) fn validated_protocol_version(version: String) -> Option<String> {
+    match HeaderValue::from_str(&version) {
+        Ok(_) => Some(version),
+        Err(e) => {
+            eprintln!(
+                "mcp-proxy: ignoring protocol version {:?}, which is not a valid header value: {}",
+                version, e
+            );
+            None
+        }
+    }
+}
+
+/// The protocol version an `initialize` answer carries.
+///
+/// Reads a JSON body, or the `data:` events of an SSE body. Returns `None`
+/// when no message has a string `result.protocolVersion`.
+pub(crate) fn negotiated_version_in(body: &str, content_type: &str) -> Option<String> {
+    let messages = if content_type.contains("text/event-stream") {
+        parse_sse_events(body)
+    } else {
+        vec![body.to_string()]
+    };
+    messages.iter().find_map(|message| {
+        let value: Value = serde_json::from_str(message.trim()).ok()?;
+        value
+            .pointer("/result/protocolVersion")?
+            .as_str()
+            .map(str::to_string)
+    })
+}
+
+/// The `mcp-protocol-version` header value for `version`.
+///
+/// `None` gives MCP_PROTOCOL_VERSION. So does a value HTTP cannot carry. A
+/// stored version is already checked by [`validated_protocol_version`], so
+/// this fallback only guards a value that was not checked.
+pub(crate) fn protocol_version_header_value(version: Option<&str>) -> HeaderValue {
+    version
+        .and_then(|v| HeaderValue::from_str(v).ok())
+        .unwrap_or_else(|| HeaderValue::from_static(MCP_PROTOCOL_VERSION))
+}
+
 // ── Request helper ───────────────────────────────────────────────────────────
 
 /// Send a single JSON-RPC request to the remote MCP server and return the response.
@@ -982,6 +1073,7 @@ async fn send_request(
     url: &str,
     token: &str,
     session_id: &Arc<Mutex<Option<String>>>,
+    protocol_version: &Arc<Mutex<Option<String>>>,
     body: &str,
 ) -> Result<reqwest::Response, Box<dyn std::error::Error>> {
     let mut headers = HeaderMap::new();
@@ -995,9 +1087,10 @@ async fn send_request(
         HeaderValue::from_str(&format!("Bearer {}", token))
             .map_err(|e| format!("invalid token: {}", e))?,
     );
+    let version = protocol_version.lock().unwrap().clone();
     headers.insert(
         HeaderName::from_static(MCP_PROTOCOL_VERSION_HEADER),
-        HeaderValue::from_static(MCP_PROTOCOL_VERSION),
+        protocol_version_header_value(version.as_deref()),
     );
 
     if let Some(ref sid) = *session_id.lock().unwrap() {
@@ -1109,6 +1202,7 @@ pub(crate) async fn run_proxy_in(
         .build()?;
 
     let session_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let protocol_version: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -1121,16 +1215,20 @@ pub(crate) async fn run_proxy_in(
         }
 
         // Validate it's JSON before sending.
-        let _: Value =
+        let request: Value =
             serde_json::from_str(trimmed).map_err(|e| format!("invalid JSON on stdin: {}", e))?;
+        track_requested_protocol_version(&protocol_version, &request);
 
-        let mut response = send_request(&client, &url, &token, &session_id, trimmed).await?;
+        let mut response =
+            send_request(&client, &url, &token, &session_id, &protocol_version, trimmed).await?;
 
         // On 401/403, attempt a silent token refresh and retry once.
         if is_token_expired(response.status().as_u16()) {
             if let Ok(new_token) = crate::oauth::refresh_token(server_name, &url).await {
                 token = new_token;
-                response = send_request(&client, &url, &token, &session_id, trimmed).await?;
+                response =
+                    send_request(&client, &url, &token, &session_id, &protocol_version, trimmed)
+                        .await?;
             }
         }
 
@@ -1171,6 +1269,7 @@ pub(crate) async fn run_proxy_in(
         }
 
         let body = response.text().await?;
+        track_negotiated_protocol_version(&protocol_version, &request, &body, &content_type);
         let mut out = stdout.lock();
         write_response(&body, &content_type, &mut out)?;
     }
@@ -2261,5 +2360,200 @@ mod tests {
         let output = String::from_utf8(buf).unwrap();
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 2);
+    }
+
+    // ── Protocol version ──
+
+    #[test]
+    fn requested_version_is_tracked_only_for_initialize() {
+        let slot: Mutex<Option<String>> = Mutex::new(None);
+        let ping: Value = serde_json::from_str(
+            r#"{"jsonrpc":"2.0","id":3,"method":"ping","params":{"protocolVersion":"2025-03-26"}}"#,
+        )
+        .unwrap();
+        track_requested_protocol_version(&slot, &ping);
+        assert!(slot.lock().unwrap().is_none());
+
+        let initialize: Value = serde_json::from_str(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#,
+        )
+        .unwrap();
+        track_requested_protocol_version(&slot, &initialize);
+        assert_eq!(slot.lock().unwrap().as_deref(), Some("2025-03-26"));
+    }
+
+    #[test]
+    fn negotiated_version_is_read_from_json_and_sse_answers() {
+        let json = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}"#;
+        assert_eq!(
+            negotiated_version_in(json, "application/json").as_deref(),
+            Some("2025-03-26")
+        );
+
+        let sse = format!("event: message\ndata: {}\n\n", json);
+        assert_eq!(
+            negotiated_version_in(&sse, "text/event-stream; charset=utf-8").as_deref(),
+            Some("2025-03-26")
+        );
+
+        let no_version = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+        assert_eq!(negotiated_version_in(no_version, "application/json"), None);
+    }
+
+    #[test]
+    fn protocol_version_header_falls_back_to_the_constant_when_unusable() {
+        assert_eq!(protocol_version_header_value(Some("2025-03-26")), "2025-03-26");
+        assert_eq!(protocol_version_header_value(None), MCP_PROTOCOL_VERSION);
+        // A newline is not allowed in a header value, so HTTP cannot carry it.
+        assert_eq!(
+            protocol_version_header_value(Some("2025-03-26\nX: y")),
+            MCP_PROTOCOL_VERSION
+        );
+    }
+
+    #[test]
+    fn an_unusable_negotiated_version_is_not_kept() {
+        let slot: Mutex<Option<String>> = Mutex::new(Some("2025-11-25".to_string()));
+        let initialize: Value = serde_json::from_str(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
+        )
+        .unwrap();
+        // The JSON escape makes the agreed version contain a newline.
+        let answer = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26\nX: y"}}"#;
+        track_negotiated_protocol_version(&slot, &initialize, answer, "application/json");
+        assert!(slot.lock().unwrap().is_none());
+        let sent = protocol_version_header_value(slot.lock().unwrap().as_deref());
+        assert_eq!(sent, MCP_PROTOCOL_VERSION);
+    }
+
+    /// The `mcp-protocol-version` value of a raw HTTP request, if it has one.
+    fn sent_protocol_version(request: &str) -> Option<String> {
+        request.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case(MCP_PROTOCOL_VERSION_HEADER)
+                .then(|| value.trim().to_string())
+        })
+    }
+
+    /// Read one HTTP request: its headers, then a body of `Content-Length` bytes.
+    fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut chunk).unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= end + 4 + length {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    /// Answer one connection per entry of `responses`, in order, on a thread.
+    /// Returns the URL and a channel that receives the raw text of every
+    /// request once all of them are answered.
+    fn serve_in_order(
+        responses: Vec<String>,
+    ) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                requests.push(read_http_request(&mut stream));
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            let _ = sender.send(requests);
+        });
+        (format!("http://{}/mcp", addr), receiver)
+    }
+
+    /// A 202 answer with no body, as a notification gets.
+    fn http_accepted() -> String {
+        "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+    }
+
+    /// A 200 answer with a JSON `body`.
+    fn http_json(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+    }
+
+    #[tokio::test]
+    async fn negotiated_protocol_version_is_sent_on_every_later_request() {
+        // The client asks for 2025-11-25 and the server agrees 2025-03-26.
+        // Neither is the constant, and each stage shows which value it sends.
+        let initialize_answer =
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}"#;
+        let (url, received) = serve_in_order(vec![
+            http_accepted(),
+            http_json(initialize_answer),
+            http_accepted(),
+            http_accepted(),
+        ]);
+        let lines = [
+            r#"{"jsonrpc":"2.0","id":0,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        ];
+
+        let client = reqwest::Client::new();
+        let session_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let protocol_version: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        for line in lines {
+            let request: Value = serde_json::from_str(line).unwrap();
+            track_requested_protocol_version(&protocol_version, &request);
+            let response =
+                send_request(&client, &url, "token", &session_id, &protocol_version, line)
+                    .await
+                    .unwrap();
+            let content_type = response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let body = response.text().await.unwrap();
+            track_negotiated_protocol_version(&protocol_version, &request, &body, &content_type);
+        }
+
+        let requests = received
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the stub server received every request");
+        let sent: Vec<Option<String>> = requests.iter().map(|r| sent_protocol_version(r)).collect();
+        assert_eq!(
+            sent,
+            vec![
+                Some(MCP_PROTOCOL_VERSION.to_string()),
+                Some("2025-11-25".to_string()),
+                Some("2025-03-26".to_string()),
+                Some("2025-03-26".to_string()),
+            ]
+        );
     }
 }
