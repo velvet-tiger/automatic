@@ -1571,12 +1571,15 @@ export function startSession(
 }
 
 /**
- * The efforts on offer for `model`. With no model chosen, the CLI's default
- * model's efforts, or when the CLI does not say which that is, only the
- * efforts every model accepts.
+ * The efforts on offer for `model`. With no model chosen, the efforts of
+ * `defaultModel` (the model the session will use, when the caller knows it),
+ * else of the model the CLI marks as its default, or when nothing says which
+ * that is, only the efforts every model accepts.
  */
-export function effortsFor(models: ModelOption[], model: string | null): string[] {
+export function effortsFor(models: ModelOption[], model: string | null, defaultModel: string | null = null): string[] {
   if (model !== null) return models.find((m) => m.id === model)?.efforts ?? [];
+  const known = defaultModel === null ? undefined : models.find((m) => m.id === defaultModel);
+  if (known) return known.efforts;
   const fallback = models.find((m) => m.isDefault);
   if (fallback) return fallback.efforts;
   if (models.length === 0) return [];
@@ -1585,26 +1588,31 @@ export function effortsFor(models: ModelOption[], model: string | null): string[
 
 /**
  * `choice` with any part the models no longer offer reset to the default.
- * A saved choice can name a model the account has lost.
+ * A saved choice can name a model the account has lost. With no model,
+ * the effort is checked against `defaultModel`'s, as {@link effortsFor}.
  */
-export function fitChoice(choice: ModelChoice, models: ModelOption[]): ModelChoice {
+export function fitChoice(choice: ModelChoice, models: ModelOption[], defaultModel: string | null = null): ModelChoice {
   const model = choice.model !== null && models.some((m) => m.id === choice.model) ? choice.model : null;
-  const effort = choice.effort !== null && effortsFor(models, model).includes(choice.effort) ? choice.effort : null;
+  const effort =
+    choice.effort !== null && effortsFor(models, model, defaultModel).includes(choice.effort) ? choice.effort : null;
   return { model, effort };
 }
 
-/** Effort names that capitalising alone would get wrong. */
-const EFFORT_LABELS: Record<string, string> = {
-  xhigh: "XHigh",
-  "extra-high": "Extra high",
+/**
+ * Effort names that capitalising alone would get wrong. A Map, so an effort
+ * named like an Object member, such as "constructor", is not found in it.
+ */
+const EFFORT_LABELS: ReadonlyMap<string, string> = new Map([
+  ["xhigh", "XHigh"],
+  ["extra-high", "Extra high"],
   // Cursor's thinking setting, on some older models.
-  true: "On",
-  false: "Off",
-};
+  ["true", "On"],
+  ["false", "Off"],
+]);
 
 /** "xhigh" → "XHigh", "medium" → "Medium", "true" → "On". */
 export function effortLabel(effort: string): string {
-  return EFFORT_LABELS[effort] ?? effort.charAt(0).toUpperCase() + effort.slice(1);
+  return EFFORT_LABELS.get(effort) ?? effort.charAt(0).toUpperCase() + effort.slice(1);
 }
 
 /**
@@ -1615,19 +1623,19 @@ export function effortChoiceLabel(effort: string, model: ModelOption | undefined
   return model?.effortKind === "thinking" ? `Thinking ${effortLabel(effort)}` : effortLabel(effort);
 }
 
-const EFFORT_SHORT_LABELS: Record<string, string> = {
-  minimal: "XS",
-  low: "S",
-  medium: "M",
-  high: "L",
-  xhigh: "XL",
-  "extra-high": "XL",
-  max: "Max",
-};
+const EFFORT_SHORT_LABELS: ReadonlyMap<string, string> = new Map([
+  ["minimal", "XS"],
+  ["low", "S"],
+  ["medium", "M"],
+  ["high", "L"],
+  ["xhigh", "XL"],
+  ["extra-high", "XL"],
+  ["max", "Max"],
+]);
 
 /** The size label for `effort` in the session footer: "medium" → "M". */
 export function effortShortLabel(effort: string): string {
-  return EFFORT_SHORT_LABELS[effort] ?? effortLabel(effort);
+  return EFFORT_SHORT_LABELS.get(effort) ?? effortLabel(effort);
 }
 
 /** The provider name for `agent` in the session footer. */
@@ -1695,6 +1703,24 @@ export function limitApplies(limit: UsageLimit, selectedModel: string | null): b
 export function cursorBareModel(id: string): string {
   const at = id.indexOf("[");
   return at > 0 ? id.slice(0, at) : id;
+}
+
+/** The keys Cursor's bracketed ids used for the effort. */
+const CURSOR_BRACKET_EFFORT_KEYS = ["effort", "reasoning", "reasoning_effort", "thinking"];
+
+/**
+ * The effort in a bracketed Cursor id: "max" for
+ * "claude-opus-5-5[context=300k,effort=max]". Null when there is none.
+ * Mirrors `cursor_bracket_effort` in `agent_sessions/choice.rs`.
+ */
+export function cursorBracketEffort(id: string): string | null {
+  const match = /\[(.*)\]$/.exec(id);
+  if (!match) return null;
+  for (const pair of match[1].split(",")) {
+    const [key, value] = pair.split("=");
+    if (value && CURSOR_BRACKET_EFFORT_KEYS.includes(key)) return value;
+  }
+  return null;
 }
 
 /** `model` as `agent` takes it today: Cursor's bracketed ids become bare names. */
@@ -1909,12 +1935,24 @@ export function savedEffort(project: string, agent: AgentId, model: string | nul
 function savedEffortEntry(project: string, agent: AgentId, model: string | null): string | null | undefined {
   try {
     const raw = localStorage.getItem(effortKey(project, agent, model));
-    if (raw === null) return undefined;
+    if (raw === null) return agent === "cursor" ? bracketEffortOfSavedModel(project, model) : undefined;
     return raw === "" ? null : raw;
   } catch (e: unknown) {
     console.warn("[agent-sessions] could not read the saved effort", e);
     return undefined;
   }
+}
+
+/**
+ * The effort a Cursor model saved in `project` before Cursor took bare names
+ * carried in its brackets, when that saved model is `model`. Undefined when
+ * there is none, so later layers decide. {@link fitChoice} drops it when the
+ * model does not list it.
+ */
+function bracketEffortOfSavedModel(project: string, model: string | null): string | undefined {
+  const raw = localStorage.getItem(modelKey(project, "cursor"));
+  if (raw === null || model === null || cursorBareModel(raw) !== model) return undefined;
+  return cursorBracketEffort(raw) ?? undefined;
 }
 
 /**
@@ -1941,9 +1979,10 @@ export function choiceForModel(
   model: string | null,
   models: ModelOption[],
   fallbacks: readonly StartLayer[] = [],
+  defaultModel: string | null = null,
 ): ModelChoice {
   const picked: StartLayer = { [agent]: { model, effort: savedEffortEntry(project, agent, model) } };
-  return fitChoice(resolveStart([picked, ...fallbacks])[agent], models);
+  return fitChoice(resolveStart([picked, ...fallbacks])[agent], models, defaultModel);
 }
 
 /**
@@ -1957,9 +1996,10 @@ export function startingChoice(
   agent: AgentId,
   models: ModelOption[],
   fallbacks: readonly StartLayer[] = [],
+  defaultModel: string | null = null,
 ): ModelChoice {
   const layers = [lastPickLayer(project), ...fallbacks].map((layer) => offeredOnly(layer, agent, models));
-  return fitChoice(resolveStart(layers)[agent], models);
+  return fitChoice(resolveStart(layers)[agent], models, defaultModel);
 }
 
 /** `layer` without its choice for `agent` when it names a model the list does not offer. */
@@ -2114,7 +2154,9 @@ function parseChoice(raw: unknown): ModelChoice {
 /** {@link parseChoice}, with a bracketed Cursor id saved before Cursor took bare names read as its name. */
 function parseCursorChoice(raw: unknown): ModelChoice {
   const choice = parseChoice(raw);
-  return choice.model === null ? choice : { ...choice, model: cursorBareModel(choice.model) };
+  if (choice.model === null) return choice;
+  // The bracket's effort, when no effort was saved apart from it. A start fits it to the model's efforts.
+  return { model: cursorBareModel(choice.model), effort: choice.effort ?? cursorBracketEffort(choice.model) };
 }
 
 const MODE_KEY = "automatic.agentSessions.mode";

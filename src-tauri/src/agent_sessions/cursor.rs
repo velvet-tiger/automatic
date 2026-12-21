@@ -72,7 +72,7 @@ enum Pending {
     Prompt,
     SetMode(PermissionMode),
     /// The model of this choice; its effort follows once Cursor takes it.
-    SetModel(ModelChoice),
+    SetModel(ModelChoice, String),
     /// The effort of this choice, whose model Cursor already runs.
     SetEffort(ModelChoice),
 }
@@ -132,6 +132,9 @@ pub struct CursorProtocol {
     /// The model Cursor reported when the session started. "Default"
     /// returns to it, because Cursor keeps the last model set.
     session_model: Option<String>,
+    /// The model Cursor runs now: the one it last reported, else the one it
+    /// last took.
+    running_model: Option<String>,
     /// The session's settings as Cursor last reported them: its
     /// `configOptions`. `Null` when Cursor has not said.
     config_options: Value,
@@ -164,6 +167,7 @@ impl CursorProtocol {
             mode_requested: None,
             cursor_mode: None,
             session_model: None,
+            running_model: None,
             config_options: Value::Null,
             default_efforts: HashMap::new(),
             instructions_sent: false,
@@ -243,6 +247,7 @@ impl CursorProtocol {
             let id = result.pointer("/models/currentModelId").and_then(Value::as_str)?;
             Some(super::choice::cursor_bare_model(id).to_string())
         });
+        self.running_model = self.session_model.clone();
         let mut step = Step::event(SessionEvent::Started { agent_session_id: session_id.clone(), model: self.session_model.clone() });
         if let Some(wanted) = self.mode.cursor() {
             if self.cursor_mode.as_deref() != Some(wanted) {
@@ -261,9 +266,9 @@ impl CursorProtocol {
         step
     }
 
-    /// The model Cursor runs now, as its settings last said.
+    /// The model Cursor runs now.
     fn current_model(&self) -> Option<String> {
-        cursor_current_model(&self.config_options).or_else(|| self.session_model.clone())
+        self.running_model.clone()
     }
 
     fn set_config_option(&mut self, kind: Pending, session_id: &str, config_id: &str, value: &str) -> Value {
@@ -276,7 +281,8 @@ impl CursorProtocol {
         let wanted = choice.model.clone().or_else(|| self.session_model.clone());
         match wanted {
             Some(model) if Some(&model) != self.current_model().as_ref() => {
-                Step::send(self.set_config_option(Pending::SetModel(choice), session_id, "model", &model))
+                let message = self.set_config_option(Pending::SetModel(choice, model.clone()), session_id, "model", &model);
+                Step::send(message)
             }
             _ => self.apply_effort(session_id, choice),
         }
@@ -284,11 +290,17 @@ impl CursorProtocol {
 
     /// Ask Cursor for `choice`'s effort, on the model it runs now. No effort
     /// returns to the effort the model started at, when Automatic saw it. A
-    /// model with no effort setting clears the chosen effort.
+    /// model with no effort setting, or one that does not list the chosen
+    /// effort (such as an effort carried over from an old bracketed id),
+    /// clears the chosen effort.
     fn apply_effort(&mut self, session_id: &str, choice: ModelChoice) -> Step {
         let Some(option) = cursor_effort_option(&self.config_options) else {
             return self.choice_taken(ModelChoice { effort: None, ..choice });
         };
+        let unlisted = choice.effort.as_ref().is_some_and(|e| !option.values.is_empty() && !option.values.contains(e));
+        if unlisted {
+            return self.choice_taken(ModelChoice { effort: None, ..choice });
+        }
         let wanted = match &choice.effort {
             Some(effort) => Some(effort.clone()),
             None => self.current_model().and_then(|model| self.default_efforts.get(&model).cloned()),
@@ -317,6 +329,9 @@ impl CursorProtocol {
     fn take_config_options(&mut self, result: &Value) {
         self.config_options = result.get("configOptions").cloned().unwrap_or(Value::Null);
         let model = cursor_current_model(&self.config_options);
+        if model.is_some() {
+            self.running_model = model.clone();
+        }
         let effort = cursor_effort_option(&self.config_options).and_then(|o| o.current);
         if let (Some(model), Some(effort)) = (model, effort) {
             self.default_efforts.entry(model).or_insert(effort);
@@ -419,10 +434,14 @@ impl CursorProtocol {
                     }
                 }
             }
-            Pending::SetModel(choice) => match error_text {
+            Pending::SetModel(choice, model) => match error_text {
                 Some(text) => Step::event(SessionEvent::Error { message: format!("Cursor refused the model: {}", text) }),
                 None => {
                     self.take_config_options(result);
+                    // A reply without settings still means Cursor took the model.
+                    if cursor_current_model(&self.config_options).is_none() {
+                        self.running_model = Some(model);
+                    }
                     match self.session_id.clone() {
                         Some(session_id) => self.apply_effort(&session_id, choice),
                         None => Step::default(),

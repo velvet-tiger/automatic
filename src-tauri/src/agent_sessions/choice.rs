@@ -96,10 +96,29 @@ impl ModelChoice {
     }
 
     /// This choice with a bracketed Cursor model id reduced to its name.
-    /// See [`cursor_bare_model`].
+    /// See [`cursor_bare_model`]. With no effort chosen, the effort the
+    /// bracket carried becomes the effort ([`cursor_bracket_effort`]), so a
+    /// saved `claude-opus-5-5[effort=max]` still runs at Max.
     pub fn for_cursor(self) -> Self {
-        Self { model: self.model.map(|m| cursor_bare_model(&m).to_string()), effort: self.effort }
+        let effort = self.effort.or_else(|| self.model.as_deref().and_then(cursor_bracket_effort));
+        Self { model: self.model.map(|m| cursor_bare_model(&m).to_string()), effort }
     }
+}
+
+/// The keys Cursor's bracketed ids used for the effort.
+const CURSOR_BRACKET_EFFORT_KEYS: &[&str] = &["effort", "reasoning", "reasoning_effort", "thinking"];
+
+/// The effort in a bracketed Cursor id, such as `max` in
+/// `claude-opus-5-5[context=300k,effort=max]`. `None` when the id has no
+/// bracket or no effort in it, or the value is not a valid name.
+pub fn cursor_bracket_effort(id: &str) -> Option<String> {
+    let inner = id.get(id.find('[')? + 1..)?.strip_suffix(']')?;
+    inner
+        .split(',')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| CURSOR_BRACKET_EFFORT_KEYS.contains(key))
+        .map(|(_, value)| value.to_string())
+        .filter(|value| check_name("effort", value).is_ok())
 }
 
 /// A Cursor model id without the settings Cursor once put in brackets:
@@ -451,6 +470,16 @@ mod tests {
             choice(Some("gpt-x"), Some("low"))
         );
         assert_eq!(choice(None, None).for_cursor(), choice(None, None));
+        // With no effort chosen, the bracket's effort is kept.
+        assert_eq!(
+            choice(Some("claude-opus-5-5[context=300k,effort=max,fast=false]"), None).for_cursor(),
+            choice(Some("claude-opus-5-5"), Some("max"))
+        );
+        assert_eq!(choice(Some("claude-sonnet-5-5[reasoning_effort=high]"), None).for_cursor().effort.as_deref(), Some("high"));
+        assert_eq!(choice(Some("composer-2.5[fast=true]"), None).for_cursor(), choice(Some("composer-2.5"), None));
+        assert_eq!(cursor_bracket_effort("default[]"), None);
+        assert_eq!(cursor_bracket_effort("gpt-x[reasoning=-x]"), None);
+        assert_eq!(cursor_bracket_effort("gpt-x"), None);
     }
 
     fn option(id: &str, label: &str, group: Option<&str>, efforts: &[&str], kind: EffortKind, default_effort: Option<&str>) -> ModelOption {

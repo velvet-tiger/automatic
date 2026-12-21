@@ -231,8 +231,11 @@ fn the_start_sets_the_mode_and_model_and_a_cancel_ends_the_turn() {
     assert_eq!(run.sent[0]["params"]["clientCapabilities"]["_meta"]["parameterizedModelPicker"], true);
     assert_eq!(run.sent[2]["params"]["modeId"], "plan");
     assert_eq!(run.sent[3]["params"], json!({ "sessionId": "a875a2bc-0aea-479b-b1a0-1353eefd543d", "configId": "model", "value": "claude-sonnet-5-5" }));
-    // The session already runs in the chosen mode and model: nothing changes.
-    assert_eq!(run.drain().len(), 1, "only Started");
+    // The bracket's effort came along, but this recording's reply holds no
+    // settings, so the effort cannot be set and is cleared.
+    let events = run.drain();
+    assert_eq!(events.len(), 2, "{:?}", events);
+    assert_eq!(events[1], SessionEvent::ChoiceChanged { model: Some("claude-sonnet-5-5".into()), effort: None, next_turn: false });
 
     run.prompt("Count slowly from 1 to 200.");
     run.feed_until(reply_to(5));
@@ -495,6 +498,38 @@ fn default_effort_returns_to_the_effort_the_model_started_at() {
     let step = protocol.set_choice(choice(Some("gpt-x"), None)).unwrap();
     assert_eq!(step.send[0]["params"], json!({ "sessionId": "s", "configId": "reasoning", "value": "high" }));
     let taken = protocol.on_message(&config_reply(sent_id(&step), "gpt-x", Some(("reasoning", "high"))));
+    assert_eq!(taken.events, vec![SessionEvent::ChoiceChanged { model: Some("gpt-x".into()), effort: None, next_turn: false }]);
+}
+
+#[test]
+fn a_model_taken_without_settings_in_the_reply_still_counts_as_running() {
+    let mut protocol = started(PermissionMode::AcceptEdits, "agent");
+    let step = protocol.set_choice(choice(Some("gpt-x"), None)).unwrap();
+    protocol.on_message(&json!({ "id": sent_id(&step), "result": {} }));
+    // Cursor runs gpt-x, so Default asks for the start model again.
+    let step = protocol.set_choice(ModelChoice::default()).unwrap();
+    assert_eq!(step.send[0]["params"], json!({ "sessionId": "s", "configId": "model", "value": "default" }));
+}
+
+#[test]
+fn a_saved_bracketed_choice_keeps_its_effort_when_the_model_lists_it() {
+    let mut protocol =
+        CursorProtocol::new(CursorStart { choice: choice(Some("gpt-x[reasoning=high]"), None), ..start(PermissionMode::AcceptEdits) });
+    protocol.start();
+    protocol.on_message(&json!({ "id": 1, "result": { "protocolVersion": 1 } }));
+    let ready = protocol.on_message(&json!({ "id": 2, "result": { "sessionId": "s", "modes": { "currentModeId": "agent" }, "models": { "currentModelId": "default" } } }));
+    assert_eq!(ready.send[0]["params"]["value"], "gpt-x");
+    let effort = protocol.on_message(&config_reply(3, "gpt-x", Some(("reasoning", "low"))));
+    assert_eq!(effort.send[0]["params"], json!({ "sessionId": "s", "configId": "reasoning", "value": "high" }));
+
+    // An effort the model does not list is cleared, not sent.
+    let mut protocol =
+        CursorProtocol::new(CursorStart { choice: choice(Some("gpt-x[reasoning=turbo]"), None), ..start(PermissionMode::AcceptEdits) });
+    protocol.start();
+    protocol.on_message(&json!({ "id": 1, "result": { "protocolVersion": 1 } }));
+    protocol.on_message(&json!({ "id": 2, "result": { "sessionId": "s", "modes": { "currentModeId": "agent" }, "models": { "currentModelId": "default" } } }));
+    let taken = protocol.on_message(&config_reply(3, "gpt-x", Some(("reasoning", "low"))));
+    assert!(taken.send.is_empty());
     assert_eq!(taken.events, vec![SessionEvent::ChoiceChanged { model: Some("gpt-x".into()), effort: None, next_turn: false }]);
 }
 

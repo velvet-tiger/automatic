@@ -53,7 +53,7 @@ function Picker({
   models = MODELS,
   reportedModel = "opus",
   defaultEffort = "medium",
-  editsDefault = false,
+  defaults = "cli",
 }: {
   initial?: ModelChoice;
   onChange?: (choice: ModelChoice) => void;
@@ -65,7 +65,7 @@ function Picker({
   models?: ModelOption[];
   reportedModel?: string | null;
   defaultEffort?: string | null;
-  editsDefault?: boolean;
+  defaults?: "resolved" | "edited" | "cli";
 }) {
   const [value, setValue] = useState<ModelChoice>(initial);
   return (
@@ -83,7 +83,7 @@ function Picker({
       }}
       reportedModel={reportedModel}
       defaultEffort={defaultEffort}
-      editsDefault={editsDefault}
+      defaults={defaults}
     />
   );
 }
@@ -103,6 +103,11 @@ beforeEach(() => {
     },
   });
 });
+
+/** The commands invoked since the mock was last cleared, in order. */
+function commandsCalled(): unknown[] {
+  return invokeMock.mock.calls.map(([cmd]) => cmd);
+}
 
 /** The settings `write_settings` last got, as new session defaults. */
 function savedDefaults(): Record<string, unknown> {
@@ -318,6 +323,14 @@ describe("ModelPicker efforts", () => {
     expect(optionNames(screen.getByRole("listbox", { name: "Thinking" }))).toEqual(["Default (On)", "Off", "On"]);
   });
 
+  it("keeps an effort picked on Cursor's Default row, using the reported model's efforts", async () => {
+    const onChange = vi.fn();
+    render(<Picker agent="cursor" models={CURSOR} reportedModel="gpt-6.2-sol" defaultEffort={null} onChange={onChange} />);
+    await userEvent.click(screen.getByRole("button", { name: "Model" }));
+    await userEvent.click(within(screen.getByRole("listbox", { name: "Effort" })).getByRole("option", { name: "None" }));
+    expect(onChange).toHaveBeenLastCalledWith({ model: null, effort: "none" });
+  });
+
   it("labels None and Extra high, and hides the column for a model with no effort", async () => {
     const { unmount } = render(<Picker agent="cursor" models={CURSOR} initial={{ model: "gpt-6.2-sol", effort: null }} reportedModel={null} defaultEffort={null} />);
     await userEvent.click(screen.getByRole("button", { name: "Model" }));
@@ -331,15 +344,17 @@ describe("ModelPicker efforts", () => {
 
 describe("ModelPicker default bar", () => {
   it("makes the chosen model Automatic's default without widening the panel", async () => {
-    render(<Picker models={GROUPED} defaultEffort={null} />);
+    render(<Picker models={GROUPED} defaultEffort={null} defaults="resolved" />);
     await userEvent.click(screen.getByRole("button", { name: "Model" }));
     expect(screen.queryByRole("group", { name: "Default for new sessions" })).not.toBeInTheDocument();
     await userEvent.click(within(modelList()).getByRole("option", { name: "Sonnet 5.5" }));
     const bar = screen.getByRole("group", { name: "Default for new sessions" });
     expect(bar).toHaveClass("w-0", "min-w-full", "flex-wrap");
     expect(bar).toHaveTextContent("New Claude sessions use Opus 5.5.");
+    invokeMock.mockClear();
     await userEvent.click(within(bar).getByRole("button", { name: "Make Sonnet 5.5 the default" }));
     await waitFor(() => expect(savedDefaults().claude).toEqual({ model: "sonnet", effort: null }));
+    expect(commandsCalled()).toEqual(["read_settings", "write_settings"]);
     // The choice is the default now: Default is checked and the bar offers a reset.
     expect(within(modelList()).getByRole("option", { name: /^Default \(Sonnet 5.5\) Set in Automatic/ })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("group", { name: "Default for new sessions" })).toHaveTextContent("Sonnet 5.5 is your default for new Claude sessions.");
@@ -348,17 +363,36 @@ describe("ModelPicker default bar", () => {
   it("picks Automatic's default from the Default row and resets it to the CLI's", async () => {
     settings = { agent_session_defaults: { agent: "claude", claude: { model: "sonnet", effort: "high" }, codex: {}, cursor: {} } };
     const onChange = vi.fn();
-    render(<Picker models={GROUPED} initial={{ model: "opus", effort: null }} onChange={onChange} defaultEffort={null} />);
+    render(
+      <Picker models={GROUPED} initial={{ model: "opus", effort: null }} onChange={onChange} defaultEffort={null} defaults="resolved" />,
+    );
     await userEvent.click(screen.getByRole("button", { name: "Model" }));
     const row = await within(modelList()).findByRole("option", { name: /^Default \(Sonnet 5.5 · High\) Set in Automatic/ });
     await userEvent.click(row);
     expect(onChange).toHaveBeenLastCalledWith({ model: "sonnet", effort: "high" });
+    invokeMock.mockClear();
     await userEvent.click(screen.getByRole("button", { name: "Reset to Claude settings" }));
     await waitFor(() => expect(savedDefaults().claude).toEqual({ model: null, effort: null }));
+    expect(commandsCalled()).toEqual(["read_settings", "write_settings"]);
+  });
+
+  it("shows the CLI's default on the Default row where the caller does not start from Automatic's", async () => {
+    settings = { agent_session_defaults: { agent: "claude", claude: { model: "sonnet", effort: "high" }, codex: {}, cursor: {} } };
+    const onChange = vi.fn();
+    render(<Picker models={GROUPED} initial={{ model: "claude-opus-4-8", effort: null }} onChange={onChange} defaultEffort={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Model" }));
+    // The bar still compares with what new sessions use.
+    expect(await screen.findByRole("group", { name: "Default for new sessions" })).toHaveTextContent(
+      "New Claude sessions use Sonnet 5.5 · High.",
+    );
+    const row = within(modelList()).getByRole("option", { name: /^Default \(Opus 5.5\) Set in Claude settings/ });
+    await userEvent.click(row);
+    expect(onChange).toHaveBeenLastCalledWith({ model: null, effort: null });
+    expect(row).toHaveAttribute("aria-selected", "true");
   });
 
   it("is hidden where the picker sets the default itself", async () => {
-    render(<Picker models={GROUPED} editsDefault />);
+    render(<Picker models={GROUPED} defaults="edited" />);
     await userEvent.click(screen.getByRole("button", { name: "Model" }));
     await userEvent.click(within(modelList()).getByRole("option", { name: "Sonnet 5.5" }));
     expect(screen.queryByRole("group", { name: "Default for new sessions" })).not.toBeInTheDocument();

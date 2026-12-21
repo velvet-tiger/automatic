@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { agentSetup } from "../test/agentSetup";
 import {
   cursorBareModel,
+  cursorBracketEffort,
   effortChoiceLabel,
   groupModels,
   lastDefaultModel,
@@ -787,6 +788,18 @@ describe("model choice", () => {
     expect(effortLabel("extra-high")).toBe("Extra high");
     expect(effortLabel("true")).toBe("On");
     expect(effortLabel("false")).toBe("Off");
+    // Names of Object members are efforts like any other.
+    expect(effortLabel("constructor")).toBe("Constructor");
+    expect(effortLabel("__proto__")).toBe("__proto__");
+    expect(effortShortLabel("toString")).toBe("ToString");
+  });
+
+  it("checks an effort with no model chosen against the model the session will use", () => {
+    const auto: ModelOption = { ...opus, id: "default", efforts: [] };
+    const sol: ModelOption = { ...opus, id: "gpt-6.2-sol", efforts: ["none", "high"] };
+    expect(fitChoice({ model: null, effort: "none" }, [auto, sol])).toEqual({ model: null, effort: null });
+    expect(fitChoice({ model: null, effort: "none" }, [auto, sol], "gpt-6.2-sol")).toEqual({ model: null, effort: "none" });
+    expect(effortsFor([auto, sol], null, "gone")).toEqual([]);
   });
 
   it("names a thinking setting as thinking on or off", () => {
@@ -2007,6 +2020,35 @@ describe("Cursor's bracketed model ids", () => {
     expect(savedModel("app", "claude")).toBe("claude-opus-5-5[1m]");
     saveLastDefaultModel("app", "cursor", "default[]");
     expect(lastDefaultModel("app", "cursor")).toBe("default");
+  });
+
+  it("keeps the effort a saved bracketed Cursor id carried", () => {
+    expect(cursorBracketEffort("claude-opus-5-5[context=300k,effort=max,fast=false]")).toBe("max");
+    expect(cursorBracketEffort("claude-sonnet-5-5[reasoning_effort=high]")).toBe("high");
+    expect(cursorBracketEffort("composer-2.5[fast=true]")).toBeNull();
+    expect(cursorBracketEffort("gpt-6.2-sol")).toBeNull();
+    saveModel("app", "cursor", "claude-opus-5-5[context=300k,effort=max]");
+    const opus5: ModelOption = {
+      id: "claude-opus-5-5",
+      label: "Claude Opus 5.5",
+      group: "Claude",
+      effortKind: "effort",
+      efforts: ["low", "max"],
+      isDefault: false,
+      defaultEffort: null,
+    };
+    expect(startingChoice("app", "cursor", [opus5])).toEqual({ model: "claude-opus-5-5", effort: "max" });
+    // An effort the model does not list is dropped.
+    saveModel("app", "cursor", "claude-opus-5-5[effort=turbo]");
+    expect(startingChoice("app", "cursor", [opus5])).toEqual({ model: "claude-opus-5-5", effort: null });
+    // An effort saved for the bare name wins over the bracket's.
+    saveModel("app", "cursor", "claude-opus-5-5[effort=max]");
+    saveEffort("app", "cursor", "claude-opus-5-5", "low");
+    expect(startingChoice("app", "cursor", [opus5])).toEqual({ model: "claude-opus-5-5", effort: "low" });
+    expect(parseSessionDefaults({ cursor: { model: "claude-opus-5-5[effort=max]" } }).cursor).toEqual({
+      model: "claude-opus-5-5",
+      effort: "max",
+    });
   });
 
   it("reads a bracketed Cursor default in the settings as its name", () => {

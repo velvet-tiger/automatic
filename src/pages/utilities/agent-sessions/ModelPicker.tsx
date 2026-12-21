@@ -117,10 +117,12 @@ function isSet(choice: ModelChoice | undefined): choice is ModelChoice {
  * panel with the agents on the left, a searchable model list, and the
  * efforts the chosen model accepts on the right.
  *
- * The model list starts with Default: the model and effort a new session
- * uses when none is chosen, with a note naming where that comes from.
- * Automatic's own default for the agent (Settings > Workspace) wins over
- * the CLI's settings. Below it are the pinned models, numbered ⌘1 to ⌘9,
+ * The model list starts with Default: the model and effort used when none
+ * is chosen, with a note naming where that comes from. With `defaults`
+ * "resolved", for a caller that starts new sessions from Automatic's own
+ * default (Settings > Workspace), that default wins over the CLI's
+ * settings; elsewhere Default is the CLI's, since a run with no model
+ * chosen uses it. Below it are the pinned models, numbered ⌘1 to ⌘9,
  * and "All models", which opens a second column with every model under its
  * group. A pin button on each row adds or removes it from the main list;
  * the pins are kept per agent on this machine. Typing searches every model
@@ -133,8 +135,8 @@ function isSet(choice: ModelChoice | undefined): choice is ModelChoice {
  * such as a saved model the list has not loaded yet, still shows as itself.
  *
  * A bar under the lists makes the current choice Automatic's default for
- * the agent, or resets that default. It is hidden with `editsDefault`, for
- * the Settings screen whose value is that default.
+ * new sessions of the agent, or resets that default. It is hidden with
+ * `defaults` "edited", for the Settings screen whose value is that default.
  *
  * `compact` shows the model's short name on the trigger, for the footer of
  * a running session. With no model or effort chosen, the trigger shows the
@@ -153,7 +155,7 @@ export default function ModelPicker({
   compact = false,
   reportedModel = null,
   defaultEffort = null,
-  editsDefault = false,
+  defaults = "cli",
 }: {
   /** The agents in the left rail, one entry per plan. */
   agents: AgentChoice[];
@@ -173,8 +175,14 @@ export default function ModelPicker({
   reportedModel?: string | null;
   /** The effort the CLI will use when no effort is chosen. */
   defaultEffort?: string | null;
-  /** The value is Automatic's default itself, so Default is the CLI's and the bar is hidden. */
-  editsDefault?: boolean;
+  /**
+   * How Automatic's own new-session default relates to this picker.
+   * "resolved": the caller starts from it, so Default is that default.
+   * "edited": the value is that default, so Default is the CLI's and the
+   * bar is hidden. "cli": Default is the CLI's, which is what a run with no
+   * model chosen uses.
+   */
+  defaults?: "resolved" | "edited" | "cli";
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -192,8 +200,11 @@ export default function ModelPicker({
   const valueId = useId();
 
   const sessionDefaults = useSessionDefaults();
-  const ownDefault = editsDefault ? undefined : sessionDefaults?.[agent];
+  const ownDefault = defaults === "edited" ? undefined : sessionDefaults?.[agent];
+  /** Automatic's default for new sessions of this agent, when one is set. */
   const own = isSet(ownDefault) ? ownDefault : null;
+  /** Automatic's default stands for Default only where the caller starts from it. */
+  const ownOnRow = defaults === "resolved" ? own : null;
 
   const modelOf = (id: string | null) => (id === null ? undefined : models.find((m) => m.id === id));
   const labelOf = (id: string) => modelOf(id)?.label ?? modelShortLabel(id);
@@ -205,21 +216,24 @@ export default function ModelPicker({
     return effort ? `${label} · ${effortChoiceLabel(effort, modelOf(choice.model))}` : label;
   };
 
-  /** What a session uses when no model is chosen: Automatic's default, else the CLI's. */
+  /** What Default uses: Automatic's default where it applies, else the CLI's. */
   const cliDefault: ModelChoice = { model: reportedModel, effort: defaultEffort };
-  const defaultChoice: ModelChoice = own ?? cliDefault;
-  const defaultSource = own ? "Automatic" : CLI_SETTINGS[agent];
+  const defaultChoice: ModelChoice = ownOnRow ?? cliDefault;
+  const defaultSource = ownOnRow ? "Automatic" : CLI_SETTINGS[agent];
+  /** What a new session uses with no model chosen, which the bar compares against. */
+  const newSessionDefault: ModelChoice = own ?? cliDefault;
   const defaultText = choiceText(defaultChoice);
   const defaultModel = defaultChoice.model;
 
   /** The model the session runs, and its option when the list holds it. */
   const effectiveModel = value.model ?? defaultModel;
   const effectiveOption = modelOf(effectiveModel);
-  const efforts = value.model === null && effectiveOption === undefined ? effortsFor(models, null) : (effectiveOption?.efforts ?? []);
+  // The column and `fit` read the same model's efforts, so an effort picked on Default is kept.
+  const efforts = effortsFor(models, value.model, defaultModel);
   const effortRows = [...efforts];
   if (value.effort !== null && !efforts.includes(value.effort)) effortRows.push(value.effort);
   // With no list, nothing can be checked, so the choice passes as it is.
-  const fit = (next: ModelChoice) => (models.length === 0 ? next : fitChoice(next, models));
+  const fit = (next: ModelChoice) => (models.length === 0 ? next : fitChoice(next, models, defaultModel));
 
   const pins = pinsByAgent[agent] ?? savedPins(agent) ?? startingPins(agent, models, reportedModel);
   const pinned = pins.map((id) => modelOf(id)).filter((m): m is ModelOption => m !== undefined);
@@ -232,7 +246,8 @@ export default function ModelPicker({
 
   // The Default row stands for Automatic's default when one is set, so a
   // value equal to it is the Default row, not a pinned one.
-  const defaultSelected = value.model === null || (own !== null && value.model === own.model && value.effort === own.effort);
+  const defaultSelected =
+    value.model === null || (ownOnRow !== null && value.model === ownOnRow.model && value.effort === ownOnRow.effort);
   const searching = query.trim() !== "";
   const defaultLabel = defaultText ? `Default (${defaultText})` : "Default model";
   let rows: ModelRow[];
@@ -273,8 +288,9 @@ export default function ModelPicker({
     effort: value.effort ?? (value.model === null ? defaultChoice.effort : null),
   };
   const shownEffortOf = (c: ModelChoice) => c.effort ?? modelOf(c.model)?.defaultEffort ?? null;
-  const differs = chosen.model !== defaultChoice.model || shownEffortOf(chosen) !== shownEffortOf(defaultChoice);
-  const showBar = !editsDefault && (differs || own !== null);
+  const differs = chosen.model !== newSessionDefault.model || shownEffortOf(chosen) !== shownEffortOf(newSessionDefault);
+  const showBar = defaults !== "edited" && (differs || own !== null);
+  const newSessionText = choiceText(newSessionDefault);
   const agentName = providerLabel(agent);
 
   // A press outside must close the panel even when nothing has focus. Safari
@@ -305,7 +321,7 @@ export default function ModelPicker({
   const pickModel = (id: string | null) => {
     if (id === null) {
       // Default is Automatic's default when one is set.
-      const next = own ?? { model: null, effort: null };
+      const next = ownOnRow ?? { model: null, effort: null };
       if (next.model !== value.model || next.effort !== value.effort) onChange(fit(next));
       return;
     }
@@ -706,8 +722,8 @@ export default function ModelPicker({
                 <span className="min-w-0 flex-[1_1_10rem] text-text-muted">
                   {barError ??
                     (differs
-                      ? `New ${agentName} sessions use ${defaultText ?? "the CLI's default"}.`
-                      : `${defaultText ?? "This"} is your default for new ${agentName} sessions.`)}
+                      ? `New ${agentName} sessions use ${newSessionText ?? "the CLI's default"}.`
+                      : `${newSessionText ?? "This"} is your default for new ${agentName} sessions.`)}
                 </span>
                 {differs && (
                   <button

@@ -29,7 +29,6 @@ use tokio::process::{ChildStdin, ChildStdout};
 
 use super::acp;
 use super::choice::{claude_initialize_models, codex_models, cursor_models, ModelChoice, ModelOption};
-use super::claude::claude_args;
 use super::codex::codex_args;
 use super::cursor::cursor_args;
 use super::launch::{self, AcpServers, EnvValue, LaunchSpec, REMOVED_ENV};
@@ -231,12 +230,36 @@ async fn acp_list_models(mut stdin: ChildStdin, stdout: ChildStdout, program: &P
 /// answer in time or answers `initialize` with an error.
 pub async fn read_claude_models(program: PathBuf, env: Vec<(String, String)>) -> Result<Vec<ModelOption>, String> {
     let late = "Claude Code did not list its models in time".to_string();
-    let spec = private_spec(program, claude_args(), env);
+    let spec = private_spec(program, claude_list_args(), env);
     let response = in_private_folder(spec, CLAUDE_LIST_TIMEOUT, late, |stdin, stdout, program, _| async move {
         claude_initialize(stdin, stdout, &program).await
     })
     .await?;
     Ok(claude_initialize_models(&response))
+}
+
+/// The arguments that start Claude Code for [`read_claude_models`]: the
+/// stream-json protocol, the user's settings only, none of their MCP
+/// servers, and no hooks, so nothing of the user's or a plugin's runs in
+/// the check folder. No permission flags: no tool ever runs. The list is
+/// the same as a session's (checked with 2.1.332).
+fn claude_list_args() -> Vec<String> {
+    [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--setting-sources",
+        "user",
+        "--strict-mcp-config",
+        "--settings",
+        r#"{"disableAllHooks":true}"#,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 /// Send Claude Code's `initialize` and return its reply's `response`.
@@ -392,6 +415,16 @@ done
         let program = stub(bin.path(), "claude", "#!/bin/sh\nexit 0\n".to_string());
         let err = read_claude_models(program, Vec::new()).await.unwrap_err();
         assert!(err.contains("closed its output"), "{}", err);
+    }
+
+    #[test]
+    fn the_claude_model_read_loads_no_hooks_mcp_servers_or_project_settings() {
+        let args = claude_list_args();
+        let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].as_str());
+        assert_eq!(after("--setting-sources"), Some("user"));
+        assert_eq!(after("--settings"), Some(r#"{"disableAllHooks":true}"#));
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(!args.iter().any(|a| a.contains("permission") || a.contains("dangerously")), "{:?}", args);
     }
 
     #[test]

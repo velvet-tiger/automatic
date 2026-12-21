@@ -48,8 +48,13 @@ export async function loadSessionDefaults(): Promise<void> {
  * fails, and the shared value stays as it was.
  */
 export async function saveSessionDefaults(next: SessionDefaults): Promise<void> {
-  const safe: SessionDefaults = next.permission_mode === "allowAll" ? { ...next, permission_mode: "ask" } : next;
   const current = await invoke<Record<string, unknown>>("read_settings");
+  await writeSessionDefaults(current, next);
+}
+
+/** Write `next` into the settings `current` and tell every subscriber. Allow all is never saved. */
+async function writeSessionDefaults(current: Record<string, unknown>, next: SessionDefaults): Promise<void> {
+  const safe: SessionDefaults = next.permission_mode === "allowAll" ? { ...next, permission_mode: "ask" } : next;
   await invoke("write_settings", { settings: { ...current, [FIELD]: safe } });
   defaults = safe;
   notify();
@@ -62,7 +67,7 @@ export async function saveSessionDefaults(next: SessionDefaults): Promise<void> 
  */
 export async function saveAgentDefaultChoice(agent: AgentId, choice: ModelChoice): Promise<void> {
   const current = await invoke<Record<string, unknown>>("read_settings");
-  await saveSessionDefaults({ ...parseSessionDefaults(current[FIELD]), [agent]: choice });
+  await writeSessionDefaults(current, { ...parseSessionDefaults(current[FIELD]), [agent]: choice });
 }
 
 /** Clear `agent`'s model and effort default, so new chats use the CLI's own. Throws as {@link saveAgentDefaultChoice}. */
