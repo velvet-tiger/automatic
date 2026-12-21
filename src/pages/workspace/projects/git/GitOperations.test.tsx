@@ -289,6 +289,23 @@ describe("Git area merge, rebase, cherry-pick and revert", () => {
     expect(within(panel).getByRole("button", { name: "Rebase" })).toBeEnabled();
   });
 
+  it("merges a local branch from a commit in the history, and offers no merge for the current branch", async () => {
+    routes({ git_integrate_preview: { ...preview("merge"), branch: "session/1" }, git_merge_branch: { kind: "done", operation: "merge", branch: "main", before: H1, after: H4 } });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    const list = await screen.findByRole("list", { name: "Commits" });
+    fireEvent.click(within(list).getByRole("button", { name: /feat: session work/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Merge session/1 into main" }));
+    const panel = await screen.findByRole("alertdialog", { name: "Merge session/1" });
+    expect(calls("git_integrate_preview")[0]).toEqual({ project: "key-a", action: "merge", branch: "session/1" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Merge" }));
+    await waitFor(() => expect(calls("git_merge_branch")[0]).toEqual({ project: "key-a", branch: "session/1", branchHead: H2, currentHead: H1 }));
+
+    fireEvent.click(within(list).getByRole("button", { name: /Merge branch 'x'/ }));
+    await screen.findByRole("button", { name: "New branch here" });
+    expect(screen.queryByRole("button", { name: /^Merge .* into main$/ })).toBeNull();
+  });
+
   it("keeps Merge off when the preview says it cannot run", async () => {
     routes({ git_branches: withFeature(), git_integrate_preview: { ...preview("merge"), blocked: "You have changes that are not committed. Commit or stash them first." } });
     render(<GitArea projectKey="key-a" />);

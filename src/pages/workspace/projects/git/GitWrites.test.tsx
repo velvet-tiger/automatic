@@ -375,6 +375,17 @@ describe("Git area branches, stashes and tags", () => {
     await waitFor(() => expect(calls("git_delete_tag")[0]).toEqual({ project: "key-a", name: "v1" }));
   });
 
+  it("makes a branch from the History toolbar, starting where the user picks", async () => {
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    await screen.findByRole("list", { name: "Commits" });
+    fireEvent.click(screen.getByRole("button", { name: "New branch" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "New branch: name" }), { target: { value: "topic" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Switch to it" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create branch" }));
+    await waitFor(() => expect(calls("git_create_branch")[0]).toEqual({ project: "key-a", name: "topic", start: null, switch: false, changes: null }));
+  });
+
   it("makes a branch and a tag at a commit from the history", async () => {
     render(<GitArea projectKey="key-a" />);
     fireEvent.click(await screen.findByRole("tab", { name: "History" }));

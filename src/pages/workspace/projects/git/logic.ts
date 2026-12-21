@@ -4,7 +4,7 @@
  * tested without rendering.
  */
 
-import type { Branches, EntryKind, GitStatus, LocalBranch, Operation, RefKind } from "./gitTypes";
+import type { Branches, EntryKind, GitStatus, LocalBranch, Operation, RefKind, RefLabel } from "./gitTypes";
 
 /** Characters of a commit hash the area shows. */
 export const SHORT_HASH = 7;
@@ -230,6 +230,17 @@ export function nearEnd(end: number, count: number, margin = 20): boolean {
 export function refText(kind: RefKind, name: string, head: boolean): string {
   if (head && kind === "branch") return `HEAD → ${name}`;
   return name;
+}
+
+/**
+ * The local branches at a commit that can be merged into the current
+ * branch `current`. None when HEAD is detached, since a merge needs a
+ * branch to land on. Remote branches are left out: the engine merges
+ * local branches only.
+ */
+export function mergeableBranches(refs: readonly RefLabel[], current: string | null): string[] {
+  if (current === null) return [];
+  return refs.filter((r) => r.kind === "branch" && r.name !== current).map((r) => r.name);
 }
 
 /** Whether a branch name is one an Automatic session made. */
