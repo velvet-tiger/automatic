@@ -291,16 +291,6 @@ export function reviewPrompt(pull: Pick<PullDetail, "number" | "title" | "url" |
   ].join("\n");
 }
 
-/** How a diff line shows: a hunk header, an added, a removed or a context line. */
-export type PatchLineKind = "hunk" | "added" | "removed" | "context";
-
-export function patchLineKind(line: string): PatchLineKind {
-  if (line.startsWith("@@")) return "hunk";
-  if (line.startsWith("+")) return "added";
-  if (line.startsWith("-")) return "removed";
-  return "context";
-}
-
 /** A short age such as "5m", "3h" or "2d", from an ISO time. */
 export function shortAge(iso: string, now: Date = new Date()): string {
   const then = new Date(iso).getTime();

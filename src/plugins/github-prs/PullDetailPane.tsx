@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   Bot,
@@ -20,14 +20,14 @@ import { TrustReview } from "../../pages/utilities/agent-sessions/NewSession";
 import type { SessionSummary } from "../../lib/agentSessions";
 import SessionStatus from "../../pages/utilities/agent-sessions/SessionStatus";
 import { useAgentSessions } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
+import DiffBodyView from "../../pages/utilities/agent-sessions/changes/DiffBodyView";
+import { parsePatch } from "../../pages/utilities/agent-sessions/changes/diffLayout";
 import {
   MERGE_LABELS,
   mergeQuestion,
-  patchLineKind,
   reviewProject,
   reviewSessionsFor,
   reviewStepLabel,
-  type PatchLineKind,
   type PullScope,
 } from "./logic";
 import { openPull, usePullPage } from "./pullPageStore";
@@ -61,13 +61,6 @@ const REVIEW_STATE_LABEL: Record<string, string> = {
   COMMENTED: "Commented",
   DISMISSED: "Dismissed",
   PENDING: "Pending",
-};
-
-const LINE_CLASS: Record<PatchLineKind, string> = {
-  hunk: "text-text-muted bg-bg-sidebar",
-  added: "bg-green-500/10 text-text-base",
-  removed: "bg-red-500/10 text-text-base",
-  context: "text-text-base",
 };
 
 const sectionLabel = "text-[11px] font-semibold uppercase tracking-wide text-text-muted";
@@ -670,18 +663,31 @@ function FileDiff({ file, fileCount }: { file: PullFile; fileCount: number }) {
         <span className="ml-auto shrink-0 text-success">+{file.additions}</span>
         <span className="shrink-0 text-danger">−{file.deletions}</span>
       </button>
-      {open &&
-        (file.patch === null ? (
-          <p className="px-3 py-2 text-[11px] text-text-muted border-t border-border-strong/40">No diff to show for this file.</p>
-        ) : (
-          <pre className="border-t border-border-strong/40 overflow-x-auto custom-scrollbar text-[11px] font-mono leading-[1.5]">
-            {file.patch.split("\n").map((line, i) => (
-              <div key={i} className={`px-3 whitespace-pre ${LINE_CLASS[patchLineKind(line)]}`}>
-                {line || " "}
-              </div>
-            ))}
-          </pre>
-        ))}
+      {open && <FilePatch path={file.filename} patch={file.patch} />}
+    </div>
+  );
+}
+
+/** A file's GitHub patch in the shared diff view, or why it cannot show. */
+function FilePatch({ path, patch }: { path: string; patch: string | null }) {
+  const parsed = useMemo(() => {
+    if (patch === null) return null;
+    try {
+      return { hunks: parsePatch(patch), error: null };
+    } catch (err) {
+      // parsePatch throws only on a malformed hunk header; show that rather than wrong line numbers.
+      return { hunks: [], error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [patch]);
+  if (parsed === null) {
+    return <p className="px-3 py-2 text-[11px] text-text-muted border-t border-border-strong/40">No diff to show for this file.</p>;
+  }
+  if (parsed.error !== null) {
+    return <p className="px-3 py-2 text-[11px] text-danger border-t border-border-strong/40">{parsed.error}</p>;
+  }
+  return (
+    <div className="border-t border-border-strong/40 p-2">
+      <DiffBodyView path={path} body={{ type: "text", hunks: parsed.hunks }} className="max-h-[70vh]" />
     </div>
   );
 }
