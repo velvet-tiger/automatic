@@ -262,7 +262,7 @@ impl AgentClient for AnthropicClient {
         system: Option<&str>,
         max_tokens: Option<u32>,
     ) -> Result<String, String> {
-        let model_str = model.unwrap_or("claude-sonnet-4-5");
+        let model_str = model.unwrap_or(crate::core::agents::ANTHROPIC_DEFAULT_MODEL);
         let tokens = max_tokens.unwrap_or(4096);
 
         let wire_messages: Vec<Value> = messages.iter().map(neutral_to_anthropic).collect();
@@ -300,7 +300,7 @@ impl AgentClient for AnthropicClient {
         max_tokens: Option<u32>,
         schema: &Value,
     ) -> Result<String, String> {
-        let model_str = model.unwrap_or("claude-sonnet-4-5");
+        let model_str = model.unwrap_or(crate::core::agents::ANTHROPIC_DEFAULT_MODEL);
         let tokens = max_tokens.unwrap_or(8192);
 
         let wire_messages: Vec<Value> = messages.iter().map(neutral_to_anthropic).collect();
@@ -344,7 +344,7 @@ impl AgentClient for AnthropicClient {
         system: Option<&str>,
         max_tokens: Option<u32>,
     ) -> Result<AgentTurnResponse, String> {
-        let model_str = model.unwrap_or("claude-sonnet-4-5");
+        let model_str = model.unwrap_or(crate::core::agents::ANTHROPIC_DEFAULT_MODEL);
         let tokens = max_tokens.unwrap_or(4096);
 
         let wire_messages: Vec<Value> = messages.iter().map(neutral_to_anthropic).collect();

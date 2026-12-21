@@ -36,6 +36,11 @@ export interface SessionGit {
   claim: (origin: SessionGitOrigin) => void;
   /** Open the project's Git area. Null where the view has no way to open it. */
   openGitArea: (() => void) | null;
+  /**
+   * Ask the agent to commit the session's changes. Null while the agent
+   * cannot take a message, or before the session's changes are read.
+   */
+  askCommit: (() => void) | null;
 }
 
 /**
@@ -70,6 +75,7 @@ export function SessionGitProvider({
   beforeSession = null,
   mainBranch = null,
   openGitArea,
+  askCommit = null,
   onChanged,
   children,
 }: {
@@ -83,6 +89,8 @@ export function SessionGitProvider({
   /** See {@link SessionGit.mainBranch}. */
   mainBranch?: string | null;
   openGitArea?: () => void;
+  /** See {@link SessionGit.askCommit}. */
+  askCommit?: (() => void) | null;
   onChanged: () => void;
   children: ReactNode;
 }) {
@@ -115,9 +123,9 @@ export function SessionGitProvider({
   const value = useMemo<SessionGit | null>(
     () =>
       enabled
-        ? { projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, claim, openGitArea: openGitArea ?? null }
+        ? { projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, claim, openGitArea: openGitArea ?? null, askCommit }
         : null,
-    [enabled, projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, openGitArea],
+    [enabled, projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, openGitArea, askCommit],
   );
 
   return (

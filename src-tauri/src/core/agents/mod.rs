@@ -93,6 +93,11 @@ pub fn check_credential_provider(provider: &str) -> Result<(), String> {
     ))
 }
 
+/// The Anthropic model used when neither the caller nor Settings names one.
+/// Anthropic retires model ids, and a retired id fails every request with
+/// a 404, so this must name a current model.
+pub const ANTHROPIC_DEFAULT_MODEL: &str = "claude-sonnet-5-5";
+
 /// Default model ID for the given agent. Used when the caller does not supply
 /// an explicit model and the facade needs a provider-appropriate value.
 pub fn default_model(agent_id: &str) -> &'static str {
@@ -102,7 +107,7 @@ pub fn default_model(agent_id: &str) -> &'static str {
         "zai" => "glm-4.7",
         "opencode-zen" => "claude-sonnet-4-6",
         "workers-ai" => "@cf/meta/llama-3.1-8b-instruct",
-        _ => "claude-sonnet-4-5",
+        _ => ANTHROPIC_DEFAULT_MODEL,
     }
 }
 
@@ -255,9 +260,12 @@ pub fn agent_static_models(agent_id: &str) -> Vec<String> {
         "opencode-zen" => opencode_zen_static_models(),
         "workers-ai" => workers_ai_static_models(),
         _ => vec![
+            "claude-opus-5-5".into(),
+            ANTHROPIC_DEFAULT_MODEL.into(),
+            "claude-haiku-5-5".into(),
+            "claude-fable-5-2".into(),
             "claude-opus-4-7".into(),
             "claude-sonnet-4-6".into(),
-            "claude-sonnet-4-5".into(),
             "claude-haiku-4-5".into(),
         ],
     }
@@ -266,6 +274,15 @@ pub fn agent_static_models(agent_id: &str) -> Vec<String> {
 #[cfg(test)]
 mod credential_provider_tests {
     use super::*;
+
+    #[test]
+    fn anthropic_default_is_current_and_listed() {
+        assert_eq!(default_model("anthropic"), ANTHROPIC_DEFAULT_MODEL);
+        let models = agent_static_models("anthropic");
+        assert!(models.iter().any(|m| m == ANTHROPIC_DEFAULT_MODEL));
+        // Retired on 2026-11-30: every request with it fails with a 404.
+        assert!(!models.iter().any(|m| m == "claude-sonnet-4-5"));
+    }
 
     #[test]
     fn every_credential_provider_passes_the_check() {

@@ -91,6 +91,21 @@ export function railGitBlocks(state: RailGitState): RailGitBlocks {
 }
 
 /**
+ * Why Commit, which asks the agent, is off: the status is still read,
+ * there is nothing to commit, or the agent cannot take a message now. It
+ * runs nothing in the folder itself, so trust and running git actions do
+ * not turn it off. Null when it is on.
+ *
+ * @param status the checkout's status
+ * @param canAsk the agent can take a message
+ */
+export function askCommitBlock(status: GitStatus | null, canAsk: boolean): string | null {
+  if (status === null) return "Reading the repository";
+  if (!hasChanges(status)) return "Nothing to commit";
+  return canAsk ? null : "The agent cannot take a message right now";
+}
+
+/**
  * Whether the rail reads the "Merge to main" preview before the user asks:
  * only once the session's branch and the main branch are both known and
  * differ. Otherwise the merge panel reads it when it opens.

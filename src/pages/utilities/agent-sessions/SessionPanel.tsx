@@ -79,7 +79,7 @@ import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
 import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { useNextStep } from "./NextStepBar";
-import { directGitApplies, nextStepActions, withDirectGit, type NextStepAction } from "./nextStep";
+import { commitRequest, directGitApplies, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
 import { renderSessionCodeBlock } from "./git/GitTaskCard";
 import { SessionGitProvider } from "./git/SessionGit";
 import { usePlugin } from "../../../plugins/usePlugin";
@@ -347,11 +347,29 @@ export default function SessionPanel({
   // rail's commit box, which shows between turns too.
   const [beforeSession, setBeforeSession] = useState<readonly string[] | null>(null);
   const [mainBranch, setMainBranch] = useState<string | null>(null);
+  // The last step read, for the rail's and the chat cards' Commit, which
+  // asks the agent in the same words as the bar.
+  const [lastStep, setLastStep] = useState<NextStep | null>(null);
   useEffect(() => {
     if (nextStep === null || !stepInGitFolder) return;
     setBeforeSession(nextStep.beforeSessionFiles);
     setMainBranch(nextStep.mainBranch);
+    setLastStep(nextStep);
   }, [nextStep, stepInGitFolder]);
+  // Kept in a ref so askCommit changes only with the step and canSend,
+  // which keeps the git context, and every git card, from changing each render.
+  const sendRequest = useRef((message: string) => {
+    jumpToLatest();
+    void onSend(message, []);
+  });
+  sendRequest.current = (message: string) => {
+    jumpToLatest();
+    void onSend(message, []);
+  };
+  const askCommit = useMemo(
+    () => (lastStep !== null && canSend ? () => sendRequest.current(commitRequest(lastStep).message) : null),
+    [lastStep, canSend],
+  );
 
   // New content shows only while the user is at the bottom, so reading
   // earlier text is not pulled away. The Next Step bar counts: its git read
@@ -711,6 +729,7 @@ export default function SessionPanel({
         beforeSession={beforeSession}
         mainBranch={mainBranch}
         openGitArea={onOpenGitArea}
+        askCommit={askCommit}
         onChanged={gitChanged}
       >
         {panel}

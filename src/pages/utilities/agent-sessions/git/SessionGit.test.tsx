@@ -136,6 +136,13 @@ function renderPanel(
   );
 }
 
+/** Opens the bar's commit box from the Commit button's menu. */
+async function openManualCommit(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole("button", { name: "Other ways to commit" }));
+  fireEvent.click(within(screen.getByRole("menu", { name: "Commit" })).getByRole("menuitem", { name: "Commit manually…" }));
+  return screen.findByRole("region", { name: "Commit this session's changes" });
+}
+
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   // Unmount first, so no read starts after the backend mock is reset.
@@ -179,7 +186,7 @@ describe("Next Step bar with the Git plugin off", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: "Ask the agent to review these changes" }));
     expect(spies.insert).toHaveBeenCalledWith("Review the uncommitted changes in this worktree for correctness before we commit.");
-    for (const name of ["Commit…", "Merge into main…", "Push", "Open the Git area →"]) {
+    for (const name of ["Commit manually…", "Merge into main…", "Push", "Open the Git area →"]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
     for (const command of ["git_status", "git_trust"]) expect(calls(command)).toEqual([]);
@@ -187,7 +194,24 @@ describe("Next Step bar with the Git plugin off", () => {
 });
 
 describe("Next Step bar with the Git plugin on", () => {
-  it("opens the commit box, stages the session's files and commits in the session's checkout", async () => {
+  it("sends Commit to the agent, with Commit manually… second in its menu", async () => {
+    await backend(true);
+    const onSend = vi.fn(() => Promise.resolve(true));
+    renderPanel(onSend);
+    fireEvent.click(await screen.findByRole("button", { name: "Commit" }));
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Commit this session's changes in the worktree"), []);
+    expect(screen.queryByRole("region", { name: "Commit this session's changes" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Other ways to commit" }));
+    expect(within(screen.getByRole("menu", { name: "Commit" })).getAllByRole("menuitem").map((i) => i.textContent)).toEqual([
+      "Commit",
+      "Commit manually…",
+      "Commit and merge to main",
+      "Commit and open PR",
+    ]);
+    expect(calls("git_stage")).toEqual([]);
+  });
+
+  it("opens the commit box with the session's files staged and a message written, so Commit is one click", async () => {
     let staged = false;
     await backend(true, {
       git_status: () =>
@@ -201,42 +225,62 @@ describe("Next Step bar with the Git plugin on", () => {
         return null;
       },
       git_commit: { hash: H2, subject: "fix: scroll" },
+      git_ai_commit_message: "fix: scroll",
     });
     const onSend = vi.fn(() => Promise.resolve(true));
     renderPanel(onSend);
-    fireEvent.click(await screen.findByRole("button", { name: "Commit" }));
+    const box = await openManualCommit();
     expect(onSend).not.toHaveBeenCalled();
-    const box = await screen.findByRole("region", { name: "Commit this session's changes" });
     expect(await within(box).findByText("notes.txt")).toBeInTheDocument();
     expect(within(box).getByText("from before")).toBeInTheDocument();
 
-    fireEvent.click(within(box).getByRole("button", { name: "Stage this session's files (1)" }));
+    // Staged on open, without the files from before the session.
     await waitFor(() => expect(calls("git_stage")[0]).toEqual({ project: PROJECT_KEY, session: SESSION_ID, paths: ["src/lib.rs"] }));
-    await waitFor(() => expect(within(box).getByRole("button", { name: "Commit 2 files" })).toBeInTheDocument());
+    expect(calls("git_stage")).toHaveLength(1);
+    await waitFor(() => expect(within(box).getByRole("textbox", { name: "Commit message" })).toHaveValue("fix: scroll"));
+    expect(calls("git_ai_commit_message")).toEqual([{ project: PROJECT_KEY, session: SESSION_ID }]);
 
-    fireEvent.change(within(box).getByRole("textbox", { name: "Commit message" }), { target: { value: "fix: scroll" } });
     fireEvent.click(within(box).getByRole("button", { name: "Commit 2 files" }));
     await waitFor(() => expect(calls("git_commit")[0]).toEqual({ project: PROJECT_KEY, session: SESSION_ID, message: "fix: scroll", amend: false }));
     // The bar reads the step again after the commit.
     await waitFor(() => expect(calls("agent_session_next_step").length).toBeGreaterThan(1));
   });
 
-  it("writes the message with AI from the session's staged changes", async () => {
-    await backend(true, { git_ai_commit_message: "fix: keep the scroll position" });
+  it("keeps a message the user typed while the AI was writing one", async () => {
+    let reply: (text: string) => void = () => {};
+    await backend(true, {
+      git_status: sessionStatus({ staged: [{ path: "src/lib.rs", origPath: null, kind: "modified" }], unstaged: [], untracked: [] }),
+      git_ai_commit_message: () => new Promise((resolve) => (reply = resolve)),
+    });
     renderPanel();
-    fireEvent.click(await screen.findByRole("button", { name: "Commit" }));
-    const box = await screen.findByRole("region", { name: "Commit this session's changes" });
-    fireEvent.click(await within(box).findByRole("button", { name: "Write message with AI" }));
-    await waitFor(() => expect(within(box).getByRole("textbox", { name: "Commit message" })).toHaveValue("fix: keep the scroll position"));
-    expect(calls("git_ai_commit_message")[0]).toEqual({ project: PROJECT_KEY, session: SESSION_ID });
+    const box = await openManualCommit();
+    await waitFor(() => expect(calls("git_ai_commit_message")).toHaveLength(1));
+    const message = within(box).getByRole("textbox", { name: "Commit message" });
+    fireEvent.change(message, { target: { value: "fix: my words" } });
+    reply("fix: the AI's words");
+    await waitFor(() => expect(within(box).getByRole("button", { name: "Write message with AI" })).toBeEnabled());
+    expect(message).toHaveValue("fix: my words");
+    // Asked once: a later status read does not write again.
+    expect(calls("git_ai_commit_message")).toHaveLength(1);
+  });
+
+  it("writes no message while agent features are off", async () => {
+    await backend(true, {
+      agent_features_enabled: false,
+      git_status: sessionStatus({ staged: [{ path: "src/lib.rs", origPath: null, kind: "modified" }], unstaged: [], untracked: [] }),
+    });
+    renderPanel();
+    const box = await openManualCommit();
+    expect(await within(box).findByRole("button", { name: "Commit 1 file" })).toBeInTheDocument();
+    expect(within(box).getByRole("textbox", { name: "Commit message" })).toHaveValue("");
+    expect(calls("git_ai_commit_message")).toEqual([]);
   });
 
   it("sends the old Commit message from Ask the agent instead", async () => {
     await backend(true);
     const onSend = vi.fn(() => Promise.resolve(true));
     renderPanel(onSend);
-    fireEvent.click(await screen.findByRole("button", { name: "Commit" }));
-    const box = await screen.findByRole("region", { name: "Commit this session's changes" });
+    const box = await openManualCommit();
     fireEvent.click(within(box).getByRole("button", { name: "Ask the agent instead" }));
     expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Commit this session's changes in the worktree"), []);
     expect(onSend).toHaveBeenCalledWith(expect.stringContaining('`"notes.txt"`'), []);
@@ -246,11 +290,11 @@ describe("Next Step bar with the Git plugin on", () => {
   it("shows the trust notice for the session's folder and keeps the commit box read-only", async () => {
     await backend(true, { git_trust: trustReply({ folderTrusted: true }) });
     renderPanel();
-    fireEvent.click(await screen.findByRole("button", { name: "Commit" }));
-    const box = await screen.findByRole("region", { name: "Commit this session's changes" });
+    const box = await openManualCommit();
     expect(await within(box).findByRole("region", { name: "Folder trust" })).toHaveTextContent("This folder is not trusted, so this session's folder is read-only.");
     expect(within(box).getByRole("textbox", { name: "Commit message" })).toBeDisabled();
     expect(within(box).getByRole("checkbox", { name: "Stage src/lib.rs" })).toBeDisabled();
+    expect(calls("git_stage")).toEqual([]);
   });
 
   it("shows the merge preview, then merges in the main checkout", async () => {
@@ -385,7 +429,13 @@ describe("rail Git panel with the Git plugin on", () => {
   };
 
   function renderRail(
-    over: { onOpenGitArea?: () => void; onChanged?: () => void; beforeSession?: string[] | null; mainBranch?: string | null } = {},
+    over: {
+      onOpenGitArea?: () => void;
+      onChanged?: () => void;
+      beforeSession?: string[] | null;
+      mainBranch?: string | null;
+      askCommit?: (() => void) | null;
+    } = {},
   ) {
     const onOpenGitArea = over.onOpenGitArea ?? vi.fn();
     renderInRail(
@@ -397,6 +447,7 @@ describe("rail Git panel with the Git plugin on", () => {
         beforeSession={over.beforeSession ?? null}
         mainBranch={over.mainBranch === undefined ? "main" : over.mainBranch}
         openGitArea={onOpenGitArea}
+        askCommit={over.askCommit ?? null}
         onChanged={over.onChanged ?? (() => {})}
       >
         <GitPanel />
@@ -410,10 +461,17 @@ describe("rail Git panel with the Git plugin on", () => {
     return onOpenGitArea;
   }
 
-  it("offers Commit, Merge into main, Push and Ask the agent to review", async () => {
+  it("offers Commit, Commit manually, Merge into main, Push and Ask the agent to review", async () => {
     await backend(true, { agent_session_worktree_git_activity: activity, git_push: { kind: "pushed", remote: "origin", target: "session/s1", setUpstream: true } });
-    renderRail();
-    const commit = await screen.findByRole("button", { name: "Commit…" });
+    const askCommit = vi.fn();
+    renderRail({ askCommit });
+    const ask = await screen.findByRole("button", { name: "Commit" });
+    await waitFor(() => expect(ask).toBeEnabled());
+    expect(ask.className).toContain("bg-brand");
+    fireEvent.click(ask);
+    expect(askCommit).toHaveBeenCalledTimes(1);
+    expect(calls("git_stage")).toEqual([]);
+    const commit = await screen.findByRole("button", { name: "Commit manually…" });
     await waitFor(() => expect(commit).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Merge into main…" })).toBeEnabled());
     expect(screen.getByRole("button", { name: "Ask the agent to review" })).toBeEnabled();
@@ -428,11 +486,13 @@ describe("rail Git panel with the Git plugin on", () => {
     expect(await screen.findByRole("region", { name: "Commit this session's changes" })).toBeInTheDocument();
   });
 
-  it("turns Commit and Push off, with the reason, while the folder is not trusted", async () => {
+  it("turns Commit manually and Push off, with the reason, while the folder is not trusted", async () => {
     await backend(true, { agent_session_worktree_git_activity: activity, git_trust: trustReply() });
-    renderRail();
+    renderRail({ askCommit: () => {} });
     expect(await screen.findByRole("region", { name: "Folder trust" })).toHaveTextContent("so this session's folder is read-only.");
-    for (const name of ["Commit…", "Push"]) {
+    // Asking the agent runs nothing in the folder, so trust does not turn it off.
+    expect(screen.getByRole("button", { name: "Commit" })).toBeEnabled();
+    for (const name of ["Commit manually…", "Push"]) {
       const button = screen.getByRole("button", { name });
       expect(button).toBeDisabled();
       expect(button).toHaveAttribute("title", "Trust this folder to use git actions");
@@ -482,10 +542,12 @@ describe("rail Git panel with the Git plugin on", () => {
       agent_session_worktree_git_activity: activity,
       git_status: sessionStatus({ staged: [], unstaged: [], untracked: [], pushBlock: { kind: "localFolder" } }),
     });
-    renderRail();
-    const commit = await screen.findByRole("button", { name: "Commit…" });
-    await waitFor(() => expect(commit).toHaveAttribute("title", "Nothing to commit"));
-    expect(commit).toBeDisabled();
+    renderRail({ askCommit: () => {} });
+    for (const name of ["Commit", "Commit manually…"]) {
+      const commit = await screen.findByRole("button", { name });
+      await waitFor(() => expect(commit).toHaveAttribute("title", "Nothing to commit"));
+      expect(commit).toBeDisabled();
+    }
     const push = screen.getByRole("button", { name: "Push" });
     expect(push).toBeDisabled();
     expect(push).toHaveAttribute("title", "This remote is a folder on this computer. Push to it from the Terminal.");
@@ -496,23 +558,23 @@ describe("rail Git panel with the Git plugin on", () => {
   it("marks files from before the session and does not stage them", async () => {
     await backend(true, { agent_session_worktree_git_activity: activity, git_stage: null });
     renderRail({ beforeSession: ["notes.txt"] });
-    const commit = await screen.findByRole("button", { name: "Commit…" });
+    const commit = await screen.findByRole("button", { name: "Commit manually…" });
     await waitFor(() => expect(commit).toBeEnabled());
     fireEvent.click(commit);
     const box = await screen.findByRole("region", { name: "Commit this session's changes" });
     expect(await within(box).findByText("from before")).toBeInTheDocument();
-    fireEvent.click(within(box).getByRole("button", { name: "Stage this session's files (1)" }));
     await waitFor(() => expect(calls("git_stage")[0]).toEqual({ project: PROJECT_KEY, session: SESSION_ID, paths: ["src/lib.rs"] }));
   });
 
-  it("names every file when it does not know which are from before the session", async () => {
-    await backend(true, { agent_session_worktree_git_activity: activity });
+  it("stages every file when it does not know which are from before the session", async () => {
+    await backend(true, { agent_session_worktree_git_activity: activity, git_stage: null });
     renderRail({ beforeSession: null });
-    const commit = await screen.findByRole("button", { name: "Commit…" });
+    const commit = await screen.findByRole("button", { name: "Commit manually…" });
     await waitFor(() => expect(commit).toBeEnabled());
     fireEvent.click(commit);
     const box = await screen.findByRole("region", { name: "Commit this session's changes" });
     expect(await within(box).findByRole("button", { name: "Stage all (2)" })).toBeInTheDocument();
+    await waitFor(() => expect(calls("git_stage")[0]).toEqual({ project: PROJECT_KEY, session: SESSION_ID, paths: ["notes.txt", "src/lib.rs"] }));
   });
 
   it("reads the remotes of the session's folder when a push asks which remote", async () => {
@@ -548,11 +610,11 @@ describe("rail Git panel with the Git plugin on", () => {
     const push = await screen.findByRole("button", { name: "Push" });
     await waitFor(() => expect(push).toBeEnabled());
     fireEvent.click(push);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Commit…" })).toBeDisabled());
-    expect(screen.getByRole("button", { name: "Commit…" })).toHaveAttribute("title", 'Wait for "Pushing session/s1" to finish');
+    await waitFor(() => expect(screen.getByRole("button", { name: "Commit manually…" })).toBeDisabled());
+    expect(screen.getByRole("button", { name: "Commit manually…" })).toHaveAttribute("title", 'Wait for "Pushing session/s1" to finish');
     expect(screen.getByRole("button", { name: "Merge into main…" })).toBeDisabled();
     finish({ kind: "pushed", remote: "origin", target: "session/s1", setUpstream: true });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Commit…" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Commit manually…" })).toBeEnabled());
   });
 
   it("opens the project's Git area", async () => {
@@ -576,13 +638,27 @@ describe("git cards in the chat", () => {
     const push = await within(card).findByRole("button", { name: "Push" });
     await waitFor(() => expect(push).toBeEnabled());
     expect(push.className).toContain("bg-brand");
-    expect(within(card).getByRole("button", { name: "Commit…" }).className).not.toContain("bg-brand");
+    expect(within(card).getByRole("button", { name: "Commit" }).className).not.toContain("bg-brand");
     expect(card.textContent).not.toContain("automatic-git");
     expect(calls("git_session_merge_preview").length, "only the rail reads the merge preview ahead").toBeLessThanOrEqual(1);
     fireEvent.click(push);
     await waitFor(() =>
       expect(calls("git_push")[0]).toEqual({ project: PROJECT_KEY, session: SESSION_ID, branch: "session/s1", remote: null, track: true, expected: null }),
     );
+  });
+
+  it("asks the agent to commit from a commit card", async () => {
+    await backend(true);
+    const onSend = vi.fn(() => Promise.resolve(true));
+    renderPanel(onSend, undefined, replying("Ready to commit.\n\n```automatic-git\ncommit\n```"));
+    const card = await screen.findByRole("group", { name: "Git: Commit the session's changes" });
+    const commit = within(card).getByRole("button", { name: "Commit" });
+    expect(commit.className).toContain("bg-brand");
+    await waitFor(() => expect(commit).toBeEnabled());
+    fireEvent.click(commit);
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Commit this session's changes in the worktree"), []);
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining('`"notes.txt"`'), []);
+    expect(within(card).queryByRole("region", { name: "Commit this session's changes" })).toBeNull();
   });
 
   it("shows the step as a line of text while the Git plugin is off", async () => {

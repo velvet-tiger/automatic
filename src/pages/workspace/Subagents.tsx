@@ -269,7 +269,7 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
               type="text"
               value={fields.model}
               onChange={(e) => setField("model", e.target.value)}
-              placeholder="claude-sonnet-4-5"
+              placeholder="claude-sonnet-5-5"
               spellCheck={false}
               className={`${FIELD_INPUT_CLASS} font-mono`}
             />

@@ -13,14 +13,7 @@ interface AiMessage {
 }
 
 /** Static fallback list used when the API key is absent or the request fails. */
-const FALLBACK_MODELS = [
-  "claude-sonnet-4-5",
-  "claude-opus-4-5",
-  "claude-haiku-4-5",
-  "claude-3-5-sonnet-20241022",
-  "claude-3-5-haiku-20241022",
-  "claude-3-opus-20240229",
-];
+const FALLBACK_MODELS = ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
 
 // ── Shared dropdown hook ──────────────────────────────────────────────────────
 

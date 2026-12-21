@@ -11,7 +11,14 @@ import {
   quotePath,
   type NextStep,
   type NextStepAction,
+  type NextStepSend,
 } from "./nextStep";
+
+/** The menu of `action`, when it is a message. Without the Git plugin every entry is a message too. */
+function sendChoices(action: NextStepAction | undefined): NextStepSend[] | undefined {
+  if (action?.kind !== "send") return undefined;
+  return action.choices?.filter((c): c is NextStepSend => c.kind === "send");
+}
 
 const SESSION = "/work/app";
 const WORKTREE = "/work/app/.claude/worktrees/scroll";
@@ -88,7 +95,7 @@ describe("nextStepActions", () => {
 
   it("offers commit and merge, and commit and open PR, in the Commit button's menu", () => {
     const commit = first(nextStepActions(step({ state: "uncommitted", uncommittedFiles: 3 })));
-    const choices = commit?.kind === "send" ? commit.choices : undefined;
+    const choices = sendChoices(commit);
     expect(choices?.map((c) => [c.id, c.label])).toEqual([
       ["commit", "Commit"],
       ["commitMerge", "Commit and merge to main"],
@@ -111,7 +118,7 @@ describe("nextStepActions", () => {
     const commit = first(
       nextStepActions(step({ state: "uncommitted", uncommittedFiles: 1, beforeSessionFiles: [".gitignore"] })),
     );
-    for (const choice of commit?.kind === "send" ? (commit.choices ?? []) : []) {
+    for (const choice of sendChoices(commit) ?? []) {
       expect(choice.message, choice.id).toContain('Leave these file paths untouched. They were already uncommitted');
       expect(choice.message.split("`"), choice.id).toHaveLength(3);
     }
@@ -119,7 +126,7 @@ describe("nextStepActions", () => {
 
   it("does not delete anything after commit and merge in the project folder", () => {
     const commit = first(nextStepActions(step({ state: "uncommitted", inWorktree: false, folder: SESSION })));
-    const merge = commit?.kind === "send" ? commit.choices?.[1]?.message : undefined;
+    const merge = sendChoices(commit)?.[1]?.message;
     expect(merge).toContain("Then merge fix/scroll into main");
     expect(merge).not.toContain("delete");
   });
@@ -199,7 +206,7 @@ describe("nextStepActions", () => {
 
   it("offers merge and squash merge in the Merge button's menu", () => {
     const merge = first(nextStepActions(step()));
-    const choices = merge?.kind === "send" ? merge.choices : undefined;
+    const choices = sendChoices(merge);
     expect(choices?.map((c) => [c.id, c.label])).toEqual([
       ["merge", "Merge"],
       ["squash", "Squash and merge"],
@@ -214,7 +221,7 @@ describe("nextStepActions", () => {
 
   it("does not ask to delete anything after a squash merge in the project folder", () => {
     const merge = first(nextStepActions(step({ inWorktree: false, folder: SESSION })));
-    const squash = merge?.kind === "send" ? merge.choices?.[1]?.message : undefined;
+    const squash = sendChoices(merge)?.[1]?.message;
     expect(squash).toContain("Squash-merge fix/scroll into main");
     expect(squash).not.toContain("worktree");
     expect(squash).not.toContain("delete");
