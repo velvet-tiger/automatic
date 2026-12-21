@@ -86,7 +86,7 @@ import { useFileDrop } from "./useFileDrop";
 import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { useNextStep } from "./NextStepBar";
 import { commitRequest, directGitApplies, mergeRequest, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
-import { renderSessionCodeBlock } from "./git/GitTaskCard";
+import { renderPastSessionCodeBlock, renderSessionCodeBlock } from "./git/GitTaskCard";
 import { keepFirstGitTask, withNote } from "./git/sessionGitLogic";
 import { SessionGitProvider } from "./git/SessionGit";
 import { usePlugin } from "../../../plugins/usePlugin";
@@ -594,6 +594,7 @@ export default function SessionPanel({
                 verbosity={verbosity}
                 engineLinks={engineLinks}
                 onRunCommand={onRunCommand}
+                liveGitCard={nextActions === null}
                 requests={{
                   permissions: view.permissions,
                   questions: view.questions,
@@ -891,15 +892,19 @@ interface OpenRequests {
  * The conversation's entries at `verbosity`, with runs of subagents grouped.
  * File chips in replies and subagent reports open the session's files.
  * Each subagent row opens to its own transcript, and to the open
- * `requests` it raised.
+ * `requests` it raised. Only the newest reply's git card keeps its
+ * buttons, and only while `liveGitCard` is true. Every other git card is a
+ * one-line note. Pass false while the Next Step bar shows, so the card
+ * does not repeat the bar's buttons.
  */
-export function TranscriptEntries({ sessionId, entries, verbosity, engineLinks, onRunCommand, requests }: {
+export function TranscriptEntries({ sessionId, entries, verbosity, engineLinks, onRunCommand, requests, liveGitCard = true }: {
   sessionId: string;
   entries: TranscriptEntry[];
   verbosity: Verbosity;
   engineLinks?: EngineLinks;
   onRunCommand?: (command: string) => Promise<string | null>;
   requests?: OpenRequests;
+  liveGitCard?: boolean;
 }) {
   // The parent passes new closures on every render. Stable ones let the
   // memoised entries skip a render when only another entry changed, such
@@ -926,6 +931,7 @@ export function TranscriptEntries({ sessionId, entries, verbosity, engineLinks, 
         engineLinks={engineLinks}
         onRunCommand={onRunCommand === undefined ? undefined : runCommand}
         requests={stableRequests}
+        liveGitCard={liveGitCard}
       />
     </SessionFileRefActions>
   );
@@ -943,13 +949,25 @@ function useLatestCallback<A extends unknown[], R>(fn: (...args: A) => R): (...a
   return useCallback((...args: A) => latest.current(...args), []);
 }
 
-/** The entries of one transcript: the main one, or a subagent's own. */
-function EntryList({ entries, verbosity, engineLinks, onRunCommand, requests }: {
+/** The index of the last agent reply in `entries`, or -1 when there is none. */
+function lastReplyIndex(entries: TranscriptEntry[]): number {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    if (entries[i].kind === "assistant") return i;
+  }
+  return -1;
+}
+
+/**
+ * The entries of one transcript: the main one, or a subagent's own. When
+ * `liveGitCard`, the git card in the list's last reply keeps its buttons.
+ */
+function EntryList({ entries, verbosity, engineLinks, onRunCommand, requests, liveGitCard }: {
   entries: TranscriptEntry[];
   verbosity: Verbosity;
   engineLinks?: EngineLinks;
   onRunCommand?: (command: string) => Promise<string | null>;
   requests?: OpenRequests;
+  liveGitCard: boolean;
 }) {
   const waiting = useMemo(
     () =>
@@ -962,10 +980,17 @@ function EntryList({ entries, verbosity, engineLinks, onRunCommand, requests }: 
   );
   const renderDetail = useCallback(
     (subagent: SubagentEntry) => (
-      <SubagentDetail subagent={subagent} verbosity={verbosity} onRunCommand={onRunCommand} requests={requests} />
+      <SubagentDetail
+        subagent={subagent}
+        verbosity={verbosity}
+        onRunCommand={onRunCommand}
+        requests={requests}
+        liveGitCard={liveGitCard}
+      />
     ),
-    [verbosity, onRunCommand, requests],
+    [verbosity, onRunCommand, requests, liveGitCard],
   );
+  const lastReply = liveGitCard ? lastReplyIndex(entries) : -1;
   return (
     <>
       {groupSubagents(
@@ -983,6 +1008,7 @@ function EntryList({ entries, verbosity, engineLinks, onRunCommand, requests }: 
             onRunCommand={onRunCommand}
             renderDetail={renderDetail}
             waiting={waiting}
+            liveGitCard={item.key === lastReply}
           />
         ),
       )}
@@ -995,11 +1021,12 @@ function EntryList({ entries, verbosity, engineLinks, onRunCommand, requests }: 
  * can be answered here or below the chat, and its own transcript behind a
  * toggle, drawn like the main one.
  */
-function SubagentDetail({ subagent, verbosity, onRunCommand, requests }: {
+function SubagentDetail({ subagent, verbosity, onRunCommand, requests, liveGitCard }: {
   subagent: SubagentEntry;
   verbosity: Verbosity;
   onRunCommand?: (command: string) => Promise<string | null>;
   requests?: OpenRequests;
+  liveGitCard: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const permissions = requests?.permissions.filter((p) => p.subagentId === subagent.subagentId) ?? [];
@@ -1040,7 +1067,7 @@ function SubagentDetail({ subagent, verbosity, onRunCommand, requests }: {
               aria-label={`Transcript of ${subagent.title}`}
               className="space-y-3 border-l border-border-strong/40 pl-3 text-[13px]"
             >
-              <EntryList entries={subagent.entries} verbosity={verbosity} onRunCommand={onRunCommand} />
+              <EntryList entries={subagent.entries} verbosity={verbosity} onRunCommand={onRunCommand} liveGitCard={liveGitCard} />
             </div>
           )}
         </>
@@ -1056,6 +1083,8 @@ interface EntryProps {
   onRunCommand?: (command: string) => Promise<string | null>;
   renderDetail?: (subagent: SubagentEntry) => ReactNode;
   waiting?: ReadonlySet<string>;
+  /** The reply's git card keeps its buttons. Otherwise it shows as a one-line note. */
+  liveGitCard?: boolean;
 }
 
 /**
@@ -1069,13 +1098,14 @@ function sameEntryProps(before: EntryProps, after: EntryProps): boolean {
     before.onRunCommand === after.onRunCommand &&
     before.renderDetail === after.renderDetail &&
     before.waiting === after.waiting &&
+    before.liveGitCard === after.liveGitCard &&
     (after.entry.kind !== "engine" || before.engineLinks === after.engineLinks)
   );
 }
 
 const Entry = memo(EntryView, sameEntryProps);
 
-function EntryView({ entry, engineLinks, onRunCommand, renderDetail, waiting }: EntryProps) {
+function EntryView({ entry, engineLinks, onRunCommand, renderDetail, waiting, liveGitCard }: EntryProps) {
   // With the Pull Requests plugin on, a github.com pull request link in a
   // reply opens Automatic's Pull Requests page instead of the browser.
   const pullsEnabled = usePlugin("github_prs");
@@ -1098,7 +1128,7 @@ function EntryView({ entry, engineLinks, onRunCommand, renderDetail, waiting }: 
             className="text-text-base break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
             codeBlockActions
             onRunCommand={onRunCommand}
-            renderCodeBlock={renderSessionCodeBlock}
+            renderCodeBlock={liveGitCard ? renderSessionCodeBlock : renderPastSessionCodeBlock}
             onOpenPullRequest={pullsEnabled ? requestOpenPull : undefined}
           />
         </div>
