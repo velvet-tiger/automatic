@@ -16,10 +16,14 @@ import type { PullScope } from "./logic";
 import type { Inbox, MergeOutcome } from "./types";
 import { agentSetup } from "../../test/agentSetup";
 
-function page(scope?: PullScope, scopeNotice?: { kind: "loading" } | { kind: "error"; message: string }) {
+function page(
+  scope?: PullScope,
+  scopeNotice?: { kind: "loading" } | { kind: "error"; message: string },
+  takesOpenRequests = false,
+) {
   return (
     <AgentSessionsProvider active={false}>
-      <PullRequests onOpenSession={vi.fn()} scope={scope} scopeNotice={scopeNotice} />
+      <PullRequests onOpenSession={vi.fn()} scope={scope} scopeNotice={scopeNotice} takesOpenRequests={takesOpenRequests} />
     </AgentSessionsProvider>
   );
 }
@@ -333,22 +337,42 @@ describe("opening a pull request from elsewhere", () => {
   it("opens a pull request asked for before the page mounted, even one outside the list", async () => {
     mockInvoke(pullApi);
     requestOpenPull({ repo: "acme/web", number: 42 });
-    renderPage();
+    render(page(undefined, undefined, true));
     expect(await screen.findByText("Body 42")).toBeInTheDocument();
   });
 
   it("opens a pull request asked for while the page shows", async () => {
     mockInvoke(pullApi);
-    renderPage();
+    render(page(undefined, undefined, true));
     await screen.findByText("First change");
     act(() => requestOpenPull({ repo: "acme/web", number: 1 }));
     expect(await screen.findByText("Body 1")).toBeInTheDocument();
   });
 
-  it("leaves the request to the unscoped page when scoped to a project", async () => {
+  it("opens a pull request outside the scope of a group's page", async () => {
     mockInvoke(pullApi);
     requestOpenPull({ repo: "acme/web", number: 42 });
-    renderPage({ kind: "project", key: TAG.key });
+    render(page({ kind: "keys", keys: new Set([TAG.key]) }, undefined, true));
+    expect(await screen.findByText("Body 42")).toBeInTheDocument();
+  });
+
+  it("waits for a group's projects before it opens a pull request", async () => {
+    mockInvoke(pullApi);
+    requestOpenPull({ repo: "acme/web", number: 42 });
+    const view = render(page({ kind: "keys", keys: new Set() }, { kind: "loading" }, true));
+    await act(async () => {});
+    expect(screen.queryByText("Body 42")).not.toBeInTheDocument();
+    view.rerender(page({ kind: "keys", keys: new Set([TAG.key]) }, undefined, true));
+    expect(await screen.findByText("Body 42")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["the Tools page", undefined],
+    ["a project's page", { kind: "project", key: TAG.key } as const],
+  ])("leaves the request alone on %s", async (_name, scope) => {
+    mockInvoke(pullApi);
+    requestOpenPull({ repo: "acme/web", number: 42 });
+    renderPage(scope);
     await screen.findByText("First change");
     await act(async () => {});
     expect(screen.queryByText("Body 42")).not.toBeInTheDocument();

@@ -513,9 +513,10 @@ function App() {
     setActiveTab(tabId);
   }, [reopenProjectOnEntry]);
 
-  // A pull request link in a session's chat opens the Pull Requests page,
-  // which takes the request when it mounts.
-  useEffect(() => onOpenPullRequested(() => setActiveTabWithSection("github-prs")), [setActiveTabWithSection]);
+  // A pull request link in a session's chat opens the Workspace's Pull
+  // Requests area, in the current group, which takes the request when it
+  // mounts.
+  useEffect(() => onOpenPullRequested(() => setActiveTabWithSection(ALL_PULLS_TAB)), [setActiveTabWithSection]);
 
   /** Opens the Agent Map. Undefined while the map is off, so no Map button shows. */
   const showScopeMap = agentMapEnabled === true ? () => setActiveTabWithSection(ALL_MAP_TAB) : undefined;

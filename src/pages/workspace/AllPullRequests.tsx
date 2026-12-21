@@ -18,7 +18,9 @@ const NO_KEYS: ReadonlySet<string> = new Set();
  *
  * The area switcher sits in the top bar, as on All sessions. Sessions shows
  * only while `onShowScopeSessions` is set (agents are on), with the dot of
- * the scope's most urgent running session from `sessions`. Map, the Agent
+ * the scope's most urgent running session from `sessions`.
+ * This page opens the pull requests asked for from a session's chat, in
+ * any scope (see `requestOpenPull`). Map, the Agent
  * Map, shows only while `onShowScopeMap` is set.
  * `onOpenScopeSettings` is its Settings: the Workspace front page, or a
  * group's settings page. `onShowScopeProjects` is its Projects, shown
@@ -89,7 +91,7 @@ export default function AllPullRequests({
         />
       </div>
       <div className="flex flex-1 min-h-0">
-        <PullRequests scope={pullScope} scopeNotice={notice} onOpenSession={onOpenSession} />
+        <PullRequests scope={pullScope} scopeNotice={notice} onOpenSession={onOpenSession} takesOpenRequests />
       </div>
     </div>
   );
