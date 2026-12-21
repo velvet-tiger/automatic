@@ -3,6 +3,7 @@ import { agentSetup } from "../test/agentSetup";
 import {
   agentChoices,
   agentChoicesIn,
+  archiveChangedText,
   knownPlan,
   setupFor,
   clampDetailsSidebarWidth,
@@ -372,6 +373,24 @@ describe("applyEvent", () => {
       ["worktree", "Made the removed worktree again. Branch session/x was gone too, so it starts again from the main checkout's HEAD."],
       ["problem", "config not copied"],
     ]);
+  });
+
+  it("says in the chat what archived or unarchived the session", () => {
+    const view = replay([
+      { type: "archiveChanged", archived: true, by: "sessionList" },
+      { type: "archiveChanged", archived: false, by: "resume" },
+    ]);
+    expect(view.entries.map((e) => (e.kind === "notice" ? [e.topic, e.text] : e.kind))).toEqual([
+      ["archive", "Archived from the session list."],
+      ["archive", "Unarchived, because this session was resumed."],
+    ]);
+  });
+
+  it("names each source of an archive", () => {
+    expect(archiveChangedText(true, "chat")).toBe("Archived from this chat.");
+    expect(archiveChangedText(true, "finished")).toBe("Archived by Automatic, because its work was finished.");
+    expect(archiveChangedText(true, "orchestrator")).toBe("Archived by an orchestrator.");
+    expect(archiveChangedText(false, "sessionList")).toBe("Unarchived from the session list.");
   });
 
   it("records a commit or merge the user made from the git panels in the chat", () => {

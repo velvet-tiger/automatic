@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::agent_sessions::activity::SessionActivity;
-use crate::agent_sessions::events::{Answers, EngineMessage, OrchestratorAction, PromptOrigin, SessionEvent};
+use crate::agent_sessions::events::{Answers, ArchiveSource, EngineMessage, OrchestratorAction, PromptOrigin, SessionEvent};
 use crate::agent_sessions::hold::HoldReason;
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::registry::SessionRegistry;
@@ -237,7 +237,7 @@ impl AppControl {
     /// End a worker that started but did not take its brief, and archive
     /// it, so a briefless worker is never left running or counted.
     async fn abandon(&self, id: &str) {
-        if let Err(e) = sessions_cmd::set_archived(&self.sessions(), id, true).await {
+        if let Err(e) = sessions_cmd::set_archived(&self.app, &self.sessions(), id, true, ArchiveSource::Orchestrator).await {
             eprintln!("[automatic] could not archive the briefless worker {}: {}", id, e);
         }
     }
@@ -450,7 +450,9 @@ impl SessionControl for AppControl {
     }
 
     fn archive_worker(&self, session_id: String) -> Pending<'_, ()> {
-        Box::pin(async move { sessions_cmd::set_archived(&self.sessions(), &session_id, true).await })
+        Box::pin(async move {
+            sessions_cmd::set_archived(&self.app, &self.sessions(), &session_id, true, ArchiveSource::Orchestrator).await
+        })
     }
 
     fn remove_merged_worktree(&self, session_id: String) -> Pending<'_, Option<String>> {

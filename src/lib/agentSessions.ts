@@ -33,6 +33,8 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   // The list groups by the work state and the complete mark, so a change to either moves a session.
   "workStateChanged",
   "completeMarked",
+  // Archiving or unarchiving moves a session in or out of Archived.
+  "archiveChanged",
   // These change what a running session is doing, which the list groups by.
   "turnStarted",
   "turnEnded",
@@ -676,6 +678,8 @@ export type SessionEvent =
    * `branchRecreated`: the branch was gone too, so it starts again from
    * the main checkout's HEAD. `warnings`: setup steps that did not work. */
   | { type: "worktreeRestored"; branch: string; branchRecreated: boolean; warnings: string[] }
+  /** The session was archived or unarchived. `by` is what did it. */
+  | { type: "archiveChanged"; archived: boolean; by: ArchiveSource }
   /** An orchestrator sent the message that follows, or answered a question.
    * `orchestrator` is its name then. */
   | { type: "orchestratorActed"; orchestrator: string; action: OrchestratorAction; requestId?: string }
@@ -684,6 +688,12 @@ export type SessionEvent =
    * that was merged; null for a commit on a detached HEAD. `into` is the
    * branch merged into. `commit` is the commit the action left. */
   | { type: "gitActed"; action: SessionGitAction; branch: string | null; into?: string; commit: string };
+
+/** What archived or unarchived a session. Mirrors `ArchiveSource` in `agent_sessions/events.rs`. */
+export type ArchiveSource = "chat" | "sessionList" | "finished" | "orchestrator" | "resume";
+
+/** Where in the window the user archives or unarchives a session. Mirrors `ArchiveFrom`. */
+export type ArchiveFrom = "chat" | "sessionList";
 
 /** A git action a `gitActed` event records. Mirrors `SessionGitAction`. */
 export type SessionGitAction = "commit" | "amend" | "merge";
@@ -2285,8 +2295,12 @@ export function parseArchiveCleanup(raw: unknown): ArchiveCleanup | null {
  * the worktree allow it. Resolves to what happened to the worktree, or null
  * when archiving left it alone.
  */
-export async function setSessionArchived(sessionId: string, archived: boolean): Promise<ArchiveCleanup | null> {
-  const raw = await invoke<unknown>("agent_session_set_archived", { sessionId, archived });
+export async function setSessionArchived(
+  sessionId: string,
+  archived: boolean,
+  from: ArchiveFrom,
+): Promise<ArchiveCleanup | null> {
+  const raw = await invoke<unknown>("agent_session_set_archived", { sessionId, archived, from });
   try {
     return parseArchiveCleanup(raw);
   } catch (e: unknown) {
@@ -2445,7 +2459,8 @@ export type NoticeTopic =
   | "ended"
   | "compacted"
   | "retry"
-  | "orchestrator";
+  | "orchestrator"
+  | "archive";
 
 /** The parts of a git notice the chat shows as chips. */
 export interface GitNoticeDetail {
@@ -2478,6 +2493,7 @@ const NOTICE_LAYOUT: Record<NoticeTopic, NoticeLayout> = {
   compacted: "divider",
   retry: "divider",
   orchestrator: "divider",
+  archive: "divider",
 };
 
 /**
@@ -2831,6 +2847,8 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       };
     case "worktreeRestored":
       return { ...view, entries: [...view.entries, ...worktreeRestoredNotices(event.branch, event.branchRecreated, event.warnings)] };
+    case "archiveChanged":
+      return { ...view, entries: [...view.entries, { kind: "notice", topic: "archive", text: archiveChangedText(event.archived, event.by) }] };
     case "orchestratorActed":
       return { ...view, entries: [...view.entries, orchestratorNotice(event.orchestrator, event.action)] };
     case "gitActed":
@@ -3325,6 +3343,25 @@ export function gitActedNotice(action: SessionGitAction, branch: string | null, 
   }[action];
   const hash = shortHash(commit);
   return { kind: "notice", topic: "git", text: `${text} · ${hash}`, git: { action, branch, into, hash } };
+}
+
+/** The chat line for an archive or unarchive, naming what did it. */
+export function archiveChangedText(archived: boolean, by: ArchiveSource): string {
+  if (!archived) {
+    return by === "resume" ? "Unarchived, because this session was resumed." : "Unarchived from the session list.";
+  }
+  switch (by) {
+    case "chat":
+      return "Archived from this chat.";
+    case "sessionList":
+      return "Archived from the session list.";
+    case "finished":
+      return "Archived by Automatic, because its work was finished.";
+    case "orchestrator":
+      return "Archived by an orchestrator.";
+    case "resume":
+      return "Archived.";
+  }
 }
 
 export function worktreeRestoredNotices(branch: string, branchRecreated: boolean, warnings: string[]): TranscriptEntry[] {

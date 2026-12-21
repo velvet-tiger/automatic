@@ -23,6 +23,7 @@ import {
   withLiveEvent,
   withTranscript,
   type AgentSetup,
+  type ArchiveFrom,
   type SessionEventPayload,
   type SessionFeed,
   type SessionSummary,
@@ -92,7 +93,7 @@ export interface AgentSessionsState {
   /** The form took the draft, so a later visit starts empty. */
   clearDraft: () => void;
   /** Hide a saved session under Archived, or show it again. */
-  setArchived: (sessionId: string, archived: boolean) => Promise<void>;
+  setArchived: (sessionId: string, archived: boolean, from: ArchiveFrom) => Promise<void>;
   /** Put a saved session On hold, or take it off hold. Holding ends a running session first. */
   setOnHold: (sessionId: string, onHold: boolean) => Promise<void>;
   /**
@@ -517,11 +518,11 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   const clearDraft = useCallback(() => setDraft(null), []);
 
   const setArchived = useCallback(
-    async (sessionId: string, archived: boolean) => {
+    async (sessionId: string, archived: boolean, from: ArchiveFrom) => {
       setSessionError(null);
       setNotice(null);
       try {
-        const cleanup = await setSessionArchived(sessionId, archived);
+        const cleanup = await setSessionArchived(sessionId, archived, from);
         setNotice(archiveCleanupMessage(cleanup));
       } catch (e: unknown) {
         if (e instanceof ArchiveCleanupUnreadable) {

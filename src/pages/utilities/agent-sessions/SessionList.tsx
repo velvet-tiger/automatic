@@ -20,6 +20,7 @@ import {
   type SessionGrouping,
   type SessionSummary,
 } from "../../../lib/agentSessions";
+import type { NextStepState } from "./nextStep";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import { FooterSelect } from "../../../components/FooterSelect";
 import OrchestratorList from "./OrchestratorList";
@@ -102,11 +103,34 @@ const CONFIRM_LABEL: Record<SessionAction, string> = {
   hold: "Put on hold",
 };
 
+/** Work states in which a session's worktree holds nothing still to merge. */
+const SETTLED_WORK: ReadonlySet<NextStepState> = new Set<NextStepState>(["merged", "finished", "untouched", "clean"]);
+
+/**
+ * Why archiving `session` could catch the user out, or null when it cannot:
+ * its worktree has changes, work not merged, or work whose state is not
+ * known. A session only gets a work state once its Next Step bar has been
+ * read, so one without a state is treated as unchecked.
+ */
+function unsettledWork(session: SessionSummary): string | null {
+  if (!session.worktreeBranch) return null;
+  const state = session.workState ?? null;
+  if (state !== null && SETTLED_WORK.has(state)) return null;
+  if (state === "uncommitted") return "It has uncommitted changes.";
+  if (state === "unmerged") return "Its work is not merged yet. Its worktree may be removed, but the branch is kept.";
+  if (state === "none") {
+    return "Automatic cannot tell whether its work is merged. Its worktree may be removed, but the branch is kept.";
+  }
+  return "Its work has not been checked yet. Its worktree may be removed, but the branch is kept.";
+}
+
 /**
  * The line beside a row's confirm button. Archiving a session with a worktree
  * says the worktree may go too. The setting decides that, so this says "may".
  */
 function confirmNote(session: SessionSummary, action: SessionAction): string {
+  const unsettled = action === "archive" ? unsettledWork(session) : null;
+  if (unsettled !== null) return session.running ? `Stops the session first. ${unsettled}` : unsettled;
   if (!session.running) return "Are you sure?";
   if (action === "archive" && session.worktreeBranch) return "Stops the session first. Its worktree may also be removed.";
   return "Stops the session first.";
@@ -221,15 +245,19 @@ export default function SessionList() {
 
   const runAction = async (session: SessionSummary, action: SessionAction) => {
     setPending(null);
-    if (action === "archive") await setArchived(session.id, true);
+    if (action === "archive") await setArchived(session.id, true, "sessionList");
     else if (action === "hold") await setOnHold(session.id, true);
     else await removeSession(session.id);
   };
 
-  /** Runs the action now, or asks first when it deletes or cuts off work in progress. */
+  /**
+   * Runs the action now, or asks first when it deletes, cuts off work in
+   * progress, or archives a worktree whose work is not settled.
+   */
   const requestAction = (session: SessionSummary, action: SessionAction) => {
     const cutsOffWork = session.running && session.activity !== "waiting";
-    if (action === "delete" || cutsOffWork) setPending({ sessionId: session.id, action });
+    const archivesUnsettled = action === "archive" && unsettledWork(session) !== null;
+    if (action === "delete" || cutsOffWork || archivesUnsettled) setPending({ sessionId: session.id, action });
     else void runAction(session, action);
   };
 
@@ -262,8 +290,13 @@ export default function SessionList() {
     ) : null;
 
   /** A row's title: the work's reference in muted text, then the title. */
+  // While the row's Archive and Delete buttons show, the title stops short
+  // of them, so a click on the title opens the session and never lands on
+  // a button sitting over it.
   const titleLine = (session: SessionSummary) => (
-    <div className={`${session.reviews ? "text-[12.5px]" : "text-[13px]"} font-medium text-text-base truncate`}>
+    <div
+      className={`${session.reviews ? "text-[12.5px]" : "text-[13px]"} font-medium text-text-base truncate group-hover:pr-10 group-focus-within:pr-10`}
+    >
       {session.externalRef && (
         <span data-external-ref className="mr-1 text-[11.5px] font-normal text-text-muted">
           {session.externalRef}
@@ -352,7 +385,7 @@ export default function SessionList() {
           {session.archived ? (
             // A running archived session stays archived until it ends, so it offers no Unarchive.
             !session.running && (
-              <RowAction label="Unarchive session" onClick={() => void setArchived(session.id, false)}>
+              <RowAction label="Unarchive session" onClick={() => void setArchived(session.id, false, "sessionList")}>
                 <ArchiveRestore size={13} />
               </RowAction>
             )

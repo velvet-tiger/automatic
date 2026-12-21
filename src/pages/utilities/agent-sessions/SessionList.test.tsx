@@ -93,7 +93,7 @@ describe("SessionList saved sessions", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
     expect(screen.queryByText("Stops the session first.")).toBeNull();
     await waitFor(() => expect(screen.queryByText("Fix the build")).toBeNull());
-    expect(argsTo("agent_session_set_archived")).toEqual([{ sessionId: FIX, archived: true }]);
+    expect(argsTo("agent_session_set_archived")).toEqual([{ sessionId: FIX, archived: true, from: "sessionList" }]);
   });
 
   it("asks before archiving a session that is mid-turn, and archives only when confirmed", async () => {
@@ -108,14 +108,61 @@ describe("SessionList saved sessions", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Archive session" }));
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
-    await waitFor(() => expect(argsTo("agent_session_set_archived")).toEqual([{ sessionId: FIX, archived: true }]));
+    await waitFor(() => expect(argsTo("agent_session_set_archived")).toEqual([{ sessionId: FIX, archived: true, from: "sessionList" }]));
   });
 
   it("says the worktree may go too when archiving a running session that has one", async () => {
-    renderList([session({ running: true, activity: "working", worktreeBranch: "session/x" })]);
+    renderList([session({ running: true, activity: "working", worktreeBranch: "session/x", workState: "merged" })]);
     fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
     expect(screen.getByText("Stops the session first. Its worktree may also be removed.")).toBeTruthy();
     expect(argsTo("agent_session_set_archived")).toHaveLength(0);
+  });
+
+  it("asks before archiving an idle worktree session whose work is not merged", async () => {
+    renderList([session({ running: true, activity: "waiting", worktreeBranch: "session/x", workState: "unmerged" })]);
+    fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    expect(
+      screen.getByText("Stops the session first. Its work is not merged yet. Its worktree may be removed, but the branch is kept."),
+    ).toBeTruthy();
+    expect(argsTo("agent_session_set_archived")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    await waitFor(() =>
+      expect(argsTo("agent_session_set_archived")).toEqual([{ sessionId: FIX, archived: true, from: "sessionList" }]),
+    );
+  });
+
+  it("asks before archiving a worktree session whose work was never checked", async () => {
+    renderList([session({ worktreeBranch: "session/x" })]);
+    fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    expect(
+      screen.getByText("Its work has not been checked yet. Its worktree may be removed, but the branch is kept."),
+    ).toBeTruthy();
+    expect(argsTo("agent_session_set_archived")).toHaveLength(0);
+  });
+
+  it("asks before archiving a worktree session whose work git cannot place", async () => {
+    renderList([session({ worktreeBranch: "session/x", workState: "none" })]);
+    fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    expect(
+      screen.getByText("Automatic cannot tell whether its work is merged. Its worktree may be removed, but the branch is kept."),
+    ).toBeTruthy();
+    expect(argsTo("agent_session_set_archived")).toHaveLength(0);
+  });
+
+  it("asks before archiving a worktree session with uncommitted changes", async () => {
+    renderList([session({ worktreeBranch: "session/x", workState: "uncommitted" })]);
+    fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    expect(screen.getByText("It has uncommitted changes.")).toBeTruthy();
+    expect(argsTo("agent_session_set_archived")).toHaveLength(0);
+  });
+
+  it("archives a worktree session whose work is merged without asking", async () => {
+    renderList([session({ worktreeBranch: "session/x", workState: "merged" })]);
+    fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    await waitFor(() =>
+      expect(argsTo("agent_session_set_archived")).toEqual([{ sessionId: FIX, archived: true, from: "sessionList" }]),
+    );
   });
 
   it("asks before deleting a running session, and says it stops the session first", async () => {
@@ -136,7 +183,7 @@ describe("SessionList saved sessions", () => {
     renderList([session({})]);
     fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
     await waitFor(() => expect(screen.queryByText("Fix the build")).toBeNull());
-    expect(argsTo("agent_session_set_archived")).toEqual([{ sessionId: FIX, archived: true }]);
+    expect(argsTo("agent_session_set_archived")).toEqual([{ sessionId: FIX, archived: true, from: "sessionList" }]);
 
     fireEvent.click(screen.getByRole("button", { name: "Archived (1)" }));
     expect(screen.getByText("Fix the build")).toBeTruthy();
@@ -148,7 +195,7 @@ describe("SessionList saved sessions", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Archived (1)" }));
     fireEvent.click(screen.getByRole("button", { name: "Unarchive session" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Archived (1)" })).toBeNull());
-    expect(argsTo("agent_session_set_archived")).toEqual([{ sessionId: NOTES, archived: false }]);
+    expect(argsTo("agent_session_set_archived")).toEqual([{ sessionId: NOTES, archived: false, from: "sessionList" }]);
     expect(screen.getByText("Old notes")).toBeTruthy();
   });
 

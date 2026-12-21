@@ -162,7 +162,7 @@ export default function AgentSessions({
           if ((await restartTurn(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
         })
       }
-      onArchive={() => void setArchived(openSession.id, true)}
+      onArchive={() => void setArchived(openSession.id, true, "chat")}
       onRename={(title) => void rename(openSession.id, title)}
       onCancel={() => act(() => cancelTurn(openSession.id))}
       onCompact={() =>
