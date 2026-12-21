@@ -508,7 +508,8 @@ function primaryRequest(action: NextStepSend): NextStepSend {
 /**
  * `actions` for the Git plugin. Commit still asks the agent, and its menu
  * gains "Commit manually…", which opens Automatic's own commit box. Merge
- * opens Automatic's merge preview, with its other choices left in the
+ * opens Automatic's merge preview, so its label gains "…" and matches the
+ * chat card's and rail's "Merge to main…". Its other choices stay in the
  * menu for the agent. Every other button is unchanged, so each state
  * keeps one primary button.
  */
@@ -518,7 +519,7 @@ export function withDirectGit(actions: NextStepActions): NextStepActions {
     actions: actions.actions.map((action): NextStepAction => {
       if (action.kind !== "send") return action;
       if (action.id === "commit") return withManualCommit(action);
-      if (action.id === "merge") return { id: action.id, label: action.label, kind: "mergePreview", ...splitPrimary(action) };
+      if (action.id === "merge") return { id: action.id, label: `${action.label}…`, kind: "mergePreview", ...splitPrimary(action) };
       return action;
     }),
   };

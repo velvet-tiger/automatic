@@ -74,6 +74,8 @@ function mergePreview(over: Record<string, unknown> = {}) {
       fastForward: true,
       conflicts: [],
       blocked: null,
+      stranded: [],
+      strandedTotal: 0,
       ...over,
     },
   };
@@ -186,7 +188,7 @@ describe("Next Step bar with the Git plugin off", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: "Ask the agent to review these changes" }));
     expect(spies.insert).toHaveBeenCalledWith("Review the uncommitted changes in this worktree for correctness before we commit.");
-    for (const name of ["Commit manually…", "Merge into main…", "Push", "Open the Git area →"]) {
+    for (const name of ["Commit manually…", "Merge to main…", "Push", "Open the Git area →"]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
     for (const command of ["git_status", "git_trust"]) expect(calls(command)).toEqual([]);
@@ -306,7 +308,7 @@ describe("Next Step bar with the Git plugin on", () => {
       git_status: sessionStatus({ staged: [], unstaged: [], untracked: [] }),
     });
     renderPanel();
-    fireEvent.click(await screen.findByRole("button", { name: "Merge to main" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Merge to main…" }));
     const panel = await screen.findByRole("region", { name: "Merge to main" });
     expect(await within(panel).findByText(/1 commit from session\/s1 come into main/)).toBeInTheDocument();
     expect(within(panel).getByText(DIRECTORY)).toBeInTheDocument();
@@ -327,7 +329,7 @@ describe("Next Step bar with the Git plugin on", () => {
     HTMLElement.prototype.scrollTo = scrollTo;
     try {
       renderPanel();
-      const merge = await screen.findByRole("button", { name: "Merge to main" });
+      const merge = await screen.findByRole("button", { name: "Merge to main…" });
       // The user scrolls up to read earlier text.
       const conversation = merge.closest(".overflow-y-auto");
       if (!(conversation instanceof HTMLElement)) throw new Error("no conversation scroller");
@@ -360,7 +362,7 @@ describe("Next Step bar with the Git plugin on", () => {
       git_session_merge: { kind: "done", operation: "merge", branch: "main", before: H1, after: H2, notUndoable: null },
     });
     renderPanel();
-    fireEvent.click(await screen.findByRole("button", { name: "Merge to main" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Merge to main…" }));
     const panel = await screen.findByRole("region", { name: "Merge to main" });
     const merge = await within(panel).findByRole("button", { name: "Merge into main" });
     expect(within(panel).queryByRole("region", { name: "Folder trust" })).toBeNull();
@@ -377,7 +379,7 @@ describe("Next Step bar with the Git plugin on", () => {
     });
     const onSend = vi.fn(() => Promise.resolve(true));
     renderPanel(onSend);
-    fireEvent.click(await screen.findByRole("button", { name: "Merge to main" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Merge to main…" }));
     const panel = await screen.findByRole("region", { name: "Merge to main" });
     expect(await within(panel).findByRole("alert")).toHaveTextContent(reason);
     expect(within(panel).getByRole("list", { name: "Predicted conflicts" })).toHaveTextContent("src/lib.rs");
@@ -395,7 +397,7 @@ describe("Next Step bar with the Git plugin on", () => {
     await backend(true, { agent_session_next_step: unmerged, git_session_merge_preview: mergePreview() });
     const onSend = vi.fn(() => Promise.resolve(true));
     renderPanel(onSend);
-    fireEvent.click(await screen.findByRole("button", { name: "Merge to main" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Merge to main…" }));
     const panel = await screen.findByRole("region", { name: "Merge to main" });
     await within(panel).findByText(/1 commit from session\/s1 come into main/);
     const ask = within(panel).getByRole("button", { name: "Ask the agent instead" });
@@ -491,7 +493,7 @@ describe("rail Git panel with the Git plugin on", () => {
     expect(calls("git_stage")).toEqual([]);
     const commit = await screen.findByRole("button", { name: "Commit manually…" });
     await waitFor(() => expect(commit).toBeEnabled());
-    await waitFor(() => expect(screen.getByRole("button", { name: "Merge into main…" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Merge to main…" })).toBeEnabled());
     expect(screen.getByRole("button", { name: "Ask the agent to review" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Push" }));
     await waitFor(() =>
@@ -516,20 +518,26 @@ describe("rail Git panel with the Git plugin on", () => {
       expect(button).toHaveAttribute("title", "Trust this folder to use git actions");
     }
     // Merge runs in main's folder, with that folder's own trust.
-    await waitFor(() => expect(screen.getByRole("button", { name: "Merge into main…" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Merge to main…" })).toBeEnabled());
     expect(screen.getByRole("button", { name: "Ask the agent to review" })).toBeEnabled();
   });
 
-  it("names the real main branch and turns Merge off when there is nothing to merge", async () => {
+  it("names the real main branch and keeps Merge on, with the panel saying there is nothing to merge", async () => {
     await backend(true, {
       agent_session_worktree_git_activity: activity,
       git_session_merge_preview: mergePreview({ current: "trunk", total: 0, commits: [] }),
     });
     renderRail({ mainBranch: "trunk" });
-    const merge = await screen.findByRole("button", { name: "Merge into trunk…" });
-    // The label comes from the Next Step bar's read; the reason waits for the preview.
-    await waitFor(() => expect(merge).toHaveAttribute("title", "Nothing to merge into trunk"));
-    expect(merge).toBeDisabled();
+    // The label comes from the Next Step bar's read. The button never waits
+    // on the preview, which is read only once the panel opens.
+    const merge = await screen.findByRole("button", { name: "Merge to trunk…" });
+    expect(merge).toBeEnabled();
+    expect(calls("git_session_merge_preview")).toEqual([]);
+    fireEvent.click(merge);
+    const panel = await screen.findByRole("region", { name: "Merge to main" });
+    const run = await within(panel).findByRole("button", { name: "Merge into trunk" });
+    expect(run).toBeDisabled();
+    expect(run).toHaveAttribute("title", "There is nothing to merge");
   });
 
   it("turns Merge off for a session on main itself without reading a preview", async () => {
@@ -538,7 +546,7 @@ describe("rail Git panel with the Git plugin on", () => {
       git_status: sessionStatus({ branch: "main" }),
     });
     renderRail();
-    const merge = await screen.findByRole("button", { name: "Merge into main…" });
+    const merge = await screen.findByRole("button", { name: "Merge to main…" });
     await waitFor(() => expect(merge).toHaveAttribute("title", "This session works on main itself, so there is nothing to merge."));
     expect(merge).toBeDisabled();
     expect(calls("git_session_merge_preview")).toEqual([]);
@@ -547,7 +555,7 @@ describe("rail Git panel with the Git plugin on", () => {
   it("reads the merge preview only when the merge panel opens while main is not known", async () => {
     await backend(true, { agent_session_worktree_git_activity: activity });
     renderRail({ mainBranch: null });
-    const merge = await screen.findByRole("button", { name: "Merge into main…" });
+    const merge = await screen.findByRole("button", { name: "Merge to main…" });
     await waitFor(() => expect(merge).toBeEnabled());
     expect(calls("git_session_merge_preview")).toEqual([]);
     fireEvent.click(merge);
@@ -570,7 +578,7 @@ describe("rail Git panel with the Git plugin on", () => {
     expect(push).toBeDisabled();
     expect(push).toHaveAttribute("title", "This remote is a folder on this computer. Push to it from the Terminal.");
     // Neither reason reaches Merge, which has its own.
-    await waitFor(() => expect(screen.getByRole("button", { name: "Merge into main…" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Merge to main…" })).toBeEnabled());
   });
 
   it("marks files from before the session and does not stage them", async () => {
@@ -630,7 +638,7 @@ describe("rail Git panel with the Git plugin on", () => {
     fireEvent.click(push);
     await waitFor(() => expect(screen.getByRole("button", { name: "Commit manually…" })).toBeDisabled());
     expect(screen.getByRole("button", { name: "Commit manually…" })).toHaveAttribute("title", 'Wait for "Pushing session/s1" to finish');
-    expect(screen.getByRole("button", { name: "Merge into main…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Merge to main…" })).toBeDisabled();
     finish({ kind: "pushed", remote: "origin", target: "session/s1", setUpstream: true });
     await waitFor(() => expect(screen.getByRole("button", { name: "Commit manually…" })).toBeEnabled());
   });
@@ -690,7 +698,7 @@ describe("git cards in the chat", () => {
     renderPanel(onSend, undefined, replying("Merge it.\n\n```automatic-git\nmerge\n```"));
     const card = await screen.findByRole("group", { name: "Git: Merge this branch into the main branch" });
     // On once the preview and the last next step are read, though the merge itself is refused.
-    const open = await within(card).findByRole("button", { name: "Merge into main…" });
+    const open = await within(card).findByRole("button", { name: "Merge to main…" });
     await waitFor(() => expect(open).toBeEnabled());
     fireEvent.click(open);
     const panel = await within(card).findByRole("region", { name: "Merge to main" });

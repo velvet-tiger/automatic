@@ -69,7 +69,7 @@ function GitTaskCard({ git, task, command }: { git: SessionGit; task: GitTask; c
         )}
       </p>
       <PushFlowProvider>
-        <SessionGitActions git={git} origin={`chat:${id}`} primary={task} previewMerge={task === "merge"} />
+        <SessionGitActions git={git} origin={`chat:${id}`} primary={task} />
       </PushFlowProvider>
     </div>
   );

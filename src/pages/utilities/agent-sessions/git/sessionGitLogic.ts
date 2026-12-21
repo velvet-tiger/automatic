@@ -74,8 +74,8 @@ function runningBlock(state: RailGitState): string | null {
  * act in the session's folder: off while it is not trusted, while a git
  * action runs, with nothing to commit, on a detached HEAD, or for a remote
  * Automatic will not push to. Merge runs in the folder main is checked out
- * in, with that folder's trust, so only a running action or its preview's
- * reason turns it off.
+ * in, with that folder's trust, so only a running action or `mergeBlock`
+ * turns it off. Its panel explains every other reason.
  */
 export function railGitBlocks(state: RailGitState): RailGitBlocks {
   const merge = runningBlock(state) ?? state.mergeBlock;
@@ -106,37 +106,11 @@ export function askCommitBlock(status: GitStatus | null, canAsk: boolean): strin
 }
 
 /**
- * Whether the rail reads the "Merge to main" preview before the user asks:
- * only once the session's branch and the main branch are both known and
- * differ. Otherwise the merge panel reads it when it opens.
+ * Why "Merge to main…" is off: the session works on main itself. Null
+ * when that is not known. Every other reason shows in the merge panel.
  */
-export function mergePreviewWanted(branch: string | null, main: string | null): boolean {
-  return branch !== null && main !== null && branch !== main;
-}
-
-/** Why "Merge to main" cannot run before any preview: the session works on main itself. Null when that is not known. */
 export function onMainBlock(branch: string | null, main: string | null): string | null {
   return branch !== null && branch === main ? `This session works on ${main} itself, so there is nothing to merge.` : null;
-}
-
-/**
- * Why "Merge to main" cannot run, read from its preview: `previewError`
- * when it could not be read (such as a session on main itself), nothing
- * to merge, or the preview's own reason. Null when it can run.
- *
- * With `canAsk`, the preview's own reason leaves the button on: the merge
- * panel shows the reason, keeps its Merge button off, and offers to ask
- * the agent, which can clear the reason itself.
- */
-export function mergeBlockText(
-  preview: { total: number; current: string; blocked: string | null } | null,
-  previewError: string | null,
-  canAsk = false,
-): string | null {
-  if (previewError !== null) return previewError;
-  if (preview === null) return "Reading what the merge would do";
-  if (preview.total === 0) return `Nothing to merge into ${preview.current}`;
-  return canAsk ? null : preview.blocked;
 }
 
 /** The session's push: its branch, and whether it should start tracking the remote branch. */

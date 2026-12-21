@@ -8,8 +8,6 @@ import {
   gitTaskMarker,
   keepFirstGitTask,
   mergeAskNote,
-  mergeBlockText,
-  mergePreviewWanted,
   onMainBlock,
   parsePushCommand,
   pushMatchesSession,
@@ -65,7 +63,7 @@ describe("withDirectGit", () => {
     const actions = withDirectGit(nextStepActions({ ...step, state: "unmerged", uncommittedFiles: 0, aheadOfMain: 2 })!);
     const merge = actions.actions[0];
     if (merge.kind !== "mergePreview") throw new Error("not a merge preview");
-    expect(merge.label).toBe("Merge to main");
+    expect(merge.label).toBe("Merge to main…");
     expect(merge.ask.message).toContain("Merge session/s1 into main");
     expect(merge.choices?.map((c) => c.id)).toEqual(["squash"]);
   });
@@ -184,8 +182,11 @@ describe("railGitBlocks", () => {
     expect(blocks.commit).toBeNull();
   });
 
-  it("takes Merge's reason from its preview", () => {
-    expect(railGitBlocks({ trusted: true, running: null, status: status(), mergeBlock: "Nothing to merge into main" }).merge).toBe("Nothing to merge into main");
+  it("turns Merge off only for its own reason or a running action, never for folder trust", () => {
+    const onMain = "This session works on main itself, so there is nothing to merge.";
+    expect(railGitBlocks({ trusted: false, running: null, status: status(), mergeBlock: null }).merge).toBeNull();
+    expect(railGitBlocks({ trusted: true, running: null, status: status(), mergeBlock: onMain }).merge).toBe(onMain);
+    expect(railGitBlocks({ trusted: true, running: "Push", status: status(), mergeBlock: null }).merge).toBe('Wait for "Push" to finish');
   });
 
   it("waits for the status before it allows Commit or Push", () => {
@@ -193,21 +194,11 @@ describe("railGitBlocks", () => {
   });
 });
 
-describe("mergeBlockText", () => {
-  it("names the reason Merge to main cannot run", () => {
-    expect(mergeBlockText(null, "This session works on main itself, so there is nothing to merge.")).toBe(
-      "This session works on main itself, so there is nothing to merge.",
-    );
-    expect(mergeBlockText(null, null)).toBe("Reading what the merge would do");
-    expect(mergeBlockText({ total: 0, current: "trunk", blocked: null }, null)).toBe("Nothing to merge into trunk");
-    expect(mergeBlockText({ total: 2, current: "main", blocked: "not trusted" }, null)).toBe("not trusted");
-    expect(mergeBlockText({ total: 2, current: "main", blocked: null }, null)).toBeNull();
-  });
-
-  it("leaves the button on for the preview's own reason while the agent can be asked", () => {
-    expect(mergeBlockText({ total: 2, current: "main", blocked: "not trusted" }, null, true)).toBeNull();
-    expect(mergeBlockText({ total: 0, current: "main", blocked: "not trusted" }, null, true)).toBe("Nothing to merge into main");
-    expect(mergeBlockText(null, "on main", true)).toBe("on main");
+describe("onMainBlock", () => {
+  it("turns Merge off only for a session on main itself", () => {
+    expect(onMainBlock("main", "main")).toBe("This session works on main itself, so there is nothing to merge.");
+    expect(onMainBlock("session/s1", "main")).toBeNull();
+    expect(onMainBlock("session/s1", null)).toBeNull();
   });
 });
 
@@ -215,18 +206,6 @@ describe("sessionPush", () => {
   it("makes a branch with no upstream track the remote branch", () => {
     expect(sessionPush(status({ branch: "session/s1", upstream: null }))).toEqual({ branch: "session/s1", track: true });
     expect(sessionPush(status())).toEqual({ branch: "main", track: false });
-  });
-});
-
-describe("mergePreviewWanted", () => {
-  it("reads ahead only for a known session branch that is not main", () => {
-    expect(mergePreviewWanted("session/s1", "main")).toBe(true);
-    expect(mergePreviewWanted("main", "main")).toBe(false);
-    expect(mergePreviewWanted("session/s1", null)).toBe(false);
-    expect(mergePreviewWanted(null, "main")).toBe(false);
-    expect(onMainBlock("main", "main")).toBe("This session works on main itself, so there is nothing to merge.");
-    expect(onMainBlock("session/s1", "main")).toBeNull();
-    expect(onMainBlock("session/s1", null)).toBeNull();
   });
 });
 
