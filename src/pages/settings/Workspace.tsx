@@ -394,12 +394,13 @@ function NotificationPermissionNotice() {
 }
 
 /** The agent names the model picker shows. */
-const AGENT_LABELS: Record<AgentId, string> = { claude: "Claude Code", codex: "Codex" };
+const AGENT_LABELS: Record<AgentId, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor" };
 
 /** The agents a new session can start with, each on its Default plan, before settings are read. */
 const SESSION_AGENTS: AgentChoice[] = [
   { agent: "claude", plan: null, label: AGENT_LABELS.claude },
   { agent: "codex", plan: null, label: AGENT_LABELS.codex },
+  { agent: "cursor", plan: null, label: AGENT_LABELS.cursor },
 ];
 
 /** Where a new session runs, as the new-session screen names it. */

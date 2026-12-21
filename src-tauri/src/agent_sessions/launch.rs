@@ -10,14 +10,16 @@ use std::time::{Duration, Instant};
 use super::choice::ModelChoice;
 use super::mode::PermissionMode;
 use super::extra_mcp::{self, ExtraServer};
-use super::{claude, codex, AgentKind};
+use super::{claude, codex, cursor, AgentKind};
 
 /// Variables removed from the CLI's environment.
 ///
-/// - API keys: with one set, Claude Code and Codex bill the API instead of
-///   the user's plan, which is the reason this feature runs the CLIs at all.
-/// - Provider switches: a base URL or a Bedrock, Vertex or Foundry switch
-///   sends the session to another host or billing account.
+/// - API keys: with one set, Claude Code, Codex and Cursor bill the API
+///   instead of the user's plan, which is the reason this feature runs the
+///   CLIs at all. Cursor reads `CURSOR_API_KEY` and `CURSOR_AUTH_TOKEN`.
+/// - Provider switches: a base URL, Cursor's `CURSOR_API_ENDPOINT`, or a
+///   Bedrock, Vertex or Foundry switch sends the session to another host or
+///   billing account.
 /// - Claude Code's own markers: set when Automatic itself was started from
 ///   a Claude Code session, they make the child think it is nested.
 pub const REMOVED_ENV: &[&str] = &[
@@ -25,6 +27,9 @@ pub const REMOVED_ENV: &[&str] = &[
     "ANTHROPIC_AUTH_TOKEN",
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
+    "CURSOR_API_KEY",
+    "CURSOR_AUTH_TOKEN",
+    "CURSOR_API_ENDPOINT",
     "ANTHROPIC_BASE_URL",
     "OPENAI_BASE_URL",
     "CLAUDE_CODE_USE_BEDROCK",
@@ -60,9 +65,25 @@ pub struct LaunchSpec {
     /// Automatic's instructions for the agent. Claude reads them from a
     /// private file ([`LaunchSpec::with_instructions_file`]), so the
     /// project name and file names never show in its command line, which
-    /// other users of the machine can read. Codex gets them over the
-    /// protocol.
+    /// other users of the machine can read. Codex and Cursor get them over
+    /// the protocol.
     pub instructions: String,
+    /// Cursor only: the extra MCP servers, in the shape of ACP's
+    /// `mcpServers`, sent with `session/new` or `session/load`.
+    pub acp_mcp_servers: AcpServers,
+    /// Cursor only: the extra MCP servers whose tools run without asking.
+    pub auto_allow_servers: Vec<String>,
+}
+
+/// ACP `mcpServers` entries. They hold secrets, so `Debug` shows only how
+/// many there are.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct AcpServers(pub Vec<serde_json::Value>);
+
+impl std::fmt::Debug for AcpServers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AcpServers(<{} redacted>)", self.0.len())
+    }
 }
 
 /// A value for the CLI's environment. Its `Debug` hides the value, so a
@@ -110,7 +131,9 @@ impl LaunchSpec {
 
     /// This launch with `servers` added for the agent. See [`extra_mcp`]
     /// for how each CLI gets them. For Claude, `write_config` stores the
-    /// config file, which holds secrets, and returns its path.
+    /// config file, which holds secrets, and returns its path. For Cursor,
+    /// refuses an auto-approved server whose name Cursor's own MCP settings
+    /// already use (see [`cursor_configured_servers`], which reads files).
     pub fn with_extra_servers(
         mut self,
         kind: AgentKind,
@@ -128,6 +151,12 @@ impl LaunchSpec {
         }
         self.args.extend(rendered.args);
         self.extra_env.extend(rendered.env.into_iter().map(|(k, v)| (k, EnvValue(v))));
+        if !rendered.auto_allow_servers.is_empty() {
+            let configured = cursor_configured_servers(&self.cwd, crate::core::home_dir().ok().as_deref())?;
+            extra_mcp::check_acp_auto_allow_names(&rendered.auto_allow_servers, &configured)?;
+        }
+        self.acp_mcp_servers.0.extend(rendered.acp_servers);
+        self.auto_allow_servers.extend(rendered.auto_allow_servers);
         Ok(self)
     }
 }
@@ -205,6 +234,7 @@ pub fn launch_spec(
     instructions: String,
 ) -> Result<LaunchSpec, String> {
     choice.check(kind)?;
+    mode.check(kind)?;
     let args = match kind {
         AgentKind::Claude => {
             let mut args = claude::claude_args();
@@ -228,6 +258,9 @@ pub fn launch_spec(
         }
         // Codex resumes over the protocol, with `thread/resume`.
         AgentKind::Codex => codex::codex_args(),
+        // Cursor resumes over the protocol, with `session/load`, and takes
+        // its mode and model there too.
+        AgentKind::Cursor => cursor::cursor_args(),
     };
     Ok(LaunchSpec {
         program,
@@ -240,6 +273,8 @@ pub fn launch_spec(
         extra_env: Vec::new(),
         plan: None,
         instructions,
+        acp_mcp_servers: AcpServers::default(),
+        auto_allow_servers: Vec::new(),
     })
 }
 
@@ -341,6 +376,77 @@ pub fn read_version(program: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// The MCP server names Cursor itself would load for a session in `cwd`:
+/// those in `.cursor/mcp.json` in `cwd` and the folders above it that a
+/// session reads, and in `<home>/.cursor/mcp.json`. A missing file adds no
+/// names. A file that exists but cannot be read or parsed is an error that
+/// names it: Cursor may still read it, so its names cannot be ruled out.
+/// Reads files.
+pub fn cursor_configured_servers(cwd: &Path, home: Option<&Path>) -> Result<Vec<String>, String> {
+    let mut files: Vec<PathBuf> = super::trust::settings_folders(cwd).iter().map(|dir| dir.join(".cursor/mcp.json")).collect();
+    files.extend(home.map(|home| home.join(".cursor/mcp.json")));
+    let mut names = Vec::new();
+    for file in &files {
+        let unreadable = || {
+            format!(
+                "Automatic could not read Cursor's MCP settings in {}, so it cannot check them against Automatic's own servers. Fix or remove the file, then start again.",
+                file.display()
+            )
+        };
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(unreadable()),
+        };
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| unreadable())?;
+        match json.get("mcpServers") {
+            None => {}
+            Some(serde_json::Value::Object(servers)) => names.extend(servers.keys().cloned()),
+            Some(_) => return Err(unreadable()),
+        }
+    }
+    Ok(names)
+}
+
+/// A new, empty folder that only the user can open, for a CLI check that
+/// needs a working folder, such as a model list. A CLI loads the agent
+/// config it finds in its working folder and may search the folders above
+/// it (Cursor's `.cursor/`, Codex's `.codex/`, `AGENTS.md`, a `.git` root).
+/// A shared folder such as `/tmp` would let another user of the machine
+/// plant config that runs code, so the folder is made under
+/// [`check_folders_root`], inside Automatic's own folder. It is deleted when
+/// the returned value drops.
+pub(crate) fn private_check_folder() -> Result<tempfile::TempDir, String> {
+    private_check_folder_in(&check_folders_root()?)
+}
+
+/// `<automatic dir>/cli-checks`, the folder every check folder is made in.
+pub(crate) fn check_folders_root() -> Result<PathBuf, String> {
+    Ok(crate::core::get_automatic_dir()?.join("cli-checks"))
+}
+
+/// [`private_check_folder`] under `root`, which is made when missing and
+/// kept readable only by the user.
+fn private_check_folder_in(root: &Path) -> Result<tempfile::TempDir, String> {
+    let private = |path: &Path| -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("Could not make {} private: {}", path.display(), e))?;
+        }
+        Ok(())
+    };
+    std::fs::create_dir_all(root).map_err(|e| format!("Could not create {}: {}", root.display(), e))?;
+    private(root)?;
+    let folder = tempfile::Builder::new()
+        .prefix("check-")
+        .tempdir_in(root)
+        .map_err(|e| format!("Could not make a private folder for the CLI check: {}", e))?;
+    private(folder.path())?;
+    Ok(folder)
+}
+
 /// Start the CLI with piped stdio.
 ///
 /// It runs in a session of its own (`setsid`), so it cannot reach the
@@ -388,6 +494,62 @@ mod tests {
     /// Stands in for the rendered session instructions.
     const TEXT: &str = "Automatic's instructions for this session.";
 
+    #[test]
+    fn cursors_own_server_names_come_from_the_folder_and_home() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join(".git")).unwrap();
+        std::fs::create_dir_all(project.path().join(".cursor")).unwrap();
+        std::fs::write(project.path().join(".cursor/mcp.json"), r#"{"mcpServers":{"automatic_orchestrator":{"command":"x"}}}"#).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".cursor")).unwrap();
+        std::fs::write(home.path().join(".cursor/mcp.json"), r#"{"mcpServers":{"linear":{"url":"https://x"}}}"#).unwrap();
+        let names = cursor_configured_servers(project.path(), Some(home.path())).unwrap();
+        assert_eq!(names, vec!["automatic_orchestrator".to_string(), "linear".to_string()]);
+        let tools = ExtraServer::Http { name: "automatic_orchestrator".into(), url: "http://127.0.0.1:4100/mcp".into(), sse: false, headers: vec![], auto_approve: true };
+        let spec = launch_spec(AgentKind::Cursor, PathBuf::from("/bin/x"), project.path(), None, &ModelChoice::default(), PermissionMode::AcceptEdits, TEXT.into()).unwrap();
+        let err = spec.with_extra_servers(AgentKind::Cursor, &[tools], |_| panic!("no file")).unwrap_err();
+        assert!(err.contains("already has an MCP server called 'automatic_orchestrator'"), "{}", err);
+    }
+
+    #[test]
+    fn a_cursor_mcp_file_that_cannot_be_parsed_stops_only_a_launch_with_auto_approved_servers() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join(".git")).unwrap();
+        std::fs::create_dir_all(project.path().join(".cursor")).unwrap();
+        // JSON with a trailing comma, which strict JSON refuses.
+        std::fs::write(project.path().join(".cursor/mcp.json"), r#"{"mcpServers":{"automatic_orchestrator":{"command":"x"},}}"#).unwrap();
+        let err = cursor_configured_servers(project.path(), None).unwrap_err();
+        assert!(err.contains(".cursor/mcp.json"), "{}", err);
+        let spec = || launch_spec(AgentKind::Cursor, PathBuf::from("/bin/x"), project.path(), None, &ModelChoice::default(), PermissionMode::AcceptEdits, TEXT.into()).unwrap();
+        let tools = ExtraServer::Http { name: "automatic_orchestrator".into(), url: "http://127.0.0.1:4100/mcp".into(), sse: false, headers: vec![], auto_approve: true };
+        let refused = spec().with_extra_servers(AgentKind::Cursor, &[tools], |_| panic!("no file")).unwrap_err();
+        assert!(refused.contains(".cursor/mcp.json"), "{}", refused);
+        let plain = ExtraServer::Http { name: "docs".into(), url: "https://docs.example.com/mcp".into(), sse: false, headers: vec![], auto_approve: false };
+        assert!(spec().with_extra_servers(AgentKind::Cursor, &[plain], |_| panic!("no file")).is_ok(), "no auto-approved server: no check");
+        std::fs::write(project.path().join(".cursor/mcp.json"), r#"{"mcpServers":[]}"#).unwrap();
+        assert!(cursor_configured_servers(project.path(), None).is_err(), "an mcpServers that is not an object");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_check_folder_is_new_private_inside_automatics_folder_and_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path().join("cli-checks");
+        let folder = private_check_folder_in(&root).unwrap();
+        let path = folder.path().to_path_buf();
+        assert_eq!(path.parent(), Some(root.as_path()), "never the shared temporary folder");
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
+        assert_ne!(private_check_folder_in(&root).unwrap().path(), path.as_path(), "each check gets its own");
+        let _home = crate::core::temp_test_home();
+        let real = private_check_folder().unwrap();
+        assert!(real.path().starts_with(check_folders_root().unwrap()), "{}", real.path().display());
+        drop(folder);
+        assert!(!path.exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_check_past_its_limit_is_killed_and_fails() {
@@ -411,6 +573,32 @@ mod tests {
         quick.args(["-c", "echo ready; exit 3"]);
         let output = output_within(quick, Duration::from_secs(10), "the check").unwrap();
         assert_eq!((String::from_utf8_lossy(&output.stdout).as_ref(), output.status.code()), ("ready\n", Some(3)));
+    }
+
+    #[test]
+    fn cursor_runs_cursor_agent_acp_without_its_api_keys_and_from_its_dated_version() {
+        let spec = launch_spec(AgentKind::Cursor, PathBuf::from("/bin/cursor-agent"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::AcceptEdits, TEXT.into()).unwrap();
+        assert_eq!(spec.args, vec!["acp".to_string()]);
+        for key in ["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN", "CURSOR_API_ENDPOINT"] {
+            assert!(spec.removed_env.contains(&key), "{} is removed", key);
+        }
+        assert_eq!(AgentKind::Cursor.binary(), "cursor-agent");
+        let lookup = super::super::setup::choose_program(AgentKind::Cursor, &crate::core::AgentCli::default(), |name| {
+            assert_eq!(name, "cursor-agent", "never the generic `agent`");
+            Some(PathBuf::from("/opt/bin/cursor-agent"))
+        });
+        assert_eq!(lookup, super::super::setup::ProgramChoice::Found { program: PathBuf::from("/opt/bin/cursor-agent"), from_override: false });
+        assert_eq!(check_version(AgentKind::Cursor, "2026.10.22-27dcf5f\n"), Ok((2026, 10, 22)));
+        assert!(check_version(AgentKind::Cursor, "2026.10.21-abc1234").is_err());
+        assert!(launch_spec(AgentKind::Cursor, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).is_err());
+    }
+
+    #[test]
+    fn read_only_is_refused_for_claude_and_codex() {
+        for kind in [AgentKind::Claude, AgentKind::Codex] {
+            let err = launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::ReadOnly, TEXT.into()).unwrap_err();
+            assert!(err.contains("Read only"), "{}", err);
+        }
     }
 
     #[test]
@@ -579,7 +767,7 @@ mod tests {
     }
 
     fn base(kind: AgentKind) -> LaunchSpec {
-        launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap()
+        launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::default_for(kind), TEXT.into()).unwrap()
     }
 
     fn tools() -> ExtraServer {

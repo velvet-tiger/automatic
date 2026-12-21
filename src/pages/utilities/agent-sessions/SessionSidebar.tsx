@@ -13,6 +13,7 @@ import {
   subagentTotalTokens,
   type SessionUsage,
   type SubagentEntry,
+  type UsageSupport,
 } from "../../../lib/agentSessions";
 import { useOptionalRail } from "./rail/RailContext";
 import { UsageBody } from "./rail/UsagePanel";
@@ -42,6 +43,8 @@ export default function SessionSidebar({
     running: boolean;
     /** Compact the conversation. Absent while it cannot be compacted. */
     onCompact?: () => void;
+    /** What the agent reports about usage. Missing: it reports usage and compacts. */
+    support?: UsageSupport;
   };
   /** The session's changes, shown here only when the rail cannot show them. */
   changes: { sessionId: string; turnActive: boolean };

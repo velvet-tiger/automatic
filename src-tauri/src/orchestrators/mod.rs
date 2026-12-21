@@ -88,6 +88,8 @@ pub fn run_launch_spec(
     mcp_servers: &[String],
     run_id: &str,
 ) -> Result<LaunchSpec, String> {
+    // A record edited by hand could name an agent the form refuses.
+    record::refuse_orchestrator_agent(kind)?;
     // A saved policy never holds Allow all; a record edited by hand could.
     if mode == PermissionMode::AllowAll {
         return Err("The orchestrator's mode is Allow all, which orchestrators never run in. Change it in its settings.".into());
@@ -1045,6 +1047,18 @@ fn read_beta_setting() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cursor_run_is_refused_before_any_folder_is_touched() {
+        let _home = crate::core::temp_test_home();
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("orch-1").join("run");
+        let access = control::RunAccess { url: "http://127.0.0.1:4100/mcp".into(), token: "t".into() };
+        let err = run_launch_spec(AgentKind::Cursor, None, &folder, &ModelChoice::default(), PermissionMode::AcceptEdits, &access, &[], "r1")
+            .unwrap_err();
+        assert!(err.contains("Cursor"), "{}", err);
+        assert!(!root.path().join("orch-1").exists(), "nothing was made");
+    }
 
     #[test]
     fn a_run_gets_only_the_fixed_instructions() {

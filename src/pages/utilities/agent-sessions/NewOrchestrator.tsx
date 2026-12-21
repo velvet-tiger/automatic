@@ -34,7 +34,8 @@ import MayMessagePicker from "./MayMessagePicker";
 import ScopePicker from "./ScopePicker";
 
 /** The modes an orchestrator's sessions may start in. Allow all is never offered. */
-const WORKER_MODES = PERMISSION_MODES.filter((m) => m !== "allowAll").map((m) => ({ value: m, label: modeLabel(m) }));
+// Orchestrator workers run Claude Code, which has no Read only mode.
+const WORKER_MODES = PERMISSION_MODES.filter((m) => m !== "allowAll" && m !== "readOnly").map((m) => ({ value: m, label: modeLabel(m) }));
 
 /** The units the schedule picker offers. */
 const SCHEDULE_UNITS: { value: ScheduleUnit; label: string }[] = [
@@ -143,7 +144,8 @@ export default function NewOrchestrator({
   const [picked, setPicked] = useState<{ agent: AgentId; plan: string | null } | null>(
     initial ? { agent: initial.agent, plan: initial.plan ?? null } : null,
   );
-  const agent: AgentId = picked?.agent ?? enabledAgentFor(agents, "claude") ?? "claude";
+  const agent: AgentId =
+    picked?.agent ?? enabledAgentFor(agents.filter((a) => a.agent !== "cursor"), "claude") ?? "claude";
   const plan = picked?.plan ?? null;
   // A saved plan removed since in Settings > Coding agents. It stays chosen,
   // and is shown as removed, so the form never claims the Default plan
@@ -152,7 +154,8 @@ export default function NewOrchestrator({
   // Agents turned off in Settings > Coding agents are not offered. An
   // orchestrator that already runs one keeps it listed.
   const agentOptions = [
-    ...agentChoices(agents, (a) => a.enabled || (a.agent === agent && a.plan === plan)),
+    // Orchestrators run on Claude Code or Codex only; the backend refuses Cursor.
+    ...agentChoices(agents, (a) => a.agent !== "cursor" && (a.enabled || (a.agent === agent && a.plan === plan))),
     ...(planRemoved && plan !== null ? [{ agent, plan, label: `${agents.find((a) => a.agent === agent)?.label ?? providerLabel(agent)} · Removed plan` }] : []),
   ];
   const [choice, setChoice] = useState<ModelChoice>({ model: initial?.model ?? null, effort: initial?.effort ?? null });

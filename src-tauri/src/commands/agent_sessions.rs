@@ -135,9 +135,11 @@ pub async fn agent_session_agent_account(agent: String, plan: Option<String>) ->
 pub fn agent_session_set_cli_location(agent: String, path: Option<String>) -> Result<(), String> {
     let kind = AgentKind::parse(&agent)?;
     setup::save_cli_location(kind, path)?;
-    if kind == AgentKind::Codex {
-        // The lists came from the CLI that ran before; the next read asks the new one.
-        CODEX_MODELS.lock().unwrap().clear();
+    // The lists came from the CLI that ran before; the next read asks the new one.
+    match kind {
+        AgentKind::Codex => CODEX_MODELS.lock().unwrap().clear(),
+        AgentKind::Cursor => *CURSOR_MODELS.lock().unwrap() = None,
+        AgentKind::Claude => {}
     }
     Ok(())
 }
@@ -207,13 +209,15 @@ pub(crate) fn project_folder(project: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("Project '{}' has no folder set", project))
 }
 
-/// Whether `project`'s folder is trusted, and what its own agent settings
-/// would do in a session.
+/// Whether `project`'s folder is trusted for a session of `agent` (any
+/// agent when `None`), and what its own agent settings would do in a
+/// session.
 #[tauri::command]
-pub async fn agent_session_folder_trust(project: String) -> Result<FolderTrust, String> {
+pub async fn agent_session_folder_trust(project: String, agent: Option<String>) -> Result<FolderTrust, String> {
+    let kind = agent.as_deref().map(AgentKind::parse).transpose()?;
     let folder = project_folder(&project)?;
     let trust = TrustStore::default_location()?;
-    tauri::async_runtime::spawn_blocking(move || trust.folder_trust(&folder))
+    tauri::async_runtime::spawn_blocking(move || trust.folder_trust_for(&folder, kind))
         .await
         .map_err(|e| format!("could not check the folder: {}", e))?
 }
@@ -262,7 +266,9 @@ pub async fn agent_session_create_worktree(
     project: String,
     branch: String,
     repository: Option<String>,
+    agent: Option<String>,
 ) -> Result<SessionWorktree, String> {
+    let kind = agent.as_deref().map(AgentKind::parse).transpose()?;
     let folder = project_folder(&project)?;
     let trust = TrustStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -272,7 +278,7 @@ pub async fn agent_session_create_worktree(
         let created = crate::sync::create_session_worktree(&parsed, repository.as_deref(), &branch)?;
         let worktree = PathBuf::from(&created.folder);
         trust.trust_matching_worktree(&folder, &worktree)?;
-        let trust = trust.folder_trust(&worktree)?;
+        let trust = trust.folder_trust_for(&worktree, kind)?;
         Ok(SessionWorktree { created, trust })
     })
     .await
@@ -332,12 +338,13 @@ pub async fn agent_session_create_review_worktree(
 /// settings would do now. The review screen reads it again when the
 /// settings changed after the worktree was made.
 #[tauri::command]
-pub async fn agent_session_worktree_trust(project: String, worktree: String) -> Result<FolderTrust, String> {
+pub async fn agent_session_worktree_trust(project: String, worktree: String, agent: Option<String>) -> Result<FolderTrust, String> {
+    let kind = agent.as_deref().map(AgentKind::parse).transpose()?;
     let main = project_folder(&project)?;
     let trust = TrustStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
         let folder = worktree_of(&main, Path::new(&worktree))?;
-        trust.folder_trust(&folder)
+        trust.folder_trust_for(&folder, kind)
     })
     .await
     .map_err(|e| format!("could not check the worktree: {}", e))?
@@ -391,9 +398,13 @@ pub struct StartWorktree {
 static CODEX_MODELS: std::sync::LazyLock<Mutex<HashMap<Option<String>, Vec<ModelOption>>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Cursor's model list, read once per app run. Cleared when the user sets
+/// another Cursor location, so the next call asks the new CLI.
+static CURSOR_MODELS: std::sync::LazyLock<Mutex<Option<Vec<ModelOption>>>> = std::sync::LazyLock::new(|| Mutex::new(None));
+
 /// The models a session of `agent` on `plan` (`None`: the Default plan) can
 /// choose, with the effort levels each accepts. Codex is asked once per
-/// plan per app run; Claude Code's list is fixed.
+/// plan per app run, Cursor once per app run; Claude Code's list is fixed.
 #[tauri::command]
 pub async fn agent_session_models(agent: String, plan: Option<String>) -> Result<Vec<ModelOption>, String> {
     match AgentKind::parse(&agent)? {
@@ -407,6 +418,17 @@ pub async fn agent_session_models(agent: String, plan: Option<String>) -> Result
                 .await
                 .map_err(|e| format!("could not find Codex: {}", e))??;
             read_codex_models_on(plan, program, found).await
+        }
+        AgentKind::Cursor => {
+            if let Some(models) = CURSOR_MODELS.lock().unwrap().clone() {
+                return Ok(models);
+            }
+            let (program, _) = tauri::async_runtime::spawn_blocking(move || setup::ready_program(AgentKind::Cursor, plan.as_deref()))
+                .await
+                .map_err(|e| format!("could not find Cursor: {}", e))??;
+            let models = model_list::read_cursor_models(program).await?;
+            *CURSOR_MODELS.lock().unwrap() = Some(models.clone());
+            Ok(models)
         }
     }
 }
@@ -425,13 +447,13 @@ async fn read_codex_models_on(
 
 /// The model and effort `agent`'s CLI picks in `project`'s folder on `plan`
 /// (`None`: the Default plan) when a session chooses none, as far as its
-/// settings say. Both are `None` when the settings name nothing. Codex
-/// reports its defaults in `agent_session_models`, so it always gets `None`
-/// here.
+/// settings say. Both are `None` when the settings name nothing. Codex and
+/// Cursor report their defaults in `agent_session_models`, so they always
+/// get `None` here.
 #[tauri::command]
 pub async fn agent_session_default_choice(project: String, agent: String, plan: Option<String>) -> Result<ModelChoice, String> {
     match AgentKind::parse(&agent)? {
-        AgentKind::Codex => Ok(ModelChoice::default()),
+        AgentKind::Codex | AgentKind::Cursor => Ok(ModelChoice::default()),
         AgentKind::Claude => {
             let folder = project_folder(&project)?;
             let home = crate::core::home_dir()?;
@@ -2465,6 +2487,8 @@ mod tests {
             extra_env: Vec::new(),
             plan: None,
             instructions: String::new(),
+            acp_mcp_servers: Default::default(),
+            auto_allow_servers: Vec::new(),
         };
         let registry = SessionRegistry::default();
         registry.start(AgentKind::Claude, &spec, ID, Arc::new(|_: &str, _: SessionEvent| {}), Arc::new(|_: &str, _| {})).unwrap();

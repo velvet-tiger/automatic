@@ -47,6 +47,11 @@ import {
   savedVerbosity,
   saveVerbosity,
   STEERS_MID_TURN,
+  holdsMessage,
+  queueMessage,
+  queuedToSend,
+  usageSupportFor,
+  type QueuedMessage,
   type AgentId,
   type AgentSetup,
   type ModelChoice,
@@ -94,6 +99,7 @@ import { PinnedPanels } from "./rail/RailPanel";
 import { SaveMemoryDialog } from "./rail/SaveMemoryDialog";
 import { ASSISTANT_REPLY_ATTR, SelectionMenu } from "./rail/SelectionMenu";
 import { useDictation } from "../../../lib/dictation";
+import { isAgentPrompt } from "./composerSend";
 import { useOptionalTerminal } from "../../../components/terminal/TerminalContext";
 
 /**
@@ -284,6 +290,37 @@ export default function SessionPanel({
     });
   }, [chatLabel, registerChatTarget, running]);
 
+  // A message sent while a turn runs, to an agent that would stop the turn
+  // for it (Cursor). It goes when the turn ends, or now if the user says so.
+  const [queued, setQueued] = useState<QueuedMessage | null>(null);
+  const holding = holdsMessage(agent, turnRunning);
+
+  /** Send `message` to the agent. A failed one comes back to the message box. */
+  const deliver = (message: QueuedMessage) => {
+    void onSend(message.text, message.attachments).then((sent) => {
+      if (!sent) {
+        setInput((current) => appendToMessage(current, message.text));
+        attach(message.attachments);
+      }
+    });
+  };
+
+  /** Move the held message back into the message box, to change or drop it. */
+  const editQueued = () => {
+    if (!queued) return;
+    setInput((current) => appendToMessage(current, queued.text));
+    attach(queued.attachments);
+    setQueued(null);
+  };
+
+  /** Send the held message now. Cursor stops the running turn for it. */
+  const sendQueuedNow = () => {
+    if (!queued) return;
+    setQueued(null);
+    jumpToLatest();
+    deliver(queued);
+  };
+
   const pickVerbosity = (next: Verbosity) => {
     setVerbosity(next);
     saveVerbosity(next);
@@ -296,6 +333,13 @@ export default function SessionPanel({
     // Attached files alone make a message.
     if (!text && files.length === 0) return;
     setInput("");
+    // Only a prompt waits: a `!` command or `/compact` acts at once.
+    if (holding && isAgentPrompt(text, files.length)) {
+      // Held until the turn ends. The files go with it.
+      setQueued((current) => queueMessage(current, text, files));
+      setAttachments((current) => current.filter((a) => !files.includes(a.path)));
+      return;
+    }
     // The user wants to see the reply to what they sent.
     jumpToLatest();
     // The files stay attached until the message is sent, and a message
@@ -311,7 +355,25 @@ export default function SessionPanel({
   // the running turn when the agent takes one.
   const canStartTurn = running && !view.turnActive;
   const canSteer = turnRunning && STEERS_MID_TURN[agent];
-  const canSend = canStartTurn || canSteer;
+  const canSend = canStartTurn || canSteer || holding;
+
+  // The held message goes once the turn has ended.
+  const toSend = queuedToSend(queued, canStartTurn);
+  useEffect(() => {
+    if (!toSend) return;
+    setQueued(null);
+    jumpToLatest();
+    deliver(toSend);
+    // `deliver` and `jumpToLatest` change each render; the message is what matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toSend]);
+  // A session that ended keeps nothing waiting: the text goes back to the box.
+  useEffect(() => {
+    if (!running && queued) editQueued();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running]);
+  const usageSupport = usageSupportFor(agent);
+  const compactable = canStartTurn && usageSupport.compacts;
 
   // The Next Step bar: read from git each time a turn ends with nothing
   // waiting on the user. Closing it hides it until the next turn. A
@@ -599,6 +661,37 @@ export default function SessionPanel({
                 </button>
               </div>
             )}
+            {queued && (
+              <div
+                role="status"
+                aria-label="Message waiting"
+                className="mb-2 flex items-start gap-3 rounded-md border border-border-strong/40 bg-bg-input px-3 py-2 text-[12px] text-text-muted"
+              >
+                <span className="flex-1 min-w-0">
+                  <span className="block text-text-base">
+                    Your message waits until the agent finishes.
+                    {queued.attachments.length > 0 &&
+                      ` ${queued.attachments.length} file${queued.attachments.length === 1 ? "" : "s"} attached.`}
+                  </span>
+                  <span className="block truncate">{queued.text}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={editQueued}
+                  className="shrink-0 px-2.5 py-1 rounded-md border border-border-strong/40 text-text-base hover:bg-surface-hover transition-colors"
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={sendQueuedNow}
+                  title="Stops what the agent is doing and sends your message"
+                  className="shrink-0 px-2.5 py-1 rounded-md bg-brand hover:bg-brand-hover text-white transition-colors"
+                >
+                  Send now
+                </button>
+              </div>
+            )}
             {running && <UsageBars usage={view.usage} selectedModel={selectedModel} />}
             <Composer
               value={input}
@@ -618,6 +711,8 @@ export default function SessionPanel({
               placeholder={
                 canSteer
                   ? "Add to what the agent is doing"
+                  : holding
+                    ? "Your message waits until the agent finishes"
                   : running
                     ? "Reply to the agent"
                     : canResume
@@ -629,6 +724,7 @@ export default function SessionPanel({
                 <>
                   <VerbositySelect value={verbosity} onChange={pickVerbosity} />
                   <ModeSelect
+                    agent={agent}
                     value={mode}
                     onChange={onSetMode}
                     disabled={!running}
@@ -679,7 +775,13 @@ export default function SessionPanel({
       {sidebarOpen && (
         <SessionSidebar
           width={sidebarWidth}
-          usage={{ usage: view.usage, selectedModel, running, onCompact: canStartTurn ? onCompact : undefined }}
+          usage={{
+            usage: view.usage,
+            selectedModel,
+            running,
+            onCompact: compactable ? onCompact : undefined,
+            support: usageSupport,
+          }}
           changes={{ sessionId: session.id, turnActive: turnRunning }}
           subagents={sidebarSubagents(view.entries)}
           onShowSubagent={(id) => {
@@ -719,7 +821,8 @@ export default function SessionPanel({
       running={running}
       usage={view.usage}
       selectedModel={selectedModel}
-      compact={canStartTurn ? onCompact : undefined}
+      compact={compactable ? onCompact : undefined}
+      usageSupport={usageSupport}
       insert={insert}
       attach={attach}
       openProject={onOpenProject}

@@ -4,7 +4,7 @@ import type { MemoryRecord } from "../../../../components/MemoryBrowser";
 import type { McpConnectionStatus } from "../../../../components/McpConnectionBadge";
 import type { DevServerStatus } from "../../../../plugins/dev-servers/types";
 import type { Feature } from "../../../../plugins/build/Features";
-import type { SessionUsage } from "../../../../lib/agentSessions";
+import { FULL_USAGE_SUPPORT, type SessionUsage, type UsageSupport } from "../../../../lib/agentSessions";
 import { usePlugin } from "../../../../plugins/usePlugin";
 import { useInboxState } from "../../../../plugins/github-prs/inboxStore";
 import { pullsForBranch } from "../../../../plugins/github-prs/logic";
@@ -92,6 +92,8 @@ export interface RailValue {
   running: boolean;
   /** Compact the conversation. Absent while it cannot be compacted, such as during a turn. */
   compact?: () => void;
+  /** What the session's agent reports about usage, and whether it compacts. */
+  usageSupport: UsageSupport;
   /** Read the project, its docs, memories, features and git state again. */
   refresh: () => void;
   /**
@@ -142,6 +144,8 @@ export interface RailProviderProps {
   selectedModel: string | null;
   /** Compact the conversation. Absent while it cannot be compacted. */
   compact?: () => void;
+  /** What the session's agent reports about usage. Missing: it reports usage and compacts. */
+  usageSupport?: UsageSupport;
   insert: (text: string) => void;
   attach: (paths: string[]) => void;
   openProject: (tab?: ProjectEditorTab) => void;
@@ -277,6 +281,7 @@ export function RailProvider(props: RailProviderProps) {
           selectedModel: props.selectedModel,
           running: props.running,
           compact: props.compact,
+          usageSupport: props.usageSupport ?? FULL_USAGE_SUPPORT,
           refresh,
           syncPending,
           markSynced,

@@ -526,6 +526,7 @@ impl Orchestrator {
         let scope = checked_scope(draft.scope)?;
         let choice = ModelChoice { model: draft.model.clone(), effort: draft.effort.clone() };
         choice.check(draft.agent)?;
+        refuse_orchestrator_agent(draft.agent)?;
         let policy = draft.policy.clone().checked()?;
         if policy.hand_off_to.iter().any(|id| id == &self.id) {
             return Err("An orchestrator cannot hand work off to itself".into());
@@ -587,6 +588,17 @@ impl Orchestrator {
     /// The model and effort each run starts with.
     pub fn choice(&self) -> ModelChoice {
         ModelChoice { model: self.model.clone(), effort: self.effort.clone() }
+    }
+}
+
+/// Refuse an agent orchestrator runs cannot use. Cursor sessions do not
+/// yet have the run isolation orchestrator runs rely on (see
+/// `orchestrators::isolate_run_settings`), so orchestrators run on Claude
+/// Code or Codex only.
+pub fn refuse_orchestrator_agent(agent: AgentKind) -> Result<(), String> {
+    match agent {
+        AgentKind::Cursor => Err("Orchestrators cannot run on Cursor yet. Choose Claude Code or Codex.".into()),
+        AgentKind::Claude | AgentKind::Codex => Ok(()),
     }
 }
 
@@ -949,6 +961,17 @@ mod tests {
             schedule_time: None,
             check_commands: BTreeMap::from([("proj".to_string(), "  make check ".to_string()), ("other".into(), " ".into())]),
         }
+    }
+
+    #[test]
+    fn orchestrators_refuse_cursor() {
+        assert!(refuse_orchestrator_agent(AgentKind::Cursor).unwrap_err().contains("Cursor"));
+        assert!(refuse_orchestrator_agent(AgentKind::Claude).is_ok());
+        assert!(refuse_orchestrator_agent(AgentKind::Codex).is_ok());
+        let err = Orchestrator::create(ID, OrchestratorDraft { agent: AgentKind::Cursor, ..draft() }, "t0").unwrap_err();
+        assert!(err.contains("Cursor"), "{}", err);
+        let saved = Orchestrator::create(ID, draft(), "t0").unwrap();
+        assert!(saved.edited(OrchestratorDraft { agent: AgentKind::Cursor, ..draft() }).is_err());
     }
 
     #[test]

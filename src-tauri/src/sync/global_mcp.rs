@@ -1080,6 +1080,7 @@ mod tests {
             let own = match kind {
                 AgentKind::Claude => r#"{"mcpServers":{"alpha":{"command":"mine"}}}"#.to_string(),
                 AgentKind::Codex => "[mcp_servers.alpha]\ncommand = \"mine\"\n".to_string(),
+                AgentKind::Cursor => unreachable!("only Claude and Codex are listed"),
             };
             std::fs::write(&team_file, &own).unwrap();
 

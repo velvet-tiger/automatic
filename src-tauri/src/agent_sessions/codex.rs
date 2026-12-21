@@ -1064,6 +1064,9 @@ impl AgentProtocol for CodexProtocol {
     /// the next `turn/start`. Before the thread exists, it goes out with
     /// `thread/start`.
     fn set_mode(&mut self, mode: PermissionMode) -> Step {
+        if let Err(message) = mode.check(AgentKind::Codex) {
+            return Step::event(SessionEvent::Error { message });
+        }
         if mode == self.mode {
             return Step::default();
         }
@@ -1616,6 +1619,15 @@ mod tests {
             SessionEvent::ToolCallUpdate { status: ToolStatus::Declined, .. }
         )));
         assert!(text_of(&events).ends_with("blocked"));
+    }
+
+    #[test]
+    fn read_only_is_refused_with_one_error_and_no_change() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
+        let step = protocol.set_mode(PermissionMode::ReadOnly);
+        assert!(step.send.is_empty());
+        assert!(matches!(&step.events[..], [SessionEvent::Error { message }] if message.contains("Read only")));
+        assert_eq!(protocol.mode, PermissionMode::Ask);
     }
 
     #[test]

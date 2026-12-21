@@ -11,7 +11,8 @@
 //! [`agent_homes_root`], which the CLI is pointed at with [`plan_env`]:
 //! Claude Code keeps its sign-in and sessions in `CLAUDE_CONFIG_DIR`, Codex
 //! in `CODEX_HOME`. Only [`add_plan`], [`rename_plan`] and [`remove_plan`]
-//! change the list.
+//! change the list. Cursor has only its Default plan; see
+//! [`AgentKind::has_plans`].
 
 use std::path::{Path, PathBuf};
 
@@ -102,8 +103,9 @@ pub struct AgentSetup {
     /// Why there are no actions when the state would have some: the
     /// program's path cannot be written as a terminal command.
     pub actions_problem: Option<String>,
-    /// The account Claude Code is signed in to. Always `None` for Codex,
-    /// whose account is read on request (see [`account::read_codex_account`]).
+    /// The account Claude Code is signed in to. Always `None` for Codex and
+    /// Cursor, whose accounts are read on request (see
+    /// [`account::read_codex_account`] and [`account::read_cursor_account`]).
     pub account: Option<AgentAccount>,
     /// The plan checked, by id. `None` for the Default plan.
     pub plan: Option<String>,
@@ -127,6 +129,7 @@ pub fn cli_settings(settings: &Settings, kind: AgentKind) -> &AgentCli {
     match kind {
         AgentKind::Claude => &settings.agent_clis.claude,
         AgentKind::Codex => &settings.agent_clis.codex,
+        AgentKind::Cursor => &settings.agent_clis.cursor,
     }
 }
 
@@ -341,6 +344,7 @@ fn cli_settings_mut(settings: &mut Settings, kind: AgentKind) -> &mut AgentCli {
     match kind {
         AgentKind::Claude => &mut settings.agent_clis.claude,
         AgentKind::Codex => &mut settings.agent_clis.codex,
+        AgentKind::Cursor => &mut settings.agent_clis.cursor,
     }
 }
 
@@ -394,19 +398,22 @@ pub fn plan_name(kind: AgentKind, plan: Option<&AgentPlan>) -> String {
 
 /// The variables that point `kind`'s CLI at `plan`'s folder:
 /// `CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for Codex. None for
-/// the Default plan, which keeps whatever the login shell set.
+/// the Default plan, which keeps whatever the login shell set, and none
+/// for an agent without plans.
 pub fn plan_env(kind: AgentKind, plan: Option<&AgentPlan>) -> Vec<(String, String)> {
-    match plan {
-        None => Vec::new(),
-        Some(plan) => vec![(plan_env_name(kind).to_string(), plan.home.clone())],
+    match (plan, plan_env_name(kind)) {
+        (Some(plan), Some(name)) => vec![(name.to_string(), plan.home.clone())],
+        _ => Vec::new(),
     }
 }
 
-/// The variable that names a plan's folder for `kind`'s CLI.
-pub fn plan_env_name(kind: AgentKind) -> &'static str {
+/// The variable that names a plan's folder for `kind`'s CLI. `None` for an
+/// agent without plans.
+pub fn plan_env_name(kind: AgentKind) -> Option<&'static str> {
     match kind {
-        AgentKind::Claude => "CLAUDE_CONFIG_DIR",
-        AgentKind::Codex => "CODEX_HOME",
+        AgentKind::Claude => Some("CLAUDE_CONFIG_DIR"),
+        AgentKind::Codex => Some("CODEX_HOME"),
+        AgentKind::Cursor => None,
     }
 }
 
@@ -457,6 +464,9 @@ pub fn add_plan(kind: AgentKind, label: &str) -> Result<AgentPlan, String> {
 
 /// [`add_plan`] with the folder root and the new id given.
 fn add_plan_in(root: &Path, kind: AgentKind, label: &str, id: &str) -> Result<AgentPlan, String> {
+    if !kind.has_plans() {
+        return Err(format!("{} can be signed in to one account only, so it has no other plans.", kind.label()));
+    }
     // Checked before the folder is made, so a refused name leaves nothing.
     checked_plan_label(kind, cli_settings(&crate::core::read_settings()?, kind), label, None)?;
     let home = root.join(kind.id()).join(id);
@@ -689,17 +699,25 @@ pub fn advice(kind: AgentKind, state: SetupState, plan: Option<&AgentPlan>) -> O
         SetupState::ApiKey => Some(match kind {
             AgentKind::Claude => format!("{} is signed in with an API key, so sessions bill your API account, not your Claude plan.", signed_in),
             AgentKind::Codex => format!("{} is signed in with an API key, so sessions bill your API account, not your ChatGPT plan.", signed_in),
+            AgentKind::Cursor => format!("{} is signed in with an API key, so sessions bill your API account, not your Cursor plan.", signed_in),
         }),
         SetupState::LocationInvalid => Some(format!("The {} location you set cannot be used.", label)),
         SetupState::Unknown => Some(format!("{} did not answer as expected.", label)),
     }
 }
 
-/// The command that installs `kind`'s CLI.
-fn install_command(kind: AgentKind) -> &'static str {
+/// The command that installs `kind`'s CLI. `None` when Automatic offers no
+/// install action.
+fn install_command(kind: AgentKind) -> Option<&'static str> {
     match kind {
-        AgentKind::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
-        AgentKind::Codex => "npm install -g @openai/codex",
+        AgentKind::Claude => Some("curl -fsSL https://claude.ai/install.sh | bash"),
+        AgentKind::Codex => Some("npm install -g @openai/codex"),
+        // TODO(agent-sessions): offer `curl https://cursor.com/install -fsS | bash`
+        // once Cursor's docs confirm it. On 2026-12-21 cursor.com/install
+        // served Cursor's installer, but Cursor's CLI docs redirected to
+        // another vendor's site, so the command could not be checked
+        // against Cursor's own documentation.
+        AgentKind::Cursor => None,
     }
 }
 
@@ -710,6 +728,8 @@ fn action_args(kind: AgentKind, id: ActionId) -> &'static str {
         (AgentKind::Claude, ActionId::SignOut) => "auth logout",
         (AgentKind::Codex, ActionId::SignIn) => "login",
         (AgentKind::Codex, ActionId::SignOut) => "logout",
+        (AgentKind::Cursor, ActionId::SignIn) => "login",
+        (AgentKind::Cursor, ActionId::SignOut) => "logout",
         (_, ActionId::Update) => "update",
         // Install runs no CLI; see `install_command`.
         (_, ActionId::Install) => "",
@@ -742,9 +762,10 @@ pub fn actions(kind: AgentKind, state: SetupState, program: Option<&Path>, plan:
     };
     wanted
         .iter()
+        .filter(|(id, _)| *id != ActionId::Install || install_command(kind).is_some())
         .map(|&(id, label)| {
             let command = match (id, program) {
-                (ActionId::Install, _) => install_command(kind).to_string(),
+                (ActionId::Install, _) => install_command(kind).unwrap_or_default().to_string(),
                 (_, Some(program)) => {
                     let text = program.to_string_lossy();
                     if let Some(bad) = text.chars().find(|c| !is_safe_path_char(*c)) {
@@ -765,7 +786,8 @@ pub fn actions(kind: AgentKind, state: SetupState, program: Option<&Path>, plan:
                                     bad.escape_default()
                                 ));
                             }
-                            format!("{}={} {}", plan_env_name(kind), shell_quote(&plan.home), run)
+                            let name = plan_env_name(kind).ok_or_else(|| format!("{} has no plans.", kind.label()))?;
+                            format!("{}={} {}", name, shell_quote(&plan.home), run)
                         }
                         None => run,
                     }
@@ -794,16 +816,19 @@ pub fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// Run the CLI's sign-in status command with the same environment a
-/// session gets, so the answer matches what the session will use, `plan`'s
+/// Run the CLI's sign-in status command in a new private folder, with the
+/// same environment a session gets, so the answer matches what the session will use, `plan`'s
 /// folder included. Blocks, for at most [`launch::CLI_CHECK_LIMIT`].
 fn read_sign_in(kind: AgentKind, program: &Path, plan: Option<&AgentPlan>) -> Result<(SetupState, Option<AgentAccount>), String> {
     let args: &[&str] = match kind {
         AgentKind::Claude => &["auth", "status", "--json"],
         AgentKind::Codex => &["login", "status"],
+        AgentKind::Cursor => &["status", "--format", "json"],
     };
+    // A private working folder, so no folder's own agent config is read.
+    let folder = launch::private_check_folder()?;
     let mut command = crate::spawn_safe::safe_command_captured(program);
-    command.args(args);
+    command.args(args).current_dir(folder.path());
     for name in REMOVED_ENV {
         command.env_remove(name);
     }
@@ -820,6 +845,7 @@ fn read_sign_in(kind: AgentKind, program: &Path, plan: Option<&AgentPlan>) -> Re
     match kind {
         AgentKind::Claude => Ok((parse_claude_auth(&stdout)?, account::parse_claude_account(&stdout))),
         AgentKind::Codex => Ok((parse_codex_login(output.status.success(), &stdout), None)),
+        AgentKind::Cursor => Ok((parse_cursor_status(&stdout)?, None)),
     }
 }
 
@@ -839,6 +865,12 @@ pub async fn read_account(kind: AgentKind, program: PathBuf, plan: Option<AgentP
             }
             account::read_codex_account(program, plan_env(kind, plan.as_ref())).await
         }
+        AgentKind::Cursor => {
+            if plan.is_some() {
+                return Err("Cursor has only its Default plan.".into());
+            }
+            account::read_cursor_account(program).await
+        }
     }
 }
 
@@ -852,6 +884,22 @@ pub fn parse_claude_auth(stdout: &str) -> Result<SetupState, String> {
         (Some(true), Some("claude.ai")) => Ok(SetupState::Ready),
         (Some(true), _) => Ok(SetupState::ApiKey),
         (None, _) => Err("`claude auth status` did not say whether it is signed in".to_string()),
+    }
+}
+
+/// `cursor-agent status --format json`: `isAuthenticated`, and
+/// `hasAccessToken` for a sign-in with the user's Cursor account. A sign-in
+/// with no access token is read as an API key: Cursor's status does not
+/// name the method (checked with 2026.10.22), and an API key holds no
+/// account token.
+pub fn parse_cursor_status(stdout: &str) -> Result<SetupState, String> {
+    let json: Value = serde_json::from_str(stdout.trim())
+        .map_err(|_| "Could not read the output of `cursor-agent status`".to_string())?;
+    match (json.get("isAuthenticated").and_then(Value::as_bool), json.get("hasAccessToken").and_then(Value::as_bool)) {
+        (Some(false), _) => Ok(SetupState::SignedOut),
+        (Some(true), Some(false)) => Ok(SetupState::ApiKey),
+        (Some(true), _) => Ok(SetupState::Ready),
+        (None, _) => Err("`cursor-agent status` did not say whether it is signed in".to_string()),
     }
 }
 
@@ -879,6 +927,8 @@ pub(crate) mod test_cli {
     /// plan. Claude Code's sign-in names the plan folder it was given as the
     /// email. Codex's app-server answers `account/read` with the folder as
     /// the email, and `model/list` with one model named after the folder.
+    /// Cursor's `status` and `about` answer signed in as "default", and its
+    /// `acp` answers `initialize` and `session/new` with one model, Auto.
     pub(crate) fn stub(dir: &Path, kind: AgentKind) -> PathBuf {
         let body = match kind {
             AgentKind::Claude => r#"case "$1" in
@@ -897,6 +947,20 @@ esac
         *'"id":1,'*|*'"id":1}'*) echo '{"jsonrpc":"2.0","id":1,"result":{}}' ;;
         *'"method":"account/read"'*) printf '{"jsonrpc":"2.0","id":2,"result":{"account":{"email":"%s"}}}\n' "${CODEX_HOME:-default}" ;;
         *'"method":"model/list"'*) printf '{"jsonrpc":"2.0","id":2,"result":{"data":[{"model":"m%s"}]}}\n' "$(basename "${CODEX_HOME:-default}")" ;;
+      esac
+    done ;;
+esac
+"#
+            .to_string(),
+            AgentKind::Cursor => r#"case "$1" in
+  --version) echo "2026.12.15-abc1234" ;;
+  status) echo '{"status":"authenticated","isAuthenticated":true,"hasAccessToken":true,"userInfo":{"email":"default"}}' ;;
+  about) echo '{"cliVersion":"2026.12.15-abc1234","subscriptionTier":"Pro+","userEmail":"default"}' ;;
+  acp)
+    while read -r line; do
+      case "$line" in
+        *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+        *'"method":"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","models":{"currentModelId":"default[]","availableModels":[{"modelId":"default[]","name":"Auto"}]}}}' ;;
       esac
     done ;;
 esac
@@ -947,7 +1011,9 @@ mod tests {
             for state in [SetupState::NotInstalled, SetupState::TooOld, SetupState::SignedOut, SetupState::ApiKey] {
                 let found = (state != SetupState::NotInstalled).then_some((program, false));
                 let checked = setup(kind, &AgentCli::default(), found, state, None, None);
-                assert!(checked.message.is_some() && checked.fix.is_some(), "{:?} {:?}", kind, state);
+                // TODO(agent-sessions): Cursor has no Install action yet; see `install_command`.
+                let no_install = kind == AgentKind::Cursor && state == SetupState::NotInstalled;
+                assert!(checked.message.is_some() && (checked.fix.is_some() || no_install), "{:?} {:?}", kind, state);
                 assert_eq!(checked.fix.as_deref(), checked.actions.first().map(|a| a.command.as_str()));
             }
             let ready = setup(kind, &AgentCli::default(), Some((program, false)), SetupState::Ready, None, None);
@@ -1476,6 +1542,49 @@ esac
         assert!(confirm_plan(AgentKind::Codex, &moved).unwrap_err().contains("changed"));
         remove_plan(AgentKind::Codex, &work.id, false, |_| false).unwrap();
         assert!(confirm_plan(AgentKind::Codex, &work).unwrap_err().contains("was removed"));
+    }
+
+    #[test]
+    fn reads_cursor_sign_in_states() {
+        assert_eq!(parse_cursor_status(r#"{"status":"unauthenticated","isAuthenticated":false}"#), Ok(SetupState::SignedOut));
+        assert_eq!(
+            parse_cursor_status(r#"{"status":"authenticated","isAuthenticated":true,"hasAccessToken":true}"#),
+            Ok(SetupState::Ready)
+        );
+        assert_eq!(
+            parse_cursor_status(r#"{"status":"authenticated","isAuthenticated":true,"hasAccessToken":false}"#),
+            Ok(SetupState::ApiKey)
+        );
+        assert!(parse_cursor_status(r#"{"status":"authenticated"}"#).is_err());
+        assert!(parse_cursor_status("Not logged in").is_err());
+    }
+
+    #[test]
+    fn cursor_signs_in_and_out_without_plans() {
+        let program = Some(Path::new("/opt/bin/cursor-agent"));
+        let ready = actions(AgentKind::Cursor, SetupState::Ready, program, None).unwrap();
+        let commands: Vec<&str> = ready.iter().map(|a| a.command.as_str()).collect();
+        assert_eq!(commands, ["'/opt/bin/cursor-agent' update", "'/opt/bin/cursor-agent' login", "'/opt/bin/cursor-agent' logout"]);
+        assert!(actions(AgentKind::Cursor, SetupState::NotInstalled, None, None).unwrap().is_empty());
+        assert!(plan_env(AgentKind::Cursor, Some(&plan(PLAN_ID, "Work", "/h"))).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cursor_is_checked_and_its_account_read_on_its_default_plan_only() {
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let program = test_cli::stub(dir.path(), AgentKind::Cursor);
+        assert_eq!(program.file_name().unwrap(), "cursor-agent");
+        save_cli_location(AgentKind::Cursor, Some(program.to_string_lossy().into_owned())).unwrap();
+        let settings = crate::core::read_settings().unwrap();
+        let checked = check_agent(AgentKind::Cursor, cli_settings(&settings, AgentKind::Cursor), None);
+        assert_eq!((checked.state, checked.version.as_deref()), (SetupState::Ready, Some("2026.12.15")));
+        let account = read_account(AgentKind::Cursor, program.clone(), None).await.unwrap().unwrap();
+        assert_eq!((account.email.as_str(), account.plan.as_deref()), ("default", Some("Pro+")));
+        let work = plan(PLAN_ID, "Work", "/h");
+        assert!(read_account(AgentKind::Cursor, program, Some(work)).await.is_err());
+        assert!(add_plan(AgentKind::Cursor, "Work").unwrap_err().contains("one account only"));
     }
 
     #[cfg(unix)]

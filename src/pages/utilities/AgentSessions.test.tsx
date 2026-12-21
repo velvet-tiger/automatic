@@ -208,6 +208,7 @@ describe("AgentSessions", () => {
       project: "key-app",
       branch: "fix/1",
       repository: null,
+      agent: "claude",
     });
     // The project folder's own trust is not asked for.
     expect(callsTo("agent_session_folder_trust")).toHaveLength(0);
@@ -264,7 +265,7 @@ describe("AgentSessions", () => {
     expect(await screen.findByText(/changed while you were reviewing/)).toBeTruthy();
     // The review now lists the settings as they are, not the stale ones.
     expect(await screen.findByText("github: https://example.test/mcp")).toBeTruthy();
-    expect(callsTo("agent_session_worktree_trust")[0][1]).toEqual({ project: "key-app", worktree: folder });
+    expect(callsTo("agent_session_worktree_trust")[0][1]).toEqual({ project: "key-app", worktree: folder, agent: "claude" });
     expect(callsTo("agent_session_start")).toHaveLength(0);
 
     fireEvent.click(screen.getByRole("button", { name: /Trust and start/ }));
@@ -304,7 +305,7 @@ describe("AgentSessions", () => {
 
     await sendWhenReady("Fix the build");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
-    expect(callsTo("agent_session_worktree_trust")[0][1]).toEqual({ project: "key-app", worktree: folder });
+    expect(callsTo("agent_session_worktree_trust")[0][1]).toEqual({ project: "key-app", worktree: folder, agent: "claude" });
     expect(callsTo("agent_session_create_worktree")).toHaveLength(1);
     expect(callsTo("agent_session_trust_worktree")).toHaveLength(0);
   });
@@ -338,6 +339,7 @@ describe("AgentSessions", () => {
       project: "key-app",
       branch: "fix/1",
       repository: "web",
+      agent: "claude",
     });
     expect(callsTo("agent_session_start")[0][1]).toMatchObject({ worktree: { folder, branch: "fix/1" } });
   });

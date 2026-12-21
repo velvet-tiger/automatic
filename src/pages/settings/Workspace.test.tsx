@@ -417,6 +417,7 @@ describe("SettingsWorkspace", () => {
           agent: "claude",
           claude: { model: null, effort: null },
           codex: { model: null, effort: null },
+          cursor: { model: null, effort: null },
           permission_mode: "ask",
           worktree: true,
         },

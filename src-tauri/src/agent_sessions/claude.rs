@@ -873,6 +873,9 @@ impl AgentProtocol for ClaudeProtocol {
     /// Claude changes mode at once, even mid-turn. The change is reported
     /// when Claude confirms it.
     fn set_mode(&mut self, mode: PermissionMode) -> Step {
+        if let Err(message) = mode.check(AgentKind::Claude) {
+            return Step::event(SessionEvent::Error { message });
+        }
         let (id, message) = self.mode_request(mode);
         self.mode_requests.insert(id.clone(), mode);
         self.latest_request = Some((id, mode));
@@ -2053,6 +2056,14 @@ mod tests {
         let mut claude = ClaudeProtocol::new();
         assert!(claude.set_choice(choice(None, Some("extreme"))).is_err());
         assert!(claude.set_choice(choice(Some("-x"), None)).is_err());
+    }
+
+    #[test]
+    fn read_only_is_refused_with_one_error_and_no_request() {
+        let mut claude = ClaudeProtocol::new();
+        let step = claude.set_mode(PermissionMode::ReadOnly);
+        assert!(step.send.is_empty());
+        assert!(matches!(&step.events[..], [SessionEvent::Error { message }] if message.contains("Read only")));
     }
 
     #[test]

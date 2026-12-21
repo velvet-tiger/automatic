@@ -20,6 +20,7 @@ use super::mode::PermissionMode;
 use super::next_step::NextStepState;
 use super::claude::ClaudeProtocol;
 use super::codex::CodexProtocol;
+use super::cursor::CursorProtocol;
 use super::events::SessionEvent;
 use super::instructions::{self, SessionFacts};
 use super::launch::{self, LaunchSpec};
@@ -60,7 +61,13 @@ pub fn prepare_launch(
     if !project_dir.is_dir() {
         return Err(format!("The project folder '{}' does not exist", project_dir.display()));
     }
-    if !trust.is_trusted(project_dir)? {
+    if !trust.is_trusted_for(project_dir, kind)? {
+        if trust.is_trusted(project_dir)? {
+            return Err(format!(
+                "The folder '{}' holds Cursor settings that Automatic did not show when you trusted it. To review and trust them, start a new Cursor session in this project from New session.",
+                project_dir.display()
+            ));
+        }
         return Err(format!(
             "Trust the folder '{}' before starting a session there",
             project_dir.display()
@@ -171,6 +178,7 @@ impl SessionRegistry {
                 )
             }
             AgentKind::Codex => Box::new(CodexProtocol::from_spec(spec)),
+            AgentKind::Cursor => Box::new(CursorProtocol::from_spec(spec)),
         };
 
         // Claude reads its instructions from a private file, kept until the
@@ -548,6 +556,22 @@ mod tests {
         assert!(err.contains("Trust the folder"), "{}", err);
     }
 
+    #[test]
+    fn a_cursor_session_needs_trust_given_with_cursor_settings_shown() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join(".git")).unwrap();
+        std::fs::create_dir_all(project.path().join(".cursor")).unwrap();
+        std::fs::write(project.path().join(".cursor/hooks.json"), r#"{"hooks":{}}"#).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("trusted-folders.json");
+        let key = std::fs::canonicalize(project.path()).unwrap().to_string_lossy().into_owned();
+        // A record from before Cursor's files were scanned.
+        std::fs::write(&path, serde_json::json!({ "folders": { key: "2026-01-01T00:00:00Z" } }).to_string()).unwrap();
+        let trust = TrustStore::at(path);
+        let err = prepare_launch(AgentKind::Cursor, None, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::AcceptEdits, &SessionFacts::default()).unwrap_err();
+        assert!(err.contains("start a new Cursor session") && err.contains("from New session"), "{}", err);
+    }
+
     #[tokio::test]
     async fn a_running_session_cannot_be_started_twice() {
         let dir = tempfile::tempdir().unwrap();
@@ -563,6 +587,8 @@ mod tests {
             extra_env: Vec::new(),
             plan: None,
             instructions: String::new(),
+            acp_mcp_servers: Default::default(),
+            auto_allow_servers: Vec::new(),
         };
         let sink: EventSink = Arc::new(|_: &str, _: SessionEvent| {});
         let registry = SessionRegistry::default();
@@ -591,6 +617,8 @@ mod tests {
             extra_env: Vec::new(),
             plan: None,
             instructions: String::new(),
+            acp_mcp_servers: Default::default(),
+            auto_allow_servers: Vec::new(),
         }
     }
 
@@ -777,11 +805,11 @@ mod tests {
         let trust = TrustStore::at(data.path().join("trusted-folders.json"));
         let fingerprint = trust.folder_trust(project.path()).unwrap().fingerprint;
         trust.trust(project.path(), &fingerprint).unwrap();
-        for kind in AgentKind::ALL {
+        for kind in AgentKind::ALL.into_iter().filter(|k| k.has_plans()) {
             let program = setup::test_cli::stub(bin.path(), kind);
             setup::save_cli_location(kind, Some(program.to_string_lossy().into_owned())).unwrap();
             let work = setup::add_plan(kind, "Work").unwrap();
-            let name = setup::plan_env_name(kind);
+            let name = setup::plan_env_name(kind).unwrap();
             let spec = prepare_launch(kind, Some(&work.id), project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap();
             assert_eq!(spec.extra_env, vec![(name.to_string(), launch::EnvValue(work.home.clone()))]);
             assert_eq!(spec.plan.as_ref(), Some(&work));
@@ -797,6 +825,7 @@ mod tests {
                     let resumed = prepare_launch(kind, Some(&work.id), project.path(), &trust, Some(resume), &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap();
                     assert!(has_layer(&resumed.args), "a resume gets the layer too: {:?}", resumed.args);
                 }
+                AgentKind::Cursor => unreachable!("Cursor has no plans"),
                 AgentKind::Codex => {
                     // The default hooks reach the plan before the launch.
                     let default_home = crate::sync::plan_homes::codex_default_home().unwrap();

@@ -1,8 +1,8 @@
 //! Agent sessions: run an installed agent CLI inside Automatic.
 //!
 //! Automatic drives the CLI the user installed and signed in to, so a
-//! session uses the user's own plan (Claude Pro/Max, ChatGPT) rather than
-//! an API key. Nothing here talks to a model directly.
+//! session uses the user's own plan (Claude Pro/Max, ChatGPT, Cursor)
+//! rather than an API key. Nothing here talks to a model directly.
 //!
 //! The layers, outside in:
 //!
@@ -10,9 +10,11 @@
 //! - [`session`] runs one session: it reads the CLI's output, writes its
 //!   input, and takes commands from the GUI. It is the only layer that does
 //!   I/O, and it works over any byte streams so tests can drive it.
-//! - [`claude`] and [`codex`] are the protocols. Each is a state machine
-//!   with no I/O: it turns the CLI's messages into [`events::SessionEvent`]s
-//!   and the GUI's commands into messages for the CLI.
+//! - [`claude`], [`codex`] and [`cursor`] are the protocols. Each is a
+//!   state machine with no I/O: it turns the CLI's messages into
+//!   [`events::SessionEvent`]s and the GUI's commands into messages for the
+//!   CLI. [`acp`] holds the parts of the Agent Client Protocol that
+//!   [`cursor`] uses and a later ACP agent could share.
 //! - [`launch`] builds and starts the CLI process.
 //! - [`setup`] checks each CLI is installed, new enough and signed in,
 //!   and [`account`] reads which account it is signed in to.
@@ -37,6 +39,7 @@
 //! automatic-meta/general/plans/harness/exploration.md for the findings.
 
 pub mod account;
+pub mod acp;
 pub mod activity;
 pub mod attachments;
 pub mod before_session;
@@ -44,6 +47,7 @@ pub mod choice;
 pub mod defaults;
 pub mod claude;
 pub mod codex;
+pub mod cursor;
 pub mod changes;
 pub mod events;
 pub mod extra_mcp;
@@ -80,16 +84,18 @@ use serde::{Deserialize, Serialize};
 pub enum AgentKind {
     Claude,
     Codex,
+    Cursor,
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
+    pub const ALL: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Codex, AgentKind::Cursor];
 
     /// Parse the agent id the frontend sends. Matches Automatic's agent ids.
     pub fn parse(id: &str) -> Result<Self, String> {
         match id {
             "claude" => Ok(Self::Claude),
             "codex" => Ok(Self::Codex),
+            "cursor" => Ok(Self::Cursor),
             other => Err(format!("Agent sessions do not support '{}'", other)),
         }
     }
@@ -98,6 +104,7 @@ impl AgentKind {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Cursor => "cursor",
         }
     }
 
@@ -105,12 +112,18 @@ impl AgentKind {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
+            Self::Cursor => "Cursor",
         }
     }
 
-    /// The executable looked up on the login shell's `PATH`.
+    /// The executable looked up on the login shell's `PATH`. Cursor's CLI
+    /// also installs itself as `agent`, a name too generic to trust, so
+    /// only `cursor-agent` is looked up.
     pub fn binary(self) -> &'static str {
-        self.id()
+        match self {
+            Self::Claude | Self::Codex => self.id(),
+            Self::Cursor => "cursor-agent",
+        }
     }
 
     /// The oldest CLI version the protocol code was tested against. The
@@ -120,7 +133,17 @@ impl AgentKind {
         match self {
             Self::Claude => (2, 1, 332),
             Self::Codex => (0, 172, 0),
+            // Versions are dates, such as `2026.10.22-27dcf5f`.
+            Self::Cursor => (2026, 10, 22),
         }
+    }
+
+    /// Whether Automatic can keep more than one sign-in of this CLI apart.
+    /// No variable keeps a second Cursor sign-in apart: only another `HOME`
+    /// does, and that also changes the shell, git and SSH. So Cursor has
+    /// only its Default plan.
+    pub fn has_plans(self) -> bool {
+        !matches!(self, Self::Cursor)
     }
 
     /// The command that signs the user in, for the "needs login" message.
@@ -128,6 +151,7 @@ impl AgentKind {
         match self {
             Self::Claude => "Run `claude` in a terminal and sign in with your Claude plan.",
             Self::Codex => "Run `codex login` in a terminal and sign in with ChatGPT.",
+            Self::Cursor => "Run `cursor-agent login` in a terminal and sign in to Cursor.",
         }
     }
 }

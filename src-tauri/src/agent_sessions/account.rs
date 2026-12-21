@@ -4,7 +4,9 @@
 //! [`super::setup::check_agent`] already runs. Codex reports it over its
 //! app-server protocol (`account/read`), which [`read_codex_account`] asks
 //! for only when the user opens Codex in Settings, never at session start.
-//! Nothing here reads a CLI's token files.
+//! Cursor reports it in `cursor-agent about --format json`, which
+//! [`read_cursor_account`] runs on the same terms. Nothing here reads a
+//! CLI's token files.
 //!
 //! The `parse_*` and `*_plan_label` functions are pure.
 
@@ -67,6 +69,20 @@ pub fn parse_codex_account(result: &Value) -> Result<Option<AgentAccount>, Strin
     }))
 }
 
+/// The account in `cursor-agent about --format json` output: `userEmail`
+/// and `subscriptionTier`, such as "Pro+", shown as Cursor gives it.
+/// `None` when it names no email (signed out) or is not JSON.
+pub fn parse_cursor_account(stdout: &str) -> Option<AgentAccount> {
+    let json: Value = serde_json::from_str(stdout.trim()).ok()?;
+    let text = |key: &str| json.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    Some(AgentAccount {
+        email: text("userEmail")?.to_string(),
+        organisation: None,
+        plan: text("subscriptionTier").map(str::to_string),
+        expires: None,
+    })
+}
+
 /// A label for Claude's `planTier` or `subscriptionType`.
 pub fn claude_plan_label(raw: &str) -> String {
     match raw {
@@ -120,10 +136,43 @@ pub async fn read_codex_account(program: PathBuf, env: Vec<(String, String)>) ->
     parse_codex_account(&result)
 }
 
+/// Ask Cursor at `program` which account it is signed in to, with
+/// `cursor-agent about --format json`. Runs in a new private folder,
+/// without the variables sessions remove, for at most [`CLI_CHECK_LIMIT`].
+pub async fn read_cursor_account(program: PathBuf) -> Result<Option<AgentAccount>, String> {
+    let output = tokio::task::spawn_blocking(move || {
+        let folder = super::launch::private_check_folder()?;
+        let mut command = crate::spawn_safe::safe_command_captured(&program);
+        command.args(["about", "--format", "json"]).current_dir(folder.path());
+        for name in super::launch::REMOVED_ENV {
+            command.env_remove(name);
+        }
+        super::launch::output_within(command, CLI_CHECK_LIMIT, "the Cursor account check")
+    })
+    .await
+    .map_err(|e| format!("Could not check the Cursor account: {}", e))??;
+    if !output.status.success() {
+        return Err("`cursor-agent about` failed".into());
+    }
+    Ok(parse_cursor_account(&String::from_utf8_lossy(&output.stdout)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_a_cursor_account_from_about() {
+        let stdout = r#"{"cliVersion":"2026.10.22-27dcf5f","latestStatus":"update_available","latestVersion":"2026.12.15-99da7c2",
+            "model":"Auto","subscriptionTier":"Pro+","osPlatform":"darwin","osArch":"arm64","userEmail":"you@example.com"}"#;
+        assert_eq!(
+            parse_cursor_account(stdout),
+            Some(AgentAccount { email: "you@example.com".into(), organisation: None, plan: Some("Pro+".into()), expires: None })
+        );
+        assert_eq!(parse_cursor_account(r#"{"cliVersion":"x","userEmail":null}"#), None);
+        assert_eq!(parse_cursor_account("not json"), None);
+    }
 
     #[test]
     fn reads_a_claude_plan_account() {

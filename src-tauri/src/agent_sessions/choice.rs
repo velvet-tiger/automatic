@@ -10,6 +10,10 @@
 //!
 //! [`claude_models`] is a fixed list, because Claude Code has no command
 //! that lists models. [`codex_models`] reads Codex's `model/list` reply.
+//! [`cursor_models`] reads the model list Cursor sends with a new session.
+//! Cursor's model ids carry their settings, effort included, such as
+//! `claude-opus-5-5[context=300k,effort=medium,fast=false]`. Automatic
+//! offers those ids as they are and no effort of its own for Cursor.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,16 +40,23 @@ pub struct ModelChoice {
 impl ModelChoice {
     /// Refuse a value that is empty, too long, starts with `-` or holds
     /// anything beyond letters, digits and `.`, `_`, `-`, `:`, `/`, `[`,
-    /// `]`. Claude's effort must also be one of [`CLAUDE_EFFORTS`].
+    /// `]`, `=`, `,`. Claude's effort must also be one of [`CLAUDE_EFFORTS`].
     /// Codex lists efforts per model, so Codex itself refuses an unknown one.
+    /// Cursor takes no effort: its model ids carry it.
     pub fn check(&self, kind: AgentKind) -> Result<(), String> {
         if let Some(model) = &self.model {
             check_name("model", model)?;
         }
         if let Some(effort) = &self.effort {
             check_name("effort", effort)?;
-            if kind == AgentKind::Claude && !CLAUDE_EFFORTS.contains(&effort.as_str()) {
-                return Err(format!("'{}' is not a Claude Code effort level", effort));
+            match kind {
+                AgentKind::Claude if !CLAUDE_EFFORTS.contains(&effort.as_str()) => {
+                    return Err(format!("'{}' is not a Claude Code effort level", effort));
+                }
+                AgentKind::Cursor => {
+                    return Err("Cursor sets the effort in the model. Choose a model with the effort you want.".into());
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -53,7 +64,9 @@ impl ModelChoice {
 }
 
 fn check_name(what: &str, value: &str) -> Result<(), String> {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '[' | ']');
+    // `=` and `,` appear in Cursor's ids, such as `gpt-6[reasoning=high,fast=false]`.
+    // Claude gets the model as one argument, so neither can act as an option.
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '[' | ']' | '=' | ',');
     if value.is_empty() || value.len() > MAX_NAME || value.starts_with('-') || !value.chars().all(allowed) {
         return Err(format!("'{}' is not a valid {} name", value, what));
     }
@@ -131,6 +144,32 @@ pub fn codex_models(result: &Value) -> Vec<ModelOption> {
         .collect()
 }
 
+/// The models in the `models` object of Cursor's `session/new` or
+/// `session/load` reply: `{currentModelId, availableModels: [{modelId,
+/// name}]}`. The current model is marked default: Cursor uses it when the
+/// session chooses none. Entries [`ModelChoice::check`] would refuse are
+/// left out.
+pub fn cursor_models(models: &Value) -> Vec<ModelOption> {
+    let current = models.get("currentModelId").and_then(Value::as_str);
+    let Some(available) = models.get("availableModels").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    available
+        .iter()
+        .filter_map(|m| {
+            let id = m.get("modelId").and_then(Value::as_str)?;
+            check_name("model", id).ok()?;
+            Some(ModelOption {
+                id: id.to_string(),
+                label: m.get("name").and_then(Value::as_str).unwrap_or(id).to_string(),
+                efforts: Vec::new(),
+                is_default: Some(id) == current,
+                default_effort: None,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +203,31 @@ mod tests {
     fn claude_effort_must_be_a_known_level() {
         assert!(choice(None, Some("minimal")).check(AgentKind::Claude).is_err());
         assert!(choice(None, Some("minimal")).check(AgentKind::Codex).is_ok());
+    }
+
+    #[test]
+    fn cursor_takes_its_parameterised_ids_and_no_effort() {
+        assert!(choice(Some("claude-opus-5-5[context=300k,effort=medium,fast=false]"), None).check(AgentKind::Cursor).is_ok());
+        assert!(choice(Some("default[]"), None).check(AgentKind::Cursor).is_ok());
+        assert!(choice(None, Some("high")).check(AgentKind::Cursor).is_err());
+        assert!(choice(Some("a b"), None).check(AgentKind::Cursor).is_err());
+    }
+
+    #[test]
+    fn reads_cursors_session_model_list() {
+        let models = json!({ "currentModelId": "gpt-x[reasoning=high]", "availableModels": [
+            { "modelId": "default[]", "name": "Auto" },
+            { "modelId": "gpt-x[reasoning=high]", "name": "gpt-x" },
+            { "modelId": "--bad", "name": "Bad" },
+            { "name": "No id" } ] });
+        assert_eq!(
+            cursor_models(&models),
+            vec![
+                ModelOption { id: "default[]".into(), label: "Auto".into(), efforts: vec![], is_default: false, default_effort: None },
+                ModelOption { id: "gpt-x[reasoning=high]".into(), label: "gpt-x".into(), efforts: vec![], is_default: true, default_effort: None },
+            ]
+        );
+        assert!(cursor_models(&json!({})).is_empty());
     }
 
     #[test]
