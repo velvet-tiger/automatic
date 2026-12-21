@@ -8,8 +8,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { listen } from "@tauri-apps/api/event";
-import { SESSIONS_CHANGED_EVENT, type SessionSummary } from "../../../lib/agentSessions";
+import { AGENT_SESSION_EVENT, SESSIONS_CHANGED_EVENT, type SessionSummary } from "../../../lib/agentSessions";
 import { ORCHESTRATOR_CHANGED_EVENT } from "../../../lib/orchestrators";
+import { forgetNextStep, keptNextStep } from "./nextStepCache";
 import { AgentSessionsProvider, useAgentSessions, type AgentSessionsState } from "./AgentSessionsProvider";
 
 const session = (id: string, project: string): SessionSummary => ({
@@ -126,6 +127,32 @@ describe("AgentSessionsProvider when the backend changes the list", () => {
       handler({ event: SESSIONS_CHANGED_EVENT, id: 1, payload: null });
     });
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  });
+
+  it("reads the Next Step ahead of time when a turn ends, and drops it when a turn starts", async () => {
+    mount([session("s-app", "key-app")]);
+    await waitFor(() => expect(state!.sessions).toHaveLength(1));
+    invokeMock.mockImplementation((cmd: string) =>
+      Promise.resolve(
+        cmd === "agent_session_peek_next_step"
+          ? { state: "clean", folder: "/x", inWorktree: false, branch: "main", mainBranch: "main", uncommittedFiles: 0, beforeSessionFiles: [], aheadOfMain: 0, sessionCommits: null, head: "abc" }
+          : [],
+      ),
+    );
+    const subscription = vi.mocked(listen).mock.calls.find(([name]) => name === AGENT_SESSION_EVENT);
+    expect(subscription).toBeDefined();
+    const handler = subscription![1] as (event: { event: string; id: number; payload: unknown }) => void;
+    const send = (type: string) =>
+      act(async () => {
+        handler({ event: AGENT_SESSION_EVENT, id: 1, payload: { sessionId: "s-app", seq: 1, event: { type, stop: "completed", message: null } } });
+      });
+    await send("turnEnded");
+    expect(invokeMock).toHaveBeenCalledWith("agent_session_peek_next_step", { sessionId: "s-app" });
+    expect(invokeMock).not.toHaveBeenCalledWith("agent_session_next_step", expect.anything());
+    await waitFor(() => expect(keptNextStep("s-app")?.state).toBe("clean"));
+    await send("turnStarted");
+    expect(keptNextStep("s-app")).toBeNull();
+    forgetNextStep("s-app");
   });
 
   it("reads the list again when an orchestrator changed, since a worker's stage shows in it", async () => {

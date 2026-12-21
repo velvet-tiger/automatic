@@ -13,27 +13,33 @@ import {
   type NextStepSend,
   type NextStepSummary,
 } from "./nextStep";
+import { keepNextStep, keptNextStep, startNextStepRead } from "./nextStepCache";
 import { useOptionalRail } from "./rail/RailContext";
 import { SessionCommitBox, SessionGitResult, SessionMergePanel } from "./git/SessionGitPanels";
 
 /**
  * The session's next step, read from git each time `enabled` turns on,
  * and again each time `refresh` changes, such as after a git action.
- * `null` while it loads, when it is off, and when the read fails. A
- * failed read is logged rather than shown, because the bar only saves
- * clicks. A read again keeps the last step until the new one arrives.
+ * When it turns on, it starts with the step the app kept for the session,
+ * such as one read when the turn ended, so the bar shows at once. `null`
+ * while it loads with nothing kept, when it is off, and when the read
+ * fails. A failed read is logged rather than shown, because the bar only
+ * saves clicks. A read again keeps the last step until the new one arrives.
  */
 export function useNextStep(sessionId: string, enabled: boolean, refresh = 0): NextStep | null {
-  const [step, setStep] = useState<NextStep | null>(null);
+  const [step, setStep] = useState<NextStep | null>(() => (enabled ? keptNextStep(sessionId) : null));
   useEffect(() => {
-    setStep(null);
+    setStep(enabled ? keptNextStep(sessionId) : null);
   }, [sessionId, enabled]);
   useEffect(() => {
     if (!enabled) return;
     let current = true;
+    const read = startNextStepRead();
     invoke<unknown>("agent_session_next_step", { sessionId })
       .then((reply) => {
-        if (current) setStep(parseNextStep(reply));
+        const found = parseNextStep(reply);
+        keepNextStep(sessionId, found, read);
+        if (current) setStep(found);
       })
       .catch((e: unknown) => console.warn("[agent-sessions] could not read the next step", e));
     return () => {

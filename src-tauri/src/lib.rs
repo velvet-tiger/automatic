@@ -648,6 +648,7 @@ pub fn run() {
             agent_session_offer_project_doc,
             agent_session_worktree_git_activity,
             agent_session_next_step,
+            agent_session_peek_next_step,
             agent_session_changes,
             agent_session_file_diff,
             agent_session_resolve_file,
