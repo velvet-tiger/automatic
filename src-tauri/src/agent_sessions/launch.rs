@@ -372,21 +372,40 @@ pub fn read_version(program: &Path) -> Result<String, String> {
 
 /// A new, empty folder that only the user can open, for a CLI check that
 /// needs a working folder, such as a model list. A CLI loads the agent
-/// config it finds in its working folder (Cursor's `.cursor/`, Codex's
-/// `.codex/`), so a shared folder such as the system temporary folder would
-/// let another user of the machine plant config that runs code. The folder
-/// is deleted when the returned value drops.
+/// config it finds in its working folder and may search the folders above
+/// it (Cursor's `.cursor/`, Codex's `.codex/`, `AGENTS.md`, a `.git` root).
+/// A shared folder such as `/tmp` would let another user of the machine
+/// plant config that runs code, so the folder is made under
+/// [`check_folders_root`], inside Automatic's own folder. It is deleted when
+/// the returned value drops.
 pub(crate) fn private_check_folder() -> Result<tempfile::TempDir, String> {
+    private_check_folder_in(&check_folders_root()?)
+}
+
+/// `<automatic dir>/cli-checks`, the folder every check folder is made in.
+pub(crate) fn check_folders_root() -> Result<PathBuf, String> {
+    Ok(crate::core::get_automatic_dir()?.join("cli-checks"))
+}
+
+/// [`private_check_folder`] under `root`, which is made when missing and
+/// kept readable only by the user.
+fn private_check_folder_in(root: &Path) -> Result<tempfile::TempDir, String> {
+    let private = |path: &Path| -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("Could not make {} private: {}", path.display(), e))?;
+        }
+        Ok(())
+    };
+    std::fs::create_dir_all(root).map_err(|e| format!("Could not create {}: {}", root.display(), e))?;
+    private(root)?;
     let folder = tempfile::Builder::new()
-        .prefix("automatic-cli-check-")
-        .tempdir()
+        .prefix("check-")
+        .tempdir_in(root)
         .map_err(|e| format!("Could not make a private folder for the CLI check: {}", e))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("Could not make {} private: {}", folder.path().display(), e))?;
-    }
+    private(folder.path())?;
     Ok(folder)
 }
 
@@ -439,13 +458,20 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_check_folder_is_new_private_and_removed() {
+    fn a_check_folder_is_new_private_inside_automatics_folder_and_removed() {
         use std::os::unix::fs::PermissionsExt;
-        let folder = private_check_folder().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path().join("cli-checks");
+        let folder = private_check_folder_in(&root).unwrap();
         let path = folder.path().to_path_buf();
+        assert_eq!(path.parent(), Some(root.as_path()), "never the shared temporary folder");
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
-        assert_ne!(private_check_folder().unwrap().path(), path.as_path(), "each check gets its own");
+        assert_ne!(private_check_folder_in(&root).unwrap().path(), path.as_path(), "each check gets its own");
+        let _home = crate::core::temp_test_home();
+        let real = private_check_folder().unwrap();
+        assert!(real.path().starts_with(check_folders_root().unwrap()), "{}", real.path().display());
         drop(folder);
         assert!(!path.exists());
     }

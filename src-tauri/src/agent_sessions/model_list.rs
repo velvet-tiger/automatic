@@ -249,6 +249,7 @@ done
     #[cfg(unix)]
     #[tokio::test]
     async fn the_cursor_model_list_runs_in_a_private_folder_removed_afterwards() {
+        let _home = crate::core::temp_test_home();
         let bin = tempfile::tempdir().unwrap();
         let marker = bin.path().join("cwd");
         let models = read_cursor_models(cursor_stub(bin.path(), &marker)).await.unwrap();
@@ -256,7 +257,8 @@ done
         let cwd = PathBuf::from(std::fs::read_to_string(&marker).unwrap().trim());
         let shared = std::env::temp_dir().canonicalize().unwrap();
         assert_ne!(cwd.canonicalize().unwrap_or_else(|_| cwd.clone()), shared, "never the shared temporary folder");
-        assert!(cwd.file_name().unwrap().to_string_lossy().starts_with("automatic-cli-check-"), "{}", cwd.display());
+        let root = crate::agent_sessions::launch::check_folders_root().unwrap();
+        assert!(cwd.starts_with(&root) || cwd.starts_with(root.canonicalize().unwrap()), "{} is not under {}", cwd.display(), root.display());
         assert!(!cwd.exists(), "the folder is removed once the list is read");
     }
 
