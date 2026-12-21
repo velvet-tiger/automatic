@@ -496,6 +496,7 @@ function SessionDefaultsCard() {
               value={shown?.[agent] ?? FALLBACK_SESSION_DEFAULTS[agent]}
               onChange={(choice) => change({ [agent]: choice })}
               disabled={loading}
+              defaults="edited"
             />
           </DefaultsRow>
           <DefaultsRow label="Permission mode">

@@ -353,14 +353,27 @@ export default function NewSession({
   const where: Where = pickedWhere ?? (startDefaults.worktree && !hasNoRepository ? "worktree" : "project");
   // Each project keeps its own model and per-model efforts for each agent.
   const choiceKey = JSON.stringify([chosenProject, agent]);
-  const choice = fitChoice(
-    choices[choiceKey] ?? startingChoice(chosenProject, agent, agentModels, fallbacks),
+  // Each plan reads its own user settings, so its defaults are kept apart.
+  const defaultsKey = JSON.stringify([chosenProject, agent, plan]);
+  // The model a session with no model chosen runs, so its efforts can be offered then.
+  const cliDefaultModel = cliDefaultChoice(
     agentModels,
+    settingsDefaults[defaultsKey] ?? NO_CHOICE,
+    lastDefaultModel(chosenProject, agent),
+    null,
+  ).model;
+  const choice = fitChoice(
+    choices[choiceKey] ?? startingChoice(chosenProject, agent, agentModels, fallbacks, cliDefaultModel),
+    agentModels,
+    cliDefaultModel,
   );
   const choose = (next: ModelChoice) => {
     // A new model starts at the effort it last used in this project.
-    const picked = next.model === choice.model ? next : choiceForModel(chosenProject, agent, next.model, agentModels, fallbacks);
-    const fitted = fitChoice(picked, agentModels);
+    const picked =
+      next.model === choice.model
+        ? next
+        : choiceForModel(chosenProject, agent, next.model, agentModels, fallbacks, cliDefaultModel);
+    const fitted = fitChoice(picked, agentModels, cliDefaultModel);
     setChoices((c) => ({ ...c, [choiceKey]: fitted }));
     // The pick belongs to this agent, so a late default must not switch it.
     keepPick();
@@ -368,8 +381,6 @@ export default function NewSession({
     saveEffort(chosenProject, agent, fitted.model, fitted.effort);
   };
 
-  // Each plan reads its own user settings, so its defaults are kept apart.
-  const defaultsKey = JSON.stringify([chosenProject, agent, plan]);
   useEffect(() => {
     if (chosenProject === "" || settingsDefaults[defaultsKey] !== undefined) return;
     let current = true;
@@ -779,6 +790,7 @@ export default function NewSession({
                   disabled={locked}
                   reportedModel={cliDefault.model}
                   defaultEffort={cliDefault.effort}
+                  defaults="resolved"
                 />
               }
             />

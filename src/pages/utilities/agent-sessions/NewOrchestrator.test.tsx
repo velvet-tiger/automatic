@@ -37,9 +37,19 @@ function scopeHoldsApp(args: InvokeArgs): boolean {
   return scope.kind === "many" && scope.projects.includes("key-app");
 }
 
+/**
+ * Open the scope picker's list. The button stays off until the projects and
+ * groups have loaded, so it waits for that rather than racing the loads.
+ */
+async function openScopePicker() {
+  const button = screen.getByRole("button", { name: "Add a project or group" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+}
+
 /** Add a project to the scope, from the picker's list. */
 async function addProject(name: string) {
-  fireEvent.click(screen.getByRole("button", { name: "Add a project or group" }));
+  await openScopePicker();
   fireEvent.click(await screen.findByRole("option", { name }));
 }
 
@@ -320,7 +330,7 @@ describe("NewOrchestrator", () => {
     );
     expect((screen.getByLabelText("Start new sessions") as HTMLInputElement).checked).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "Add a project or group" }));
+    await openScopePicker();
     fireEvent.click(await screen.findByRole("option", { name: "Team" }));
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Dispatcher" } });
     fireEvent.change(screen.getByLabelText("Sessions working at once, at most"), { target: { value: "2" } });
@@ -411,7 +421,7 @@ describe("NewOrchestrator", () => {
     renderForm();
     await screen.findByLabelText("Playbook instructions");
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Mixed" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add a project or group" }));
+    await openScopePicker();
     fireEvent.click(await screen.findByRole("option", { name: "Team" }));
     await addProject("App");
     await clickCreate();
@@ -503,7 +513,7 @@ describe("NewOrchestrator", () => {
       "key-locked",
     );
     await screen.findByLabelText("Playbook instructions");
-    fireEvent.click(screen.getByRole("button", { name: "Add a project or group" }));
+    await openScopePicker();
     // The projects have loaded once App is listed. Locked is not listed and not chosen.
     expect(await screen.findByRole("option", { name: "App" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: "Locked" })).toBeNull();
@@ -518,7 +528,7 @@ describe("NewOrchestrator", () => {
       ],
     });
     await screen.findByLabelText("Playbook instructions");
-    fireEvent.click(screen.getByRole("button", { name: "Add a project or group" }));
+    await openScopePicker();
     expect(await screen.findByRole("option", { name: "App" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: "Locked" })).toBeNull();
   });
@@ -548,7 +558,7 @@ describe("NewOrchestrator", () => {
     expect(invokeMock.mock.calls.some(([cmd]) => cmd === "orchestrator_create")).toBe(false);
 
     // Adding the group re-reads the scope's servers, which still include github.
-    fireEvent.click(screen.getByRole("button", { name: "Add a project or group" }));
+    await openScopePicker();
     fireEvent.click(await screen.findByRole("option", { name: "Team" }));
     await waitFor(() => expect(screen.getByText("linear")).toBeTruthy());
     await clickCreate();

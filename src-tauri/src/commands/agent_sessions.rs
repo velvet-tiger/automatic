@@ -140,7 +140,7 @@ pub fn agent_session_set_cli_location(agent: String, path: Option<String>) -> Re
     match kind {
         AgentKind::Codex => CODEX_MODELS.lock().unwrap().clear(),
         AgentKind::Cursor => *CURSOR_MODELS.lock().unwrap() = None,
-        AgentKind::Claude => {}
+        AgentKind::Claude => CLAUDE_MODELS.lock().unwrap().clear(),
     }
     Ok(())
 }
@@ -188,7 +188,12 @@ pub async fn agent_session_remove_plan(
     })
     .await
     .map_err(|e| format!("could not remove the plan: {}", e))??;
-    CODEX_MODELS.lock().unwrap().retain(|cached, _| cached.as_deref() != Some(plan.as_str()));
+    let other_plan = |cached: &Option<String>| cached.as_deref() != Some(plan.as_str());
+    match kind {
+        AgentKind::Codex => CODEX_MODELS.lock().unwrap().retain(|cached, _| other_plan(cached)),
+        AgentKind::Claude => CLAUDE_MODELS.lock().unwrap().retain(|cached, _| other_plan(cached)),
+        AgentKind::Cursor => {}
+    }
     Ok(())
 }
 
@@ -505,17 +510,39 @@ pub struct StartWorktree {
 static CODEX_MODELS: std::sync::LazyLock<Mutex<HashMap<Option<String>, Vec<ModelOption>>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Claude Code's model lists by plan, kept as [`CODEX_MODELS`] keeps
+/// Codex's. A failed read is not kept: the fixed list answers instead, and
+/// the next call asks again.
+static CLAUDE_MODELS: std::sync::LazyLock<Mutex<HashMap<Option<String>, Vec<ModelOption>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
 /// Cursor's model list, read once per app run. Cleared when the user sets
 /// another Cursor location, so the next call asks the new CLI.
 static CURSOR_MODELS: std::sync::LazyLock<Mutex<Option<Vec<ModelOption>>>> = std::sync::LazyLock::new(|| Mutex::new(None));
 
 /// The models a session of `agent` on `plan` (`None`: the Default plan) can
-/// choose, with the effort levels each accepts. Codex is asked once per
-/// plan per app run, Cursor once per app run; Claude Code's list is fixed.
+/// choose, with the effort levels each accepts. Claude Code and Codex are
+/// asked once per plan per app run, Cursor once per app run. When Claude
+/// Code cannot be asked, its fixed list of aliases answers.
 #[tauri::command]
 pub async fn agent_session_models(agent: String, plan: Option<String>) -> Result<Vec<ModelOption>, String> {
     match AgentKind::parse(&agent)? {
-        AgentKind::Claude => Ok(choice::claude_models()),
+        AgentKind::Claude => {
+            if let Some(models) = CLAUDE_MODELS.lock().unwrap().get(&plan).cloned() {
+                return Ok(models);
+            }
+            let wanted = plan.clone();
+            let found = tauri::async_runtime::spawn_blocking(move || setup::ready_program(AgentKind::Claude, wanted.as_deref()))
+                .await
+                .map_err(|e| format!("could not find Claude Code: {}", e))?;
+            match found {
+                Ok((program, found)) => Ok(read_claude_models_on(plan, program, found).await),
+                Err(e) => {
+                    eprintln!("[automatic] Claude Code's models could not be read, so the fixed list is offered: {}", e);
+                    Ok(choice::claude_models())
+                }
+            }
+        }
         AgentKind::Codex => {
             if let Some(models) = CODEX_MODELS.lock().unwrap().get(&plan).cloned() {
                 return Ok(models);
@@ -536,6 +563,27 @@ pub async fn agent_session_models(agent: String, plan: Option<String>) -> Result
             let models = model_list::read_cursor_models(program).await?;
             *CURSOR_MODELS.lock().unwrap() = Some(models.clone());
             Ok(models)
+        }
+    }
+}
+
+/// Ask Claude Code at `program` for the models of plan `found` (`None`: the
+/// Default plan), whose id is `plan`, and keep the list for that plan. A
+/// failed read, or an empty list, is logged and answered with the fixed
+/// list, which is not kept.
+async fn read_claude_models_on(plan: Option<String>, program: PathBuf, found: Option<crate::core::AgentPlan>) -> Vec<ModelOption> {
+    match model_list::read_claude_models(program, setup::plan_env(AgentKind::Claude, found.as_ref())).await {
+        Ok(models) if !models.is_empty() => {
+            CLAUDE_MODELS.lock().unwrap().insert(plan, models.clone());
+            models
+        }
+        Ok(_) => {
+            eprintln!("[automatic] Claude Code listed no models, so the fixed list is offered");
+            choice::claude_models()
+        }
+        Err(e) => {
+            eprintln!("[automatic] Claude Code's models could not be read, so the fixed list is offered: {}", e);
+            choice::claude_models()
         }
     }
 }
@@ -2859,6 +2907,37 @@ mod tests {
         assert_eq!(default.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["mdefault"]);
         assert_eq!(CODEX_MODELS.lock().unwrap().len(), 2, "each plan keeps its own list");
         CODEX_MODELS.lock().unwrap().clear();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_models_are_kept_per_plan_and_a_failed_read_gives_the_fixed_list() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let write = |name: &str, script: &str| {
+            let path = bin.path().join(name);
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let answers = write(
+            "claude-answers",
+            "#!/bin/sh\nwhile read -r line; do echo '{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"models-initialize\",\"response\":{\"models\":[{\"value\":\"opus\",\"displayName\":\"Opus 5.5\"}]}}}'; done\n",
+        );
+        let fails = write("claude-fails", "#!/bin/sh\nexit 1\n");
+        let plan = "0123456789abcdef0123456789abcdef".to_string();
+        CLAUDE_MODELS.lock().unwrap().clear();
+
+        let failed = read_claude_models_on(Some(plan.clone()), fails, None).await;
+        assert_eq!(failed, choice::claude_models());
+        assert!(CLAUDE_MODELS.lock().unwrap().is_empty(), "a failed read is not kept");
+
+        let read = read_claude_models_on(Some(plan.clone()), answers, None).await;
+        assert_eq!(read.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(), vec!["Opus 5.5"]);
+        // The kept list answers without the CLI.
+        assert_eq!(agent_session_models("claude".into(), Some(plan)).await.unwrap(), read);
+        CLAUDE_MODELS.lock().unwrap().clear();
     }
 
     #[test]

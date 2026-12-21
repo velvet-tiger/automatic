@@ -7,22 +7,28 @@
 //! `account/read`.
 //!
 //! [`read_cursor_models`] asks Cursor the same way: `cursor-agent acp` in
-//! a new private folder, `initialize`, then `session/new`, whose reply
-//! holds the model list, and the process ends. A session is the only place
-//! ACP lists models. `cursor-agent models` prints other ids (such as
-//! `gpt-5.3-codex-high`) than the parameterised ones `session/set_model`
-//! takes, so it cannot be used. A session that never got a prompt is not
-//! kept: a later `session/list` in the folder did not show it (checked
-//! with 2026.10.22). It takes about 5 seconds.
+//! a new private folder, `initialize` with Cursor's parameterized model
+//! picker turned on ([`acp::cursor_initialize_params`]), then
+//! `cursor/list_available_models`, and the process ends. That call needs no
+//! session and returns every model with its display name and its efforts.
+//! `cursor-agent models` prints other ids (such as `gpt-5.3-codex-high`)
+//! than the names ACP takes, so it cannot be used (checked with
+//! 2026.10.22).
+//!
+//! [`read_claude_models`] starts Claude Code in its stream-json protocol in
+//! a new private folder and sends only `initialize`, whose reply lists the
+//! models. No message is sent, so no model runs and no quota is used.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStdin, ChildStdout};
 
 use super::acp;
-use super::choice::{codex_models, cursor_models, ModelChoice, ModelOption};
+use super::choice::{claude_initialize_models, codex_models, cursor_models, ModelChoice, ModelOption};
 use super::codex::codex_args;
 use super::cursor::cursor_args;
 use super::launch::{self, AcpServers, EnvValue, LaunchSpec, REMOVED_ENV};
@@ -30,11 +36,15 @@ use super::mode::PermissionMode;
 
 /// How long the whole exchange may take.
 const LIST_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long Cursor may take to list its models. Its session start alone
-/// takes about 5 seconds.
+/// How long Cursor may take to list its models. Its start alone takes a
+/// few seconds.
 const CURSOR_LIST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long Claude Code may take to answer `initialize`.
+const CLAUDE_LIST_TIMEOUT: Duration = Duration::from_secs(20);
 const INITIALIZE_ID: u64 = 1;
 const CALL_ID: u64 = 2;
+/// The `request_id` of Claude Code's `initialize`.
+const CLAUDE_INITIALIZE_ID: &str = "models-initialize";
 
 /// The models Codex at `program` offers, with `env` set (a plan's
 /// `CODEX_HOME`, from `setup::plan_env`), since the list depends on the
@@ -59,42 +69,64 @@ pub(crate) async fn app_server_call(
     limit: Duration,
     what: &str,
 ) -> Result<Value, String> {
-    // Held until the process has ended, then removed.
-    let folder = launch::private_check_folder()?;
-    let spec = LaunchSpec {
+    let late = format!("Codex did not {} in time", what);
+    in_private_folder(private_spec(program, codex_args(), env), limit, late, |stdin, stdout, program, _| async move {
+        exchange(stdin, stdout, &program, method, what).await
+    })
+    .await
+}
+
+/// A launch of `program` with `args` in no folder yet, without the
+/// variables sessions remove and with `env` set. [`in_private_folder`]
+/// sets the folder. Nothing in it starts a session: no mode, model,
+/// instructions or MCP servers.
+fn private_spec(program: PathBuf, args: Vec<String>, env: Vec<(String, String)>) -> LaunchSpec {
+    LaunchSpec {
         program,
-        args: codex_args(),
-        cwd: folder.path().to_path_buf(),
+        args,
+        cwd: PathBuf::new(),
         removed_env: REMOVED_ENV,
         resume: None,
         choice: ModelChoice::default(),
-        // Unused: the call starts no thread.
+        // Unused: no session starts.
         mode: PermissionMode::Ask,
         extra_env: env.into_iter().map(|(name, value)| (name, EnvValue(value))).collect(),
         // The caller checked the plan's folder and passes it in `env`.
         plan: None,
-        // Unused: no thread starts, so the agent never reads them.
+        // Unused: no session starts, so the agent never reads them.
         instructions: String::new(),
         acp_mcp_servers: AcpServers::default(),
         auto_allow_servers: Vec::new(),
-    };
+    }
+}
+
+/// Start `spec` in a new private folder, removed afterwards, and run `talk`
+/// with the CLI's input, its output, the program and the folder. The
+/// process and everything it started end afterwards, since some CLIs do
+/// not exit when their input closes. Errors with `late` when `talk` takes
+/// longer than `limit`.
+async fn in_private_folder<T, F, Fut>(mut spec: LaunchSpec, limit: Duration, late: String, talk: F) -> Result<T, String>
+where
+    F: FnOnce(ChildStdin, ChildStdout, PathBuf, PathBuf) -> Fut,
+    Fut: Future<Output = Result<T, String>>,
+{
+    // Held until the process has ended, then removed.
+    let folder = launch::private_check_folder()?;
+    spec.cwd = folder.path().to_path_buf();
     let mut child = launch::spawn_cli(&spec)?;
     let pid = child.id();
-    let result = tokio::time::timeout(limit, exchange(&mut child, &spec.program, method, what)).await;
+    let stdin = child.stdin.take().ok_or("The CLI's input was not piped")?;
+    let stdout = child.stdout.take().ok_or("The CLI's output was not piped")?;
+    let result = tokio::time::timeout(limit, talk(stdin, stdout, spec.program.clone(), spec.cwd.clone())).await;
     if let Some(pid) = pid {
         launch::terminate_group(pid);
     }
     // `kill_on_drop` ends the CLI itself if the group signal missed it.
     drop(child);
-    match result {
-        Ok(result) => result,
-        Err(_) => Err(format!("Codex did not {} in time", what)),
-    }
+    result.unwrap_or(Err(late))
 }
 
-async fn exchange(child: &mut tokio::process::Child, program: &Path, method: &str, what: &str) -> Result<Value, String> {
-    let mut stdin = child.stdin.take().ok_or("Codex's input was not piped")?;
-    let stdout = child.stdout.take().ok_or("Codex's output was not piped")?;
+async fn exchange(mut stdin: ChildStdin, stdout: ChildStdout, program: &Path, method: &str, what: &str) -> Result<Value, String> {
     let mut lines = BufReader::new(stdout).lines();
     let write = |message: Value| {
         let mut line = message.to_string();
@@ -149,49 +181,25 @@ fn reply_result<'a>(message: &'a Value, agent: &str, what: &str) -> Result<&'a V
 }
 
 /// The models Cursor at `program` offers. See the module docs. Errors when
-/// Cursor does not answer in time or refuses the session.
+/// Cursor does not answer in time or answers with an error.
 pub async fn read_cursor_models(program: PathBuf) -> Result<Vec<ModelOption>, String> {
-    // Held until the process has ended, then removed.
-    let folder = launch::private_check_folder()?;
-    let cwd = folder.path().to_path_buf();
-    let spec = LaunchSpec {
-        program,
-        args: cursor_args(),
-        cwd: cwd.clone(),
-        removed_env: REMOVED_ENV,
-        resume: None,
-        choice: ModelChoice::default(),
-        // Unused: no prompt is sent.
-        mode: PermissionMode::AcceptEdits,
-        extra_env: Vec::new(),
-        plan: None,
-        instructions: String::new(),
-        acp_mcp_servers: AcpServers::default(),
-        auto_allow_servers: Vec::new(),
-    };
-    let mut child = launch::spawn_cli(&spec)?;
-    let pid = child.id();
-    let result = tokio::time::timeout(CURSOR_LIST_TIMEOUT, acp_session_models(&mut child, &spec.program, &cwd)).await;
-    // `cursor-agent acp` does not exit when its input closes, so it is ended.
-    if let Some(pid) = pid {
-        launch::terminate_group(pid);
-    }
-    drop(child);
-    match result {
-        Ok(result) => result.map(|models| cursor_models(&models)),
-        Err(_) => Err("Cursor did not list its models in time".into()),
-    }
+    let late = "Cursor did not list its models in time".to_string();
+    let spec = private_spec(program, cursor_args(), Vec::new());
+    let result = in_private_folder(spec, CURSOR_LIST_TIMEOUT, late, |stdin, stdout, program, _| async move {
+        acp_list_models(stdin, stdout, &program).await
+    })
+    .await?;
+    Ok(cursor_models(&result))
 }
 
-/// `initialize` and `session/new` in `cwd`, returning the reply's `models`.
-async fn acp_session_models(child: &mut tokio::process::Child, program: &Path, cwd: &Path) -> Result<Value, String> {
+/// `initialize` with the parameterized model picker, then
+/// `cursor/list_available_models`, returning the reply's `result`.
+async fn acp_list_models(mut stdin: ChildStdin, stdout: ChildStdout, program: &Path) -> Result<Value, String> {
     let what = "list its models";
-    let mut stdin = child.stdin.take().ok_or("Cursor's input was not piped")?;
-    let stdout = child.stdout.take().ok_or("Cursor's output was not piped")?;
     let mut lines = BufReader::new(stdout).lines();
     let line = |message: Value| format!("{}\n", message);
     stdin
-        .write_all(line(acp::request(INITIALIZE_ID, "initialize", acp::initialize_params())).as_bytes())
+        .write_all(line(acp::request(INITIALIZE_ID, "initialize", acp::cursor_initialize_params())).as_bytes())
         .await
         .map_err(|e| format!("Could not write to {}: {}", program.display(), e))?;
     loop {
@@ -204,46 +212,139 @@ async fn acp_session_models(child: &mut tokio::process::Child, program: &Path, c
         match reply_id(&message) {
             Some(INITIALIZE_ID) => {
                 reply_result(&message, "Cursor", what)?;
-                let new = acp::request(CALL_ID, "session/new", json!({ "cwd": cwd.to_string_lossy(), "mcpServers": [] }));
+                let list = acp::request(CALL_ID, acp::CURSOR_LIST_MODELS, json!({}));
                 stdin
-                    .write_all(line(new).as_bytes())
+                    .write_all(line(list).as_bytes())
                     .await
                     .map_err(|e| format!("Could not write to {}: {}", program.display(), e))?;
             }
-            Some(CALL_ID) => {
-                let result = reply_result(&message, "Cursor", what)?;
-                return Ok(result.get("models").cloned().unwrap_or(Value::Null));
-            }
+            Some(CALL_ID) => return reply_result(&message, "Cursor", what).cloned(),
             _ => {}
         }
     }
+}
+
+/// The models Claude Code at `program` offers, with `env` set (a plan's
+/// `CLAUDE_CONFIG_DIR`, from `setup::plan_env`), since the list depends on
+/// the account. See the module docs. Errors when Claude Code does not
+/// answer in time or answers `initialize` with an error.
+pub async fn read_claude_models(program: PathBuf, env: Vec<(String, String)>) -> Result<Vec<ModelOption>, String> {
+    let late = "Claude Code did not list its models in time".to_string();
+    let spec = private_spec(program, claude_list_args(), env);
+    let response = in_private_folder(spec, CLAUDE_LIST_TIMEOUT, late, |stdin, stdout, program, _| async move {
+        claude_initialize(stdin, stdout, &program).await
+    })
+    .await?;
+    Ok(claude_initialize_models(&response))
+}
+
+/// The arguments that start Claude Code for [`read_claude_models`]: the
+/// stream-json protocol, the user's settings only, none of their MCP
+/// servers, and no hooks, so nothing of the user's or a plugin's runs in
+/// the check folder. No permission flags: no tool ever runs. The list is
+/// the same as a session's (checked with 2.1.332).
+fn claude_list_args() -> Vec<String> {
+    [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--setting-sources",
+        "user",
+        "--strict-mcp-config",
+        "--settings",
+        r#"{"disableAllHooks":true}"#,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// Send Claude Code's `initialize` and return its reply's `response`.
+async fn claude_initialize(mut stdin: ChildStdin, stdout: ChildStdout, program: &Path) -> Result<Value, String> {
+    let request = json!({ "type": "control_request", "request_id": CLAUDE_INITIALIZE_ID, "request": { "subtype": "initialize" } });
+    stdin
+        .write_all(format!("{}\n", request).as_bytes())
+        .await
+        .map_err(|e| format!("Could not write to {}: {}", program.display(), e))?;
+    let mut lines = BufReader::new(stdout).lines();
+    loop {
+        let text = lines
+            .next_line()
+            .await
+            .map_err(|e| format!("Could not read from {}: {}", program.display(), e))?
+            .ok_or("Claude Code closed its output before it could list its models")?;
+        // Claude also sends `system` messages; only the reply matters.
+        let Ok(message) = serde_json::from_str::<Value>(&text) else { continue };
+        if let Some(response) = claude_initialize_reply(&message) {
+            return response;
+        }
+    }
+}
+
+/// The `response` of `message` when it answers Claude Code's `initialize`,
+/// or the error it gives. `None` for any other message.
+fn claude_initialize_reply(message: &Value) -> Option<Result<Value, String>> {
+    if message.get("type").and_then(Value::as_str) != Some("control_response") {
+        return None;
+    }
+    let response = message.get("response")?;
+    if response.get("request_id").and_then(Value::as_str) != Some(CLAUDE_INITIALIZE_ID) {
+        return None;
+    }
+    if response.get("subtype").and_then(Value::as_str) != Some("success") {
+        let reason = response.get("error").and_then(Value::as_str).unwrap_or("unknown error");
+        return Some(Err(format!("Claude Code could not list its models: {}", reason)));
+    }
+    Some(Ok(response.get("response").cloned().unwrap_or(Value::Null)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A stand-in for `cursor-agent` that writes its working folder to
-    /// `marker`, then answers as the stub in `setup::test_cli` does.
+    /// Write `script` to `dir/name` and make it runnable.
     #[cfg(unix)]
-    fn cursor_stub(dir: &Path, marker: &Path) -> PathBuf {
+    fn stub(dir: &Path, name: &str, script: String) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// A stand-in for `cursor-agent` that writes its working folder to
+    /// `marker` and each line it reads to `input`. It lists one model only
+    /// when `initialize` asked for the parameterized model picker.
+    #[cfg(unix)]
+    fn cursor_stub(dir: &Path, marker: &Path, input: &Path) -> PathBuf {
         let script = format!(
             r#"#!/bin/sh
 pwd > '{}'
 while read -r line; do
+  echo "$line" >> '{}'
   case "$line" in
-    *'"method":"initialize"'*) echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1}}}}' ;;
-    *'"method":"session/new"'*) echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s","models":{{"currentModelId":"default[]","availableModels":[{{"modelId":"default[]","name":"Auto"}}]}}}}}}' ;;
+    *'"parameterizedModelPicker":true'*) echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1}}}}' ;;
+    *'"method":"initialize"'*) echo '{{"jsonrpc":"2.0","id":1,"error":{{"code":-32602,"message":"no picker flag"}}}}' ;;
+    *'"method":"cursor/list_available_models"'*) echo '{{"jsonrpc":"2.0","id":2,"result":{{"models":[{{"value":"default","name":"Auto","configOptions":[]}},{{"value":"gpt-6.2-sol","name":"GPT-6.2 Sol","configOptions":[{{"id":"reasoning","category":"thought_level","currentValue":"high","options":[{{"value":"low"}},{{"value":"high"}}]}}]}}]}}}}' ;;
   esac
 done
 "#,
-            marker.display()
+            marker.display(),
+            input.display()
         );
-        let path = dir.join("cursor-agent");
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
+        stub(dir, "cursor-agent", script)
+    }
+
+    /// Check that `cwd` was a private check folder and is gone now.
+    fn assert_removed_private_folder(cwd: &Path) {
+        let shared = std::env::temp_dir().canonicalize().unwrap();
+        assert_ne!(cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf()), shared, "never the shared temporary folder");
+        let root = crate::agent_sessions::launch::check_folders_root().unwrap();
+        assert!(cwd.starts_with(&root) || cwd.starts_with(root.canonicalize().unwrap()), "{} is not under {}", cwd.display(), root.display());
+        assert!(!cwd.exists(), "the folder is removed once the list is read");
     }
 
     #[cfg(unix)]
@@ -252,14 +353,88 @@ done
         let _home = crate::core::temp_test_home();
         let bin = tempfile::tempdir().unwrap();
         let marker = bin.path().join("cwd");
-        let models = read_cursor_models(cursor_stub(bin.path(), &marker)).await.unwrap();
-        assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["default[]"]);
+        let input = bin.path().join("input");
+        let models = read_cursor_models(cursor_stub(bin.path(), &marker, &input)).await.unwrap();
+        assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["default", "gpt-6.2-sol"]);
+        assert_eq!(models[1].efforts, vec!["low", "high"]);
+        assert_eq!(models[1].default_effort.as_deref(), Some("high"));
+        let sent = std::fs::read_to_string(&input).unwrap();
+        assert!(!sent.contains("session/new"), "no session is started: {}", sent);
         let cwd = PathBuf::from(std::fs::read_to_string(&marker).unwrap().trim());
-        let shared = std::env::temp_dir().canonicalize().unwrap();
-        assert_ne!(cwd.canonicalize().unwrap_or_else(|_| cwd.clone()), shared, "never the shared temporary folder");
-        let root = crate::agent_sessions::launch::check_folders_root().unwrap();
-        assert!(cwd.starts_with(&root) || cwd.starts_with(root.canonicalize().unwrap()), "{} is not under {}", cwd.display(), root.display());
-        assert!(!cwd.exists(), "the folder is removed once the list is read");
+        assert_removed_private_folder(&cwd);
+    }
+
+    /// A stand-in for `claude` that writes its working folder to `marker`,
+    /// its plan folder to `plan`, and answers `initialize` after a `system`
+    /// message, as Claude Code does.
+    #[cfg(unix)]
+    fn claude_stub(dir: &Path, marker: &Path, plan: &Path) -> PathBuf {
+        let script = format!(
+            r#"#!/bin/sh
+pwd > '{}'
+echo "${{CLAUDE_CONFIG_DIR:-none}}" > '{}'
+while read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*)
+      echo '{{"type":"system","subtype":"hook_started"}}'
+      echo 'not json'
+      echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"other","response":{{}}}}}}'
+      echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"models-initialize","response":{{"models":[{{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)"}},{{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5","supportsEffort":true,"supportedEffortLevels":["low","max"]}}]}}}}}}' ;;
+  esac
+done
+"#,
+            marker.display(),
+            plan.display()
+        );
+        stub(dir, "claude", script)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_claude_model_list_runs_in_a_private_folder_with_the_plan() {
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let marker = bin.path().join("cwd");
+        let plan = bin.path().join("plan");
+        let env = vec![("CLAUDE_CONFIG_DIR".to_string(), "/plans/work".to_string())];
+        let models = read_claude_models(claude_stub(bin.path(), &marker, &plan), env).await.unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "opus");
+        assert!(models[0].is_default);
+        assert_eq!(models[0].efforts, vec!["low", "max"]);
+        assert_eq!(std::fs::read_to_string(&plan).unwrap().trim(), "/plans/work");
+        let cwd = PathBuf::from(std::fs::read_to_string(&marker).unwrap().trim());
+        assert_removed_private_folder(&cwd);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claude_that_closes_its_output_is_an_error() {
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let program = stub(bin.path(), "claude", "#!/bin/sh\nexit 0\n".to_string());
+        let err = read_claude_models(program, Vec::new()).await.unwrap_err();
+        assert!(err.contains("closed its output"), "{}", err);
+    }
+
+    #[test]
+    fn the_claude_model_read_loads_no_hooks_mcp_servers_or_project_settings() {
+        let args = claude_list_args();
+        let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].as_str());
+        assert_eq!(after("--setting-sources"), Some("user"));
+        assert_eq!(after("--settings"), Some(r#"{"disableAllHooks":true}"#));
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(!args.iter().any(|a| a.contains("permission") || a.contains("dangerously")), "{:?}", args);
+    }
+
+    #[test]
+    fn claudes_initialize_reply_is_found_among_its_messages() {
+        let ok = json!({ "type": "control_response", "response": { "subtype": "success", "request_id": CLAUDE_INITIALIZE_ID, "response": { "models": [] } } });
+        assert_eq!(claude_initialize_reply(&ok), Some(Ok(json!({ "models": [] }))));
+        let refused = json!({ "type": "control_response", "response": { "subtype": "error", "request_id": CLAUDE_INITIALIZE_ID, "error": "nope" } });
+        assert!(matches!(claude_initialize_reply(&refused), Some(Err(e)) if e.contains("nope")));
+        assert_eq!(claude_initialize_reply(&json!({ "type": "system" })), None);
+        assert_eq!(claude_initialize_reply(&json!({ "type": "control_response", "response": { "request_id": "x" } })), None);
     }
 
     #[test]

@@ -10,7 +10,14 @@
 
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { parseSessionDefaults, type SessionDefaults, type StartLayer } from "./agentSessions";
+import {
+  DEFAULT_CHOICE,
+  parseSessionDefaults,
+  type AgentId,
+  type ModelChoice,
+  type SessionDefaults,
+  type StartLayer,
+} from "./agentSessions";
 
 const FIELD = "agent_session_defaults";
 
@@ -41,11 +48,31 @@ export async function loadSessionDefaults(): Promise<void> {
  * fails, and the shared value stays as it was.
  */
 export async function saveSessionDefaults(next: SessionDefaults): Promise<void> {
-  const safe: SessionDefaults = next.permission_mode === "allowAll" ? { ...next, permission_mode: "ask" } : next;
   const current = await invoke<Record<string, unknown>>("read_settings");
+  await writeSessionDefaults(current, next);
+}
+
+/** Write `next` into the settings `current` and tell every subscriber. Allow all is never saved. */
+async function writeSessionDefaults(current: Record<string, unknown>, next: SessionDefaults): Promise<void> {
+  const safe: SessionDefaults = next.permission_mode === "allowAll" ? { ...next, permission_mode: "ask" } : next;
   await invoke("write_settings", { settings: { ...current, [FIELD]: safe } });
   defaults = safe;
   notify();
+}
+
+/**
+ * Save `choice` as the model and effort new `agent` chats start with,
+ * leaving every other default as it is. Throws when the read or the save
+ * fails.
+ */
+export async function saveAgentDefaultChoice(agent: AgentId, choice: ModelChoice): Promise<void> {
+  const current = await invoke<Record<string, unknown>>("read_settings");
+  await writeSessionDefaults(current, { ...parseSessionDefaults(current[FIELD]), [agent]: choice });
+}
+
+/** Clear `agent`'s model and effort default, so new chats use the CLI's own. Throws as {@link saveAgentDefaultChoice}. */
+export function clearAgentDefaultChoice(agent: AgentId): Promise<void> {
+  return saveAgentDefaultChoice(agent, DEFAULT_CHOICE);
 }
 
 /**

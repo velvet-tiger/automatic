@@ -324,7 +324,7 @@ describe("SettingsWorkspace", () => {
   });
 
   describe("new session defaults", () => {
-    const opus: ModelOption = { id: "opus", label: "Opus", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
+    const opus: ModelOption = { id: "opus", label: "Opus", group: null, effortKind: "effort", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
 
     /** A settings store the card reads and writes. */
     function storeWith(initial: Record<string, unknown>) {

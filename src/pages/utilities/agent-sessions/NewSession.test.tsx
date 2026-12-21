@@ -19,9 +19,9 @@ const AGENTS: AgentSetup[] = [
 ];
 
 const MODELS: Record<AgentId, ModelOption[]> = {
-  claude: [{ id: "opus", label: "Opus", efforts: ["low", "high"], isDefault: false, defaultEffort: null }],
-  codex: [{ id: "gpt", label: "GPT", efforts: ["low", "high"], isDefault: true, defaultEffort: null }],
-  cursor: [{ id: "default[]", label: "Auto", efforts: [], isDefault: true, defaultEffort: null }],
+  claude: [{ id: "opus", label: "Opus", group: null, effortKind: "effort", efforts: ["low", "high"], isDefault: false, defaultEffort: null }],
+  codex: [{ id: "gpt", label: "GPT", group: null, effortKind: "effort", efforts: ["low", "high"], isDefault: true, defaultEffort: null }],
+  cursor: [{ id: "default[]", label: "Auto", group: null, effortKind: "effort", efforts: [], isDefault: true, defaultEffort: null }],
 };
 
 const DEFAULTS: SessionDefaults = {

@@ -1,6 +1,17 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { agentSetup } from "../test/agentSetup";
 import {
+  cursorBareModel,
+  cursorBracketEffort,
+  effortChoiceLabel,
+  groupModels,
+  lastDefaultModel,
+  saveLastDefaultModel,
+  savePins,
+  savedPins,
+  searchModels,
+  startingPins,
+  togglePin,
   defaultModeFor,
   holdsMessage,
   modeFor,
@@ -747,9 +758,9 @@ describe("whenLabel", () => {
 });
 
 describe("model choice", () => {
-  const opus: ModelOption = { id: "opus", label: "Opus", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
-  const haiku: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low"], isDefault: false, defaultEffort: null };
-  const gpt: ModelOption = { id: "gpt", label: "GPT", efforts: ["ultra"], isDefault: true, defaultEffort: null };
+  const opus: ModelOption = { id: "opus", label: "Opus", group: null, effortKind: "effort", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
+  const haiku: ModelOption = { id: "haiku", label: "Haiku", group: null, effortKind: "effort", efforts: ["low"], isDefault: false, defaultEffort: null };
+  const gpt: ModelOption = { id: "gpt", label: "GPT", group: null, effortKind: "effort", efforts: ["ultra"], isDefault: true, defaultEffort: null };
 
   it("offers the chosen model's efforts, or the default model's", () => {
     expect(effortsFor([opus, haiku], "opus")).toEqual(["low", "high"]);
@@ -798,8 +809,8 @@ describe("model choice", () => {
 
   it("gives a picked model its own effort in the project, not the previous model's", () => {
     localStorage.clear();
-    const opusFull: ModelOption = { id: "opus", label: "Opus", efforts: ["medium", "xhigh"], isDefault: false, defaultEffort: null };
-    const haikuFull: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low", "xhigh"], isDefault: false, defaultEffort: null };
+    const opusFull: ModelOption = { id: "opus", label: "Opus", group: null, effortKind: "effort", efforts: ["medium", "xhigh"], isDefault: false, defaultEffort: null };
+    const haikuFull: ModelOption = { id: "haiku", label: "Haiku", group: null, effortKind: "effort", efforts: ["low", "xhigh"], isDefault: false, defaultEffort: null };
     const models = [opusFull, haikuFull];
 
     // A model's first use in a project starts at Default effort.
@@ -817,8 +828,8 @@ describe("model choice", () => {
 
   it("starts a chat on the project's last model with that model's effort", () => {
     localStorage.clear();
-    const opusFull: ModelOption = { id: "opus", label: "Opus", efforts: ["medium", "xhigh"], isDefault: false, defaultEffort: null };
-    const haikuFull: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low", "xhigh"], isDefault: false, defaultEffort: null };
+    const opusFull: ModelOption = { id: "opus", label: "Opus", group: null, effortKind: "effort", efforts: ["medium", "xhigh"], isDefault: false, defaultEffort: null };
+    const haikuFull: ModelOption = { id: "haiku", label: "Haiku", group: null, effortKind: "effort", efforts: ["low", "xhigh"], isDefault: false, defaultEffort: null };
     const models = [opusFull, haikuFull];
     saveEffort("key-app", "claude", "opus", "medium");
     saveEffort("key-app", "claude", "haiku", "xhigh");
@@ -834,6 +845,31 @@ describe("model choice", () => {
   it("labels efforts", () => {
     expect(effortLabel("xhigh")).toBe("XHigh");
     expect(effortLabel("medium")).toBe("Medium");
+    expect(effortLabel("none")).toBe("None");
+    expect(effortLabel("minimal")).toBe("Minimal");
+    expect(effortLabel("extra-high")).toBe("Extra high");
+    expect(effortLabel("true")).toBe("On");
+    expect(effortLabel("false")).toBe("Off");
+    // Names of Object members are efforts like any other.
+    expect(effortLabel("constructor")).toBe("Constructor");
+    expect(effortLabel("__proto__")).toBe("__proto__");
+    expect(effortShortLabel("toString")).toBe("ToString");
+  });
+
+  it("checks an effort with no model chosen against the model the session will use", () => {
+    const auto: ModelOption = { ...opus, id: "default", efforts: [] };
+    const sol: ModelOption = { ...opus, id: "gpt-6.2-sol", efforts: ["none", "high"] };
+    expect(fitChoice({ model: null, effort: "none" }, [auto, sol])).toEqual({ model: null, effort: null });
+    expect(fitChoice({ model: null, effort: "none" }, [auto, sol], "gpt-6.2-sol")).toEqual({ model: null, effort: "none" });
+    expect(effortsFor([auto, sol], null, "gone")).toEqual([]);
+  });
+
+  it("names a thinking setting as thinking on or off", () => {
+    const thinking: ModelOption = { ...opus, effortKind: "thinking", efforts: ["false", "true"] };
+    expect(effortChoiceLabel("true", thinking)).toBe("Thinking On");
+    expect(effortChoiceLabel("high", opus)).toBe("High");
+    expect(effortChoiceLabel("high", undefined)).toBe("High");
+    expect(effortShortLabel("extra-high")).toBe("XL");
   });
 
   it("gives efforts a size in the footer", () => {
@@ -1420,9 +1456,9 @@ function bare(usedTokens: number, maxTokens: number): ContextUsage {
 }
 
 describe("the CLI's default choice", () => {
-  const sol: ModelOption = { id: "sol", label: "Sol", efforts: ["low", "medium"], isDefault: true, defaultEffort: "medium" };
-  const astra: ModelOption = { id: "astra", label: "Astra", efforts: ["high"], isDefault: false, defaultEffort: "high" };
-  const opus: ModelOption = { id: "opus", label: "Opus", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
+  const sol: ModelOption = { id: "sol", label: "Sol", group: null, effortKind: "effort", efforts: ["low", "medium"], isDefault: true, defaultEffort: "medium" };
+  const astra: ModelOption = { id: "astra", label: "Astra", group: null, effortKind: "effort", efforts: ["high"], isDefault: false, defaultEffort: "high" };
+  const opus: ModelOption = { id: "opus", label: "Opus", group: null, effortKind: "effort", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
   const none = { model: null, effort: null };
 
   it("prefers the settings, then the marked default, then the last reported model", () => {
@@ -1443,8 +1479,8 @@ describe("the CLI's default choice", () => {
 describe("new session defaults", () => {
   beforeEach(() => localStorage.clear());
 
-  const opus: ModelOption = { id: "opus", label: "Opus", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
-  const haiku: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
+  const opus: ModelOption = { id: "opus", label: "Opus", group: null, effortKind: "effort", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
+  const haiku: ModelOption = { id: "haiku", label: "Haiku", group: null, effortKind: "effort", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
   const models = [opus, haiku];
   const global: SessionDefaults = {
     agent: "codex",
@@ -1948,6 +1984,139 @@ describe("plans", () => {
     expect(view.agentPlan).toBe(WORK);
     const old = applyEvent(EMPTY_SESSION, { type: "agentChanged", agent: "codex", model: null, effort: null });
     expect(old.agentPlan).toBeNull();
+  });
+});
+
+describe("model groups and pins", () => {
+  const option = (id: string, group: string | null): ModelOption => ({
+    id,
+    label: id.toUpperCase(),
+    group,
+    effortKind: "effort",
+    efforts: [],
+    isDefault: false,
+    defaultEffort: null,
+  });
+
+  beforeEach(() => localStorage.clear());
+
+  it("groups models in first-seen order with Other last", () => {
+    const models = [option("x-1", "Other"), option("gpt-a", "GPT"), option("auto", null), option("gpt-b", "GPT"), option("claude-a", "Claude")];
+    expect(groupModels(models).map((g) => [g.group, g.models.map((m) => m.id)])).toEqual([
+      ["GPT", ["gpt-a", "gpt-b"]],
+      [null, ["auto"]],
+      ["Claude", ["claude-a"]],
+      ["Other", ["x-1"]],
+    ]);
+  });
+
+  it("searches labels, ids and groups", () => {
+    const models = [option("gpt-a", "GPT"), option("claude-a", "Claude")];
+    expect(searchModels(models, "claude").map((m) => m.id)).toEqual(["claude-a"]);
+    expect(searchModels(models, "GPT-A").map((m) => m.id)).toEqual(["gpt-a"]);
+    expect(searchModels(models, " ")).toEqual(models);
+  });
+
+  it("pins Claude's aliases at the start", () => {
+    const models = [option("opus", "Opus"), option("claude-opus-4-8", "Opus"), option("haiku", "Haiku"), option("claude-haiku-4-5-20251001", "Haiku")];
+    expect(startingPins("claude", models, null)).toEqual(["opus", "haiku"]);
+  });
+
+  it("pins Codex's newest model of each line and every model with no line", () => {
+    const models = [option("gpt-6.3-astra", "Astra"), option("gpt-6.2-astra", "Astra"), option("gpt-6.2-sol", "Sol"), option("gpt-5.5", null), option("gpt-6-sol", "Sol"), option("gpt-5.4", null)];
+    expect(startingPins("codex", models, null)).toEqual(["gpt-6.3-astra", "gpt-6.2-sol", "gpt-5.5", "gpt-5.4"]);
+  });
+
+  it("pins Cursor's Auto, its CLI default and the first model of each big provider", () => {
+    const models = [
+      option("default", null),
+      option("grok-4.7", "Grok"),
+      option("composer-2.5", "Composer"),
+      option("claude-opus-5-6", "Claude"),
+      option("claude-sonnet-5-5", "Claude"),
+      option("gemini-neon", "Gemini"),
+      option("gpt-6.2-sol", "GPT"),
+      option("kimi-k3", "Kimi"),
+    ];
+    expect(startingPins("cursor", models, "claude-sonnet-5-5")).toEqual([
+      "default",
+      "claude-sonnet-5-5",
+      "claude-opus-5-6",
+      "gpt-6.2-sol",
+      "gemini-neon",
+      "grok-4.7",
+      "composer-2.5",
+    ]);
+    // A CLI default the list does not hold, and a repeat, are left out.
+    expect(startingPins("cursor", models, "gone")).toHaveLength(6);
+    expect(startingPins("cursor", models, "default")).toHaveLength(6);
+    expect(startingPins("cursor", [], null)).toEqual([]);
+  });
+
+  it("keeps pins per agent on this machine and toggles them", () => {
+    expect(savedPins("cursor")).toBeNull();
+    savePins("cursor", ["default", "gpt-6.2-sol"]);
+    expect(savedPins("cursor")).toEqual(["default", "gpt-6.2-sol"]);
+    expect(savedPins("claude")).toBeNull();
+    expect(togglePin(["a", "b"], "a")).toEqual(["b"]);
+    expect(togglePin(["b"], "a")).toEqual(["b", "a"]);
+    localStorage.setItem("automatic.agentSessions.pins:codex", '{"not":"a list"}');
+    expect(savedPins("codex")).toBeNull();
+  });
+});
+
+describe("Cursor's bracketed model ids", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("reduces a bracketed id to its name", () => {
+    expect(cursorBareModel("claude-opus-5-5[context=300k,effort=medium,fast=false]")).toBe("claude-opus-5-5");
+    expect(cursorBareModel("default[]")).toBe("default");
+    expect(cursorBareModel("gpt-6.2-sol")).toBe("gpt-6.2-sol");
+    expect(cursorBareModel("[x]")).toBe("[x]");
+  });
+
+  it("reads a saved bracketed Cursor model as its name, and leaves other agents' ids alone", () => {
+    saveModel("app", "cursor", "gpt-6.2-sol[reasoning=high]");
+    expect(savedModel("app", "cursor")).toBe("gpt-6.2-sol");
+    saveModel("app", "claude", "claude-opus-5-5[1m]");
+    expect(savedModel("app", "claude")).toBe("claude-opus-5-5[1m]");
+    saveLastDefaultModel("app", "cursor", "default[]");
+    expect(lastDefaultModel("app", "cursor")).toBe("default");
+  });
+
+  it("keeps the effort a saved bracketed Cursor id carried", () => {
+    expect(cursorBracketEffort("claude-opus-5-5[context=300k,effort=max,fast=false]")).toBe("max");
+    expect(cursorBracketEffort("claude-sonnet-5-5[reasoning_effort=high]")).toBe("high");
+    expect(cursorBracketEffort("composer-2.5[fast=true]")).toBeNull();
+    expect(cursorBracketEffort("gpt-6.2-sol")).toBeNull();
+    saveModel("app", "cursor", "claude-opus-5-5[context=300k,effort=max]");
+    const opus5: ModelOption = {
+      id: "claude-opus-5-5",
+      label: "Claude Opus 5.5",
+      group: "Claude",
+      effortKind: "effort",
+      efforts: ["low", "max"],
+      isDefault: false,
+      defaultEffort: null,
+    };
+    expect(startingChoice("app", "cursor", [opus5])).toEqual({ model: "claude-opus-5-5", effort: "max" });
+    // An effort the model does not list is dropped.
+    saveModel("app", "cursor", "claude-opus-5-5[effort=turbo]");
+    expect(startingChoice("app", "cursor", [opus5])).toEqual({ model: "claude-opus-5-5", effort: null });
+    // An effort saved for the bare name wins over the bracket's.
+    saveModel("app", "cursor", "claude-opus-5-5[effort=max]");
+    saveEffort("app", "cursor", "claude-opus-5-5", "low");
+    expect(startingChoice("app", "cursor", [opus5])).toEqual({ model: "claude-opus-5-5", effort: "low" });
+    expect(parseSessionDefaults({ cursor: { model: "claude-opus-5-5[effort=max]" } }).cursor).toEqual({
+      model: "claude-opus-5-5",
+      effort: "max",
+    });
+  });
+
+  it("reads a bracketed Cursor default in the settings as its name", () => {
+    const parsed = parseSessionDefaults({ cursor: { model: "claude-opus-5-5[effort=medium]", effort: "high" }, claude: { model: "opus[1m]" } });
+    expect(parsed.cursor).toEqual({ model: "claude-opus-5-5", effort: "high" });
+    expect(parsed.claude.model).toBe("opus[1m]");
   });
 });
 

@@ -1297,13 +1297,20 @@ export function backgroundTasksLabel(session: SessionSummary): string | null {
     : `Waiting on ${session.backgroundTasks} background tasks`;
 }
 
+/** What a model's effort values set. Mirrors `EffortKind` in `agent_sessions/choice.rs`. */
+export type EffortKind = "effort" | "thinking";
+
 /** Mirrors `ModelOption` in `agent_sessions/choice.rs`. */
 export interface ModelOption {
   /** The value passed to the CLI. */
   id: string;
   label: string;
+  /** The heading the picker lists the model under, such as "Opus" or "GPT". Null: none. */
+  group: string | null;
   /** The effort levels this model accepts. */
   efforts: string[];
+  /** "thinking": the efforts are "true" and "false", thinking on or off. */
+  effortKind: EffortKind;
   /** The CLI uses this model when none is chosen. */
   isDefault: boolean;
   /** The effort the CLI uses with this model when none is chosen, if it says. */
@@ -1584,12 +1591,15 @@ export function startSession(
 }
 
 /**
- * The efforts on offer for `model`. With no model chosen, the CLI's default
- * model's efforts, or when the CLI does not say which that is, only the
- * efforts every model accepts.
+ * The efforts on offer for `model`. With no model chosen, the efforts of
+ * `defaultModel` (the model the session will use, when the caller knows it),
+ * else of the model the CLI marks as its default, or when nothing says which
+ * that is, only the efforts every model accepts.
  */
-export function effortsFor(models: ModelOption[], model: string | null): string[] {
+export function effortsFor(models: ModelOption[], model: string | null, defaultModel: string | null = null): string[] {
   if (model !== null) return models.find((m) => m.id === model)?.efforts ?? [];
+  const known = defaultModel === null ? undefined : models.find((m) => m.id === defaultModel);
+  if (known) return known.efforts;
   const fallback = models.find((m) => m.isDefault);
   if (fallback) return fallback.efforts;
   if (models.length === 0) return [];
@@ -1598,32 +1608,54 @@ export function effortsFor(models: ModelOption[], model: string | null): string[
 
 /**
  * `choice` with any part the models no longer offer reset to the default.
- * A saved choice can name a model the account has lost.
+ * A saved choice can name a model the account has lost. With no model,
+ * the effort is checked against `defaultModel`'s, as {@link effortsFor}.
  */
-export function fitChoice(choice: ModelChoice, models: ModelOption[]): ModelChoice {
+export function fitChoice(choice: ModelChoice, models: ModelOption[], defaultModel: string | null = null): ModelChoice {
   const model = choice.model !== null && models.some((m) => m.id === choice.model) ? choice.model : null;
-  const effort = choice.effort !== null && effortsFor(models, model).includes(choice.effort) ? choice.effort : null;
+  const effort =
+    choice.effort !== null && effortsFor(models, model, defaultModel).includes(choice.effort) ? choice.effort : null;
   return { model, effort };
 }
 
-/** "xhigh" → "XHigh", "medium" → "Medium". */
+/**
+ * Effort names that capitalising alone would get wrong. A Map, so an effort
+ * named like an Object member, such as "constructor", is not found in it.
+ */
+const EFFORT_LABELS: ReadonlyMap<string, string> = new Map([
+  ["xhigh", "XHigh"],
+  ["extra-high", "Extra high"],
+  // Cursor's thinking setting, on some older models.
+  ["true", "On"],
+  ["false", "Off"],
+]);
+
+/** "xhigh" → "XHigh", "medium" → "Medium", "true" → "On". */
 export function effortLabel(effort: string): string {
-  if (effort === "xhigh") return "XHigh";
-  return effort.charAt(0).toUpperCase() + effort.slice(1);
+  return EFFORT_LABELS.get(effort) ?? effort.charAt(0).toUpperCase() + effort.slice(1);
 }
 
-const EFFORT_SHORT_LABELS: Record<string, string> = {
-  minimal: "XS",
-  low: "S",
-  medium: "M",
-  high: "L",
-  xhigh: "XL",
-  max: "Max",
-};
+/**
+ * The label of `effort` with what it sets: "Thinking On" for a model whose
+ * effort turns thinking on or off, else as {@link effortLabel}.
+ */
+export function effortChoiceLabel(effort: string, model: ModelOption | undefined): string {
+  return model?.effortKind === "thinking" ? `Thinking ${effortLabel(effort)}` : effortLabel(effort);
+}
+
+const EFFORT_SHORT_LABELS: ReadonlyMap<string, string> = new Map([
+  ["minimal", "XS"],
+  ["low", "S"],
+  ["medium", "M"],
+  ["high", "L"],
+  ["xhigh", "XL"],
+  ["extra-high", "XL"],
+  ["max", "Max"],
+]);
 
 /** The size label for `effort` in the session footer: "medium" → "M". */
 export function effortShortLabel(effort: string): string {
-  return EFFORT_SHORT_LABELS[effort] ?? effortLabel(effort);
+  return EFFORT_SHORT_LABELS.get(effort) ?? effortLabel(effort);
 }
 
 /** The provider name for `agent` in the session footer. */
@@ -1679,6 +1711,140 @@ export function limitApplies(limit: UsageLimit, selectedModel: string | null): b
   return modelFamily(selectedModel) === limit.model.toLowerCase();
 }
 
+// ── Model ids, groups and pins ───────────────────────────────────────────────
+
+/**
+ * A Cursor model id without the settings Cursor once put in brackets:
+ * "claude-opus-5-5[effort=medium]" → "claude-opus-5-5", "default[]" →
+ * "default". Cursor now takes the bare name and the effort apart, so a saved
+ * bracketed id is read as its name. Mirrors `cursor_bare_model` in
+ * `agent_sessions/choice.rs`.
+ */
+export function cursorBareModel(id: string): string {
+  const at = id.indexOf("[");
+  return at > 0 ? id.slice(0, at) : id;
+}
+
+/** The keys Cursor's bracketed ids used for the effort. */
+const CURSOR_BRACKET_EFFORT_KEYS = ["effort", "reasoning", "reasoning_effort", "thinking"];
+
+/**
+ * The effort in a bracketed Cursor id: "max" for
+ * "claude-opus-5-5[context=300k,effort=max]". Null when there is none.
+ * Mirrors `cursor_bracket_effort` in `agent_sessions/choice.rs`.
+ */
+export function cursorBracketEffort(id: string): string | null {
+  const match = /\[(.*)\]$/.exec(id);
+  if (!match) return null;
+  for (const pair of match[1].split(",")) {
+    const [key, value] = pair.split("=");
+    if (value && CURSOR_BRACKET_EFFORT_KEYS.includes(key)) return value;
+  }
+  return null;
+}
+
+/** `model` as `agent` takes it today: Cursor's bracketed ids become bare names. */
+function currentModelId(agent: AgentId, model: string): string {
+  return agent === "cursor" ? cursorBareModel(model) : model;
+}
+
+/** The group of models whose provider Automatic does not know. Listed last. */
+export const OTHER_GROUP = "Other";
+
+/** One heading of the All models list and its models. `group` null: no heading. */
+export interface ModelGroup {
+  group: string | null;
+  models: ModelOption[];
+}
+
+/**
+ * `models` by group, in the order each group first appears, with
+ * {@link OTHER_GROUP} last. Models keep their order within a group.
+ */
+export function groupModels(models: ModelOption[]): ModelGroup[] {
+  const groups: ModelGroup[] = [];
+  for (const m of models) {
+    const found = groups.find((g) => g.group === m.group);
+    if (found) found.models.push(m);
+    else groups.push({ group: m.group, models: [m] });
+  }
+  return [...groups.filter((g) => g.group !== OTHER_GROUP), ...groups.filter((g) => g.group === OTHER_GROUP)];
+}
+
+/** The models whose label, id or group holds `query`, ignoring case. Every model for a blank query. */
+export function searchModels(models: ModelOption[], query: string): ModelOption[] {
+  const q = query.trim().toLowerCase();
+  if (q === "") return models;
+  return models.filter(
+    (m) => m.label.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || (m.group ?? "").toLowerCase().includes(q),
+  );
+}
+
+/** Cursor's id for Auto, which picks a model for each request. */
+const CURSOR_AUTO = "default";
+
+/** The Cursor groups whose first model is pinned at the start, in this order. */
+const CURSOR_STARTING_GROUPS = ["Claude", "GPT", "Gemini", "Grok", "Composer"];
+
+/**
+ * The models pinned to the picker's main list before the user changes the
+ * pins: Claude Code's aliases (ids without a `claude-` prefix); Codex's
+ * newest model of each line (the first of each group) and every model with
+ * no line; Cursor's Auto, its CLI default `cliDefault`, and the first model
+ * of each big provider. Only ids `models` holds, each once.
+ */
+export function startingPins(agent: AgentId, models: ModelOption[], cliDefault: string | null): string[] {
+  const ids = (() => {
+    switch (agent) {
+      case "claude":
+        return models.filter((m) => !m.id.startsWith("claude-")).map((m) => m.id);
+      case "codex":
+        return groupModels(models).flatMap((g) => (g.group === null ? g.models : g.models.slice(0, 1)).map((m) => m.id));
+      case "cursor": {
+        const firsts = CURSOR_STARTING_GROUPS.map((group) => models.find((m) => m.group === group)?.id);
+        return [CURSOR_AUTO, cliDefault, ...firsts].filter((id): id is string => typeof id === "string");
+      }
+    }
+  })();
+  return [...new Set(ids)].filter((id) => models.some((m) => m.id === id));
+}
+
+const PINS_KEY = "automatic.agentSessions.pins";
+
+/**
+ * The models the user pinned for `agent`, or null when they never changed
+ * the pins. Pins are kept on this machine, for every project.
+ */
+export function savedPins(agent: AgentId): string[] | null {
+  try {
+    const raw = localStorage.getItem(`${PINS_KEY}:${agent}`);
+    if (raw === null) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed) || !parsed.every((id): id is string => typeof id === "string")) {
+      console.warn(`[agent-sessions] ignored the saved ${agent} pins: not a list of model ids`);
+      return null;
+    }
+    return parsed;
+  } catch (e: unknown) {
+    console.warn(`[agent-sessions] could not read the saved ${agent} pins`, e);
+    return null;
+  }
+}
+
+/** Remember the models pinned for `agent`. */
+export function savePins(agent: AgentId, pins: readonly string[]): void {
+  try {
+    localStorage.setItem(`${PINS_KEY}:${agent}`, JSON.stringify(pins));
+  } catch (e: unknown) {
+    console.warn(`[agent-sessions] could not save the ${agent} pins`, e);
+  }
+}
+
+/** `pins` with `id` added at the end, or removed when it is there. */
+export function togglePin(pins: readonly string[], id: string): string[] {
+  return pins.includes(id) ? pins.filter((p) => p !== id) : [...pins, id];
+}
+
 const MODEL_KEY = "automatic.agentSessions.model";
 const EFFORT_KEY = "automatic.agentSessions.effort";
 
@@ -1708,7 +1874,7 @@ function savedModelEntry(project: string, agent: AgentId): string | null | undef
   try {
     const raw = localStorage.getItem(modelKey(project, agent));
     if (raw === null) return undefined;
-    return raw === "" ? null : raw;
+    return raw === "" ? null : currentModelId(agent, raw);
   } catch (e: unknown) {
     // Storage can be unavailable. The next layer then decides.
     console.warn("[agent-sessions] could not read the saved model", e);
@@ -1738,7 +1904,8 @@ function lastDefaultModelKey(project: string, agent: AgentId): string {
  */
 export function lastDefaultModel(project: string, agent: AgentId): string | null {
   try {
-    return localStorage.getItem(lastDefaultModelKey(project, agent));
+    const raw = localStorage.getItem(lastDefaultModelKey(project, agent));
+    return raw === null ? null : currentModelId(agent, raw);
   } catch (e: unknown) {
     console.warn("[agent-sessions] could not read the last default model", e);
     return null;
@@ -1788,12 +1955,24 @@ export function savedEffort(project: string, agent: AgentId, model: string | nul
 function savedEffortEntry(project: string, agent: AgentId, model: string | null): string | null | undefined {
   try {
     const raw = localStorage.getItem(effortKey(project, agent, model));
-    if (raw === null) return undefined;
+    if (raw === null) return agent === "cursor" ? bracketEffortOfSavedModel(project, model) : undefined;
     return raw === "" ? null : raw;
   } catch (e: unknown) {
     console.warn("[agent-sessions] could not read the saved effort", e);
     return undefined;
   }
+}
+
+/**
+ * The effort a Cursor model saved in `project` before Cursor took bare names
+ * carried in its brackets, when that saved model is `model`. Undefined when
+ * there is none, so later layers decide. {@link fitChoice} drops it when the
+ * model does not list it.
+ */
+function bracketEffortOfSavedModel(project: string, model: string | null): string | undefined {
+  const raw = localStorage.getItem(modelKey(project, "cursor"));
+  if (raw === null || model === null || cursorBareModel(raw) !== model) return undefined;
+  return cursorBracketEffort(raw) ?? undefined;
 }
 
 /**
@@ -1820,9 +1999,10 @@ export function choiceForModel(
   model: string | null,
   models: ModelOption[],
   fallbacks: readonly StartLayer[] = [],
+  defaultModel: string | null = null,
 ): ModelChoice {
   const picked: StartLayer = { [agent]: { model, effort: savedEffortEntry(project, agent, model) } };
-  return fitChoice(resolveStart([picked, ...fallbacks])[agent], models);
+  return fitChoice(resolveStart([picked, ...fallbacks])[agent], models, defaultModel);
 }
 
 /**
@@ -1836,9 +2016,10 @@ export function startingChoice(
   agent: AgentId,
   models: ModelOption[],
   fallbacks: readonly StartLayer[] = [],
+  defaultModel: string | null = null,
 ): ModelChoice {
   const layers = [lastPickLayer(project), ...fallbacks].map((layer) => offeredOnly(layer, agent, models));
-  return fitChoice(resolveStart(layers)[agent], models);
+  return fitChoice(resolveStart(layers)[agent], models, defaultModel);
 }
 
 /** `layer` without its choice for `agent` when it names a model the list does not offer. */
@@ -1883,7 +2064,6 @@ export interface SessionDefaults {
   plan?: string | null;
   claude: ModelChoice;
   codex: ModelChoice;
-  /** Cursor's model. Its ids carry the effort, so `effort` stays null. */
   cursor: ModelChoice;
   /** Never "allowAll": the user confirms that for each session. A mode the
    * chosen agent does not offer starts in that agent's default instead. */
@@ -1975,7 +2155,7 @@ export function parseSessionDefaults(raw: unknown): SessionDefaults {
     ...(typeof record.plan === "string" && /^[0-9a-f]{32}$/.test(record.plan) ? { plan: record.plan } : {}),
     claude: parseChoice(record.claude),
     codex: parseChoice(record.codex),
-    cursor: parseChoice(record.cursor),
+    cursor: parseCursorChoice(record.cursor),
     permission_mode: mode,
     worktree: record.worktree === true,
   };
@@ -1989,6 +2169,14 @@ function parseChoice(raw: unknown): ModelChoice {
   if (!isRecord(raw)) return DEFAULT_CHOICE;
   const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : null);
   return { model: text(raw.model), effort: text(raw.effort) };
+}
+
+/** {@link parseChoice}, with a bracketed Cursor id saved before Cursor took bare names read as its name. */
+function parseCursorChoice(raw: unknown): ModelChoice {
+  const choice = parseChoice(raw);
+  if (choice.model === null) return choice;
+  // The bracket's effort, when no effort was saved apart from it. A start fits it to the model's efforts.
+  return { model: cursorBareModel(choice.model), effort: choice.effort ?? cursorBracketEffort(choice.model) };
 }
 
 const MODE_KEY = "automatic.agentSessions.mode";
