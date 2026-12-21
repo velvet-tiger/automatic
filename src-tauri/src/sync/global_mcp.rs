@@ -1197,4 +1197,44 @@ mod tests {
         assert_eq!(status.plans[0].label, "Work");
         assert!(status.plans[0].problems.iter().any(|p| p.contains("rules/automatic-team.rules")), "{:?}", status.plans);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_plan_gets_the_default_instructions_on_sync_and_drift_names_them() {
+        let _home = crate::core::temp_test_home();
+        use crate::agent_sessions::{setup, AgentKind};
+        let work = setup::add_plan(AgentKind::Claude, "Work").unwrap();
+        let home = std::path::Path::new(&work.home);
+        let rules_target = crate::core::claude_config_dir().unwrap().join("rules");
+        let forget = || {
+            std::fs::remove_file(home.join("CLAUDE.md")).unwrap();
+            std::fs::remove_file(home.join("rules")).unwrap();
+        };
+        let linked = || {
+            assert!(std::fs::read_to_string(home.join("CLAUDE.md")).unwrap().contains("CLAUDE.md"));
+            assert_eq!(std::fs::read_link(home.join("rules")).unwrap(), rules_target);
+        };
+
+        // With no Claude MCP record, a global sync still links the plan.
+        assert!(load_global_mcp_state().unwrap().record("claude").is_none());
+        forget();
+        assert!(reapply_all_agents().is_empty());
+        linked();
+
+        // With a record, an apply links it, and the status names what is missing.
+        seed_registry("alpha");
+        apply_global_mcp("claude", vec!["alpha".to_string()]).expect("apply");
+        assert!(global_mcp_status("claude").unwrap().in_sync);
+        forget();
+        let status = global_mcp_status("claude").unwrap();
+        assert!(!status.in_sync);
+        assert_eq!(status.plans[0].label, "Work");
+        let problems = &status.plans[0].problems;
+        assert!(problems.iter().any(|p| p.contains("CLAUDE.md")), "{:?}", problems);
+        assert!(problems.iter().any(|p| p.contains("rules")), "{:?}", problems);
+        let report = apply_global_mcp("claude", vec!["alpha".to_string()]).expect("apply");
+        assert!(report.plans.iter().all(|p| p.error.is_none()), "{:?}", report.plans.iter().map(|p| &p.error).collect::<Vec<_>>());
+        linked();
+        assert!(global_mcp_status("claude").unwrap().in_sync);
+    }
 }
