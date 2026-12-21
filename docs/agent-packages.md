@@ -1,8 +1,10 @@
 # Agent Plugin Packages
 
-An Agent Plugin package is a folder in the [Agent Plugins 1.0.0](https://agent-plugins.org/specification) format. Automatic can import one into its library in one step. The package's skills become library skills. Its MCP servers become library MCP servers.
+An Agent Plugin package is a folder in the [Agent Plugins](https://agent-plugins.org/specification) 1.0.0 or 1.1.0 format. Automatic can import one into its library in one step. The package's skills become library skills. Its MCP servers become library MCP servers.
 
 Import only. Automatic does not export packages yet.
+
+Portable hooks (`hooks.json`, added in 1.1.0) are never imported. When a package has a `hooks.json`, the preview and the result show a warning that its hooks were not imported. The skills and MCP servers still import. Hooks run commands on agent events, so importing them needs a separate security review.
 
 ## Where it is in the app
 
@@ -24,14 +26,15 @@ Code: `src-tauri/src/core/agent_package.rs`. Tauri commands: `is_agent_package_d
 
 | Package part | Rule |
 |---|---|
-| `plugin.json`, `mcp.json` | Each is refused when larger than 1 MB. |
-| `plugin.json` | Required. A closed object. `$schema` must be `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`. `name` is 1-64 characters from `a-z 0-9 . -`, starts and ends with a letter or digit, and has no `--` or `..`. |
+| `plugin.json`, `mcp.json`, `hooks.json` | Each is refused when larger than 1 MB. |
+| `plugin.json` | Required. A closed object. `$schema` must be `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json` or `https://agent-plugins.org/schemas/1.1.0/plugin.schema.json`. That choice sets the version the other files must use. 1.1.0 adds the optional string fields `displayName`, `privacyPolicyUrl` and `termsOfServiceUrl`; Automatic checks their type and does not use them. In a 1.0.0 manifest they are unknown fields. `name` is 1-64 characters from `a-z 0-9 . -`, starts and ends with a letter or digit, and has no `--` or `..`. |
 | Unknown `plugin.json` field | Warning. The field is ignored. An inline `mcpServers` here is an unknown field and is not imported. |
 | `extensions` that is not an object | Warning. Ignored. |
 | Any other `plugin.json` problem | The whole package is rejected. Nothing is imported. |
 | `skills/` | Each immediate child folder with a regular file named exactly `SKILL.md` is one skill. There is no deeper search. `SKILL.md` must not be a symlink. A symlink anywhere in the folders the importer copies (`scripts`, `references`, `docs`, `assets`, `examples`, `templates`) or in a root `LICENSE`/`README.md` makes the skill invalid. A child folder without `SKILL.md` is skipped and reported. A `skills` file is reported, and the rest of the package still loads. |
-| `mcp.json` | An object with only `$schema` (`https://agent-plugins.org/schemas/1.0.0/mcp.schema.json`) and `mcpServers`. Invalid JSON, a wrong schema, or an extra field disables MCP for the package. Skills still import. |
-| One `mcpServers` entry | Must match exactly one type. An unknown type, an unknown field, or a field from another type skips that entry only. |
+| `mcp.json` | An object with only `$schema` and `mcpServers`. `$schema` must be the `mcp.schema.json` of the same version as `plugin.json` (`https://agent-plugins.org/schemas/<version>/mcp.schema.json`). Invalid JSON, a wrong or mismatched schema, or an extra field disables MCP for the package. Skills still import. |
+| One `mcpServers` entry | Must match exactly one type. An unknown type, an unknown field, or a field from another type skips that entry only. In 1.1.0 every type may also have `extensions`, an object whose values are objects. It is checked and not stored. |
+| `hooks.json` | Never imported. Its presence adds a warning. Only its `$schema` is read, so the warning can also say when it does not match the `plugin.json` version. |
 
 Every path must resolve inside the package folder after following symlinks. A path that escapes is rejected.
 

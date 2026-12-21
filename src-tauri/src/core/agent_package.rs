@@ -1,4 +1,4 @@
-//! Import of Agent Plugin packages (Agent Plugins 1.0.0,
+//! Import of Agent Plugin packages (Agent Plugins 1.0.0 and 1.1.0,
 //! <https://agent-plugins.org/specification>) into Automatic's library.
 //!
 //! A package is a directory with a root `plugin.json`. Its `skills/`
@@ -6,6 +6,9 @@
 //! servers. Automatic does not launch servers, so each stdio server is
 //! stored with absolute paths that point back into the package folder. The
 //! package must therefore stay where it is after import.
+//!
+//! Portable hooks (`hooks.json`, added in 1.1.0) are never imported or
+//! written anywhere. A package that has them is reported with a warning.
 //!
 //! "Agent package" is used in code instead of "plugin" because Automatic
 //! already has unrelated internal app plugins (`app_plugins.rs`,
@@ -22,19 +25,83 @@ use unicode_normalization::UnicodeNormalization;
 use super::asset_security::{enforce_text_asset, validate_relative_asset_path, AssetKind};
 use super::paths::{get_automatic_dir, home_dir};
 
-pub const AGENT_PACKAGE_PLUGIN_SCHEMA: &str =
-    "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
-/// Both schema URLs are pinned to 1.0.0, so requiring this exact value also
-/// enforces the rule that `mcp.json` uses the same version as `plugin.json`.
-pub const AGENT_PACKAGE_MCP_SCHEMA: &str =
-    "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+/// An Agent Plugins release Automatic can import. Every schema in a release
+/// carries the release version (spec section 10.1), so the `plugin.json`
+/// `$schema` picks the version, and `mcp.json` and `hooks.json` must use the
+/// schema of that same version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpecVersion {
+    V1_0_0,
+    V1_1_0,
+}
+
+/// Oldest first. Error messages list the versions in this order.
+const SPEC_VERSIONS: &[SpecVersion] = &[SpecVersion::V1_0_0, SpecVersion::V1_1_0];
+
+impl SpecVersion {
+    fn label(self) -> &'static str {
+        match self {
+            SpecVersion::V1_0_0 => "1.0.0",
+            SpecVersion::V1_1_0 => "1.1.0",
+        }
+    }
+
+    fn plugin_schema(self) -> &'static str {
+        match self {
+            SpecVersion::V1_0_0 => "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+            SpecVersion::V1_1_0 => "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+        }
+    }
+
+    fn mcp_schema(self) -> &'static str {
+        match self {
+            SpecVersion::V1_0_0 => "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+            SpecVersion::V1_1_0 => "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
+        }
+    }
+
+    /// 1.0.0 has no hooks component, so it has no hooks schema.
+    fn hooks_schema(self) -> Option<&'static str> {
+        match self {
+            SpecVersion::V1_0_0 => None,
+            SpecVersion::V1_1_0 => Some("https://agent-plugins.org/schemas/1.1.0/hooks.schema.json"),
+        }
+    }
+
+    /// The closed set of `plugin.json` fields. Any other field is reported
+    /// and ignored, so a 1.1.0 field in a 1.0.0 manifest only warns.
+    fn plugin_fields(self) -> &'static [&'static str] {
+        match self {
+            SpecVersion::V1_0_0 => PLUGIN_FIELDS_1_0_0,
+            SpecVersion::V1_1_0 => PLUGIN_FIELDS_1_1_0,
+        }
+    }
+
+    /// 1.1.0 lets each `mcpServers` entry carry an `extensions` object.
+    fn server_extensions_allowed(self) -> bool {
+        self == SpecVersion::V1_1_0
+    }
+
+    fn from_plugin_schema(url: &str) -> Option<Self> {
+        SPEC_VERSIONS.iter().copied().find(|v| v.plugin_schema() == url)
+    }
+
+    /// The version whose `mcp.json` or `hooks.json` schema is `url`, if any.
+    /// Used only to name the version in a mismatch error.
+    fn from_component_schema(url: &str) -> Option<Self> {
+        SPEC_VERSIONS
+            .iter()
+            .copied()
+            .find(|v| v.mcp_schema() == url || v.hooks_schema() == Some(url))
+    }
+}
 
 const ROOT_PLACEHOLDER: &str = "${PLUGIN_ROOT}";
 const DATA_PLACEHOLDER: &str = "${PLUGIN_DATA}";
 const ROOT_ENV: &str = "PLUGIN_ROOT";
 const DATA_ENV: &str = "PLUGIN_DATA";
 
-const PLUGIN_FIELDS: &[&str] = &[
+const PLUGIN_FIELDS_1_0_0: &[&str] = &[
     "$schema",
     "name",
     "version",
@@ -45,6 +112,34 @@ const PLUGIN_FIELDS: &[&str] = &[
     "license",
     "keywords",
     "extensions",
+];
+const PLUGIN_FIELDS_1_1_0: &[&str] = &[
+    "$schema",
+    "name",
+    "displayName",
+    "version",
+    "description",
+    "author",
+    "homepage",
+    "repository",
+    "license",
+    "privacyPolicyUrl",
+    "termsOfServiceUrl",
+    "keywords",
+    "extensions",
+];
+/// Optional `plugin.json` fields whose only rule is "a string". A wrong type
+/// rejects the package. Fields the version does not define are skipped,
+/// because the unknown-field rule already reported them.
+const PLUGIN_STRING_FIELDS: &[&str] = &[
+    "version",
+    "description",
+    "homepage",
+    "repository",
+    "license",
+    "displayName",
+    "privacyPolicyUrl",
+    "termsOfServiceUrl",
 ];
 /// `plugin.json` and `mcp.json` larger than this are refused before reading.
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -61,6 +156,9 @@ const SKILL_COMPANION_FILES: &[&str] = &["LICENSE", "LICENSE.md", "LICENSE.txt",
 
 const STDIO_FIELDS: &[&str] = &["type", "command", "args", "env", "cwd"];
 const REMOTE_FIELDS: &[&str] = &["type", "url", "headers"];
+/// Allowed in every `mcpServers` entry from 1.1.0 on. Automatic reads no
+/// extension namespace, so the value is checked and then dropped.
+const SERVER_EXTENSIONS_FIELD: &str = "extensions";
 
 // ── Public types ─────────────────────────────────────────────────────────────
 
@@ -187,6 +285,7 @@ struct PackagePaths {
 /// Metadata from a validated `plugin.json`.
 struct PluginManifest {
     raw: String,
+    spec: SpecVersion,
     name: String,
     version: Option<String>,
     description: Option<String>,
@@ -221,7 +320,14 @@ pub fn read_agent_package(path: &str) -> Result<AgentPackage, String> {
     let mut invalid = Vec::new();
     let skills = discover_skills(&paths.root, &mut invalid, &mut warnings);
     let mut mcp_raw = None;
-    let mcp_servers = read_mcp_servers(&paths, &mut mcp_raw, &mut invalid, &mut warnings);
+    let mcp_servers = read_mcp_servers(
+        &paths,
+        manifest.spec,
+        &mut mcp_raw,
+        &mut invalid,
+        &mut warnings,
+    );
+    report_skipped_hooks(&paths.root, manifest.spec, &mut warnings);
     let digest = package_digest(&manifest.raw, mcp_raw.as_deref(), &skills);
     Ok(AgentPackage {
         digest,
@@ -332,23 +438,21 @@ fn parse_plugin_manifest(
     obj: &Map<String, Value>,
     warnings: &mut Vec<String>,
 ) -> Result<PluginManifest, String> {
+    // The schema decides which fields are known, so it is checked first.
+    let spec = match obj.get("$schema") {
+        Some(Value::String(s)) => SpecVersion::from_plugin_schema(s),
+        Some(_) => None,
+        None => return Err("plugin.json has no '$schema'".to_string()),
+    }
+    .ok_or_else(unsupported_plugin_schema)?;
     for key in obj.keys() {
-        if !PLUGIN_FIELDS.contains(&key.as_str()) {
+        if !spec.plugin_fields().contains(&key.as_str()) {
             warnings.push(format!(
-                "plugin.json has an unknown field '{}'. It was ignored.",
-                key
+                "plugin.json has an unknown field '{}' for Agent Plugins {}. It was ignored.",
+                key,
+                spec.label()
             ));
         }
-    }
-    match obj.get("$schema") {
-        Some(Value::String(s)) if s == AGENT_PACKAGE_PLUGIN_SCHEMA => {}
-        Some(_) => {
-            return Err(format!(
-                "plugin.json '$schema' must be '{}'",
-                AGENT_PACKAGE_PLUGIN_SCHEMA
-            ))
-        }
-        None => return Err("plugin.json has no '$schema'".to_string()),
     }
     let name = match obj.get("name") {
         Some(Value::String(name)) => name.clone(),
@@ -356,9 +460,10 @@ fn parse_plugin_manifest(
         None => return Err("plugin.json has no 'name'".to_string()),
     };
     validate_package_name(&name)?;
-    validate_optional_fields(obj, warnings)?;
+    validate_optional_fields(obj, spec, warnings)?;
     Ok(PluginManifest {
         raw: String::new(),
+        spec,
         name,
         version: optional_string(obj, "version")?,
         description: optional_string(obj, "description")?,
@@ -369,16 +474,13 @@ fn parse_plugin_manifest(
 /// the package, except `extensions`, which is ignored with a warning.
 fn validate_optional_fields(
     obj: &Map<String, Value>,
+    spec: SpecVersion,
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
-    for key in [
-        "version",
-        "description",
-        "homepage",
-        "repository",
-        "license",
-    ] {
-        optional_string(obj, key)?;
+    for key in PLUGIN_STRING_FIELDS {
+        if spec.plugin_fields().contains(key) {
+            optional_string(obj, key)?;
+        }
     }
     if let Some(keywords) = obj.get("keywords") {
         let all_strings = keywords
@@ -395,6 +497,24 @@ fn validate_optional_fields(
         warnings.push("plugin.json 'extensions' is not an object. It was ignored.".to_string());
     }
     Ok(())
+}
+
+/// The error for a `plugin.json` whose `$schema` is not a supported
+/// version. It lists every URL Automatic accepts.
+fn unsupported_plugin_schema() -> String {
+    let urls: Vec<String> = SPEC_VERSIONS
+        .iter()
+        .map(|v| format!("'{}'", v.plugin_schema()))
+        .collect();
+    format!(
+        "plugin.json '$schema' must be one of {}. Automatic supports Agent Plugins {}.",
+        urls.join(", "),
+        SPEC_VERSIONS
+            .iter()
+            .map(|v| v.label())
+            .collect::<Vec<_>>()
+            .join(" and ")
+    )
 }
 
 fn optional_string(obj: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
@@ -681,6 +801,48 @@ fn skipped(kind: AgentPackageItemKind, name: &str, reason: String) -> AgentPacka
     }
 }
 
+// ── hooks.json ───────────────────────────────────────────────────────────────
+
+/// Warn when the package has a `hooks.json`. Portable hooks run commands on
+/// agent events, so importing them needs its own security review. Until
+/// then Automatic never reads their handlers and never writes them
+/// anywhere. Only the file's `$schema` is read, so the warning can say when
+/// it also targets a different version from `plugin.json`.
+fn report_skipped_hooks(root: &Path, spec: SpecVersion, warnings: &mut Vec<String>) {
+    if fs::symlink_metadata(root.join("hooks.json")).is_err() {
+        return;
+    }
+    let mut warning = "This package has portable hooks (hooks.json). Automatic does not import hooks, so they were not imported. Its skills and MCP servers are not affected.".to_string();
+    match spec.hooks_schema() {
+        None => warning.push_str(&format!(
+            " Agent Plugins {} does not define hooks.",
+            spec.label()
+        )),
+        Some(expected) => {
+            if let Err(e) = read_hooks_schema(root)
+                .and_then(|obj| check_component_schema(&obj, "hooks.json", expected, spec))
+            {
+                warning.push_str(&format!(" The hooks are also invalid: {}.", e));
+            }
+        }
+    }
+    warnings.push(warning);
+}
+
+/// Read `hooks.json` as a JSON object, for its `$schema` only.
+fn read_hooks_schema(root: &Path) -> Result<Map<String, Value>, String> {
+    let file = resolve_inside(root, "hooks.json", "hooks.json")?;
+    if !file.is_file() {
+        return Err("hooks.json is not a regular file".to_string());
+    }
+    let raw = read_capped(&file, "hooks.json")?;
+    match serde_json::from_str(&raw) {
+        Ok(Value::Object(obj)) => Ok(obj),
+        Ok(_) => Err("hooks.json must contain a JSON object".to_string()),
+        Err(e) => Err(format!("hooks.json is not valid JSON: {}", e)),
+    }
+}
+
 // ── mcp.json ─────────────────────────────────────────────────────────────────
 
 /// Read and map `mcp.json`. A file-level problem disables MCP for the
@@ -688,6 +850,7 @@ fn skipped(kind: AgentPackageItemKind, name: &str, reason: String) -> AgentPacka
 /// `raw` receives the file's text when it could be read, for the digest.
 fn read_mcp_servers(
     paths: &PackagePaths,
+    spec: SpecVersion,
     raw: &mut Option<String>,
     invalid: &mut Vec<AgentPackageSkippedItem>,
     warnings: &mut Vec<String>,
@@ -695,7 +858,7 @@ fn read_mcp_servers(
     if fs::symlink_metadata(paths.root.join("mcp.json")).is_err() {
         return Vec::new();
     }
-    let servers = match read_mcp_file(&paths.root, raw) {
+    let servers = match read_mcp_file(&paths.root, spec, raw) {
         Ok(servers) => servers,
         Err(e) => {
             warnings.push(format!("{}. No MCP servers were read.", e));
@@ -704,7 +867,7 @@ fn read_mcp_servers(
     };
     let mut mapped = Vec::new();
     for (name, entry) in servers {
-        match map_mcp_entry(&name, &entry, paths) {
+        match map_mcp_entry(&name, &entry, paths, spec) {
             Ok(config) => mapped.push(AgentPackageMcpServer { name, config }),
             Err(reason) => invalid.push(skipped(AgentPackageItemKind::McpServer, &name, reason)),
         }
@@ -712,7 +875,11 @@ fn read_mcp_servers(
     mapped
 }
 
-fn read_mcp_file(root: &Path, raw_out: &mut Option<String>) -> Result<Map<String, Value>, String> {
+fn read_mcp_file(
+    root: &Path,
+    spec: SpecVersion,
+    raw_out: &mut Option<String>,
+) -> Result<Map<String, Value>, String> {
     let file = resolve_inside(root, "mcp.json", "mcp.json")?;
     if !file.is_file() {
         return Err("mcp.json is not a regular file".to_string());
@@ -726,12 +893,7 @@ fn read_mcp_file(root: &Path, raw_out: &mut Option<String>) -> Result<Map<String
     if let Some(key) = obj.keys().find(|k| *k != "$schema" && *k != "mcpServers") {
         return Err(format!("mcp.json has an unknown field '{}'", key));
     }
-    if obj.get("$schema").and_then(Value::as_str) != Some(AGENT_PACKAGE_MCP_SCHEMA) {
-        return Err(format!(
-            "mcp.json '$schema' must be '{}', the same version as plugin.json",
-            AGENT_PACKAGE_MCP_SCHEMA
-        ));
-    }
+    check_component_schema(obj, "mcp.json", spec.mcp_schema(), spec)?;
     match obj.get("mcpServers") {
         Some(Value::Object(servers)) => Ok(servers.clone()),
         Some(_) => Err("mcp.json 'mcpServers' must be an object".to_string()),
@@ -739,8 +901,42 @@ fn read_mcp_file(root: &Path, raw_out: &mut Option<String>) -> Result<Map<String
     }
 }
 
+/// Require a component file's `$schema` to be `expected`, the schema of the
+/// version `plugin.json` targets (spec section 10.1). A schema from another
+/// supported version gets an error that names both versions.
+fn check_component_schema(
+    obj: &Map<String, Value>,
+    file: &str,
+    expected: &str,
+    spec: SpecVersion,
+) -> Result<(), String> {
+    let actual = obj.get("$schema").and_then(Value::as_str);
+    if actual == Some(expected) {
+        return Ok(());
+    }
+    match actual.and_then(SpecVersion::from_component_schema) {
+        Some(other) => Err(format!(
+            "{} targets Agent Plugins {}, but plugin.json targets {}. Both must use the same version",
+            file,
+            other.label(),
+            spec.label()
+        )),
+        None => Err(format!(
+            "{} '$schema' must be '{}', the same Agent Plugins version ({}) as plugin.json",
+            file,
+            expected,
+            spec.label()
+        )),
+    }
+}
+
 /// Validate one `mcpServers` entry and map it to Automatic's format.
-fn map_mcp_entry(name: &str, entry: &Value, paths: &PackagePaths) -> Result<Value, String> {
+fn map_mcp_entry(
+    name: &str,
+    entry: &Value,
+    paths: &PackagePaths,
+    spec: SpecVersion,
+) -> Result<Value, String> {
     super::remote_sources::ensure_resource_name("MCP server", name)?;
     if !is_package_server_name(name) {
         return Err(
@@ -752,34 +948,60 @@ fn map_mcp_entry(name: &str, entry: &Value, paths: &PackagePaths) -> Result<Valu
         .get("type")
         .and_then(Value::as_str)
         .ok_or("the entry has no 'type'")?;
+    let extensions_allowed = spec.server_extensions_allowed();
     let config = match transport {
         "stdio" => {
-            ensure_only_fields(obj, STDIO_FIELDS, transport)?;
+            ensure_only_fields(obj, STDIO_FIELDS, extensions_allowed, transport)?;
             map_stdio(obj, paths)?
         }
         "streamable-http" | "sse" => {
-            ensure_only_fields(obj, REMOTE_FIELDS, transport)?;
+            ensure_only_fields(obj, REMOTE_FIELDS, extensions_allowed, transport)?;
             map_remote(obj, transport)?
         }
         other => return Err(format!("unknown type '{}'", other)),
     };
+    if extensions_allowed {
+        validate_server_extensions(obj.get(SERVER_EXTENSIONS_FIELD))?;
+    }
     if let Some(reason) = super::mcp_docker::mcp_sync_block_reason(&config) {
         return Err(reason);
     }
     Ok(config)
 }
 
+/// Refuse any field outside `allowed`. `extensions_allowed` adds the
+/// per-server `extensions` field that 1.1.0 defines for every transport.
 fn ensure_only_fields(
     obj: &Map<String, Value>,
     allowed: &[&str],
+    extensions_allowed: bool,
     transport: &str,
 ) -> Result<(), String> {
-    match obj.keys().find(|k| !allowed.contains(&k.as_str())) {
+    let is_allowed =
+        |k: &str| allowed.contains(&k) || (extensions_allowed && k == SERVER_EXTENSIONS_FIELD);
+    match obj.keys().find(|k| !is_allowed(k.as_str())) {
         Some(key) => Err(format!(
             "field '{}' is not allowed for type '{}'",
             key, transport
         )),
         None => Ok(()),
+    }
+}
+
+/// The 1.1.0 schema types a server's `extensions` as an object whose values
+/// are objects; anything else makes the entry invalid. The data is not
+/// stored, because Automatic implements no extension namespace.
+fn validate_server_extensions(value: Option<&Value>) -> Result<(), String> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let valid = value
+        .as_object()
+        .is_some_and(|namespaces| namespaces.values().all(Value::is_object));
+    if valid {
+        Ok(())
+    } else {
+        Err("'extensions' must be an object whose values are objects".to_string())
     }
 }
 
@@ -1494,7 +1716,7 @@ mod tests {
     }
 
     fn plugin_json(name: &str) -> Value {
-        json!({ "$schema": AGENT_PACKAGE_PLUGIN_SCHEMA, "name": name, "version": "1.0.0" })
+        json!({ "$schema": SpecVersion::V1_0_0.plugin_schema(), "name": name, "version": "1.0.0" })
     }
 
     fn write_plugin(root: &Path, manifest: &Value) {
@@ -1502,7 +1724,7 @@ mod tests {
     }
 
     fn write_mcp(root: &Path, servers: Value) {
-        let doc = json!({ "$schema": AGENT_PACKAGE_MCP_SCHEMA, "mcpServers": servers });
+        let doc = json!({ "$schema": SpecVersion::V1_0_0.mcp_schema(), "mcpServers": servers });
         write(&root.join("mcp.json"), &doc.to_string());
     }
 
@@ -1848,15 +2070,208 @@ mod tests {
             let package = read(root).unwrap();
             assert!(package.mcp_servers.is_empty());
             assert_eq!(package.skills.len(), 1);
-            assert!(package.warnings.iter().any(|w| w.contains("mcp.json")));
+            assert!(package
+                .warnings
+                .iter()
+                .any(|w| w.contains("mcp.json targets Agent Plugins 1.1.0, but plugin.json targets 1.0.0")));
         });
+    }
+
+    // ── Agent Plugins 1.1.0 (VEL-753) ──
+
+    fn plugin_json_1_1(name: &str) -> Value {
+        json!({ "$schema": SpecVersion::V1_1_0.plugin_schema(), "name": name, "version": "2.0.0" })
+    }
+
+    fn write_mcp_1_1(root: &Path, servers: Value) {
+        let doc = json!({ "$schema": SpecVersion::V1_1_0.mcp_schema(), "mcpServers": servers });
+        write(&root.join("mcp.json"), &doc.to_string());
+    }
+
+    #[test]
+    fn spec_1_1_0_package_imports_skills_and_mcp_servers() {
+        with_package(|root| {
+            let mut manifest = plugin_json_1_1("new-pkg");
+            manifest["displayName"] = json!("New Package");
+            manifest["privacyPolicyUrl"] = json!("https://e.com/privacy");
+            manifest["termsOfServiceUrl"] = json!("https://e.com/terms");
+            write_plugin(root, &manifest);
+            write_skill(root, "alpha");
+            write(&root.join("bin/server"), "#!/bin/sh\n");
+            write_mcp_1_1(
+                root,
+                json!({
+                    "local": {
+                        "type": "stdio",
+                        "command": "./bin/server",
+                        "cwd": "${PLUGIN_DATA}",
+                        "extensions": {"com.example.client": {"x": 1}}
+                    },
+                    "remote": {"type": "streamable-http", "url": "https://e.com/mcp"}
+                }),
+            );
+            let result = import(root).unwrap();
+            assert_eq!(result.imported_skills, vec!["alpha"]);
+            let mut servers = result.imported_mcp_servers.clone();
+            servers.sort();
+            assert_eq!(servers, vec!["local", "remote"]);
+            assert!(result.invalid.is_empty(), "{:?}", result.invalid);
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+            let stored = crate::core::mcp_servers::read_mcp_server_config("local").unwrap();
+            assert!(!stored.contains("extensions"), "{}", stored);
+        });
+    }
+
+    #[test]
+    fn spec_1_1_0_fields_are_typed() {
+        with_package(|root| {
+            for key in ["displayName", "privacyPolicyUrl", "termsOfServiceUrl"] {
+                let mut manifest = plugin_json_1_1("demo");
+                manifest[key] = json!(7);
+                write_plugin(root, &manifest);
+                assert!(read(root).is_err(), "{} should be rejected", key);
+            }
+        });
+    }
+
+    #[test]
+    fn spec_1_1_0_fields_in_a_1_0_0_manifest_only_warn() {
+        with_package(|root| {
+            let mut manifest = plugin_json("demo");
+            manifest["displayName"] = json!(7);
+            write_plugin(root, &manifest);
+            let package = read(root).unwrap();
+            assert!(package
+                .warnings
+                .iter()
+                .any(|w| w.contains("'displayName'") && w.contains("1.0.0")));
+        });
+    }
+
+    #[test]
+    fn server_extensions_are_checked_and_only_allowed_in_1_1_0() {
+        with_package(|root| {
+            write_plugin(root, &plugin_json_1_1("demo"));
+            write_mcp_1_1(
+                root,
+                json!({
+                    "ok": {"type": "sse", "url": "https://e.com/s", "extensions": {}},
+                    "bad": {"type": "sse", "url": "https://e.com/s", "extensions": {"a.b": 1}}
+                }),
+            );
+            let package = read(root).unwrap();
+            assert_eq!(invalid_names(&package), vec!["bad"]);
+            assert_eq!(package.mcp_servers.len(), 1);
+
+            write_plugin(root, &plugin_json("demo"));
+            write_mcp(
+                root,
+                json!({"old": {"type": "sse", "url": "https://e.com/s", "extensions": {}}}),
+            );
+            assert_eq!(invalid_names(&read(root).unwrap()), vec!["old"]);
+        });
+    }
+
+    #[test]
+    fn mcp_1_0_0_schema_in_a_1_1_0_package_disables_mcp_only() {
+        with_package(|root| {
+            write_plugin(root, &plugin_json_1_1("demo"));
+            write_skill(root, "alpha");
+            write_mcp(root, json!({"r": {"type": "sse", "url": "https://e.com/s"}}));
+            let result = import(root).unwrap();
+            assert!(result.imported_mcp_servers.is_empty());
+            assert_eq!(result.imported_skills, vec!["alpha"]);
+            assert!(result
+                .warnings
+                .iter()
+                .any(|w| w.contains("mcp.json targets Agent Plugins 1.0.0, but plugin.json targets 1.1.0")));
+        });
+    }
+
+    #[test]
+    fn package_with_hooks_imports_the_rest_and_reports_hooks_skipped() {
+        with_package(|root| {
+            write_plugin(root, &plugin_json_1_1("hooked"));
+            write_skill(root, "alpha");
+            write_mcp_1_1(root, json!({"r": {"type": "sse", "url": "https://e.com/s"}}));
+            let hooks = json!({
+                "$schema": SpecVersion::V1_1_0.hooks_schema(),
+                "hooks": {"PreToolUse": [{"command": "./bin/hook"}]}
+            });
+            write(&root.join("hooks.json"), &hooks.to_string());
+            let automatic_dir = crate::core::paths::get_automatic_dir().unwrap();
+            let result = import(root).unwrap();
+            assert_eq!(result.imported_skills, vec!["alpha"]);
+            assert_eq!(result.imported_mcp_servers, vec!["r"]);
+            let hook_warnings: Vec<_> =
+                result.warnings.iter().filter(|w| w.contains("hooks")).collect();
+            assert_eq!(hook_warnings.len(), 1, "{:?}", result.warnings);
+            assert!(hook_warnings[0].contains("were not imported"));
+            assert!(!hook_warnings[0].contains("invalid"));
+            // Nothing in Automatic's folder mentions the hook command.
+            for entry in walkdir_files(&automatic_dir) {
+                let text = fs::read_to_string(&entry).unwrap_or_default();
+                assert!(!text.contains("./bin/hook"), "hook written to {}", entry.display());
+            }
+        });
+    }
+
+    #[test]
+    fn hooks_version_mismatch_or_1_0_0_package_is_named_in_the_warning() {
+        with_package(|root| {
+            write_plugin(root, &plugin_json_1_1("demo"));
+            write(&root.join("hooks.json"), r#"{"$schema":"https://example.com/x","hooks":{}}"#);
+            let package = read(root).unwrap();
+            assert!(package.warnings.iter().any(|w| w.contains("not imported")
+                && w.contains("hooks.json '$schema' must be")));
+
+            write_plugin(root, &plugin_json("demo"));
+            let package = read(root).unwrap();
+            assert!(package.warnings.iter().any(|w| w.contains("not imported")
+                && w.contains("1.0.0 does not define hooks")));
+        });
+    }
+
+    #[test]
+    fn unknown_schema_url_is_refused_with_the_supported_list() {
+        with_package(|root| {
+            let mut manifest = plugin_json("demo");
+            manifest["$schema"] =
+                json!("https://agent-plugins.org/schemas/1.2.0/plugin.schema.json");
+            write_plugin(root, &manifest);
+            let err = read(root).unwrap_err();
+            assert!(err.contains(SpecVersion::V1_0_0.plugin_schema()), "{}", err);
+            assert!(err.contains(SpecVersion::V1_1_0.plugin_schema()), "{}", err);
+            manifest["$schema"] = json!(SpecVersion::V1_1_0.mcp_schema());
+            write_plugin(root, &manifest);
+            assert!(read(root).is_err());
+        });
+    }
+
+    /// Every regular file below `dir`, without following symlinks.
+    fn walkdir_files(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let Ok(entries) = fs::read_dir(dir) else {
+            return out;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                out.extend(walkdir_files(&entry.path()));
+            } else if file_type.is_file() {
+                out.push(entry.path());
+            }
+        }
+        out
     }
 
     #[test]
     fn mcp_extra_field_or_bad_json_disables_mcp() {
         with_package(|root| {
             write_plugin(root, &plugin_json("demo"));
-            let doc = json!({"$schema": AGENT_PACKAGE_MCP_SCHEMA, "mcpServers": {}, "x": 1});
+            let doc = json!({"$schema": SpecVersion::V1_0_0.mcp_schema(), "mcpServers": {}, "x": 1});
             write(&root.join("mcp.json"), &doc.to_string());
             assert!(read(root)
                 .unwrap()
@@ -1984,7 +2399,7 @@ mod tests {
                 &root.join("mcp.json"),
                 &format!(
                     r#"{{"$schema":"{}","mcpServers":{{"h":{{"type":"sse","url":"https://e.com","headers":{{"X-Key":"a","x-key":"b"}}}}}}}}"#,
-                    AGENT_PACKAGE_MCP_SCHEMA
+                    SpecVersion::V1_0_0.mcp_schema()
                 ),
             );
             let package = read(root).unwrap();
@@ -2336,7 +2751,7 @@ mod tests {
 
             fs::remove_file(root.join("plugin.json")).unwrap();
             write_plugin(root, &plugin_json("demo"));
-            let mcp = json!({"$schema": AGENT_PACKAGE_MCP_SCHEMA, "mcpServers": {}});
+            let mcp = json!({"$schema": SpecVersion::V1_0_0.mcp_schema(), "mcpServers": {}});
             write(&outside.path().join("mcp.json"), &mcp.to_string());
             std::os::unix::fs::symlink(outside.path().join("mcp.json"), root.join("mcp.json"))
                 .unwrap();
