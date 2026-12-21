@@ -368,6 +368,38 @@ pub fn copy_session_worktree_config(
     })
 }
 
+/// Whether `branch` is the kind a pull request worktree is made on:
+/// `review/pr-<number>` or `fix/pr-<number>` (see [`PullRequestPurpose`]).
+pub fn is_pull_request_branch(branch: &str) -> bool {
+    [PullRequestPurpose::Review, PullRequestPurpose::Fix].iter().any(|purpose| {
+        branch
+            .strip_prefix(&format!("{}/pr-", purpose.word()))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// `Ok` when the canonical folder `folder`, on `branch`, is where
+/// [`check_out_session_worktree`] puts a session worktree of `project`: a
+/// direct child of `<project>/.automatic/worktrees` for a project folder
+/// that is a repository, or of `<project>/.automatic/worktrees/<repo>` for
+/// a repository inside it. A pull request worktree sits in the same place,
+/// so its branch is refused too: it never inherits the project's trust.
+pub fn ensure_session_worktree_place(project: &Project, folder: &Path, branch: &str) -> Result<(), String> {
+    let root = fs::canonicalize(&project.directory)
+        .map_err(|e| format!("Cannot resolve the project folder {}: {}", project.directory, e))?;
+    let in_root = root.join(".git").is_dir() && folder.parent() == Some(root.join(core::SESSION_WORKTREE_DIR).as_path());
+    if !in_root && !core::is_nested_session_worktree(&root, folder) {
+        return Err(format!("{} is not a session worktree of this project", folder.display()));
+    }
+    if is_pull_request_branch(branch) {
+        return Err(format!(
+            "{} holds a pull request, so it is not given the project's agent config or trust",
+            folder.display()
+        ));
+    }
+    Ok(())
+}
+
 /// The branch checked out in the linked worktree `folder`, by its short
 /// name. Refused when its `HEAD` is detached.
 pub fn session_worktree_branch(folder: &Path) -> Result<String, String> {

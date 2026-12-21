@@ -36,12 +36,16 @@ function rowOf(step: string): HTMLElement {
   return row;
 }
 
-function show(progress: StartProgress, handlers: { onRetry?: () => void; onCancel?: () => void } = {}) {
+function show(
+  progress: StartProgress,
+  handlers: { onRetry?: () => void; onCancel?: () => void; canRetry?: boolean; folder?: string | null } = {},
+) {
   return render(
     <StartSteps
       progress={progress}
-      folder="/work/app"
+      folder={handlers.folder === undefined ? "/work/app" : handlers.folder}
       onRetry={handlers.onRetry ?? (() => {})}
+      canRetry={handlers.canRetry ?? true}
       onCancel={handlers.onCancel ?? (() => {})}
     />,
   );
@@ -89,7 +93,7 @@ describe("StartSteps", () => {
 
     // Once asked, the running step finishes first, and Cancel goes.
     view.rerender(
-      <StartSteps progress={requestCancel(copyingConfig())} folder="/work/app" onRetry={() => {}} onCancel={onCancel} />,
+      <StartSteps progress={requestCancel(copyingConfig())} folder="/work/app" onRetry={() => {}} canRetry onCancel={onCancel} />,
     );
     expect(screen.getByRole("status")).toHaveTextContent("Cancelling…Copying agent config");
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
@@ -97,7 +101,7 @@ describe("StartSteps", () => {
     let started = finishStep(copyingConfig(), "config", T0 + 900);
     started = finishStep(beginStep(started, "trust", T0 + 900), "trust", T0 + 950, "trusted");
     started = beginStep(started, "start", T0 + 950);
-    view.rerender(<StartSteps progress={started} folder="/work/app" onRetry={() => {}} onCancel={onCancel} />);
+    view.rerender(<StartSteps progress={started} folder="/work/app" onRetry={() => {}} canRetry onCancel={onCancel} />);
     expect(rowOf("trust")).toHaveTextContent("Check folder trusttrusted");
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
@@ -172,6 +176,25 @@ describe("StartSteps", () => {
     expect(rowOf("config")).toHaveTextContent("Copy agent configno worktree");
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByText("/work/app")).toBeTruthy();
+  });
+});
+
+describe("StartSteps without a message or a worktree yet", () => {
+  it("turns Start again off while it cannot start", () => {
+    const onRetry = vi.fn();
+    show(cancelRemaining(newStartProgress(T0), T0 + 10), { onRetry, canRetry: false });
+    const again = screen.getByRole("button", { name: "Start again" });
+    expect(again).toBeDisabled();
+    fireEvent.click(again);
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it("does not name the project folder for a worktree not checked out yet", () => {
+    const p = failStep(beginStep(skipStep(newStartProgress(T0), "files", "none"), "checkout", T0), "checkout", T0 + 5, "git said no");
+    show(p, { folder: null });
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByText("No worktree yet.")).toBeTruthy();
+    expect(screen.queryByText(/Folder:/)).toBeNull();
   });
 });
 

@@ -600,13 +600,18 @@ export default function NewSession({
         update((p) => skipStep(skipStep(p, "checkout", "no worktree"), "config", "no worktree"));
         trust = await step("trust", () => folderTrust(chosenProject, agent));
       }
+      // The trust step finishes before a cancel takes effect, as the others do.
+      if (trust.trusted) {
+        update((p, now) => finishStep(p, "trust", now, "trusted"));
+      } else if (cancelled.current) {
+        update((p, now) => finishStep(p, "trust", now, "not trusted"));
+      }
       stopIfCancelled();
       if (!trust.trusted) {
         update((p, now) => waitOnStep(p, "trust", now));
         setReview(trust);
         return;
       }
-      update((p, now) => finishStep(p, "trust", now, "trusted"));
       await startAndSend(wt, message);
     });
   };
@@ -736,6 +741,8 @@ export default function NewSession({
               value={text}
               onChange={setText}
               onSubmit={() => void send()}
+              // Locked while the steps run or the folder is reviewed: the message sent is the one shown.
+              disabled={locked}
               placeholder="Describe a task or ask a question"
               canSend={canSend && !busy}
               // The steps below show progress, so Send shows no spinner.
@@ -823,8 +830,9 @@ export default function NewSession({
           {progress && (
             <StartSteps
               progress={progress}
-              folder={projects.find((p) => p.key === chosenProject)?.directory ?? null}
+              folder={inWorktree ? null : (projects.find((p) => p.key === chosenProject)?.directory ?? null)}
               onRetry={() => void send()}
+              canRetry={canSend && !busy && (text.trim() !== "" || attachments.length > 0)}
               onCancel={cancel}
             />
           )}

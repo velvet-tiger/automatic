@@ -671,6 +671,8 @@ describe("NewSession start-up steps", () => {
     await sendInWorktree((id) => started.push(id));
 
     await waitFor(() => expect(status()).toHaveTextContent("Checking out files"));
+    // The message box is locked while the steps run.
+    expect(messageBox()).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(status()).toHaveTextContent("Cancelling…Checking out files");
     await act(async () => checkOut.resolve(CHECKED_OUT));
@@ -681,6 +683,7 @@ describe("NewSession start-up steps", () => {
     expect(startCalls()).toEqual(["agent_session_check_out_worktree"]);
     // The message box unlocks with the message kept.
     expect(messageBox().value).toBe("fix the build");
+    expect(messageBox()).toBeEnabled();
     expect(whereButton()).toBeEnabled();
 
     fireEvent.click(screen.getByRole("button", { name: "Start again" }));
@@ -710,5 +713,115 @@ describe("NewSession start-up steps", () => {
     expect(row("trust")).toHaveTextContent("trusted");
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     await act(async () => start.resolve("session-1"));
+  });
+
+  it("waits on the trust review, and its Cancel stops the start", async () => {
+    const untrusted = { ...TRUSTED, trusted: false };
+    mockStart({
+      agent_session_check_out_worktree: CHECKED_OUT,
+      agent_session_finish_worktree: { ...FINISHED, trust: untrusted },
+    });
+    await sendInWorktree();
+
+    expect(await screen.findByText("Trust this folder?")).toBeTruthy();
+    expect(status()).toHaveTextContent("Waiting for you");
+    expect(row("trust")).toHaveAttribute("data-state", "waiting");
+    expect(row("trust")).toHaveTextContent("needs your review");
+    expect(messageBox()).toBeDisabled();
+
+    // The review's own Cancel: the checklist offers none while it waits.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(status()).toHaveTextContent("Start cancelled"));
+    expect(screen.queryByText("Trust this folder?")).toBeNull();
+    for (const step of ["trust", "start", "send"]) expect(row(step)).toHaveTextContent("cancelled");
+    expect(row("config")).toHaveAttribute("data-state", "done");
+    expect(messageBox()).toBeEnabled();
+    expect(startCalls()).not.toContain("agent_session_start");
+  });
+
+  it("counts the attached files", async () => {
+    sessionStorage.setItem("automatic.agentSessions.draftFiles.key-app", '["/tmp/a.txt", "/tmp/b.txt"]');
+    const start = deferred<string>();
+    mockStart({
+      agent_session_folder_trust: { folder: "/tmp/app", trusted: true, settings: [], fingerprint: "f" },
+      agent_session_start: () => start.promise,
+    });
+    render(screenFor("key-app"));
+    fireEvent.change(messageBox(), { target: { value: "fix the build" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => expect(status()).toHaveTextContent("Starting agent"));
+    expect(row("files")).toHaveAttribute("data-state", "done");
+    expect(row("files")).toHaveTextContent("2 files");
+    await act(async () => start.resolve("session-1"));
+  });
+
+  it("copies the config again on the kept checkout when that step failed", async () => {
+    let finishes = 0;
+    mockStart({
+      agent_session_check_out_worktree: CHECKED_OUT,
+      agent_session_finish_worktree: () => {
+        finishes += 1;
+        return finishes === 1 ? Promise.reject("The project is read only.") : FINISHED;
+      },
+      agent_session_start: "session-1",
+    });
+    const started: string[] = [];
+    await sendInWorktree((id) => started.push(id));
+
+    await waitFor(() => expect(status()).toHaveTextContent("Session did not start"));
+    expect(row("config")).toHaveAttribute("data-state", "failed");
+    expect(row("config")).toHaveTextContent("The project is read only.");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(started).toEqual(["session-1"]));
+    expect(startCalls()).toEqual([
+      "agent_session_check_out_worktree",
+      "agent_session_finish_worktree",
+      "agent_session_finish_worktree",
+      "agent_session_start",
+      "agent_session_prompt",
+    ]);
+  });
+
+  it("does not start again with an empty message box", async () => {
+    const checkOut = deferred<typeof CHECKED_OUT>();
+    mockStart({
+      agent_session_check_out_worktree: () => checkOut.promise,
+      agent_session_finish_worktree: FINISHED,
+      agent_session_start: "session-1",
+    });
+    await sendInWorktree();
+    await waitFor(() => expect(status()).toHaveTextContent("Checking out files"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => checkOut.resolve(CHECKED_OUT));
+    await waitFor(() => expect(status()).toHaveTextContent("Start cancelled"));
+
+    fireEvent.change(messageBox(), { target: { value: "  " } });
+    const again = screen.getByRole("button", { name: "Start again" });
+    expect(again).toBeDisabled();
+    fireEvent.click(again);
+    await act(async () => {});
+    expect(startCalls()).toEqual(["agent_session_check_out_worktree"]);
+  });
+
+  it("finishes the trust step before a cancel takes effect", async () => {
+    const trust = deferred<unknown>();
+    mockStart({
+      agent_session_folder_trust: () => trust.promise,
+      agent_session_start: "session-1",
+    });
+    render(screenFor("key-app"));
+    fireEvent.change(messageBox(), { target: { value: "fix the build" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => expect(status()).toHaveTextContent("Checking folder trust"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => trust.resolve({ folder: "/tmp/app", trusted: true, settings: [], fingerprint: "f" }));
+
+    await waitFor(() => expect(status()).toHaveTextContent("Start cancelled"));
+    expect(row("trust")).toHaveAttribute("data-state", "done");
+    expect(row("trust")).toHaveTextContent("trusted");
+    expect(row("start")).toHaveTextContent("cancelled");
+    expect(startCalls()).toEqual(["agent_session_folder_trust"]);
   });
 });
