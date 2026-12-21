@@ -202,12 +202,26 @@ export function pullNotice(outcome: PullOutcome): string {
       return "Pulled and replayed this branch's commits on top of the upstream's.";
     case "stopped":
       return stoppedText(outcome.operation, outcome.conflicts.length);
+    case "wouldStrand":
+      return `Nothing was changed. ${strandText(outcome.branches, outcome.total, "the current branch")}`;
   }
 }
 
 /** Whether a pull or an operation's outcome changed nothing the user wanted, so it shows as a warning. */
 export function pullWarns(outcome: PullOutcome): boolean {
-  return outcome.kind === "diverged" || outcome.kind === "stopped";
+  return outcome.kind === "diverged" || outcome.kind === "stopped" || outcome.kind === "wouldStrand";
+}
+
+/**
+ * The warning for a rebase that rewrites commits other local branches
+ * point at, such as session branches merged into `branch`. Those branches
+ * then show as not merged, though their changes stay in `branch`.
+ */
+export function strandText(branches: string[], total: number, branch: string): string {
+  const more = total - branches.length;
+  const names = more > 0 ? `${branches.join(", ")} and ${more} more` : branches.join(", ");
+  const one = total === 1;
+  return `${one ? "This branch is" : "These branches are"} part of ${branch}: ${names}. A rebase copies ${one ? "its" : "their"} commits, so afterwards ${one ? "it shows" : "they show"} as not merged, though the changes stay in ${branch}. A merge keeps ${one ? "it" : "them"} merged.`;
 }
 
 // ── Merge, rebase, cherry-pick and revert ──────────────────────────────────────

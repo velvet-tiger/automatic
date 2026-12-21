@@ -554,12 +554,14 @@ pub async fn git_fetch(app: tauri::AppHandle, project: String, remote: Option<St
 
 /// Bring the current branch up to its upstream, after fetching it.
 /// `mode` is `fastForward` (the default), `merge` or `rebase`, and says
-/// what happens when both sides have commits.
+/// what happens when both sides have commits. A rebase that would rewrite
+/// commits other local branches point at runs only with `strand_ok`, which
+/// the user gives after seeing those branches; missing means not given.
 #[tauri::command]
-pub async fn git_pull(app: tauri::AppHandle, project: String, mode: Option<String>) -> Result<PullOutcome, String> {
+pub async fn git_pull(app: tauri::AppHandle, project: String, mode: Option<String>, strand_ok: Option<bool>) -> Result<PullOutcome, String> {
     let mode = PullMode::parse(mode.as_deref())?;
     let progress = progress_for(app, &project);
-    write_repo(project, move |w| w.pull(mode, &progress)).await
+    write_repo(project, move |w| w.pull(mode, strand_ok.unwrap_or(false), &progress)).await
 }
 
 /// Push `branch` (the current one when `None`) to `remote` (its upstream

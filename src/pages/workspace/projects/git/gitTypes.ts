@@ -220,7 +220,9 @@ export type PullOutcome =
   | { kind: "diverged"; upstream: string; ahead: number; behind: number }
   | { kind: "merged"; from: string; to: string }
   | { kind: "rebased"; from: string; to: string }
-  | { kind: "stopped"; operation: Operation; conflicts: string[] };
+  | { kind: "stopped"; operation: Operation; conflicts: string[] }
+  /** A rebase would rewrite commits these other local branches point at. Nothing changed; pull again with `strandOk` to go ahead. */
+  | { kind: "wouldStrand"; branches: string[]; total: number };
 
 /** A commit an operation names, with a branch at it when there is one. */
 export interface CommitName {
@@ -274,6 +276,10 @@ export interface IntegratePreview {
   conflicts: string[] | null;
   /** Why it cannot run now. Null when it can. */
   blocked: string | null;
+  /** For a rebase, other local branches whose commits it would rewrite, so they would show as not merged. Empty for a merge. */
+  stranded: string[];
+  /** How many such branches there are in all. */
+  strandedTotal: number;
 }
 
 /** What a merge, rebase, cherry-pick, revert or continue did. */
@@ -670,11 +676,12 @@ function parsePushBlock(value: unknown): PushBlock {
 /** `git_pull`'s reply. */
 export function parsePullOutcome(value: unknown): PullOutcome {
   const v = record(value, "pull");
-  const kind = oneOf(v.kind, ["updated", "upToDate", "diverged", "merged", "rebased", "stopped"] as const, "pull outcome");
+  const kind = oneOf(v.kind, ["updated", "upToDate", "diverged", "merged", "rebased", "stopped", "wouldStrand"] as const, "pull outcome");
   if (kind === "updated") return { kind, from: text(v.from, "old commit"), to: text(v.to, "new commit"), commits: count(v.commits, "pulled commits") };
   if (kind === "diverged") return { kind, upstream: text(v.upstream, "upstream"), ahead: count(v.ahead, "commits here"), behind: count(v.behind, "commits there") };
   if (kind === "merged" || kind === "rebased") return { kind, from: text(v.from, "old commit"), to: text(v.to, "new commit") };
   if (kind === "stopped") return { kind, operation: oneOf(v.operation, OPERATIONS, "operation"), conflicts: texts(v.conflicts, "conflicts") };
+  if (kind === "wouldStrand") return { kind, branches: texts(v.branches, "stranded branches"), total: count(v.total, "stranded branch count") };
   return { kind };
 }
 
@@ -726,6 +733,8 @@ export function parseIntegratePreview(value: unknown): IntegratePreview | null {
       fastForward: flag(v.fastForward, "fast-forward"),
       conflicts: v.conflicts === null || v.conflicts === undefined ? null : texts(v.conflicts, "predicted conflicts"),
       blocked: textOrNull(v.blocked, "blocked reason"),
+      stranded: texts(v.stranded, "stranded branches"),
+      strandedTotal: count(v.strandedTotal, "stranded branch count"),
     };
   });
 }

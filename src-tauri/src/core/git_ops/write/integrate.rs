@@ -75,6 +75,12 @@ pub struct IntegratePreview {
     pub conflicts: Option<Vec<String>>,
     /// Why it cannot run now, or `None` when it can.
     pub blocked: Option<String>,
+    /// For a rebase, the other local branches whose commits it would
+    /// rewrite, sorted, up to [`super::network::MAX_STRANDED_LISTED`]. They would then
+    /// show as not merged into `branch`. Empty for a merge.
+    pub stranded: Vec<String>,
+    /// How many such branches there are in all.
+    pub stranded_total: u64,
 }
 
 /// What a merge, rebase, cherry-pick or revert did.
@@ -176,6 +182,7 @@ impl GitRepo {
             .resolve("HEAD")?
             .ok_or_else(|| "This branch has no commits yet.".to_string())?;
         let mut blocked = self.integrate_blocked()?;
+        let mut stranded = (Vec::new(), 0);
         let (commits, total, replayed, fast_forward) = match action {
             IntegrateAction::Merge => {
                 let (commits, total) = self.commits_missing_from(&current_head, &branch_head)?;
@@ -199,6 +206,9 @@ impl GitRepo {
                 }
                 let (commits, total) = self.commits_missing_from(&branch_head, &current_head)?;
                 let (replayed, _) = self.ahead_behind(&branch_head, &current_head)?;
+                if total > 0 {
+                    stranded = self.stranded_branches(&current_head, &branch_head, branch)?;
+                }
                 (commits, total, replayed, false)
             }
         };
@@ -219,6 +229,8 @@ impl GitRepo {
             fast_forward,
             conflicts,
             blocked,
+            stranded: stranded.0,
+            stranded_total: stranded.1,
         })
     }
 }

@@ -1,12 +1,12 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { FooterSelect } from "../../../../components/FooterSelect";
-import { parseNothing, parsePullOutcome, parsePushOutcome, parseRemotes, type GitStatus, type PullMode, type PushOutcome } from "./gitTypes";
+import { parseNothing, parsePullOutcome, parsePushOutcome, parseRemotes, type GitStatus, type PullMode, type PullOutcome, type PushOutcome } from "./gitTypes";
 import { shortHash } from "./logic";
 import { readValue, useGitRead } from "./useGitRead";
-import { useGitWrite } from "./useGitWrite";
+import { useGitWrite, type GitWrite } from "./useGitWrite";
 import { ActionButton, RowMenu } from "./writeParts";
-import { commitsText, pullBlocked, pullNotice, pullWarns, pushBlockText, pushedNotice, pushingText, pushLabel } from "./writeLogic";
+import { commitsText, pullBlocked, pullNotice, pullWarns, pushBlockText, pushedNotice, pushingText, pushLabel, strandText } from "./writeLogic";
 
 /** A push the user asked for: which branch, where, and whether it then tracks the remote branch. */
 export interface PushAsk {
@@ -19,10 +19,15 @@ export interface PushAsk {
   label: string;
 }
 
-/** Where a push stands when it needs the user: a remote to choose, or a refusal to answer. */
+/**
+ * Where a push or pull stands when it needs the user: a remote to choose,
+ * a push refusal to answer, or a rebase pull that would leave merged
+ * branches looking unmerged.
+ */
 type PushStep =
   | { kind: "choose"; ask: PushAsk; remotes: string[]; remote: string }
   | { kind: "rejected"; ask: PushAsk; outcome: Extract<PushOutcome, { kind: "rejected" }>; confirming: boolean }
+  | { kind: "strands"; branch: string; from: string; outcome: Extract<PullOutcome, { kind: "wouldStrand" }> }
   | null;
 
 interface PushFlow {
@@ -87,6 +92,7 @@ const PLAIN_BUTTON = "h-6 px-2 rounded-md border border-border-strong/50 text-[1
  */
 export function PushPanel({ projectKey, session, className = "mx-4 mt-3" }: { projectKey: string; session?: string; className?: string }) {
   const flow = usePushFlow();
+  const write = useGitWrite();
   const { step, setStep } = flow;
   const choosing = step?.kind === "choose";
   const args = session === undefined ? { project: projectKey } : { project: projectKey, session };
@@ -118,6 +124,31 @@ export function PushPanel({ projectKey, session, className = "mx-4 mt-3" }: { pr
           </button>
           <ActionButton tone="primary" onClick={() => flow.push({ ...step.ask, remote, track: true })} disabled={remote === ""}>
             Push
+          </ActionButton>
+        </div>
+      </div>
+    );
+  }
+  if (step.kind === "strands") {
+    const { outcome } = step;
+    const again = (mode: PullMode, strandOk: boolean) => {
+      setStep(null);
+      runPull(write, mode, step.branch, step.from, strandOk, setStep);
+    };
+    return (
+      <div role="alertdialog" aria-label="Rebase would unmerge branches" className={`${className} space-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base`}>
+        <p>
+          <b>The rebase did not start.</b> {strandText(outcome.branches, outcome.total, step.branch)}
+        </p>
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={() => setStep(null)} className={PLAIN_BUTTON}>
+            Cancel
+          </button>
+          <button type="button" onClick={() => again("merge", false)} className={PLAIN_BUTTON}>
+            Pull with merge
+          </button>
+          <ActionButton tone="danger" onClick={() => again("rebase", true)}>
+            Rebase anyway
           </ActionButton>
         </div>
       </div>
@@ -168,6 +199,20 @@ export function PushPanel({ projectKey, session, className = "mx-4 mt-3" }: { pr
   );
 }
 
+/**
+ * Pull `branch` from `from` with `mode`, then show the result. A rebase
+ * that would leave merged branches looking unmerged opens a question with
+ * `setStep` instead; `strandOk` is the user's answer to it.
+ */
+function runPull(write: GitWrite, mode: PullMode, branch: string, from: string, strandOk: boolean, setStep: (step: PushStep) => void) {
+  const label = mode === "merge" ? `Pulling from ${from} with a merge` : mode === "rebase" ? `Pulling from ${from} with a rebase` : `Pulling from ${from}`;
+  void write.run(label, "git_pull", { mode, strandOk }, parsePullOutcome).then((r) => {
+    if (!r.ok) return;
+    if (r.value.kind === "wouldStrand") setStep({ kind: "strands", branch, from, outcome: r.value });
+    else write.setNotice(pullNotice(r.value), pullWarns(r.value) ? "warn" : "ok");
+  });
+}
+
 /** The header's Fetch, Pull and Push buttons. They are off while the folder is not trusted and while any git action runs. */
 export function HeaderActions({ status }: { status: GitStatus }) {
   const write = useGitWrite();
@@ -176,12 +221,7 @@ export function HeaderActions({ status }: { status: GitStatus }) {
   const pushBlocked = status.branch === null ? "HEAD is not on a branch" : pushBlockText(status.pushBlock);
   const fetch = () => void write.run("Fetching", "git_fetch", { remote: null }, parseNothing);
   const from = status.upstream ?? "the upstream";
-  const pullWith = (mode: PullMode) => {
-    const label = mode === "merge" ? `Pulling from ${from} with a merge` : mode === "rebase" ? `Pulling from ${from} with a rebase` : `Pulling from ${from}`;
-    void write.run(label, "git_pull", { mode }, parsePullOutcome).then((r) => {
-      if (r.ok) write.setNotice(pullNotice(r.value), pullWarns(r.value) ? "warn" : "ok");
-    });
-  };
+  const pullWith = (mode: PullMode) => runPull(write, mode, status.branch ?? "the current branch", from, false, flow.setStep);
   const pull = () => pullWith("fastForward");
   const push = () => flow.push({ branch: status.branch, remote: null, track: false, label: pushingText(status) });
   return (
