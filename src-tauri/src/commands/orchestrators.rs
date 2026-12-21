@@ -479,6 +479,9 @@ impl SessionControl for AppControl {
             let cleanup = tauri::async_runtime::spawn_blocking(move || sessions_cmd::merged_worker_cleanup(&live, &id))
                 .await
                 .map_err(|e| format!("the worktree removal stopped before it finished: {}", e))?;
+            if let Some(cleanup) = &cleanup {
+                sessions_cmd::record_in_session(&self.app, &session_id, cleanup.event()).await;
+            }
             self.hub().refresh_work(&session_id);
             Ok(cleanup.and_then(|c| c.problem().map(str::to_string)))
         })

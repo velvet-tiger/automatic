@@ -55,7 +55,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::core::git_guard::{self, GitInstall, RepoConfig};
 use crate::core::git_ops::branches::{pick_merge_branch, single_config_value, MergeBranch, MergeHints, START_BRANCH_KEY};
@@ -1345,7 +1345,7 @@ fn has_local_branch(git: &WorktreeGit, branch: &str) -> Result<bool, String> {
 }
 
 /// What [`remove_session_worktree`] did with a session's worktree folder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorktreeRemoval {
     /// Removed. It had no uncommitted changes. Files git ignores, such as
@@ -1377,7 +1377,7 @@ pub enum WorktreeRemoval {
 }
 
 /// What [`remove_session_worktree`] did with a session's branch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BranchRemoval {
     /// Deleted. The main branch has all of its commits.

@@ -10,6 +10,7 @@ import {
   GitCommitHorizontal,
   GitMerge,
   Play,
+  Upload,
   Power,
   RefreshCw,
   ShieldCheck,
@@ -17,10 +18,11 @@ import {
   Workflow,
   type LucideIcon,
 } from "lucide-react";
-import { noticeLayout, type GitNoticeDetail, type NoticeEntry, type NoticeTopic } from "../../../lib/agentSessions";
+import { noticeLayout, type GitNoticeDetail, type NoticeEntry, type NoticeTopic, type SessionGitAction } from "../../../lib/agentSessions";
 
 const TOPIC_ICON: Record<NoticeTopic, LucideIcon> = {
   git: GitCommitHorizontal,
+  gitStopped: AlertCircle,
   worktree: FolderGit2,
   problem: AlertCircle,
   permission: ShieldCheck,
@@ -47,19 +49,45 @@ export function GitChip({ children, muted = false }: { children: ReactNode; mute
   );
 }
 
-const GIT_LABEL: Record<GitNoticeDetail["action"], string> = {
+const GIT_LABEL: Record<SessionGitAction, string> = {
   commit: "Committed",
   amend: "Amended",
   merge: "Merged",
+  push: "Pushed",
+};
+
+/** The label of a card for a git action that did not finish. */
+const GIT_STOPPED_LABEL: Record<SessionGitAction, string> = {
+  commit: "Not committed",
+  amend: "Not amended",
+  merge: "Not merged",
+  push: "Not pushed",
+};
+
+/** The icon of a git card, by action. */
+const GIT_ICON: Record<SessionGitAction, LucideIcon> = {
+  commit: GitCommitHorizontal,
+  amend: GitCommitHorizontal,
+  merge: GitMerge,
+  push: Upload,
 };
 
 /** What a git card says after its label: the branches as chips. */
 function GitBody({ git }: { git: GitNoticeDetail }) {
+  const branch = git.branch === null ? "this session's branch" : <GitChip>{git.branch}</GitChip>;
   if (git.action === "merge") {
     return (
       <>
-        {git.branch === null ? "this session's branch" : <GitChip>{git.branch}</GitChip>} into{" "}
-        {git.into === null ? "the main branch" : <GitChip>{git.into}</GitChip>}
+        {branch} into {git.into === null ? "the main branch" : <GitChip>{git.into}</GitChip>}
+      </>
+    );
+  }
+  if (git.action === "push") {
+    return git.into === null ? (
+      branch
+    ) : (
+      <>
+        {branch} to <GitChip>{git.into}</GitChip>
       </>
     );
   }
@@ -72,32 +100,58 @@ function GitBody({ git }: { git: GitNoticeDetail }) {
   );
 }
 
+/** The uppercase label of a card. */
+function cardLabel(entry: NoticeEntry): string {
+  switch (entry.topic) {
+    case "git":
+      return GIT_LABEL[entry.git.action];
+    case "gitStopped":
+      return GIT_STOPPED_LABEL[entry.action];
+    case "problem":
+      return "Error";
+    default:
+      return "Worktree";
+  }
+}
+
+/** The left edge and background of a card, then the colour of its label. */
+function cardTone(entry: NoticeEntry): { edge: string; label: string } {
+  switch (entry.topic) {
+    case "problem":
+      return { edge: "border-l-danger bg-danger/5", label: "text-danger" };
+    case "gitStopped":
+      return { edge: "border-l-warning bg-warning/5", label: "text-warning" };
+    case "git":
+      return { edge: "border-l-brand bg-bg-input", label: "text-brand" };
+    default:
+      return { edge: "border-l-border-strong bg-bg-input", label: "text-text-muted" };
+  }
+}
+
 /**
  * A card for a notice about the work or a problem: a coloured left edge,
- * an uppercase label and the details. Git notices show their branches
- * and hash as chips; the others show their text as written.
+ * an uppercase label and the details. Git notices show their branches,
+ * hash and note as chips and text; the others show their text as written.
  */
 function NoticeCard({ entry }: { entry: NoticeEntry }) {
-  const Icon = entry.topic === "git" && entry.git.action === "merge" ? GitMerge : TOPIC_ICON[entry.topic];
+  const Icon = entry.topic === "git" ? GIT_ICON[entry.git.action] : TOPIC_ICON[entry.topic];
   const problem = entry.topic === "problem";
-  const label = entry.topic === "git" ? GIT_LABEL[entry.git.action] : problem ? "Error" : "Worktree";
-  const edge = problem ? "border-l-danger bg-danger/5" : entry.topic === "git" ? "border-l-brand bg-bg-input" : "border-l-border-strong bg-bg-input";
+  const tone = cardTone(entry);
   return (
     <div
       role="note"
       aria-label={entry.topic === "git" ? entry.text : undefined}
-      className={`flex items-start gap-2.5 rounded-md border border-border-strong/40 border-l-[3px] ${edge} px-2.5 py-1.5 text-[12px]`}
+      className={`flex items-start gap-2.5 rounded-md border border-border-strong/40 border-l-[3px] ${tone.edge} px-2.5 py-1.5 text-[12px]`}
     >
-      <span
-        className={`shrink-0 flex items-center gap-1.5 pt-px text-[10px] uppercase tracking-wider select-none ${problem ? "text-danger" : entry.topic === "git" ? "text-brand" : "text-text-muted"}`}
-      >
+      <span className={`shrink-0 flex items-center gap-1.5 pt-px text-[10px] uppercase tracking-wider select-none ${tone.label}`}>
         <Icon size={12} />
-        {label}
+        {cardLabel(entry)}
       </span>
       {entry.topic === "git" ? (
         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 text-text-base" aria-hidden>
           <GitBody git={entry.git} />
-          <GitChip muted>{entry.git.hash}</GitChip>
+          {entry.git.hash !== null && <GitChip muted>{entry.git.hash}</GitChip>}
+          {entry.git.note !== null && <span className="basis-full text-text-muted">{entry.git.note}</span>}
         </span>
       ) : (
         <span className={`min-w-0 flex-1 whitespace-pre-wrap break-words ${problem ? "text-danger" : "text-text-base"}`}>{entry.text}</span>

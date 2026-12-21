@@ -12,7 +12,7 @@ function lastNotice(event: Parameters<typeof applyEvent>[1]): NoticeEntry {
 
 describe("noticeLayout", () => {
   it("draws results of the work and problems as cards, and changes to the session as dividers", () => {
-    const cards: NoticeTopic[] = ["git", "worktree", "problem"];
+    const cards: NoticeTopic[] = ["git", "gitStopped", "worktree", "problem"];
     const dividers: NoticeTopic[] = [
       "permission",
       "model",
@@ -50,6 +50,25 @@ describe("NoticeLine", () => {
     unmount();
     render(<NoticeLine entry={lastNotice({ type: "gitActed", action: "amend", branch: null, commit: "fedcba9876543210" })} />);
     expect(screen.getByRole("note", { name: "Changed the last commit · fedcba9" })).toHaveTextContent("AmendedChanged the last commitfedcba9");
+  });
+
+  it("shows a push with its remote and no hash, and a merge's note", () => {
+    const { unmount } = render(
+      <NoticeLine entry={lastNotice({ type: "gitActed", action: "push", branch: "session/x", into: "origin", commit: null })} />,
+    );
+    expect(screen.getByRole("note", { name: "Pushed session/x to origin" })).toHaveTextContent("Pushedsession/x to origin");
+    unmount();
+    render(
+      <NoticeLine
+        entry={lastNotice({ type: "gitActed", action: "merge", branch: "session/x", into: "main", commit: "c13f579a00000000", note: "Undo cannot reverse it." })}
+      />,
+    );
+    expect(screen.getByText("Undo cannot reverse it.")).toBeInTheDocument();
+  });
+
+  it("shows a git action that did not finish as a card with its result", () => {
+    render(<NoticeLine entry={lastNotice({ type: "gitStopped", action: "merge", reason: "nothingToDo", branch: "session/x", into: "main" })} />);
+    expect(screen.getByRole("note")).toHaveTextContent("Not mergedThe merge of session/x into main had nothing to bring in. Nothing changed.");
   });
 
   it("shows a problem as a card with its whole text", () => {

@@ -17,10 +17,11 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::agent_sessions::events::{SessionEvent, SessionGitAction};
+use crate::agent_sessions::events::{GitStopReason, SessionEvent, SessionGitAction};
 use crate::agent_sessions::transcript::SessionRecord;
 use crate::agent_sessions::trust::TrustStore;
 use crate::core::git_ops::write::integrate::{IntegrateAction, IntegrateOutcome, IntegratePreview};
+use crate::core::git_ops::write::network::PushOutcome;
 use crate::core::git_ops::write::{CancelFlag, WriteRepo};
 use crate::core::git_ops::branches::{Branches, MergeHints};
 use crate::core::git_ops::fingerprint::GitTrustScan;
@@ -223,8 +224,8 @@ pub fn session_merge_preview(
 #[derive(Debug)]
 pub struct SessionMerge {
     pub outcome: IntegrateOutcome,
-    /// The chat's record of the merge. `None` when nothing was merged.
-    pub event: Option<SessionEvent>,
+    /// The chat's record of the merge, or of why it did not finish.
+    pub event: SessionEvent,
 }
 
 /// Run "Merge to main" for the session in `checkout`, on exactly the
@@ -243,22 +244,70 @@ pub fn session_merge(
     let (target, main_repo) = resolve_merge(checkout, hints)?;
     let writer = main_repo.for_writes(|fingerprint| store.is_git_trusted(&target.folder, fingerprint), cancel)?;
     let outcome = merge_into_main(&prepare(writer)?, &target, branch_head, main_head)?;
-    let event = merged_event(&target.branch, &outcome);
+    let event = merge_event(&target.branch, &target.main, &outcome);
     Ok(SessionMerge { outcome, event })
 }
 
-/// The chat's record of merging the session's branch `branch`, or `None`
-/// when `outcome` merged nothing: it stopped on conflicts, found nothing to
-/// bring in, or moved no branch.
-pub fn merged_event(branch: &str, outcome: &IntegrateOutcome) -> Option<SessionEvent> {
+/// The chat's record of merging the session's branch `branch` into `main`:
+/// the merge when `outcome` finished, else why it did not, so the chat
+/// keeps the result the merge panel showed.
+pub fn merge_event(branch: &str, main: &str, outcome: &IntegrateOutcome) -> SessionEvent {
+    let stopped = |reason, conflicts| SessionEvent::GitStopped {
+        action: SessionGitAction::Merge,
+        reason,
+        branch: Some(branch.to_string()),
+        into: Some(main.to_string()),
+        conflicts,
+        error: None,
+    };
     match outcome {
-        IntegrateOutcome::Done { branch: into, after, .. } => Some(SessionEvent::GitActed {
+        IntegrateOutcome::Done { branch: into, after, not_undoable, .. } => SessionEvent::GitActed {
             action: SessionGitAction::Merge,
             branch: Some(branch.to_string()),
             into: Some(into.clone()),
-            commit: after.clone(),
+            commit: Some(after.clone()),
+            note: not_undoable.clone(),
+        },
+        IntegrateOutcome::Stopped { conflicts, .. } => stopped(GitStopReason::Conflicts, conflicts.len()),
+        IntegrateOutcome::UpToDate => stopped(GitStopReason::NothingToDo, 0),
+        IntegrateOutcome::Detached { .. } => stopped(GitStopReason::Detached, 0),
+    }
+}
+
+/// The chat's record of pushing the session's branch: the push, or the
+/// remote's refusal. `None` when nothing was tried, because the user must
+/// first choose a remote.
+pub fn pushed_event(outcome: &PushOutcome) -> Option<SessionEvent> {
+    match outcome {
+        PushOutcome::Pushed { remote, target, .. } => Some(SessionEvent::GitActed {
+            action: SessionGitAction::Push,
+            branch: Some(target.clone()),
+            into: Some(remote.clone()),
+            commit: None,
+            note: None,
         }),
-        IntegrateOutcome::Stopped { .. } | IntegrateOutcome::UpToDate | IntegrateOutcome::Detached { .. } => None,
+        PushOutcome::Rejected { remote, target, .. } => Some(SessionEvent::GitStopped {
+            action: SessionGitAction::Push,
+            reason: GitStopReason::Rejected,
+            branch: Some(target.clone()),
+            into: Some(remote.clone()),
+            conflicts: 0,
+            error: None,
+        }),
+        PushOutcome::ChooseRemote { .. } => None,
+    }
+}
+
+/// The chat's record of git action `action` failing with `error`, so the
+/// chat keeps the error the panel showed.
+pub fn failed_event(action: SessionGitAction, error: &str) -> SessionEvent {
+    SessionEvent::GitStopped {
+        action,
+        reason: GitStopReason::Failed,
+        branch: None,
+        into: None,
+        conflicts: 0,
+        error: Some(error.to_string()),
     }
 }
 
@@ -270,7 +319,8 @@ pub fn committed_event(branch: Option<String>, commit: &str, amend: bool) -> Ses
         action: if amend { SessionGitAction::Amend } else { SessionGitAction::Commit },
         branch,
         into: None,
-        commit: commit.to_string(),
+        commit: Some(commit.to_string()),
+        note: None,
     }
 }
 
@@ -787,12 +837,13 @@ mod tests {
         // The chat records which branch went into which, at the new head.
         assert_eq!(
             merged.event,
-            Some(SessionEvent::GitActed {
+            SessionEvent::GitActed {
                 action: SessionGitAction::Merge,
                 branch: Some(preview.branch.clone()),
                 into: Some(preview.current.clone()),
-                commit: after.clone(),
-            })
+                commit: Some(after.clone()),
+                note: None,
+            }
         );
     }
 
@@ -878,29 +929,43 @@ mod tests {
     #[test]
     fn only_a_finished_merge_is_recorded_in_the_chat() {
         use crate::core::git_ops::status::Operation;
-        let none = [
-            IntegrateOutcome::Stopped { operation: Operation::Merge, conflicts: vec!["a".into()] },
-            IntegrateOutcome::UpToDate,
-            IntegrateOutcome::Detached { operation: Operation::Merge },
+        // A merge that did not finish is recorded with its reason, so the
+        // chat keeps what the merge panel said.
+        let stopped = [
+            (IntegrateOutcome::Stopped { operation: Operation::Merge, conflicts: vec!["a".into(), "b".into()] }, GitStopReason::Conflicts, 2),
+            (IntegrateOutcome::UpToDate, GitStopReason::NothingToDo, 0),
+            (IntegrateOutcome::Detached { operation: Operation::Merge }, GitStopReason::Detached, 0),
         ];
-        for outcome in none {
-            assert_eq!(merged_event("session/x", &outcome), None, "{outcome:?}");
+        for (outcome, reason, conflicts) in stopped {
+            assert_eq!(
+                merge_event("session/x", "main", &outcome),
+                SessionEvent::GitStopped {
+                    action: SessionGitAction::Merge,
+                    reason,
+                    branch: Some("session/x".into()),
+                    into: Some("main".into()),
+                    conflicts,
+                    error: None,
+                },
+                "{outcome:?}"
+            );
         }
         let done = IntegrateOutcome::Done {
             operation: Operation::Merge,
             branch: "main".into(),
             before: "a1".into(),
             after: "b2".into(),
-            not_undoable: None,
+            not_undoable: Some("Undo cannot reverse it.".into()),
         };
         assert_eq!(
-            merged_event("session/x", &done),
-            Some(SessionEvent::GitActed {
+            merge_event("session/x", "main", &done),
+            SessionEvent::GitActed {
                 action: SessionGitAction::Merge,
                 branch: Some("session/x".into()),
                 into: Some("main".into()),
-                commit: "b2".into(),
-            })
+                commit: Some("b2".into()),
+                note: Some("Undo cannot reverse it.".into()),
+            }
         );
     }
 
@@ -908,11 +973,60 @@ mod tests {
     fn a_commit_is_recorded_as_a_commit_or_an_amend() {
         assert_eq!(
             committed_event(Some("session/x".into()), "c3", false),
-            SessionEvent::GitActed { action: SessionGitAction::Commit, branch: Some("session/x".into()), into: None, commit: "c3".into() }
+            SessionEvent::GitActed { action: SessionGitAction::Commit, branch: Some("session/x".into()), into: None, commit: Some("c3".into()), note: None }
         );
         assert_eq!(
             committed_event(None, "c4", true),
-            SessionEvent::GitActed { action: SessionGitAction::Amend, branch: None, into: None, commit: "c4".into() }
+            SessionEvent::GitActed { action: SessionGitAction::Amend, branch: None, into: None, commit: Some("c4".into()), note: None }
+        );
+    }
+
+    #[test]
+    fn a_push_is_recorded_as_pushed_or_refused_and_a_remote_choice_is_not() {
+        let pushed = PushOutcome::Pushed { remote: "origin".into(), target: "session/x".into(), set_upstream: true };
+        assert_eq!(
+            pushed_event(&pushed),
+            Some(SessionEvent::GitActed {
+                action: SessionGitAction::Push,
+                branch: Some("session/x".into()),
+                into: Some("origin".into()),
+                commit: None,
+                note: None,
+            })
+        );
+        let rejected = PushOutcome::Rejected {
+            remote: "origin".into(),
+            target: "session/x".into(),
+            expected: "e1".into(),
+            commits: vec![],
+            total: 1,
+        };
+        assert_eq!(
+            pushed_event(&rejected),
+            Some(SessionEvent::GitStopped {
+                action: SessionGitAction::Push,
+                reason: GitStopReason::Rejected,
+                branch: Some("session/x".into()),
+                into: Some("origin".into()),
+                conflicts: 0,
+                error: None,
+            })
+        );
+        assert_eq!(pushed_event(&PushOutcome::ChooseRemote { remotes: vec!["a".into(), "b".into()] }), None);
+    }
+
+    #[test]
+    fn a_failed_action_keeps_its_error() {
+        assert_eq!(
+            failed_event(SessionGitAction::Commit, "nothing staged"),
+            SessionEvent::GitStopped {
+                action: SessionGitAction::Commit,
+                reason: GitStopReason::Failed,
+                branch: None,
+                into: None,
+                conflicts: 0,
+                error: Some("nothing staged".into()),
+            }
         );
     }
 }

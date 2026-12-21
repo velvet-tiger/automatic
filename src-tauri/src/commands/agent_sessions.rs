@@ -1562,9 +1562,14 @@ pub async fn agent_session_set_archived(
     set_archived(&app, &sessions, &session_id, archived, from.source()).await?;
     hub.refresh_work(&session_id);
     let live = sessions.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || archive_cleanup(&live, &session_id, archived))
+    let id = session_id.clone();
+    let cleanup = tauri::async_runtime::spawn_blocking(move || archive_cleanup(&live, &id, archived))
         .await
-        .map_err(|e| format!("could not remove the worktree: {}", e))
+        .map_err(|e| format!("could not remove the worktree: {}", e))?;
+    if let Some(cleanup) = &cleanup {
+        record_in_session(&app, &session_id, cleanup.event()).await;
+    }
+    Ok(cleanup)
 }
 
 /// Where in the window the user archived or unarchived a session.
@@ -1601,6 +1606,17 @@ impl ArchiveCleanup {
     /// What went wrong while removing the worktree or branch, if anything.
     pub(crate) fn problem(&self) -> Option<&str> {
         self.removal.problem.as_deref()
+    }
+
+    /// The chat's record of this cleanup, so the chat keeps what happened
+    /// to the worktree and branch after the notice that said so is gone.
+    pub(crate) fn event(&self) -> SessionEvent {
+        SessionEvent::WorktreeCleanedUp {
+            branch_name: self.branch_name.clone(),
+            worktree: self.removal.worktree,
+            branch: self.removal.branch,
+            problem: self.removal.problem.clone(),
+        }
     }
 }
 
