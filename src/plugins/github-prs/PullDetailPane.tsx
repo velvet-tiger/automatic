@@ -32,6 +32,7 @@ import {
   reviewStepLabel,
   type PullScope,
 } from "./logic";
+import { applyPullDetail, markPullMerged } from "./inboxStore";
 import { openPull, usePullPage } from "./pullPageStore";
 import {
   mergePull,
@@ -79,7 +80,9 @@ const primary =
  * for a repository that belongs to a project. When GitHub reports
  * conflicts, Merge is turned off and, with agents on, Fix with agent starts
  * a session that merges the base branch, resolves the conflicts and pushes.
- * `onChanged` runs after a review or merge, so the list refreshes. With `scope`, Review with agent
+ * `onChanged` runs after a review or merge, so the list refreshes. Before
+ * that, the list's row takes the pull request's new state, and a merged
+ * one leaves the list at once. With `scope`, Review with agent
  * starts in a project in scope when the pull request is tagged with one.
  * While agents are on, the agent review and fix sessions of the pull request in
  * `sessions` show under the buttons, each with its state and an Open
@@ -143,6 +146,13 @@ export default function PullDetailPane({
     void openPull(login, repo, number, fingerprint);
   }, [login, repo, number, fingerprint]);
 
+  // The list's row follows each detail that loads, so a merge or review
+  // shows there without waiting for a list refresh. A merged or closed
+  // pull request leaves the list.
+  useEffect(() => {
+    if (detail) applyPullDetail(login, detail);
+  }, [login, detail]);
+
   /** Load the whole page again now, such as after a review or a merge. */
   const reload = () => void openPull(login, repo, number, fingerprint, true);
 
@@ -150,6 +160,11 @@ export default function PullDetailPane({
     setNotice(message);
     reload();
     onChanged();
+  };
+
+  const afterMerge = (message: string) => {
+    markPullMerged(login, repo, number);
+    afterChange(message);
   };
 
   if (error && !detail) {
@@ -190,7 +205,7 @@ export default function PullDetailPane({
           agentProject={agentsEnabled && open ? agentProject : null}
           fixer={fixer}
           fixProject={agentsEnabled && canFixWithAgent(detail) ? agentProject : null}
-          onMerged={afterChange}
+          onMerged={afterMerge}
           onStale={reload}
         />
         {agentsEnabled && author && (

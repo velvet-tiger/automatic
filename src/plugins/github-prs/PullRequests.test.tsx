@@ -490,6 +490,51 @@ describe("switching pull requests", () => {
     expect(screen.queryByRole("button", { name: "Confirm merge" })).not.toBeInTheDocument();
   });
 
+  it("drops a merged pull request from the list at once, though the search still lists it", async () => {
+    const MERGED_AT = "2026-12-21T01:00:00Z";
+    let merged = false;
+    let mergedLoads = 0;
+    // GitHub's search lags the merge, so it keeps listing #1 as open. Its
+    // answer arrives after the merged detail has loaded.
+    const lagging = deferred<Inbox>();
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: () =>
+        merged ? lagging.promise : inbox(summary(1, "First change"), summary(2, "Second change")),
+      // Only the first load after the merge answers, so the list alone
+      // must keep the lagging row out.
+      github_pull_detail: () => {
+        if (!merged) return detail(1, "First change");
+        mergedLoads += 1;
+        return mergedLoads === 1
+          ? { ...detail(1, "First change"), state: "MERGED", updatedAt: MERGED_AT }
+          : new Promise<never>(() => {});
+      },
+      github_pull_files: { files: [], truncated: false },
+      github_merge_pull: () => {
+        merged = true;
+        return { merged: true, message: "" };
+      },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByText("First change"));
+    fireEvent.click(await screen.findByRole("button", { name: "Merge" }));
+    const refreshes = inboxCalls();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm merge" }));
+
+    expect(await screen.findByText("Merged.")).toBeInTheDocument();
+    await waitFor(() => expect(inboxCalls()).toBeGreaterThan(refreshes));
+    await screen.findByText("Merged", { exact: true });
+    await act(async () =>
+      lagging.resolve(inbox({ ...summary(1, "First change"), updatedAt: MERGED_AT }, summary(2, "Second change"))),
+    );
+    await waitFor(() => expect(inboxState().loading).toBe(false));
+    expect(inboxState().inbox?.pulls.map((pull) => pull.title)).toEqual(["Second change"]);
+    // The pane still shows the merged pull request; only the heading names it.
+    expect(screen.getAllByText("First change")).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: "First change" })).toBeInTheDocument();
+  });
+
   it("hides Merge without write access", async () => {
     mockInvoke({
       github_status: SIGNED_IN,
