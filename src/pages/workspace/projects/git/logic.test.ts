@@ -12,6 +12,7 @@ import {
   filterSections,
   folderOf,
   groupByPrefix,
+  mergeableBranches,
   nearEnd,
   operationText,
   orderedGitTabs,
@@ -276,5 +277,23 @@ describe("tab order", () => {
 
   it("puts History first and Changes second when there are no changes", () => {
     expect(orderedGitTabs(0).map((t) => t.id)).toEqual(["history", "changes", "branches", "remotes", "stashes", "tags", "tools"]);
+  });
+});
+
+describe("mergeableBranches", () => {
+  const branch = (name: string) => ({ kind: "branch" as const, name, fullRef: `refs/heads/${name}`, head: false });
+  const remote = { kind: "remote" as const, name: "origin/feature", fullRef: "refs/remotes/origin/feature", head: false };
+  const tag = { kind: "tag" as const, name: "v1", fullRef: "refs/tags/v1", head: false };
+
+  it("offers the local branches at a commit, but not the current branch", () => {
+    expect(mergeableBranches([branch("main"), branch("feature"), branch("fix/x")], "main")).toEqual(["feature", "fix/x"]);
+  });
+
+  it("leaves out remote branches and tags, which the engine cannot merge", () => {
+    expect(mergeableBranches([remote, tag, branch("feature")], "main")).toEqual(["feature"]);
+  });
+
+  it("offers nothing when HEAD is detached", () => {
+    expect(mergeableBranches([branch("feature")], null)).toEqual([]);
   });
 });

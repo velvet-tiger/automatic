@@ -24,6 +24,7 @@ import {
   isSessionBranch,
   KIND_CLASS,
   KIND_LETTER,
+  mergeableBranches,
   nearEnd,
   refsSignature,
   refText,
@@ -35,7 +36,7 @@ import { Box, EmptyLine, ErrorLine, LoadingLine, Pill, SectionHead } from "./par
 import { errorText, readValue, useGitRead } from "./useGitRead";
 import { NewBranchForm, NewTagForm } from "./RefTabs";
 import { ActionButton } from "./writeParts";
-import { PickPanel } from "./OperationViews";
+import { IntegratePanel, PickPanel } from "./OperationViews";
 import { BranchFilterSelect } from "./BranchFilterSelect";
 
 /** The most commits one read asks for, as the engine caps a page. */
@@ -61,6 +62,15 @@ const DETAIL_KEY_STEP = 16;
 const DETAIL_WIDTH_KEY = "automatic.git.historyDetailWidth";
 
 type ViewMode = "tree" | "list";
+
+/** The form open under a commit's actions in the detail pane. */
+type DetailForm = { kind: "branch" | "tag" | "cherryPick" | "revert" } | { kind: "merge"; branch: string } | null;
+
+function sameForm(a: DetailForm, b: DetailForm): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.kind === "merge" || b.kind === "merge") return a.kind === "merge" && b.kind === "merge" && a.branch === b.branch;
+  return a.kind === b.kind;
+}
 
 /** The loaded history: every page so far. */
 interface History {
@@ -92,6 +102,7 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
   const [find, setFind] = useState<string | null>(null);
   const [history, setHistory] = useState<History>(EMPTY_HISTORY);
   const [selected, setSelected] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const request = useRef(0);
   const loadedCount = useRef(0);
   loadedCount.current = history.commits.length;
@@ -195,9 +206,11 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
             className="flex-1 min-w-0 bg-transparent text-[12px] text-text-base placeholder:text-text-muted focus:outline-none"
           />
         </label>
+        <ActionButton onClick={() => setCreating(!creating)}>New branch</ActionButton>
         <span className="flex-1" />
         <span className="text-[11px] text-text-muted">{countText(history, mode === "tree" && find !== null)}</span>
       </div>
+      {creating && <NewBranchForm branches={branches} start={null} onDone={() => setCreating(false)} />}
       {history.error !== null && <ErrorLine>Could not read the history: {history.error}</ErrorLine>}
       <div ref={pane.areaRef} className="flex flex-1 min-h-0">
         <Box className="min-h-0 min-w-0 flex-1 flex flex-col">
@@ -544,7 +557,10 @@ function DetailBody({
   const [subject, ...rest] = detail.message.split("\n");
   const body = rest.join("\n").trim();
   const [copied, setCopied] = useState(false);
-  const [form, setForm] = useState<"branch" | "tag" | "cherryPick" | "revert" | null>(null);
+  const [form, setForm] = useState<DetailForm>(null);
+  // A second click on the button that opened a form closes it.
+  const toggle = (next: Exclude<DetailForm, null>) => setForm(sameForm(form, next) ? null : next);
+  const merges = mergeableBranches(commits.find((c) => c.hash === detail.hash)?.refs ?? [], status.branch);
   useEffect(() => setForm(null), [detail.hash]);
   const copy = () => {
     void navigator.clipboard?.writeText(detail.hash).then(() => setCopied(true));
@@ -579,14 +595,19 @@ function DetailBody({
           {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
           {copied ? "Copied" : "Copy hash"}
         </button>
-        <ActionButton onClick={() => setForm(form === "branch" ? null : "branch")}>New branch here</ActionButton>
-        <ActionButton onClick={() => setForm(form === "tag" ? null : "tag")}>Tag…</ActionButton>
-        <ActionButton onClick={() => setForm(form === "cherryPick" ? null : "cherryPick")}>Cherry-pick</ActionButton>
-        <ActionButton onClick={() => setForm(form === "revert" ? null : "revert")}>Revert</ActionButton>
+        <ActionButton onClick={() => toggle({ kind: "branch" })}>New branch here</ActionButton>
+        <ActionButton onClick={() => toggle({ kind: "tag" })}>Tag…</ActionButton>
+        <ActionButton onClick={() => toggle({ kind: "cherryPick" })}>Cherry-pick</ActionButton>
+        <ActionButton onClick={() => toggle({ kind: "revert" })}>Revert</ActionButton>
+        {merges.map((branch) => (
+          <ActionButton key={branch} onClick={() => toggle({ kind: "merge", branch })}>
+            Merge {branch} into {status.branch}
+          </ActionButton>
+        ))}
       </div>
-      {(form === "cherryPick" || form === "revert") && (
+      {(form?.kind === "cherryPick" || form?.kind === "revert") && (
         <PickPanel
-          action={form}
+          action={form.kind}
           hash={detail.hash}
           subject={subject}
           parents={detail.parents}
@@ -596,8 +617,9 @@ function DetailBody({
           onDone={() => setForm(null)}
         />
       )}
-      {form === "branch" && <NewBranchForm branches={null} start={detail.hash} onDone={() => setForm(null)} />}
-      {form === "tag" && <NewTagForm target={detail.hash} onDone={() => setForm(null)} />}
+      {form?.kind === "branch" && <NewBranchForm branches={null} start={detail.hash} onDone={() => setForm(null)} />}
+      {form?.kind === "tag" && <NewTagForm target={detail.hash} onDone={() => setForm(null)} />}
+      {form?.kind === "merge" && <IntegratePanel key={form.branch} projectKey={projectKey} action="merge" branch={form.branch} onDone={() => setForm(null)} />}
       <SectionHead label="Files" note={detail.files.length} />
       {detail.files.length === 0 ? (
         <EmptyLine>No files changed.</EmptyLine>
