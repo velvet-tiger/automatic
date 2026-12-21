@@ -222,6 +222,7 @@ fn apply_to_plans(
         let defaults = match kind {
             crate::agent_sessions::AgentKind::Codex => plan_homes::mirror_codex_plan(plan),
             crate::agent_sessions::AgentKind::Claude => plan_homes::link_claude_plan(plan),
+            crate::agent_sessions::AgentKind::Cursor => Err("Cursor has only its Default plan.".to_string()),
         };
         if let Err(e) = defaults {
             result.error = Some(match result.error.take() {
@@ -263,10 +264,12 @@ fn plan_drift(agent: &dyn agent::Agent, agent_id: &str, desired: &Map<String, Va
         let default_home = match kind {
             crate::agent_sessions::AgentKind::Codex => plan_homes::codex_default_home(),
             crate::agent_sessions::AgentKind::Claude => crate::core::claude_config_dir(),
+            crate::agent_sessions::AgentKind::Cursor => Err("Cursor has only its Default plan.".to_string()),
         };
         match (kind, default_home) {
             (crate::agent_sessions::AgentKind::Codex, Ok(default)) => problems.extend(plan_homes::codex_mirror_drift(&default, &home)),
             (crate::agent_sessions::AgentKind::Claude, Ok(default)) => problems.extend(plan_homes::claude_defaults_drift(&default, &home)),
+            (crate::agent_sessions::AgentKind::Cursor, Ok(_)) => {}
             (_, Err(e)) => problems.push(e),
         }
         if !problems.is_empty() {
