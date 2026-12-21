@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { agentSetup } from "../test/agentSetup";
 import {
+  defaultModeFor,
+  holdsMessage,
+  modeFor,
+  modesFor,
+  queueMessage,
+  queuedToSend,
+  usageSupportFor,
   agentChoices,
   agentChoicesIn,
   knownPlan,
@@ -790,7 +797,7 @@ describe("model choice", () => {
 
 describe("permission modes", () => {
   it("labels every mode and colours the risky ones", () => {
-    expect(PERMISSION_MODES.map(modeLabel)).toEqual(["Ask", "Accept edits", "Auto", "Plan", "Allow all"]);
+    expect(PERMISSION_MODES.map(modeLabel)).toEqual(["Ask", "Accept edits", "Auto", "Plan", "Read only", "Allow all"]);
     expect(modeToneClass("auto")).toBe("text-warning");
     expect(modeToneClass("allowAll")).toBe("text-danger");
     expect(modeToneClass("ask")).toBe("");
@@ -1355,6 +1362,7 @@ describe("new session defaults", () => {
     agent: "codex",
     claude: { model: "opus", effort: "high" },
     codex: { model: "gpt", effort: null },
+    cursor: { model: null, effort: null },
     permission_mode: "plan",
     worktree: true,
   };
@@ -1816,9 +1824,13 @@ describe("plans", () => {
 
   it("lists plans from settings without running the CLIs", () => {
     const settings = {
-      agent_clis: { claude: { plans: [{ id: WORK, label: "Work", home: "/h" }, { id: 7 }] }, codex: { enabled: false } },
+      agent_clis: {
+        claude: { plans: [{ id: WORK, label: "Work", home: "/h" }, { id: 7 }] },
+        codex: { enabled: false },
+        cursor: { enabled: false },
+      },
     };
-    expect(agentChoicesIn(settings, { claude: "Claude Code", codex: "Codex" })).toEqual([
+    expect(agentChoicesIn(settings, { claude: "Claude Code", codex: "Codex", cursor: "Cursor" })).toEqual([
       { agent: "claude", plan: null, label: "Claude Code · Default" },
       { agent: "claude", plan: WORK, label: "Claude Code · Work" },
     ]);
@@ -1837,5 +1849,49 @@ describe("plans", () => {
     expect(view.agentPlan).toBe(WORK);
     const old = applyEvent(EMPTY_SESSION, { type: "agentChanged", agent: "codex", model: null, effort: null });
     expect(old.agentPlan).toBeNull();
+  });
+});
+
+describe("Cursor", () => {
+  it("offers Cursor's own modes and starts it in Accept edits", () => {
+    expect(modesFor("cursor")).toEqual(["acceptEdits", "plan", "readOnly", "allowAll"]);
+    for (const agent of ["claude", "codex"] as const) {
+      expect(modesFor(agent)).not.toContain("readOnly");
+      expect(defaultModeFor(agent)).toBe("ask");
+    }
+    expect(defaultModeFor("cursor")).toBe("acceptEdits");
+    expect(modeFor("cursor", "ask")).toBe("acceptEdits");
+    expect(modeFor("cursor", "plan")).toBe("plan");
+    expect(modeFor("claude", "readOnly")).toBe("ask");
+  });
+
+  it("holds a message sent mid-turn only for an agent that would stop the turn for it", () => {
+    expect(holdsMessage("cursor", true)).toBe(true);
+    expect(holdsMessage("cursor", false)).toBe(false);
+    expect(holdsMessage("claude", true)).toBe(false);
+    expect(holdsMessage("codex", true)).toBe(false);
+  });
+
+  it("joins held messages into one and sends it once a turn can start", () => {
+    const first = queueMessage(null, "one", ["/a"]);
+    const both = queueMessage(first, "two", ["/a", "/b"]);
+    expect(both).toEqual({ text: "one\n\ntwo", attachments: ["/a", "/b"] });
+    expect(queueMessage(first, "", ["/c"])).toEqual({ text: "one", attachments: ["/a", "/c"] });
+    expect(queuedToSend(both, false)).toBeNull();
+    expect(queuedToSend(both, true)).toBe(both);
+    expect(queuedToSend(null, true)).toBeNull();
+  });
+
+  it("says Cursor reports no usage and cannot compact", () => {
+    expect(usageSupportFor("cursor")).toEqual({ label: "Cursor", reportsUsage: false, compacts: false });
+    expect(usageSupportFor("claude").compacts).toBe(true);
+    expect(compactInstructionsRefusal("cursor", "/compact")).toBe("Cursor cannot compact the conversation.");
+    expect(compactInstructionsRefusal("cursor", "/compact keep the plan")).toBe("Cursor cannot compact the conversation.");
+    expect(compactInstructionsRefusal("claude", "/compact")).toBeNull();
+  });
+
+  it("notes each action Allow all allowed in the transcript", () => {
+    const view = applyEvent(EMPTY_SESSION, { type: "permissionAutoAllowed", title: "ls -a", detail: "ls -a" });
+    expect(view.entries).toEqual([{ kind: "notice", tone: "info", text: "Allowed without asking (Allow all): ls -a" }]);
   });
 });

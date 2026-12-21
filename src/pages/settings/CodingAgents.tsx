@@ -8,6 +8,7 @@ import {
   addAgentPlan,
   agentAccount,
   announceAgentClis,
+  HAS_PLANS,
   listAgents,
   MAX_PLAN_LABEL,
   planChoiceLabel,
@@ -26,7 +27,12 @@ function entryKey(setup: { agent: AgentId; plan: string | null }): string {
   return `${setup.agent}:${setup.plan ?? ""}`;
 }
 
-/** A Codex account read, by state. Claude Code's comes with its setup. */
+/** Whether `agent`'s account is read when its page opens, rather than coming with its setup. */
+function readsAccountOnRequest(agent: AgentId): boolean {
+  return agent === "codex" || agent === "cursor";
+}
+
+/** A Codex or Cursor account read, by state. Claude Code's comes with its setup. */
 type AccountRead =
   | { status: "loading" }
   | { status: "done"; account: AgentAccount | null }
@@ -113,9 +119,12 @@ export default function SettingsCodingAgents() {
   const shownKey = shown ? entryKey(shown) : null;
   const codexAccount = shownKey !== null ? (codexAccounts[shownKey] ?? null) : null;
 
-  // Codex names its account only through its app-server, which takes about a
-  // second, so it is read when a Codex plan is open and signed in.
-  const wantsCodexAccount = shown?.agent === "codex" && (shown.state === "ready" || shown.state === "apiKey");
+  // Codex and Cursor name their accounts only on request (Codex through its
+  // app-server, Cursor through `cursor-agent about`), each taking about a
+  // second, so the account is read when such an agent is open and signed in.
+  const wantsCodexAccount =
+    shown !== null && readsAccountOnRequest(shown.agent) && (shown.state === "ready" || shown.state === "apiKey");
+  const shownAgent = shown?.agent ?? null;
   const shownPlan = shown?.plan ?? null;
   useEffect(() => {
     if (!wantsCodexAccount || shownKey === null || codexAccount !== null) return;
@@ -124,10 +133,11 @@ export default function SettingsCodingAgents() {
       if (request === accountRequest.current) setCodexAccounts((all) => ({ ...all, [shownKey]: read }));
     };
     land({ status: "loading" });
-    agentAccount("codex", shownPlan)
+    if (shownAgent === null) return;
+    agentAccount(shownAgent, shownPlan)
       .then((account) => land({ status: "done", account }))
       .catch((e: unknown) => land({ status: "failed", error: String(e) }));
-  }, [wantsCodexAccount, shownKey, shownPlan, codexAccount]);
+  }, [wantsCodexAccount, shownKey, shownAgent, shownPlan, codexAccount]);
   // A read still running when the page closes has nowhere to go.
   useEffect(
     () => () => {
@@ -250,7 +260,7 @@ export default function SettingsCodingAgents() {
           <ul aria-label="Coding agents" className="border-r border-border-strong/40">
             {agents.map((setup, index) => {
               const read = codexAccounts[entryKey(setup)];
-              const account = setup.agent === "codex" ? (read?.status === "done" ? read.account : null) : setup.account;
+              const account = readsAccountOnRequest(setup.agent) ? (read?.status === "done" ? read.account : null) : setup.account;
               const row =
                 setup.plan === null ? (
                   <AgentRow
@@ -271,8 +281,9 @@ export default function SettingsCodingAgents() {
                     onSelect={() => setSelected(entryKey(setup))}
                   />
                 );
-              // Each agent's rows end with its Add plan row.
-              const last = agents[index + 1]?.agent !== setup.agent;
+              // Each agent's rows end with its Add plan row, unless it can
+              // be signed in to one account only (Cursor).
+              const last = agents[index + 1]?.agent !== setup.agent && HAS_PLANS[setup.agent];
               return last ? [row, <AddPlanRow key={`${setup.agent}:add`} setup={setup} onAdd={addPlan} />] : [row];
             })}
           </ul>
@@ -281,7 +292,7 @@ export default function SettingsCodingAgents() {
               key={entryKey(shown)}
               setup={shown}
               title={planChoiceLabel(shown, agents)}
-              account={shown.agent === "codex" ? codexAccount : { status: "done", account: shown.account }}
+              account={readsAccountOnRequest(shown.agent) ? codexAccount : { status: "done", account: shown.account }}
               running={running}
               runError={runError}
               checking={checking}

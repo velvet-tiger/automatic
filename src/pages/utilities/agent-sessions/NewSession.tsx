@@ -19,6 +19,7 @@ import {
   saveEffort,
   saveDraft,
   saveMode,
+  modeFor,
   saveModel,
   savedDraft,
   savedMode,
@@ -353,7 +354,8 @@ export default function NewSession({
     choice.model,
   );
 
-  const mode = modes[chosenProject] ?? savedMode(chosenProject, fallbacks);
+  // A mode the agent does not offer, such as Ask for Cursor, starts in the agent's own default.
+  const mode = modeFor(agent, modes[chosenProject] ?? savedMode(chosenProject, fallbacks));
   const pickMode = (next: PermissionMode) => {
     setModes((m) => ({ ...m, [chosenProject]: next }));
     keepPick();
@@ -690,7 +692,7 @@ export default function NewSession({
                 )}
               </div>
               <div className="ml-auto flex items-center min-w-0">
-                <ModeSelect value={mode} onChange={pickMode} disabled={locked} />
+                <ModeSelect value={mode} onChange={pickMode} disabled={locked} agent={agent} />
               </div>
             </div>
           </div>

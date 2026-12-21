@@ -1,6 +1,6 @@
 /**
- * Agent sessions: run the user's installed Claude Code or Codex CLI inside
- * Automatic. Mirrors `src-tauri/src/agent_sessions/events.rs` and the
+ * Agent sessions: run the user's installed Claude Code, Codex or Cursor CLI
+ * inside Automatic. Mirrors `src-tauri/src/agent_sessions/events.rs` and the
  * commands in `src-tauri/src/commands/agent_sessions.rs`.
  *
  * Shown only when the user ticks Settings > Workspace > Enable agents
@@ -43,13 +43,76 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "backgroundTasksChanged",
 ]);
 
-export type AgentId = "claude" | "codex";
+export type AgentId = "claude" | "codex" | "cursor";
 
 /**
  * Whether each agent takes a message while a turn runs. The message joins
  * the running turn. The backend refuses one the agent cannot take yet.
+ * Cursor stops the running turn for a new message instead, so the GUI
+ * holds a message sent mid-turn until the turn ends, unless the user
+ * sends it now (see {@link QueuedMessage}).
  */
-export const STEERS_MID_TURN: Record<AgentId, boolean> = { claude: true, codex: true };
+export const STEERS_MID_TURN: Record<AgentId, boolean> = { claude: true, codex: true, cursor: false };
+
+/**
+ * A message the user sent while a turn ran, to an agent that does not take
+ * one mid-turn. The GUI sends it when the turn ends, or at once when the
+ * user chooses Send now, which stops the turn.
+ */
+export interface QueuedMessage {
+  text: string;
+  /** Absolute paths of the attached files. */
+  attachments: string[];
+}
+
+/** Whether a message sent now waits for the turn to end, rather than going to the agent. */
+export function holdsMessage(agent: AgentId, turnRunning: boolean): boolean {
+  return turnRunning && !STEERS_MID_TURN[agent];
+}
+
+/**
+ * `queued` with another message added: the texts joined by a blank line and
+ * the attachments combined, so one message goes when the turn ends.
+ */
+export function queueMessage(queued: QueuedMessage | null, text: string, attachments: readonly string[]): QueuedMessage {
+  if (queued === null) return { text, attachments: [...attachments] };
+  const joined = [queued.text, text].filter((t) => t !== "").join("\n\n");
+  const files = [...queued.attachments, ...attachments.filter((a) => !queued.attachments.includes(a))];
+  return { text: joined, attachments: files };
+}
+
+/** The held message to send now: one is held and the session can start a turn. */
+export function queuedToSend(queued: QueuedMessage | null, canStartTurn: boolean): QueuedMessage | null {
+  return canStartTurn ? queued : null;
+}
+
+/** Whether each agent can compact its conversation. */
+export const COMPACTS: Record<AgentId, boolean> = { claude: true, codex: true, cursor: false };
+
+/** Whether each agent reports plan limits and context use. */
+export const REPORTS_USAGE: Record<AgentId, boolean> = { claude: true, codex: true, cursor: false };
+
+/**
+ * What an agent reports about usage, for the Usage panel. Cursor reports no
+ * plan limits and no context use, and cannot compact.
+ */
+export interface UsageSupport {
+  /** The agent's name, for the note that it reports no usage. */
+  label: string;
+  reportsUsage: boolean;
+  compacts: boolean;
+}
+
+/** An agent that reports usage and compacts, as Claude Code and Codex do. */
+export const FULL_USAGE_SUPPORT: UsageSupport = { label: "The agent", reportsUsage: true, compacts: true };
+
+/** What `agent` reports about usage. */
+export function usageSupportFor(agent: AgentId): UsageSupport {
+  return { label: providerLabel(agent), reportsUsage: REPORTS_USAGE[agent], compacts: COMPACTS[agent] };
+}
+
+/** Whether each agent can be signed in to more than one plan. Mirrors `AgentKind::has_plans`. */
+export const HAS_PLANS: Record<AgentId, boolean> = { claude: true, codex: true, cursor: false };
 
 /** Mirrors `SetupState` in `agent_sessions/setup.rs`. */
 export type SetupState =
@@ -103,7 +166,7 @@ export interface AgentSetup {
   actions: AgentAction[];
   /** Why there are no actions when the state would have some. */
   actionsProblem: string | null;
-  /** Claude Code's account. Always null for Codex: see {@link agentAccount}. */
+  /** Claude Code's account. Always null for Codex and Cursor: see {@link agentAccount}. */
   account: AgentAccount | null;
   /** The plan checked, by id. Null for the Default plan. */
   plan: string | null;
@@ -232,11 +295,32 @@ export type CompactTrigger = "manual" | "auto";
  * How much the agent asks before it acts. Mirrors `PermissionMode` in
  * `agent_sessions/mode.rs`, which maps each mode onto the CLI's own setting.
  */
-export type PermissionMode = "ask" | "acceptEdits" | "auto" | "plan" | "allowAll";
+export type PermissionMode = "ask" | "acceptEdits" | "auto" | "plan" | "readOnly" | "allowAll";
 
-export const PERMISSION_MODES: readonly PermissionMode[] = ["ask", "acceptEdits", "auto", "plan", "allowAll"];
+export const PERMISSION_MODES: readonly PermissionMode[] = ["ask", "acceptEdits", "auto", "plan", "readOnly", "allowAll"];
 
 export const DEFAULT_MODE: PermissionMode = "ask";
+
+/**
+ * The modes `agent` offers, in menu order. Mirrors `PermissionMode::offered_by`.
+ * Cursor cannot ask before every edit, so it has no Ask or Auto. Read only
+ * is Cursor's own `ask` mode.
+ */
+export function modesFor(agent: AgentId): readonly PermissionMode[] {
+  return agent === "cursor"
+    ? ["acceptEdits", "plan", "readOnly", "allowAll"]
+    : ["ask", "acceptEdits", "auto", "plan", "allowAll"];
+}
+
+/** The mode a new session of `agent` starts in when none is chosen. Mirrors `PermissionMode::default_for`. */
+export function defaultModeFor(agent: AgentId): PermissionMode {
+  return agent === "cursor" ? "acceptEdits" : DEFAULT_MODE;
+}
+
+/** `mode` when `agent` offers it, else that agent's default mode. */
+export function modeFor(agent: AgentId, mode: PermissionMode): PermissionMode {
+  return modesFor(agent).includes(mode) ? mode : defaultModeFor(agent);
+}
 
 /** The name the GUI shows for each mode. */
 export function modeLabel(mode: PermissionMode): string {
@@ -249,6 +333,8 @@ export function modeLabel(mode: PermissionMode): string {
       return "Auto";
     case "plan":
       return "Plan";
+    case "readOnly":
+      return "Read only";
     case "allowAll":
       return "Allow all";
   }
@@ -624,6 +710,9 @@ export type SessionEvent =
   | { type: "questionAnswered"; requestId: string; questions: AnsweredQuestion[]; skipped: boolean }
   /** A permission request or question was answered or withdrawn. */
   | { type: "permissionResolved"; requestId: string }
+  /** Automatic allowed an action itself, because the session runs in Allow
+   * all and the agent still asked. Shown in the transcript. */
+  | { type: "permissionAutoAllowed"; title: string; detail: string }
   /** The mode changed. `nextTurn`: it applies from the next message. */
   | { type: "modeChanged"; mode: PermissionMode; nextTurn: boolean }
   /** The model or effort changed. Both fields hold the whole choice after
@@ -1454,6 +1543,8 @@ export function providerLabel(agent: AgentId): string {
       return "Claude";
     case "codex":
       return "Codex";
+    case "cursor":
+      return "Cursor";
   }
 }
 
@@ -1688,7 +1779,7 @@ export function lastPickLayer(project: string): StartLayer {
 // ── New session defaults ─────────────────────────────────────────────────────
 
 /** The agents a session can run, in picker order. */
-export const AGENT_IDS: readonly AgentId[] = ["claude", "codex"];
+export const AGENT_IDS: readonly AgentId[] = ["claude", "codex", "cursor"];
 
 /**
  * What a new chat starts with. Mirrors `SessionDefaults` in
@@ -1702,7 +1793,10 @@ export interface SessionDefaults {
   plan?: string | null;
   claude: ModelChoice;
   codex: ModelChoice;
-  /** Never "allowAll": the user confirms that for each session. */
+  /** Cursor's model. Its ids carry the effort, so `effort` stays null. */
+  cursor: ModelChoice;
+  /** Never "allowAll": the user confirms that for each session. A mode the
+   * chosen agent does not offer starts in that agent's default instead. */
   permission_mode: PermissionMode;
   /** True to start in a new git worktree instead of the project folder. */
   worktree: boolean;
@@ -1713,6 +1807,7 @@ export const FALLBACK_SESSION_DEFAULTS: SessionDefaults = {
   agent: "claude",
   claude: DEFAULT_CHOICE,
   codex: DEFAULT_CHOICE,
+  cursor: DEFAULT_CHOICE,
   permission_mode: DEFAULT_MODE,
   worktree: false,
 };
@@ -1728,6 +1823,7 @@ export interface StartLayer {
   plan?: string | null;
   claude?: Partial<ModelChoice>;
   codex?: Partial<ModelChoice>;
+  cursor?: Partial<ModelChoice>;
   permission_mode?: PermissionMode;
   worktree?: boolean;
 }
@@ -1763,6 +1859,7 @@ export function resolveStart(layers: readonly StartLayer[]): SessionDefaults {
     ...(agentLayer?.plan ? { plan: agentLayer.plan } : {}),
     claude: choice("claude"),
     codex: choice("codex"),
+    cursor: choice("cursor"),
     permission_mode: first(
       (layer) => (layer.permission_mode === "allowAll" ? undefined : layer.permission_mode),
       FALLBACK_SESSION_DEFAULTS.permission_mode,
@@ -1780,13 +1877,15 @@ export function parseSessionDefaults(raw: unknown): SessionDefaults {
   const record = isRecord(raw) ? raw : {};
   const agent = AGENT_IDS.find((a) => a === record.agent) ?? FALLBACK_SESSION_DEFAULTS.agent;
   const mode =
-    PERMISSION_MODES.find((m) => m === record.permission_mode && m !== "allowAll") ??
+    // Read only is Cursor's alone, so it is never a default for every agent.
+    PERMISSION_MODES.find((m) => m === record.permission_mode && m !== "allowAll" && m !== "readOnly") ??
     FALLBACK_SESSION_DEFAULTS.permission_mode;
   return {
     agent,
     ...(typeof record.plan === "string" && /^[0-9a-f]{32}$/.test(record.plan) ? { plan: record.plan } : {}),
     claude: parseChoice(record.claude),
     codex: parseChoice(record.codex),
+    cursor: parseChoice(record.cursor),
     permission_mode: mode,
     worktree: record.worktree === true,
   };
@@ -2116,7 +2215,11 @@ export function isCompactCommand(text: string, attachmentCount: number): boolean
  * has no such option and would read the text as a prompt.
  */
 export function compactInstructionsRefusal(agent: AgentId, text: string): string | null {
-  if (agent !== "codex" || !text.trim().startsWith(`${COMPACT_COMMAND} `)) return null;
+  const trimmed = text.trim();
+  if (agent === "cursor" && (trimmed === COMPACT_COMMAND || trimmed.startsWith(`${COMPACT_COMMAND} `))) {
+    return "Cursor cannot compact the conversation.";
+  }
+  if (agent !== "codex" || !trimmed.startsWith(`${COMPACT_COMMAND} `)) return null;
   return "Codex cannot take instructions for a compaction. Send /compact on its own.";
 }
 
@@ -2707,6 +2810,8 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       };
     case "retryCancelled":
       return { ...view, entries: [...view.entries, { kind: "notice", tone: "info", text: "Retry cancelled." }] };
+    case "permissionAutoAllowed":
+      return { ...view, entries: [...view.entries, autoAllowedNotice(event.title)] };
     case "authRequired":
       return { ...view, entries: [...view.entries, { kind: "notice", tone: "error", text: event.hint }] };
     case "error":
@@ -3165,6 +3270,11 @@ function appendText(entries: TranscriptEntry[], kind: "assistant" | "thought", t
     return [...entries.slice(0, -1), { kind, text: last.text + text }];
   }
   return [...entries, { kind, text }];
+}
+
+/** The transcript line for an action Automatic allowed under Allow all. */
+export function autoAllowedNotice(title: string): TranscriptEntry {
+  return { kind: "notice", tone: "info", text: `Allowed without asking (Allow all): ${title}` };
 }
 
 function modeNotice(mode: PermissionMode, nextTurn: boolean): TranscriptEntry {

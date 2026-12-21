@@ -34,7 +34,8 @@ import MayMessagePicker from "./MayMessagePicker";
 import ScopePicker from "./ScopePicker";
 
 /** The modes an orchestrator's sessions may start in. Allow all is never offered. */
-const WORKER_MODES = PERMISSION_MODES.filter((m) => m !== "allowAll").map((m) => ({ value: m, label: modeLabel(m) }));
+// Orchestrator workers run Claude Code, which has no Read only mode.
+const WORKER_MODES = PERMISSION_MODES.filter((m) => m !== "allowAll" && m !== "readOnly").map((m) => ({ value: m, label: modeLabel(m) }));
 
 /** The units the schedule picker offers. */
 const SCHEDULE_UNITS: { value: ScheduleUnit; label: string }[] = [

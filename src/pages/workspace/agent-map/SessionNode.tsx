@@ -34,7 +34,15 @@ export function activateOnKey(event: KeyboardEvent, act: () => void): void {
 function glyph(session: MapSession): string {
   if (session.activity === "ended") return "✓";
   if (session.reviews !== null) return "R";
-  return session.agent === "codex" ? "X" : "C";
+  switch (session.agent) {
+    case "codex":
+      return "X";
+    // "C" is Claude's, so Cursor shows two letters.
+    case "cursor":
+      return "Cu";
+    default:
+      return "C";
+  }
 }
 
 /**

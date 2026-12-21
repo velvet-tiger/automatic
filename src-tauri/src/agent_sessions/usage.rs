@@ -16,6 +16,9 @@
 //!   the last turn's tokens and the model's context window. Codex does not
 //!   say what fills the context, so its parts are the last turn's cached
 //!   input, new input and output.
+//! - Cursor (`cursor-agent acp`) reports no plan limits and no context use,
+//!   so its sessions send no usage events. The GUI says so instead of
+//!   waiting for a reading.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
