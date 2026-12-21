@@ -50,7 +50,7 @@ export function SessionGitActions({
   const mergeRead = useSessionMergePreview(git, known);
   const merge = known ? readValue(mergeRead) : null;
   const mergeBlock = known
-    ? mergeBlockText(merge?.preview ?? null, mergeRead.status === "failed" ? mergeRead.error : null)
+    ? mergeBlockText(merge?.preview ?? null, mergeRead.status === "failed" ? mergeRead.error : null, git.askMerge !== null)
     : onMainBlock(branch, git.mainBranch);
   const main = merge?.preview.current ?? git.mainBranch ?? "main";
   const blocks = railGitBlocks({ trusted: git.trust?.trusted ?? null, running: write.running, status, mergeBlock });
@@ -59,6 +59,13 @@ export function SessionGitActions({
     setOpen(null);
     git.askCommit?.();
   };
+  const askMerge =
+    git.askMerge === null
+      ? undefined
+      : (note: string | null) => {
+          setOpen(null);
+          git.askMerge?.(note);
+        };
   const toggle = (panel: "commit" | "merge") => setOpen((current) => (current === panel ? null : panel));
   const push = () => {
     if (status === null) return;
@@ -87,8 +94,8 @@ export function SessionGitActions({
         {extra}
       </Actions>
       <div className="px-2 space-y-1.5">
-        {open === "commit" && <SessionCommitBox origin={origin} onDone={() => setOpen(null)} />}
-        {open === "merge" && <SessionMergePanel origin={origin} onDone={() => setOpen(null)} />}
+        {open === "commit" && <SessionCommitBox origin={origin} onAsk={git.askCommit === null ? undefined : ask} onDone={() => setOpen(null)} />}
+        {open === "merge" && <SessionMergePanel origin={origin} onAsk={askMerge} onDone={() => setOpen(null)} />}
         <PushPanel projectKey={git.projectKey} session={git.sessionId} className="" />
         <SessionGitResult origin={origin} />
       </div>

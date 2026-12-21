@@ -85,9 +85,9 @@ import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
 import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { useNextStep } from "./NextStepBar";
-import { commitRequest, directGitApplies, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
+import { commitRequest, directGitApplies, mergeRequest, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
 import { renderSessionCodeBlock } from "./git/GitTaskCard";
-import { keepFirstGitTask } from "./git/sessionGitLogic";
+import { keepFirstGitTask, withNote } from "./git/sessionGitLogic";
 import { SessionGitProvider } from "./git/SessionGit";
 import { usePlugin } from "../../../plugins/usePlugin";
 import { requestOpenPull } from "../../../plugins/github-prs/openPull";
@@ -435,6 +435,13 @@ export default function SessionPanel({
   };
   const askCommit = useMemo(
     () => (lastStep !== null && canSend ? () => sendRequest.current(commitRequest(lastStep).message) : null),
+    [lastStep, canSend],
+  );
+  const askMerge = useMemo(
+    () =>
+      lastStep !== null && canSend
+        ? (note: string | null) => sendRequest.current(withNote(mergeRequest(lastStep).message, note))
+        : null,
     [lastStep, canSend],
   );
 
@@ -838,6 +845,7 @@ export default function SessionPanel({
         mainBranch={mainBranch}
         openGitArea={onOpenGitArea}
         askCommit={askCommit}
+        askMerge={askMerge}
         onChanged={gitChanged}
       >
         {panel}

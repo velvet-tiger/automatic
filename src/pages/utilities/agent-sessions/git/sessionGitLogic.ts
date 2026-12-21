@@ -123,12 +123,20 @@ export function onMainBlock(branch: string | null, main: string | null): string 
  * Why "Merge to main" cannot run, read from its preview: `previewError`
  * when it could not be read (such as a session on main itself), nothing
  * to merge, or the preview's own reason. Null when it can run.
+ *
+ * With `canAsk`, the preview's own reason leaves the button on: the merge
+ * panel shows the reason, keeps its Merge button off, and offers to ask
+ * the agent, which can clear the reason itself.
  */
-export function mergeBlockText(preview: { total: number; current: string; blocked: string | null } | null, previewError: string | null): string | null {
+export function mergeBlockText(
+  preview: { total: number; current: string; blocked: string | null } | null,
+  previewError: string | null,
+  canAsk = false,
+): string | null {
   if (previewError !== null) return previewError;
   if (preview === null) return "Reading what the merge would do";
   if (preview.total === 0) return `Nothing to merge into ${preview.current}`;
-  return preview.blocked;
+  return canAsk ? null : preview.blocked;
 }
 
 /** The session's push: its branch, and whether it should start tracking the remote branch. */
@@ -241,4 +249,34 @@ export function pushMatchesSession(push: PushCommand, status: GitStatus): boolea
   if (push.branch !== null && push.branch !== "HEAD" && push.branch !== status.branch) return false;
   if (status.upstream !== null && !status.upstreamSameName) return false;
   return push.remote === null || push.remote === status.pushRemote;
+}
+
+/**
+ * What the merge preview already knows, for the message that asks the
+ * agent to merge instead: why Automatic refused the merge, or the files
+ * git predicts will conflict. Null when there is neither.
+ *
+ * @param preview the "Merge to main" preview
+ * @param folder the folder the main branch is checked out in
+ */
+export function mergeAskNote(preview: { current: string; conflicts: string[] | null; blocked: string | null }, folder: string): string | null {
+  const notes: string[] = [];
+  if (preview.blocked !== null) {
+    notes.push(
+      `Automatic could not merge it: ${preview.blocked} ` +
+        `Do not discard or overwrite any uncommitted work in ${folder}. If you cannot merge without that, stop and tell me why.`,
+    );
+  }
+  if (preview.conflicts !== null && preview.conflicts.length > 0) {
+    notes.push(
+      `Git predicts conflicts in ${preview.conflicts.join(", ")}. ` +
+        `Resolve them so both sides' changes still work, and tell me how you resolved each one.`,
+    );
+  }
+  return notes.length === 0 ? null : notes.join(" ");
+}
+
+/** `message` with `note` after it, when there is one. */
+export function withNote(message: string, note: string | null): string {
+  return note === null ? message : `${message} ${note}`;
 }

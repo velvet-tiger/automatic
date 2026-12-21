@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { parseGitStatus, type GitStatus } from "../../../workspace/projects/git/gitTypes";
 import { statusReply } from "../../../workspace/projects/git/fixtures";
-import { commitRequest, directGitApplies, nextStepActions, offersKind, withDirectGit, type NextStep } from "../nextStep";
+import { commitRequest, directGitApplies, mergeRequest, nextStepActions, offersKind, withDirectGit, type NextStep } from "../nextStep";
 import {
   askCommitBlock,
   commitFiles,
   gitTaskMarker,
   keepFirstGitTask,
+  mergeAskNote,
   mergeBlockText,
   mergePreviewWanted,
   onMainBlock,
@@ -15,6 +16,7 @@ import {
   railGitBlocks,
   sessionFilesToStage,
   sessionPush,
+  withNote,
 } from "./sessionGitLogic";
 
 function status(over: Record<string, unknown> = {}): GitStatus {
@@ -92,6 +94,41 @@ describe("commitRequest", () => {
   });
 });
 
+describe("mergeRequest", () => {
+  it("merges the branch, runs the checks, and deletes a worktree after", () => {
+    expect(mergeRequest(step).message).toBe(
+      `Merge session/s1 into main and run the project's checks on main. Then delete the worktree ${step.folder} and the branch session/s1.`,
+    );
+    expect(mergeRequest({ ...step, inWorktree: false }).message).toBe("Merge session/s1 into main and run the project's checks on main.");
+  });
+});
+
+describe("mergeAskNote", () => {
+  const preview = { current: "main", conflicts: [] as string[] | null, blocked: null as string | null };
+
+  it("is null when the merge can run with no predicted conflicts", () => {
+    expect(mergeAskNote(preview, "/work/app")).toBeNull();
+    expect(mergeAskNote({ ...preview, conflicts: null }, "/work/app")).toBeNull();
+  });
+
+  it("passes on the refusal and asks the agent to keep the folder's uncommitted work", () => {
+    const note = mergeAskNote({ ...preview, blocked: "/work/app has changes that are not committed." }, "/work/app");
+    expect(note).toContain("Automatic could not merge it: /work/app has changes that are not committed.");
+    expect(note).toContain("Do not discard or overwrite any uncommitted work in /work/app.");
+  });
+
+  it("names the predicted conflicts, with the refusal first when there are both", () => {
+    const note = mergeAskNote({ ...preview, blocked: "Refused.", conflicts: ["a.rs", "b.ts"] }, "/work/app");
+    expect(note).toContain("Git predicts conflicts in a.rs, b.ts.");
+    expect(note?.indexOf("Refused.")).toBeLessThan(note?.indexOf("a.rs") ?? -1);
+  });
+
+  it("is added after the message only when there is one", () => {
+    expect(withNote("Merge.", null)).toBe("Merge.");
+    expect(withNote("Merge.", "Note.")).toBe("Merge. Note.");
+  });
+});
+
 describe("askCommitBlock", () => {
   it("is off while reading, with nothing to commit, or while the agent cannot take a message", () => {
     expect(askCommitBlock(null, true)).toBe("Reading the repository");
@@ -165,6 +202,12 @@ describe("mergeBlockText", () => {
     expect(mergeBlockText({ total: 0, current: "trunk", blocked: null }, null)).toBe("Nothing to merge into trunk");
     expect(mergeBlockText({ total: 2, current: "main", blocked: "not trusted" }, null)).toBe("not trusted");
     expect(mergeBlockText({ total: 2, current: "main", blocked: null }, null)).toBeNull();
+  });
+
+  it("leaves the button on for the preview's own reason while the agent can be asked", () => {
+    expect(mergeBlockText({ total: 2, current: "main", blocked: "not trusted" }, null, true)).toBeNull();
+    expect(mergeBlockText({ total: 0, current: "main", blocked: "not trusted" }, null, true)).toBe("Nothing to merge into main");
+    expect(mergeBlockText(null, "on main", true)).toBe("on main");
   });
 });
 

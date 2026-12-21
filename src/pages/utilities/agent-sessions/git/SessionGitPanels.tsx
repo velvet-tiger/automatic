@@ -7,7 +7,7 @@ import { TrustNotice } from "../../../workspace/projects/git/TrustNotice";
 import { useGitRead } from "../../../workspace/projects/git/useGitRead";
 import { useGitWrite } from "../../../workspace/projects/git/useGitWrite";
 import { commitsText, integrateNotice, previewLines } from "../../../workspace/projects/git/writeLogic";
-import { commitFiles, sessionFilesToStage } from "./sessionGitLogic";
+import { commitFiles, mergeAskNote, sessionFilesToStage } from "./sessionGitLogic";
 import { useOptionalSessionGit, type SessionGit, type SessionGitOrigin } from "./SessionGit";
 
 const LINK = "text-[11px] text-text-muted underline decoration-dotted underline-offset-[3px] hover:text-text-base disabled:opacity-40";
@@ -41,11 +41,15 @@ export function SessionTrustNotice({ git }: { git: SessionGit }) {
   );
 }
 
-/** "Ask the agent instead": sends the message the button sent before. */
-function AskInstead({ onAsk }: { onAsk?: () => void }) {
+/**
+ * "Ask the agent instead": sends the message the button sent before. A
+ * small link, or a full button when `prominent`, for a step Automatic
+ * cannot finish on its own.
+ */
+function AskInstead({ onAsk, prominent = false }: { onAsk?: () => void; prominent?: boolean }) {
   if (onAsk === undefined) return null;
   return (
-    <button type="button" onClick={onAsk} className={LINK}>
+    <button type="button" onClick={() => onAsk()} className={prominent ? PLAIN : LINK}>
       Ask the agent instead
     </button>
   );
@@ -168,9 +172,18 @@ function CommitPanel({
  * the main branch is checked out), the commits that come in, and the
  * files predicted to conflict. It is refused, with the reason, when that
  * folder has uncommitted changes or is not trusted. `onAsk` sends the old
- * Merge message to the agent instead.
+ * Merge message to the agent instead, with a note on the refusal or the
+ * predicted conflicts once the preview has been read.
  */
-export function SessionMergePanel({ origin, onAsk, onDone }: { origin: SessionGitOrigin; onAsk?: () => void; onDone: () => void }) {
+export function SessionMergePanel({
+  origin,
+  onAsk,
+  onDone,
+}: {
+  origin: SessionGitOrigin;
+  onAsk?: (note: string | null) => void;
+  onDone: () => void;
+}) {
   const git = useOptionalSessionGit();
   if (git === null) return null;
   return <MergePanel git={git} origin={origin} onAsk={onAsk} onDone={onDone} />;
@@ -190,13 +203,23 @@ export function useSessionMergePreview(git: SessionGit, enabled = true) {
   );
 }
 
-function MergePanel({ git, origin, onAsk, onDone }: { git: SessionGit; origin: SessionGitOrigin; onAsk?: () => void; onDone: () => void }) {
+function MergePanel({
+  git,
+  origin,
+  onAsk,
+  onDone,
+}: {
+  git: SessionGit;
+  origin: SessionGitOrigin;
+  onAsk?: (note: string | null) => void;
+  onDone: () => void;
+}) {
   const write = useGitWrite();
   useOpenAt(git, origin);
   const read = useSessionMergePreview(git);
   const close = (
     <div className="flex items-center gap-3">
-      <AskInstead onAsk={onAsk} />
+      <AskInstead onAsk={onAsk === undefined ? undefined : () => onAsk(null)} />
       <span className="flex-1" />
       <button type="button" onClick={onDone} className={PLAIN}>
         Cancel
@@ -230,6 +253,7 @@ function MergePanel({ git, origin, onAsk, onDone }: { git: SessionGit; origin: S
   // the preview's reason covers; this session's folder trust does not count.
   const off = write.running !== null || preview.blocked !== null || nothing;
   const more = preview.total - preview.commits.length;
+  const note = mergeAskNote(preview, folder);
   const merge = () =>
     void write
       .run(`Merging ${preview.branch} into ${preview.current}`, "git_session_merge", { branchHead: preview.branchHead, mainHead: preview.currentHead }, parseIntegrateOutcome, { trustCheckedElsewhere: true })
@@ -274,7 +298,7 @@ function MergePanel({ git, origin, onAsk, onDone }: { git: SessionGit; origin: S
         </p>
       )}
       <div className="flex items-center gap-3">
-        <AskInstead onAsk={onAsk} />
+        <AskInstead onAsk={onAsk === undefined ? undefined : () => onAsk(note)} prominent={note !== null} />
         <span className="flex-1" />
         <button type="button" onClick={onDone} className={PLAIN}>
           Cancel
