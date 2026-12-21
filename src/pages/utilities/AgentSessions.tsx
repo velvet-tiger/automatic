@@ -83,6 +83,7 @@ export default function AgentSessions({
     scopeFilter,
     draft,
     clearDraft,
+    startDraft,
     setArchived,
     rename,
     showNew,
@@ -136,6 +137,12 @@ export default function AgentSessions({
       onOpenProject={(tab) => onOpenSettings(openSession.project, tab)}
       onOpenGitArea={onOpenGit ? () => onOpenGit(openSession.project) : undefined}
       onShowInProject={showInProject}
+      onOpenInNewSession={
+        // Only where the form would take the project; elsewhere it would refuse it.
+        newSessionBlocked === null && formProjects.some((p) => p.key === openSession.project)
+          ? (text) => startDraft(openSession.project, text)
+          : undefined
+      }
       view={feed.view}
       loading={!feed.loaded}
       error={sessionError}
