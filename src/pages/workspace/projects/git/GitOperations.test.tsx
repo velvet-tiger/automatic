@@ -360,11 +360,21 @@ describe("Git area Tools tab", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Tools" }));
   }
 
+  /**
+   * The Undo… button, once enabled. It renders disabled until the undo
+   * preview loads, and a click on it before then does nothing.
+   */
+  async function enabledUndo() {
+    const button = await screen.findByRole("button", { name: "Undo…" });
+    await waitFor(() => expect(button).toBeEnabled());
+    return button;
+  }
+
   it("shows exactly what Undo will do, says it never changes a push, and undoes that action", async () => {
     routes({ git_undo_preview: undo() });
     render(<GitArea projectKey="key-a" />);
     await openTools();
-    fireEvent.click(await screen.findByRole("button", { name: "Undo…" }));
+    fireEvent.click(await enabledUndo());
     const panel = screen.getByRole("alertdialog", { name: "Undo last action" });
     expect(within(panel).getByRole("list", { name: "What undo will do" })).toHaveTextContent("Move main back to 1111111");
     expect(panel).toHaveTextContent("origin/main already has this commit.");
@@ -377,7 +387,7 @@ describe("Git area Tools tab", () => {
     routes({ git_undo_preview: undo({ refused: "The repository changed since then, so this can no longer be undone here.", steps: [] }) });
     render(<GitArea projectKey="key-a" />);
     await openTools();
-    fireEvent.click(await screen.findByRole("button", { name: "Undo…" }));
+    fireEvent.click(await enabledUndo());
     const panel = screen.getByRole("alertdialog", { name: "Undo last action" });
     expect(panel).toHaveTextContent("can no longer be undone");
     expect(within(panel).queryByRole("button", { name: "Undo" })).toBeNull();
