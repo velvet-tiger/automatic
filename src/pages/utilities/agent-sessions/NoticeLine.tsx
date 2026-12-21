@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import {
   AlertCircle,
+  Archive,
   ArrowLeftRight,
   Cpu,
   FolderGit2,
@@ -32,6 +33,7 @@ const TOPIC_ICON: Record<NoticeTopic, LucideIcon> = {
   compacted: FoldVertical,
   retry: RefreshCw,
   orchestrator: Workflow,
+  archive: Archive,
 };
 
 /** A branch, commit or other git name, drawn as a small mono chip. */

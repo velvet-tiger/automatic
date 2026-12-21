@@ -880,6 +880,8 @@ describe("AgentSessions", () => {
     );
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    // The worktree's work was never checked, so the list asks first.
+    fireEvent.click(await screen.findByRole("button", { name: "Archive" }));
     expect(await screen.findByRole("status")).toHaveTextContent(
       "Removed the worktree. Files git ignores in it, such as build output, went with it. Kept branch session/x because it is not merged.",
     );
@@ -894,6 +896,8 @@ describe("AgentSessions", () => {
     );
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    // The worktree's work was never checked, so the list asks first.
+    fireEvent.click(await screen.findByRole("button", { name: "Archive" }));
     expect(await screen.findByRole("status")).toHaveTextContent(
       "The session was archived, but Automatic could not tell what happened to its worktree.",
     );
@@ -1558,6 +1562,8 @@ describe("AgentSessions attachments", () => {
     );
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    // The worktree's work was never checked, so the list asks first.
+    fireEvent.click(await screen.findByRole("button", { name: "Archive" }));
     expect(await screen.findByRole("status")).toHaveTextContent("Deleted branch session/x.");
 
     fireEvent.click(await screen.findByText("Dispatcher"));

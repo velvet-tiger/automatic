@@ -413,6 +413,10 @@ pub enum SessionEvent {
         #[serde(default)]
         warnings: Vec<String>,
     },
+    /// The session was archived (`archived` true) or unarchived. `by` is
+    /// what did it, so the transcript shows why a session closed. Automatic
+    /// makes this event itself; the CLI never sees it.
+    ArchiveChanged { archived: bool, by: ArchiveSource },
     /// An orchestrator acted in this session: it sent the message that
     /// follows, or answered a question. Automatic records it so the user
     /// can see who did what; the CLI never sees it.
@@ -441,6 +445,24 @@ pub enum SessionEvent {
         /// branch's new head.
         commit: String,
     },
+}
+
+/// What archived or unarchived a session, as
+/// [`SessionEvent::ArchiveChanged`] records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ArchiveSource {
+    /// The user, from the chat.
+    Chat,
+    /// The user, from the session list.
+    SessionList,
+    /// Automatic, because the session's work was finished and the user's
+    /// setting archives finished sessions.
+    Finished,
+    /// An orchestrator.
+    Orchestrator,
+    /// The user resumed the archived session, which unarchives it.
+    Resume,
 }
 
 /// A git action [`SessionEvent::GitActed`] records.
@@ -1029,6 +1051,10 @@ mod tests {
             (
                 SessionEvent::WorkStateChanged { state: NextStepState::Finished },
                 json!({ "type": "workStateChanged", "state": "finished" }),
+            ),
+            (
+                SessionEvent::ArchiveChanged { archived: true, by: ArchiveSource::SessionList },
+                json!({ "type": "archiveChanged", "archived": true, "by": "sessionList" }),
             ),
             (
                 SessionEvent::CompleteMarked { complete: None },

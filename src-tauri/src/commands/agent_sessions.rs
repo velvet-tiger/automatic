@@ -8,14 +8,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::agent_sessions::attachments::{self, OfferedFiles};
 use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
 use crate::agent_sessions::defaults;
 use crate::agent_sessions::activity::{Attention, SessionActivity};
-use crate::agent_sessions::events::{Answers, PromptOrigin, SessionEvent};
+use crate::agent_sessions::events::{Answers, ArchiveSource, PromptOrigin, SessionEvent};
 use crate::agent_sessions::handover::{handover_text, HANDOVER_LIMIT};
 use crate::agent_sessions::before_session::{self, FileFingerprints};
 use crate::agent_sessions::guarded_git::GuardedGit;
@@ -552,13 +552,43 @@ pub async fn agent_session_resume(
         (None, false) => return Err("This session ended before the agent started, so there is nothing to resume".into()),
     };
     let mut notices = vec![SessionEvent::Resumed];
+    let (record, unarchived) = unarchived_for_resume(record);
+    let was_archived = unarchived.is_some();
+    notices.extend(unarchived);
     notices.extend(restore_removed_worktree(&record).await?);
     let cut_off = record.held_with.clone();
-    launch(&app, &sessions, record, resume, notices).await?;
+    if let Err(e) = launch(&app, &sessions, record, resume, notices).await {
+        // A start that failed after saving the record left it unarchived,
+        // without the event that says so. It did not run, so it goes back.
+        if was_archived && !sessions.is_running(&session_id) {
+            if let Err(save) = change_saved_record(&session_id, |record| SessionRecord { archived: true, ..record }).await {
+                eprintln!("[automatic] could not keep agent session {} archived after a failed resume: {}", session_id, save);
+            }
+        }
+        return Err(e);
+    }
+    if was_archived {
+        // The engine counts an archived worker as ended, so its stage is
+        // worked out again now that it runs.
+        app.state::<Hub>().refresh_work(&session_id);
+    }
     if let Some(text) = cut_off.as_ref().and_then(hold::continue_prompt) {
         continue_after_hold(&app, &sessions, &session_id, text).await;
     }
     Ok(())
+}
+
+/// `record` taken out of Archived for a resume, with the event that says
+/// so, or unchanged with no event when it was not archived. Resuming is the
+/// user picking the session up again. Left archived, it would run as if
+/// listed and drop back under Archived, unannounced, when it next ends.
+/// Pure.
+fn unarchived_for_resume(record: SessionRecord) -> (SessionRecord, Option<SessionEvent>) {
+    if !record.archived {
+        return (record, None);
+    }
+    let event = SessionEvent::ArchiveChanged { archived: false, by: ArchiveSource::Resume };
+    (SessionRecord { archived: false, ..record }, Some(event))
 }
 
 /// Tell session `session_id`, which the user just resumed, what an
@@ -1358,17 +1388,37 @@ async fn stop_before_change(sessions: &SessionRegistry, session_id: &str) -> Res
 /// never fails the archive.
 #[tauri::command]
 pub async fn agent_session_set_archived(
+    app: AppHandle,
     sessions: State<'_, SessionRegistry>,
     hub: State<'_, Hub>,
     session_id: String,
     archived: bool,
+    from: ArchiveFrom,
 ) -> Result<Option<ArchiveCleanup>, String> {
-    set_archived(&sessions, &session_id, archived).await?;
+    set_archived(&app, &sessions, &session_id, archived, from.source()).await?;
     hub.refresh_work(&session_id);
     let live = sessions.inner().clone();
     tauri::async_runtime::spawn_blocking(move || archive_cleanup(&live, &session_id, archived))
         .await
         .map_err(|e| format!("could not remove the worktree: {}", e))
+}
+
+/// Where in the window the user archived or unarchived a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ArchiveFrom {
+    Chat,
+    SessionList,
+}
+
+impl ArchiveFrom {
+    /// The source the transcript records for this change.
+    fn source(self) -> ArchiveSource {
+        match self {
+            ArchiveFrom::Chat => ArchiveSource::Chat,
+            ArchiveFrom::SessionList => ArchiveSource::SessionList,
+        }
+    }
 }
 
 /// What archiving did with a session's worktree and branch.
@@ -1530,15 +1580,24 @@ fn remove_worktree_of(
 }
 
 /// The archive change behind [`agent_session_set_archived`]. Stops a running
-/// session first, then saves the record archived. Archiving is also the
-/// step a finished session takes by itself, see [`archive_finished`].
-pub(crate) async fn set_archived(sessions: &SessionRegistry, session_id: &str, archived: bool) -> Result<(), String> {
+/// session first, then saves the record archived, and records `by` in the
+/// transcript. Archiving is also the step a finished session takes by
+/// itself, see [`archive_finished`].
+pub(crate) async fn set_archived(
+    app: &AppHandle,
+    sessions: &SessionRegistry,
+    session_id: &str,
+    archived: bool,
+    by: ArchiveSource,
+) -> Result<(), String> {
     if archived {
         stop_before_change(sessions, session_id).await?;
     } else if sessions.is_running(session_id) {
         return Err("End the session before you unarchive it".into());
     }
-    change_saved_record(session_id, move |record| archived_record(record, archived)).await
+    change_saved_record(session_id, move |record| archived_record(record, archived)).await?;
+    record_in_session(app, session_id, SessionEvent::ArchiveChanged { archived, by }).await;
+    Ok(())
 }
 
 /// The record after archiving it, or after unarchiving it.
@@ -1553,12 +1612,17 @@ fn archived_record(record: SessionRecord, archived: bool) -> SessionRecord {
 /// by hand does, then saves it archived. The saved record is checked again
 /// under the record lock, because the user may have marked the session not
 /// complete while it stopped. Returns whether the session was archived.
-async fn archive_finished(sessions: &SessionRegistry, session_id: &str, setting_on: bool) -> Result<bool, String> {
+async fn archive_finished(
+    app: &AppHandle,
+    sessions: &SessionRegistry,
+    session_id: &str,
+    setting_on: bool,
+) -> Result<bool, String> {
     stop_before_change(sessions, session_id).await?;
     let store = TranscriptStore::default_location()?;
-    let session_id = session_id.to_string();
+    let id = session_id.to_string();
     let saved = tauri::async_runtime::spawn_blocking(move || {
-        store.update_record(&session_id, |record| {
+        store.update_record(&id, |record| {
             let due = !record.archived
                 && next_step::auto_archive_due(NextStepState::Finished, record.complete_override, setting_on);
             due.then(|| archived_record(record, true))
@@ -1566,6 +1630,10 @@ async fn archive_finished(sessions: &SessionRegistry, session_id: &str, setting_
     })
     .await
     .map_err(|e| format!("could not archive the session: {}", e))??;
+    if saved.is_some() {
+        let event = SessionEvent::ArchiveChanged { archived: true, by: ArchiveSource::Finished };
+        record_in_session(app, session_id, event).await;
+    }
     Ok(saved.is_some())
 }
 
@@ -2170,7 +2238,7 @@ pub async fn agent_session_next_step(
     let record = load_saved_record(&session_id).await?;
     let step = read_step(record.clone()).await?;
     // The bar shows the state even when keeping it fails, so the failure is logged.
-    match record_work_state(&sessions, &record.id, step.state).await {
+    match record_work_state(&app, &sessions, &record.id, step.state).await {
         Ok(true) => announce_sessions_changed(&app),
         Ok(false) => {}
         Err(e) => eprintln!("[automatic] could not save the work state of agent session {}: {}", record.id, e),
@@ -2209,6 +2277,7 @@ fn announce_sessions_changed(app: &AppHandle) {
 /// after the git check, so the decision uses what is saved now. Returns
 /// whether the session was archived.
 async fn record_work_state(
+    app: &AppHandle,
     sessions: &SessionRegistry,
     session_id: &str,
     state: NextStepState,
@@ -2223,7 +2292,7 @@ async fn record_work_state(
     if !update.archive {
         return Ok(false);
     }
-    archive_finished(sessions, session_id, setting_on).await
+    archive_finished(app, sessions, session_id, setting_on).await
 }
 
 /// Store `state` as a session's work state. A running session records it
@@ -2268,7 +2337,7 @@ pub async fn agent_session_sweep_complete(
     let mut archived_any = false;
     for record in candidates {
         let checked = match read_step(record.clone()).await {
-            Ok(step) => record_work_state(&sessions, &record.id, step.state).await,
+            Ok(step) => record_work_state(&app, &sessions, &record.id, step.state).await,
             Err(e) => Err(e),
         };
         match checked {
@@ -2784,6 +2853,28 @@ mod tests {
         assert_eq!(facts.uncommitted_at_start, vec!["a.rs".to_string()]);
         let unread = facts_from(&record, launch_reads());
         assert!(unread.uncommitted_at_start.is_empty(), "a failed read lists nothing");
+    }
+
+    #[test]
+    fn resuming_an_archived_session_unarchives_it_and_says_so() {
+        let archived = SessionRecord { archived: true, ..claude_record() };
+        let (record, event) = unarchived_for_resume(archived);
+        assert!(!record.archived);
+        assert_eq!(event, Some(SessionEvent::ArchiveChanged { archived: false, by: ArchiveSource::Resume }));
+
+        let (record, event) = unarchived_for_resume(claude_record());
+        assert!(!record.archived);
+        assert_eq!(event, None);
+    }
+
+    #[test]
+    fn the_window_names_where_the_user_archived_a_session() {
+        let from: ArchiveFrom = serde_json::from_value(serde_json::json!("sessionList")).unwrap();
+        assert_eq!(from.source(), ArchiveSource::SessionList);
+        let from: ArchiveFrom = serde_json::from_value(serde_json::json!("chat")).unwrap();
+        assert_eq!(from.source(), ArchiveSource::Chat);
+        // Only the window's own places are accepted from it.
+        assert!(serde_json::from_value::<ArchiveFrom>(serde_json::json!("finished")).is_err());
     }
 
     #[test]
