@@ -21,7 +21,8 @@ import {
 import { useGitWrite } from "./useGitWrite";
 import { ActionButton, ConfirmPanel, NameForm, OptionBox, RowMenu, SubmitButton, useCopy } from "./writeParts";
 import { hasChanges, LOCAL_PUSH_REASON, localNameFor, pushBlockText } from "./writeLogic";
-import { groupByPrefix, isoAgo, parseOpenGroups, shortHash, trackText, type BranchListEntry, type ListedBranch } from "./logic";
+import { byRemote, groupByPrefix, isoAgo, shortHash, trackText, withoutRemote, type BranchListEntry, type ListedBranch } from "./logic";
+import { useOpenGroups, type OpenGroups } from "./useOpenGroups";
 import { Box, EmptyLine, Pill, ReadView, SectionHead } from "./parts";
 import { useGitRead } from "./useGitRead";
 import { sessionForBranch, type GitLinks } from "./links";
@@ -58,59 +59,6 @@ export function BranchesTab({ projectKey, status, tick, links }: { projectKey: s
 
 const LINK_BUTTON =
   "shrink-0 h-6 px-2 rounded-md border border-border-strong/50 text-[11px] text-text-base hover:bg-surface-hover";
-
-/** Remote branches grouped by remote, in the order the remotes first appear. */
-export function byRemote(branches: readonly RemoteBranch[]): [string, RemoteBranch[]][] {
-  const groups = new Map<string, RemoteBranch[]>();
-  for (const branch of branches) groups.set(branch.remote, [...(groups.get(branch.remote) ?? []), branch]);
-  return [...groups.entries()];
-}
-
-/** A remote branch's name without its remote, so `origin/claude/x` groups under `claude`. */
-function withoutRemote(branch: RemoteBranch): string {
-  const lead = `${branch.remote}/`;
-  return branch.name.startsWith(lead) ? branch.name.slice(lead.length) : branch.name;
-}
-
-/** localStorage key, per project, for the branch groups the user opened. */
-const OPEN_GROUPS_STORAGE_KEY = "automatic.git.openBranchGroups";
-
-function loadOpenGroups(projectKey: string): Set<string> {
-  try {
-    return new Set(parseOpenGroups(localStorage.getItem(`${OPEN_GROUPS_STORAGE_KEY}.${projectKey}`)));
-  } catch (err) {
-    console.error("Could not read the open branch groups:", err);
-    return new Set();
-  }
-}
-
-function saveOpenGroups(projectKey: string, open: ReadonlySet<string>): void {
-  try {
-    localStorage.setItem(`${OPEN_GROUPS_STORAGE_KEY}.${projectKey}`, JSON.stringify([...open]));
-  } catch (err) {
-    console.error("Could not save the open branch groups:", err);
-  }
-}
-
-/** Which branch groups are open. Groups start closed; the choice is kept per project across visits. */
-interface OpenGroups {
-  isOpen: (id: string) => boolean;
-  toggle: (id: string) => void;
-}
-
-function useOpenGroups(projectKey: string): OpenGroups {
-  const [state, setState] = useState(() => ({ key: projectKey, open: loadOpenGroups(projectKey) }));
-  const open = state.key === projectKey ? state.open : loadOpenGroups(projectKey);
-  return {
-    isOpen: (id) => open.has(id),
-    toggle: (id) => {
-      const next = new Set(open);
-      if (!next.delete(id)) next.add(id);
-      saveOpenGroups(projectKey, next);
-      setState({ key: projectKey, open: next });
-    },
-  };
-}
 
 /**
  * A branch list with branches that share a prefix under a header that opens
@@ -173,7 +121,7 @@ function BranchLists({ projectKey, branches, status, links, remotes }: { project
     if (result.ok) setAsking(null);
   };
   const askCheckout = (branch: RemoteBranch) => (write.dirty ? setAsking(branch) : void checkout(branch, "bring"));
-  const groups = useOpenGroups(projectKey);
+  const groups = useOpenGroups("automatic.git.openBranchGroups", projectKey);
   return (
     <div className="overflow-y-auto custom-scrollbar h-full pr-1">
       <div className="flex items-center gap-2 mb-1.5">

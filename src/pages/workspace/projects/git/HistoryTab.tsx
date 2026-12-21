@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, Search } from "lucide-react";
-import { FooterSelect } from "../../../../components/FooterSelect";
 import DiffBodyView from "../../../utilities/agent-sessions/changes/DiffBodyView";
 import { layoutLanes, type LaneRow, type LaneSegment } from "./lanes";
 import {
@@ -18,7 +17,7 @@ import {
 import {
   filterArgs,
   filterLabel,
-  filterOptions,
+  filterSections,
   HISTORY_PAGE,
   HISTORY_ROW_HEIGHT,
   isoAgo,
@@ -37,6 +36,7 @@ import { errorText, readValue, useGitRead } from "./useGitRead";
 import { NewBranchForm, NewTagForm } from "./RefTabs";
 import { ActionButton } from "./writeParts";
 import { PickPanel } from "./OperationViews";
+import { BranchFilterSelect } from "./BranchFilterSelect";
 
 /** The most commits one read asks for, as the engine caps a page. */
 const MAX_READ = 500;
@@ -176,13 +176,12 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
             </button>
           ))}
         </div>
-        <FooterSelect
-          label="Branches shown"
+        <BranchFilterSelect
+          projectKey={projectKey}
           value={filter}
-          options={filterOptions(branches)}
+          sections={filterSections(branches)}
           display={filterLabel(filter, branches)}
           onChange={setFilter}
-          className="text-[12px] text-text-base border border-border-strong/50 rounded-md bg-bg-input"
         />
         <label className="flex items-center gap-1.5 h-7 px-2 min-w-[220px] flex-1 max-w-sm rounded-md border border-border-strong/50 bg-bg-input text-text-muted focus-within:border-brand/60">
           <Search size={12} aria-hidden="true" />

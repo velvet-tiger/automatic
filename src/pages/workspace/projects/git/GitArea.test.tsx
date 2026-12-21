@@ -164,6 +164,61 @@ describe("GitArea", () => {
     localStorage.clear();
   });
 
+  it("puts the History filter's branches in folders, kept apart from the Branches list", async () => {
+    localStorage.clear();
+    const reply = branchesReply();
+    const [main, session] = reply.local as Record<string, unknown>[];
+    const agent = (name: string) => ({ ...session, name, fullRef: `refs/heads/${name}`, worktree: null, sessionWorktree: false });
+    routes({ git_branches: { ...reply, local: [main, agent("claude/one"), agent("claude/two"), session] } });
+    const { unmount } = render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    await screen.findByRole("list", { name: "Commits" });
+
+    const picker = screen.getByRole("button", { name: "Branches shown" });
+    fireEvent.click(picker);
+    const tree = screen.getByRole("tree", { name: "Branches shown" });
+    const folder = within(tree).getByRole("treeitem", { name: "claude/, 2 branches" });
+    expect(folder).toHaveAttribute("aria-expanded", "false");
+    expect(within(tree).queryByRole("treeitem", { name: "one" })).toBeNull();
+
+    // Arrow Right opens a folder; a branch inside it is a choice.
+    fireEvent.keyDown(folder, { key: "ArrowRight" });
+    expect(folder).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(within(tree).getByRole("treeitem", { name: "two" }));
+    await waitFor(() => expect(lastCall("git_log")).toMatchObject({ scope: "branch", branch: "refs/heads/claude/two" }));
+    expect(picker).toHaveTextContent("claude/two and main");
+
+    // The Branches list keeps its own folders closed.
+    fireEvent.click(screen.getByRole("tab", { name: "Branches" }));
+    const local = await screen.findByRole("list", { name: "Local branches" });
+    expect(within(local).getByRole("button", { name: /^claude\// })).toHaveAttribute("aria-expanded", "false");
+
+    // Reopening the list opens the folder that holds the current choice.
+    unmount();
+    localStorage.clear();
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    await screen.findByRole("list", { name: "Commits" });
+    fireEvent.click(screen.getByRole("button", { name: "Branches shown" }));
+    const closed = screen.getByRole("treeitem", { name: "claude/, 2 branches" });
+    expect(closed).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(closed);
+    const one = screen.getByRole("treeitem", { name: "one" });
+    fireEvent.click(one);
+    await waitFor(() => expect(lastCall("git_log")).toMatchObject({ branch: "refs/heads/claude/one" }));
+    fireEvent.click(screen.getByRole("button", { name: "Branches shown" }));
+    fireEvent.click(screen.getByRole("treeitem", { name: "claude/, 2 branches" }));
+    fireEvent.click(screen.getByRole("button", { name: "Branches shown" }));
+    fireEvent.click(screen.getByRole("button", { name: "Branches shown" }));
+    expect(screen.getByRole("treeitem", { name: "claude/, 2 branches" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("treeitem", { name: "one" })).toHaveAttribute("aria-selected", "true");
+
+    // Arrow Left on a branch moves to its folder.
+    fireEvent.keyDown(screen.getByRole("treeitem", { name: "one" }), { key: "ArrowLeft" });
+    expect(screen.getByRole("treeitem", { name: "claude/, 2 branches" })).toHaveFocus();
+    localStorage.clear();
+  });
+
   it("shows remotes, stashes and tags", async () => {
     render(<GitArea projectKey="key-a" />);
     fireEvent.click(await screen.findByRole("tab", { name: "Remotes" }));
@@ -192,7 +247,7 @@ describe("GitArea", () => {
 
     // The branch filter is Automatic's own list.
     fireEvent.click(screen.getByRole("button", { name: "Branches shown" }));
-    fireEvent.click(screen.getByRole("option", { name: "session/1" }));
+    fireEvent.click(screen.getByRole("treeitem", { name: "session/1" }));
     await waitFor(() => expect(lastCall("git_log")).toMatchObject({ scope: "branch", branch: "refs/heads/session/1" }));
     expect(screen.getByRole("button", { name: "Branches shown" })).toHaveTextContent("session/1 and main");
 

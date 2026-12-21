@@ -4,11 +4,13 @@ import { parseBranches, parseCommitDetail, parseGitFileDiff, parseGitStatus, par
 import {
   agoText,
   branchText,
+  byRemote,
   changeCount,
   fetchedText,
   filterArgs,
   filterLabel,
-  filterOptions,
+  filterSections,
+  folderOf,
   groupByPrefix,
   nearEnd,
   operationText,
@@ -19,7 +21,6 @@ import {
   visibleRange,
 } from "./logic";
 import { changeGroups } from "./ChangesTab";
-import { byRemote } from "./RefTabs";
 import { clampDetailWidth, countText, parentLabel, segmentPath } from "./HistoryTab";
 
 describe("git reply parsers", () => {
@@ -153,9 +154,51 @@ describe("branch groups", () => {
 describe("history filter", () => {
   const branches = parseBranches(branchesReply());
 
-  it("offers all, current, then each branch", () => {
-    expect(filterOptions(branches).map((o) => o.value)).toEqual(["all", "current", "refs/heads/main", "refs/heads/session/1", "refs/remotes/origin/main"]);
-    expect(filterOptions(null).map((o) => o.value)).toEqual(["all", "current"]);
+  const view = (b: Parameters<typeof filterSections>[0]) =>
+    filterSections(b).map((s) => ({
+      title: s.title,
+      rows: s.entries.map((e) => (e.kind === "choice" ? e.choice.value : `${e.id}: ${e.choices.map((c) => `${c.label}=${c.value}`).join(", ")}`)),
+    }));
+
+  it("offers all, current, then local and remote branches", () => {
+    expect(view(branches)).toEqual([
+      { title: null, rows: ["all", "current"] },
+      { title: "Local branches", rows: ["refs/heads/main", "refs/heads/session/1"] },
+      { title: "Remote branches on origin", rows: ["refs/remotes/origin/main"] },
+    ]);
+    expect(view(null)).toEqual([{ title: null, rows: ["all", "current"] }]);
+  });
+
+  it("puts branches that share a prefix in folders, as the Branches list does", () => {
+    const reply = branchesReply();
+    const local = (reply.local as Record<string, unknown>[])[1]!;
+    reply.local = [
+      ...(reply.local as unknown[]),
+      { ...local, name: "session/2", fullRef: "refs/heads/session/2" },
+      { ...local, name: "deps/a/b", fullRef: "refs/heads/deps/a/b" },
+    ];
+    reply.remote = [
+      ...(reply.remote as unknown[]),
+      { name: "origin/claude/x", fullRef: "refs/remotes/origin/claude/x", remote: "origin", head: "c".repeat(40), date: "2026-11-30T10:00:00Z" },
+      { name: "origin/claude/y", fullRef: "refs/remotes/origin/claude/y", remote: "origin", head: "c".repeat(40), date: "2026-11-30T10:00:00Z" },
+    ];
+    const grouped = parseBranches(reply);
+    expect(view(grouped)).toEqual([
+      { title: null, rows: ["all", "current"] },
+      {
+        title: "Local branches",
+        rows: ["refs/heads/main", "refs/heads/deps/a/b", "local:session: 1=refs/heads/session/1, 2=refs/heads/session/2"],
+      },
+      {
+        title: "Remote branches on origin",
+        rows: ["refs/remotes/origin/main", "remote:origin:claude: x=refs/remotes/origin/claude/x, y=refs/remotes/origin/claude/y"],
+      },
+    ]);
+    const sections = filterSections(grouped);
+    expect(folderOf(sections, "refs/heads/session/2")).toBe("local:session");
+    expect(folderOf(sections, "refs/remotes/origin/claude/x")).toBe("remote:origin:claude");
+    expect(folderOf(sections, "refs/heads/main")).toBeNull();
+    expect(folderOf(sections, "all")).toBeNull();
   });
 
   it("names the main branch a branch filter adds", () => {

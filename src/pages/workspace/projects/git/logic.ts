@@ -4,7 +4,7 @@
  * tested without rendering.
  */
 
-import type { Branches, EntryKind, GitStatus, LocalBranch, Operation, RefKind } from "./gitTypes";
+import type { Branches, EntryKind, GitStatus, LocalBranch, Operation, RefKind, RemoteBranch } from "./gitTypes";
 
 /** Characters of a commit hash the area shows. */
 export const SHORT_HASH = 7;
@@ -154,22 +154,76 @@ export function operationText(operation: Operation): string {
 /** The History filter's value: all branches, the current branch, or a full branch ref. */
 export type HistoryFilter = "all" | "current" | `refs/${string}`;
 
-export interface FilterOption {
+/** A branch the filter can pick. `label` is what its row shows; `name` is the full branch name. */
+export interface FilterChoice {
   value: HistoryFilter;
   label: string;
-  group?: boolean;
-  indent?: boolean;
+  name: string;
 }
 
-/** The filter's choices: all branches, the current branch, then each local and remote branch. */
-export function filterOptions(branches: Branches | null): FilterOption[] {
-  const options: FilterOption[] = [
-    { value: "all", label: "All branches" },
-    { value: "current", label: "Current branch" },
+/** One row of the filter list: a choice, or a folder of branches that share a prefix. */
+export type FilterEntry = { kind: "choice"; choice: FilterChoice } | { kind: "folder"; id: string; prefix: string; choices: FilterChoice[] };
+
+/** A titled run of filter rows. The first section has no title. */
+export interface FilterSection {
+  title: string | null;
+  entries: FilterEntry[];
+}
+
+/**
+ * The filter's choices: all branches and the current branch, then local
+ * branches, then each remote's branches. Branches that share a prefix sit in
+ * a folder, as in the Branches list, with the same folder ids.
+ */
+export function filterSections(branches: Branches | null): FilterSection[] {
+  const fixed: FilterEntry[] = [
+    { kind: "choice", choice: { value: "all", label: "All branches", name: "All branches" } },
+    { kind: "choice", choice: { value: "current", label: "Current branch", name: "Current branch" } },
   ];
-  for (const branch of branches?.local ?? []) options.push({ value: asRef(branch.fullRef), label: branch.name, indent: true });
-  for (const branch of branches?.remote ?? []) options.push({ value: asRef(branch.fullRef), label: branch.name, indent: true });
-  return options;
+  const sections: FilterSection[] = [{ title: null, entries: fixed }];
+  const local = branches?.local ?? [];
+  if (local.length > 0) {
+    sections.push({ title: "Local branches", entries: filterEntries(groupByPrefix(local, (b) => b.name), (prefix) => `local:${prefix}`) });
+  }
+  for (const [remote, list] of byRemote(branches?.remote ?? [])) {
+    sections.push({
+      title: `Remote branches on ${remote}`,
+      entries: filterEntries(groupByPrefix(list, withoutRemote), (prefix) => `remote:${remote}:${prefix}`),
+    });
+  }
+  return sections;
+}
+
+function filterEntries<T extends { name: string; fullRef: string }>(entries: BranchListEntry<T>[], folderId: (prefix: string) => string): FilterEntry[] {
+  const choice = (b: T, label: string): FilterChoice => ({ value: asRef(b.fullRef), label, name: b.name });
+  return entries.map((entry) =>
+    entry.kind === "branch"
+      ? { kind: "choice", choice: choice(entry.item.branch, entry.item.branch.name) }
+      : { kind: "folder", id: folderId(entry.prefix), prefix: entry.prefix, choices: entry.items.map((i) => choice(i.branch, i.label)) },
+  );
+}
+
+/** The id of the folder that holds `filter`, or null when it is not in a folder. */
+export function folderOf(sections: readonly FilterSection[], filter: HistoryFilter): string | null {
+  for (const section of sections) {
+    for (const entry of section.entries) {
+      if (entry.kind === "folder" && entry.choices.some((c) => c.value === filter)) return entry.id;
+    }
+  }
+  return null;
+}
+
+/** Remote branches grouped by remote, in the order the remotes first appear. */
+export function byRemote(branches: readonly RemoteBranch[]): [string, RemoteBranch[]][] {
+  const groups = new Map<string, RemoteBranch[]>();
+  for (const branch of branches) groups.set(branch.remote, [...(groups.get(branch.remote) ?? []), branch]);
+  return [...groups.entries()];
+}
+
+/** A remote branch's name without its remote, so `origin/claude/x` groups under `claude`. */
+export function withoutRemote(branch: RemoteBranch): string {
+  const lead = `${branch.remote}/`;
+  return branch.name.startsWith(lead) ? branch.name.slice(lead.length) : branch.name;
 }
 
 function asRef(fullRef: string): HistoryFilter {
