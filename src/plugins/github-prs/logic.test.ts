@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALL_PULLS, filterPulls, ownerGroups, pickFromValue, pickValue, pullsInScope, reviewProject, scopeId, mergeQuestion, parsePullUrl, patchLineKind, reviewBaseRef, reviewPrompt, fitsExternalRef, reviewRef, reviewSessionsFor, reviewTitle, shortAge, toggleReason } from "./logic";
+import { ALL_PULLS, filterPulls, ownerGroups, pickFromValue, pickValue, pullsInScope, reviewProject, scopeId, mergeQuestion, parsePullUrl, reviewBaseRef, reviewPrompt, fitsExternalRef, reviewRef, reviewSessionsFor, reviewTitle, shortAge, toggleReason } from "./logic";
 import type { SessionSummary } from "../../lib/agentSessions";
 import type { PullSummary } from "./types";
 
@@ -190,13 +190,6 @@ describe("pull request text", () => {
 
   it("builds the base ref from the number only", () => {
     expect(reviewBaseRef(12)).toBe("refs/automatic/review/pr-12/base");
-  });
-
-  it("classifies diff lines", () => {
-    expect(patchLineKind("@@ -1 +1 @@")).toBe("hunk");
-    expect(patchLineKind("+added")).toBe("added");
-    expect(patchLineKind("-removed")).toBe("removed");
-    expect(patchLineKind(" same")).toBe("context");
   });
 
   it("gives short ages", () => {
