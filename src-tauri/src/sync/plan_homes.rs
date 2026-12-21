@@ -489,24 +489,36 @@ enum PlanRules {
 /// `rules/` is the plan's own folder; its sentence for sync and status.
 const OWN_RULES: &str = "rules is the plan's own folder, so the Default plan's rules do not load in it. Move its files to the Default plan's rules folder and delete it to use them.";
 
+/// `path` with `/` between its parts. Claude Code's import reader ends a
+/// path at a `\`, so a Windows path written with `\` would import nothing.
+fn slashed(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
+}
+
 /// `path` written for a `CLAUDE.md` import: from `~` when it is in `home`,
 /// as Claude Code's own docs write it, else in full.
 fn import_path(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|home| path.strip_prefix(home).ok()) {
-        Some(below) => format!("~/{}", below.to_string_lossy()),
-        None => path.to_string_lossy().into_owned(),
+        Some(below) => format!("~/{}", slashed(below)),
+        None => slashed(path),
     }
 }
 
 /// The import line for the Default plan's `CLAUDE.md` in `default_dir`.
-/// Refuses a path with white space, which an `@` import cannot hold, so a
-/// line that would not load is never written.
+/// Refuses a path with white space or a `#`: Claude Code's import reader
+/// ends a path at white space and drops everything after a `#`, so a line
+/// that would not load is never written.
 fn claude_import_line(default_dir: &Path) -> Result<String, String> {
     let home = crate::core::home_dir().ok();
     let path = import_path(&default_dir.join(CLAUDE_INSTRUCTIONS_FILE), home.as_deref());
-    if path.chars().any(char::is_whitespace) {
+    if path.chars().any(|c| c.is_whitespace() || c == '#') {
         return Err(format!(
-            "The Default plan's {} cannot be imported into a plan's CLAUDE.md, because its path has a space in it.",
+            "The Default plan's {} cannot be imported into a plan's CLAUDE.md, because its path has a space or a # in it.",
             default_dir.join(CLAUDE_INSTRUCTIONS_FILE).display()
         ));
     }
@@ -517,7 +529,7 @@ fn claude_import_line(default_dir: &Path) -> Result<String, String> {
 /// `CLAUDE.md`, written from `~` or in full, so a line the user typed
 /// either way is never added twice.
 fn has_import(text: &str, default_dir: &Path, line: &str) -> bool {
-    let full = format!("@{}", default_dir.join(CLAUDE_INSTRUCTIONS_FILE).to_string_lossy());
+    let full = format!("@{}", import_path(&default_dir.join(CLAUDE_INSTRUCTIONS_FILE), None));
     text.lines().map(str::trim).any(|l| l == line || l == full)
 }
 
@@ -1099,6 +1111,14 @@ mod tests {
         assert!(has_import(text, &home.join(".claude"), "@~/.claude/CLAUDE.md"));
         assert!(has_import("@/Users/someone/.claude/CLAUDE.md", &home.join(".claude"), "@~/.claude/CLAUDE.md"));
         assert!(!has_import("see @~/.claude/CLAUDE.md for more", &home.join(".claude"), "@~/.claude/CLAUDE.md"));
+    }
+
+    #[test]
+    fn a_default_folder_the_import_reader_would_cut_short_is_refused() {
+        let _home = crate::core::temp_test_home();
+        assert!(claude_import_line(Path::new("/opt/my claude")).unwrap_err().contains("a space or a #"));
+        assert!(claude_import_line(Path::new("/opt/c#/claude")).unwrap_err().contains("a space or a #"));
+        assert_eq!(claude_import_line(Path::new("/opt/claude")).unwrap(), "@/opt/claude/CLAUDE.md");
     }
 
     #[test]
