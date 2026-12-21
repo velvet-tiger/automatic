@@ -13,6 +13,11 @@ use super::GitRepo;
 /// `origin/HEAD` names.
 const MAIN_NAMES: [&str; 2] = ["main", "master"];
 
+/// The repository config key, under `branch.<name>`, that records the
+/// branch a session branch was started from. git keeps it with the
+/// branch's other settings.
+pub const START_BRANCH_KEY: &str = "automaticBase";
+
 /// The `for-each-ref` format for [`parse_branch_refs`]. Fields are
 /// NUL-separated and records end at a line feed, which no ref name holds.
 const BRANCH_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(HEAD)%00%(committerdate:iso-strict)%00%(symref)";
@@ -68,12 +73,76 @@ pub struct Branches {
     pub remote: Vec<RemoteBranch>,
     /// The branch checked out here. `None` on a detached HEAD.
     pub current: Option<String>,
-    /// The branch work merges into: the one `origin/HEAD` names, else
-    /// `main`, else `master`, whichever exists locally first.
+    /// The branch work merges into, as [`Branches::merge_branch`] picks it.
+    /// [`GitRepo::branches`] fills it without the project's setting. A
+    /// caller that has the project replaces it with
+    /// [`Branches::apply_merge_setting`].
     pub main_branch: Option<String>,
     /// Why no branch says which worktree has it checked out, when this git
     /// cannot list worktrees safely. `None` when the list was read.
     pub worktrees_unavailable: Option<String>,
+    /// The branch the current branch was started from, as recorded in the
+    /// repository config. Untrusted: [`pick_merge_branch`] checks it.
+    #[serde(skip)]
+    pub(crate) start_branch: Option<String>,
+    /// The branch `origin/HEAD` names, such as `origin/main`.
+    #[serde(skip)]
+    pub(crate) origin_head: Option<String>,
+}
+
+impl Branches {
+    /// The branch the current branch merges into, with `setting` the
+    /// project's "Merge into" branch. See [`pick_merge_branch`].
+    pub fn merge_branch(&self, setting: Option<&str>) -> MergeBranch {
+        let names: Vec<&str> = self.local.iter().map(|b| b.name.as_str()).collect();
+        pick_merge_branch(setting, self.start_branch.as_deref(), self.origin_head.as_deref(), &names)
+    }
+
+    /// Set [`Branches::main_branch`] from the project's "Merge into" branch
+    /// `setting`. A setting that names a missing branch leaves it `None`.
+    pub fn apply_merge_setting(&mut self, setting: Option<&str>) {
+        self.main_branch = self.merge_branch(setting).found();
+    }
+}
+
+/// The branch a session's work merges into, and why there is none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeBranch {
+    /// Merge into this local branch.
+    Found(String),
+    /// The project's "Merge into" setting names this branch, and the
+    /// repository has no local branch by that name.
+    ConfiguredMissing(String),
+    /// No layer found a branch.
+    NoneFound,
+}
+
+impl MergeBranch {
+    /// The branch, when one was found.
+    pub fn found(self) -> Option<String> {
+        match self {
+            Self::Found(name) => Some(name),
+            Self::ConfiguredMissing(_) | Self::NoneFound => None,
+        }
+    }
+
+    /// The branch, `None` when no layer found one, and a plain refusal when
+    /// the configured branch is missing.
+    pub fn into_result(self) -> Result<Option<String>, String> {
+        match self {
+            Self::Found(name) => Ok(Some(name)),
+            Self::NoneFound => Ok(None),
+            Self::ConfiguredMissing(name) => Err(configured_branch_missing(&name)),
+        }
+    }
+}
+
+/// Why work cannot merge into the configured branch `name`.
+pub fn configured_branch_missing(name: &str) -> String {
+    format!(
+        "This project's \"Merge into\" setting names the branch {name}, which this repository does not have. \
+         Create the branch, or change the setting in the project's Settings tab."
+    )
 }
 
 /// Why worktrees are not listed on a git older than
@@ -186,9 +255,42 @@ pub fn is_session_worktree(path: &str) -> bool {
     })
 }
 
+/// The branch work merges into, among the `local` branch names. In order:
+///
+/// 1. `setting`, the project's committed "Merge into" branch. When it is
+///    set but not a local branch, the result is
+///    [`MergeBranch::ConfiguredMissing`], never a guess.
+/// 2. `start_branch`, the branch the session branch was started from, as
+///    recorded in the repository config. A downloaded repository can set
+///    it, so it counts only when it is a valid branch name that exists
+///    locally.
+/// 3. [`pick_main_branch`]: `origin/HEAD`'s branch, else `main`, else
+///    `master`.
+pub(crate) fn pick_merge_branch(
+    setting: Option<&str>,
+    start_branch: Option<&str>,
+    origin_head: Option<&str>,
+    local: &[&str],
+) -> MergeBranch {
+    if let Some(name) = setting {
+        return if local.contains(&name) {
+            MergeBranch::Found(name.to_string())
+        } else {
+            MergeBranch::ConfiguredMissing(name.to_string())
+        };
+    }
+    let recorded = start_branch
+        .filter(|name| super::validate::check_new_branch(name).is_ok())
+        .filter(|name| local.contains(name));
+    match recorded {
+        Some(name) => MergeBranch::Found(name.to_string()),
+        None => pick_main_branch(origin_head, local).map_or(MergeBranch::NoneFound, MergeBranch::Found),
+    }
+}
+
 /// The main branch among `local` names: `origin_head`'s branch when it
 /// exists locally, else `main`, else `master`.
-pub(crate) fn pick_main_branch(origin_head: Option<&str>, local: &[&str]) -> Option<String> {
+fn pick_main_branch(origin_head: Option<&str>, local: &[&str]) -> Option<String> {
     let from_origin = origin_head
         .and_then(|name| name.strip_prefix("origin/"))
         .filter(|n| !n.is_empty());
@@ -208,6 +310,7 @@ pub(crate) fn assemble(
     worktrees: &[Worktree],
     here: &Path,
     origin_head: Option<&str>,
+    start_branch: Option<&str>,
 ) -> Branches {
     let mut local = Vec::new();
     let mut remote = Vec::new();
@@ -251,15 +354,17 @@ pub(crate) fn assemble(
         }
     }
     let current = local.iter().find(|b| b.current).map(|b| b.name.clone());
-    let names: Vec<&str> = local.iter().map(|b| b.name.as_str()).collect();
-    let main_branch = pick_main_branch(origin_head, &names);
-    Branches {
+    let mut branches = Branches {
         local,
         remote,
         current,
-        main_branch,
+        main_branch: None,
         worktrees_unavailable: None,
-    }
+        start_branch: start_branch.map(str::to_string),
+        origin_head: origin_head.map(str::to_string),
+    };
+    branches.apply_merge_setting(None);
+    branches
 }
 
 /// Whether `a` and `b` name the same folder, following links where they
@@ -323,16 +428,36 @@ impl GitRepo {
         )?;
         let origin = String::from_utf8_lossy(&origin).trim().to_string();
         let origin_head = (!origin.is_empty()).then_some(origin.as_str());
-        let mut branches = assemble(refs, &merged, &worktrees, &paths.root, origin_head);
+        let current = refs
+            .iter()
+            .find(|r| r.current)
+            .and_then(|r| r.full_ref.strip_prefix("refs/heads/"));
+        let start_branch = match current {
+            Some(branch) => self.start_branch_of(branch)?,
+            None => None,
+        };
+        let mut branches = assemble(refs, &merged, &worktrees, &paths.root, origin_head, start_branch.as_deref());
         if !listed {
             branches.worktrees_unavailable = Some(WORKTREES_NEED_NEWER_GIT.to_string());
         }
         Ok(branches)
     }
 
-    /// The main branch, as [`Branches::main_branch`] picks it.
-    pub fn main_branch(&self) -> Result<Option<String>, String> {
-        Ok(self.branches()?.main_branch)
+    /// The branch the current branch merges into, with `setting` the
+    /// project's "Merge into" branch. See [`pick_merge_branch`].
+    pub fn merge_branch(&self, setting: Option<&str>) -> Result<MergeBranch, String> {
+        Ok(self.branches()?.merge_branch(setting))
+    }
+
+    /// The branch recorded, in the repository config, as the one local
+    /// branch `branch` was started from. Unchecked: the repository may
+    /// have been downloaded with any value there.
+    pub(crate) fn start_branch_of(&self, branch: &str) -> Result<Option<String>, String> {
+        let key = format!("branch.{branch}.{START_BRANCH_KEY}");
+        // `git config --get` exits 1 when the key is not set.
+        let out = self.output_allowing(&["config", "--local", "--get", &key], "config", Some(1))?;
+        let value = String::from_utf8_lossy(&out).trim().to_string();
+        Ok((!value.is_empty()).then_some(value))
     }
 }
 
@@ -431,6 +556,7 @@ mod tests {
             &worktrees,
             Path::new("/repo"),
             Some("origin/main"),
+            None,
         );
         assert_eq!(branches.current.as_deref(), Some("main"));
         assert_eq!(branches.main_branch.as_deref(), Some("main"));
@@ -533,5 +659,52 @@ mod tests {
             Some("master")
         );
         assert_eq!(pick_main_branch(None, &["dev"]), None);
+    }
+
+    #[test]
+    fn the_merge_setting_wins_when_its_branch_exists() {
+        assert_eq!(
+            pick_merge_branch(Some("dev"), Some("main"), Some("origin/main"), &["main", "dev"]),
+            MergeBranch::Found("dev".into())
+        );
+    }
+
+    #[test]
+    fn a_merge_setting_naming_a_missing_branch_is_never_replaced_by_a_guess() {
+        let picked = pick_merge_branch(Some("dev"), Some("main"), Some("origin/main"), &["main"]);
+        assert_eq!(picked, MergeBranch::ConfiguredMissing("dev".into()));
+        assert_eq!(picked.clone().found(), None);
+        let err = picked.into_result().unwrap_err();
+        assert!(err.contains("names the branch dev"), "{err}");
+    }
+
+    #[test]
+    fn the_start_branch_comes_next() {
+        assert_eq!(
+            pick_merge_branch(None, Some("dev"), Some("origin/main"), &["main", "dev"]),
+            MergeBranch::Found("dev".into())
+        );
+    }
+
+    #[test]
+    fn a_start_branch_that_is_missing_or_malformed_falls_through_to_detection() {
+        let local = ["main", "-x", "a..b"];
+        for recorded in ["gone", "-x", "a..b", "x@{1}", ""] {
+            assert_eq!(
+                pick_merge_branch(None, Some(recorded), None, &local),
+                MergeBranch::Found("main".into()),
+                "{recorded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn detection_is_the_last_layer() {
+        assert_eq!(
+            pick_merge_branch(None, None, Some("origin/trunk"), &["trunk", "main"]),
+            MergeBranch::Found("trunk".into())
+        );
+        assert_eq!(pick_merge_branch(None, None, None, &["dev"]), MergeBranch::NoneFound);
+        assert_eq!(MergeBranch::NoneFound.into_result(), Ok(None));
     }
 }

@@ -973,6 +973,18 @@ pub fn delete_project_config(directory: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuse a project whose "Merge into" setting is not a branch name git
+/// accepts. A repository someone else committed sets it, and it is passed
+/// to git as a branch, so a malformed value fails loudly instead of being
+/// ignored.
+pub fn validate_merge_branch(project: &Project) -> Result<(), String> {
+    match project.merge_branch.as_deref() {
+        Some(name) => git_ops::validate::check_new_branch(name)
+            .map_err(|e| format!("The \"Merge into\" setting is invalid: {e}")),
+        None => Ok(()),
+    }
+}
+
 /// Save a project. `name` is an identifier: an existing entry is found by
 /// its `local_key` or its name and keeps its registry name. A name several
 /// projects share is an ambiguity error. An identifier that resolves to
@@ -993,6 +1005,7 @@ pub fn save_project(name: &str, data: &str) -> Result<(), String> {
     let mut project: Project =
         serde_json::from_str(data).map_err(|e| format!("Invalid project data: {}", e))?;
     validate_custom_asset_names(&project)?;
+    validate_merge_branch(&project)?;
     // directory_missing, read_only_owner and pending_profiles are computed at
     // read time — never persist them.
     project.directory_missing = false;

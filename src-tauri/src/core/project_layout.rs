@@ -283,6 +283,11 @@ pub fn read_project_files(
             .map_or_else(|| directory.to_string(), |p| p.display().to_string());
         format!("Invalid project config: {e}. Fix or remove the entry in {file}")
     })?;
+    super::validate_merge_branch(&project).map_err(|e| {
+        let file = project_config_source_path(directory)
+            .map_or_else(|| directory.to_string(), |p| p.display().to_string());
+        format!("Invalid project config: {e}. Fix or remove merge_branch in {file}")
+    })?;
     Ok(Some(project))
 }
 
@@ -670,6 +675,19 @@ mod tests {
         let err = read_project_files(tmp.path().to_str().unwrap(), "x")
             .expect_err("a conflicted config must not load");
         assert!(err.contains(CONFIG_FILE_NAME), "error names the file: {err}");
+    }
+
+    #[test]
+    fn a_malformed_merge_branch_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join(CONFIG_FILE_NAME), r#"{"name":"x","merge_branch":"--upload-pack=x"}"#).unwrap();
+        let err = read_project_files(tmp.path().to_str().unwrap(), "x").expect_err("a malformed branch must not load");
+        assert!(err.contains("Merge into"), "error names the setting: {err}");
+        assert!(err.contains(CONFIG_FILE_NAME), "error names the file: {err}");
+
+        fs::write(tmp.path().join(CONFIG_FILE_NAME), r#"{"name":"x","merge_branch":"dev"}"#).unwrap();
+        let project = read_project_files(tmp.path().to_str().unwrap(), "x").unwrap().unwrap();
+        assert_eq!(project.merge_branch.as_deref(), Some("dev"));
     }
 
     #[test]

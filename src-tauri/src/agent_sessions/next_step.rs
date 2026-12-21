@@ -227,6 +227,21 @@ pub fn session_next_step(record: &SessionRecord) -> Result<NextStep, String> {
     next_step_for(record, &project)
 }
 
+/// Refuse, with the reason, when `record`'s project has a "Merge into"
+/// setting naming a branch the repository of `folder` does not have.
+/// `Ok` otherwise, including when git cannot read `folder`. Blocks.
+pub fn check_merge_setting(record: &SessionRecord, folder: &Path) -> Result<(), String> {
+    let ident = crate::core::canonical_project_ident(&record.project)?;
+    let project = crate::agent_sessions::rail::read_project(&ident)?;
+    let (Some(setting), Some(install)) = (project.merge_branch.as_deref(), git_install()) else {
+        return Ok(());
+    };
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    GuardedGit::open(install, folder, PURPOSE)?.merge_branch(Some(setting))?.into_result().map(|_| ())
+}
+
 /// [`session_next_step`] for a project already read.
 fn next_step_for(record: &SessionRecord, project: &Project) -> Result<NextStep, String> {
     let session_folder = PathBuf::from(&record.folder);
@@ -322,7 +337,9 @@ fn read_next_step(folder: &Path, in_worktree: bool, project: &Project, start: St
         (Some(head), true) if !in_worktree => git.commits_since(head)?,
         _ => None,
     };
-    let main_branch = git.main_branch()?;
+    // A setting that names a missing branch shows no bar; the merge itself
+    // refuses and says why.
+    let main_branch = git.merge_branch(project.merge_branch.as_deref())?.found();
     let ahead_of_main = match (&main_branch, activity.repo.has_commits) {
         (Some(main), true) => git.ahead_of(main)?,
         _ => None,
@@ -906,6 +923,27 @@ mod tests {
         git(&root, &["branch", "-m", "main", "master"]);
         let step = read_next_step(&root, false, &project(&root), StartRecord::default()).unwrap();
         assert_eq!((step.state, step.main_branch.as_deref()), (NextStepState::Clean, Some("master")));
+    }
+
+    #[test]
+    fn the_bar_compares_with_the_setting_then_the_recorded_start_branch() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        git(&root, &["branch", "dev"]);
+        let wt = worktree(&root, "session/one");
+        let mut p = project(&root);
+        git(&root, &["config", "--local", "branch.session/one.automaticBase", "dev"]);
+        let step = read_next_step(&wt, true, &p, StartRecord::default()).unwrap();
+        assert_eq!(step.main_branch.as_deref(), Some("dev"));
+        p.merge_branch = Some("main".into());
+        let step = read_next_step(&wt, true, &p, StartRecord::default()).unwrap();
+        assert_eq!(step.main_branch.as_deref(), Some("main"));
+        // A configured branch that is missing shows no branch, not a guess.
+        p.merge_branch = Some("gone".into());
+        let step = read_next_step(&wt, true, &p, StartRecord::default()).unwrap();
+        assert_eq!((step.state, step.main_branch), (NextStepState::None, None));
     }
 
     #[test]

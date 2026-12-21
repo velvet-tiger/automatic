@@ -411,6 +411,11 @@ impl SessionControl for AppControl {
         use crate::agent_sessions::next_step::{session_next_step, NextStepState};
         let record = transcripts()?.load_record(session_id)?;
         let step = session_next_step(&record)?;
+        if step.main_branch.is_none() {
+            // Say why there is nothing to merge into when the project's
+            // "Merge into" branch is missing, rather than "not ready".
+            crate::agent_sessions::next_step::check_merge_setting(&record, std::path::Path::new(&step.folder))?;
+        }
         let worktree = PathBuf::from(&step.folder);
         // Taken from the project, never from the worktree's own `.git`
         // pointer, which the worker can rewrite.

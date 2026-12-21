@@ -218,7 +218,7 @@ fn read_changes(
     dirty_at_start: Option<&FileFingerprints>,
     project: &Project,
 ) -> Result<SessionChanges, String> {
-    let Some((git, base)) = open_with_base(folder, in_worktree, head_at_start)? else {
+    let Some((git, base)) = open_with_base(folder, in_worktree, head_at_start, project.merge_branch.as_deref())? else {
         return Ok(SessionChanges::unavailable(folder, in_worktree));
     };
     let mut files = list_files(&git, &base, folder, project)?;
@@ -254,7 +254,7 @@ fn read_file_diff(
     project: &Project,
     path: &str,
 ) -> Result<FileDiff, String> {
-    let Some((git, base)) = open_with_base(folder, in_worktree, head_at_start)? else {
+    let Some((git, base)) = open_with_base(folder, in_worktree, head_at_start, project.merge_branch.as_deref())? else {
         return Err("Git cannot read this session's folder".into());
     };
     let file = list_files(&git, &base, folder, project)?
@@ -284,6 +284,7 @@ fn open_with_base<'a>(
     folder: &'a Path,
     in_worktree: bool,
     head_at_start: Option<&str>,
+    merge_setting: Option<&str>,
 ) -> Result<Option<(GuardedGit<'a>, Base)>, String> {
     if !folder.is_dir() {
         return Ok(None);
@@ -295,17 +296,25 @@ fn open_with_base<'a>(
     if !git.is_work_tree()? {
         return Ok(None);
     }
-    let base = resolve_base(&git, in_worktree, head_at_start)?;
+    let base = resolve_base(&git, in_worktree, head_at_start, merge_setting)?;
     Ok(Some((git, base)))
 }
 
 /// The base for a session, in the order the module docs give.
-fn resolve_base(git: &GuardedGit, in_worktree: bool, head_at_start: Option<&str>) -> Result<Base, String> {
+/// `merge_setting` is the project's "Merge into" branch. When it names a
+/// missing branch there is no fork point, and the next base is used: the
+/// list only shows changes, and the merge itself refuses with the reason.
+fn resolve_base(
+    git: &GuardedGit,
+    in_worktree: bool,
+    head_at_start: Option<&str>,
+    merge_setting: Option<&str>,
+) -> Result<Base, String> {
     let Some(head) = git.head_commit()? else {
         return Ok(Base { kind: BaseKind::NoCommits, hash: None, main_branch: None });
     };
     if in_worktree {
-        if let Some(main) = git.main_branch()? {
+        if let Some(main) = git.merge_branch(merge_setting)?.found() {
             if let Some(fork) = git.merge_base_with(&main)? {
                 return Ok(Base { kind: BaseKind::ForkPoint, hash: Some(fork), main_branch: Some(main) });
             }

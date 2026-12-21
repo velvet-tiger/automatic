@@ -108,6 +108,11 @@ export interface Project {
    */
   rules_folder?: boolean;
   /**
+   * The branch agent sessions start from and merge back into. Unset
+   * detects it. Committed in .automatic.json.
+   */
+  merge_branch?: string;
+  /**
    * When true, Automatic maintains a managed block in the project's .gitignore
    * listing every path it writes, so generated agent config is not committed.
    * The block is removed on the next sync when this is turned back off.

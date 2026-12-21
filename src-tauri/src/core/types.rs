@@ -461,6 +461,18 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules_folder: Option<bool>,
 
+    /// The branch agent session worktrees start from and merge back into,
+    /// the "Merge into" setting. `None` detects it: the branch the main
+    /// checkout was on when the session started, else `origin/HEAD`'s
+    /// branch, else `main`, else `master` (see
+    /// `core::git_ops::branches::pick_merge_branch`).
+    ///
+    /// Committed config, so everyone working on the repository merges into
+    /// the same branch. Checked as a branch name whenever a project is read
+    /// or saved ([`crate::core::validate_merge_branch`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_branch: Option<String>,
+
     /// When `true`, Automatic maintains a managed block in the project's
     /// `.gitignore` listing every path it writes (instruction files and agent
     /// config directories), so generated agent configuration is not committed.

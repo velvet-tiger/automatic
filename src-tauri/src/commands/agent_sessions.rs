@@ -1237,8 +1237,8 @@ struct LaunchReads {
     project_name: Option<String>,
     /// The main checkout of the session's worktree.
     main_checkout: Option<PathBuf>,
-    /// The branch the main checkout has out now.
-    main_branch: Option<String>,
+    /// The branch the session's work merges into.
+    merge_branch: Option<String>,
     /// The fingerprints, now, of the files in `dirty_at_start`.
     dirty_now: Option<FileFingerprints>,
     /// The user's "archive removes the worktree" setting.
@@ -1258,17 +1258,22 @@ fn launch_facts(record: &SessionRecord) -> SessionFacts {
 /// The reads [`launch_facts`] needs for `record`. Blocks.
 fn read_for_launch(record: &SessionRecord) -> LaunchReads {
     let log = |what: &str, e: String| eprintln!("[automatic] could not read {} for agent session {}: {}", what, record.id, e);
-    let project_name = crate::core::canonical_project_ident(&record.project)
+    let project = crate::core::canonical_project_ident(&record.project)
         .and_then(|ident| crate::agent_sessions::rail::read_project(&ident))
-        .map(|project| project.name)
         .map_err(|e| log("the project", e))
         .ok();
     let main_checkout = record.worktree_branch.as_ref().and_then(|_| {
         crate::sync::main_checkout_of(Path::new(&record.folder)).map_err(|e| log("the main checkout", e)).ok()
     });
-    let main_branch = main_checkout
-        .as_deref()
-        .and_then(|main| checked_out_branch(main).map_err(|e| log("the main checkout's branch", e)).ok().flatten());
+    // Read in the worktree, whose branch the merge branch belongs to.
+    let merge_branch = main_checkout.as_ref().and_then(|_| {
+        let setting = project.as_ref().and_then(|p| p.merge_branch.as_deref());
+        session_merge_branch(Path::new(&record.folder), setting)
+            .map_err(|e| log("the branch the session merges into", e))
+            .ok()
+            .flatten()
+    });
+    let project_name = project.map(|project| project.name);
     let dirty_now = record
         .dirty_at_start
         .as_ref()
@@ -1279,7 +1284,7 @@ fn read_for_launch(record: &SessionRecord) -> LaunchReads {
         .map_err(|e| log("the settings", e))
         .unwrap_or(false);
     let git_plugin = crate::core::is_app_plugin_enabled("git").map_err(|e| log("the Git plugin setting", e)).unwrap_or(false);
-    LaunchReads { project_name, main_checkout, main_branch, dirty_now, archive_setting_on, git_plugin }
+    LaunchReads { project_name, main_checkout, merge_branch, dirty_now, archive_setting_on, git_plugin }
 }
 
 /// The facts for `record`, given what was read for it. Files uncommitted
@@ -1289,7 +1294,7 @@ fn facts_from(record: &SessionRecord, reads: LaunchReads) -> SessionFacts {
     let worktree = record.worktree_branch.as_ref().map(|branch| WorktreeFacts {
         branch: branch.clone(),
         main_checkout: reads.main_checkout.map(|path| path.to_string_lossy().into_owned()),
-        main_branch: reads.main_branch,
+        merge_branch: reads.merge_branch,
     });
     let uncommitted_at_start = match (&record.dirty_at_start, &reads.dirty_now) {
         (Some(at_start), Some(now)) => before_session::unchanged_since_start(at_start, now).into_iter().collect(),
@@ -1310,11 +1315,13 @@ fn facts_from(record: &SessionRecord, reads: LaunchReads) -> SessionFacts {
 /// Why launch reads git, for the "Update git to ..." message.
 const LAUNCH_GIT_PURPOSE: &str = "tell a session's agent about its folder";
 
-/// The branch checked out in `folder`, read with guarded, time-limited git.
-/// `Ok(None)` when git is missing or HEAD is detached. Blocks.
-fn checked_out_branch(folder: &Path) -> Result<Option<String>, String> {
+/// The branch the branch checked out in `folder` merges into, with
+/// `setting` the project's "Merge into" branch, read with guarded,
+/// time-limited git. `Ok(None)` when git is missing or no branch is found;
+/// an error when the configured branch is missing. Blocks.
+fn session_merge_branch(folder: &Path, setting: Option<&str>) -> Result<Option<String>, String> {
     let Some(install) = crate::core::git_guard::git_install() else { return Ok(None) };
-    GuardedGit::open(install, folder, LAUNCH_GIT_PURPOSE)?.current_branch()
+    GuardedGit::open(install, folder, LAUNCH_GIT_PURPOSE)?.merge_branch(setting)?.into_result()
 }
 
 /// The fingerprints, now, of the files `at_start` holds, in the session
@@ -2926,7 +2933,7 @@ mod tests {
         LaunchReads {
             project_name: Some("Web shop".into()),
             main_checkout: Some(PathBuf::from("/work/proj")),
-            main_branch: Some("main".into()),
+            merge_branch: Some("main".into()),
             dirty_now: None,
             archive_setting_on: true,
             git_plugin: true,
@@ -2950,7 +2957,7 @@ mod tests {
                 worktree: Some(WorktreeFacts {
                     branch: "session/x".into(),
                     main_checkout: Some("/work/proj".into()),
-                    main_branch: Some("main".into()),
+                    merge_branch: Some("main".into()),
                 }),
                 uncommitted_at_start: Vec::new(),
                 handover: true,

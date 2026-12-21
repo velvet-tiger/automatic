@@ -5,6 +5,7 @@ import { SettingsPanel } from "./SettingsPanel";
 import type { Project } from "../../types";
 import { choose, shownText } from "../../../../../test/footerPickers";
 import { invokeMock } from "../../../../../test/tauriMock";
+import { branchesReply } from "../../git/fixtures";
 
 function project(overrides: Partial<Project> = {}): Project {
   return {
@@ -259,5 +260,57 @@ describe("SettingsPanel archive action", () => {
   it("is not shown without a project key", () => {
     renderPanel({ onArchivedChanged: vi.fn() });
     expect(screen.queryByRole("button", { name: "Archive project" })).toBeNull();
+  });
+});
+
+describe("SettingsPanel merge branch setting", () => {
+  const PICKER = "Merge into";
+
+  beforeEach(() => {
+    resetInvokeMock();
+    mockInvoke({ read_settings: {}, git_branches: branchesReply() });
+  });
+
+  function renderMerge(overrides: Partial<Project> = {}) {
+    return renderPanel({ project: project(overrides), projectKey: "app-key" });
+  }
+
+  it("detects the branch while the project has no setting", async () => {
+    renderMerge();
+    await waitFor(() => expect(shownText(PICKER)).toBe("Detect automatically"));
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "git_branches")).toEqual([["git_branches", { project: "app-key" }]]);
+  });
+
+  it("saves a chosen branch as a project edit", async () => {
+    const props = renderMerge();
+    await waitFor(() => expect((screen.getByRole("button", { name: PICKER }) as HTMLButtonElement).disabled).toBe(false));
+    await choose(PICKER, "session/1");
+    expect(props.setProject).toHaveBeenCalledWith(expect.objectContaining({ merge_branch: "session/1" }));
+    expect(props.setDirty).toHaveBeenCalledWith(true);
+  });
+
+  it("clears the setting to detect the branch again", async () => {
+    const props = renderMerge({ merge_branch: "main" });
+    await waitFor(() => expect((screen.getByRole("button", { name: PICKER }) as HTMLButtonElement).disabled).toBe(false));
+    await choose(PICKER, "Detect automatically");
+    expect(props.setProject).toHaveBeenCalledWith(expect.objectContaining({ merge_branch: undefined }));
+  });
+
+  it("says when the saved branch is missing", async () => {
+    renderMerge({ merge_branch: "dev" });
+    await waitFor(() => expect(shownText(PICKER)).toBe("dev (missing)"));
+    expect(screen.getByText(/This repository has no branch named dev/)).toBeTruthy();
+  });
+
+  it("is locked while the project is read only", async () => {
+    renderMerge({ local_read_only: true });
+    await waitFor(() => expect(invokeMock.mock.calls.some(([cmd]) => cmd === "git_branches")).toBe(true));
+    expect((screen.getByRole("button", { name: PICKER }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("is not shown for a folder that is not a git repository", async () => {
+    mockInvoke({ read_settings: {}, git_branches: null });
+    renderMerge();
+    await waitFor(() => expect(screen.queryByRole("button", { name: PICKER })).toBeNull());
   });
 });

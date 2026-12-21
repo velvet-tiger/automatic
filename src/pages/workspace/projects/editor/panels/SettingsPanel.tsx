@@ -7,6 +7,7 @@ import { AutoCommitProjectSetting } from "../../../../../components/AutoCommitSe
 import { RulesFolderProjectSetting } from "../../../../../components/RulesFolderSetting";
 import type { ArchiveChange, Project } from "../../types";
 import { SettingSwitch } from "../SettingSwitch";
+import { MergeBranchCard } from "./MergeBranchCard";
 import { WritableFoldersCard } from "./WritableFoldersCard";
 
 interface SettingsPanelProps {
@@ -347,6 +348,18 @@ export function SettingsPanel({
             setDirty(true);
           }}
         />
+
+        {projectKey && hasFolder && (
+          <MergeBranchCard
+            projectKey={projectKey}
+            value={project.merge_branch}
+            disabled={readOnly}
+            onChange={(value) => {
+              setProject({ ...project, merge_branch: value, updated_at: new Date().toISOString() });
+              setDirty(true);
+            }}
+          />
+        )}
 
         {projectKey && onCheckoutChanged && (
           <div className="space-y-2">

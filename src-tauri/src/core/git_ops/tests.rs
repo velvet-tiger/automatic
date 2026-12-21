@@ -411,7 +411,7 @@ fn history_pages_scopes_and_find() {
     git(&root, &["tag", "-a", "v1", "-m", "Release one"]);
     let repo = open(&root);
 
-    let all = repo.log(&LogScope::All, None, 0, 100).unwrap();
+    let all = repo.log(&LogScope::All, None, 0, 100, None).unwrap();
     assert_eq!(all.commits.len(), 4);
     assert!(!all.has_more);
     assert_eq!(all.commits[0].subject, "Merge feature");
@@ -424,10 +424,10 @@ fn history_pages_scopes_and_find() {
     assert!(labels.contains(&("main", true)), "{labels:?}");
     assert!(labels.contains(&("v1", false)), "{labels:?}");
 
-    let first = repo.log(&LogScope::All, None, 0, 2).unwrap();
+    let first = repo.log(&LogScope::All, None, 0, 2, None).unwrap();
     assert_eq!(first.commits.len(), 2);
     assert!(first.has_more);
-    let rest = repo.log(&LogScope::All, None, 2, 2).unwrap();
+    let rest = repo.log(&LogScope::All, None, 2, 2, None).unwrap();
     assert_eq!(rest.commits.len(), 2);
     assert!(!rest.has_more);
     let hashes: Vec<_> = first
@@ -446,10 +446,10 @@ fn history_pages_scopes_and_find() {
     );
 
     let branch = repo
-        .log(&LogScope::Branch("refs/heads/feature".into()), None, 0, 100)
+        .log(&LogScope::Branch("refs/heads/feature".into()), None, 0, 100, None)
         .unwrap();
     assert_eq!(branch.commits.len(), 4, "the branch plus main");
-    let found = repo.log(&LogScope::All, Some("change f"), 0, 100).unwrap();
+    let found = repo.log(&LogScope::All, Some("change f"), 0, 100, None).unwrap();
     assert_eq!(
         found
             .commits
@@ -458,10 +458,10 @@ fn history_pages_scopes_and_find() {
             .collect::<Vec<_>>(),
         [feature.as_str()]
     );
-    let by_path = repo.log(&LogScope::All, Some("m.txt"), 0, 100).unwrap();
+    let by_path = repo.log(&LogScope::All, Some("m.txt"), 0, 100, None).unwrap();
     assert_eq!(by_path.commits.len(), 1);
     assert!(repo
-        .log(&LogScope::All, Some(&"x".repeat(500)), 0, 10)
+        .log(&LogScope::All, Some(&"x".repeat(500)), 0, 10, None)
         .is_err());
 }
 
@@ -474,7 +474,7 @@ fn a_repository_with_no_commits_has_no_history() {
     git(tmp.path(), &["init", "-q", "-b", "main"]);
     let repo = open(tmp.path());
     assert!(repo
-        .log(&LogScope::All, None, 0, 10)
+        .log(&LogScope::All, None, 0, 10, None)
         .unwrap()
         .commits
         .is_empty());
@@ -593,7 +593,7 @@ fn reads_never_run_the_repository_fsmonitor() {
     let repo = open(&root);
     repo.status().unwrap();
     repo.file_diff("a.txt", &DiffSource::Unstaged).unwrap();
-    repo.log(&LogScope::All, None, 0, 10).unwrap();
+    repo.log(&LogScope::All, None, 0, 10, None).unwrap();
     assert!(
         !marker.exists(),
         "a program from the repository's config ran"

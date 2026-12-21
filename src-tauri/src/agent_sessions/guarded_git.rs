@@ -15,12 +15,11 @@ use crate::core::git_guard::{
     check_git_reads_repo_config, check_git_supports, git_command, parse_repo_config, GitInstall, RepoConfig,
     REPO_CONFIG_ARGS,
 };
+use crate::core::git_ops::branches::{pick_merge_branch, MergeBranch, START_BRANCH_KEY};
 use crate::core::remote_sources::run_git_limited;
 
 /// A local read. A repository slower than this is reported as unreadable.
 const GIT_READ_LIMIT: Duration = Duration::from_secs(20);
-/// Branches taken as the merge target, in order, after `origin/HEAD`.
-const MAIN_NAMES: [&str; 2] = ["main", "master"];
 /// The start of each `git status` read. Submodules are left out, as the
 /// project Summary leaves them out.
 pub(crate) const STATUS_ARGS: [&str; 4] = ["status", "--porcelain=v2", "-z", "--ignore-submodules=all"];
@@ -78,22 +77,33 @@ impl<'a> GuardedGit<'a> {
         )
     }
 
-    /// The branch work merges into: the one `origin/HEAD` names, else
-    /// `main`, else `master`, whichever exists locally first.
-    pub(crate) fn main_branch(&self) -> Result<Option<String>, String> {
+    /// The branch the branch checked out here merges into, with `setting`
+    /// the project's "Merge into" branch. See [`pick_merge_branch`].
+    pub(crate) fn merge_branch(&self, setting: Option<&str>) -> Result<MergeBranch, String> {
         let origin = self.run(&["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], "symbolic-ref")?;
-        let from_origin = origin
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&origin.stdout).trim().to_string())
-            .and_then(|name| name.strip_prefix("origin/").map(str::to_string))
-            .filter(|name| !name.is_empty());
-        for name in from_origin.iter().map(String::as_str).chain(MAIN_NAMES) {
-            if self.has_local_branch(name)? {
-                return Ok(Some(name.to_string()));
-            }
+        let origin_head = origin.status.success().then(|| String::from_utf8_lossy(&origin.stdout).trim().to_string());
+        let start_branch = match self.current_branch()? {
+            Some(branch) => self.start_branch_of(&branch)?,
+            None => None,
+        };
+        let local = self.run_ok(&["for-each-ref", "--format=%(refname)", "refs/heads"], "for-each-ref")?;
+        let local = String::from_utf8_lossy(&local.stdout).into_owned();
+        let names: Vec<&str> = local.lines().filter_map(|line| line.strip_prefix("refs/heads/")).collect();
+        Ok(pick_merge_branch(setting, start_branch.as_deref(), origin_head.as_deref(), &names))
+    }
+
+    /// The branch recorded, in the repository config, as the one local
+    /// branch `branch` was started from. Unchecked: the repository may
+    /// have been downloaded with any value there.
+    fn start_branch_of(&self, branch: &str) -> Result<Option<String>, String> {
+        let key = format!("branch.{branch}.{START_BRANCH_KEY}");
+        let output = self.run(&["config", "--local", "--get", &key], "config")?;
+        // `git config --get` exits 1 when the key is not set.
+        match output.status.code() {
+            Some(0) => Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_string()).filter(|v| !v.is_empty())),
+            Some(1) => Ok(None),
+            _ => Err(self.failure("config", &output)),
         }
-        Ok(None)
     }
 
     /// The files in this folder a commit would pick up as the session's

@@ -50,17 +50,40 @@ use std::sync::{Arc, Mutex};
 /// git actions use ([`GitCheckout::for_session`]): read from its saved
 /// record, which must belong to `project`.
 fn checkout_for(project: &str, session: Option<&str>) -> Result<GitCheckout, String> {
+    Ok(project_checkout(project, session)?.0)
+}
+
+/// [`checkout_for`], with the project it read.
+fn project_checkout(project: &str, session: Option<&str>) -> Result<(GitCheckout, crate::core::Project), String> {
     let ident = crate::core::canonical_project_ident(project)?;
     let raw = crate::core::read_project(&ident)?;
     let found: crate::core::Project =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data: {}", e))?;
     let dir = crate::core::git_activity::project_git_dir(&found)?;
     let Some(id) = session else {
-        return Ok(GitCheckout::Own(dir));
+        return Ok((GitCheckout::Own(dir), found));
     };
     let record = TranscriptStore::default_location()?.load_record(id)?;
     let record_ident = crate::core::canonical_project_ident(&record.project)?;
-    session_git::session_checkout(&ident, &dir, &record, &record_ident)
+    Ok((session_git::session_checkout(&ident, &dir, &record, &record_ident)?, found))
+}
+
+/// Run `read` on the project's repository, with the project, on a
+/// blocking worker.
+async fn read_with_project<T, F>(project: String, read: F) -> Result<Option<T>, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&GitRepo, &crate::core::Project) -> Result<T, String> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        let (checkout, found) = project_checkout(&project, None)?;
+        match GitRepo::open(checkout.dir())? {
+            Some(repo) => read(&repo, &found).map(Some),
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(|e| format!("Git read task failed: {}", e))?
 }
 
 /// Run `read` on the repository of [`checkout_for`]'s checkout on a
@@ -97,10 +120,16 @@ pub async fn git_status(project: String, session: Option<String>) -> Result<Opti
     read_at(project, session, |repo, _| repo.status()).await
 }
 
-/// Every local and remote branch.
+/// Every local and remote branch. The main branch follows the project's
+/// "Merge into" setting.
 #[tauri::command]
 pub async fn git_branches(project: String) -> Result<Option<Branches>, String> {
-    read_repo(project, |repo| repo.branches()).await
+    read_with_project(project, |repo, found| {
+        let mut branches = repo.branches()?;
+        branches.apply_merge_setting(found.merge_branch.as_deref());
+        Ok(branches)
+    })
+    .await
 }
 
 /// Every remote with its addresses. With `session`, as the session's
@@ -123,8 +152,8 @@ pub async fn git_log(
     limit: usize,
 ) -> Result<Option<LogPage>, String> {
     let scope = LogScope::parse(&scope, branch.as_deref())?;
-    read_repo(project, move |repo| {
-        repo.log(&scope, find.as_deref(), skip, limit)
+    read_with_project(project, move |repo, found| {
+        repo.log(&scope, find.as_deref(), skip, limit, found.merge_branch.as_deref())
     })
     .await
 }
@@ -802,8 +831,8 @@ pub struct SessionMergePreview {
 pub async fn git_session_merge_preview(project: String, session: String) -> Result<SessionMergePreview, String> {
     let store = TrustStore::default_location()?;
     tokio::task::spawn_blocking(move || {
-        let checkout = checkout_for(&project, Some(&session))?;
-        let (folder, preview) = session_git::session_merge_preview(&store, &checkout)?;
+        let (checkout, found) = project_checkout(&project, Some(&session))?;
+        let (folder, preview) = session_git::session_merge_preview(&store, &checkout, found.merge_branch.as_deref())?;
         Ok(SessionMergePreview {
             folder: folder.to_string_lossy().into_owned(),
             preview,
@@ -829,8 +858,8 @@ pub async fn git_session_merge(
     let key = project.clone();
     let id = session.clone();
     let merged = run_write(&key, move |cancel| {
-        let checkout = checkout_for(&project, Some(&session))?;
-        session_git::session_merge(&store, &checkout, &branch_head, &main_head, cancel, with_undo)
+        let (checkout, found) = project_checkout(&project, Some(&session))?;
+        session_git::session_merge(&store, &checkout, found.merge_branch.as_deref(), &branch_head, &main_head, cancel, with_undo)
     })
     .await?;
     if let Some(event) = merged.event {

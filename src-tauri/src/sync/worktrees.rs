@@ -58,6 +58,7 @@ use std::process::Command;
 use serde::Serialize;
 
 use crate::core::git_guard::{self, GitInstall, RepoConfig};
+use crate::core::git_ops::branches::{pick_merge_branch, MergeBranch, START_BRANCH_KEY};
 use crate::core::{self, Project, ProjectMode, ProjectSummary};
 
 use super::engine::{fixed_sync_paths, sync_to_directory};
@@ -289,8 +290,11 @@ pub fn session_repositories(project_dir: &Path) -> Result<SessionRepositories, S
 }
 
 /// Create a linked worktree for an agent session on a new branch named
-/// `branch`, started from the main checkout's `HEAD`, then copy the
-/// project's agent config into it, as [`sync_linked_worktree`] does. It is
+/// `branch`, started from the project's "Merge into" branch when it is
+/// set, else from the main checkout's `HEAD`, then copy the
+/// project's agent config into it, as [`sync_linked_worktree`] does. The
+/// branch it started from is recorded in the repository config (see
+/// [`START_BRANCH_KEY`]), so the session later merges back into it. It is
 /// [`check_out_session_worktree`] followed by
 /// [`copy_session_worktree_config`].
 ///
@@ -303,9 +307,10 @@ pub fn session_repositories(project_dir: &Path) -> Result<SessionRepositories, S
 ///
 /// Refused for a read-only project, a folder that is neither a main
 /// checkout nor holds the named repository, a name git does not accept as a
-/// branch, a branch or folder that already exists, and a path that leads
-/// out of the project through a link. Nothing is overwritten, so a repeat
-/// with the same name is refused rather than reusing the first worktree.
+/// branch, a branch or folder that already exists, a "Merge into" branch
+/// the repository does not have, and a path that leads out of the project
+/// through a link. Nothing is overwritten, so a repeat with the same name
+/// is refused rather than reusing the first worktree.
 pub fn create_session_worktree(
     project: &Project,
     repository: Option<&str>,
@@ -339,9 +344,13 @@ pub fn check_out_session_worktree(
         return Err(format!("{} already exists. Choose another branch name.", folder.display()));
     }
 
+    let (start, start_branch) = session_start_point(&git, project)?;
     let mut warnings = Vec::new();
     hide_session_worktrees(&root, &main, &mut warnings);
-    run_worktree_add(&git, &main, &folder, &["-b", &branch], "HEAD")?;
+    run_worktree_add(&git, &main, &folder, &["-b", &branch], &start)?;
+    if let Some(base) = &start_branch {
+        record_start_branch(&git, &branch, base, &mut warnings);
+    }
     Ok(CreatedWorktree {
         folder: folder.to_string_lossy().into_owned(),
         branch,
@@ -1276,7 +1285,11 @@ pub fn restore_session_worktree(
     }
     let branch_recreated = !has_local_branch(&git, &branch)?;
     if branch_recreated {
-        run_worktree_add(&git, &main, folder, &["-b", &branch], "HEAD")?;
+        let (start, start_branch) = session_start_point(&git, project)?;
+        run_worktree_add(&git, &main, folder, &["-b", &branch], &start)?;
+        if let Some(base) = &start_branch {
+            record_start_branch(&git, &branch, base, &mut warnings);
+        }
     } else {
         run_worktree_add(&git, &main, folder, &[], &branch)?;
     }
@@ -1516,7 +1529,7 @@ fn try_remove_session_worktree(
     // still points there, so a commit added since is never lost.
     let branch_commit = local_branch_commit(&git, &branch)?;
     let branch_merged = match &branch_commit {
-        Some(commit) => merged_into_main(&git, &branch, commit)?,
+        Some(commit) => merged_into_main(&git, project.merge_branch.as_deref(), &branch, commit)?,
         None => false,
     };
     // Checked last, so the removal follows the clean check closely.
@@ -1551,7 +1564,11 @@ fn try_remove_session_worktree(
     let mut removal = SessionWorktreeRemoval { worktree, branch: branch_plan, problem: None };
     if let (BranchRemoval::Deleted, Some(commit)) = (branch_plan, &branch_commit) {
         match delete_session_branch(&git, &branch, commit) {
-            Ok(true) => {}
+            Ok(true) => {
+                if let Err(e) = forget_start_branch(&git, &branch) {
+                    removal.problem = Some(e);
+                }
+            }
             Ok(false) => removal.branch = BranchRemoval::KeptWithWorktree,
             Err(e) => {
                 removal.branch = BranchRemoval::Failed;
@@ -1790,30 +1807,121 @@ fn gitlinks(git: &WorktreeGit) -> Result<Vec<String>, String> {
     Ok(paths)
 }
 
-/// Branches taken as the main branch, in order, after the one `origin/HEAD`
-/// names. The same order as the Next Step bar's `GuardedGit::main_branch`.
-const MAIN_BRANCH_NAMES: [&str; 2] = ["main", "master"];
-
-/// The branch work merges into: the one `origin/HEAD` names, else `main`,
-/// else `master`, whichever exists locally first.
-fn main_branch(git: &WorktreeGit) -> Result<Option<String>, String> {
+/// The branch local branch `branch` merges into, with `setting` the
+/// project's "Merge into" branch. Reads `origin/HEAD`, the start branch
+/// recorded for `branch` and the local branches, then picks with
+/// [`pick_merge_branch`], as the Next Step bar does.
+fn merge_branch_of(git: &WorktreeGit, setting: Option<&str>, branch: &str) -> Result<MergeBranch, String> {
     let origin = git
         .command()?
         .args(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
         .output()
         .map_err(|e| format!("Cannot run git: {}", e))?;
-    let from_origin = origin
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&origin.stdout).trim().to_string())
-        .and_then(|name| name.strip_prefix("origin/").map(str::to_string))
-        .filter(|name| !name.is_empty());
-    for name in from_origin.iter().map(String::as_str).chain(MAIN_BRANCH_NAMES) {
-        if has_local_branch(git, name)? {
-            return Ok(Some(name.to_string()));
-        }
+    let origin_head = origin.status.success().then(|| String::from_utf8_lossy(&origin.stdout).trim().to_string());
+    let start_branch = recorded_start_branch(git, branch)?;
+    let local = run_ok(
+        git.command()?.args(["for-each-ref", "--format=%(refname)", "refs/heads"]),
+        "list the branches",
+    )?;
+    let local = String::from_utf8_lossy(&local.stdout).into_owned();
+    let names: Vec<&str> = local.lines().filter_map(|line| line.strip_prefix("refs/heads/")).collect();
+    Ok(pick_merge_branch(setting, start_branch.as_deref(), origin_head.as_deref(), &names))
+}
+
+/// The repository config key that records the branch `branch` started from.
+fn start_branch_key(branch: &str) -> String {
+    format!("branch.{}.{}", branch, START_BRANCH_KEY)
+}
+
+/// The branch recorded as the one `branch` started from. Unchecked: the
+/// repository may have been downloaded with any value there.
+fn recorded_start_branch(git: &WorktreeGit, branch: &str) -> Result<Option<String>, String> {
+    let output = git
+        .command()?
+        .args(["config", "--local", "--get"])
+        .arg(start_branch_key(branch))
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    // `git config --get` exits 1 when the key is not set.
+    match output.status.code() {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_string()).filter(|v| !v.is_empty())),
+        Some(1) => Ok(None),
+        _ => Err(format!(
+            "git could not read the start branch of {}: {}",
+            branch,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
     }
-    Ok(None)
+}
+
+/// Record, in the repository config, that `branch` started from `base`.
+/// A failure only adds to `warnings`: the session can still start, and its
+/// merge branch is then detected.
+fn record_start_branch(git: &WorktreeGit, branch: &str, base: &str, warnings: &mut Vec<String>) {
+    let recorded = git.command().and_then(|mut command| {
+        run_ok(
+            command.args(["config", "--local"]).arg(start_branch_key(branch)).arg(base),
+            "record the start branch",
+        )
+    });
+    if let Err(e) = recorded {
+        warnings.push(format!(
+            "Automatic could not record that this session started from {}, so it may merge into another branch: {}",
+            base, e
+        ));
+    }
+}
+
+/// Forget the start branch recorded for `branch`, after it was deleted.
+/// `update-ref -d` leaves the branch's config behind, unlike `git branch
+/// -d`, and a new branch of the same name must not inherit it.
+fn forget_start_branch(git: &WorktreeGit, branch: &str) -> Result<(), String> {
+    let output = git
+        .command()?
+        .args(["config", "--local", "--unset"])
+        .arg(start_branch_key(branch))
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    // `--unset` exits 5 when the key is not set.
+    match output.status.code() {
+        Some(0) | Some(5) => Ok(()),
+        _ => Err(format!(
+            "git could not forget the start branch of {}: {}",
+            branch,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// Where a new session branch starts, and the branch to record as its
+/// start. The project's "Merge into" branch when it is set, so the session
+/// starts from the branch it merges into; refused when that branch does not
+/// exist. Otherwise the main checkout's `HEAD`, recording the branch it is
+/// on, and nothing when it is detached.
+fn session_start_point(git: &WorktreeGit, project: &Project) -> Result<(String, Option<String>), String> {
+    if let Some(name) = project.merge_branch.as_deref() {
+        if !has_local_branch(git, name)? {
+            return Err(core::git_ops::branches::configured_branch_missing(name));
+        }
+        return Ok((format!("refs/heads/{}", name), Some(name.to_string())));
+    }
+    let head = git
+        .command()?
+        .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    // `--quiet` exits 1 without a message when HEAD is detached.
+    let on = match head.status.code() {
+        Some(0) => Some(String::from_utf8_lossy(&head.stdout).trim().to_string()).filter(|b| !b.is_empty()),
+        Some(1) => None,
+        _ => {
+            return Err(format!(
+                "git could not read the main checkout's branch: {}",
+                String::from_utf8_lossy(&head.stderr).trim()
+            ))
+        }
+    };
+    Ok(("HEAD".to_string(), on))
 }
 
 /// The commit local branch `branch` points at, or `None` when there is no
@@ -1836,10 +1944,12 @@ fn local_branch_commit(git: &WorktreeGit, branch: &str) -> Result<Option<String>
     }
 }
 
-/// Whether the main branch has `commit`, the head of local branch `branch`.
-/// False when there is no main branch, or `branch` is the main branch.
-fn merged_into_main(git: &WorktreeGit, branch: &str, commit: &str) -> Result<bool, String> {
-    let Some(main) = main_branch(git)? else {
+/// Whether the branch `branch` merges into has `commit`, the head of
+/// `branch`. `setting` is the project's "Merge into" branch. False when
+/// there is no such branch, including a configured one that is missing, or
+/// `branch` is that branch.
+fn merged_into_main(git: &WorktreeGit, setting: Option<&str>, branch: &str, commit: &str) -> Result<bool, String> {
+    let Some(main) = merge_branch_of(git, setting, branch)?.found() else {
         return Ok(false);
     };
     if main == branch {
@@ -5143,6 +5253,93 @@ mod tests {
 
         assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::Removed, BranchRemoval::Deleted));
         assert!(!has_branch(&f.main, "session/x"));
+    }
+
+    /// The value of repository config `key` in `dir`, `None` when unset.
+    fn config_value(dir: &Path, key: &str) -> Option<String> {
+        let output = Command::new("git")
+            .args(["config", "--local", "--get", key])
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("run git");
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    #[test]
+    fn a_session_worktree_records_the_branch_it_started_from() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-start-head");
+        git(&f.main, &["switch", "-q", "-c", "dev"]);
+        let dev = commit_file(&f.main, "dev.txt", "dev\n");
+        let project = load_project("wt-start-head");
+
+        let created = create_session_worktree(&project, None, "session/x").expect("create");
+
+        assert!(created.warnings.is_empty(), "{:?}", created.warnings);
+        assert_eq!(head_of(Path::new(&created.folder)), dev);
+        assert_eq!(config_value(&f.main, "branch.session/x.automaticBase").as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn a_detached_main_checkout_records_no_start_branch() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-start-detached");
+        git(&f.main, &["switch", "-q", "--detach"]);
+        let project = load_project("wt-start-detached");
+
+        create_session_worktree(&project, None, "session/x").expect("create");
+
+        assert_eq!(config_value(&f.main, "branch.session/x.automaticBase"), None);
+    }
+
+    #[test]
+    fn the_merge_into_setting_picks_where_a_session_starts() {
+        let _home = core::temp_test_home();
+        let f = fixture_with("wt-start-setting", &[], |p| p.merge_branch = Some("dev".into()));
+        git(&f.main, &["branch", "dev"]);
+        git(&f.main, &["switch", "-q", "-c", "other"]);
+        let main_head = commit_file(&f.main, "other.txt", "other\n");
+        let dev = branch_head(&f.main, "refs/heads/dev");
+        assert_ne!(main_head, dev);
+        let project = load_project("wt-start-setting");
+
+        let created = create_session_worktree(&project, None, "session/x").expect("create");
+
+        assert_eq!(head_of(Path::new(&created.folder)), dev, "the session started from dev, not HEAD");
+        assert_eq!(config_value(&f.main, "branch.session/x.automaticBase").as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn a_merge_into_branch_that_is_missing_refuses_the_session_worktree() {
+        let _home = core::temp_test_home();
+        let f = fixture_with("wt-start-missing", &[], |p| p.merge_branch = Some("dev".into()));
+        let project = load_project("wt-start-missing");
+
+        let err = create_session_worktree(&project, None, "session/x").unwrap_err();
+
+        assert!(err.contains("names the branch dev"), "{err}");
+        assert!(!has_branch(&f.main, "session/x"));
+        assert!(!f.main.join(".automatic/worktrees/session-x").exists());
+    }
+
+    #[test]
+    fn a_branch_merged_into_its_start_branch_is_deleted_and_its_record_forgotten() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-remove-start");
+        git(&f.main, &["switch", "-q", "-c", "dev"]);
+        let project = load_project("wt-remove-start");
+        let folder = PathBuf::from(create_session_worktree(&project, None, "session/x").expect("create").folder);
+        commit_file(&folder, "work.txt", "work\n");
+        // Merged into dev only: main does not have it.
+        git(&f.main, &["merge", "-q", "--no-edit", "session/x"]);
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!(removal, SessionWorktreeRemoval { worktree: WorktreeRemoval::Removed, branch: BranchRemoval::Deleted, problem: None });
+        assert!(!has_branch(&f.main, "session/x"));
+        assert_eq!(config_value(&f.main, "branch.session/x.automaticBase"), None);
     }
 
     #[test]

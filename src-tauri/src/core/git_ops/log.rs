@@ -276,7 +276,9 @@ const MESSAGE_TOO_LARGE: &str = "(The rest of this message is too long to show h
 impl GitRepo {
     /// The revision arguments for `scope`. Options come first, then
     /// `--end-of-options`, then the refs.
-    fn scope_args(&self, scope: &LogScope) -> Result<Vec<String>, String> {
+    /// A branch scope also shows the branch it merges into, picked with
+    /// `merge_setting`, the project's "Merge into" branch.
+    fn scope_args(&self, scope: &LogScope, merge_setting: Option<&str>) -> Result<Vec<String>, String> {
         let mut args: Vec<String> = Vec::new();
         match scope {
             LogScope::All => {
@@ -294,7 +296,7 @@ impl GitRepo {
             LogScope::Current => args.extend(["--end-of-options", "HEAD"].map(String::from)),
             LogScope::Branch(reference) => {
                 args.extend(["--end-of-options".to_string(), reference.clone()]);
-                if let Some(main) = self.main_branch()? {
+                if let Some(main) = self.merge_branch(merge_setting)?.found() {
                     let main_ref = format!("refs/heads/{main}");
                     if &main_ref != reference {
                         args.push(main_ref);
@@ -319,13 +321,15 @@ impl GitRepo {
     /// One page of history for `scope`, `skip` commits in, at most `limit`
     /// long (capped at [`MAX_PAGE`]). With `find`, only commits whose
     /// subject, author or hash holds it, or that changed the file or folder
-    /// it names. The history stops at [`MAX_COMMITS`].
+    /// it names. The history stops at [`MAX_COMMITS`]. `merge_setting` is
+    /// the project's "Merge into" branch, which a branch scope also shows.
     pub fn log(
         &self,
         scope: &LogScope,
         find: Option<&str>,
         skip: usize,
         limit: usize,
+        merge_setting: Option<&str>,
     ) -> Result<LogPage, String> {
         let limit = limit.clamp(1, MAX_PAGE);
         let find = match find {
@@ -339,7 +343,7 @@ impl GitRepo {
                 capped: skip >= MAX_COMMITS,
             });
         }
-        let revisions = self.scope_args(scope)?;
+        let revisions = self.scope_args(scope, merge_setting)?;
         let Some(find) = find else {
             // One more than the page, to know whether another follows.
             let wanted = limit.min(MAX_COMMITS - skip);
