@@ -44,7 +44,7 @@ Give `--key-file` or `--key-env` more than once to sign with several keys, for e
 
 ## Updater ML-DSA key
 
-The app's release workflow (`.github/workflows/release.yml`, `publish` job) can add ML-DSA-65 signatures to `latest.json`, under `automatic_signatures.<platform>` (VEL-746). It builds `pqc-sign` from the commit being released and signs each update package that a `url` in `latest.json` points to. Then it checks the finished `latest.json` against `src-tauri/keys/updater-keys.json` from the same commit. If any step fails, `latest.json` is not uploaded and the draft release stays unpublished. The Ed25519 signatures do not change.
+The app's release workflow (`.github/workflows/release.yml`, `publish` job) can add ML-DSA-65 signatures to `latest.json`, under `automatic_signatures.<platform>` (VEL-746). It builds `pqc-sign` from the commit being released and signs each update package that a `url` in `latest.json` points to. Then it checks the finished `latest.json` against two copies of `src-tauri/keys/updater-keys.json`: the one in the commit being released, and the one in the latest published release, which installed apps run. If any step fails, `latest.json` is not uploaded and the draft release stays unpublished. The Ed25519 signatures do not change.
 
 Signing is off until the repository variable `ML_DSA_SIGNING` in `velvet-tiger/automatic` is set to `enabled`. While it is unset, `latest.json` is the same as before, and the job logs one notice. Any other value fails the release. If the value is `enabled` but the `UPDATER_ML_DSA_PRIVATE_KEY` secret is not set, the release fails before anything is published.
 
@@ -57,7 +57,9 @@ Installed apps treat `automatic_signatures` like this (`src-tauri/src/core/app_u
 - An app whose key list has no ML-DSA-65 key skips the entries and logs that it did. Every release up to now is like this.
 - An app whose key list has ML-DSA-65 keys refuses an entry that does not verify. An entry signed only by a key the app does not list is refused too.
 
-So the app must trust a key before releases are signed with it. The workflow enforces part of this. It fails when the key list in the commit being released has no ML-DSA-65 key, or when an entry does not verify against that list.
+So the app must trust a key before releases are signed with it. The workflow checks this. It fails when the key list in the commit being released has no ML-DSA-65 key, or when an entry does not verify against that list. It also finds the latest published release (`releases/latest`, the release the updater reads). If that release's key list has an ML-DSA-65 key, every entry must verify against it too. If it has none, apps on it skip the entries, so the job logs a notice and goes on. If there is no published release, the job fails.
+
+Apps older than the latest published release are not checked. Keep a retired key in the list until no supported release depends on it alone.
 
 There are two keys, as for the library:
 
@@ -65,6 +67,15 @@ There are two keys, as for the library:
 - **Backup key.** It is for a lost active key. Keep its private half offline only. Never put it in an Actions secret.
 
 Updater keys and library keys are separate. Never reuse the library's `ML_DSA_PRIVATE_KEY` here.
+
+### Changing the signing key
+
+To sign with a new key, do it in two releases:
+
+1. Add the new public entry to `src-tauri/keys/updater-keys.json`, keep the old one, and release with the old secret.
+2. After that release is published, replace the `UPDATER_ML_DSA_PRIVATE_KEY` secret with the new key and cut the next release.
+
+If you change the secret in the same release that adds the key, the check against the latest published release fails and the release stops.
 
 ### Owner checklist
 

@@ -589,7 +589,48 @@ jobs:
       # The steps up to "Upload latest.json" run only when ML-DSA signing is
       # on. Each one that fails stops the job before latest.json is uploaded
       # and before the draft release is published.
-      #
+
+      # Installed apps check latest.json with the key list compiled into
+      # them, not the one in this commit. The updater endpoint is
+      # releases/latest, so the newest app any user can be running is the
+      # latest published release (never this draft, which the API does not
+      # return as latest). Its key list is saved here and checked in the
+      # verify step. This runs before pqc-sign is built, so no build script
+      # can reach the token.
+      - name: Get the key list of the latest published release
+        if: steps.ml_dsa.outputs.enabled == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! PREV_TAG=$(gh api "repos/${REPO}/releases/latest" --jq '.tag_name'); then
+            echo "::error::could not find the latest published release of $REPO. Installed apps' key list cannot be checked, so the release stops here." >&2
+            exit 1
+          fi
+          if ! [[ "$PREV_TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::the latest published release has an unexpected tag '$PREV_TAG'" >&2
+            exit 1
+          fi
+          if [ "$PREV_TAG" = "$TAG" ]; then
+            echo "::error::$TAG is already the latest published release, so the release apps update from cannot be found. Publish runs only on a draft release." >&2
+            exit 1
+          fi
+          # The checkout is shallow and has no tags.
+          if ! git rev-parse -q --verify "refs/tags/${PREV_TAG}^{commit}" > /dev/null; then
+            git fetch --no-tags --depth=1 origin "refs/tags/${PREV_TAG}:refs/tags/${PREV_TAG}"
+          fi
+          mkdir -p ml-dsa
+          echo "$PREV_TAG" > ml-dsa/previous-tag
+          # Releases before VEL-745 have no key list and no ML-DSA-65 check.
+          if git cat-file -e "refs/tags/${PREV_TAG}:src-tauri/keys/updater-keys.json" 2> /dev/null; then
+            git show "refs/tags/${PREV_TAG}:src-tauri/keys/updater-keys.json" > ml-dsa/previous-updater-keys.json
+            echo "Saved the key list of release $PREV_TAG."
+          else
+            echo "Release $PREV_TAG has no src-tauri/keys/updater-keys.json."
+          fi
+
       # pqc-sign is built from this checkout, the commit being released, so
       # the signer and the verifier compiled into this release are the same
       # code. --locked builds the exact dependency versions in its
@@ -697,15 +738,19 @@ jobs:
           print("Added automatic_signatures for: " + ", ".join(latest['automatic_signatures']))
           PYEOF
 
-      # Checks the finished latest.json the way the app does, with the key
-      # list compiled into this release. An app that lists ML-DSA-65 keys
-      # refuses an entry that does not verify, including one signed by a
-      # key it does not list.
-      - name: Verify latest.json's ML-DSA-65 bundles against the app's key list
+      # Checks the finished latest.json the way the app does, with two key
+      # lists: the one compiled into this release, and the one compiled into
+      # the latest published release, which installed apps run. An app that
+      # lists ML-DSA-65 keys refuses an entry that does not verify, including
+      # one signed by a key it does not list. An app that lists none skips
+      # the entries.
+      - name: Verify latest.json's ML-DSA-65 bundles against the apps' key lists
         if: steps.ml_dsa.outputs.enabled == 'true'
         run: |
           set -euo pipefail
           KEYS=src-tauri/keys/updater-keys.json
+          PREV_TAG=$(cat ml-dsa/previous-tag)
+          PREV_KEYS=ml-dsa/previous-updater-keys.json
           if ! jq -e 'any(.[]; .alg == "ml-dsa-65")' "$KEYS" > /dev/null; then
             echo "::error::$KEYS has no ML-DSA-65 key. Ship an app release with the public keys before setting ML_DSA_SIGNING. See tools/pqc-sign/README.md." >&2
             exit 1
@@ -715,16 +760,37 @@ jobs:
             exit 1
           fi
           VERSION=$(jq -r '.version' latest.json)
-          while IFS=$'\t' read -r target name; do
-            jq --arg t "$target" '.automatic_signatures[$t]' latest.json > "ml-dsa/check-$target.json"
-            echo "Verifying $target ($name)"
-            "$PQC_SIGN" verify update \
-              --file "ml-dsa/packages/$name" \
-              --version "$VERSION" \
-              --target "$target" \
-              --bundle "ml-dsa/check-$target.json" \
-              --keys "$KEYS"
-          done < ml-dsa/targets.tsv
+
+          # verify_all <key list> <label>
+          verify_all() {
+            while IFS=$'\t' read -r target name; do
+              jq --arg t "$target" '.automatic_signatures[$t]' latest.json > "ml-dsa/check-$target.json"
+              echo "Verifying $target ($name) against $2"
+              if ! "$PQC_SIGN" verify update \
+                --file "ml-dsa/packages/$name" \
+                --version "$VERSION" \
+                --target "$target" \
+                --bundle "ml-dsa/check-$target.json" \
+                --keys "$1"; then
+                echo "::error::the $target entry does not verify against $2. Apps on that release would refuse this update. See tools/pqc-sign/README.md." >&2
+                exit 1
+              fi
+            done < ml-dsa/targets.tsv
+          }
+
+          verify_all "$KEYS" "this release's key list"
+
+          # A key list jq cannot read stops the job here (set -e), rather
+          # than counting as "no ML-DSA-65 key".
+          PREV_HAS_ML_DSA=false
+          if [ -f "$PREV_KEYS" ]; then
+            PREV_HAS_ML_DSA=$(jq 'any(.[]; .alg == "ml-dsa-65")' "$PREV_KEYS")
+          fi
+          if [ "$PREV_HAS_ML_DSA" = true ]; then
+            verify_all "$PREV_KEYS" "the key list of release $PREV_TAG"
+          else
+            echo "::notice::Release $PREV_TAG lists no ML-DSA-65 key, so apps on it skip automatic_signatures. Checked against this release's key list only."
+          fi
 
       - name: Upload latest.json
         env:
