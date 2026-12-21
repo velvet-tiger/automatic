@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   AlertCircle,
   Bot,
@@ -17,6 +17,10 @@ import { MarkdownPreview } from "../../components/MarkdownPreview";
 import { FooterSelect } from "../../components/FooterSelect";
 import { openExternalUrl } from "../../lib/externalLinks";
 import { TrustReview } from "../../pages/utilities/agent-sessions/NewSession";
+import { MemoryDialog } from "../../pages/utilities/agent-sessions/rail/SaveMemoryDialog";
+import { SelectionMenu } from "../../pages/utilities/agent-sessions/rail/SelectionMenu";
+import { useProjectMemoryRecord } from "../../pages/utilities/agent-sessions/rail/useRailSources";
+import { appendToMessage, quoteText } from "../../lib/contextRail";
 import type { SessionSummary } from "../../lib/agentSessions";
 import SessionStatus from "../../pages/utilities/agent-sessions/SessionStatus";
 import { useAgentSessions } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
@@ -47,6 +51,14 @@ import {
 } from "./types";
 import { fixKey, forgetReviewRun, reviewKey } from "./reviewStore";
 import { useReviewWithAgent } from "./useReviewWithAgent";
+
+/** Marks the pull request text (description, review bodies) whose selection offers the selection menu. */
+export const PULL_TEXT_ATTR = "data-pull-text";
+
+/** The memory `source` for a memory saved from a pull request, such as `github-pr:acme/app#135`. */
+export function pullMemorySource(repo: string, number: number): string {
+  return `github-pr:${repo}#${number}`;
+}
 
 type Tab = "overview" | "files";
 
@@ -93,6 +105,12 @@ const primary =
  * its list entry (`fingerprint`, null outside the list) or a minute old.
  * `login` is the account the list was fetched as.
  *
+ * The text is selectable. Text selected in the description or a review
+ * offers the same menu as a session's chat: Save as memory and Open in new
+ * session, in the project Review with agent would use (the second only
+ * with agents on), and Quote in message, which quotes it in the review box
+ * of an open pull request.
+ *
  * Mount one per pull request (key it by `repo#number`), so a review, merge
  * or agent run still going when the user picks another pull request can
  * never report on, or act for, the new one. An agent run is kept in the
@@ -132,6 +150,12 @@ export default function PullDetailPane({
   const agent = useReviewWithAgent(reviewKey(repo, number), onOpenSession);
   const fixer = useReviewWithAgent(fixKey(repo, number), onOpenSession, "fix");
   const closed = page?.detail ? page.detail.state !== "OPEN" : false;
+  const { startDraft } = useAgentSessions();
+  const paneRef = useRef<HTMLDivElement>(null);
+  const reviewBoxRef = useRef<HTMLTextAreaElement>(null);
+  // The review text lives here, so Quote in message can add to it.
+  const [reviewBody, setReviewBody] = useState("");
+  const [memoryText, setMemoryText] = useState<string | null>(null);
 
   // A merged or closed pull request needs no review or fix: each run's
   // messages, trust review and worktree record go.
@@ -188,8 +212,19 @@ export default function PullDetailPane({
   const reviews = reviewSessionsFor(detail, sessions);
   const author = authorSessionFor(detail, sessions);
 
+  const quote = (text: string) => {
+    setReviewBody((current) => appendToMessage(current, quoteText(text)));
+    setTab("overview");
+    reviewBoxRef.current?.focus();
+  };
+  const startSession = (project: ProjectTag) => (text: string) => {
+    startDraft(project.key, text);
+    onOpenSession(project.key);
+  };
+
   return (
-    <div className="flex-1 flex flex-col min-w-0 min-h-0">
+    // The app body is select-none, so the pull request opts back in.
+    <div ref={paneRef} className="relative flex-1 flex flex-col min-w-0 min-h-0 select-text">
       <div className="px-6 pt-5 pb-3 border-b border-border-strong/40 space-y-2">
         <div className="text-[12px] text-text-muted">
           {detail.repo} #{detail.number} · {detail.headRef} → {detail.baseRef}
@@ -254,6 +289,9 @@ export default function PullDetailPane({
             {open && (
               <ReviewForm
                 detail={detail}
+                body={reviewBody}
+                onBodyChange={setReviewBody}
+                boxRef={reviewBoxRef}
                 onSubmitted={(event) =>
                   afterChange(event === "APPROVE" ? "Approved." : event === "COMMENT" ? "Comment posted." : "Changes requested.")
                 }
@@ -264,7 +302,48 @@ export default function PullDetailPane({
           <FilesView files={files} error={filesError} />
         )}
       </div>
+      <SelectionMenu
+        container={paneRef}
+        conversation={paneRef}
+        blockAttr={PULL_TEXT_ATTR}
+        onSave={agentProject ? setMemoryText : null}
+        onQuote={open ? quote : null}
+        onNewSession={agentsEnabled && agentProject ? startSession(agentProject) : null}
+      />
+      {memoryText !== null && agentProject && (
+        <PullMemoryDialog
+          text={memoryText}
+          project={agentProject}
+          source={pullMemorySource(detail.repo, detail.number)}
+          onSaved={(key) => setNotice(`Saved as memory in ${agentProject.name}: ${key}`)}
+          onClose={() => setMemoryText(null)}
+        />
+      )}
     </div>
+  );
+}
+
+/** Save text from the pull request as a memory of `project`, checking the key against its memories. */
+function PullMemoryDialog({
+  text,
+  project,
+  source,
+  onSaved,
+  onClose,
+}: {
+  text: string;
+  project: ProjectTag;
+  source: string;
+  onSaved: (key: string) => void;
+  onClose: () => void;
+}) {
+  const [memories, reloadMemories] = useProjectMemoryRecord(project.key, true);
+  return (
+    <MemoryDialog
+      text={text}
+      onClose={onClose}
+      target={{ projectKey: project.key, source, memories, reloadMemories, onSaved }}
+    />
   );
 }
 
@@ -438,7 +517,9 @@ function Overview({ detail }: { detail: PullDetail }) {
         <div className={sectionLabel}>Description</div>
         <div className={`${panel} p-4`}>
           {detail.body.trim() ? (
-            <MarkdownPreview content={detail.body} />
+            <div {...{ [PULL_TEXT_ATTR]: "" }}>
+              <MarkdownPreview content={detail.body} />
+            </div>
           ) : (
             <p className="text-[12px] text-text-muted">No description.</p>
           )}
@@ -497,7 +578,11 @@ function Overview({ detail }: { detail: PullDetail }) {
                     <span className="text-text-base">{review.author?.login ?? "Someone"}</span>
                     <span className="text-text-muted">{REVIEW_STATE_LABEL[review.state] ?? review.state}</span>
                   </div>
-                  {review.body.trim() && <MarkdownPreview content={review.body} className="text-[12px]" />}
+                  {review.body.trim() && (
+                    <div {...{ [PULL_TEXT_ATTR]: "" }}>
+                      <MarkdownPreview content={review.body} className="text-[12px]" />
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>
@@ -514,9 +599,21 @@ const REVIEW_OPTIONS: { value: ReviewEvent; label: string }[] = [
   { value: "REQUEST_CHANGES", label: "Request changes" },
 ];
 
-function ReviewForm({ detail, onSubmitted }: { detail: PullDetail; onSubmitted: (event: ReviewEvent) => void }) {
+/** The review box and submit. `body` is held by the pane, so quoted text can be added to it. */
+function ReviewForm({
+  detail,
+  body,
+  onBodyChange: setBody,
+  boxRef,
+  onSubmitted,
+}: {
+  detail: PullDetail;
+  body: string;
+  onBodyChange: (body: string) => void;
+  boxRef: RefObject<HTMLTextAreaElement | null>;
+  onSubmitted: (event: ReviewEvent) => void;
+}) {
   const [event, setEvent] = useState<ReviewEvent>("COMMENT");
-  const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // GitHub does not let authors approve or request changes on their own pull request.
@@ -542,6 +639,7 @@ function ReviewForm({ detail, onSubmitted }: { detail: PullDetail; onSubmitted: 
       <div className={sectionLabel}>Review</div>
       <div className={`${panel} p-3 space-y-2`}>
         <textarea
+          ref={boxRef}
           aria-label="Review comment"
           value={body}
           onChange={(e) => setBody(e.target.value)}

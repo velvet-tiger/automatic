@@ -7,13 +7,16 @@ export const ASSISTANT_REPLY_ATTR = "data-assistant-reply";
 /** Height of the menu plus a gap, so it sits above the selection. */
 const MENU_OFFSET = 40;
 
-/** The selected text when the whole selection sits inside one assistant reply, else null. */
-export function selectedReplyText(selection: Selection | null): string | null {
+/**
+ * The selected text when the whole selection sits inside one element marked
+ * with `blockAttr` (an assistant reply by default), else null.
+ */
+export function selectedReplyText(selection: Selection | null, blockAttr: string = ASSISTANT_REPLY_ATTR): string | null {
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
   const text = selection.toString().trim();
   if (text === "") return null;
   const replyOf = (node: Node | null) =>
-    (node instanceof Element ? node : node?.parentElement ?? null)?.closest(`[${ASSISTANT_REPLY_ATTR}]`) ?? null;
+    (node instanceof Element ? node : node?.parentElement ?? null)?.closest(`[${blockAttr}]`) ?? null;
   const start = replyOf(selection.anchorNode);
   return start !== null && start === replyOf(selection.focusNode) ? text : null;
 }
@@ -24,6 +27,9 @@ export function selectedReplyText(selection: Selection | null): string | null {
  * in new session" (when the project can take a new session). It closes on
  * a press elsewhere or Escape. `container` is the positioned
  * element the menu is placed in; `conversation` is where selections count.
+ * `blockAttr` marks the elements whose text offers the menu. It defaults to
+ * an assistant reply; other screens pass their own marker. `onQuote` null
+ * hides "Quote in message".
  */
 export function SelectionMenu({
   container,
@@ -31,14 +37,16 @@ export function SelectionMenu({
   onSave,
   onQuote,
   onNewSession = null,
+  blockAttr = ASSISTANT_REPLY_ATTR,
 }: {
   container: RefObject<HTMLElement | null>;
   conversation: RefObject<HTMLElement | null>;
   /** Null when the session has no project to save memories in. */
   onSave: ((text: string) => void) | null;
-  onQuote: (text: string) => void;
+  onQuote: ((text: string) => void) | null;
   /** Start a new session with the text as its message. Null hides the item. */
   onNewSession?: ((text: string) => void) | null;
+  blockAttr?: string;
 }) {
   const [menu, setMenu] = useState<{ text: string; left: number; top: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -48,7 +56,7 @@ export function SelectionMenu({
     if (!area) return;
     const onMouseUp = () => {
       const selection = window.getSelection();
-      const text = selectedReplyText(selection);
+      const text = selectedReplyText(selection, blockAttr);
       const box = container.current;
       if (text === null || !selection || !box) {
         setMenu(null);
@@ -60,7 +68,7 @@ export function SelectionMenu({
     };
     area.addEventListener("mouseup", onMouseUp);
     return () => area.removeEventListener("mouseup", onMouseUp);
-  }, [container, conversation]);
+  }, [container, conversation, blockAttr]);
 
   useEffect(() => {
     if (!menu) return;
@@ -78,7 +86,7 @@ export function SelectionMenu({
     };
   }, [menu]);
 
-  if (!menu) return null;
+  if (!menu || (!onSave && !onQuote && !onNewSession)) return null;
   const itemClass =
     "flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] text-[12px] text-text-base hover:bg-surface-hover transition-colors";
   return (
@@ -103,18 +111,20 @@ export function SelectionMenu({
           Save as memory
         </button>
       )}
-      <button
-        type="button"
-        role="menuitem"
-        className={itemClass}
-        onClick={() => {
-          onQuote(menu.text);
-          setMenu(null);
-        }}
-      >
-        <Quote size={12} aria-hidden="true" />
-        Quote in message
-      </button>
+      {onQuote && (
+        <button
+          type="button"
+          role="menuitem"
+          className={itemClass}
+          onClick={() => {
+            onQuote(menu.text);
+            setMenu(null);
+          }}
+        >
+          <Quote size={12} aria-hidden="true" />
+          Quote in message
+        </button>
+      )}
       {onNewSession && (
         <button
           type="button"

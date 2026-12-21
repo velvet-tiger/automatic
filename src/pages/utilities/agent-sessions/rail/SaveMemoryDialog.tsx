@@ -1,31 +1,69 @@
 import { useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertCircle, Brain, X } from "lucide-react";
+import type { MemoryRecord } from "../../../../components/MemoryBrowser";
 import { trackSessionMemorySaved } from "../../../../lib/analytics";
 import { memorySource, suggestMemoryKey } from "../../../../lib/contextRail";
 import { checkErrorText } from "../../../workspace/projects/helpers";
 import { useRail } from "./RailContext";
-import { loadedValue } from "./useRailSources";
+import { loadedValue, type Loaded } from "./useRailSources";
+
+/** Where a memory is saved, and what the dialog reads to check its key. */
+export interface MemoryTarget {
+  /** The project's local key or name. */
+  projectKey: string;
+  /** The memory's `source`, such as the session it came from. */
+  source: string;
+  /** The project's memories, so the dialog can warn before it replaces one. */
+  memories: Loaded<MemoryRecord>;
+  reloadMemories: () => Promise<void>;
+  /** Runs after the memory is stored and the memories are read again, with its key. */
+  onSaved: (key: string) => void;
+}
 
 /**
  * Save text selected in the conversation as a project memory. The key is
  * suggested from the text and both can be edited. The memory records the
- * session it came from as its source. `store_memory` replaces a memory with
+ * session it came from as its source. The session's rail says when it is
+ * saved.
+ */
+export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () => void }) {
+  const rail = useRail();
+  return (
+    <MemoryDialog
+      text={text}
+      onClose={onClose}
+      target={{
+        projectKey: rail.projectKey,
+        source: memorySource(rail.sessionId),
+        memories: rail.memories,
+        reloadMemories: rail.reloadMemories,
+        onSaved: (key) => {
+          trackSessionMemorySaved();
+          rail.notify(`Saved as memory: ${key}`);
+        },
+      }}
+    />
+  );
+}
+
+/**
+ * Save `text` as a memory of `target`'s project. The key is suggested from
+ * the text and both can be edited. `store_memory` replaces a memory with
  * the same key, so the dialog asks first when the key is taken. When the
  * memories cannot be read, it says so, offers to read them again, and lets
  * the user save without that check.
  */
-export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () => void }) {
-  const rail = useRail();
+export function MemoryDialog({ text, target, onClose }: { text: string; target: MemoryTarget; onClose: () => void }) {
   const titleId = useId();
   const [key, setKey] = useState(() => suggestMemoryKey(text));
   const [value, setValue] = useState(text.trim());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const memories = loadedValue(rail.memories);
+  const memories = loadedValue(target.memories);
   const existing = memories?.[key.trim()] ?? null;
-  const checking = rail.memories.status === "loading";
-  const readError = rail.memories.status === "failed" ? rail.memories.error : null;
+  const checking = target.memories.status === "loading";
+  const readError = target.memories.status === "failed" ? target.memories.error : null;
 
   useEffect(() => {
     const closeOnEscape = (e: KeyboardEvent) => {
@@ -42,10 +80,9 @@ export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () 
     setSaving(true);
     setError(null);
     try {
-      await invoke("store_memory", { project: rail.projectKey, key: k, value: v, source: memorySource(rail.sessionId) });
-      trackSessionMemorySaved();
-      await rail.reloadMemories();
-      rail.notify(`Saved as memory: ${k}`);
+      await invoke("store_memory", { project: target.projectKey, key: k, value: v, source: target.source });
+      await target.reloadMemories();
+      target.onSaved(k);
       onClose();
     } catch (e: unknown) {
       setError(`Could not save the memory: ${checkErrorText(e)}`);
@@ -101,7 +138,7 @@ export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () 
                 Could not read the project's memories, so the key is not checked: {readError}. Saving replaces a memory with
                 the same key.
               </span>
-              <button type="button" onClick={() => void rail.reloadMemories()} className="shrink-0 underline hover:text-text-base">
+              <button type="button" onClick={() => void target.reloadMemories()} className="shrink-0 underline hover:text-text-base">
                 Try again
               </button>
             </p>

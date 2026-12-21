@@ -1033,3 +1033,116 @@ describe("large diffs", () => {
     expect(startsOpen(file(100), 200)).toBe(false);
   });
 });
+
+describe("selected pull request text", () => {
+  const BODY = "Run the migration before the backfill.";
+
+  /** Route pull request 1 with `BODY` as its description. `routes` add or replace routes. */
+  function mockPull(routes: Record<string, unknown> = {}) {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(summary(1, "First change")),
+      github_pull_detail: { ...detail(1, "First change"), body: BODY },
+      github_pull_files: { files: [], truncated: false },
+      get_project_memories: {},
+      agent_session_list: [],
+      ...routes,
+    });
+  }
+
+  async function openFirst(onOpenSession = vi.fn()) {
+    render(
+      <AgentSessionsProvider active={false}>
+        <PullRequests onOpenSession={onOpenSession} />
+      </AgentSessionsProvider>,
+    );
+    fireEvent.click((await screen.findAllByText("First change"))[0]!);
+    await screen.findByText(BODY);
+  }
+
+  /** Select `text` and release the mouse, as a user would. */
+  function select(text: string) {
+    const node = screen.getByText(text);
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    fireEvent.mouseUp(node);
+  }
+
+  it("lets the whole pane be selected, as the app body is not", async () => {
+    mockPull();
+    await openFirst();
+    expect(screen.getByRole("heading", { name: "First change" }).closest(".select-text")).not.toBeNull();
+  });
+
+  it("quotes selected description text in the review box", async () => {
+    mockPull();
+    await openFirst();
+    select(BODY);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Quote in message" }));
+    expect(screen.getByRole("textbox", { name: "Review comment" })).toHaveValue(`> ${BODY}`);
+  });
+
+  it("saves selected text as a memory of the pull request's project, with the pull request as source", async () => {
+    mockPull({ store_memory: "ok" });
+    await openFirst();
+    select(BODY);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Save as memory" }));
+    const save = await screen.findByRole("button", { name: "Save memory" });
+    const key = (screen.getByRole("textbox", { name: "Key" }) as HTMLInputElement).value;
+    expect(key).not.toBe("");
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "store_memory")).toEqual([
+        [
+          "store_memory",
+          {
+            project: TAG.key,
+            key,
+            value: BODY,
+            source: "github-pr:acme/web#1",
+          },
+        ],
+      ]),
+    );
+    expect(await screen.findByText(`Saved as memory in Web: ${key}`)).toBeInTheDocument();
+  });
+
+  it("offers no menu for text outside the description and reviews", async () => {
+    mockPull();
+    await openFirst();
+    const heading = screen.getByRole("heading", { name: "First change" });
+    const range = document.createRange();
+    range.selectNodeContents(heading);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    fireEvent.mouseUp(heading);
+    await act(async () => {});
+    expect(screen.queryByRole("menu", { name: "Selected text" })).toBeNull();
+  });
+
+  it("opens selected text in a new session in the project when agents are on", async () => {
+    mockPull({ read_settings: { agent_sessions_enabled: true } });
+    await act(() => loadAgentSessionsEnabled());
+    try {
+      const onOpenSession = vi.fn();
+      await openFirst(onOpenSession);
+      select(BODY);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Open in new session" }));
+      expect(onOpenSession).toHaveBeenCalledWith(TAG.key);
+    } finally {
+      resetAgentSessionsEnabledForTests();
+    }
+  });
+
+  it("hides Open in new session while agents are off", async () => {
+    mockPull();
+    await openFirst();
+    select(BODY);
+    await screen.findByRole("menuitem", { name: "Quote in message" });
+    expect(screen.queryByRole("menuitem", { name: "Open in new session" })).toBeNull();
+  });
+});
