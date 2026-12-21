@@ -171,7 +171,7 @@ describe("retry notices", () => {
       { type: "retryScheduled", attempt: 1, maxRetries: 6, delayMs },
     ]);
     expect(view.entries.slice(-1)).toEqual([
-      { kind: "notice", tone: "info", text: `Retrying in ${wait} (retry 1 of 6).` },
+      { kind: "notice", topic: "retry", text: `Retrying in ${wait} (retry 1 of 6).` },
     ]);
     expect(view.turnActive).toBe(false);
   });
@@ -183,9 +183,9 @@ describe("retry notices", () => {
       { type: "retryScheduled", attempt: 2, maxRetries: 6, delayMs: 30_000 },
     ]);
     expect(view.entries).toEqual([
-      { kind: "notice", tone: "error", text: "API Error: Can't reach the API server (ENOTFOUND)" },
-      { kind: "notice", tone: "info", text: "Retrying in 10 s (retry 1 of 6)." },
-      { kind: "notice", tone: "info", text: "Retrying in 30 s (retry 2 of 6)." },
+      { kind: "notice", topic: "problem", text: "API Error: Can't reach the API server (ENOTFOUND)" },
+      { kind: "notice", topic: "retry", text: "Retrying in 10 s (retry 1 of 6)." },
+      { kind: "notice", topic: "retry", text: "Retrying in 30 s (retry 2 of 6)." },
     ]);
   });
 
@@ -195,7 +195,7 @@ describe("retry notices", () => {
       { type: "retryScheduled", attempt: 1, maxRetries: 6, delayMs: 600_000 },
       { type: "retryCancelled" },
     ]);
-    expect(view.entries.slice(-1)).toEqual([{ kind: "notice", tone: "info", text: "Retry cancelled." }]);
+    expect(view.entries.slice(-1)).toEqual([{ kind: "notice", topic: "retry", text: "Retry cancelled." }]);
   });
 });
 
@@ -275,8 +275,8 @@ describe("applyEvent", () => {
     ]);
     expect(view.mode).toBe("plan");
     expect(view.entries).toEqual([
-      { kind: "notice", tone: "info", text: "Permission mode: Auto." },
-      { kind: "notice", tone: "info", text: "Permission mode: Plan. It applies from your next message." },
+      { kind: "notice", topic: "permission", text: "Permission mode: Auto." },
+      { kind: "notice", topic: "permission", text: "Permission mode: Plan. It applies from your next message." },
     ]);
     expect(EMPTY_SESSION.mode).toBeNull();
   });
@@ -347,7 +347,7 @@ describe("applyEvent", () => {
     expect(resumed.exited).toBe(false);
     expect(resumed.entries[resumed.entries.length - 1]).toMatchObject({
       kind: "notice",
-      tone: "info",
+      topic: "resumed",
       text: "Resumed this session.",
     });
   });
@@ -361,16 +361,16 @@ describe("applyEvent", () => {
     expect(kept.exited).toBe(false);
     expect(kept.entries[kept.entries.length - 1]).toMatchObject({
       kind: "notice",
-      tone: "info",
+      topic: "worktree",
       text: "Made the removed worktree again on branch session/x.",
     });
 
     const remade = replay([
       { type: "worktreeRestored", branch: "session/x", branchRecreated: true, warnings: ["config not copied"] },
     ]);
-    expect(remade.entries.map((e) => (e.kind === "notice" ? [e.tone, e.text] : e.kind))).toEqual([
-      ["info", "Made the removed worktree again. Branch session/x was gone too, so it starts again from the main checkout's HEAD."],
-      ["error", "config not copied"],
+    expect(remade.entries.map((e) => (e.kind === "notice" ? [e.topic, e.text] : e.kind))).toEqual([
+      ["worktree", "Made the removed worktree again. Branch session/x was gone too, so it starts again from the main checkout's HEAD."],
+      ["problem", "config not copied"],
     ]);
   });
 
@@ -380,10 +380,16 @@ describe("applyEvent", () => {
       { type: "gitActed", action: "amend", branch: null, commit: "fedcba9876543210" },
       { type: "gitActed", action: "merge", branch: "session/x", into: "main", commit: "c13f579a00000000" },
     ]);
-    expect(view.entries.map((e) => (e.kind === "notice" ? [e.tone, e.text] : e.kind))).toEqual([
-      ["info", "Committed on session/x · 0123456"],
-      ["info", "Changed the last commit · fedcba9"],
-      ["info", "Merged session/x into main · c13f579"],
+    expect(view.entries.map((e) => (e.kind === "notice" ? [e.topic, e.text] : e.kind))).toEqual([
+      ["git", "Committed on session/x · 0123456"],
+      ["git", "Changed the last commit · fedcba9"],
+      ["git", "Merged session/x into main · c13f579"],
+    ]);
+    // The chat draws the branches and hash as chips, so they travel apart too.
+    expect(view.entries.map((e) => (e.kind === "notice" && e.topic === "git" ? e.git : null))).toEqual([
+      { action: "commit", branch: "session/x", into: null, hash: "0123456" },
+      { action: "amend", branch: null, into: null, hash: "fedcba9" },
+      { action: "merge", branch: "session/x", into: "main", hash: "c13f579" },
     ]);
   });
 
@@ -830,7 +836,7 @@ describe("verbosity", () => {
     { kind: "user", text: "hi", attachments: [] },
     { kind: "assistant", text: "hello" },
     { kind: "thought", text: "hmm" },
-    { kind: "notice", tone: "error", text: "The turn failed." },
+    { kind: "notice", topic: "problem", text: "The turn failed." },
     { kind: "answers", questions: [{ header: "", question: "Go?", answers: ["Yes"], secret: false }], skipped: false },
   ];
 
@@ -1252,7 +1258,7 @@ describe("questions", () => {
     expect(view.exited).toBe(false);
     expect(view.permissions).toEqual([]);
     expect(view.questions.map((q) => q.requestId)).toEqual(["q2"]);
-    expect(view.entries[view.entries.length - 1]).toMatchObject({ kind: "notice", tone: "info" });
+    expect(view.entries[view.entries.length - 1]).toMatchObject({ kind: "notice", topic: "resumed" });
   });
 
   it("opens a card on questionAsked and closes it on permissionResolved or exit", () => {
@@ -1588,10 +1594,10 @@ describe("compaction", () => {
   it("adds a notice with the sizes when the agent reports both", () => {
     const manual = applyEvent(EMPTY_SESSION, { type: "compacted", trigger: "manual", tokensBefore: 19_691, tokensAfter: 6_267 });
     expect(manual.entries).toEqual([
-      { kind: "notice", tone: "info", text: "Compacted the conversation from 19.7K to 6.3K tokens." },
+      { kind: "notice", topic: "compacted", text: "Compacted the conversation from 19.7K to 6.3K tokens." },
     ]);
     const auto = applyEvent(EMPTY_SESSION, { type: "compacted", trigger: "auto", tokensBefore: null, tokensAfter: null });
-    expect(auto.entries).toEqual([{ kind: "notice", tone: "info", text: "The agent compacted the conversation." }]);
+    expect(auto.entries).toEqual([{ kind: "notice", topic: "compacted", text: "The agent compacted the conversation." }]);
   });
 
   it("takes only the bare command with no files as a compaction", () => {
@@ -1837,7 +1843,7 @@ describe("plans", () => {
     expect(view.entries).toEqual([
       {
         kind: "notice",
-        tone: "info",
+        topic: "project",
         text: "Moved to Shop. The agent now works in /work/shop. Your next message sends it the conversation so far.",
       },
     ]);
