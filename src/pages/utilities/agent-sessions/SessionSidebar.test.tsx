@@ -237,6 +237,17 @@ describe("SessionSidebar Compact now", () => {
 });
 
 describe("SessionSidebar subagents", () => {
+  // The fixtures are built when the file loads and the tests run later, so
+  // the clock is pinned: a slow run must not turn 1m 05s into 1m 06s.
+  const now = Date.now();
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const running: SubagentEntry = {
     kind: "subagent",
     entries: [],
@@ -249,8 +260,8 @@ describe("SessionSidebar subagents", () => {
     usage: null,
     model: null,
     status: "running",
-    startedAtMs: Date.now() - 65_000,
-    runStartedAtMs: Date.now() - 65_000,
+    startedAtMs: now - 65_000,
+    runStartedAtMs: now - 65_000,
     finishedRunsMs: 0,
     endedAtMs: null,
   };
@@ -271,9 +282,9 @@ describe("SessionSidebar subagents", () => {
     title,
     activity: "last tool call",
     status,
-    runStartedAtMs: Date.now() - 200_000,
+    runStartedAtMs: now - 200_000,
     finishedRunsMs: 42_000,
-    endedAtMs: Date.now() - 100_000,
+    endedAtMs: now - 100_000,
   });
 
   it("lists finished subagents after the running ones, with how each ended and how long it ran", () => {

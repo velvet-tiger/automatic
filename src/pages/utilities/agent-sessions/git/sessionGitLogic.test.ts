@@ -6,6 +6,7 @@ import {
   askCommitBlock,
   commitFiles,
   gitTaskMarker,
+  keepFirstGitTask,
   mergeBlockText,
   mergePreviewWanted,
   onMainBlock,
@@ -198,6 +199,76 @@ describe("gitTaskMarker", () => {
     expect(gitTaskMarker("automatic-git", "rebase")).toBeNull();
     expect(gitTaskMarker("automatic-git", "push\ncommit")).toBeNull();
     expect(gitTaskMarker("automatic-git", "")).toBeNull();
+  });
+});
+
+describe("keepFirstGitTask", () => {
+  const fence = "```";
+
+  it("keeps a reply with one git block as it is", () => {
+    const text = `Commit, then merge:\n\n${fence}automatic-git\ncommit\n${fence}\n\nDone.`;
+    expect(keepFirstGitTask(text)).toBe(text);
+  });
+
+  it("drops every git block after the first", () => {
+    const text = [
+      "If it looks right, commit, then merge into main:",
+      "",
+      `${fence}automatic-git`,
+      "commit",
+      fence,
+      "",
+      `${fence}automatic-git`,
+      "merge",
+      fence,
+      "",
+      `${fence}Automatic-Git`,
+      " push ",
+      fence,
+      "",
+      "You can archive this chat after the merge.",
+    ].join("\n");
+    expect(keepFirstGitTask(text)).toBe(
+      [
+        "If it looks right, commit, then merge into main:",
+        "",
+        `${fence}automatic-git`,
+        "commit",
+        fence,
+        "",
+        "",
+        "",
+        "You can archive this chat after the merge.",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps other code blocks and git blocks the card does not read", () => {
+    const text = [
+      `${fence}automatic-git`,
+      "merge",
+      fence,
+      `${fence}bash`,
+      "git status",
+      fence,
+      `${fence}automatic-git`,
+      "rebase",
+      fence,
+    ].join("\n");
+    expect(keepFirstGitTask(text)).toBe(text);
+  });
+
+  it("does not read a git block shown inside a longer fence", () => {
+    const inner = `${fence}automatic-git\ncommit\n${fence}`;
+    const text = `${fence}automatic-git\nmerge\n${fence}\n\n\`\`\`\`markdown\n${inner}\n\`\`\`\`\n`;
+    expect(keepFirstGitTask(text)).toBe(text);
+  });
+
+  it("matches tilde fences and runs an unclosed fence to the end", () => {
+    const text = "~~~automatic-git\ncommit\n~~~\n~~~automatic-git\npush\n~~~\nafter";
+    expect(keepFirstGitTask(text)).toBe("~~~automatic-git\ncommit\n~~~\nafter");
+    const open = `${fence}automatic-git\ncommit\n${fence}\n${fence}automatic-git\nmerge`;
+    expect(keepFirstGitTask(open)).toBe(`${fence}automatic-git\ncommit\n${fence}`);
   });
 });
 
