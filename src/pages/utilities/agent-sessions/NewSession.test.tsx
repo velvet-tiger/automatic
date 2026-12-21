@@ -3,7 +3,7 @@
  * session defaults in Settings > Workspace, then the built-in fallbacks.
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { mockInvoke, resetInvokeMock, type InvokeArgs } from "../../../test/tauriMock";
+import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../../test/tauriMock";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import NewSession from "./NewSession";
 import { resetSessionDefaultsForTests } from "../../../lib/sessionDefaultsSetting";
@@ -510,5 +510,205 @@ describe("NewSession archived projects", () => {
     expect(projectButton()).toHaveTextContent("Old");
     fireEvent.click(projectButton());
     expect(options().some((text) => text?.includes("Old"))).toBe(true);
+  });
+});
+
+/** A promise the test settles by hand. */
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  let reject: (reason: unknown) => void = () => {};
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("NewSession start-up steps", () => {
+  const FOLDER = "/tmp/app/.automatic/worktrees/session-1";
+  const CHECKED_OUT = { folder: FOLDER, branch: "session/1", warnings: [] };
+  const TRUSTED = { folder: FOLDER, trusted: true, fingerprint: "wt-fp", settings: [] };
+  const FINISHED = { ...CHECKED_OUT, warnings: ["git may list the worktree."], trust: TRUSTED };
+
+  const status = () => screen.getByRole("status");
+  const row = (step: string) => document.querySelector(`[data-step="${step}"]`) as HTMLElement;
+  /** The worktree and session commands called so far, in order. */
+  const startCalls = () =>
+    invokeMock.mock.calls
+      .map((c) => c[0] as string)
+      .filter((cmd) =>
+        [
+          "agent_session_check_out_worktree",
+          "agent_session_finish_worktree",
+          "agent_session_worktree_trust",
+          "agent_session_folder_trust",
+          "agent_session_start",
+          "agent_session_prompt",
+        ].includes(cmd),
+      );
+
+  function mockStart(over: Record<string, unknown>) {
+    mockInvoke({
+      read_settings: {},
+      agent_session_models: (args: InvokeArgs) => MODELS[(args as { agent: AgentId }).agent],
+      agent_session_default_choice: { model: null, effort: null },
+      agent_session_worktree_repositories: { projectIsRepository: true, repositories: [] },
+      agent_session_prompt: "sent",
+      ...over,
+    });
+  }
+
+  async function sendInWorktree(onStarted: (id: string, sendError: string | null) => void = () => {}) {
+    render(
+      <NewSession
+        agents={AGENTS}
+        projects={PROJECTS}
+        preferredProject="key-app"
+        onRecheck={async () => {}}
+        onStarted={onStarted}
+      />,
+    );
+    fireEvent.click(whereButton());
+    fireEvent.click(within(screen.getByRole("listbox", { name: "Where" })).getByRole("option", { name: /New worktree/ }));
+    fireEvent.change(screen.getByRole("textbox", { name: "New branch" }), { target: { value: "session/1" } });
+    fireEvent.change(messageBox(), { target: { value: "fix the build" } });
+    const send = screen.getByRole("button", { name: "Send" });
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+  }
+
+  beforeEach(() => {
+    resetInvokeMock();
+    resetSessionDefaultsForTests();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("runs each step in order, then starts the session in the new worktree", async () => {
+    const checkOut = deferred<typeof CHECKED_OUT>();
+    const finish = deferred<typeof FINISHED>();
+    mockStart({
+      agent_session_check_out_worktree: () => checkOut.promise,
+      agent_session_finish_worktree: () => finish.promise,
+      agent_session_start: "session-1",
+    });
+    const started: [string, string | null][] = [];
+    await sendInWorktree((id, sendError) => started.push([id, sendError]));
+
+    await waitFor(() => expect(status()).toHaveTextContent("Checking out files"));
+    expect(row("files")).toHaveTextContent("none");
+    expect(row("config")).toHaveAttribute("data-state", "pending");
+    // The steps show progress, so Send shows no spinner of its own.
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+
+    await act(async () => checkOut.resolve(CHECKED_OUT));
+    await waitFor(() => expect(status()).toHaveTextContent("Copying agent config"));
+    expect(row("checkout")).toHaveAttribute("data-state", "done");
+
+    await act(async () => finish.resolve(FINISHED));
+    await waitFor(() => expect(started).toHaveLength(1));
+    expect(startCalls()).toEqual([
+      "agent_session_check_out_worktree",
+      "agent_session_finish_worktree",
+      "agent_session_start",
+      "agent_session_prompt",
+    ]);
+    expect(invokeMock.mock.calls.find((c) => c[0] === "agent_session_finish_worktree")?.[1]).toEqual({
+      project: "key-app",
+      worktree: FOLDER,
+      agent: "claude",
+    });
+    // The worktree's warnings still reach the chat.
+    expect(started[0]).toEqual(["session-1", "The worktree was created, but: git may list the worktree."]);
+  });
+
+  it("shows a failed step's error, and tries again with the kept worktree", async () => {
+    const second = deferred<string>();
+    let starts = 0;
+    mockStart({
+      agent_session_check_out_worktree: CHECKED_OUT,
+      agent_session_finish_worktree: FINISHED,
+      agent_session_worktree_trust: TRUSTED,
+      agent_session_start: () => {
+        starts += 1;
+        return starts === 1 ? Promise.reject("Claude Code is not signed in.") : second.promise;
+      },
+    });
+    const started: string[] = [];
+    await sendInWorktree((id) => started.push(id));
+
+    await waitFor(() => expect(status()).toHaveTextContent("Session did not start"));
+    expect(row("start")).toHaveAttribute("data-state", "failed");
+    expect(screen.getAllByText("Claude Code is not signed in.")).toHaveLength(1);
+    expect(row("send")).toHaveAttribute("data-state", "pending");
+    expect(messageBox().value).toBe("fix the build");
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(status()).toHaveTextContent("Starting agent"));
+    expect(row("checkout")).toHaveTextContent("reused");
+    expect(row("config")).toHaveTextContent("reused");
+    expect(row("trust")).toHaveTextContent("trusted");
+    await act(async () => second.resolve("session-1"));
+    await waitFor(() => expect(started).toEqual(["session-1"]));
+    expect(startCalls()).toEqual([
+      "agent_session_check_out_worktree",
+      "agent_session_finish_worktree",
+      "agent_session_start",
+      "agent_session_worktree_trust",
+      "agent_session_start",
+      "agent_session_prompt",
+    ]);
+  });
+
+  it("cancels after the running step, keeps the worktree and message, and starts again", async () => {
+    const checkOut = deferred<typeof CHECKED_OUT>();
+    mockStart({
+      agent_session_check_out_worktree: () => checkOut.promise,
+      agent_session_finish_worktree: FINISHED,
+      agent_session_start: "session-1",
+    });
+    const started: string[] = [];
+    await sendInWorktree((id) => started.push(id));
+
+    await waitFor(() => expect(status()).toHaveTextContent("Checking out files"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(status()).toHaveTextContent("Cancelling…Checking out files");
+    await act(async () => checkOut.resolve(CHECKED_OUT));
+
+    await waitFor(() => expect(status()).toHaveTextContent("Start cancelled"));
+    expect(row("checkout")).toHaveAttribute("data-state", "done");
+    for (const step of ["config", "trust", "start", "send"]) expect(row(step)).toHaveTextContent("cancelled");
+    expect(startCalls()).toEqual(["agent_session_check_out_worktree"]);
+    // The message box unlocks with the message kept.
+    expect(messageBox().value).toBe("fix the build");
+    expect(whereButton()).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start again" }));
+    await waitFor(() => expect(started).toEqual(["session-1"]));
+    // The kept checkout is reused: only the config step runs on it.
+    expect(startCalls()).toEqual([
+      "agent_session_check_out_worktree",
+      "agent_session_finish_worktree",
+      "agent_session_start",
+      "agent_session_prompt",
+    ]);
+  });
+
+  it("skips the worktree steps in the project folder", async () => {
+    const start = deferred<string>();
+    mockStart({
+      agent_session_folder_trust: { folder: "/tmp/app", trusted: true, settings: [], fingerprint: "f" },
+      agent_session_start: () => start.promise,
+    });
+    render(screenFor("key-app"));
+    fireEvent.change(messageBox(), { target: { value: "fix the build" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => expect(status()).toHaveTextContent("Starting agent"));
+    expect(row("checkout")).toHaveTextContent("no worktree");
+    expect(row("config")).toHaveTextContent("no worktree");
+    expect(row("trust")).toHaveTextContent("trusted");
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    await act(async () => start.resolve("session-1"));
   });
 });

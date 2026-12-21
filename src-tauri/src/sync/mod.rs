@@ -61,7 +61,7 @@ pub use instruction_preview::{
     preview_instruction_files, InstructionFilePreview, InstructionPreview,
 };
 pub use worktrees::{
-    create_review_worktree, create_session_worktree, remove_session_worktree, restore_session_worktree, session_repositories, sync_linked_worktree, unsynced_linked_worktree,
+    check_out_session_worktree, copy_session_worktree_config, create_review_worktree, create_session_worktree, remove_session_worktree, session_worktree_branch, restore_session_worktree, session_repositories, sync_linked_worktree, unsynced_linked_worktree,
     BranchRemoval, CreatedWorktree, pull_request_base_ref, PullRequestCheckout, PullRequestPurpose, RestoredWorktree, review_worktree_folder, SessionRepositories, SessionWorktreeRemoval, WorktreeRemoval, WorktreeSync, WorktreeWatch,
 };
 pub(crate) use worktrees::{linked_worktrees, main_checkout_of};

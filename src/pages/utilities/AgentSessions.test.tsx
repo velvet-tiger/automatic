@@ -11,7 +11,7 @@ import AgentSessions from "./AgentSessions";
 import { AgentSessionsProvider } from "./agent-sessions/AgentSessionsProvider";
 import SessionList from "./agent-sessions/SessionList";
 import { railRoutes } from "./agent-sessions/rail/railFixtures";
-import type { AgentSetup, FolderTrust, ModelOption, SavedEvent, SessionSummary } from "../../lib/agentSessions";
+import type { AgentSetup, FolderTrust, ModelOption, SavedEvent, SessionSummary, SessionWorktree } from "../../lib/agentSessions";
 import type { Approval, OrchestratorSummary } from "../../lib/orchestrators";
 import { announceAgentClis, PROMPT_PENDING_NOTICE, saveEffort, saveModel } from "../../lib/agentSessions";
 import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
@@ -66,6 +66,17 @@ function routes(over: Record<string, InvokeRoute> = {}): Record<string, InvokeRo
     get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
     agent_session_transcript: transcript,
     ...over,
+  };
+}
+
+/**
+ * Routes for the two worktree steps: the checkout gives `worktree` without
+ * its trust, and copying the config gives all of it.
+ */
+function worktreeRoutes(worktree: SessionWorktree): Record<string, InvokeRoute> {
+  return {
+    agent_session_check_out_worktree: { folder: worktree.folder, branch: worktree.branch, warnings: [] },
+    agent_session_finish_worktree: worktree,
   };
 }
 
@@ -187,7 +198,7 @@ describe("AgentSessions", () => {
     mockInvoke(
       routes({
         agent_session_worktree_repositories: { projectIsRepository: true, repositories: [] },
-        agent_session_create_worktree: worktree,
+        ...worktreeRoutes(worktree),
         agent_session_start: SESSION_ID,
         agent_session_prompt: null,
       }),
@@ -204,10 +215,14 @@ describe("AgentSessions", () => {
     await sendWhenReady("Fix the build");
 
     expect(await screen.findByText("Trust this folder?")).toBeTruthy();
-    expect(callsTo("agent_session_create_worktree")[0][1]).toEqual({
+    expect(callsTo("agent_session_check_out_worktree")[0][1]).toEqual({
       project: "key-app",
       branch: "fix/1",
       repository: null,
+    });
+    expect(callsTo("agent_session_finish_worktree")[0][1]).toEqual({
+      project: "key-app",
+      worktree: worktree.folder,
       agent: "claude",
     });
     // The project folder's own trust is not asked for.
@@ -225,7 +240,7 @@ describe("AgentSessions", () => {
       project: "key-app",
       worktree: { folder: worktree.folder, branch: "fix/1" },
     });
-    expect(callsTo("agent_session_create_worktree")).toHaveLength(1);
+    expect(callsTo("agent_session_check_out_worktree")).toHaveLength(1);
   });
 
   it("shows the worktree's new settings when they changed during the review, then trusts those", async () => {
@@ -240,12 +255,12 @@ describe("AgentSessions", () => {
     mockInvoke(
       routes({
         agent_session_worktree_repositories: { projectIsRepository: true, repositories: [] },
-        agent_session_create_worktree: {
+        ...worktreeRoutes({
           folder,
           branch: "fix/1",
           warnings: [],
           trust: { folder, trusted: false, fingerprint: "wt-fp-1", settings: [] },
-        },
+        }),
         agent_session_trust_worktree: (args: InvokeArgs) =>
           args?.fingerprint === "wt-fp-2" ? undefined : Promise.reject(CHANGED),
         agent_session_worktree_trust: changed,
@@ -274,7 +289,7 @@ describe("AgentSessions", () => {
       "wt-fp-1",
       "wt-fp-2",
     ]);
-    expect(callsTo("agent_session_create_worktree")).toHaveLength(1);
+    expect(callsTo("agent_session_check_out_worktree")).toHaveLength(1);
   });
 
   it("checks a kept worktree's trust again when the message is sent after a cancelled review", async () => {
@@ -282,12 +297,12 @@ describe("AgentSessions", () => {
     mockInvoke(
       routes({
         agent_session_worktree_repositories: { projectIsRepository: true, repositories: [] },
-        agent_session_create_worktree: {
+        ...worktreeRoutes({
           folder,
           branch: "fix/1",
           warnings: [],
           trust: { folder, trusted: false, fingerprint: "wt-fp-1", settings: [] },
-        },
+        }),
         agent_session_worktree_trust: { folder, trusted: true, fingerprint: "wt-fp-2", settings: [] },
         agent_session_start: SESSION_ID,
         agent_session_prompt: null,
@@ -306,7 +321,7 @@ describe("AgentSessions", () => {
     await sendWhenReady("Fix the build");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
     expect(callsTo("agent_session_worktree_trust")[0][1]).toEqual({ project: "key-app", worktree: folder, agent: "claude" });
-    expect(callsTo("agent_session_create_worktree")).toHaveLength(1);
+    expect(callsTo("agent_session_check_out_worktree")).toHaveLength(1);
     expect(callsTo("agent_session_trust_worktree")).toHaveLength(0);
   });
 
@@ -315,12 +330,12 @@ describe("AgentSessions", () => {
     mockInvoke(
       routes({
         agent_session_worktree_repositories: { projectIsRepository: false, repositories: ["crm", "web"] },
-        agent_session_create_worktree: {
+        ...worktreeRoutes({
           folder,
           branch: "fix/1",
           warnings: [],
           trust: { folder, trusted: true, fingerprint: "wt-fp", settings: [] },
-        },
+        }),
         agent_session_start: SESSION_ID,
         agent_session_prompt: null,
       }),
@@ -335,11 +350,10 @@ describe("AgentSessions", () => {
     await sendWhenReady("Fix the build");
 
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
-    expect(callsTo("agent_session_create_worktree")[0][1]).toEqual({
+    expect(callsTo("agent_session_check_out_worktree")[0][1]).toEqual({
       project: "key-app",
       branch: "fix/1",
       repository: "web",
-      agent: "claude",
     });
     expect(callsTo("agent_session_start")[0][1]).toMatchObject({ worktree: { folder, branch: "fix/1" } });
   });
@@ -351,7 +365,7 @@ describe("AgentSessions", () => {
     await choose("Where", "New worktree");
     expect(await screen.findByText(/not a git repository and has none inside it/)).toBeTruthy();
     typeAndSend("Fix the build");
-    expect(callsTo("agent_session_create_worktree")).toHaveLength(0);
+    expect(callsTo("agent_session_check_out_worktree")).toHaveLength(0);
   });
 
   it("starts with the chosen model and effort, and remembers them for the project", async () => {

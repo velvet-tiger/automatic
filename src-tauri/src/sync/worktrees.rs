@@ -290,7 +290,9 @@ pub fn session_repositories(project_dir: &Path) -> Result<SessionRepositories, S
 
 /// Create a linked worktree for an agent session on a new branch named
 /// `branch`, started from the main checkout's `HEAD`, then copy the
-/// project's agent config into it, as [`sync_linked_worktree`] does.
+/// project's agent config into it, as [`sync_linked_worktree`] does. It is
+/// [`check_out_session_worktree`] followed by
+/// [`copy_session_worktree_config`].
 ///
 /// When the project folder is a main checkout, `repository` must be `None`
 /// and the worktree goes in `<project>/.automatic/worktrees/<branch as a
@@ -305,6 +307,20 @@ pub fn session_repositories(project_dir: &Path) -> Result<SessionRepositories, S
 /// out of the project through a link. Nothing is overwritten, so a repeat
 /// with the same name is refused rather than reusing the first worktree.
 pub fn create_session_worktree(
+    project: &Project,
+    repository: Option<&str>,
+    branch: &str,
+) -> Result<CreatedWorktree, String> {
+    let checked_out = check_out_session_worktree(project, repository, branch)?;
+    copy_session_worktree_config(project, checked_out)
+}
+
+/// The first step of [`create_session_worktree`]: its checks, then `git
+/// worktree add`, with no agent config copied yet. Placement and refusals
+/// are the same. `warnings` holds what went wrong while hiding the session
+/// worktrees from the main checkout. Pass the result to
+/// [`copy_session_worktree_config`] before an agent starts there.
+pub fn check_out_session_worktree(
     project: &Project,
     repository: Option<&str>,
     branch: &str,
@@ -326,12 +342,45 @@ pub fn create_session_worktree(
     let mut warnings = Vec::new();
     hide_session_worktrees(&root, &main, &mut warnings);
     run_worktree_add(&git, &main, &folder, &["-b", &branch], "HEAD")?;
-    let folder = finish_session_worktree(project, &folder, &mut warnings)?;
     Ok(CreatedWorktree {
         folder: folder.to_string_lossy().into_owned(),
         branch,
         warnings,
     })
+}
+
+/// The second step of [`create_session_worktree`]: copy `project`'s agent
+/// config into the worktree [`check_out_session_worktree`] made. Returns
+/// it with its folder as a canonical path and the copy's problems added to
+/// its warnings. Refused for a read-only project. A copy that fails, such
+/// as for an archived project, only adds a warning. Safe to repeat.
+pub fn copy_session_worktree_config(
+    project: &Project,
+    checked_out: CreatedWorktree,
+) -> Result<CreatedWorktree, String> {
+    core::ensure_project_writable(project)?;
+    let mut warnings = checked_out.warnings;
+    let folder = finish_session_worktree(project, Path::new(&checked_out.folder), &mut warnings)?;
+    Ok(CreatedWorktree {
+        folder: folder.to_string_lossy().into_owned(),
+        branch: checked_out.branch,
+        warnings,
+    })
+}
+
+/// The branch checked out in the linked worktree `folder`, by its short
+/// name. Refused when its `HEAD` is detached.
+pub fn session_worktree_branch(folder: &Path) -> Result<String, String> {
+    let git = WorktreeGit::open(folder, git_guard::git_install())?;
+    let head = git
+        .command()?
+        .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .output()
+        .map_err(|e| format!("Cannot run git in {}: {}", folder.display(), e))?;
+    if !head.status.success() {
+        return Err(format!("{} is not on a branch", folder.display()));
+    }
+    Ok(String::from_utf8_lossy(&head.stdout).trim().to_string())
 }
 
 /// A pull request to check out for review: its repository, number, the
@@ -4102,6 +4151,51 @@ mod tests {
         assert!(again.contains("already exists"), "{again}");
         let exclude = read(&core::git_common_dir(&f.main).unwrap().join("info/exclude"));
         assert_eq!(exclude.matches(SESSION_WORKTREE_EXCLUDE).count(), 1, "{exclude}");
+    }
+
+    #[test]
+    fn checking_out_then_copying_the_config_matches_creating_the_worktree() {
+        let _home = core::temp_test_home();
+        let f = fixture_with("wt-session-steps", &[], |p| p.manage_gitignore = false);
+        let project = load_project("wt-session-steps");
+
+        let checked_out = check_out_session_worktree(&project, None, " session/fix-1 ").expect("check out");
+        let expected = f.main.join(".automatic/worktrees/session-fix-1");
+        assert_eq!(fs::canonicalize(&checked_out.folder).unwrap(), expected);
+        assert_eq!(checked_out.branch, "session/fix-1");
+        assert_eq!(session_worktree_branch(&expected).unwrap(), "session/fix-1");
+        assert!(!expected.join(".mcp.json").exists(), "the config was copied before its step");
+        assert!(unsynced_linked_worktree(&expected).is_some(), "the worktree was marked synced too early");
+
+        let created = copy_session_worktree_config(&project, checked_out).expect("copy");
+        // The same result and files as `create_session_worktree` gives.
+        assert_eq!(PathBuf::from(&created.folder), expected);
+        assert_eq!(created.branch, "session/fix-1");
+        assert!(created.warnings.is_empty(), "{:?}", created.warnings);
+        assert!(expected.join(".mcp.json").is_file(), "the config was not copied");
+        assert_eq!(read(&expected.join("CLAUDE.md")), BRANCH_CLAUDE_MD);
+        assert_eq!(unsynced_linked_worktree(&expected), None, "the worktree was not marked synced");
+        assert!(!status(&f.main).contains(".automatic/worktrees"), "{}", status(&f.main));
+
+        // A repeat copy is harmless, and a repeat checkout is refused.
+        let again = copy_session_worktree_config(&project, created.clone()).expect("copy again");
+        assert_eq!(again, created);
+        let refused = check_out_session_worktree(&project, None, "session/fix-1").unwrap_err();
+        assert!(refused.contains("already exists"), "{refused}");
+    }
+
+    #[test]
+    fn a_read_only_project_gets_no_config_copied_into_a_checked_out_worktree() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-session-steps-ro");
+        let project = load_project("wt-session-steps-ro");
+        let checked_out = check_out_session_worktree(&project, None, "session/x").expect("check out");
+        core::set_project_read_only("wt-session-steps-ro", true).expect("read-only");
+        let project = load_project("wt-session-steps-ro");
+
+        let err = copy_session_worktree_config(&project, checked_out).unwrap_err();
+        assert!(err.contains("read only"), "{err}");
+        assert!(!f.main.join(".automatic/worktrees/session-x/.mcp.json").exists());
     }
 
     #[test]
