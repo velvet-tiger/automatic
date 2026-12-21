@@ -578,6 +578,10 @@ fn create_review_worktree_with(
         }
     }
     added?;
+    // A review or fix branch has no start branch. Clear any value a
+    // downloaded repository planted for this predictable branch name, so it
+    // cannot become the session's merge branch.
+    save_start_branch(&git, &branch, None, &mut warnings);
     let folder = finish_session_worktree(project, &folder, &mut warnings)?;
     Ok(CreatedWorktree {
         folder: folder.to_string_lossy().into_owned(),
@@ -4662,6 +4666,23 @@ mod tests {
         // The head and base refs stay with the worktree.
         assert_eq!(automatic_refs(&f.main), vec![pull_request_base_ref(PullRequestPurpose::Review, 7), pull_request_head_ref(PullRequestPurpose::Review, 7)]);
         assert_eq!(head_of(&expected), head);
+    }
+
+    #[test]
+    fn a_fix_worktree_clears_a_planted_start_branch() {
+        let _home = core::temp_test_home();
+        let (f, project, slug, head) = review_fixture("wt-review-planted");
+        git(&f.main, &["branch", "dev"]);
+        let key = "branch.fix/pr-7.automaticBase";
+        git(&f.main, &["config", "--local", "--add", key, "dev"]);
+        git(&f.main, &["config", "--local", "--add", key, "main"]);
+        let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head, base_ref: "main" };
+
+        let created = create_review_worktree_with(&project, None, PullRequestPurpose::Fix, pull, fake_fetch(head.clone())).expect("create");
+
+        assert_eq!(created.start_branch, None);
+        assert!(created.warnings.is_empty(), "{:?}", created.warnings);
+        assert!(config_values(&f.main, key).is_empty(), "the planted start branch survived");
     }
 
     #[test]
