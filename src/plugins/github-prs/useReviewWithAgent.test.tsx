@@ -234,10 +234,11 @@ describe("Fix with agent", () => {
     expect(prompt.text).toContain("git push origin HEAD:refs/heads/feature/login");
   });
 
-  it("never starts a fix in Plan or Allow all", () => {
+  it("starts a fix only in a mode that asks before running commands", () => {
     expect(fixMode("plan")).toBe("ask");
     expect(fixMode("allowAll")).toBe("ask");
+    expect(fixMode("auto")).toBe("ask");
+    expect(fixMode("ask")).toBe("ask");
     expect(fixMode("acceptEdits")).toBe("acceptEdits");
-    expect(fixMode("auto")).toBe("auto");
   });
 });

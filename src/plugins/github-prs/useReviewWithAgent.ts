@@ -42,8 +42,8 @@ import { createReviewWorktree, type ProjectTag, type PullDetail, type PullPurpos
  * With `purpose` "fix", the same steps back "Fix with agent": the worktree
  * is the pull request's fix worktree, and the session is titled
  * `fixTitle` and asked to merge the base branch, resolve the conflicts and
- * push (`fixPrompt`). It must change files, so it starts in the new session
- * default mode (`fixMode`), which never skips the agent's own checks.
+ * push (`fixPrompt`). It must change files, so it starts in Ask or Accept
+ * edits (`fixMode`): every command still needs the user's approval.
  */
 /**
  * The permission mode of every review session. Plan reads and reports
@@ -52,12 +52,14 @@ import { createReviewWorktree, type ProjectTag, type PullDetail, type PullPurpos
 export const REVIEW_MODE: PermissionMode = "plan";
 
 /**
- * The permission mode of a fix session: the new session default, which is
- * never Allow all (see `resolveStart`). A Plan default gives way to Ask,
- * since Plan cannot resolve conflicts.
+ * The permission mode of a fix session: Ask, or Accept edits when that is
+ * the new session default. The worktree holds the pull request's files,
+ * which may try to steer the agent, so the agent must ask before it runs
+ * any command, the project's checks and the push included. Plan cannot
+ * resolve conflicts, and Auto and Allow all would run commands unasked.
  */
 export function fixMode(defaultMode: PermissionMode): PermissionMode {
-  return defaultMode === "plan" || defaultMode === "allowAll" ? DEFAULT_MODE : defaultMode;
+  return defaultMode === "acceptEdits" ? "acceptEdits" : DEFAULT_MODE;
 }
 
 export function useReviewWithAgent(
