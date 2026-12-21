@@ -236,6 +236,19 @@ pub struct GitTrustScan {
     pub(crate) gitlinks: usize,
     /// Sent back to trust the folder, and kept in its trust record.
     pub fingerprint: String,
+    /// In a linked worktree, the fingerprint its repository's main
+    /// checkout would have, when the worktree adds nothing to it. Running
+    /// `git submodule update` in a worktree gives it a submodule git folder
+    /// of its own, whose `core.worktree` must name the worktree's copy of
+    /// the submodule, so its [`GitTrustScan::fingerprint`] can never match
+    /// the main checkout's. This is set only when each such folder matches
+    /// the main checkout's folder for the same submodule: every setting is
+    /// one that folder has, except a `core.worktree` naming this worktree's
+    /// checkout of the submodule, and every hook is one that folder has,
+    /// byte for byte. `None` in a main checkout, or when anything else
+    /// differs.
+    #[serde(skip)]
+    pub main_checkout_fingerprint: Option<String>,
     /// Filters a submodule defines that no config of the repository or the
     /// user defines. Writes turn them off, as a second guard.
     #[serde(skip)]
@@ -680,6 +693,7 @@ impl GitRepo {
         }
         let submodules = find.dirs;
         let mut submodule_only_filters = std::collections::BTreeSet::new();
+        let mut scanned: Vec<ScannedSubmodule> = Vec::with_capacity(submodules.len());
         for sub in &submodules {
             let (sub_settings, sub_hooks, reason) = self.scan_submodule(sub)?;
             if let Some(reason) = reason {
@@ -691,8 +705,20 @@ impl GitRepo {
                     .filter_map(|s| filter_name(&s.key))
                     .filter(|n| !own_filters.contains(n)),
             );
-            settings.extend(sub_settings);
-            hooks.extend(sub_hooks);
+            scanned.push(ScannedSubmodule {
+                dir: sub.clone(),
+                settings: sub_settings,
+                hooks: sub_hooks,
+            });
+        }
+        let main_checkout_fingerprint = if untrustable.is_some() {
+            None
+        } else {
+            main_checkout_fingerprint(&paths, &settings, &hooks, &scanned, hooks_truncated)
+        };
+        for sub in scanned {
+            settings.extend(sub.settings);
+            hooks.extend(sub.hooks);
         }
         Ok(GitTrustScan {
             local_remotes: local_remotes(&settings),
@@ -703,6 +729,7 @@ impl GitRepo {
             submodules: submodules.len(),
             gitlinks: find.gitlinks,
             fingerprint: fingerprint(&settings, &hooks, hooks_truncated),
+            main_checkout_fingerprint,
             submodule_only_filters: submodule_only_filters.into_iter().collect(),
             parts: ScanParts {
                 settings,
@@ -957,6 +984,87 @@ impl SubmoduleFind {
             format!("{reason}, so git actions cannot run here. Use a terminal for git in this repository.")
         });
     }
+}
+
+/// One submodule git folder the scan read, and what it found there.
+struct ScannedSubmodule {
+    dir: SubmoduleDir,
+    settings: Vec<ScopedSetting>,
+    hooks: Vec<HookFile>,
+}
+
+/// [`GitTrustScan::main_checkout_fingerprint`] for a scan at `paths`.
+/// `settings` and `hooks` are the repository's own, `submodules` every
+/// submodule folder the scan read. `None` outside a linked worktree, when
+/// the worktree has no submodule git folder of its own (its fingerprint is
+/// then already the main checkout's), or when one of those folders adds
+/// anything its twin in the common git folder lacks.
+fn main_checkout_fingerprint(
+    paths: &WritePaths,
+    settings: &[ScopedSetting],
+    hooks: &[HookFile],
+    submodules: &[ScannedSubmodule],
+    hooks_truncated: bool,
+) -> Option<String> {
+    let canonical = |p: &Path| std::fs::canonicalize(p).ok();
+    let git_dir = canonical(&paths.git_dir)?;
+    let common_dir = canonical(&paths.common_dir)?;
+    if git_dir == common_dir {
+        return None;
+    }
+    let own_root = git_dir.join("modules");
+    let shared_root = common_dir.join("modules");
+    let mut kept_settings = settings.to_vec();
+    let mut kept_hooks = hooks.to_vec();
+    let mut shared: Vec<(PathBuf, &ScannedSubmodule)> = Vec::new();
+    let mut own: Vec<(PathBuf, &ScannedSubmodule)> = Vec::new();
+    for sub in submodules {
+        let dir = canonical(&sub.dir.git_dir)?;
+        if let Ok(rel) = dir.strip_prefix(&own_root) {
+            own.push((rel.to_path_buf(), sub));
+            continue;
+        }
+        if let Ok(rel) = dir.strip_prefix(&shared_root) {
+            shared.push((rel.to_path_buf(), sub));
+        }
+        kept_settings.extend(sub.settings.iter().cloned());
+        kept_hooks.extend(sub.hooks.iter().cloned());
+    }
+    if own.is_empty() {
+        return None;
+    }
+    for (rel, sub) in &own {
+        let (_, twin) = shared.iter().find(|(r, _)| r == rel)?;
+        let mut worktree_values: Vec<&str> = Vec::new();
+        for s in &sub.settings {
+            if s.key == "core.worktree" {
+                worktree_values.push(&s.value);
+            } else if !twin.settings.iter().any(|t| t.key == s.key && t.value == s.value) {
+                return None;
+            }
+        }
+        // Its work tree must be this worktree's checkout of the submodule,
+        // where the scan found its gitlink.
+        let [value] = worktree_values.as_slice() else {
+            return None;
+        };
+        let checkout = sub
+            .dir
+            .label
+            .split('/')
+            .fold(paths.top.clone(), |acc, part| acc.join(part));
+        if canonical(&sub.dir.git_dir.join(value))? != canonical(&checkout)? {
+            return None;
+        }
+        if !sub
+            .hooks
+            .iter()
+            .all(|h| twin.hooks.iter().any(|t| t.name == h.name && t.digest == h.digest))
+        {
+            return None;
+        }
+    }
+    Some(fingerprint(&kept_settings, &kept_hooks, hooks_truncated))
 }
 
 /// The git folder a submodule checkout's `.git` names, canonical. `None`

@@ -145,6 +145,17 @@ impl GitRepo {
         trusted: impl FnOnce(&str) -> Result<bool, String>,
         cancel: CancelFlag,
     ) -> Result<WriteRepo<'_>, String> {
+        self.for_writes_scanned(|scan| trusted(&scan.fingerprint), cancel)
+    }
+
+    /// [`GitRepo::for_writes`], where `trusted` gets the whole scan, such
+    /// as a session worktree that may use its main checkout's trust
+    /// ([`GitTrustScan::main_checkout_fingerprint`]).
+    pub fn for_writes_scanned(
+        &self,
+        trusted: impl FnOnce(&GitTrustScan) -> Result<bool, String>,
+        cancel: CancelFlag,
+    ) -> Result<WriteRepo<'_>, String> {
         check_git_writes(self.install.version, PURPOSE)?;
         // Tree writes turn hooks off by name, which needs every name to be
         // valid config.
@@ -153,7 +164,7 @@ impl GitRepo {
         if let Some(reason) = &scan.untrustable {
             return Err(reason.clone());
         }
-        if !trusted(&scan.fingerprint)? {
+        if !trusted(&scan)? {
             return Err(UNTRUSTED.to_string());
         }
         let extra = submodule_guards(scan.submodules.max(scan.gitlinks), &scan.submodule_only_filters);

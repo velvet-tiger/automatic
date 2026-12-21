@@ -5,7 +5,8 @@
 //! Any other session acts on the project folder. The worktree shares the
 //! project's repository, so it may use the project folder's git trust, but
 //! only while its own git fingerprint, worktree-scope settings included,
-//! is exactly the one the user trusted there. Anything else needs the
+//! is exactly the one the user trusted there, or differs from it only by
+//! the worktree's own submodule git folders mirroring the project's. Anything else needs the
 //! worktree's own trust, through the usual trust notice.
 //!
 //! "Merge to main" runs in the folder where the main branch is checked
@@ -22,6 +23,7 @@ use crate::agent_sessions::trust::TrustStore;
 use crate::core::git_ops::write::integrate::{IntegrateAction, IntegrateOutcome, IntegratePreview};
 use crate::core::git_ops::write::{CancelFlag, WriteRepo};
 use crate::core::git_ops::branches::Branches;
+use crate::core::git_ops::fingerprint::GitTrustScan;
 use crate::core::git_ops::GitRepo;
 
 /// The checkout a git command acts on, and whose trust it needs.
@@ -67,19 +69,27 @@ impl GitCheckout {
         }
     }
 
-    /// Whether git actions may run here when the repository's fingerprint
-    /// is `fingerprint`. A folder needs its own git trust with exactly that
+    /// Whether git actions may run here when `scan` is what git would run.
+    /// A folder needs its own git trust with exactly the scan's
     /// fingerprint. A session worktree may instead use the project
-    /// folder's, when that was recorded with exactly the same fingerprint
-    /// and the two share one repository. Runs git only in that last case.
-    pub fn git_trusted(&self, store: &TrustStore, fingerprint: &str) -> Result<bool, String> {
+    /// folder's, when that was recorded with exactly the same fingerprint,
+    /// or with the one the main checkout would have when the worktree adds
+    /// nothing but its own submodule git folders
+    /// ([`GitTrustScan::main_checkout_fingerprint`]), and the two share one
+    /// repository. Runs git only in that last case.
+    pub fn git_trusted(&self, store: &TrustStore, scan: &GitTrustScan) -> Result<bool, String> {
         match self {
-            Self::Own(dir) => store.is_git_trusted(dir, fingerprint),
+            Self::Own(dir) => store.is_git_trusted(dir, &scan.fingerprint),
             Self::SessionWorktree { worktree, project } => {
-                if store.is_git_trusted(worktree, fingerprint)? {
+                if store.is_git_trusted(worktree, &scan.fingerprint)? {
                     return Ok(true);
                 }
-                if !store.is_git_trusted(project, fingerprint)? {
+                let project_trusted = store.is_git_trusted(project, &scan.fingerprint)?
+                    || match &scan.main_checkout_fingerprint {
+                        Some(main) => store.is_git_trusted(project, main)?,
+                        None => false,
+                    };
+                if !project_trusted {
                     return Ok(false);
                 }
                 shares_repository(worktree, project)
@@ -397,11 +407,11 @@ mod tests {
         }
         let f = fixture();
         let checkout = session_worktree(&f);
-        let fp = fingerprint(&f.worktree);
-        assert!(!checkout.git_trusted(&f.store, &fp).unwrap(), "nothing is trusted yet");
+        let scan = open(&f.worktree).trust_scan().unwrap();
+        assert!(!checkout.git_trusted(&f.store, &scan).unwrap(), "nothing is trusted yet");
         trust(&f.store, &f.project);
-        assert_eq!(fp, fingerprint(&f.project), "the fixture's two checkouts match");
-        assert!(checkout.git_trusted(&f.store, &fp).unwrap());
+        assert_eq!(scan.fingerprint, fingerprint(&f.project), "the fixture's two checkouts match");
+        assert!(checkout.git_trusted(&f.store, &scan).unwrap());
         // Nothing was written for the worktree itself.
         assert!(!f.store.is_trusted(&f.worktree).unwrap());
     }
@@ -414,13 +424,143 @@ mod tests {
         let f = fixture();
         trust(&f.store, &f.project);
         git(&f.worktree, &["config", "--worktree", "core.sshCommand", "ssh -i /tmp/other"]);
-        let fp = fingerprint(&f.worktree);
-        assert_ne!(fp, fingerprint(&f.project));
+        let scan = open(&f.worktree).trust_scan().unwrap();
+        assert_ne!(scan.fingerprint, fingerprint(&f.project));
         let checkout = session_worktree(&f);
-        assert!(!checkout.git_trusted(&f.store, &fp).unwrap());
+        assert!(!checkout.git_trusted(&f.store, &scan).unwrap());
         // Trusting the worktree itself lets it write.
         trust(&f.store, &f.worktree);
-        assert!(checkout.git_trusted(&f.store, &fp).unwrap());
+        assert!(checkout.git_trusted(&f.store, &scan).unwrap());
+    }
+
+    /// A library repository beside the project, added to it as the
+    /// submodule `lib` on `main`. The session worktree takes the commit
+    /// and, with `in_worktree`, initialises the submodule too, as running
+    /// `git submodule update --init` there does. The project folder is
+    /// trusted as it is then.
+    fn submodule_fixture(in_worktree: bool) -> Fixture {
+        let f = fixture();
+        let lib = f.project.parent().unwrap().join("lib-source");
+        std::fs::create_dir_all(&lib).unwrap();
+        git(&lib, &["init", "-q", "-b", "main"]);
+        std::fs::write(lib.join("l.txt"), "lib\n").unwrap();
+        git(&lib, &["add", "."]);
+        git(&lib, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--no-verify", "-m", "lib"]);
+        git(&f.project, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", lib.to_str().unwrap(), "lib"]);
+        git(&f.project, &["commit", "-q", "--no-verify", "-m", "add lib"]);
+        git(&f.worktree, &["merge", "-q", "--ff-only", "main"]);
+        if in_worktree {
+            git(&f.worktree, &["-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q"]);
+        }
+        // Editors add settings to the main checkout's copy that a fresh
+        // worktree copy lacks. A setting the worktree lacks adds nothing.
+        git(&f.project.join("lib"), &["config", "branch.main.vscode-merge-base", "origin/main"]);
+        trust(&f.store, &f.project);
+        f
+    }
+
+    /// The git folder of the worktree's own copy of the submodule.
+    fn worktree_submodule_git_dir(f: &Fixture) -> PathBuf {
+        let dir = PathBuf::from(git(&f.worktree.join("lib"), &["rev-parse", "--absolute-git-dir"]));
+        assert!(dir.starts_with(f.project.join(".git").join("worktrees")), "the worktree has its own submodule folder: {}", dir.display());
+        dir
+    }
+
+    #[test]
+    fn a_session_worktree_with_its_own_submodule_folder_uses_the_project_folders_trust() {
+        if !git_available() {
+            return;
+        }
+        let f = submodule_fixture(true);
+        worktree_submodule_git_dir(&f);
+        let project = open(&f.project).trust_scan().unwrap();
+        assert_eq!(project.main_checkout_fingerprint, None, "a main checkout has no other fingerprint");
+        let scan = open(&f.worktree).trust_scan().unwrap();
+        assert_ne!(scan.fingerprint, project.fingerprint, "its submodule's core.worktree differs");
+        assert_eq!(scan.main_checkout_fingerprint.as_deref(), Some(project.fingerprint.as_str()));
+        let checkout = session_worktree(&f);
+        assert!(checkout.git_trusted(&f.store, &scan).unwrap());
+        // And a commit runs.
+        std::fs::write(f.worktree.join("b.txt"), "new\n").unwrap();
+        let repo = open(&f.worktree);
+        let writer = repo
+            .for_writes_scanned(|scan| checkout.git_trusted(&f.store, scan), CancelFlag::default())
+            .unwrap();
+        writer.stage(Some(&["b.txt".to_string()])).unwrap();
+        writer.commit("add b", false).unwrap();
+        assert_eq!(git(&f.worktree, &["log", "-1", "--format=%s", "session/one"]), "add b");
+    }
+
+    #[test]
+    fn a_hook_in_the_worktrees_own_submodule_folder_needs_the_worktrees_own_trust() {
+        if !git_available() {
+            return;
+        }
+        let f = submodule_fixture(true);
+        let hooks = worktree_submodule_git_dir(&f).join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\necho planted\n").unwrap();
+        let scan = open(&f.worktree).trust_scan().unwrap();
+        assert_eq!(scan.main_checkout_fingerprint, None);
+        assert!(!session_worktree(&f).git_trusted(&f.store, &scan).unwrap());
+    }
+
+    #[test]
+    fn a_setting_in_the_worktrees_own_submodule_folder_needs_the_worktrees_own_trust() {
+        if !git_available() {
+            return;
+        }
+        let f = submodule_fixture(true);
+        git(&f.worktree.join("lib"), &["config", "core.sshCommand", "ssh -i /tmp/other"]);
+        let scan = open(&f.worktree).trust_scan().unwrap();
+        assert_eq!(scan.main_checkout_fingerprint, None);
+        assert!(!session_worktree(&f).git_trusted(&f.store, &scan).unwrap());
+    }
+
+    #[test]
+    fn a_worktree_submodule_folder_whose_work_tree_is_elsewhere_needs_the_worktrees_own_trust() {
+        if !git_available() {
+            return;
+        }
+        let f = submodule_fixture(true);
+        let elsewhere = f.project.parent().unwrap().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let config = worktree_submodule_git_dir(&f).join("config");
+        git(&f.project, &["config", "--file", config.to_str().unwrap(), "core.worktree", elsewhere.to_str().unwrap()]);
+        let scan = open(&f.worktree).trust_scan().unwrap();
+        assert_eq!(scan.main_checkout_fingerprint, None);
+        assert!(!session_worktree(&f).git_trusted(&f.store, &scan).unwrap());
+    }
+
+    #[test]
+    fn a_submodule_only_the_worktree_has_needs_the_worktrees_own_trust() {
+        if !git_available() {
+            return;
+        }
+        let f = fixture();
+        trust(&f.store, &f.project);
+        let lib = f.project.parent().unwrap().join("lib-source");
+        std::fs::create_dir_all(&lib).unwrap();
+        git(&lib, &["init", "-q", "-b", "main"]);
+        std::fs::write(lib.join("l.txt"), "lib\n").unwrap();
+        git(&lib, &["add", "."]);
+        git(&lib, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--no-verify", "-m", "lib"]);
+        git(&f.worktree, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", lib.to_str().unwrap(), "lib"]);
+        worktree_submodule_git_dir(&f);
+        let scan = open(&f.worktree).trust_scan().unwrap();
+        assert_eq!(scan.main_checkout_fingerprint, None);
+        assert!(!session_worktree(&f).git_trusted(&f.store, &scan).unwrap());
+    }
+
+    #[test]
+    fn a_worktree_without_the_submodule_initialised_matches_the_project_folder() {
+        if !git_available() {
+            return;
+        }
+        let f = submodule_fixture(false);
+        let scan = open(&f.worktree).trust_scan().unwrap();
+        assert_eq!(scan.fingerprint, fingerprint(&f.project));
+        assert!(session_worktree(&f).git_trusted(&f.store, &scan).unwrap());
     }
 
     #[test]
@@ -440,7 +580,7 @@ mod tests {
             project: f.project.clone(),
         };
         assert!(!shares_repository(&other, &f.project).unwrap());
-        assert!(!checkout.git_trusted(&f.store, &fingerprint(&other)).unwrap());
+        assert!(!checkout.git_trusted(&f.store, &open(&other).trust_scan().unwrap()).unwrap());
         assert!(shares_repository(&f.worktree, &f.project).unwrap());
         // The project folder is not a worktree of itself.
         assert!(!shares_repository(&f.project, &f.project).unwrap());
@@ -457,7 +597,7 @@ mod tests {
         std::fs::write(f.worktree.join("b.txt"), "new\n").unwrap();
         let repo = open(checkout.dir());
         let writer = repo
-            .for_writes(|fp| checkout.git_trusted(&f.store, fp), CancelFlag::default())
+            .for_writes_scanned(|scan| checkout.git_trusted(&f.store, scan), CancelFlag::default())
             .unwrap();
         writer.stage(Some(&["b.txt".to_string()])).unwrap();
         writer.commit("add b", false).unwrap();
@@ -474,7 +614,7 @@ mod tests {
         let f = fixture();
         let checkout = session_worktree(&f);
         let repo = open(checkout.dir());
-        let refused = repo.for_writes(|fp| checkout.git_trusted(&f.store, fp), CancelFlag::default());
+        let refused = repo.for_writes_scanned(|scan| checkout.git_trusted(&f.store, scan), CancelFlag::default());
         assert!(refused.is_err());
     }
 

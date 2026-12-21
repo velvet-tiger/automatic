@@ -192,7 +192,7 @@ pub async fn git_trust(project: String, session: Option<String>) -> Result<Optio
     read_at(project, session, move |repo, checkout| {
         let git = repo.trust_scan()?;
         let folder = store.folder_trust(repo.dir())?;
-        let trusted = checkout.git_trusted(&store, &git.fingerprint)?;
+        let trusted = checkout.git_trusted(&store, &git)?;
         let check_changed = !trusted && store.git_record_outdated(repo.dir())?;
         let changed = !trusted && !check_changed && store.git_recorded(repo.dir())?;
         Ok(GitTrustState {
@@ -315,7 +315,7 @@ where
         let Some(repo) = GitRepo::open(checkout.dir())? else {
             return Err("This folder is not in a git repository, or git is not installed.".to_string());
         };
-        let writer = repo.for_writes(|fingerprint| checkout.git_trusted(&store, fingerprint), cancel)?;
+        let writer = repo.for_writes_scanned(|scan| checkout.git_trusted(&store, scan), cancel)?;
         write(&with_undo(writer)?)
     })
     .await
