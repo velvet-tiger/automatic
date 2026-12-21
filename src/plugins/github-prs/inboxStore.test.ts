@@ -1,11 +1,13 @@
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { deferred, inbox, summary } from "./fixtures";
+import { deferred, detail, inbox, summary } from "./fixtures";
 import {
+  applyPullDetail,
   clearInbox,
   inboxState,
   INBOX_STORAGE_KEY,
   INBOX_STORAGE_VERSION,
+  markPullMerged,
   parseStoredInbox,
   refreshInbox,
   resetInboxStoreForTests,
@@ -153,5 +155,107 @@ describe("inbox store", () => {
     await Promise.resolve();
     expect(inboxState().inbox?.pulls[0]?.title).toBe("New account change");
     expect(inboxState().loading).toBe(false);
+  });
+});
+
+describe("a pull request's own state", () => {
+  const MERGED_AT = "2026-12-21T01:00:00Z";
+  const titles = () => inboxState().inbox?.pulls.map((pull) => pull.title);
+  const storedTitles = () => parseStoredInbox(localStorage.getItem(INBOX_STORAGE_KEY))?.inbox.pulls.map((p) => p.title);
+
+  /** Load a list holding pull requests 1 and 2. */
+  async function loadTwo() {
+    mockInvoke({ github_inbox: inbox(summary(1, "First"), summary(2, "Second")) });
+    await refreshInbox();
+  }
+
+  /** What GitHub's search sends while it lags the merge: #1, changed at the merge. */
+  const lagging = () => inbox({ ...summary(1, "First"), updatedAt: MERGED_AT }, summary(2, "Second"));
+
+  it("drops a merged pull request from the list and the stored list", async () => {
+    await loadTwo();
+    applyPullDetail("ana", { ...detail(1, "First"), state: "MERGED", updatedAt: MERGED_AT });
+    expect(titles()).toEqual(["Second"]);
+    expect(storedTitles()).toEqual(["Second"]);
+  });
+
+  it("drops a closed pull request too", async () => {
+    await loadTwo();
+    applyPullDetail("ana", { ...detail(2, "Second"), state: "CLOSED", updatedAt: MERGED_AT });
+    expect(titles()).toEqual(["First"]);
+  });
+
+  it("keeps it out of a refresh whose search still lists it, until the search catches up", async () => {
+    await loadTwo();
+    applyPullDetail("ana", { ...detail(1, "First"), state: "MERGED", updatedAt: MERGED_AT });
+
+    mockInvoke({ github_inbox: lagging() });
+    await refreshInbox();
+    expect(titles()).toEqual(["Second"]);
+    expect(storedTitles()).toEqual(["Second"]);
+
+    // The search caught up, so the entry is forgotten.
+    mockInvoke({ github_inbox: inbox(summary(2, "Second")) });
+    await refreshInbox();
+    mockInvoke({ github_inbox: lagging() });
+    await refreshInbox();
+    expect(titles()).toEqual(["First", "Second"]);
+  });
+
+  it("shows it again once it changes after it closed, such as when reopened", async () => {
+    await loadTwo();
+    applyPullDetail("ana", { ...detail(1, "First"), state: "CLOSED", updatedAt: MERGED_AT });
+    mockInvoke({ github_inbox: inbox({ ...summary(1, "First"), updatedAt: "2026-12-21T02:00:00Z" }) });
+    await refreshInbox();
+    expect(titles()).toEqual(["First"]);
+  });
+
+  it("drops a pull request merged here at once, before its detail loads", async () => {
+    await loadTwo();
+    markPullMerged("ana", "acme/web", 1);
+    expect(titles()).toEqual(["Second"]);
+
+    mockInvoke({ github_inbox: lagging() });
+    await refreshInbox();
+    expect(titles()).toEqual(["Second"]);
+  });
+
+  it("records the merge time from the detail that loads after a merge here", async () => {
+    await loadTwo();
+    markPullMerged("ana", "acme/web", 1);
+    applyPullDetail("ana", { ...detail(1, "First"), state: "MERGED", updatedAt: MERGED_AT });
+
+    // A change after the merge shows it again.
+    mockInvoke({ github_inbox: inbox({ ...summary(1, "First"), updatedAt: "2026-12-21T02:00:00Z" }) });
+    await refreshInbox();
+    expect(titles()).toEqual(["First"]);
+  });
+
+  it("updates an open pull request's row from its detail", async () => {
+    await loadTwo();
+    applyPullDetail("ana", {
+      ...detail(1, "First, renamed"),
+      updatedAt: MERGED_AT,
+      reviewDecision: "APPROVED",
+      checksState: "SUCCESS",
+    });
+    const row = inboxState().inbox?.pulls[0];
+    expect(row).toMatchObject({ title: "First, renamed", reviewDecision: "APPROVED", checks: "SUCCESS", updatedAt: MERGED_AT });
+    expect(row?.reasons).toEqual(["reviewRequested"]);
+    expect(storedTitles()).toEqual(["First, renamed", "Second"]);
+  });
+
+  it("ignores a detail older than its row, such as a cached one", async () => {
+    mockInvoke({ github_inbox: inbox({ ...summary(1, "Reopened"), updatedAt: MERGED_AT }) });
+    await refreshInbox();
+    applyPullDetail("ana", { ...detail(1, "Old title"), state: "CLOSED" });
+    expect(titles()).toEqual(["Reopened"]);
+  });
+
+  it("leaves a list fetched as another account alone", async () => {
+    await loadTwo();
+    applyPullDetail("bea", { ...detail(1, "First"), state: "MERGED", updatedAt: MERGED_AT });
+    markPullMerged("bea", "acme/web", 2);
+    expect(titles()).toEqual(["First", "Second"]);
   });
 });

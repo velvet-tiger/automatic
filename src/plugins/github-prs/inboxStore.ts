@@ -14,7 +14,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { clearPulls, preloadPulls } from "./pullPageStore";
 import { isInbox, isRecord } from "./storedShapes";
-import { loadInbox, type Inbox } from "./types";
+import { loadInbox, type Inbox, type PullDetail, type PullSummary } from "./types";
 
 /** localStorage key for the last inbox that loaded, per machine. */
 export const INBOX_STORAGE_KEY = "automatic.githubPrs.inbox";
@@ -70,6 +70,40 @@ let inFlight: Promise<void> | null = null;
 let generation = 0;
 /** How many Pull Requests pages are open. */
 let openViews = 0;
+/**
+ * Pull requests known to be merged or closed, by `repo#number`, with when
+ * they closed in ms since the epoch. GitHub's search lags a merge by
+ * seconds to minutes, so a refresh can still list one as open. A listed
+ * pull request is left out while it has no change after that time, so a
+ * reopened one shows again. An entry goes once a refresh no longer lists it.
+ * Not stored: the stored list is already saved without these rows.
+ */
+const closedPulls = new Map<string, number>();
+
+function pullKey(repo: string, number: number): string {
+  return `${repo}#${number}`;
+}
+
+/** `pull` is closed as far as [`closedPulls`] knows, with no change since. */
+function knownClosed(pull: PullSummary): boolean {
+  const closedAt = closedPulls.get(pullKey(pull.repo, pull.number));
+  return closedAt !== undefined && Date.parse(pull.updatedAt) <= closedAt;
+}
+
+/**
+ * `inbox` without the pull requests known to be closed. Forgets each
+ * closed entry that the list no longer holds, or that changed since.
+ */
+function withoutClosed(inbox: Inbox): Inbox {
+  if (closedPulls.size === 0) return inbox;
+  const listed = new Map(inbox.pulls.map((pull) => [pullKey(pull.repo, pull.number), pull]));
+  for (const key of [...closedPulls.keys()]) {
+    const pull = listed.get(key);
+    if (pull === undefined || !knownClosed(pull)) closedPulls.delete(key);
+  }
+  const pulls = inbox.pulls.filter((pull) => !knownClosed(pull));
+  return pulls.length === inbox.pulls.length ? inbox : { ...inbox, pulls };
+}
 
 const subscribers = new Set<() => void>();
 const openListeners = new Set<() => void>();
@@ -162,8 +196,9 @@ export function refreshInbox({ logged = false }: RefreshOptions = {}): Promise<v
   const started = generation;
   update({ loading: true, logged, error: null });
   const request = loadInbox()
-    .then((inbox) => {
+    .then((loaded) => {
       if (started !== generation) return;
+      const inbox = withoutClosed(loaded);
       const refreshedAt = Date.now();
       saveStored({ inbox, refreshedAt });
       update({ inbox, refreshedAt, attemptedAt: refreshedAt, error: null });
@@ -182,6 +217,71 @@ export function refreshInbox({ logged = false }: RefreshOptions = {}): Promise<v
   return request;
 }
 
+/** Store `inbox` as the current list, keeping when it loaded. */
+function replaceList(inbox: Inbox): void {
+  if (state.refreshedAt !== null) saveStored({ inbox, refreshedAt: state.refreshedAt });
+  update({ inbox });
+}
+
+/**
+ * Take the state GitHub just reported for one pull request into the list
+ * fetched as `login`, without waiting for the next refresh. A merged or
+ * closed one leaves the list, and a refresh that still finds it, while
+ * GitHub's search catches up, leaves it out. An open one has its row
+ * updated. A detail older than its row, such as a cached one, is ignored.
+ */
+export function applyPullDetail(login: string, detail: PullDetail): void {
+  const current = state.inbox;
+  if (current === null || current.login !== login) return;
+  const key = pullKey(detail.repo, detail.number);
+  const row = current.pulls.find((pull) => pull.repo === detail.repo && pull.number === detail.number);
+  const updatedAt = Date.parse(detail.updatedAt);
+  if (row !== undefined && updatedAt < Date.parse(row.updatedAt)) return;
+
+  if (detail.state !== "OPEN") {
+    const closedAt = closedPulls.get(key);
+    // A newer detail, such as of a reopened pull request, moved this entry
+    // on. A merge made here has no time yet, so any detail sets it.
+    if (row === undefined && closedAt !== undefined && Number.isFinite(closedAt) && closedAt > updatedAt) return;
+    closedPulls.set(key, updatedAt);
+    if (row !== undefined) replaceList({ ...current, pulls: current.pulls.filter((pull) => pull !== row) });
+    return;
+  }
+
+  closedPulls.delete(key);
+  if (row === undefined) return;
+  const next: PullSummary = {
+    ...row,
+    title: detail.title,
+    isDraft: detail.isDraft,
+    updatedAt: detail.updatedAt,
+    reviewDecision: detail.reviewDecision,
+    mergeable: detail.mergeable,
+    checks: detail.checksState,
+    additions: detail.additions,
+    deletions: detail.deletions,
+    headRef: detail.headRef,
+    baseRef: detail.baseRef,
+    isCrossRepository: detail.isCrossRepository,
+    labels: detail.labels,
+  };
+  if (JSON.stringify(next) === JSON.stringify(row)) return;
+  replaceList({ ...current, pulls: current.pulls.map((pull) => (pull === row ? next : pull)) });
+}
+
+/**
+ * Take a merge GitHub just made of one pull request into the list fetched
+ * as `login`: its row leaves the list at once. Its detail, loaded next,
+ * records when it closed, which lets a later reopen show it again.
+ */
+export function markPullMerged(login: string, repo: string, number: number): void {
+  const current = state.inbox;
+  if (current === null || current.login !== login) return;
+  closedPulls.set(pullKey(repo, number), Number.POSITIVE_INFINITY);
+  const pulls = current.pulls.filter((pull) => pull.repo !== repo || pull.number !== number);
+  if (pulls.length !== current.pulls.length) replaceList({ ...current, pulls });
+}
+
 /**
  * Record a refresh attempt that did not reach GitHub's inbox, such as
  * while signed out, so the background refresh waits a whole rate.
@@ -197,6 +297,7 @@ export function markInboxAttempt(): void {
 export function clearInbox(): void {
   generation += 1;
   inFlight = null;
+  closedPulls.clear();
   saveStored(null);
   clearPulls();
   update({ inbox: null, refreshedAt: null, loading: false, logged: false, error: null });
@@ -239,6 +340,7 @@ export function resetInboxStoreForTests(): void {
   inFlight = null;
   generation += 1;
   openViews = 0;
+  closedPulls.clear();
   hydrate();
   notify();
 }
