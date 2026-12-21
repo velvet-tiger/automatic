@@ -1490,7 +1490,7 @@ fn a_damaged_plan_record_is_an_error_naming_it() {
 fn a_missing_plan_folder_is_skipped_and_not_made_again() {
     let _home = crate::core::temp_test_home();
     let work = crate::agent_sessions::setup::add_plan(crate::agent_sessions::AgentKind::Claude, "Work").unwrap();
-    fs::remove_dir(&work.home).unwrap();
+    fs::remove_dir_all(&work.home).unwrap();
     save_records(&records_keeping(&["/shared/a"]));
     mirror_user_directories_to_plans().unwrap();
     assert!(!Path::new(&work.home).exists());

@@ -10,7 +10,10 @@
 //! - Claude Code's writable folders (`core::claude_dirs`),
 //! - Codex's `rules/` folder and `hooks.json`, mirrored here,
 //! - Claude Code's default user permission rules and hooks, layered at
-//!   launch with `--settings` ([`claude_default_settings_layer`]).
+//!   launch with `--settings` ([`claude_default_settings_layer`]),
+//! - Claude Code's user instructions and rules: the plan's `CLAUDE.md`
+//!   imports the Default plan's, and its `rules` links to the Default
+//!   plan's ([`link_claude_defaults`]).
 //!
 //! The custom gateway's `env` block is never written into a plan folder:
 //! plans exist to bill the plan, and sessions remove base URLs and keys.
@@ -436,15 +439,310 @@ fn is_private(path: &Path) -> bool {
     }
 }
 
+// ── Claude Code instructions and rules ─────────────────────────────────────
+//
+// Since Claude Code 2.1.347, a set `CLAUDE_CONFIG_DIR` stops `~/.claude`'s
+// `CLAUDE.md` and `rules/` from loading, so a session on an extra plan would
+// run without the user's own instructions. Claude Code's documented fix
+// (https://code.claude.com/docs/en/memory) is applied to each plan folder:
+// its `CLAUDE.md` imports the Default plan's, and its `rules` is a link to
+// the Default plan's `rules`. Both point at the Default folder even when it
+// has no `CLAUDE.md` or `rules` yet, so they load as soon as the user makes
+// them, with no sync in between. Claude Code skips an import or a rules
+// folder that does not exist.
+
+const CLAUDE_INSTRUCTIONS_FILE: &str = "CLAUDE.md";
+const CLAUDE_RULES_DIR: &str = "rules";
+
+/// What a plan folder's `CLAUDE.md` holds, as far as the import goes.
+#[derive(Debug, PartialEq)]
+enum PlanInstructions {
+    Missing,
+    /// A regular file without the import line, with its text.
+    LacksImport(String),
+    HasImport,
+    /// A link, which is never written through: it may lead out of the plan
+    /// folder. `true` when it leads to the Default plan's `CLAUDE.md`.
+    Link(bool),
+    Unreadable(String),
+}
+
+/// What a plan folder's `rules` is.
+#[derive(Debug, PartialEq)]
+enum PlanRules {
+    Missing,
+    /// The link to the Default plan's `rules`.
+    Linked,
+    /// A link that leads nowhere and not to the Default plan's `rules`. It
+    /// holds nothing, so it is replaced.
+    BrokenLink,
+    /// A link to another folder that exists. The user may have set it up,
+    /// so it is left alone.
+    OtherLink(PathBuf),
+    /// A real, empty folder. It holds nothing, so it is replaced.
+    EmptyFolder,
+    /// A real folder with files in it, or a file. The plan's own, kept.
+    Own,
+    Unreadable(String),
+}
+
+/// `rules/` is the plan's own folder; its sentence for sync and status.
+const OWN_RULES: &str = "rules is the plan's own folder, so the Default plan's rules do not load in it. Move its files to the Default plan's rules folder and delete it to use them.";
+
+/// `path` written for a `CLAUDE.md` import: from `~` when it is in `home`,
+/// as Claude Code's own docs write it, else in full.
+fn import_path(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(below) => format!("~/{}", below.to_string_lossy()),
+        None => path.to_string_lossy().into_owned(),
+    }
+}
+
+/// The import line for the Default plan's `CLAUDE.md` in `default_dir`.
+/// Refuses a path with white space, which an `@` import cannot hold, so a
+/// line that would not load is never written.
+fn claude_import_line(default_dir: &Path) -> Result<String, String> {
+    let home = crate::core::home_dir().ok();
+    let path = import_path(&default_dir.join(CLAUDE_INSTRUCTIONS_FILE), home.as_deref());
+    if path.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "The Default plan's {} cannot be imported into a plan's CLAUDE.md, because its path has a space in it.",
+            default_dir.join(CLAUDE_INSTRUCTIONS_FILE).display()
+        ));
+    }
+    Ok(format!("@{}", path))
+}
+
+/// Whether `text` already has a line importing the Default plan's
+/// `CLAUDE.md`, written from `~` or in full, so a line the user typed
+/// either way is never added twice.
+fn has_import(text: &str, default_dir: &Path, line: &str) -> bool {
+    let full = format!("@{}", default_dir.join(CLAUDE_INSTRUCTIONS_FILE).to_string_lossy());
+    text.lines().map(str::trim).any(|l| l == line || l == full)
+}
+
+/// Whether `a` and `b` are the same folder on disk. `false` when either
+/// cannot be resolved.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The state of `plan_home`'s `CLAUDE.md`. Reads only.
+fn plan_instructions(default_dir: &Path, plan_home: &Path, line: &str) -> PlanInstructions {
+    let path = plan_home.join(CLAUDE_INSTRUCTIONS_FILE);
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return PlanInstructions::Missing,
+        Err(e) => return PlanInstructions::Unreadable(format!("Could not read {}: {}", path.display(), e)),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let default_file = default_dir.join(CLAUDE_INSTRUCTIONS_FILE);
+            let to_default = matches!((fs::canonicalize(&path), fs::canonicalize(&default_file)), (Ok(a), Ok(b)) if a == b);
+            return PlanInstructions::Link(to_default);
+        }
+        Ok(_) => {}
+    }
+    match read_project_text(plan_home, &path) {
+        Ok(Some(text)) if has_import(&text, default_dir, line) => PlanInstructions::HasImport,
+        Ok(Some(text)) => PlanInstructions::LacksImport(text),
+        Ok(None) => PlanInstructions::Missing,
+        Err(e) => PlanInstructions::Unreadable(e),
+    }
+}
+
+/// The state of `plan_home`'s `rules`. Reads only.
+fn plan_rules(default_dir: &Path, plan_home: &Path) -> PlanRules {
+    let path = plan_home.join(CLAUDE_RULES_DIR);
+    let target = default_dir.join(CLAUDE_RULES_DIR);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return PlanRules::Missing,
+        Err(e) => return PlanRules::Unreadable(format!("Could not read {}: {}", path.display(), e)),
+    };
+    if meta.file_type().is_symlink() {
+        let linked = match fs::read_link(&path) {
+            Ok(linked) => linked,
+            Err(e) => return PlanRules::Unreadable(format!("Could not read the link {}: {}", path.display(), e)),
+        };
+        if linked == target || same_folder(&path, &target) {
+            return PlanRules::Linked;
+        }
+        return match fs::metadata(&path) {
+            Ok(_) => PlanRules::OtherLink(linked),
+            Err(_) => PlanRules::BrokenLink,
+        };
+    }
+    if !meta.is_dir() {
+        return PlanRules::Own;
+    }
+    match fs::read_dir(&path) {
+        Ok(mut entries) => match entries.next() {
+            None => PlanRules::EmptyFolder,
+            Some(_) => PlanRules::Own,
+        },
+        Err(e) => PlanRules::Unreadable(format!("Could not read {}: {}", path.display(), e)),
+    }
+}
+
+/// Make `link` a link to the folder `target`. Windows makes links only in
+/// Developer Mode or as an administrator, so a refusal there says how to
+/// allow it, as skill sync falls back to copies for the same reason. A
+/// copy of the rules is not made here: it would go stale without a sync.
+fn link_folder(target: &Path, link: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(target, link);
+    made.map_err(|e| {
+        let hint = if cfg!(windows) { " Windows makes links only with Developer Mode on. Turn it on, then sync again." } else { "" };
+        format!("Could not link {} to {}: {}.{}", link.display(), target.display(), e, hint)
+    })
+}
+
+/// Make `plan_home`'s `CLAUDE.md` import the Default plan's. A missing file
+/// is made with the import line alone; a file without it gets it added at
+/// the end, once, and keeps the rest. A link is never written through.
+fn import_default_instructions(default_dir: &Path, plan_home: &Path) -> Result<(), String> {
+    let line = claude_import_line(default_dir)?;
+    let path = plan_home.join(CLAUDE_INSTRUCTIONS_FILE);
+    match plan_instructions(default_dir, plan_home, &line) {
+        PlanInstructions::HasImport | PlanInstructions::Link(true) => Ok(()),
+        PlanInstructions::Missing => write_project_file(plan_home, &path, format!("{}\n", line)),
+        PlanInstructions::LacksImport(mut text) => {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&line);
+            text.push('\n');
+            write_project_file(plan_home, &path, text)
+        }
+        PlanInstructions::Link(false) => Err(format!(
+            "{} is a link, so Automatic does not change it. Add the line {} to the file it leads to, so the Default plan's instructions load.",
+            path.display(),
+            line
+        )),
+        PlanInstructions::Unreadable(e) => Err(e),
+    }
+}
+
+/// Make `plan_home`'s `rules` a link to the Default plan's `rules`. An
+/// empty folder or a link that leads nowhere is replaced, since neither
+/// holds anything; a folder with files, a file, or a link to another
+/// folder is left alone and named in the error.
+fn link_default_rules(default_dir: &Path, plan_home: &Path) -> Result<(), String> {
+    let path = plan_home.join(CLAUDE_RULES_DIR);
+    let target = default_dir.join(CLAUDE_RULES_DIR);
+    match plan_rules(default_dir, plan_home) {
+        PlanRules::Linked => return Ok(()),
+        PlanRules::Missing => {}
+        PlanRules::BrokenLink => {
+            fs::remove_file(&path).map_err(|e| format!("Could not remove the broken link {}: {}", path.display(), e))?;
+        }
+        PlanRules::EmptyFolder => {
+            // remove_dir fails rather than delete a file that arrived since
+            // the folder was read.
+            fs::remove_dir(&path).map_err(|e| format!("Could not replace the empty folder {}: {}", path.display(), e))?;
+        }
+        PlanRules::OtherLink(linked) => {
+            return Err(format!(
+                "rules is a link to {}, so the Default plan's rules do not load in it. Delete the link to use them.",
+                linked.display()
+            ))
+        }
+        PlanRules::Own => return Err(OWN_RULES.to_string()),
+        PlanRules::Unreadable(e) => return Err(e),
+    }
+    if let Some(reason) = super::helpers::project_write_refusal(plan_home, &path) {
+        return Err(format!("Refused to link {}: {}", path.display(), reason));
+    }
+    link_folder(&target, &path)
+}
+
+/// Make the Claude Code plan folder `plan_home` load the instructions and
+/// rules in the Default plan's folder `default_dir`: see the section
+/// comment. Does nothing when they are the same folder. Each step runs even
+/// when the other fails; the problems come back together. Writes only
+/// inside `plan_home`, and only what differs, so repeated runs change
+/// nothing.
+pub(crate) fn link_claude_defaults(default_dir: &Path, plan_home: &Path) -> Result<(), String> {
+    if same_folder(default_dir, plan_home) {
+        return Ok(());
+    }
+    let errors: Vec<String> = [import_default_instructions(default_dir, plan_home), link_default_rules(default_dir, plan_home)]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join(" "))
+    }
+}
+
+/// How `plan_home` fails to load the Default plan's instructions and rules
+/// from `default_dir`, one sentence each. Empty when it loads them. Reads
+/// only.
+pub(crate) fn claude_defaults_drift(default_dir: &Path, plan_home: &Path) -> Vec<String> {
+    if same_folder(default_dir, plan_home) {
+        return Vec::new();
+    }
+    let mut problems = Vec::new();
+    match claude_import_line(default_dir) {
+        Err(e) => problems.push(e),
+        Ok(line) => match plan_instructions(default_dir, plan_home, &line) {
+            PlanInstructions::HasImport | PlanInstructions::Link(true) => {}
+            PlanInstructions::Missing => problems.push("CLAUDE.md is missing, so the Default plan's instructions do not load".into()),
+            PlanInstructions::LacksImport(_) => problems.push(format!("CLAUDE.md lacks the line {}, so the Default plan's instructions do not load", line)),
+            PlanInstructions::Link(false) => problems.push(format!("CLAUDE.md is a link without the line {}", line)),
+            PlanInstructions::Unreadable(e) => problems.push(e),
+        },
+    }
+    match plan_rules(default_dir, plan_home) {
+        PlanRules::Linked => {}
+        PlanRules::Missing | PlanRules::BrokenLink | PlanRules::EmptyFolder => {
+            problems.push("rules is not linked to the Default plan's rules".into())
+        }
+        PlanRules::OtherLink(linked) => problems.push(format!("rules is a link to {}, not to the Default plan's rules", linked.display())),
+        PlanRules::Own => problems.push(OWN_RULES.to_string()),
+        PlanRules::Unreadable(e) => problems.push(e),
+    }
+    problems
+}
+
+/// [`link_claude_defaults`] for `plan`, after checking again, just before
+/// the writes, that its folder is still the one Automatic made and not a
+/// link. The Default folder is the one Claude Code uses without a plan.
+pub(crate) fn link_claude_plan(plan: &AgentPlan) -> Result<(), String> {
+    setup::check_plan_folder(AgentKind::Claude, plan)?;
+    link_claude_defaults(&crate::core::claude_config_dir()?, Path::new(&plan.home))
+}
+
+/// [`link_claude_plan`] for every Claude Code plan. Returns each plan that
+/// failed, with its label.
+pub(crate) fn link_claude_plans() -> Vec<(String, String)> {
+    plan_homes(AgentKind::Claude)
+        .into_iter()
+        .filter_map(|(plan, _)| link_claude_plan(&plan).err().map(|e| (plan.label, e)))
+        .collect()
+}
+
 /// Prepare `plan`'s folder for a launch of `kind` and return the arguments
 /// the CLI needs for it: for Claude Code, `--settings` with the Default
-/// plan's user permission rules and hooks layered on; for Codex, none, after its rules and
+/// plan's user permission rules and hooks layered on, after its
+/// instructions and rules are linked; for Codex, none, after its rules and
 /// hooks are mirrored. Refuses when the folder cannot be used.
 pub(crate) fn prepare_plan_launch(kind: AgentKind, plan: &AgentPlan) -> Result<Vec<String>, String> {
     setup::check_plan_folder(kind, plan)?;
     let home = Path::new(&plan.home);
     match kind {
         AgentKind::Claude => {
+            // Not a refusal: a plan's own rules folder or CLAUDE.md link is
+            // the user's choice, and the session still runs as it did
+            // before. Sync and the status show the problem.
+            if let Err(e) = link_claude_plan(plan) {
+                eprintln!("[automatic] plan {}: the Default plan's instructions and rules: {}", plan.label, e);
+            }
             let default_path = crate::core::claude_user_settings_path()?;
             let layer = claude_default_settings_layer(&default_path, home)?;
             Ok(vec!["--settings".into(), layer.to_string_lossy().into_owned()])
@@ -474,8 +772,8 @@ pub(crate) fn mirror_codex_plans() -> Vec<(String, String)> {
 }
 
 /// Bring `plan`'s folder up to date with the user-level config, as global
-/// sync would: its global MCP entries, Claude Code's writable folders, and
-/// Codex's rules and hooks. For a plan that was just added. Returns the
+/// sync would: its global MCP entries, Claude Code's writable folders,
+/// instructions and rules, and Codex's rules and hooks. For a plan that was just added. Returns the
 /// steps that failed; the others still ran.
 pub fn sync_new_plan(kind: AgentKind, plan: &AgentPlan) -> Vec<String> {
     let mut errors = Vec::new();
@@ -488,6 +786,9 @@ pub fn sync_new_plan(kind: AgentKind, plan: &AgentPlan) -> Vec<String> {
     match kind {
         AgentKind::Claude => {
             if let Err(e) = crate::core::mirror_user_directories_to_plan(Some(&plan.id)) {
+                errors.push(e);
+            }
+            if let Err(e) = link_claude_plan(plan) {
                 errors.push(e);
             }
         }
@@ -736,5 +1037,163 @@ mod tests {
         let err = prepare_plan_launch(AgentKind::Claude, &plan).unwrap_err();
         assert!(err.contains("link"), "{}", err);
         assert!(!elsewhere.path().join(CLAUDE_DEFAULT_LAYER).exists());
+    }
+
+    /// The import line a plan folder gets for the Default folder `default`,
+    /// which tests keep outside the home folder, so it is written in full.
+    fn import_of(default: &Path) -> String {
+        format!("@{}", default.join("CLAUDE.md").display())
+    }
+
+    #[test]
+    fn a_new_claude_plan_folder_imports_the_default_instructions_and_links_its_rules() {
+        let default = tempfile::tempdir().unwrap();
+        let plan = tempfile::tempdir().unwrap();
+        write(&default.path().join("CLAUDE.md"), "be kind\n");
+        write(&default.path().join("rules/style.md"), "short sentences\n");
+        assert!(!claude_defaults_drift(default.path(), plan.path()).is_empty());
+
+        link_claude_defaults(default.path(), plan.path()).unwrap();
+        assert_eq!(fs::read_to_string(plan.path().join("CLAUDE.md")).unwrap(), format!("{}\n", import_of(default.path())));
+        let rules = plan.path().join("rules");
+        assert!(fs::symlink_metadata(&rules).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_link(&rules).unwrap(), default.path().join("rules"));
+        assert_eq!(fs::read_to_string(rules.join("style.md")).unwrap(), "short sentences\n");
+        assert!(claude_defaults_drift(default.path(), plan.path()).is_empty());
+
+        // Running it again writes nothing.
+        let modified = fs::metadata(plan.path().join("CLAUDE.md")).unwrap().modified().unwrap();
+        link_claude_defaults(default.path(), plan.path()).unwrap();
+        assert_eq!(fs::metadata(plan.path().join("CLAUDE.md")).unwrap().modified().unwrap(), modified);
+        assert_eq!(fs::read_link(&rules).unwrap(), default.path().join("rules"));
+    }
+
+    #[test]
+    fn an_existing_plan_claude_md_keeps_its_text_and_gets_the_import_once() {
+        let default = tempfile::tempdir().unwrap();
+        let plan = tempfile::tempdir().unwrap();
+        write(&plan.path().join("CLAUDE.md"), "# Work account\nuse the work repo");
+        link_claude_defaults(default.path(), plan.path()).unwrap();
+        let line = import_of(default.path());
+        assert_eq!(
+            fs::read_to_string(plan.path().join("CLAUDE.md")).unwrap(),
+            format!("# Work account\nuse the work repo\n\n{}\n", line)
+        );
+        link_claude_defaults(default.path(), plan.path()).unwrap();
+        let text = fs::read_to_string(plan.path().join("CLAUDE.md")).unwrap();
+        assert_eq!(text.matches(&line).count(), 1, "{}", text);
+
+        // A line the user wrote, indented, counts as the import.
+        write(&plan.path().join("CLAUDE.md"), &format!("  {}  \nmine\n", line));
+        link_claude_defaults(default.path(), plan.path()).unwrap();
+        assert_eq!(fs::read_to_string(plan.path().join("CLAUDE.md")).unwrap(), format!("  {}  \nmine\n", line));
+        assert!(claude_defaults_drift(default.path(), plan.path()).is_empty());
+    }
+
+    #[test]
+    fn the_import_is_written_from_home_when_the_default_folder_is_in_it() {
+        let home = Path::new("/Users/someone");
+        assert_eq!(import_path(&home.join(".claude/CLAUDE.md"), Some(home)), "~/.claude/CLAUDE.md");
+        assert_eq!(import_path(Path::new("/opt/claude/CLAUDE.md"), Some(home)), "/opt/claude/CLAUDE.md");
+        let text = "@~/.claude/CLAUDE.md\n";
+        assert!(has_import(text, &home.join(".claude"), "@~/.claude/CLAUDE.md"));
+        assert!(has_import("@/Users/someone/.claude/CLAUDE.md", &home.join(".claude"), "@~/.claude/CLAUDE.md"));
+        assert!(!has_import("see @~/.claude/CLAUDE.md for more", &home.join(".claude"), "@~/.claude/CLAUDE.md"));
+    }
+
+    #[test]
+    fn a_plans_own_rules_folder_is_kept_and_reported() {
+        let default = tempfile::tempdir().unwrap();
+        let plan = tempfile::tempdir().unwrap();
+        write(&plan.path().join("rules/own.md"), "plan rule\n");
+        let err = link_claude_defaults(default.path(), plan.path()).unwrap_err();
+        assert!(err.contains("rules is the plan's own folder"), "{}", err);
+        assert!(fs::symlink_metadata(plan.path().join("rules")).unwrap().is_dir());
+        assert_eq!(fs::read_to_string(plan.path().join("rules/own.md")).unwrap(), "plan rule\n");
+        // The import still went in, though the rules step was refused.
+        assert!(fs::read_to_string(plan.path().join("CLAUDE.md")).unwrap().contains(&import_of(default.path())));
+        let drift = claude_defaults_drift(default.path(), plan.path());
+        assert_eq!(drift, vec![OWN_RULES.to_string()]);
+    }
+
+    #[test]
+    fn an_empty_rules_folder_or_a_broken_link_is_replaced_but_another_link_is_kept() {
+        let default = tempfile::tempdir().unwrap();
+        let plan = tempfile::tempdir().unwrap();
+        let rules = plan.path().join("rules");
+
+        fs::create_dir_all(&rules).unwrap();
+        link_claude_defaults(default.path(), plan.path()).unwrap();
+        assert_eq!(fs::read_link(&rules).unwrap(), default.path().join("rules"));
+
+        fs::remove_file(&rules).unwrap();
+        std::os::unix::fs::symlink(plan.path().join("gone"), &rules).unwrap();
+        link_claude_defaults(default.path(), plan.path()).unwrap();
+        assert_eq!(fs::read_link(&rules).unwrap(), default.path().join("rules"));
+
+        let dotfiles = tempfile::tempdir().unwrap();
+        write(&dotfiles.path().join("rules/team.md"), "team\n");
+        fs::remove_file(&rules).unwrap();
+        std::os::unix::fs::symlink(dotfiles.path().join("rules"), &rules).unwrap();
+        let err = link_claude_defaults(default.path(), plan.path()).unwrap_err();
+        assert!(err.contains("rules is a link to"), "{}", err);
+        assert_eq!(fs::read_link(&rules).unwrap(), dotfiles.path().join("rules"));
+        assert!(dotfiles.path().join("rules/team.md").exists());
+        assert!(claude_defaults_drift(default.path(), plan.path())[0].contains("rules is a link to"));
+    }
+
+    #[test]
+    fn a_plan_claude_md_link_is_never_written_through() {
+        let default = tempfile::tempdir().unwrap();
+        let plan = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        write(&elsewhere.path().join("CLAUDE.md"), "outside\n");
+        std::os::unix::fs::symlink(elsewhere.path().join("CLAUDE.md"), plan.path().join("CLAUDE.md")).unwrap();
+        let err = link_claude_defaults(default.path(), plan.path()).unwrap_err();
+        assert!(err.contains("is a link"), "{}", err);
+        assert_eq!(fs::read_to_string(elsewhere.path().join("CLAUDE.md")).unwrap(), "outside\n");
+
+        // A link to the Default plan's CLAUDE.md loads it already.
+        write(&default.path().join("CLAUDE.md"), "be kind\n");
+        fs::remove_file(plan.path().join("CLAUDE.md")).unwrap();
+        std::os::unix::fs::symlink(default.path().join("CLAUDE.md"), plan.path().join("CLAUDE.md")).unwrap();
+        link_claude_defaults(default.path(), plan.path()).unwrap();
+        assert_eq!(fs::read_to_string(default.path().join("CLAUDE.md")).unwrap(), "be kind\n");
+        assert!(claude_defaults_drift(default.path(), plan.path()).is_empty());
+    }
+
+    #[test]
+    fn the_default_folder_as_the_plan_folder_is_left_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        link_claude_defaults(folder.path(), folder.path()).unwrap();
+        assert!(!folder.path().join("CLAUDE.md").exists());
+        assert!(fs::symlink_metadata(folder.path().join("rules")).is_err());
+        assert!(claude_defaults_drift(folder.path(), folder.path()).is_empty());
+    }
+
+    #[test]
+    fn new_and_existing_claude_plans_load_the_default_instructions() {
+        let _home = crate::core::temp_test_home();
+        let default = crate::core::claude_config_dir().unwrap();
+        // Adding a plan links it straight away.
+        let added = setup::add_plan(AgentKind::Claude, "Work").unwrap();
+        let home = Path::new(&added.home);
+        assert_eq!(fs::read_to_string(home.join("CLAUDE.md")).unwrap(), "@~/.claude/CLAUDE.md\n");
+        assert_eq!(fs::read_link(home.join("rules")).unwrap(), default.join("rules"));
+
+        // A plan made before this change gets them at its next launch and sync.
+        fs::remove_file(home.join("CLAUDE.md")).unwrap();
+        fs::remove_file(home.join("rules")).unwrap();
+        prepare_plan_launch(AgentKind::Claude, &added).unwrap();
+        assert_eq!(fs::read_to_string(home.join("CLAUDE.md")).unwrap(), "@~/.claude/CLAUDE.md\n");
+        fs::remove_file(home.join("rules")).unwrap();
+        assert!(link_claude_plans().is_empty());
+        assert_eq!(fs::read_link(home.join("rules")).unwrap(), default.join("rules"));
+
+        // A plan's own rules folder does not stop a launch.
+        fs::remove_file(home.join("rules")).unwrap();
+        write(&home.join("rules/own.md"), "own\n");
+        assert!(prepare_plan_launch(AgentKind::Claude, &added).is_ok());
+        assert_eq!(link_claude_plans().len(), 1);
     }
 }

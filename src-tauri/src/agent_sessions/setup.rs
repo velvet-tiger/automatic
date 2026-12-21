@@ -1460,7 +1460,7 @@ esac
         })
         .unwrap();
         assert!(ready_program(AgentKind::Claude, Some(&work.id)).is_ok());
-        std::fs::remove_dir(&work.home).unwrap();
+        std::fs::remove_dir_all(&work.home).unwrap();
         let err = ready_program(AgentKind::Claude, Some(&work.id)).unwrap_err();
         assert!(err.contains("is missing"), "{}", err);
         assert!(!Path::new(&work.home).exists(), "the check makes nothing");
