@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { Brain, Quote } from "lucide-react";
+import { Brain, MessageSquarePlus, Quote } from "lucide-react";
 
 /** Marks an assistant reply in the conversation. Only text selected inside one offers the menu. */
 export const ASSISTANT_REPLY_ATTR = "data-assistant-reply";
@@ -20,8 +20,9 @@ export function selectedReplyText(selection: Selection | null): string | null {
 
 /**
  * A small menu over text the user selects in an agent reply: "Save as
- * memory" (when the session has a project) and "Quote in message". It
- * closes on a press elsewhere or Escape. `container` is the positioned
+ * memory" (when the session has a project), "Quote in message" and "Open
+ * in new session" (when the project can take a new session). It closes on
+ * a press elsewhere or Escape. `container` is the positioned
  * element the menu is placed in; `conversation` is where selections count.
  */
 export function SelectionMenu({
@@ -29,12 +30,15 @@ export function SelectionMenu({
   conversation,
   onSave,
   onQuote,
+  onNewSession = null,
 }: {
   container: RefObject<HTMLElement | null>;
   conversation: RefObject<HTMLElement | null>;
   /** Null when the session has no project to save memories in. */
   onSave: ((text: string) => void) | null;
   onQuote: (text: string) => void;
+  /** Start a new session with the text as its message. Null hides the item. */
+  onNewSession?: ((text: string) => void) | null;
 }) {
   const [menu, setMenu] = useState<{ text: string; left: number; top: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -111,6 +115,20 @@ export function SelectionMenu({
         <Quote size={12} aria-hidden="true" />
         Quote in message
       </button>
+      {onNewSession && (
+        <button
+          type="button"
+          role="menuitem"
+          className={itemClass}
+          onClick={() => {
+            onNewSession(menu.text);
+            setMenu(null);
+          }}
+        >
+          <MessageSquarePlus size={12} aria-hidden="true" />
+          Open in new session
+        </button>
+      )}
     </div>
   );
 }

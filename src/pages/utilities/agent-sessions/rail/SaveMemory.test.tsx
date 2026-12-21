@@ -1,11 +1,11 @@
 /**
  * The rail inside a session panel. Selecting text in an agent reply offers
- * "Save as memory" and "Quote in message". Saving stores the memory with
+ * "Save as memory", "Quote in message" and "Open in new session". Saving stores the memory with
  * the session as its source. The worktree branch shows in the title only
  * while the rail's Git chip does not show it.
  */
 import { invokeMock, resetInvokeMock } from "../../../../test/tauriMock";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { EMPTY_SESSION, type SessionSummary, type SessionView } from "../../../../lib/agentSessions";
 import { clearGitActivityCache } from "../../../workspace/projects/editor/useProjectGitActivity";
@@ -37,7 +37,11 @@ const view: SessionView = {
   ],
 };
 
-function renderPanel(projectDirectory: string | null, over: Partial<SessionSummary> = {}) {
+function renderPanel(
+  projectDirectory: string | null,
+  over: Partial<SessionSummary> = {},
+  onOpenInNewSession?: (text: string) => void,
+) {
   const noop = () => {};
   render(
     <SessionPanel
@@ -61,6 +65,7 @@ function renderPanel(projectDirectory: string | null, over: Partial<SessionSumma
       onRestartTurn={noop}
       onArchive={noop}
       onRename={noop}
+      onOpenInNewSession={onOpenInNewSession}
     />,
   );
 }
@@ -118,6 +123,24 @@ describe("Save as memory", () => {
     selectReply();
     expect(await screen.findByRole("menuitem", { name: "Quote in message" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Save as memory" })).toBeNull();
+  });
+
+  it("opens selected text as a new session's message", async () => {
+    await mockRail({ agent_session_models: [] });
+    const openInNew = vi.fn();
+    renderPanel("/work/app", {}, openInNew);
+    selectReply();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open in new session" }));
+    expect(openInNew).toHaveBeenCalledWith(REPLY);
+    expect(screen.queryByRole("menu", { name: "Selected text" })).toBeNull();
+  });
+
+  it("hides Open in new session when the project cannot take one", async () => {
+    await mockRail({ agent_session_models: [] });
+    renderPanel("/work/app");
+    selectReply();
+    expect(await screen.findByRole("menuitem", { name: "Quote in message" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Open in new session" })).toBeNull();
   });
 });
 

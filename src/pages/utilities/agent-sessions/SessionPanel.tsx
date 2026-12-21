@@ -110,7 +110,8 @@ import { useOptionalTerminal } from "../../../components/terminal/TerminalContex
  * title line opens a right sidebar with the session's usage. Skills in
  * the message box runs one of the project's skills in the session. A
  * session in a known project shows the Context Rail under its title, and
- * text selected in a reply can be saved as a memory or quoted.
+ * text selected in a reply can be saved as a memory, quoted, or opened
+ * in a new session.
  * Double-clicking the title renames the session.
  *
  * An orchestrator's run passes `aboveComposer`, which shows right above the
@@ -143,6 +144,7 @@ export default function SessionPanel({
   engineLinks,
   onRunCommand,
   onOpenGitArea,
+  onOpenInNewSession,
 }: {
   session: SessionSummary;
   /** Every agent CLI and whether it can start, for the agent picker. */
@@ -193,6 +195,9 @@ export default function SessionPanel({
   aboveComposer?: ReactNode;
   /** Names and opens the worker sessions that Automatic's messages to a run are about. */
   engineLinks?: EngineLinks;
+  /** Open the new-session form with `text` as its message. Undefined hides
+   * the item, as for a project that cannot take a new session. */
+  onOpenInNewSession?: (text: string) => void;
 }) {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
@@ -760,6 +765,7 @@ export default function SessionPanel({
           conversation={conversationRef}
           onSave={hasRail ? setMemoryText : null}
           onQuote={(text) => insert(quoteText(text))}
+          onNewSession={onOpenInNewSession ?? null}
         />
       </div>
       {sidebarOpen && (
