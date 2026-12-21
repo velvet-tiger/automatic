@@ -58,6 +58,7 @@ import {
   type PendingPermission,
   type PermissionMode,
   sessionDotState,
+  backgroundTasksLabel,
   type SessionSummary,
   type SessionView,
   type SubagentEntry,
@@ -384,14 +385,18 @@ export default function SessionPanel({
   // waiting on the user. Closing it hides it until the next turn. A
   // background subagent is still changing the work, so the bar waits for it:
   // its buttons could delete the subagent's worktree or archive the chat.
+  // Open background tasks, such as a subagent's own shell checks, wait the
+  // same way: the agent starts a turn by itself when they end.
   const [nextStepHidden, setNextStepHidden] = useState(false);
   const subagentsRunning = runningSubagents(view.entries);
+  const backgroundWait = canStartTurn ? backgroundTasksLabel(session) : null;
   const nextStepWanted =
     canStartTurn &&
     !loading &&
     view.permissions.length === 0 &&
     view.questions.length === 0 &&
     subagentsRunning.length === 0 &&
+    session.backgroundTasks === 0 &&
     hasConversation(view);
   useEffect(() => {
     if (turnRunning) setNextStepHidden(false);
@@ -594,7 +599,7 @@ export default function SessionPanel({
                 verbosity={verbosity}
                 engineLinks={engineLinks}
                 onRunCommand={onRunCommand}
-                liveGitCard={nextActions === null}
+                liveGitCard={nextActions === null && session.backgroundTasks === 0}
                 requests={{
                   permissions: view.permissions,
                   questions: view.questions,
@@ -623,6 +628,12 @@ export default function SessionPanel({
                 <p className="flex items-center gap-2 text-[13px] text-text-muted">
                   <Loader2 size={13} className="animate-spin" />
                   Working
+                </p>
+              )}
+              {backgroundWait && (
+                <p className="flex items-center gap-2 text-[13px] text-text-muted">
+                  <Loader2 size={13} className="animate-spin" />
+                  {backgroundWait}
                 </p>
               )}
               {nextStep && nextActions && (

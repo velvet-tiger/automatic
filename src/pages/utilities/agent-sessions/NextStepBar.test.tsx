@@ -71,12 +71,13 @@ function renderPanel(
     onArchive?: () => void;
     onRename?: (title: string) => void;
     projectDirectory?: string;
+    session?: SessionSummary;
   } = {},
 ) {
   const noop = () => {};
   return render(
     <SessionPanel
-      session={session}
+      session={handlers.session ?? session}
       agents={[]}
       projectName="demo"
       projectDirectory={handlers.projectDirectory ?? null}
@@ -293,6 +294,18 @@ describe("Next Step bar", () => {
     expect(await screen.findByText("9 commits not in main")).toBeInTheDocument();
     answer(unmerged);
     expect(await screen.findByText("1 commit not in main")).toBeInTheDocument();
+  });
+
+  it("waits for open background tasks instead of showing the bar", async () => {
+    renderPanel(
+      { ...ended, entries: [...ended.entries, { kind: "assistant", text: "```automatic-git\nmerge\n```" }] },
+      { session: { ...session, activity: "waiting", activitySince: "2026-12-10T00:00:00Z", backgroundTasks: 2 } },
+    );
+    expect(await screen.findByText("Waiting on 2 background tasks")).toBeInTheDocument();
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("agent_session_models", expect.anything()));
+    expect(invokeMock).not.toHaveBeenCalledWith("agent_session_next_step", expect.anything());
+    expect(screen.queryByRole("region", { name: "Next step" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Merge to main/ })).not.toBeInTheDocument();
   });
 
   it("does not read git while a turn runs or before the first message", async () => {
