@@ -445,6 +445,16 @@ export function describeExit(exit: TerminalExit, what: "Shell" | "Command" = "Sh
   return `${what} exited with status ${exit.exitCode}.`;
 }
 
+/**
+ * The dimmed `$ command` line a command tab starts with, so the tab shows
+ * what it ran after the label is cut short. The command is cleaned and
+ * kept on one line, so it cannot move the cursor or redraw the screen.
+ */
+export function commandHeaderLine(command: string): string {
+  const shown = sanitizeTerminalText(command).replace(/[\t\n]/g, " ").trim();
+  return `\x1b[2m$ ${shown}\x1b[0m\r\n`;
+}
+
 /** Whether the key event is the panel's shortcut, Ctrl+` (on every platform). */
 export function isTerminalShortcut(event: Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "code" | "key">): boolean {
   return event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.code === "Backquote" || event.key === "`");

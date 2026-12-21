@@ -24,18 +24,18 @@ vi.mock("./TerminalView", async () => {
   function View({
     terminalId,
     exit,
-    isCommand,
+    command,
     focusNonce,
   }: {
     terminalId: string;
     exit: Exit | null;
-    isCommand?: boolean;
+    command?: string | null;
     focusNonce: number | null;
   }) {
     const { attachSink, attachReader } = useTerminal();
     useEffect(() => attachSink(terminalId, { write: (data) => sinkWrites.push([terminalId, data]) }), [attachSink, terminalId]);
     useEffect(() => attachReader(terminalId, () => screenText.get(terminalId) ?? ""), [attachReader, terminalId]);
-    return <div data-testid={`view-${terminalId}`} data-exit={exit ? describeExit(exit, isCommand ? "Command" : "Shell") : ""}
+    return <div data-testid={`view-${terminalId}`} data-exit={exit ? describeExit(exit, command ? "Command" : "Shell") : ""}
         data-focus={focusNonce === null ? "none" : "requested"}
       />;
   }
