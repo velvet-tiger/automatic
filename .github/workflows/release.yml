@@ -593,7 +593,10 @@ jobs:
       # pqc-sign is built from this checkout, the commit being released, so
       # the signer and the verifier compiled into this release are the same
       # code. --locked builds the exact dependency versions in its
-      # Cargo.lock. It is built before any step has the key or the token.
+      # Cargo.lock. The build step itself has neither the key nor the token.
+      # Its build scripts can still write $GITHUB_ENV and $GITHUB_PATH, which
+      # later steps in this job read, so they are trusted like pqc-sign's own
+      # code. The build job already runs the same crates with the token.
       - name: Install Rust for pqc-sign
         if: steps.ml_dsa.outputs.enabled == 'true'
         uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
