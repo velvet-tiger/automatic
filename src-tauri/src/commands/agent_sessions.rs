@@ -4,7 +4,7 @@
 // frontend as one `agent-session-event` with `{ sessionId, seq, event }`, and
 // is saved to the session's transcript first.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -234,7 +234,7 @@ pub async fn agent_session_trust_folder(project: String, fingerprint: String) ->
 }
 
 /// A worktree made for a session, and whether a session may start there.
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionWorktree {
     #[serde(flatten)]
@@ -283,6 +283,103 @@ pub async fn agent_session_create_worktree(
     })
     .await
     .map_err(|e| format!("could not create the worktree: {}", e))?
+}
+
+/// Worktrees `agent_session_check_out_worktree` checked out whose config
+/// is not copied yet, as canonical paths. Only these may be finished, so
+/// the second step cannot reach a worktree the first did not make, such as
+/// a pull request's. Kept until the app quits, as the new session screen
+/// keeps its worktree.
+static CHECKED_OUT: std::sync::LazyLock<Mutex<HashSet<PathBuf>>> = std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// The first step of `agent_session_create_worktree`: check out a worktree
+/// for a session on the new branch `branch`, from `project`'s folder or
+/// from `repository` inside it, with no agent config copied yet. The new
+/// session screen calls this, then `agent_session_finish_worktree`, so it
+/// can show each step. A session must not start in the result before the
+/// second call. A pull request's branch name is refused.
+#[tauri::command]
+pub async fn agent_session_check_out_worktree(
+    project: String,
+    branch: String,
+    repository: Option<String>,
+) -> Result<CreatedWorktree, String> {
+    tauri::async_runtime::spawn_blocking(move || check_out_worktree(&project, &branch, repository.as_deref(), &CHECKED_OUT))
+        .await
+        .map_err(|e| format!("could not check out the worktree: {}", e))?
+}
+
+/// The work of `agent_session_check_out_worktree`. The new worktree is
+/// added to `checked_out`. Blocks.
+fn check_out_worktree(
+    project: &str,
+    branch: &str,
+    repository: Option<&str>,
+    checked_out: &Mutex<HashSet<PathBuf>>,
+) -> Result<CreatedWorktree, String> {
+    if crate::sync::is_pull_request_branch(branch.trim()) {
+        return Err(format!("'{}' is kept for pull request worktrees. Choose another branch name.", branch.trim()));
+    }
+    let raw = crate::core::read_project(project)?;
+    let parsed: crate::core::Project =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
+    let created = crate::sync::check_out_session_worktree(&parsed, repository, branch)?;
+    let folder = std::fs::canonicalize(&created.folder)
+        .map_err(|e| format!("Cannot resolve the new worktree {}: {}", created.folder, e))?;
+    checked_out.lock().unwrap().insert(folder);
+    Ok(created)
+}
+
+/// The second step of `agent_session_create_worktree`: copy `project`'s
+/// agent config into its worktree `worktree`, then copy and read its trust
+/// as that command does. Refused for a folder that is not a worktree of the
+/// project. Safe to repeat, so a worktree kept from a cancelled start can
+/// be finished later.
+#[tauri::command]
+pub async fn agent_session_finish_worktree(
+    project: String,
+    worktree: String,
+    agent: Option<String>,
+) -> Result<SessionWorktree, String> {
+    let kind = agent.as_deref().map(AgentKind::parse).transpose()?;
+    let main = project_folder(&project)?;
+    let trust = TrustStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        finish_worktree(&project, &main, Path::new(&worktree), kind, &trust, &CHECKED_OUT)
+    })
+        .await
+        .map_err(|e| format!("could not copy the agent config: {}", e))?
+}
+
+/// The work of `agent_session_finish_worktree`, for project `project`
+/// whose folder is `main`. Only a session worktree of the project that
+/// `checked_out` lists is accepted; it leaves the list once finished. The
+/// trust is read after the config is copied, because its fingerprint
+/// covers files the copy writes. Blocks.
+fn finish_worktree(
+    project: &str,
+    main: &Path,
+    worktree: &Path,
+    kind: Option<AgentKind>,
+    trust: &TrustStore,
+    checked_out: &Mutex<HashSet<PathBuf>>,
+) -> Result<SessionWorktree, String> {
+    let folder = worktree_of(main, worktree)?;
+    let raw = crate::core::read_project(project)?;
+    let parsed: crate::core::Project =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
+    let branch = crate::sync::session_worktree_branch(&folder)?;
+    crate::sync::ensure_session_worktree_place(&parsed, &folder, &branch)?;
+    if !checked_out.lock().unwrap().contains(&folder) {
+        return Err(format!("{} was not checked out for a new session", folder.display()));
+    }
+    let made = CreatedWorktree { folder: folder.to_string_lossy().into_owned(), branch, warnings: Vec::new() };
+    let created = crate::sync::copy_session_worktree_config(&parsed, made)?;
+    let worktree = PathBuf::from(&created.folder);
+    trust.trust_matching_worktree(main, &worktree)?;
+    let trust = trust.folder_trust_for(&worktree, kind)?;
+    checked_out.lock().unwrap().remove(&folder);
+    Ok(SessionWorktree { created, trust })
 }
 
 /// Create a worktree holding pull request `number` of `owner/repo` at the
@@ -3014,6 +3111,114 @@ mod tests {
         record.archived = true;
         TranscriptStore::default_location().unwrap().save_record(&record).unwrap();
         (folder, record)
+    }
+
+    /// A registered git project `name` in `tmp`, with one commit. Returns
+    /// its folder and the project.
+    fn registered_repository(tmp: &tempfile::TempDir, name: &str) -> (PathBuf, crate::core::Project) {
+        let main = std::fs::canonicalize(tmp.path()).unwrap().join(name);
+        std::fs::create_dir_all(&main).unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        std::fs::write(main.join("README.md"), "app\n").unwrap();
+        git(&main, &["add", "README.md"]);
+        git(&main, &["commit", "-q", "-m", "init"]);
+        let project = crate::core::Project {
+            name: name.into(),
+            directory: main.to_str().unwrap().into(),
+            agents: vec!["claude".into()],
+            manage_gitignore: true,
+            ..Default::default()
+        };
+        crate::core::save_project(name, &serde_json::to_string(&project).unwrap()).expect("register");
+        (main, project)
+    }
+
+    #[test]
+    fn finishing_a_checked_out_worktree_copies_the_config_then_reads_its_trust() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (main, _) = registered_repository(&tmp, "finish-steps");
+        let trust = TrustStore::default_location().unwrap();
+        let checked_out = Mutex::new(HashSet::new());
+        let made = check_out_worktree("finish-steps", "session/x", None, &checked_out).expect("check out");
+        let folder = PathBuf::from(&made.folder);
+        assert!(crate::sync::unsynced_linked_worktree(&folder).is_some(), "the config was copied at checkout");
+
+        let finished =
+            finish_worktree("finish-steps", &main, &folder, Some(AgentKind::Claude), &trust, &checked_out).expect("finish");
+        assert_eq!(PathBuf::from(&finished.created.folder), std::fs::canonicalize(&folder).unwrap());
+        assert_eq!(finished.created.branch, "session/x");
+        assert_eq!(crate::sync::unsynced_linked_worktree(&folder), None, "the config was not copied");
+        // The trust covers the copied files: it matches a fresh read now.
+        let now = trust.folder_trust_for(&folder, Some(AgentKind::Claude)).unwrap();
+        assert_eq!(finished.trust.fingerprint, now.fingerprint);
+        // Finished worktrees leave the list, so a second finish is refused.
+        assert!(checked_out.lock().unwrap().is_empty());
+        assert!(finish_worktree("finish-steps", &main, &folder, None, &trust, &checked_out).is_err());
+    }
+
+    #[test]
+    fn finishing_a_folder_outside_the_project_is_refused() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (main, _) = registered_repository(&tmp, "finish-ours");
+        registered_repository(&tmp, "finish-other");
+        let trust = TrustStore::default_location().unwrap();
+        let checked_out = Mutex::new(HashSet::new());
+        // Checked out, but for another project.
+        let theirs = check_out_worktree("finish-other", "session/x", None, &checked_out).expect("check out");
+        let folder = PathBuf::from(&theirs.folder);
+
+        let err = finish_worktree("finish-ours", &main, &folder, None, &trust, &checked_out).unwrap_err();
+        assert!(err.contains("is not a worktree of this project"), "{err}");
+        assert!(crate::sync::unsynced_linked_worktree(&folder).is_some(), "the config was copied anyway");
+        // A plain folder inside the project is not a worktree either.
+        let plain = main.join("docs");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert!(finish_worktree("finish-ours", &main, &plain, None, &trust, &checked_out).is_err());
+    }
+
+    #[test]
+    fn only_a_session_worktree_this_screen_checked_out_is_finished() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (main, _) = registered_repository(&tmp, "finish-only");
+        let trust = TrustStore::default_location().unwrap();
+        // The project folder is trusted, so a finished worktree would inherit it.
+        trust.trust(&main, &crate::agent_sessions::trust::settings_fingerprint(&main)).unwrap();
+        let checked_out = Mutex::new(HashSet::new());
+        let untrusted = |folder: &Path| !trust.is_trusted(folder).unwrap();
+
+        // A pull request worktree in the session worktrees folder, even when listed.
+        let review = main.join(".automatic/worktrees/review-pr-1");
+        git(&main, &["worktree", "add", "-q", "-b", "review/pr-1", review.to_str().unwrap(), "HEAD"]);
+        let review = std::fs::canonicalize(&review).unwrap();
+        checked_out.lock().unwrap().insert(review.clone());
+        let err = finish_worktree("finish-only", &main, &review, None, &trust, &checked_out).unwrap_err();
+        assert!(err.contains("holds a pull request"), "{err}");
+        assert!(untrusted(&review), "the pull request worktree was trusted");
+        assert!(crate::sync::unsynced_linked_worktree(&review).is_some(), "config was copied into it");
+
+        // A worktree of the project outside its session worktrees folder.
+        let outside = tmp.path().join("elsewhere");
+        git(&main, &["worktree", "add", "-q", "-b", "session/out", outside.to_str().unwrap(), "HEAD"]);
+        let outside = std::fs::canonicalize(&outside).unwrap();
+        checked_out.lock().unwrap().insert(outside.clone());
+        let err = finish_worktree("finish-only", &main, &outside, None, &trust, &checked_out).unwrap_err();
+        assert!(err.contains("is not a session worktree of this project"), "{err}");
+        assert!(untrusted(&outside));
+
+        // A session worktree in the right place that was not checked out here.
+        let unlisted = main.join(".automatic/worktrees/session-y");
+        git(&main, &["worktree", "add", "-q", "-b", "session/y", unlisted.to_str().unwrap(), "HEAD"]);
+        let err = finish_worktree("finish-only", &main, &unlisted, None, &trust, &checked_out).unwrap_err();
+        assert!(err.contains("was not checked out for a new session"), "{err}");
+        assert!(untrusted(&std::fs::canonicalize(&unlisted).unwrap()));
+
+        // A pull request's branch name cannot be checked out as a session.
+        let err = check_out_worktree("finish-only", " fix/pr-7 ", None, &checked_out).unwrap_err();
+        assert!(err.contains("kept for pull request worktrees"), "{err}");
+        assert!(!main.join(".automatic/worktrees/fix-pr-7").exists());
     }
 
     #[test]

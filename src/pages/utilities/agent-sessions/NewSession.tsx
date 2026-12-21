@@ -3,9 +3,10 @@ import { AlertCircle, Copy, Folder, FolderGit2, GitBranch, Loader2, RefreshCw, S
 import {
   canStartWith,
   checkAttachments,
+  checkOutWorktree,
   cliDefaultChoice,
   enabledAgentFor,
-  createWorktree,
+  finishWorktree,
   defaultWorktreeBranch,
   EMPTY_DRAFT,
   fitChoice,
@@ -39,6 +40,7 @@ import {
   worktreeTrust,
   type AgentId,
   type AgentSetup,
+  type CheckedOutWorktree,
   type Draft,
   type FolderTrust,
   type ModelChoice,
@@ -66,6 +68,21 @@ import SkillsModal from "./SkillsModal";
 import { useFileDrop } from "./useFileDrop";
 import { useDictation } from "../../../lib/dictation";
 import type { SessionDraft } from "./AgentSessionsProvider";
+import StartSteps from "./StartSteps";
+import {
+  beginStep,
+  cancelRemaining,
+  countOf,
+  failStep,
+  finishStep,
+  newStartProgress,
+  requestCancel,
+  resumeStart,
+  skipStep,
+  waitOnStep,
+  type StartProgress,
+  type StartStepId,
+} from "./startProgress";
 
 /** Where a new session runs: the project folder, or a new git worktree of it. */
 type Where = "project" | "worktree";
@@ -206,8 +223,14 @@ export default function NewSession({
   const [pickedWhere, setWhere] = useState<Where | null>(null);
   // Named up front, so a chat that starts in a worktree has a branch.
   const [branch, setBranch] = useState(() => defaultWorktreeBranch());
-  /** The worktree made for this chat, once made. */
+  /** The worktree made for this chat, once made and given the agent config. */
   const [worktree, setWorktree] = useState<SessionWorktree | null>(null);
+  /** A worktree checked out for this chat whose config is not copied yet, as a cancelled start leaves it. */
+  const [checkedOut, setCheckedOut] = useState<CheckedOutWorktree | null>(null);
+  /** The start-up steps of the last start, shown under the message box. Null before the first. */
+  const [progress, setProgress] = useState<StartProgress | null>(null);
+  /** The user pressed Cancel. Read between steps, so it stops before the next one. */
+  const cancelled = useRef(false);
   /** What the agent's settings name for the project, by project and agent. */
   const [settingsDefaults, setSettingsDefaults] = useState<Record<string, ModelChoice>>({});
   /** What a worktree of each project can be made from, by project key, once read. */
@@ -236,6 +259,8 @@ export default function NewSession({
     if (draft === null) return;
     setProject(draft.project);
     setWorktree(null);
+    setCheckedOut(null);
+    setProgress(null);
     // The text goes to the draft's project, whichever project is shown now.
     // Empty text picks the project and leaves its unsent message as it is.
     if (draft.text !== "") updateDraft(draft.project, (current) => ({ ...current, text: draft.text }));
@@ -411,6 +436,14 @@ export default function NewSession({
     setup.enabled &&
     canStartWith(setup) &&
     (!inWorktree || (branch.trim() !== "" && worktreeReady));
+  /** Why the start steps' retry cannot start now, as its tooltip, or null when it can. */
+  const retryBlocked = busy
+    ? "The session is still starting."
+    : text.trim() === "" && attachments.length === 0
+      ? "Write a message to start the session."
+      : canSend
+        ? null
+        : "Check the project, agent and branch above, then try again.";
 
   const chooseWhere = (next: Where) => {
     setWhere(next);
@@ -424,16 +457,26 @@ export default function NewSession({
     }
     setProject(next);
     // A worktree belongs to one project.
-    setWorktree(null);
+    forgetWorktree();
   };
   const chooseBranch = (next: string) => {
     setBranch(next);
-    setWorktree(null);
+    forgetWorktree();
   };
   const chooseRepository = (next: string) => {
     setRepository(next);
-    setWorktree(null);
+    forgetWorktree();
   };
+  /** Drop the kept worktree, and the steps that made it. */
+  const forgetWorktree = () => {
+    setWorktree(null);
+    setCheckedOut(null);
+    setProgress(null);
+  };
+
+  /** Apply `change` to the shown steps, at the current time. */
+  const update = (change: (p: StartProgress, now: number) => StartProgress) =>
+    setProgress((p) => (p === null ? p : change(p, Date.now())));
 
   const run = async (action: () => Promise<void>) => {
     setError(null);
@@ -441,66 +484,145 @@ export default function NewSession({
     try {
       await action();
     } catch (e: unknown) {
-      setError(String(e));
+      // A stopped start already shows why, on its steps.
+      if (!(e instanceof StartStopped)) setError(String(e));
     } finally {
       setBusy(false);
     }
   };
 
+  /** Run step `id`, timed. A failure is shown on the step and stops the start. */
+  const step = async <T,>(id: StartStepId, action: () => Promise<T>): Promise<T> => {
+    update((p, now) => beginStep(p, id, now));
+    try {
+      return await action();
+    } catch (e: unknown) {
+      update((p, now) => failStep(p, id, now, String(e)));
+      throw new StartStopped(`${id} failed`);
+    }
+  };
+
+  /** Stop here when the user pressed Cancel during the step that just ended. */
+  const stopIfCancelled = () => {
+    if (!cancelled.current) return;
+    update(cancelRemaining);
+    throw new StartStopped("cancelled");
+  };
+
+  /** Stop after the running step, keeping the worktree and the message. */
+  const cancel = () => {
+    cancelled.current = true;
+    update(requestCancel);
+  };
+
   /** Start the session, in `wt` when given, then send `message`. */
   const startAndSend = async (wt: SessionWorktree | null, message: string) => {
     const files = attachments.map((a) => a.path);
-    const id = await startSession(
-      chosenProject,
-      agent,
-      choice,
-      mode,
-      wt && { folder: wt.folder, branch: wt.branch },
-      plan,
+    const id = await step("start", () =>
+      startSession(chosenProject, agent, choice, mode, wt && { folder: wt.folder, branch: wt.branch }, plan),
     );
+    update((p, now) => finishStep(p, "start", now));
     const problems: string[] = [];
     if (wt && wt.warnings.length > 0) {
       problems.push(`The worktree was created, but: ${wt.warnings.join(" ")}`);
     }
+    update((p, now) => beginStep(p, "send", now));
     try {
       if ((await sendPrompt(id, message, files)) === "pending") problems.push(PROMPT_PENDING_NOTICE);
+      update((p, now) => finishStep(p, "send", now));
     } catch (e: unknown) {
+      // The session runs, so the chat opens and says what went wrong.
       problems.push(`The session started, but the message was not sent: ${String(e)}`);
+      update((p, now) => failStep(p, "send", now, String(e)));
     }
     // Forget the stored message now. onStarted swaps this screen for the
     // chat, which can unmount it before the effect that saves drafts runs.
     saveDraft(chosenProject, EMPTY_DRAFT);
     updateDraft(chosenProject, () => EMPTY_DRAFT);
-    setWorktree(null);
+    forgetWorktree();
     onStarted(id, problems.length > 0 ? problems.join("\n") : null, shown.current);
   };
 
-  /** Send `message`, the text typed so far unless given. */
-  const send = (message: string = text.trim()) =>
-    run(async () => {
-      // A bad file must not start an empty session.
-      if (attachments.length > 0) await checkAttachments(attachments.map((a) => a.path));
+  /**
+   * The worktree steps: check out a new worktree, or reuse the one kept
+   * from an earlier try, then copy the agent config into it. `fresh` is
+   * true when the config was copied now, so its trust was read after it.
+   */
+  const prepareWorktree = async (): Promise<{ wt: SessionWorktree; fresh: boolean }> => {
+    if (worktree) {
+      const reused = { folder: worktree.folder, branch: worktree.branch };
+      update((p) => ({ ...skipStep(skipStep(p, "checkout", "reused"), "config", "reused"), worktree: reused }));
+      return { wt: worktree, fresh: false };
+    }
+    let made = checkedOut;
+    if (made) {
+      update((p) => skipStep(p, "checkout", "reused"));
+    } else {
+      const out = await step("checkout", () => checkOutWorktree(chosenProject, branch, chosenRepository));
+      setCheckedOut(out);
+      update((p, now) => finishStep(p, "checkout", now, null, out.warnings));
+      made = out;
+    }
+    const { folder, branch: madeBranch, warnings: checkoutWarnings } = made;
+    update((p) => ({ ...p, worktree: { folder, branch: madeBranch } }));
+    stopIfCancelled();
+    const finished = await step("config", () => finishWorktree(chosenProject, folder, agent));
+    update((p, now) => ({
+      ...finishStep(p, "config", now, null, finished.warnings),
+      worktree: { folder: finished.folder, branch: finished.branch },
+    }));
+    // The chat's notice lists every warning, the checkout's included.
+    const wt = { ...finished, warnings: [...checkoutWarnings, ...finished.warnings] };
+    setWorktree(wt);
+    setCheckedOut(null);
+    return { wt, fresh: true };
+  };
+
+  /** Send `message`, the text typed so far unless given, showing each start-up step. */
+  const send = (message: string = text.trim()) => {
+    cancelled.current = false;
+    setProgress(newStartProgress(Date.now()));
+    return run(async () => {
+      const files = attachments.map((a) => a.path);
+      if (files.length === 0) {
+        update((p) => skipStep(p, "files", "none"));
+      } else {
+        // A bad file must not start an empty session.
+        await step("files", () => checkAttachments(files));
+        update((p, now) => finishStep(p, "files", now, countOf(files.length, "file", "files")));
+      }
+      stopIfCancelled();
+      let wt: SessionWorktree | null = null;
+      let trust: FolderTrust;
       if (inWorktree) {
+        const { wt: prepared, fresh } = await prepareWorktree();
+        stopIfCancelled();
         // A worktree kept from an earlier try is checked again: its trust
         // from when it was made may be out of date.
-        const wt = worktree
-          ? { ...worktree, trust: await worktreeTrust(chosenProject, worktree.folder, agent) }
-          : await createWorktree(chosenProject, branch, chosenRepository, agent);
+        trust = await step("trust", async () =>
+          fresh ? prepared.trust : worktreeTrust(chosenProject, prepared.folder, agent),
+        );
+        wt = { ...prepared, trust };
         setWorktree(wt);
-        if (wt.trust.trusted) {
-          await startAndSend(wt, message);
-        } else {
-          setReview(wt.trust);
-        }
+      } else {
+        update((p) => skipStep(skipStep(p, "checkout", "no worktree"), "config", "no worktree"));
+        trust = await step("trust", () => folderTrust(chosenProject, agent));
+      }
+      // The trust step finishes before a cancel takes effect, as the others do.
+      if (trust.trusted) {
+        update((p, now) => finishStep(p, "trust", now, "trusted"));
+      } else if (cancelled.current) {
+        update((p, now) => finishStep(p, "trust", now, "not trusted"));
+      }
+      stopIfCancelled();
+      if (!trust.trusted) {
+        update((p, now) => waitOnStep(p, "trust", now));
+        setReview(trust);
         return;
       }
-      const trust = await folderTrust(chosenProject, agent);
-      if (trust.trusted) {
-        await startAndSend(null, message);
-      } else {
-        setReview(trust);
-      }
+      await startAndSend(wt, message);
     });
+  };
 
   /** The trust of the folder the session would start in, read now. */
   const currentTrust = () =>
@@ -538,9 +660,16 @@ export default function NewSession({
         throw e;
       }
       setReview(null);
+      update((p, now) => finishStep(resumeStart(p), "trust", now, "trusted"));
       // The message box holds the message, a skill's included.
       await startAndSend(inWorktree ? worktree : null, text.trim());
     });
+
+  /** The user closed the trust review: the start stops, as if cancelled. */
+  const cancelReview = () => {
+    setReview(null);
+    update(cancelRemaining);
+  };
 
   const recheck = async () => {
     setChecking(true);
@@ -571,6 +700,8 @@ export default function NewSession({
     void send(message);
   };
   const projectName = projects.find((p) => p.key === chosenProject)?.name ?? chosenProject;
+  /** The worktree kept for this chat, with or without its config. */
+  const kept = worktree ?? checkedOut;
 
   return (
     <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0 min-h-0">
@@ -611,15 +742,6 @@ export default function NewSession({
             setup?.message && <SetupNotice setup={setup} checking={checking} onRecheck={() => void recheck()} />
           )}
 
-          {review && (
-            <TrustReview
-              trust={review}
-              busy={busy}
-              onTrust={() => void trustAndStart(review)}
-              onCancel={() => setReview(null)}
-            />
-          )}
-
           {error && <Problem tone="danger">{error}</Problem>}
 
           <div>
@@ -627,9 +749,12 @@ export default function NewSession({
               value={text}
               onChange={setText}
               onSubmit={() => void send()}
+              // Locked while the steps run or the folder is reviewed: the message sent is the one shown.
+              disabled={locked}
               placeholder="Describe a task or ask a question"
-              canSend={canSend}
-              busy={busy}
+              canSend={canSend && !busy}
+              // The steps below show progress, so Send shows no spinner.
+              busy={busy && progress === null}
               attachments={attachments}
               onAttach={canAttach ? attach : undefined}
               onRemoveAttachment={
@@ -687,7 +812,7 @@ export default function NewSession({
                 )}
                 {inWorktree && (
                   <label
-                    title={worktree ? `Created at ${worktree.folder}` : "The new branch the worktree is made on"}
+                    title={kept ? `Created at ${kept.folder}` : "The new branch the worktree is made on"}
                     className="flex items-center gap-1.5 min-w-0 px-1.5 py-1 rounded-md hover:bg-surface-hover focus-within:bg-surface-hover"
                   >
                     <GitBranch size={13} className="shrink-0" />
@@ -700,7 +825,7 @@ export default function NewSession({
                       size={Math.max(branch.length, 12)}
                       className="min-w-0 bg-transparent font-mono text-[12px] text-text-base outline-none disabled:opacity-60"
                     />
-                    {worktree && <span className="shrink-0 text-[11px]">Created</span>}
+                    {kept && <span className="shrink-0 text-[11px]">Created</span>}
                   </label>
                 )}
               </div>
@@ -709,6 +834,25 @@ export default function NewSession({
               </div>
             </div>
           </div>
+
+          {progress && (
+            <StartSteps
+              progress={progress}
+              folder={inWorktree ? null : (projects.find((p) => p.key === chosenProject)?.directory ?? null)}
+              onRetry={() => void send()}
+              retryBlocked={retryBlocked}
+              onCancel={cancel}
+            />
+          )}
+
+          {review && (
+            <TrustReview
+              trust={review}
+              busy={busy}
+              onTrust={() => void trustAndStart(review)}
+              onCancel={cancelReview}
+            />
+          )}
 
           {modeNoteFor(agent) && <p className="mt-2 text-[12px] text-text-muted">{modeNoteFor(agent)}</p>}
 
@@ -757,6 +901,9 @@ export default function NewSession({
     </div>
   );
 }
+
+/** Thrown to end a start whose steps already show why it stopped. */
+class StartStopped extends Error {}
 
 const PROBLEM_TONE_CLASS: Record<"danger" | "warning", string> = {
   danger: "border-danger/30 bg-danger/10 text-danger",

@@ -1477,6 +1477,38 @@ export function createWorktree(
   return invoke<SessionWorktree>("agent_session_create_worktree", { project, branch, repository, agent });
 }
 
+/** A worktree checked out for a session, before its agent config is copied. Mirrors `CreatedWorktree`. */
+export interface CheckedOutWorktree {
+  /** The worktree folder. */
+  folder: string;
+  /** The new branch checked out in it. */
+  branch: string;
+  /** Steps after checking it out that did not work. */
+  warnings: string[];
+}
+
+/**
+ * The first half of {@link createWorktree}: check out a worktree on the new
+ * branch `branch`, with no agent config yet. Call {@link finishWorktree}
+ * before a session starts in it.
+ */
+export function checkOutWorktree(
+  project: string,
+  branch: string,
+  repository: string | null = null,
+): Promise<CheckedOutWorktree> {
+  return invoke<CheckedOutWorktree>("agent_session_check_out_worktree", { project, branch, repository });
+}
+
+/**
+ * The second half of {@link createWorktree}: copy `project`'s agent config
+ * into its worktree `worktree`, then read its trust for `agent`. The
+ * result's warnings are the copy's only. Safe to repeat.
+ */
+export function finishWorktree(project: string, worktree: string, agent: AgentId | null = null): Promise<SessionWorktree> {
+  return invoke<SessionWorktree>("agent_session_finish_worktree", { project, worktree, agent });
+}
+
 /** Whether a worktree of `project` is trusted for `agent` (any when null), and what its settings would do now. */
 export function worktreeTrust(project: string, worktree: string, agent: AgentId | null = null): Promise<FolderTrust> {
   return invoke<FolderTrust>("agent_session_worktree_trust", { project, worktree, agent });
