@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Loader2, X } from "lucide-react";
 import { CommitBox } from "../../../workspace/projects/git/CommitBox";
 import { parseIntegrateOutcome, parseNothing, parseSessionMergePreview } from "../../../workspace/projects/git/gitTypes";
@@ -53,11 +53,13 @@ function AskInstead({ onAsk }: { onAsk?: () => void }) {
 
 /**
  * The session's commit box: its changed files, each staged with a check
- * box, then the Git area's own commit box. Files that were already changed
- * when the session started are marked and never staged for the user. They
- * come from `beforeSession`, else the Next Step bar's last read; before
- * any read the bulk button stages every file and says so. `onAsk` sends
- * the old Commit message to the agent instead. `origin` is where it shows.
+ * box, then the Git area's own commit box. When it opens, it stages the
+ * session's files once and then writes a message with AI, so a commit
+ * needs one click. Files that were already changed when the session
+ * started are marked and never staged for the user. They come from
+ * `beforeSession`, else the Next Step bar's last read; before any read
+ * every file is staged, and the bulk button says so. `onAsk` sends the
+ * Commit message to the agent instead. `origin` is where it shows.
  */
 export function SessionCommitBox({
   origin,
@@ -97,7 +99,21 @@ function CommitPanel({
   const toStage = known ? sessionFilesToStage(files) : files.filter((f) => !f.staged).map((f) => f.path);
   const busy = !write.canWrite || write.running !== null;
   const stage = (paths: string[], on: boolean) =>
-    void write.run(on ? "Staging" : "Unstaging", on ? "git_stage" : "git_unstage", { paths }, parseNothing);
+    write.run(on ? "Staging" : "Unstaging", on ? "git_stage" : "git_unstage", { paths }, parseNothing);
+
+  // Stage the session's files once, as soon as git may run, then let the
+  // commit box write a message for what is staged.
+  const [prepared, setPrepared] = useState(false);
+  const preparing = useRef(false);
+  useEffect(() => {
+    if (preparing.current || status === null || busy) return;
+    preparing.current = true;
+    if (toStage.length === 0) {
+      setPrepared(true);
+      return;
+    }
+    void stage(toStage, true).then(() => setPrepared(true));
+  });
 
   return (
     <div role="region" aria-label="Commit this session's changes" className="space-y-2 rounded-lg border border-border-strong/40 bg-bg-sidebar p-2.5 text-[12px]">
@@ -115,7 +131,7 @@ function CommitPanel({
                   checked={f.staged}
                   disabled={busy}
                   aria-label={`Stage ${f.path}`}
-                  onChange={(e) => stage([f.path], e.target.checked)}
+                  onChange={(e) => void stage([f.path], e.target.checked)}
                   className="accent-brand"
                 />
                 <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-text-base">{f.path}</span>
@@ -125,7 +141,7 @@ function CommitPanel({
           </ul>
           <div className="flex items-center gap-2 flex-wrap">
             {toStage.length > 0 && (
-              <button type="button" onClick={() => stage(toStage, true)} disabled={busy} title={write.blockedReason ?? undefined} className={PLAIN}>
+              <button type="button" onClick={() => void stage(toStage, true)} disabled={busy} title={write.blockedReason ?? undefined} className={PLAIN}>
                 {known ? `Stage this session's files (${toStage.length})` : `Stage all (${toStage.length})`}
               </button>
             )}
@@ -135,7 +151,7 @@ function CommitPanel({
           </div>
         </>
       )}
-      {status !== null && <CommitBox projectKey={git.projectKey} session={git.sessionId} status={status} onCommitted={onDone} />}
+      {status !== null && <CommitBox projectKey={git.projectKey} session={git.sessionId} status={status} autoWrite={prepared} onCommitted={onDone} />}
       <div className="flex items-center gap-3">
         <AskInstead onAsk={onAsk} />
         <span className="flex-1" />

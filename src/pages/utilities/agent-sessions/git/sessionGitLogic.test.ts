@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { parseGitStatus, type GitStatus } from "../../../workspace/projects/git/gitTypes";
 import { statusReply } from "../../../workspace/projects/git/fixtures";
-import { directGitApplies, nextStepActions, withDirectGit, type NextStep } from "../nextStep";
+import { commitRequest, directGitApplies, nextStepActions, offersKind, withDirectGit, type NextStep } from "../nextStep";
 import {
+  askCommitBlock,
   commitFiles,
   gitTaskMarker,
   mergeBlockText,
@@ -35,15 +36,23 @@ const step: NextStep = {
 };
 
 describe("withDirectGit", () => {
-  it("turns Commit into the commit box and keeps its other choices for the agent", () => {
+  it("keeps Commit for the agent and puts Commit manually… second in its menu", () => {
     const actions = withDirectGit(nextStepActions(step)!);
     const [commit, explain, archive] = actions.actions;
-    expect(commit.kind).toBe("commitBox");
-    if (commit.kind !== "commitBox") throw new Error("not a commit box");
+    if (commit.kind !== "send") throw new Error("not a message");
     expect(commit.label).toBe("Commit");
-    expect(commit.ask.kind).toBe("send");
-    expect(commit.ask.message).toContain("Commit this session's changes");
-    expect(commit.choices?.map((c) => c.id)).toEqual(["commitMerge", "commitPr"]);
+    expect(commit.message).toBe(commitRequest(step).message);
+    expect(commit.choices?.map((c) => [c.id, c.kind])).toEqual([
+      ["commit", "send"],
+      ["commitManually", "commitBox"],
+      ["commitMerge", "send"],
+      ["commitPr", "send"],
+    ]);
+    const manual = commit.choices?.[1];
+    if (manual?.kind !== "commitBox") throw new Error("not a commit box");
+    expect(manual.ask.message).toBe(commit.message);
+    expect(offersKind(actions, "commitBox")).toBe(true);
+    expect(offersKind(actions, "mergePreview")).toBe(false);
     // One primary button: the rest are unchanged.
     expect(explain.kind).toBe("send");
     expect(archive.kind).toBe("archive");
@@ -58,11 +67,11 @@ describe("withDirectGit", () => {
     expect(merge.choices?.map((c) => c.id)).toEqual(["squash"]);
   });
 
-  it("leaves a plain Commit on main with no menu", () => {
+  it("gives Commit on main a menu of Commit and Commit manually… only", () => {
     const actions = withDirectGit(nextStepActions({ ...step, inWorktree: false, branch: "main" })!);
     const commit = actions.actions[0];
-    if (commit.kind !== "commitBox") throw new Error("not a commit box");
-    expect(commit.choices).toBeUndefined();
+    if (commit.kind !== "send") throw new Error("not a message");
+    expect(commit.choices?.map((c) => c.label)).toEqual(["Commit", "Commit manually…"]);
   });
 
   it("applies only when the step was read in the folder the actions use", () => {
@@ -70,6 +79,24 @@ describe("withDirectGit", () => {
     expect(directGitApplies({ ...step, inWorktree: false }, false)).toBe(true);
     // A worktree the agent made itself: the buttons keep sending messages.
     expect(directGitApplies(step, false)).toBe(false);
+  });
+});
+
+describe("commitRequest", () => {
+  it("names the folder and branch, and quotes the files from before the session", () => {
+    const message = commitRequest({ ...step, beforeSessionFiles: ["notes.txt"] }).message;
+    expect(message).toContain(`Commit this session's changes in the worktree ${step.folder} on session/s1.`);
+    expect(message).toContain('`"notes.txt"`');
+    expect(commitRequest({ ...step, branch: null, inWorktree: false }).message).toContain("in this project on the current branch.");
+  });
+});
+
+describe("askCommitBlock", () => {
+  it("is off while reading, with nothing to commit, or while the agent cannot take a message", () => {
+    expect(askCommitBlock(null, true)).toBe("Reading the repository");
+    expect(askCommitBlock(status({ staged: [], unstaged: [], untracked: [] }), true)).toBe("Nothing to commit");
+    expect(askCommitBlock(status(), false)).toBe("The agent cannot take a message right now");
+    expect(askCommitBlock(status(), true)).toBeNull();
   });
 });
 

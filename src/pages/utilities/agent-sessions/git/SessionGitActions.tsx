@@ -6,15 +6,17 @@ import { pushingText, pushLabel } from "../../../workspace/projects/git/writeLog
 import { Act, Actions } from "../rail/ui";
 import type { SessionGit, SessionGitOrigin } from "./SessionGit";
 import { SessionCommitBox, SessionGitResult, SessionMergePanel, SessionTrustNotice, useSessionMergePreview } from "./SessionGitPanels";
-import { mergeBlockText, mergePreviewWanted, onMainBlock, railGitBlocks, sessionPush, type GitTask } from "./sessionGitLogic";
+import { askCommitBlock, mergeBlockText, mergePreviewWanted, onMainBlock, railGitBlocks, sessionPush, type GitTask } from "./sessionGitLogic";
 
 /**
- * Commit…, Merge into main… and Push for one session, while the Git plugin
- * is on. The rail and the chat's git cards both show them. Each button is
- * off, with the reason as its tooltip, while the folder is not trusted,
- * while a git action runs, or when it has nothing to do. Commit and Merge
- * open the same boxes as the Next Step bar. Must sit inside a
- * `PushFlowProvider`, which holds this place's push steps.
+ * Commit, Commit manually…, Merge into main… and Push for one session,
+ * while the Git plugin is on. The rail and the chat's git cards both show
+ * them. Commit asks the agent, in the same words as the Next Step bar.
+ * Commit manually… opens Automatic's commit box with the session's files
+ * staged and a message written. Each button is off, with the reason as
+ * its tooltip, when it has nothing to do; the buttons that run git are
+ * also off while the folder is not trusted or a git action runs. Must sit
+ * inside a `PushFlowProvider`, which holds this place's push steps.
  *
  * @param git the session's git actions
  * @param origin where results show; each place passes its own
@@ -52,6 +54,11 @@ export function SessionGitActions({
     : onMainBlock(branch, git.mainBranch);
   const main = merge?.preview.current ?? git.mainBranch ?? "main";
   const blocks = railGitBlocks({ trusted: git.trust?.trusted ?? null, running: write.running, status, mergeBlock });
+  const askBlock = askCommitBlock(status, git.askCommit !== null);
+  const ask = () => {
+    setOpen(null);
+    git.askCommit?.();
+  };
   const toggle = (panel: "commit" | "merge") => setOpen((current) => (current === panel ? null : panel));
   const push = () => {
     if (status === null) return;
@@ -65,8 +72,11 @@ export function SessionGitActions({
         <SessionTrustNotice git={git} />
       </div>
       <Actions>
-        <Act primary={primary === "commit"} onClick={() => toggle("commit")} disabled={blocks.commit !== null} title={blocks.commit ?? undefined} aria-expanded={open === "commit"}>
-          Commit…
+        <Act primary={primary === "commit"} onClick={ask} disabled={askBlock !== null} title={askBlock ?? "Asks the agent to commit this session's changes"}>
+          Commit
+        </Act>
+        <Act onClick={() => toggle("commit")} disabled={blocks.commit !== null} title={blocks.commit ?? undefined} aria-expanded={open === "commit"}>
+          Commit manually…
         </Act>
         <Act primary={primary === "merge"} onClick={() => toggle("merge")} disabled={blocks.merge !== null} title={blocks.merge ?? undefined} aria-expanded={open === "merge"}>
           Merge into {main}…

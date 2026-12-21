@@ -4,6 +4,7 @@ import { ChevronDown, X } from "lucide-react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
 import {
   nextStepSummary,
+  offersKind,
   parseNextStep,
   type NextStep,
   type NextStepAction,
@@ -207,7 +208,7 @@ export default function NextStepBar({
   // button still shows. A step that moves on, such as a commit that leaves
   // nothing to commit, closes it.
   const [opened, setOpened] = useState<NextStepGit | null>(null);
-  const open = opened !== null && actions.actions.some((a) => a.kind === opened.kind) ? opened : null;
+  const open = opened !== null && offersKind(actions, opened.kind) ? opened : null;
   const run = (action: NextStepAction) => {
     if (action.kind === "commitBox" || action.kind === "mergePreview") {
       const closing = open?.kind === action.kind;

@@ -240,7 +240,7 @@ pub async fn list_models() -> Result<Vec<String>, String> {
 /// text response.
 ///
 /// - `api_key`: If `None`, `resolve_api_key` is called to find one.
-/// - `model`: Defaults to `"claude-sonnet-4-5"` if `None`.
+/// - `model`: Defaults to the model in Settings, else the provider's default.
 /// - `system`: Optional system prompt prepended to the conversation.
 /// - `max_tokens`: Defaults to `4096`.
 pub async fn chat(

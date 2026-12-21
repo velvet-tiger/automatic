@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertCircle, Loader2, Sparkles } from "lucide-react";
 import { parseAmendInfo, parseCommitResult, type AmendInfo, type GitStatus } from "./gitTypes";
@@ -13,16 +13,20 @@ import { canCommit, commitLabel } from "./writeLogic";
  * repository's hooks and signing; when a hook fails its output shows here.
  * With `session`, it reads that agent session's checkout; the provider
  * runs the commit there. `onCommitted` runs after a commit succeeds.
+ * `autoWrite` writes a message with AI once, when it turns on with changes
+ * staged and agent features on. Text the user typed first is kept.
  */
 export function CommitBox({
   projectKey,
   session,
   status,
+  autoWrite = false,
   onCommitted,
 }: {
   projectKey: string;
   session?: string;
   status: GitStatus;
+  autoWrite?: boolean;
   onCommitted?: () => void;
 }) {
   const target = session === undefined ? { project: projectKey } : { project: projectKey, session };
@@ -72,19 +76,27 @@ export function CommitBox({
     }
   };
 
-  const writeWithAi = async () => {
+  /** Write a message for the staged changes. `keepTyped` leaves a message the user already typed. */
+  const writeWithAi = async (keepTyped = false) => {
     setWriting(true);
     setFailure(null);
     try {
       const text = await invoke<unknown>("git_ai_commit_message", target);
       if (typeof text !== "string") throw new Error("The AI reply was not text.");
-      setMessage(text);
+      setMessage((current) => (keepTyped && current.trim() !== "" ? current : text));
     } catch (e) {
       setFailure(`Could not write a message: ${errorText(e)}`);
     } finally {
       setWriting(false);
     }
   };
+
+  const autoWritten = useRef(false);
+  useEffect(() => {
+    if (!autoWrite || autoWritten.current || !aiEnabled || staged === 0 || busy || !write.canWrite || message.trim() !== "") return;
+    autoWritten.current = true;
+    void writeWithAi(true);
+  });
 
   const noHead = status.head === null;
   return (

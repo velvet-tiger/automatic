@@ -52,8 +52,11 @@ export interface NextStepSend {
    * Other ways to do the same step, shown in a menu beside the button. The
    * button itself runs the first of them.
    */
-  choices?: NextStepSend[];
+  choices?: NextStepChoice[];
 }
+
+/** One entry in a button's menu: a message to the agent, or Automatic's own commit box. */
+export type NextStepChoice = NextStepSend | NextStepGit;
 
 /**
  * A button that opens Automatic's own commit box or merge preview, while
@@ -65,8 +68,8 @@ export interface NextStepGit {
   label: string;
   kind: "commitBox" | "mergePreview";
   ask: NextStepSend;
-  /** Other ways to do the same step, each sent to the agent, in a menu beside the button. */
-  choices?: NextStepSend[];
+  /** Other ways to do the same step, in a menu beside the button. */
+  choices?: NextStepChoice[];
 }
 
 export type NextStepAction =
@@ -263,6 +266,25 @@ function mergeAction(step: NextStep, branch: string, main: string): NextStepSend
   return { ...merge, label: `Merge to ${main}`, choices: [merge, squash] };
 }
 
+/** The opening of every commit message: commit the session's own files, after the checks. */
+function commitFirstText(step: NextStep, branch: string): string {
+  return (
+    `Commit this session's changes in ${where(step)} on ${branch}. ` +
+    "Commit only the files this session changed, and leave any other uncommitted files alone. " +
+    "Run the project's checks first."
+  );
+}
+
+/**
+ * The plain "Commit" request to the agent for `step`'s folder and branch,
+ * naming the files from before the session to leave alone. The Next Step
+ * bar, the rail and the chat's git cards all send it.
+ */
+export function commitRequest(step: NextStep): NextStepSend {
+  const message = commitFirstText(step, step.branch ?? "the current branch") + pathsToLeave(step, "Leave these file paths untouched.");
+  return { id: "commit", label: "Commit", kind: "send", message };
+}
+
 /**
  * The Commit button for uncommitted work. On a branch other than the main
  * one, its menu also offers to commit and merge, or to commit and open a
@@ -270,12 +292,9 @@ function mergeAction(step: NextStep, branch: string, main: string): NextStepSend
  * button, because there is nothing to merge into.
  */
 function commitAction(step: NextStep, branch: string, main: string): NextStepSend {
-  const commitFirst =
-    `Commit this session's changes in ${where(step)} on ${branch}. ` +
-    "Commit only the files this session changed, and leave any other uncommitted files alone. " +
-    "Run the project's checks first.";
+  const commitFirst = commitFirstText(step, branch);
   const leave = pathsToLeave(step, "Leave these file paths untouched.");
-  const commit: NextStepSend = { id: "commit", label: "Commit", kind: "send", message: commitFirst + leave };
+  const commit = commitRequest(step);
   if (step.branch === null || step.branch === step.mainBranch) return commit;
 
   // Files from before the session stay uncommitted, so deleting the
@@ -425,26 +444,49 @@ export function directGitApplies(step: NextStep, sessionHasWorktree: boolean): b
 }
 
 /** The primary step a direct button replaces: what it sends, and the rest of its menu. */
-function splitPrimary(action: NextStepSend): { ask: NextStepSend; choices: NextStepSend[] | undefined } {
-  const ask = action.choices?.find((c) => c.id === action.id) ?? { ...action, choices: undefined };
+function splitPrimary(action: NextStepSend): { ask: NextStepSend; choices: NextStepChoice[] | undefined } {
+  const ask = primaryRequest(action);
   const rest = (action.choices ?? []).filter((c) => c.id !== action.id);
   return { ask, choices: rest.length > 0 ? rest : undefined };
 }
 
+/** What `action` itself sends to the agent, without its menu. */
+function primaryRequest(action: NextStepSend): NextStepSend {
+  const own = action.choices?.find((c): c is NextStepSend => c.id === action.id && c.kind === "send");
+  return own ?? { ...action, choices: undefined };
+}
+
 /**
- * `actions` with the Commit and Merge buttons opening Automatic's own
- * commit box and merge preview, for the Git plugin. Their other choices
- * stay in the menu and still go to the agent. Every other button is
- * unchanged, so each state keeps one primary button.
+ * `actions` for the Git plugin. Commit still asks the agent, and its menu
+ * gains "Commit manually…", which opens Automatic's own commit box. Merge
+ * opens Automatic's merge preview, with its other choices left in the
+ * menu for the agent. Every other button is unchanged, so each state
+ * keeps one primary button.
  */
 export function withDirectGit(actions: NextStepActions): NextStepActions {
   return {
     ...actions,
     actions: actions.actions.map((action): NextStepAction => {
       if (action.kind !== "send") return action;
-      if (action.id === "commit") return { id: action.id, label: action.label, kind: "commitBox", ...splitPrimary(action) };
+      if (action.id === "commit") return withManualCommit(action);
       if (action.id === "merge") return { id: action.id, label: action.label, kind: "mergePreview", ...splitPrimary(action) };
       return action;
     }),
   };
+}
+
+/** The Commit button with "Commit manually…" second in its menu, after Commit itself. */
+function withManualCommit(action: NextStepSend): NextStepSend {
+  const ask = primaryRequest(action);
+  const manual: NextStepGit = { id: "commitManually", label: "Commit manually…", kind: "commitBox", ask };
+  const rest = (action.choices ?? []).filter((c) => c.id !== action.id);
+  return { ...action, choices: [ask, manual, ...rest] };
+}
+
+/**
+ * Whether `actions` still offers a button or menu entry of `kind`, so a
+ * commit box or merge preview it opened can stay open.
+ */
+export function offersKind(actions: NextStepActions, kind: NextStepGit["kind"]): boolean {
+  return actions.actions.some((a) => a.kind === kind || (a.kind !== "archive" && (a.choices ?? []).some((c) => c.kind === kind)));
 }
