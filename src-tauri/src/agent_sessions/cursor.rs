@@ -135,6 +135,10 @@ pub struct CursorProtocol {
     /// The session's settings as Cursor last reported them: its
     /// `configOptions`. `Null` when Cursor has not said.
     config_options: Value,
+    /// The effort each model had when Cursor first reported it, by model.
+    /// Cursor starts a model at its own default effort, so "Default" effort
+    /// returns to this value.
+    default_efforts: HashMap<String, String>,
     /// The instructions went with a prompt of this process.
     instructions_sent: bool,
     /// The session cannot go on; nothing more is sent.
@@ -161,6 +165,7 @@ impl CursorProtocol {
             cursor_mode: None,
             session_model: None,
             config_options: Value::Null,
+            default_efforts: HashMap::new(),
             instructions_sent: false,
             blocked: false,
         }
@@ -233,7 +238,7 @@ impl CursorProtocol {
         self.tools.clear();
         self.session_id = Some(session_id.clone());
         self.cursor_mode = result.pointer("/modes/currentModeId").and_then(Value::as_str).map(str::to_string);
-        self.config_options = result.get("configOptions").cloned().unwrap_or(Value::Null);
+        self.take_config_options(result);
         self.session_model = cursor_current_model(&self.config_options).or_else(|| {
             let id = result.pointer("/models/currentModelId").and_then(Value::as_str)?;
             Some(super::choice::cursor_bare_model(id).to_string())
@@ -278,17 +283,22 @@ impl CursorProtocol {
     }
 
     /// Ask Cursor for `choice`'s effort, on the model it runs now. No effort
-    /// leaves Cursor's as it is. A model with no effort setting clears the
-    /// chosen effort.
+    /// returns to the effort the model started at, when Automatic saw it. A
+    /// model with no effort setting clears the chosen effort.
     fn apply_effort(&mut self, session_id: &str, choice: ModelChoice) -> Step {
-        let Some(effort) = choice.effort.clone() else { return self.choice_taken(choice) };
         let Some(option) = cursor_effort_option(&self.config_options) else {
             return self.choice_taken(ModelChoice { effort: None, ..choice });
         };
-        if option.current.as_deref() == Some(effort.as_str()) {
-            return self.choice_taken(choice);
+        let wanted = match &choice.effort {
+            Some(effort) => Some(effort.clone()),
+            None => self.current_model().and_then(|model| self.default_efforts.get(&model).cloned()),
+        };
+        match wanted {
+            Some(effort) if option.current.as_deref() != Some(effort.as_str()) => {
+                Step::send(self.set_config_option(Pending::SetEffort(choice), session_id, &option.id, &effort))
+            }
+            _ => self.choice_taken(choice),
         }
-        Step::send(self.set_config_option(Pending::SetEffort(choice), session_id, &option.id, &effort))
     }
 
     /// The session now runs `choice`. Reported once.
@@ -300,11 +310,17 @@ impl CursorProtocol {
         Step::event(SessionEvent::ChoiceChanged { model: self.choice.model.clone(), effort: self.choice.effort.clone(), next_turn: false })
     }
 
-    /// Keep the settings a `session/set_config_option` reply returns. A
-    /// reply without them leaves them unknown, so no effort setting of the
-    /// model before is used for the next.
+    /// Keep the settings a session or `session/set_config_option` reply
+    /// returns, and the effort of a model seen for the first time. A reply
+    /// without them leaves them unknown, so no effort setting of the model
+    /// before is used for the next.
     fn take_config_options(&mut self, result: &Value) {
         self.config_options = result.get("configOptions").cloned().unwrap_or(Value::Null);
+        let model = cursor_current_model(&self.config_options);
+        let effort = cursor_effort_option(&self.config_options).and_then(|o| o.current);
+        if let (Some(model), Some(effort)) = (model, effort) {
+            self.default_efforts.entry(model).or_insert(effort);
+        }
     }
 
     /// The reply to a `session/prompt`. A turn interrupted by a newer

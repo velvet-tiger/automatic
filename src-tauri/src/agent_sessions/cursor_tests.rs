@@ -487,6 +487,18 @@ fn a_model_and_effort_go_in_turn_with_the_effort_id_of_the_new_model() {
 }
 
 #[test]
+fn default_effort_returns_to_the_effort_the_model_started_at() {
+    let mut protocol = started(PermissionMode::AcceptEdits, "agent");
+    let step = protocol.set_choice(choice(Some("gpt-x"), Some("low"))).unwrap();
+    let effort = protocol.on_message(&config_reply(sent_id(&step), "gpt-x", Some(("reasoning", "high"))));
+    protocol.on_message(&config_reply(sent_id(&effort), "gpt-x", Some(("reasoning", "low"))));
+    let step = protocol.set_choice(choice(Some("gpt-x"), None)).unwrap();
+    assert_eq!(step.send[0]["params"], json!({ "sessionId": "s", "configId": "reasoning", "value": "high" }));
+    let taken = protocol.on_message(&config_reply(sent_id(&step), "gpt-x", Some(("reasoning", "high"))));
+    assert_eq!(taken.events, vec![SessionEvent::ChoiceChanged { model: Some("gpt-x".into()), effort: None, next_turn: false }]);
+}
+
+#[test]
 fn thinking_models_take_their_on_or_off_setting() {
     let mut protocol = started(PermissionMode::AcceptEdits, "agent");
     let step = protocol.set_choice(choice(Some("claude-opus-4-8"), Some("false"))).unwrap();
