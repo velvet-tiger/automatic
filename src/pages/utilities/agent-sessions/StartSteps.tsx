@@ -47,8 +47,8 @@ export default function StartSteps({
 
   return (
     <section aria-label="Start-up steps" className="px-1">
-      <div className="flex items-baseline justify-between gap-3 px-1 pb-2.5 border-b border-border-strong/60">
-        <p role="status" className="text-[14px] text-text-muted">
+      <div className="flex items-baseline justify-between gap-3 px-1 pb-2 border-b border-border-strong/60">
+        <p role="status" className="text-[12px] text-text-muted">
           {headline.text}
           {headline.current && <span className="ml-1 font-medium text-text-base">{headline.current}</span>}
         </p>
@@ -59,7 +59,7 @@ export default function StartSteps({
           <StepRow key={step.id} step={step} now={now} />
         ))}
       </ol>
-      <div className="flex items-center gap-4 pl-[38px] pt-2 text-[12px] text-text-muted">
+      <div className="flex items-center gap-4 pl-[32px] pt-2 text-[12px] text-text-muted">
         {stopped && (
           <button
             type="button"
@@ -88,7 +88,7 @@ export default function StartSteps({
         )}
       </div>
       {detailsOpen && (
-        <div className="mt-1 ml-[38px] rounded-md bg-bg-input px-3 py-2.5 text-[11px] leading-relaxed text-text-muted space-y-0.5">
+        <div className="mt-1 ml-[32px] rounded-md bg-bg-input px-3 py-2.5 text-[11px] leading-relaxed text-text-muted space-y-0.5">
           {progress.worktree ? (
             <>
               <p>
@@ -141,15 +141,15 @@ function StepRow({ step, now }: { step: StartStep; now: number }) {
   const warned = step.state === "done" && step.warnings.length > 0;
   return (
     <li data-step={step.id} data-state={step.state}>
-      <div className="grid grid-cols-[22px_1fr_auto] items-center gap-2.5 px-1.5 py-[7px] text-[13px]">
-        <span className={`flex h-[18px] w-[18px] items-center justify-center ${ROW_CLASS[step.state]}`}>
+      <div className="grid grid-cols-[16px_1fr_auto] items-center gap-2.5 px-1.5 py-[5px] text-[12px]">
+        <span className={`flex h-[16px] w-[16px] items-center justify-center ${ROW_CLASS[step.state]}`}>
           <StepIcon state={step.state} />
         </span>
         <span className={ROW_CLASS[step.state]}>{label}</span>
         <span className={`text-[11px] tabular-nums ${resultClass(step, warned)}`}>{resultText(step, now)}</span>
       </div>
       {step.state === "failed" && step.error && (
-        <p className="mb-1.5 ml-[38px] mr-1.5 mt-0.5 rounded-r-md border-l-2 border-danger bg-danger/5 px-2.5 py-2 text-[12px] text-text-muted break-words">
+        <p className="mb-1.5 ml-[32px] mr-1.5 mt-0.5 rounded-r-md border-l-2 border-danger bg-danger/5 px-2.5 py-2 text-[12px] text-text-muted break-words">
           {step.error}
         </p>
       )}
@@ -160,17 +160,17 @@ function StepRow({ step, now }: { step: StartStep; now: number }) {
 function StepIcon({ state }: { state: StartStep["state"] }) {
   switch (state) {
     case "pending":
-      return <Circle size={13} />;
+      return <Circle size={11} />;
     case "running":
-      return <Loader2 size={14} className="animate-spin text-brand" />;
+      return <Loader2 size={12} className="animate-spin text-brand" />;
     case "done":
-      return <Check size={14} />;
+      return <Check size={12} />;
     case "skipped":
-      return <Minus size={14} />;
+      return <Minus size={12} />;
     case "failed":
-      return <X size={14} />;
+      return <X size={12} />;
     case "waiting":
-      return <AlertTriangle size={13} />;
+      return <AlertTriangle size={11} />;
   }
 }
 
