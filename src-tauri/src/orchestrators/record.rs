@@ -319,7 +319,8 @@ id as external_ref so it is never started twice, and a short title for the sessi
 reaches the main checkout only through review and merge. Tell it to commit its work on its branch.\n\
 4. When a worker finishes, read it with orch_read_session. Update the task in the task manager if your \
 instructions say so.\n\
-5. If a task is unclear, or a limit stops you, call orch_escalate. Do not guess.\n\
+5. If a task is unclear, call orch_escalate. Do not guess. If every slot is in use, wait: Automatic wakes \
+you when one of your workers ends a turn, and you start the next task then.\n\
 6. Update task status appropriately in the team's task manager as you go.\n\
 \n\
 Keep what you learn about the task manager with orch_note. Give every action a short reason.";

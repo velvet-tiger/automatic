@@ -608,6 +608,12 @@ impl Hub {
                 eprintln!("[automatic] the orchestrator router has stopped");
             }
         });
+        let slot_inputs = inputs.clone();
+        let slot_wait_sink: tools::SlotWaitSink = Arc::new(move |orchestrator_id: String| {
+            if slot_inputs.send(Input::SlotWait { orchestrator_id }).is_err() {
+                eprintln!("[automatic] the orchestrator router has stopped");
+            }
+        });
         let toolbox = Arc::new(Toolbox::new(
             Arc::clone(&control),
             records.clone(),
@@ -618,6 +624,7 @@ impl Hub {
             Arc::clone(&stage_sink),
             message_sink,
             end_run_sink,
+            slot_wait_sink,
         ));
         let engine = toolbox.engine();
         let endpoint = Endpoint::start(Arc::clone(&toolbox), Arc::clone(&grants)).await?;

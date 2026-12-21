@@ -516,7 +516,9 @@ When the user must decide, call orch_escalate. Write the summary as the question
 If the answer is one of a fixed set of choices, pass them as options. \
 The user's pick comes back as a message naming the item's subject, and the pick removes the item. \
 If the user answers in a message instead, call orch_resolve with the same subject once you have acted on it. \
-Never escalate again to mark something resolved.";
+Never escalate again to mark something resolved. \
+Never escalate a refusal by limits.max_live_workers: it means every slot is in use. \
+Automatic wakes you when one of your sessions ends a turn, and you try again then.";
 
 /// How every run closes finished workers. Part of the fixed run text, so
 /// every orchestrator follows it whatever its playbook says.
@@ -647,6 +649,10 @@ pub enum Input {
     EndRun { orchestrator_id: String, run_id: String },
     /// The engine moved a worker's work to a new stage.
     Stage(StageMove),
+    /// The orchestrator was refused because every slot is in use. The next
+    /// turn end or end of one of its own workers wakes it, whatever its
+    /// preset, so it can try again.
+    SlotWait { orchestrator_id: String },
     /// Orchestrator `from` sent orchestrator `to` a message with
     /// `orch_message`, which checked the sender's policy. Wakes `to` at once.
     Orchestrator { from: String, from_name: String, to: String, text: String, at: String },
@@ -657,6 +663,9 @@ struct OrchState {
     batch: Batch,
     run: Option<LiveRun>,
     retry_at: Option<Instant>,
+    /// It was refused for a full slot limit and has not been woken since.
+    /// See [`Input::SlotWait`].
+    waits_for_slot: bool,
 }
 
 /// The one task that routes events to orchestrators and runs their runs.
@@ -841,6 +850,7 @@ impl Router {
             Input::Stop { orchestrator_id } => self.stop(&orchestrator_id),
             Input::EndRun { orchestrator_id, run_id } => self.take_end_run(&orchestrator_id, &run_id),
             Input::Stage(moved) => self.take_stage(moved, now),
+            Input::SlotWait { orchestrator_id } => self.states.entry(orchestrator_id).or_default().waits_for_slot = true,
             Input::Orchestrator { from, from_name, to, text, at } => self.take_message(from, from_name, to, text, at, now),
         }
     }
@@ -903,11 +913,17 @@ impl Router {
                 WorkerSignal::Ended => (EventKind::Ended, format!("session {} in {} ended", session_id, scope_project.name)),
             };
             let own = started_by == Some(orchestrator.id.as_str());
-            if orchestrator.paused || !wakes(orchestrator.preset, kind, own) {
+            let waits = self.states.get(&orchestrator.id).is_some_and(|s| s.waits_for_slot);
+            let frees_slot = own && waits && matches!(kind, EventKind::TurnEnded | EventKind::Ended);
+            if orchestrator.paused || !(wakes(orchestrator.preset, kind, own) || frees_slot) {
                 continue;
             }
+            let state = self.states.entry(orchestrator.id).or_default();
+            if frees_slot {
+                state.waits_for_slot = false;
+            }
             let event = OrchEvent::about(at.to_string(), kind, text, session_id, &scope_project.name);
-            self.states.entry(orchestrator.id).or_default().batch.push(event, now, false);
+            state.batch.push(event, now, false);
         }
     }
 
@@ -2024,6 +2040,47 @@ mod tests {
         router.take(Input::User { orchestrator_id: ORCH.into(), text: "Status?".into(), at: "t".into() }, t0);
         router.tick(t0).await;
         assert!(f.control.runs.lock().unwrap()[0].first_message.contains("The user wrote: Status?"));
+    }
+
+    fn own_turn_ended(session_id: &str) -> Input {
+        turn_ended_of(session_id, ORCH)
+    }
+
+    fn turn_ended_of(session_id: &str, started_by: &str) -> Input {
+        Input::Worker {
+            session_id: session_id.into(),
+            project: "p".into(),
+            started_by: Some(started_by.into()),
+            signal: WorkerSignal::TurnEnded { stop: TurnStop::Completed },
+            at: "t".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_orchestrator_waiting_for_a_slot_wakes_when_its_own_session_ends_a_turn() {
+        // A Reviewer does not wake for turn ends on its own.
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Reviewer);
+        let (mut router, _) = router(&f);
+        let t0 = Instant::now();
+        router.take(own_turn_ended("w1"), t0);
+        router.tick(t0 + Duration::from_secs(60)).await;
+        assert!(f.control.runs.lock().unwrap().is_empty(), "no wait, no wake");
+
+        router.take(Input::SlotWait { orchestrator_id: ORCH.into() }, t0);
+        router.take(turn_ended_of("w2", "someone-else"), t0);
+        router.tick(t0 + Duration::from_secs(120)).await;
+        assert!(f.control.runs.lock().unwrap().is_empty(), "another orchestrator's session frees none of its slots");
+
+        router.take(own_turn_ended("w1"), t0 + Duration::from_secs(120));
+        router.tick(t0 + Duration::from_secs(180)).await;
+        let runs = f.control.runs.lock().unwrap().clone();
+        assert_eq!(runs.len(), 1, "its own session's turn end wakes it");
+        assert!(runs[0].first_message.contains("session w1 in Project p ended a turn"), "{}", runs[0].first_message);
+        drop(runs);
+
+        // One wake per wait: the next turn end is not routed.
+        router.take(own_turn_ended("w1"), t0 + Duration::from_secs(180));
+        assert!(router.states.get(ORCH).is_none_or(|s| s.batch.is_empty() && !s.waits_for_slot));
     }
 
     #[test]
