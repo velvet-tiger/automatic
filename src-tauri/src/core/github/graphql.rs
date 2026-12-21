@@ -52,7 +52,7 @@ pub(crate) fn inbox_query() -> String {
 pub(crate) const DETAIL_QUERY: &str = "query Detail($owner: String!, $name: String!, $number: Int!) { \
 repository(owner: $owner, name: $name) { nameWithOwner viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed \
 pullRequest(number: $number) { number title url body state isDraft createdAt updatedAt reviewDecision mergeable \
-additions deletions changedFiles headRefName baseRefName headRefOid viewerCanUpdate viewerDidAuthor \
+additions deletions changedFiles headRefName baseRefName headRefOid isCrossRepository viewerCanUpdate viewerDidAuthor \
 author { login avatarUrl } labels(first: 20) { nodes { name color } } \
 latestReviews(first: 30) { nodes { author { login avatarUrl } state body submittedAt } } \
 commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { totalCount nodes { \
@@ -332,6 +332,7 @@ pub(crate) struct DetailPull {
     pub head_ref_name: String,
     pub base_ref_name: String,
     pub head_ref_oid: String,
+    pub is_cross_repository: bool,
     pub viewer_can_update: bool,
     pub viewer_did_author: bool,
     pub author: Option<Actor>,
@@ -452,6 +453,7 @@ pub(crate) fn map_detail(data: DetailData, projects: Vec<ProjectTag>) -> Result<
         head_ref: pull.head_ref_name,
         base_ref: pull.base_ref_name,
         head_ref_oid: pull.head_ref_oid,
+        is_cross_repository: pull.is_cross_repository,
         labels: pull.labels.map(|l| l.into_items().collect()).unwrap_or_default(),
         viewer_can_update: pull.viewer_can_update,
         viewer_did_author: pull.viewer_did_author,
@@ -627,7 +629,7 @@ mod tests {
         "state": "OPEN", "isDraft": false, "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z",
         "reviewDecision": "APPROVED", "mergeable": "MERGEABLE", "additions": 10, "deletions": 2, "changedFiles": 3,
         "headRefName": "login", "baseRefName": "main", "headRefOid": "0123456789abcdef0123456789abcdef01234567",
-        "viewerCanUpdate": true, "viewerDidAuthor": false,
+        "isCrossRepository": false, "viewerCanUpdate": true, "viewerDidAuthor": false,
         "author": { "login": "ana", "avatarUrl": null }, "labels": { "nodes": [] },
         "latestReviews": { "nodes": [ { "author": { "login": "bo", "avatarUrl": null }, "state": "APPROVED",
           "body": "", "submittedAt": "2026-12-09T00:00:00Z" } ] },
@@ -664,6 +666,7 @@ mod tests {
         assert_eq!(detail.head_ref_oid, "0123456789abcdef0123456789abcdef01234567");
         assert!(detail.viewer_can_update);
         assert!(detail.viewer_can_merge);
+        assert!(!detail.is_cross_repository);
     }
 
     #[test]

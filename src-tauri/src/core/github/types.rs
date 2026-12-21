@@ -248,6 +248,9 @@ pub struct PullDetail {
     /// The head commit the user is looking at. A merge or review names it,
     /// so GitHub refuses either one if the branch moved since.
     pub head_ref_oid: String,
+    /// The head branch is in another repository, such as a fork, so a push
+    /// to the base repository's `origin` cannot update it.
+    pub is_cross_repository: bool,
     pub labels: Vec<Label>,
     pub viewer_can_update: bool,
     pub viewer_did_author: bool,

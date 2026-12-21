@@ -119,6 +119,7 @@ export function isPullDetail(value: unknown): value is PullDetail {
     typeof value.headRef === "string" &&
     typeof value.baseRef === "string" &&
     typeof value.headRefOid === "string" &&
+    typeof value.isCrossRepository === "boolean" &&
     isArrayOf(value.labels, isLabel) &&
     typeof value.viewerDidAuthor === "boolean" &&
     typeof value.viewerCanMerge === "boolean" &&

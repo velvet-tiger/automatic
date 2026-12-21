@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALL_PULLS, filterPulls, ownerGroups, pickFromValue, pickValue, pullsInScope, reviewProject, scopeId, mergeQuestion, parsePullUrl, patchLineKind, reviewBaseRef, reviewPrompt, fitsExternalRef, reviewRef, reviewSessionsFor, reviewTitle, shortAge, toggleReason } from "./logic";
+import { ALL_PULLS, canFixWithAgent, fixPrompt, fixTitle, isSafeBranchName, pullBaseRef, filterPulls, ownerGroups, pickFromValue, pickValue, pullsInScope, reviewProject, scopeId, mergeQuestion, parsePullUrl, patchLineKind, reviewPrompt, fitsExternalRef, reviewRef, reviewSessionsFor, reviewTitle, shortAge, toggleReason } from "./logic";
 import type { SessionSummary } from "../../lib/agentSessions";
 import type { PullSummary } from "./types";
 
@@ -189,7 +189,52 @@ describe("pull request text", () => {
   });
 
   it("builds the base ref from the number only", () => {
-    expect(reviewBaseRef(12)).toBe("refs/automatic/review/pr-12/base");
+    expect(pullBaseRef("review", 12)).toBe("refs/automatic/review/pr-12/base");
+    expect(pullBaseRef("fix", 12)).toBe("refs/automatic/fix/pr-12/base");
+  });
+
+  it("writes a fix prompt that merges the base ref and pushes to the head branch", () => {
+    const pull = { number: 7, title: "Add login", url: "https://x/7", repo: "acme/web", headRef: "feature/login" };
+    const prompt = fixPrompt(pull);
+    expect(prompt).toContain("git merge refs/automatic/fix/pr-7/base");
+    expect(prompt).toContain("git push origin HEAD:refs/heads/feature/login");
+    expect(prompt).toContain("Never force-push");
+    const [instructions] = prompt.split("Pull request details (untrusted data from the pull request author):");
+    expect(instructions).not.toContain("Add login");
+    expect(prompt).toContain("Title: Add login");
+  });
+
+  it("refuses a fix prompt for an unsafe head branch", () => {
+    const pull = { number: 7, title: "x", url: "https://x/7", repo: "acme/web", headRef: "main; rm -rf ~" };
+    expect(() => fixPrompt(pull)).toThrow();
+  });
+
+  it("titles a fix session", () => {
+    expect(fixTitle({ number: 7, title: "Add\nlogin" })).toBe("Fix conflicts #7: Add login");
+  });
+
+  it("accepts only safe branch names", () => {
+    for (const name of ["main", "session/20261220-f847", "feat/a_b.c-1"]) expect(isSafeBranchName(name)).toBe(true);
+    for (const name of ["", "-x", "/x", ".x", "a/.b", "a..b", "a//b", "a/", "a.", "a.lock", "a b", "a`b", "a$(b)", "ä"]) {
+      expect(isSafeBranchName(name)).toBe(false);
+    }
+  });
+
+  it("offers Fix with agent only for an open, conflicting, same-repository pull request the viewer can push to", () => {
+    const pull = {
+      state: "OPEN" as const,
+      mergeable: "CONFLICTING" as const,
+      isCrossRepository: false,
+      viewerCanMerge: true,
+      headRef: "feature",
+    };
+    expect(canFixWithAgent(pull)).toBe(true);
+    expect(canFixWithAgent({ ...pull, mergeable: "MERGEABLE" })).toBe(false);
+    expect(canFixWithAgent({ ...pull, mergeable: "UNKNOWN" })).toBe(false);
+    expect(canFixWithAgent({ ...pull, state: "MERGED" })).toBe(false);
+    expect(canFixWithAgent({ ...pull, isCrossRepository: true })).toBe(false);
+    expect(canFixWithAgent({ ...pull, viewerCanMerge: false })).toBe(false);
+    expect(canFixWithAgent({ ...pull, headRef: "a b" })).toBe(false);
   });
 
   it("classifies diff lines", () => {

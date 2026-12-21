@@ -1,5 +1,6 @@
 import {
   canStartWith,
+  DEFAULT_MODE,
   enabledAgentFor,
   knownPlan,
   setupFor,
@@ -19,9 +20,9 @@ import {
 } from "../../lib/agentSessions";
 import { useSessionStartLayers } from "../../lib/sessionDefaultsSetting";
 import { useAgentSessions } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
-import { fitsExternalRef, reviewPrompt, reviewRef, reviewTitle } from "./logic";
+import { fitsExternalRef, fixPrompt, fixTitle, reviewPrompt, reviewRef, reviewTitle } from "./logic";
 import { reviewRun, updateReviewRun, useReviewRun, type ReviewRun, type ReviewStep } from "./reviewStore";
-import { createReviewWorktree, type ProjectTag, type PullDetail } from "./types";
+import { createReviewWorktree, type ProjectTag, type PullDetail, type PullPurpose } from "./types";
 
 /**
  * "Review with agent": make a worktree at the pull request's head, ask for
@@ -37,6 +38,12 @@ import { createReviewWorktree, type ProjectTag, type PullDetail } from "./types"
  * The session always starts in Plan mode, which changes nothing without the
  * user, because the pull request's files may try to steer the agent. That
  * mode is not saved as the project's last pick.
+ *
+ * With `purpose` "fix", the same steps back "Fix with agent": the worktree
+ * is the pull request's fix worktree, and the session is titled
+ * `fixTitle` and asked to merge the base branch, resolve the conflicts and
+ * push (`fixPrompt`). It must change files, so it starts in the new session
+ * default mode (`fixMode`), which never skips the agent's own checks.
  */
 /**
  * The permission mode of every review session. Plan reads and reports
@@ -44,7 +51,20 @@ import { createReviewWorktree, type ProjectTag, type PullDetail } from "./types"
  */
 export const REVIEW_MODE: PermissionMode = "plan";
 
-export function useReviewWithAgent(key: string, onOpenSession: (projectKey: string) => void) {
+/**
+ * The permission mode of a fix session: the new session default, which is
+ * never Allow all (see `resolveStart`). A Plan default gives way to Ask,
+ * since Plan cannot resolve conflicts.
+ */
+export function fixMode(defaultMode: PermissionMode): PermissionMode {
+  return defaultMode === "plan" || defaultMode === "allowAll" ? DEFAULT_MODE : defaultMode;
+}
+
+export function useReviewWithAgent(
+  key: string,
+  onOpenSession: (projectKey: string) => void,
+  purpose: PullPurpose = "review",
+) {
   const layers = useSessionStartLayers();
   const { open, refreshSessions } = useAgentSessions();
   const state = useReviewRun(key);
@@ -72,7 +92,7 @@ export function useReviewWithAgent(key: string, onOpenSession: (projectKey: stri
       return [];
     });
     const choice = startingChoice(tag.key, agent, models, layers);
-    const mode: PermissionMode = REVIEW_MODE;
+    const mode: PermissionMode = purpose === "fix" ? fixMode(start.permission_mode) : REVIEW_MODE;
     const id = await startSession(
       tag.key,
       agent,
@@ -82,14 +102,16 @@ export function useReviewWithAgent(key: string, onOpenSession: (projectKey: stri
       plan,
       // A reference over the backend's limit is left out, so the start
       // still works. The review branch still links the session to the pull request.
-      { title: reviewTitle(pull), externalRef: fitsExternalRef(reviewRef(pull)) },
+      { title: purpose === "fix" ? fixTitle(pull) : reviewTitle(pull), externalRef: fitsExternalRef(reviewRef(pull)) },
     );
     const problems: string[] = [];
     if (worktree.warnings.length > 0) problems.push(`The worktree was created, but: ${worktree.warnings.join(" ")}`);
     try {
-      if ((await sendPrompt(id, reviewPrompt(pull), [])) === "pending") problems.push(PROMPT_PENDING_NOTICE);
+      const prompt = purpose === "fix" ? fixPrompt(pull) : reviewPrompt(pull);
+      if ((await sendPrompt(id, prompt, [])) === "pending") problems.push(PROMPT_PENDING_NOTICE);
     } catch (e: unknown) {
-      problems.push(`The session started, but the review request was not sent: ${String(e)}`);
+      const what = purpose === "fix" ? "fix request" : "review request";
+      problems.push(`The session started, but the ${what} was not sent: ${String(e)}`);
     }
     set({ notice: problems.length > 0 ? problems.join("\n") : null, made: null });
     await refreshSessions();
@@ -126,7 +148,7 @@ export function useReviewWithAgent(key: string, onOpenSession: (projectKey: stri
     }
   };
 
-  /** Start the review of `pull` in `tag`'s project. */
+  /** Start the review, or fix, of `pull` in `tag`'s project. */
   const reviewWithAgent = (pull: PullDetail, tag: ProjectTag) => {
     const id = idOf(pull);
     const made = reviewRun(key).made;
@@ -136,7 +158,7 @@ export function useReviewWithAgent(key: string, onOpenSession: (projectKey: stri
       let worktree = reuse ? await stillUsable(tag, reuse) : null;
       if (worktree === null) {
         set({ step: "fetching", made: null });
-        worktree = await createReviewWorktree(tag, pull);
+        worktree = await createReviewWorktree(tag, pull, purpose);
       }
       set({ made: { id, pull, tag, worktree } });
       if (worktree.trust.trusted) {
