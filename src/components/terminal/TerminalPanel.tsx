@@ -337,7 +337,7 @@ export default function TerminalPanel() {
             ) : null;
           }
           return (
-            <TerminalView key={tab.key} terminalId={tab.terminalId} visible={visible} focusNonce={focusRequest?.key === tab.key ? focusRequest.nonce : null} exit={tab.exit} isCommand={tab.command !== null} />
+            <TerminalView key={tab.key} terminalId={tab.terminalId} visible={visible} focusNonce={focusRequest?.key === tab.key ? focusRequest.nonce : null} exit={tab.exit} command={tab.command} />
           );
         })}
       </div>

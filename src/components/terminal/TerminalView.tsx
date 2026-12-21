@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { bufferText, describeExit, isTerminalShortcut, resizeTerminal, writeTerminal, type TerminalExit } from "../../lib/terminal";
+import { bufferText, commandHeaderLine, describeExit, isTerminalShortcut, resizeTerminal, writeTerminal, type TerminalExit } from "../../lib/terminal";
 import { useTerminal } from "./TerminalContext";
 import { openExternalUrl } from "../../lib/externalLinks";
 import { monoFont, themeFromTokens } from "./terminalTheme";
@@ -17,7 +17,7 @@ export default function TerminalView({
   visible,
   focusNonce,
   exit,
-  isCommand = false,
+  command = null,
 }: {
   terminalId: string;
   visible: boolean;
@@ -27,8 +27,11 @@ export default function TerminalView({
    */
   focusNonce: number | null;
   exit: TerminalExit | null;
-  /** The tab runs one command from chat, so its end is the command's. */
-  isCommand?: boolean;
+  /**
+   * The command a command tab runs, or null for a shell. A command tab
+   * shows it as its first line, and its end is the command's.
+   */
+  command?: string | null;
 }) {
   const { attachSink, attachReader } = useTerminal();
   const host = useRef<HTMLDivElement>(null);
@@ -36,6 +39,8 @@ export default function TerminalView({
   const fit = useRef<FitAddon | null>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  // A tab's command does not change, so it is read once, when the screen is made.
+  const commandRef = useRef(command);
 
   useEffect(() => {
     const element = host.current;
@@ -59,6 +64,8 @@ export default function TerminalView({
     term.attachCustomKeyEventHandler((event) => !isTerminalShortcut(event));
     terminal.current = term;
     fit.current = fitAddon;
+    // Written before the sink attaches, so it comes before any held output.
+    if (commandRef.current !== null) term.write(commandHeaderLine(commandRef.current));
 
     const input = term.onData((data) => {
       writeTerminal(terminalId, data).catch((e: unknown) => console.warn(`[terminal] could not write to ${terminalId}`, e));
@@ -121,8 +128,8 @@ export default function TerminalView({
   useEffect(() => {
     if (!exit || shownExit.current === exit) return;
     shownExit.current = exit;
-    terminal.current?.write(`\r\n\x1b[2m[${describeExit(exit, isCommand ? "Command" : "Shell")}]\x1b[0m\r\n`);
-  }, [exit, isCommand]);
+    terminal.current?.write(`\r\n\x1b[2m[${describeExit(exit, command !== null ? "Command" : "Shell")}]\x1b[0m\r\n`);
+  }, [exit, command]);
 
   return <div ref={host} className={`absolute inset-0 px-2 pt-1 ${visible ? "" : "invisible"}`} />;
 }

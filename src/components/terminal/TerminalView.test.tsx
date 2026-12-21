@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { render, waitFor } from "@testing-library/react";
+import { listen } from "@tauri-apps/api/event";
 import type { ComponentProps } from "react";
 import { TerminalProvider } from "./TerminalContext";
 import TerminalView from "./TerminalView";
@@ -110,6 +111,7 @@ describe("TerminalView", () => {
     made.length = 0;
     fits.count = 0;
     resetInvokeMock();
+    vi.mocked(listen).mockClear();
     mockInvoke({ terminal_list: [] });
     // happy-dom lays nothing out, so give every element a height.
     Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 200 });
@@ -125,13 +127,38 @@ describe("TerminalView", () => {
   });
 
   it("writes the command's exit status once", () => {
-    const { rerender } = renderView({ isCommand: true });
+    const { rerender } = renderView({ command: "npm test" });
     const exit = { exitCode: 2, signal: null };
-    rerender({ isCommand: true, exit });
-    rerender({ isCommand: true, exit, visible: true });
+    rerender({ command: "npm test", exit });
+    rerender({ command: "npm test", exit, visible: true });
     const lines = latest().written.filter((line) => line.includes("exited"));
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("Command exited with status 2.");
+  });
+
+  it("starts a command tab with its command, before its output", async () => {
+    renderView({ command: "cd /tmp && git merge feature" });
+    await waitFor(() => expect(vi.mocked(listen).mock.calls.some(([event]) => event === "terminal-output")).toBe(true));
+    const call = vi.mocked(listen).mock.calls.find(([event]) => event === "terminal-output");
+    const handler = call?.[1] as (event: { payload: unknown }) => void;
+    handler({ payload: { id: "term-1", data: "Merge made\r\n" } });
+    const written = latest().written;
+    expect(written[0]).toContain("$ cd /tmp && git merge feature");
+    expect(written.indexOf("Merge made\r\n")).toBeGreaterThan(0);
+  });
+
+  it("keeps the command line to one line of plain text", () => {
+    renderView({ command: "echo hi\x1b[2J\nrm -rf x" });
+    const first = latest().written[0] ?? "";
+    expect(first).toContain("$ echo hi[2J rm -rf x");
+    // The only escapes are the dim and reset around the line.
+    expect(first.match(/\x1b/g)).toHaveLength(2);
+    expect(first.endsWith("\r\n")).toBe(true);
+  });
+
+  it("gives a shell tab no command line", () => {
+    renderView();
+    expect(latest().written.some((data) => data.includes("$ "))).toBe(false);
   });
 
   it("focuses only on a request, once per request", () => {
