@@ -6,14 +6,22 @@
 //! automatic-meta/general/plans/harness/cursor-spike/findings.md.
 //!
 //! The session:
-//! 1. `initialize`.
+//! 1. `initialize`, asking for Cursor's parameterized model picker
+//!    ([`acp::cursor_initialize_params`]).
 //! 2. `session/new {cwd, mcpServers}`, or `session/load {sessionId, cwd,
 //!    mcpServers}` to continue a saved session. `session/load` replays the
 //!    whole conversation as `session/update`s before it replies. Automatic
 //!    shows its own saved transcript, so the replay is dropped. The reply
-//!    holds the current mode and the model list.
-//! 3. `session/set_mode` and `session/set_model` when the session should
-//!    run in a mode or model other than the one Cursor reports.
+//!    holds the current mode and the session's settings, `configOptions`:
+//!    the model, by its bare name, and that model's parameters.
+//! 3. `session/set_mode` when the session should run in a mode other than
+//!    the one Cursor reports. `session/set_config_option {sessionId,
+//!    configId: "model", value}` for another model, then `{configId, value}`
+//!    for another effort. The effort is the model's setting in the
+//!    `thought_level` category, and its id differs from model to model
+//!    (`effort`, `reasoning`, `thinking`, ...), so it is read from the
+//!    `configOptions` each reply returns. A model with no such setting takes
+//!    no effort, and the chosen effort is cleared.
 //! 4. `session/prompt` per message. The reply ends the turn with a stop
 //!    reason. The first prompt of each process carries Automatic's
 //!    instructions as a text block of its own, ahead of the user's text:
@@ -46,7 +54,7 @@ use serde_json::{json, Value};
 
 use super::acp::{self, str_at, OfferedOption, ToolCalls};
 use super::attachments::Attachment;
-use super::choice::ModelChoice;
+use super::choice::{cursor_current_model, cursor_effort_option, ModelChoice};
 use super::events::{capped_detail, Answers, SessionEvent, TurnStop};
 use super::mode::PermissionMode;
 use super::session::{AgentProtocol, Step};
@@ -63,7 +71,10 @@ enum Pending {
     Session,
     Prompt,
     SetMode(PermissionMode),
+    /// The model of this choice; its effort follows once Cursor takes it.
     SetModel(ModelChoice),
+    /// The effort of this choice, whose model Cursor already runs.
+    SetEffort(ModelChoice),
 }
 
 /// A permission request Cursor is waiting on.
@@ -121,6 +132,9 @@ pub struct CursorProtocol {
     /// The model Cursor reported when the session started. "Default"
     /// returns to it, because Cursor keeps the last model set.
     session_model: Option<String>,
+    /// The session's settings as Cursor last reported them: its
+    /// `configOptions`. `Null` when Cursor has not said.
+    config_options: Value,
     /// The instructions went with a prompt of this process.
     instructions_sent: bool,
     /// The session cannot go on; nothing more is sent.
@@ -131,7 +145,8 @@ impl CursorProtocol {
     pub fn new(start: CursorStart) -> Self {
         Self {
             mode: start.mode,
-            choice: start.choice.clone(),
+            // Saved choices may hold the bracketed ids Cursor once took.
+            choice: start.choice.clone().for_cursor(),
             start,
             next_id: 0,
             pending: HashMap::new(),
@@ -145,6 +160,7 @@ impl CursorProtocol {
             mode_requested: None,
             cursor_mode: None,
             session_model: None,
+            config_options: Value::Null,
             instructions_sent: false,
             blocked: false,
         }
@@ -217,7 +233,11 @@ impl CursorProtocol {
         self.tools.clear();
         self.session_id = Some(session_id.clone());
         self.cursor_mode = result.pointer("/modes/currentModeId").and_then(Value::as_str).map(str::to_string);
-        self.session_model = result.pointer("/models/currentModelId").and_then(Value::as_str).map(str::to_string);
+        self.config_options = result.get("configOptions").cloned().unwrap_or(Value::Null);
+        self.session_model = cursor_current_model(&self.config_options).or_else(|| {
+            let id = result.pointer("/models/currentModelId").and_then(Value::as_str)?;
+            Some(super::choice::cursor_bare_model(id).to_string())
+        });
         let mut step = Step::event(SessionEvent::Started { agent_session_id: session_id.clone(), model: self.session_model.clone() });
         if let Some(wanted) = self.mode.cursor() {
             if self.cursor_mode.as_deref() != Some(wanted) {
@@ -226,14 +246,65 @@ impl CursorProtocol {
                 step.send.push(self.request(Pending::SetMode(mode), "session/set_mode", json!({ "sessionId": session_id, "modeId": wanted })));
             }
         }
-        if let Some(model) = self.choice.model.clone().filter(|m| Some(m) != self.session_model.as_ref()) {
-            let choice = self.choice.clone();
-            step.send.push(self.request(Pending::SetModel(choice), "session/set_model", json!({ "sessionId": session_id, "modelId": model })));
-        }
+        let choice = self.choice.clone();
+        let chosen = self.apply_choice(&session_id, choice);
+        step.events.extend(chosen.events);
+        step.send.extend(chosen.send);
         if let Some((text, attachments)) = self.queued_prompt.take() {
             step.send.push(self.send_prompt(&session_id, &text, &attachments));
         }
         step
+    }
+
+    /// The model Cursor runs now, as its settings last said.
+    fn current_model(&self) -> Option<String> {
+        cursor_current_model(&self.config_options).or_else(|| self.session_model.clone())
+    }
+
+    fn set_config_option(&mut self, kind: Pending, session_id: &str, config_id: &str, value: &str) -> Value {
+        self.request(kind, "session/set_config_option", json!({ "sessionId": session_id, "configId": config_id, "value": value }))
+    }
+
+    /// Ask Cursor for `choice`: its model, or "Default" the model the
+    /// session started with, when Cursor runs another, else its effort.
+    fn apply_choice(&mut self, session_id: &str, choice: ModelChoice) -> Step {
+        let wanted = choice.model.clone().or_else(|| self.session_model.clone());
+        match wanted {
+            Some(model) if Some(&model) != self.current_model().as_ref() => {
+                Step::send(self.set_config_option(Pending::SetModel(choice), session_id, "model", &model))
+            }
+            _ => self.apply_effort(session_id, choice),
+        }
+    }
+
+    /// Ask Cursor for `choice`'s effort, on the model it runs now. No effort
+    /// leaves Cursor's as it is. A model with no effort setting clears the
+    /// chosen effort.
+    fn apply_effort(&mut self, session_id: &str, choice: ModelChoice) -> Step {
+        let Some(effort) = choice.effort.clone() else { return self.choice_taken(choice) };
+        let Some(option) = cursor_effort_option(&self.config_options) else {
+            return self.choice_taken(ModelChoice { effort: None, ..choice });
+        };
+        if option.current.as_deref() == Some(effort.as_str()) {
+            return self.choice_taken(choice);
+        }
+        Step::send(self.set_config_option(Pending::SetEffort(choice), session_id, &option.id, &effort))
+    }
+
+    /// The session now runs `choice`. Reported once.
+    fn choice_taken(&mut self, choice: ModelChoice) -> Step {
+        if choice == self.choice {
+            return Step::default();
+        }
+        self.choice = choice;
+        Step::event(SessionEvent::ChoiceChanged { model: self.choice.model.clone(), effort: self.choice.effort.clone(), next_turn: false })
+    }
+
+    /// Keep the settings a `session/set_config_option` reply returns. A
+    /// reply without them leaves them unknown, so no effort setting of the
+    /// model before is used for the next.
+    fn take_config_options(&mut self, result: &Value) {
+        self.config_options = result.get("configOptions").cloned().unwrap_or(Value::Null);
     }
 
     /// The reply to a `session/prompt`. A turn interrupted by a newer
@@ -334,10 +405,27 @@ impl CursorProtocol {
             }
             Pending::SetModel(choice) => match error_text {
                 Some(text) => Step::event(SessionEvent::Error { message: format!("Cursor refused the model: {}", text) }),
-                None if choice == self.choice => Step::default(),
                 None => {
-                    self.choice = choice;
-                    Step::event(SessionEvent::ChoiceChanged { model: self.choice.model.clone(), effort: None, next_turn: false })
+                    self.take_config_options(result);
+                    match self.session_id.clone() {
+                        Some(session_id) => self.apply_effort(&session_id, choice),
+                        None => Step::default(),
+                    }
+                }
+            },
+            Pending::SetEffort(choice) => match error_text {
+                Some(text) => {
+                    let mut step = Step::event(SessionEvent::Error { message: format!("Cursor refused the effort: {}", text) });
+                    // The model changed on the way, and runs at its own effort.
+                    if choice.model != self.choice.model {
+                        let taken = self.choice_taken(ModelChoice { effort: None, ..choice });
+                        step.events.extend(taken.events);
+                    }
+                    step
+                }
+                None => {
+                    self.take_config_options(result);
+                    self.choice_taken(choice)
                 }
             },
         }
@@ -469,7 +557,7 @@ impl CursorProtocol {
 
 impl AgentProtocol for CursorProtocol {
     fn start(&mut self) -> Step {
-        Step::send(self.request(Pending::Initialize, "initialize", acp::initialize_params()))
+        Step::send(self.request(Pending::Initialize, "initialize", acp::cursor_initialize_params()))
     }
 
     fn prompt(&mut self, text: &str, attachments: &[Attachment]) -> Result<Step, String> {
@@ -557,19 +645,15 @@ impl AgentProtocol for CursorProtocol {
 
     fn set_choice(&mut self, choice: ModelChoice) -> Result<Step, String> {
         choice.check(AgentKind::Cursor)?;
+        let choice = choice.for_cursor();
         if choice == self.choice {
             return Ok(Step::default());
         }
         let Some(session_id) = self.session_id.clone() else {
-            self.choice = choice;
-            return Ok(Step::event(SessionEvent::ChoiceChanged { model: self.choice.model.clone(), effort: None, next_turn: false }));
+            // Sent once the session exists.
+            return Ok(self.choice_taken(choice));
         };
-        // "Default" returns to the model the session started with.
-        let Some(model) = choice.model.clone().or_else(|| self.session_model.clone()) else {
-            self.choice = choice;
-            return Ok(Step::event(SessionEvent::ChoiceChanged { model: None, effort: None, next_turn: false }));
-        };
-        Ok(Step::send(self.request(Pending::SetModel(choice), "session/set_model", json!({ "sessionId": session_id, "modelId": model }))))
+        Ok(self.apply_choice(&session_id, choice))
     }
 
     fn compact(&mut self) -> Result<Step, String> {

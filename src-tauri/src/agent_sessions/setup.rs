@@ -928,7 +928,8 @@ pub(crate) mod test_cli {
     /// email. Codex's app-server answers `account/read` with the folder as
     /// the email, and `model/list` with one model named after the folder.
     /// Cursor's `status` and `about` answer signed in as "default", and its
-    /// `acp` answers `initialize` and `session/new` with one model, Auto.
+    /// `acp` answers `initialize`, and `session/new` and
+    /// `cursor/list_available_models` with one model, Auto.
     pub(crate) fn stub(dir: &Path, kind: AgentKind) -> PathBuf {
         let body = match kind {
             AgentKind::Claude => r#"case "$1" in
@@ -961,6 +962,7 @@ esac
       case "$line" in
         *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
         *'"method":"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","models":{"currentModelId":"default[]","availableModels":[{"modelId":"default[]","name":"Auto"}]}}}' ;;
+        *'"method":"cursor/list_available_models"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"models":[{"value":"default","name":"Auto","configOptions":[]}]}}' ;;
       esac
     done ;;
 esac

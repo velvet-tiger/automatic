@@ -285,7 +285,7 @@ pub struct SessionDefaults {
     pub claude: SessionChoice,
     /// The model and effort for Codex.
     pub codex: SessionChoice,
-    /// The model for Cursor, whose model ids carry the effort.
+    /// The model and effort for Cursor.
     pub cursor: SessionChoice,
     /// How much the agent asks before it acts. A mode the chosen agent does
     /// not offer, such as Ask for Cursor, starts in that agent's own

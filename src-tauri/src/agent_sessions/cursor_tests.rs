@@ -142,7 +142,7 @@ fn a_basic_turn_sends_the_instructions_first_and_ends_completed() {
         run.events,
         vec![
             SessionEvent::TurnStarted,
-            SessionEvent::Started { agent_session_id: "fe2eb74c-d2ee-42ac-af70-8c4fd83d4409".into(), model: Some("default[]".into()) },
+            SessionEvent::Started { agent_session_id: "fe2eb74c-d2ee-42ac-af70-8c4fd83d4409".into(), model: Some("default".into()) },
             SessionEvent::MessageChunk { text: "PONG".into(), subagent_id: None },
             SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None },
         ]
@@ -220,15 +220,17 @@ fn allow_all_answers_for_the_user_and_notes_it() {
 
 #[test]
 fn the_start_sets_the_mode_and_model_and_a_cancel_ends_the_turn() {
+    // A choice saved before Cursor took bare names still works.
     let model = "claude-sonnet-5-5[context=300k,reasoning_effort=high]";
     let mut run = Run::new(
         include_str!("fixtures/cursor_mode.jsonl"),
         CursorStart { choice: ModelChoice { model: Some(model.into()), effort: None }, ..start(PermissionMode::Plan) },
     );
     run.feed_until(reply_to(4));
-    assert_eq!(run.methods(), vec!["initialize", "session/new", "session/set_mode", "session/set_model"]);
+    assert_eq!(run.methods(), vec!["initialize", "session/new", "session/set_mode", "session/set_config_option"]);
+    assert_eq!(run.sent[0]["params"]["clientCapabilities"]["_meta"]["parameterizedModelPicker"], true);
     assert_eq!(run.sent[2]["params"]["modeId"], "plan");
-    assert_eq!(run.sent[3]["params"]["modelId"], model);
+    assert_eq!(run.sent[3]["params"], json!({ "sessionId": "a875a2bc-0aea-479b-b1a0-1353eefd543d", "configId": "model", "value": "claude-sonnet-5-5" }));
     // The session already runs in the chosen mode and model: nothing changes.
     assert_eq!(run.drain().len(), 1, "only Started");
 
@@ -325,7 +327,8 @@ fn a_resume_drops_the_replay_and_passes_the_mcp_servers() {
     assert_eq!(run.sent[1]["params"], json!({ "sessionId": id, "cwd": "/work/proj", "mcpServers": servers }));
     assert_eq!(
         run.drain(),
-        vec![SessionEvent::Started { agent_session_id: id.into(), model: Some("claude-sonnet-5-5[context=300k,reasoning_effort=high]".into()) }],
+        // The model is reported by its bare name.
+        vec![SessionEvent::Started { agent_session_id: id.into(), model: Some("claude-sonnet-5-5".into()) }],
         "the replayed conversation is dropped"
     );
 
@@ -411,20 +414,164 @@ fn a_refused_mode_leaves_the_mode_cursor_reports() {
     assert_eq!(protocol.mode, PermissionMode::AcceptEdits);
 }
 
+/// A reply to `session/set_config_option`, with the settings Cursor
+/// returns: the model, and an effort setting `effort` when given as
+/// `(id, current value)`.
+fn config_reply(id: u64, model: &str, effort: Option<(&str, &str)>) -> Value {
+    let mut options = vec![json!({ "id": "model", "category": "model", "currentValue": model })];
+    if let Some((effort_id, current)) = effort {
+        options.push(json!({ "id": effort_id, "category": "thought_level", "currentValue": current,
+                             "options": [{ "value": "low" }, { "value": "high" }, { "value": "true" }, { "value": "false" }] }));
+    }
+    json!({ "id": id, "result": { "configOptions": options } })
+}
+
+fn sent_id(step: &Step) -> u64 {
+    step.send[0]["id"].as_u64().unwrap()
+}
+
+fn choice(model: Option<&str>, effort: Option<&str>) -> ModelChoice {
+    ModelChoice { model: model.map(str::to_string), effort: effort.map(str::to_string) }
+}
+
 #[test]
 fn a_model_change_is_reported_once_cursor_takes_it_and_default_returns_to_the_start() {
     let mut protocol = started(PermissionMode::AcceptEdits, "agent");
-    let picked = ModelChoice { model: Some("gpt-x[reasoning=high]".into()), effort: None };
+    let picked = choice(Some("gpt-x"), None);
     let step = protocol.set_choice(picked.clone()).unwrap();
     assert!(step.events.is_empty());
-    let id = step.send[0]["id"].as_u64().unwrap();
-    assert_eq!(step.send[0]["params"]["modelId"], "gpt-x[reasoning=high]");
-    let taken = protocol.on_message(&json!({ "id": id, "result": {} }));
+    assert_eq!(step.send[0]["method"], "session/set_config_option");
+    assert_eq!(step.send[0]["params"], json!({ "sessionId": "s", "configId": "model", "value": "gpt-x" }));
+    let taken = protocol.on_message(&config_reply(sent_id(&step), "gpt-x", Some(("reasoning", "high"))));
     assert_eq!(taken.events, vec![SessionEvent::ChoiceChanged { model: picked.model.clone(), effort: None, next_turn: false }]);
 
+    // The session started on `default[]`, which is Auto by its bare name.
     let step = protocol.set_choice(ModelChoice::default()).unwrap();
-    assert_eq!(step.send[0]["params"]["modelId"], "default[]");
-    assert!(protocol.set_choice(ModelChoice { model: None, effort: Some("high".into()) }).is_err());
+    assert_eq!(step.send[0]["params"]["value"], "default");
+    let back = protocol.on_message(&config_reply(sent_id(&step), "default", None));
+    assert_eq!(back.events, vec![SessionEvent::ChoiceChanged { model: None, effort: None, next_turn: false }]);
+}
+
+#[test]
+fn a_model_and_effort_go_in_turn_with_the_effort_id_of_the_new_model() {
+    let mut protocol = started(PermissionMode::AcceptEdits, "agent");
+    let step = protocol.set_choice(choice(Some("gpt-x[reasoning=high]"), Some("low"))).unwrap();
+    // A bracketed id is reduced to its name.
+    assert_eq!(step.send[0]["params"]["value"], "gpt-x");
+    // The effort waits for the model: its setting's id depends on the model.
+    let effort = protocol.on_message(&config_reply(sent_id(&step), "gpt-x", Some(("reasoning", "high"))));
+    assert!(effort.events.is_empty());
+    assert_eq!(effort.send[0]["params"], json!({ "sessionId": "s", "configId": "reasoning", "value": "low" }));
+    let taken = protocol.on_message(&config_reply(sent_id(&effort), "gpt-x", Some(("reasoning", "low"))));
+    assert_eq!(
+        taken.events,
+        vec![SessionEvent::ChoiceChanged { model: Some("gpt-x".into()), effort: Some("low".into()), next_turn: false }]
+    );
+
+    // Only the effort changes: one request, with the id Cursor reported.
+    let step = protocol.set_choice(choice(Some("gpt-x"), Some("high"))).unwrap();
+    assert_eq!(step.send.len(), 1);
+    assert_eq!(step.send[0]["params"]["configId"], "reasoning");
+    let taken = protocol.on_message(&config_reply(sent_id(&step), "gpt-x", Some(("reasoning", "high"))));
+    assert_eq!(taken.events.len(), 1);
+
+    // An effort Cursor already runs needs no request.
+    let mut protocol = started(PermissionMode::AcceptEdits, "agent");
+    let step = protocol.set_choice(choice(Some("gpt-x"), Some("high"))).unwrap();
+    let taken = protocol.on_message(&config_reply(sent_id(&step), "gpt-x", Some(("reasoning", "high"))));
+    assert!(taken.send.is_empty());
+    assert_eq!(
+        taken.events,
+        vec![SessionEvent::ChoiceChanged { model: Some("gpt-x".into()), effort: Some("high".into()), next_turn: false }]
+    );
+}
+
+#[test]
+fn thinking_models_take_their_on_or_off_setting() {
+    let mut protocol = started(PermissionMode::AcceptEdits, "agent");
+    let step = protocol.set_choice(choice(Some("claude-opus-4-8"), Some("false"))).unwrap();
+    let effort = protocol.on_message(&config_reply(sent_id(&step), "claude-opus-4-8", Some(("thinking", "true"))));
+    assert_eq!(effort.send[0]["params"]["configId"], "thinking");
+    assert_eq!(effort.send[0]["params"]["value"], "false");
+}
+
+#[test]
+fn a_model_with_no_effort_setting_clears_the_effort() {
+    let mut protocol = started(PermissionMode::AcceptEdits, "agent");
+    let step = protocol.set_choice(choice(Some("composer-2.5"), Some("high"))).unwrap();
+    let taken = protocol.on_message(&config_reply(sent_id(&step), "composer-2.5", None));
+    assert!(taken.send.is_empty(), "no effort is sent");
+    assert_eq!(
+        taken.events,
+        vec![SessionEvent::ChoiceChanged { model: Some("composer-2.5".into()), effort: None, next_turn: false }]
+    );
+}
+
+#[test]
+fn refused_model_and_effort_changes_show_an_error() {
+    let mut protocol = started(PermissionMode::AcceptEdits, "agent");
+    let step = protocol.set_choice(choice(Some("gpt-x"), Some("low"))).unwrap();
+    let refused = protocol.on_message(&json!({ "id": sent_id(&step), "error": { "code": -32602, "message": "Invalid model value" } }));
+    assert!(matches!(&refused.events[..], [SessionEvent::Error { message }] if message.contains("refused the model")));
+    assert!(refused.send.is_empty());
+
+    // The model is taken, the effort refused: the model runs at its own effort.
+    let step = protocol.set_choice(choice(Some("gpt-x"), Some("low"))).unwrap();
+    let effort = protocol.on_message(&config_reply(sent_id(&step), "gpt-x", Some(("reasoning", "high"))));
+    let refused = protocol.on_message(&json!({ "id": sent_id(&effort), "error": { "code": -32602, "message": "no" } }));
+    assert!(matches!(&refused.events[0], SessionEvent::Error { message } if message.contains("refused the effort")));
+    assert_eq!(refused.events[1], SessionEvent::ChoiceChanged { model: Some("gpt-x".into()), effort: None, next_turn: false });
+
+    // Only the effort changed and was refused: the choice stays.
+    let step = protocol.set_choice(choice(Some("gpt-x"), Some("low"))).unwrap();
+    let refused = protocol.on_message(&json!({ "id": sent_id(&step), "error": { "code": -32602, "message": "no" } }));
+    assert_eq!(refused.events.len(), 1);
+}
+
+#[test]
+fn the_start_sets_the_effort_from_the_session_settings() {
+    let mut protocol = CursorProtocol::new(CursorStart { choice: choice(None, Some("low")), ..start(PermissionMode::AcceptEdits) });
+    protocol.start();
+    protocol.on_message(&json!({ "id": 1, "result": { "protocolVersion": 1 } }));
+    let ready = protocol.on_message(&json!({ "id": 2, "result": { "sessionId": "s", "modes": { "currentModeId": "agent" },
+        "models": { "currentModelId": "claude-sonnet-5-5" },
+        "configOptions": [
+            { "id": "model", "category": "model", "currentValue": "claude-sonnet-5-5" },
+            { "id": "reasoning_effort", "category": "thought_level", "currentValue": "high", "options": [{ "value": "low" }] } ] } }));
+    assert_eq!(ready.events[0], SessionEvent::Started { agent_session_id: "s".into(), model: Some("claude-sonnet-5-5".into()) });
+    assert_eq!(ready.send[0]["params"], json!({ "sessionId": "s", "configId": "reasoning_effort", "value": "low" }));
+}
+
+#[test]
+fn a_choice_before_the_session_exists_keeps_its_effort() {
+    let mut protocol = CursorProtocol::new(start(PermissionMode::AcceptEdits));
+    let step = protocol.set_choice(choice(Some("gpt-x[a=b]"), Some("high"))).unwrap();
+    assert_eq!(step.events, vec![SessionEvent::ChoiceChanged { model: Some("gpt-x".into()), effort: Some("high".into()), next_turn: false }]);
+}
+
+#[test]
+fn the_recorded_settings_replies_drive_a_model_and_effort_change() {
+    let lines: Vec<Value> =
+        include_str!("fixtures/cursor_config_options.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let mut protocol = CursorProtocol::new(start(PermissionMode::AcceptEdits));
+    protocol.start();
+    protocol.on_message(&lines[0]);
+    let ready = protocol.on_message(&lines[1]);
+    assert_eq!(ready.events[0], SessionEvent::Started { agent_session_id: "s-config".into(), model: Some("claude-sonnet-5-5".into()) });
+    let step = protocol.set_choice(choice(Some("gpt-6.2-sol"), Some("low"))).unwrap();
+    assert_eq!(sent_id(&step), 3);
+    let effort = protocol.on_message(&lines[2]);
+    assert_eq!(effort.send[0]["params"], json!({ "sessionId": "s-config", "configId": "reasoning", "value": "low" }));
+    let taken = protocol.on_message(&lines[3]);
+    assert_eq!(
+        taken.events,
+        vec![SessionEvent::ChoiceChanged { model: Some("gpt-6.2-sol".into()), effort: Some("low".into()), next_turn: false }]
+    );
+    // Composer has no effort setting.
+    let step = protocol.set_choice(choice(Some("composer-2.5"), Some("low"))).unwrap();
+    assert_eq!(sent_id(&step), 5);
+    let taken = protocol.on_message(&lines[4]);
+    assert_eq!(taken.events, vec![SessionEvent::ChoiceChanged { model: Some("composer-2.5".into()), effort: None, next_turn: false }]);
 }
 
 #[test]

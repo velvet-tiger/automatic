@@ -386,6 +386,33 @@ async fn codex_lists_its_models() {
     assert!(models.iter().any(|m| !m.efforts.is_empty()));
 }
 
+/// Listing models uses no plan quota: Claude Code answers `initialize`
+/// without running a model.
+#[tokio::test]
+#[ignore = "runs the real Claude Code CLI"]
+async fn claude_lists_its_models() {
+    let (program, _) = super::setup::ready_program(AgentKind::Claude, None).expect("Claude Code is installed and signed in");
+    let models = super::model_list::read_claude_models(program, Vec::new()).await.expect("Claude Code lists its models");
+    eprintln!("{:#?}", models);
+    assert!(models.iter().any(|m| m.id == "opus"));
+    assert_eq!(models.iter().filter(|m| m.is_default).count(), 1, "one model is the default");
+    assert!(models.iter().all(|m| m.group.is_some()));
+}
+
+/// Listing models uses no plan quota. Cursor rewrites
+/// `~/.cursor/cli-config.json` and `~/.cursor/acp-config.json` whenever ACP
+/// starts: back both up before running this, and restore them afterwards.
+#[tokio::test]
+#[ignore = "runs the real Cursor CLI, which rewrites its own config files"]
+async fn cursor_lists_its_models() {
+    let (program, _) = super::setup::ready_program(AgentKind::Cursor, None).expect("Cursor is installed and signed in");
+    let models = super::model_list::read_cursor_models(program).await.expect("Cursor lists its models");
+    eprintln!("{:#?}", models);
+    assert!(models.iter().any(|m| m.id == "default"));
+    assert!(models.iter().all(|m| !m.id.contains('[')), "bare names only");
+    assert!(models.iter().any(|m| !m.efforts.is_empty()), "the parameterized picker lists efforts");
+}
+
 /// Reading the account uses no plan quota.
 #[tokio::test]
 #[ignore = "runs the real Codex CLI"]

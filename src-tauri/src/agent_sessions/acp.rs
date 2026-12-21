@@ -60,6 +60,23 @@ pub fn initialize_params() -> Value {
     })
 }
 
+/// Cursor's method that lists every model with its settings. It needs no
+/// session. The name has no leading underscore: `_cursor/...` is "method
+/// not found" (checked with 2026.10.22).
+pub const CURSOR_LIST_MODELS: &str = "cursor/list_available_models";
+
+/// [`initialize_params`] for Cursor, which also asks for its
+/// "parameterized" model picker. With it, Cursor's model setting takes the
+/// bare model name and each model parameter, the effort included, is a
+/// setting of its own. Without it, Cursor offers one fixed variant per
+/// model and refuses any other effort. Other ACP agents get the plain
+/// parameters.
+pub fn cursor_initialize_params() -> Value {
+    let mut params = initialize_params();
+    params["clientCapabilities"]["_meta"] = json!({ "parameterizedModelPicker": true });
+    params
+}
+
 /// The `prompt` of a `session/prompt`. `instructions`, when given, goes as
 /// a text block of its own ahead of the user's text: ACP has no system
 /// prompt. The user's text lists every attached file's copy, and each
@@ -419,6 +436,13 @@ mod tests {
         );
         assert_eq!(prompt_blocks(None, "hi", &[]), json!([{ "type": "text", "text": "hi" }]));
         assert_eq!(prompt_blocks(Some(" "), "hi", &[]), json!([{ "type": "text", "text": "hi" }]));
+    }
+
+    #[test]
+    fn only_cursors_initialize_asks_for_the_parameterized_model_picker() {
+        assert_eq!(cursor_initialize_params()["clientCapabilities"]["_meta"], json!({ "parameterizedModelPicker": true }));
+        assert_eq!(cursor_initialize_params()["clientCapabilities"]["terminal"], json!(false));
+        assert!(initialize_params()["clientCapabilities"].get("_meta").is_none());
     }
 
     #[test]
