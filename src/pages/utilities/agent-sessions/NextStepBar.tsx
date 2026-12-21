@@ -19,6 +19,7 @@ import { keepNextStep, keptNextStep, startNextStepRead } from "./nextStepCache";
 import { GitChip } from "./NoticeLine";
 import { useOptionalRail } from "./rail/RailContext";
 import { SessionCommitBox, SessionGitResult, SessionMergePanel } from "./git/SessionGitPanels";
+import { withNote } from "./git/sessionGitLogic";
 
 /**
  * The session's next step, read from git each time `enabled` turns on,
@@ -263,9 +264,9 @@ export default function NextStepBar({
     }
     onRun(action);
   };
-  const ask = (action: NextStepGit) => () => {
+  const ask = (action: NextStepGit) => (note: string | null = null) => {
     setOpened(null);
-    onRun(action.ask);
+    onRun({ ...action.ask, message: withNote(action.ask.message, note) });
   };
 
   const tone = TONE_STYLE[summary.tone];

@@ -41,6 +41,13 @@ export interface SessionGit {
    * cannot take a message, or before the session's changes are read.
    */
   askCommit: (() => void) | null;
+  /**
+   * Ask the agent to merge the session's branch into the main branch,
+   * with `note` added when the merge preview knows something the agent
+   * should hear. Null while the agent cannot take a message, or before
+   * the session's changes are read.
+   */
+  askMerge: ((note: string | null) => void) | null;
 }
 
 /**
@@ -76,6 +83,7 @@ export function SessionGitProvider({
   mainBranch = null,
   openGitArea,
   askCommit = null,
+  askMerge = null,
   onChanged,
   children,
 }: {
@@ -91,6 +99,8 @@ export function SessionGitProvider({
   openGitArea?: () => void;
   /** See {@link SessionGit.askCommit}. */
   askCommit?: (() => void) | null;
+  /** See {@link SessionGit.askMerge}. */
+  askMerge?: ((note: string | null) => void) | null;
   onChanged: () => void;
   children: ReactNode;
 }) {
@@ -123,9 +133,9 @@ export function SessionGitProvider({
   const value = useMemo<SessionGit | null>(
     () =>
       enabled
-        ? { projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, claim, openGitArea: openGitArea ?? null, askCommit }
+        ? { projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, claim, openGitArea: openGitArea ?? null, askCommit, askMerge }
         : null,
-    [enabled, projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, openGitArea, askCommit],
+    [enabled, projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, openGitArea, askCommit, askMerge],
   );
 
   return (

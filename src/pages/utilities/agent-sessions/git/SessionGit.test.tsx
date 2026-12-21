@@ -284,6 +284,7 @@ describe("Next Step bar with the Git plugin on", () => {
     fireEvent.click(within(box).getByRole("button", { name: "Ask the agent instead" }));
     expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Commit this session's changes in the worktree"), []);
     expect(onSend).toHaveBeenCalledWith(expect.stringContaining('`"notes.txt"`'), []);
+    expect(onSend).not.toHaveBeenCalledWith(expect.stringContaining("[object"), []);
     expect(screen.queryByRole("region", { name: "Commit this session's changes" })).toBeNull();
   });
 
@@ -381,9 +382,26 @@ describe("Next Step bar with the Git plugin on", () => {
     expect(await within(panel).findByRole("alert")).toHaveTextContent(reason);
     expect(within(panel).getByRole("list", { name: "Predicted conflicts" })).toHaveTextContent("src/lib.rs");
     expect(within(panel).getByRole("button", { name: "Merge into main" })).toBeDisabled();
-    fireEvent.click(within(panel).getByRole("button", { name: "Ask the agent instead" }));
+    const ask = within(panel).getByRole("button", { name: "Ask the agent instead" });
+    expect(ask.className, "a refused merge offers the agent as a full button").toContain("border");
+    fireEvent.click(ask);
     expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Merge session/s1 into main"), []);
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining(`Automatic could not merge it: ${reason}`), []);
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Git predicts conflicts in src/lib.rs."), []);
     expect(calls("git_session_merge")).toEqual([]);
+  });
+
+  it("keeps Ask the agent instead a small link, with the plain message, when the merge can run", async () => {
+    await backend(true, { agent_session_next_step: unmerged, git_session_merge_preview: mergePreview() });
+    const onSend = vi.fn(() => Promise.resolve(true));
+    renderPanel(onSend);
+    fireEvent.click(await screen.findByRole("button", { name: "Merge to main" }));
+    const panel = await screen.findByRole("region", { name: "Merge to main" });
+    await within(panel).findByText(/1 commit from session\/s1 come into main/);
+    const ask = within(panel).getByRole("button", { name: "Ask the agent instead" });
+    expect(ask.className).toContain("underline");
+    fireEvent.click(ask);
+    expect(onSend).toHaveBeenCalledWith(`Merge session/s1 into main and run the project's checks on main. Then delete the worktree ${WORKTREE} and the branch session/s1.`, []);
   });
 
   it("keeps sending messages for a worktree the agent made itself", async () => {
@@ -658,6 +676,46 @@ describe("git cards in the chat", () => {
     fireEvent.click(commit);
     expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Commit this session's changes in the worktree"), []);
     expect(onSend).toHaveBeenCalledWith(expect.stringContaining('`"notes.txt"`'), []);
+    expect(within(card).queryByRole("region", { name: "Commit this session's changes" })).toBeNull();
+  });
+
+  it("offers Ask the agent instead on a merge card whose merge is refused, with the reason and the conflicts", async () => {
+    const reason = `${DIRECTORY} has changes that are not committed, so main cannot take the merge.`;
+    await backend(true, {
+      agent_session_next_step: unmerged,
+      git_status: sessionStatus({ staged: [], unstaged: [], untracked: [] }),
+      git_session_merge_preview: mergePreview({ blocked: reason, conflicts: ["src/a.ts", "src/b.ts"], fastForward: false }),
+    });
+    const onSend = vi.fn(() => Promise.resolve(true));
+    renderPanel(onSend, undefined, replying("Merge it.\n\n```automatic-git\nmerge\n```"));
+    const card = await screen.findByRole("group", { name: "Git: Merge this branch into the main branch" });
+    // On once the preview and the last next step are read, though the merge itself is refused.
+    const open = await within(card).findByRole("button", { name: "Merge into main…" });
+    await waitFor(() => expect(open).toBeEnabled());
+    fireEvent.click(open);
+    const panel = await within(card).findByRole("region", { name: "Merge to main" });
+    expect(await within(panel).findByRole("alert")).toHaveTextContent(reason);
+    fireEvent.click(within(panel).getByRole("button", { name: "Ask the agent instead" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    const message = (onSend.mock.calls[0] as unknown as [string])[0];
+    expect(message).toContain("Merge session/s1 into main and run the project's checks on main.");
+    expect(message).toContain(`Automatic could not merge it: ${reason}`);
+    expect(message).toContain("Git predicts conflicts in src/a.ts, src/b.ts.");
+    expect(within(card).queryByRole("region", { name: "Merge to main" })).toBeNull();
+    expect(calls("git_session_merge")).toEqual([]);
+  });
+
+  it("offers Ask the agent instead in a card's commit box", async () => {
+    await backend(true);
+    const onSend = vi.fn(() => Promise.resolve(true));
+    renderPanel(onSend, undefined, replying("Ready to commit.\n\n```automatic-git\ncommit\n```"));
+    const card = await screen.findByRole("group", { name: "Git: Commit the session's changes" });
+    const manual = within(card).getByRole("button", { name: "Commit manually…" });
+    await waitFor(() => expect(manual).toBeEnabled());
+    fireEvent.click(manual);
+    const box = await within(card).findByRole("region", { name: "Commit this session's changes" });
+    fireEvent.click(within(box).getByRole("button", { name: "Ask the agent instead" }));
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Commit this session's changes in the worktree"), []);
     expect(within(card).queryByRole("region", { name: "Commit this session's changes" })).toBeNull();
   });
 

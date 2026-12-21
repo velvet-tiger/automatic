@@ -279,12 +279,7 @@ function deleteWorktreeMessage(step: NextStep, branch: string, reason: string): 
  */
 function mergeAction(step: NextStep, branch: string, main: string): NextStepSend {
   const cleanUp = step.inWorktree ? ` Then delete the worktree ${step.folder} and the branch ${branch}.` : "";
-  const merge: NextStepSend = {
-    id: "merge",
-    label: "Merge",
-    kind: "send",
-    message: `Merge ${branch} into ${main} and run the project's checks on ${main}.${cleanUp}`,
-  };
+  const merge = mergeRequest(step);
   const squash: NextStepSend = {
     id: "squash",
     label: "Squash and merge",
@@ -297,6 +292,22 @@ function mergeAction(step: NextStep, branch: string, main: string): NextStepSend
         : ""),
   };
   return { ...merge, label: `Merge to ${main}`, choices: [merge, squash] };
+}
+
+/**
+ * The plain "Merge" request to the agent for `step`'s branch, with a merge
+ * commit. The Next Step bar, the rail and the chat's git cards all send it.
+ */
+export function mergeRequest(step: NextStep): NextStepSend {
+  const branch = step.branch ?? "the current branch";
+  const main = step.mainBranch ?? "main";
+  const cleanUp = step.inWorktree ? ` Then delete the worktree ${step.folder} and the branch ${branch}.` : "";
+  return {
+    id: "merge",
+    label: "Merge",
+    kind: "send",
+    message: `Merge ${branch} into ${main} and run the project's checks on ${main}.${cleanUp}`,
+  };
 }
 
 /** The opening of every commit message: commit the session's own files, after the checks. */
