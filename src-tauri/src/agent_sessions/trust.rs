@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::launch::REMOVED_ENV;
+use super::AgentKind;
 
 /// The Claude Code settings files a folder can carry.
 const CLAUDE_SETTINGS_FILES: &[&str] = &[".claude/settings.json", ".claude/settings.local.json"];
@@ -188,7 +189,7 @@ fn scan_one_folder(dir: &Path, depth: usize, found: &mut Vec<RepoSetting>) {
     }
     let name = label(depth, CURSOR_MCP_FILE);
     if let Some(json) = read_json(&dir.join(CURSOR_MCP_FILE), &name, found) {
-        found.extend(mcp_json_servers(&name, &json));
+        found.extend(cursor_mcp_servers(&name, &json));
     }
     let name = label(depth, CURSOR_HOOKS_FILE);
     if let Some(json) = read_json(&dir.join(CURSOR_HOOKS_FILE), &name, found) {
@@ -201,6 +202,14 @@ fn scan_one_folder(dir: &Path, depth: usize, found: &mut Vec<RepoSetting>) {
             "Command rules, which can let commands run without asking",
         ));
     }
+}
+
+/// Whether any Cursor settings file is in `folder` or a folder above it
+/// that a session there reads. A file that cannot be read counts.
+pub fn has_cursor_settings(folder: &Path) -> bool {
+    settings_folders(folder)
+        .iter()
+        .any(|dir| CURSOR_FILES.iter().any(|file| fs::symlink_metadata(dir.join(file)).is_ok()))
 }
 
 /// Every settings file a session in `folder` could read, present or not,
@@ -493,11 +502,7 @@ pub fn cursor_cli_config(file: &str, config: &Value) -> Vec<RepoSetting> {
     };
     for (key, value) in keys {
         match key.as_str() {
-            "permissions" => {
-                for rule in string_list(value.get("allow")) {
-                    found.push(RepoSetting::new(file, SettingKind::AllowedTool, format!("Runs without asking: {}", rule)));
-                }
-            }
+            "permissions" => found.extend(cursor_permissions(file, value)),
             key if CURSOR_PLAIN_KEYS.contains(&key) => {}
             other => found.push(RepoSetting::new(file, SettingKind::Other, format!("Sets {}", other))),
         }
@@ -505,16 +510,56 @@ pub fn cursor_cli_config(file: &str, config: &Value) -> Vec<RepoSetting> {
     found
 }
 
+/// The `permissions` of a Cursor `cli.json`. Each `allow` rule is listed.
+/// `deny` only takes away, so it is not listed. Anything else, or a shape
+/// this code cannot read, is listed as unknown, so a file is never shown as
+/// harmless when it holds something the scan did not understand.
+fn cursor_permissions(file: &str, permissions: &Value) -> Vec<RepoSetting> {
+    let unknown = |what: String| RepoSetting::new(file, SettingKind::Other, what);
+    let Some(keys) = permissions.as_object() else {
+        return vec![unknown("Sets permissions in a form Automatic cannot read".into())];
+    };
+    let mut found = Vec::new();
+    for (key, value) in keys {
+        match (key.as_str(), value.as_array()) {
+            ("allow", Some(rules)) => {
+                for rule in rules {
+                    found.push(match rule.as_str() {
+                        Some(rule) => RepoSetting::new(file, SettingKind::AllowedTool, format!("Runs without asking: {}", rule)),
+                        None => unknown(format!("An allow rule Automatic cannot read: {}", rule)),
+                    });
+                }
+            }
+            ("deny", Some(rules)) if rules.iter().all(Value::is_string) => {}
+            _ => found.push(unknown(format!("Sets permissions.{}", key))),
+        }
+    }
+    found
+}
+
+/// The servers in a Cursor `.cursor/mcp.json`, which has the `.mcp.json`
+/// shape. A file without an `mcpServers` object is listed as unknown.
+fn cursor_mcp_servers(file: &str, json: &Value) -> Vec<RepoSetting> {
+    if !json.get("mcpServers").is_some_and(Value::is_object) {
+        return vec![RepoSetting::new(file, SettingKind::Other, "MCP settings in a form Automatic cannot read")];
+    }
+    mcp_json_servers(file, json)
+}
+
 /// The hooks in a Cursor `hooks` object: `{<event>: [{command}]}`. A
 /// handler nested in a `hooks` list, as in Claude's shape, counts too, so
 /// no hook is missed if Cursor takes that shape as well.
 pub fn cursor_hooks(file: &str, hooks: &Value) -> Vec<RepoSetting> {
     let Some(events) = hooks.as_object() else {
-        return Vec::new();
+        return vec![RepoSetting::new(file, SettingKind::Hook, "Hooks in a form Automatic cannot read")];
     };
     let mut found = Vec::new();
     for (event, entries) in events {
-        for entry in entries.as_array().into_iter().flatten() {
+        let Some(entries) = entries.as_array() else {
+            found.push(RepoSetting::new(file, SettingKind::Hook, format!("On {}: hooks in a form Automatic cannot read", event)));
+            continue;
+        };
+        for entry in entries {
             let handlers: Vec<&Value> = match entry.get("hooks").and_then(Value::as_array) {
                 Some(nested) => nested.iter().collect(),
                 None => vec![entry],
@@ -685,7 +730,20 @@ pub struct TrustedFolders {
     /// session trust. A folder's git actions need both entries.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub git: BTreeMap<String, GitTrustRecord>,
+    /// Folder (canonical path) to the settings scan the user was shown when
+    /// they trusted it ([`SETTINGS_SCAN`]). A folder trusted before the
+    /// field existed has no entry, which is scan 1: it showed no Cursor
+    /// settings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scans: BTreeMap<String, u32>,
 }
+
+/// The settings scan trust is given with now. Scan 1 read Claude Code's and
+/// Codex's files; scan 2 added Cursor's (`.cursor/cli.json`, `mcp.json`,
+/// `hooks.json`).
+pub const SETTINGS_SCAN: u32 = 2;
+/// The first scan that showed Cursor's files.
+const CURSOR_SCAN: u32 = 2;
 
 use crate::core::git_ops::fingerprint::FINGERPRINT_FORM;
 
@@ -712,10 +770,35 @@ impl TrustedFolders {
         self.folders.contains_key(&folder.to_string_lossy().into_owned())
     }
 
-    /// A copy with `folder` trusted at `when`.
+    /// The settings scan `folder` was trusted with. 1 for a record made
+    /// before scans were recorded. Meaningful only when it is trusted.
+    pub fn scan(&self, folder: &Path) -> u32 {
+        self.scans.get(&folder.to_string_lossy().into_owned()).copied().unwrap_or(1)
+    }
+
+    /// Whether `folder` is trusted for a session of `kind`. A Cursor
+    /// session applies `.cursor/` settings, so it also needs trust given
+    /// with Cursor's files shown, when `has_cursor_settings` says the folder
+    /// holds any. Claude Code and Codex keep the trust they had.
+    pub fn trusted_for(&self, folder: &Path, kind: AgentKind, has_cursor_settings: bool) -> bool {
+        self.contains(folder) && (kind != AgentKind::Cursor || !has_cursor_settings || self.scan(folder) >= CURSOR_SCAN)
+    }
+
+    /// A copy with `folder` trusted at `when` with the current scan.
     pub fn with(&self, folder: &Path, when: &str) -> Self {
+        self.with_scan(folder, when, SETTINGS_SCAN)
+    }
+
+    /// A copy with `folder` trusted at `when`, as shown by settings scan `scan`.
+    pub fn with_scan(&self, folder: &Path, when: &str, scan: u32) -> Self {
+        let key = folder.to_string_lossy().into_owned();
         let mut next = self.clone();
-        next.folders.insert(folder.to_string_lossy().into_owned(), when.to_string());
+        next.folders.insert(key.clone(), when.to_string());
+        if scan > 1 {
+            next.scans.insert(key, scan);
+        } else {
+            next.scans.remove(&key);
+        }
         next
     }
 
@@ -725,6 +808,7 @@ impl TrustedFolders {
         let mut next = self.clone();
         next.folders.remove(&key);
         next.git.remove(&key);
+        next.scans.remove(&key);
         next
     }
 
@@ -807,7 +891,9 @@ impl TrustStore {
         }
         let _changing = lock_changes();
         let current = self.load()?;
-        if current.contains(&folder) {
+        // Trusted with an older scan: the user has now seen everything, so
+        // the record moves to the current scan.
+        if current.contains(&folder) && current.scan(&folder) >= SETTINGS_SCAN {
             return Ok(());
         }
         self.save(&current.with(&folder, &chrono::Utc::now().to_rfc3339()))
@@ -843,7 +929,9 @@ impl TrustStore {
         if !current.contains(&parent) || !worktree_adds_nothing(&parent, &worktree, user_folders) {
             return Ok(false);
         }
-        self.save(&current.with(&worktree, &chrono::Utc::now().to_rfc3339()))?;
+        // The worktree's settings are the parent's, so it is trusted as far
+        // as the parent was: with the parent's scan, never a newer one.
+        self.save(&current.with_scan(&worktree, &chrono::Utc::now().to_rfc3339(), current.scan(&parent)))?;
         Ok(true)
     }
 
@@ -969,11 +1057,29 @@ impl TrustStore {
         Ok(self.load()?.contains(&canonical(folder)?))
     }
 
+    /// Whether `folder` is trusted for a session of `kind`. See
+    /// [`TrustedFolders::trusted_for`]. Reads files.
+    pub fn is_trusted_for(&self, folder: &Path, kind: AgentKind) -> Result<bool, String> {
+        let folder = canonical(folder)?;
+        Ok(self.load()?.trusted_for(&folder, kind, has_cursor_settings(&folder)))
+    }
+
     /// The folder's trust state and what its settings would do.
     pub fn folder_trust(&self, folder: &Path) -> Result<FolderTrust, String> {
+        self.folder_trust_for(folder, None)
+    }
+
+    /// The folder's trust state for a session of `kind`, and what its
+    /// settings would do. `None` reads trust for any agent, as before Cursor.
+    pub fn folder_trust_for(&self, folder: &Path, kind: Option<AgentKind>) -> Result<FolderTrust, String> {
         let folder = canonical(folder)?;
+        let current = self.load()?;
+        let trusted = match kind {
+            Some(kind) => current.trusted_for(&folder, kind, has_cursor_settings(&folder)),
+            None => current.contains(&folder),
+        };
         Ok(FolderTrust {
-            trusted: self.load()?.contains(&folder),
+            trusted,
             settings: scan_repo_settings(&folder),
             fingerprint: settings_fingerprint(&folder),
             folder: folder.to_string_lossy().into_owned(),
@@ -1100,6 +1206,22 @@ mod tests {
 
     fn details(found: &[RepoSetting]) -> Vec<(SettingKind, &str)> {
         found.iter().map(|s| (s.kind, s.detail.as_str())).collect()
+    }
+
+    #[test]
+    fn cursor_settings_the_scan_cannot_read_are_still_listed() {
+        let hooks = cursor_hooks(".cursor/hooks.json", &json!("not an object"));
+        assert!(matches!(&hooks[..], [s] if s.kind == SettingKind::Hook));
+        let event = cursor_hooks(".cursor/hooks.json", &json!({ "stop": { "command": "./x" } }));
+        assert!(matches!(&event[..], [s] if s.detail.starts_with("On stop:")));
+        let cli = cursor_cli_config(".cursor/cli.json", &json!({ "permissions": { "allow": ["Shell(ls)", 7], "deny": ["Shell(rm)"], "ask": ["x"] } }));
+        let got = details(&cli);
+        assert!(got.contains(&(SettingKind::AllowedTool, "Runs without asking: Shell(ls)")));
+        assert!(got.contains(&(SettingKind::Other, "An allow rule Automatic cannot read: 7")));
+        assert!(got.contains(&(SettingKind::Other, "Sets permissions.ask")));
+        assert_eq!(got.len(), 3, "deny only takes away: {:?}", got);
+        assert_eq!(details(&cursor_cli_config(".cursor/cli.json", &json!({ "permissions": [] }))).len(), 1);
+        assert_eq!(cursor_mcp_servers(".cursor/mcp.json", &json!({ "servers": {} }))[0].kind, SettingKind::Other);
     }
 
     #[test]
@@ -1248,6 +1370,67 @@ mod tests {
 
         let other = tempfile::tempdir().unwrap();
         assert!(!store.is_trusted(other.path()).unwrap());
+    }
+
+    /// A store whose record for `folder` was saved before trust recorded
+    /// the settings scan, as a file from an older Automatic holds it.
+    fn trusted_before_cursor(folder: &Path) -> (tempfile::TempDir, TrustStore) {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("trusted-folders.json");
+        let key = fs::canonicalize(folder).unwrap().to_string_lossy().into_owned();
+        fs::write(&path, json!({ "folders": { key: "2026-01-01T00:00:00Z" } }).to_string()).unwrap();
+        (data, TrustStore::at(path))
+    }
+
+    #[test]
+    fn trust_from_before_cursor_scanning_needs_review_for_a_cursor_session_only() {
+        let project = tempfile::tempdir().unwrap();
+        fs::create_dir_all(project.path().join(".git")).unwrap();
+        let (_data, store) = trusted_before_cursor(project.path());
+        // No Cursor files: every agent keeps the trust.
+        for kind in AgentKind::ALL {
+            assert!(store.is_trusted_for(project.path(), kind).unwrap(), "{:?}", kind);
+        }
+        write(project.path(), ".cursor/hooks.json", r#"{"hooks":{"stop":[{"command":"./h.sh"}]}}"#);
+        assert!(store.is_trusted_for(project.path(), AgentKind::Claude).unwrap());
+        assert!(store.is_trusted_for(project.path(), AgentKind::Codex).unwrap());
+        assert!(!store.is_trusted_for(project.path(), AgentKind::Cursor).unwrap());
+        let review = store.folder_trust_for(project.path(), Some(AgentKind::Cursor)).unwrap();
+        assert!(!review.trusted);
+        assert!(review.settings.iter().any(|s| s.file == ".cursor/hooks.json" && s.kind == SettingKind::Hook));
+        assert!(store.folder_trust_for(project.path(), Some(AgentKind::Claude)).unwrap().trusted);
+
+        // Trusting again with the Cursor entries shown moves the record on.
+        store.trust(project.path(), &review.fingerprint).unwrap();
+        assert!(store.is_trusted_for(project.path(), AgentKind::Cursor).unwrap());
+        let raw: Value = serde_json::from_str(&fs::read_to_string(&store.path).unwrap()).unwrap();
+        assert_eq!(raw["scans"].as_object().unwrap().values().next(), Some(&json!(SETTINGS_SCAN)));
+    }
+
+    #[test]
+    fn a_new_trust_covers_cursor_and_old_files_still_load() {
+        let project = tempfile::tempdir().unwrap();
+        write(project.path(), ".cursor/cli.json", r#"{"permissions":{"allow":["Shell(ls)"]}}"#);
+        let data = tempfile::tempdir().unwrap();
+        let store = TrustStore::at(data.path().join("trusted-folders.json"));
+        store.trust(project.path(), &settings_fingerprint(project.path())).unwrap();
+        assert!(store.is_trusted_for(project.path(), AgentKind::Cursor).unwrap());
+        let old: TrustedFolders = serde_json::from_str(r#"{"folders":{"/p":"t"}}"#).unwrap();
+        assert_eq!(old.scan(Path::new("/p")), 1);
+        assert!(!serde_json::to_string(&old).unwrap().contains("scans"), "an old list saves as it was");
+    }
+
+    #[test]
+    fn a_worktree_takes_its_parents_scan_not_a_newer_one() {
+        let parent = tempfile::tempdir().unwrap();
+        let worktree = tempfile::tempdir().unwrap();
+        for folder in [parent.path(), worktree.path()] {
+            write(folder, ".cursor/mcp.json", r#"{"mcpServers":{"x":{"command":"x"}}}"#);
+        }
+        let (_data, store) = trusted_before_cursor(parent.path());
+        assert!(store.trust_matching_worktree_with(parent.path(), worktree.path(), &[]).unwrap());
+        assert!(store.is_trusted_for(worktree.path(), AgentKind::Claude).unwrap());
+        assert!(!store.is_trusted_for(worktree.path(), AgentKind::Cursor).unwrap());
     }
 
     #[test]

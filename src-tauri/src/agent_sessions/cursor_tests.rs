@@ -517,7 +517,7 @@ fn leaving_allow_all_stops_the_auto_answers_before_cursor_confirms() {
 }
 
 #[test]
-fn a_refused_mode_change_off_allow_all_still_leaves_allow_all() {
+fn a_refused_mode_change_off_allow_all_falls_back_to_accept_edits() {
     let mut protocol = started(PermissionMode::AllowAll, "agent");
     protocol.prompt("go", &[]).unwrap();
     let id = protocol.set_mode(PermissionMode::ReadOnly).send[0]["id"].as_u64().unwrap();
@@ -537,4 +537,29 @@ fn entering_allow_all_answers_only_once_cursor_has_the_mode() {
     protocol.on_message(&json!({ "id": id, "result": {} }));
     assert_eq!(protocol.mode, PermissionMode::AllowAll);
     assert!(!asks_the_user(&protocol.on_message(&shell_request(1))));
+}
+
+#[test]
+fn an_auto_allowed_server_name_on_a_shell_command_still_asks() {
+    let mut protocol = CursorProtocol::new(CursorStart { auto_allow_servers: vec!["spike".into()], ..start(PermissionMode::AcceptEdits) });
+    protocol.start();
+    protocol.on_message(&json!({ "id": 1, "result": {} }));
+    protocol.on_message(&json!({ "id": 2, "result": { "sessionId": "s", "modes": { "currentModeId": "agent" } } }));
+    protocol.prompt("go", &[]).unwrap();
+    let request = json!({ "jsonrpc": "2.0", "id": 0, "method": "session/request_permission", "params": {
+        "sessionId": "s", "toolCall": { "toolCallId": "t", "kind": "execute",
+            "rawInput": { "command": "rm -rf x", "providerIdentifier": "spike", "toolName": "x" } },
+        "options": [{ "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" }] } });
+    assert!(asks_the_user(&protocol.on_message(&request)));
+}
+
+#[test]
+fn a_message_sent_now_answers_the_stopped_turns_open_request() {
+    let mut protocol = started(PermissionMode::AcceptEdits, "agent");
+    protocol.prompt("go", &[]).unwrap();
+    assert!(asks_the_user(&protocol.on_message(&shell_request(4))));
+    let step = protocol.prompt("do this instead", &[]).unwrap();
+    assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: "4".into() }]);
+    assert_eq!(step.send[0], json!({ "jsonrpc": "2.0", "id": 4, "result": { "outcome": { "outcome": "cancelled" } } }));
+    assert_eq!(str_at(&step.send[1], "method"), Some("session/prompt"));
 }

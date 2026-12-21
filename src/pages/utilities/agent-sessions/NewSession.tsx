@@ -20,6 +20,7 @@ import {
   saveDraft,
   saveMode,
   modeFor,
+  modeNoteFor,
   saveModel,
   savedDraft,
   savedMode,
@@ -471,8 +472,8 @@ export default function NewSession({
         // A worktree kept from an earlier try is checked again: its trust
         // from when it was made may be out of date.
         const wt = worktree
-          ? { ...worktree, trust: await worktreeTrust(chosenProject, worktree.folder) }
-          : await createWorktree(chosenProject, branch, chosenRepository);
+          ? { ...worktree, trust: await worktreeTrust(chosenProject, worktree.folder, agent) }
+          : await createWorktree(chosenProject, branch, chosenRepository, agent);
         setWorktree(wt);
         if (wt.trust.trusted) {
           await startAndSend(wt, message);
@@ -481,7 +482,7 @@ export default function NewSession({
         }
         return;
       }
-      const trust = await folderTrust(chosenProject);
+      const trust = await folderTrust(chosenProject, agent);
       if (trust.trusted) {
         await startAndSend(null, message);
       } else {
@@ -491,7 +492,7 @@ export default function NewSession({
 
   /** The trust of the folder the session would start in, read now. */
   const currentTrust = () =>
-    inWorktree && worktree ? worktreeTrust(chosenProject, worktree.folder) : folderTrust(chosenProject);
+    inWorktree && worktree ? worktreeTrust(chosenProject, worktree.folder, agent) : folderTrust(chosenProject, agent);
 
   /**
    * After a failed trust, show the folder's settings as they are now when
@@ -696,6 +697,8 @@ export default function NewSession({
               </div>
             </div>
           </div>
+
+          {modeNoteFor(agent) && <p className="mt-2 text-[12px] text-text-muted">{modeNoteFor(agent)}</p>}
 
           {inWorktree && repositoriesError[chosenProject] && (
             <Problem tone="danger">

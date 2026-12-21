@@ -1622,6 +1622,15 @@ mod tests {
     }
 
     #[test]
+    fn read_only_is_refused_with_one_error_and_no_change() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
+        let step = protocol.set_mode(PermissionMode::ReadOnly);
+        assert!(step.send.is_empty());
+        assert!(matches!(&step.events[..], [SessionEvent::Error { message }] if message.contains("Read only")));
+        assert_eq!(protocol.mode, PermissionMode::Ask);
+    }
+
+    #[test]
     fn interrupted_turn_ends_as_cancelled() {
         let (_, events, _) = replay(include_str!("fixtures/codex_interrupt.jsonl"), "go");
         assert_eq!(

@@ -317,9 +317,21 @@ export function defaultModeFor(agent: AgentId): PermissionMode {
   return agent === "cursor" ? "acceptEdits" : DEFAULT_MODE;
 }
 
-/** `mode` when `agent` offers it, else that agent's default mode. */
+/**
+ * `mode` when `agent` offers it. Else, when `mode` asks before acting (Ask
+ * or Auto) and the agent cannot (Cursor), the agent's strictest mode, Read
+ * only, so a user who asked to be asked never starts a chat that edits
+ * without asking. Else the agent's default mode.
+ */
 export function modeFor(agent: AgentId, mode: PermissionMode): PermissionMode {
-  return modesFor(agent).includes(mode) ? mode : defaultModeFor(agent);
+  if (modesFor(agent).includes(mode)) return mode;
+  if (agent === "cursor" && (mode === "ask" || mode === "auto")) return "readOnly";
+  return defaultModeFor(agent);
+}
+
+/** What the New session form says about `agent`'s modes, or null for nothing. */
+export function modeNoteFor(agent: AgentId): string | null {
+  return agent === "cursor" ? "Cursor cannot ask before it edits files." : null;
 }
 
 /** The name the GUI shows for each mode. */
@@ -1383,9 +1395,14 @@ export function announcedAgentClis(event: Event): AgentSetup[] | null {
   return event instanceof CustomEvent && Array.isArray(event.detail) ? (event.detail as AgentSetup[]) : null;
 }
 
-/** Whether `project`'s folder is trusted, and what its settings would do. */
-export function folderTrust(project: string): Promise<FolderTrust> {
-  return invoke<FolderTrust>("agent_session_folder_trust", { project });
+/**
+ * Whether `project`'s folder is trusted for a session of `agent` (any agent
+ * when null), and what its settings would do. A folder trusted before
+ * Automatic showed Cursor's settings needs trust again for Cursor when it
+ * holds any.
+ */
+export function folderTrust(project: string, agent: AgentId | null = null): Promise<FolderTrust> {
+  return invoke<FolderTrust>("agent_session_folder_trust", { project, agent });
 }
 
 /** Trust `project`'s folder. Fails if its settings changed since `fingerprint`. */
@@ -1439,13 +1456,14 @@ export function createWorktree(
   project: string,
   branch: string,
   repository: string | null = null,
+  agent: AgentId | null = null,
 ): Promise<SessionWorktree> {
-  return invoke<SessionWorktree>("agent_session_create_worktree", { project, branch, repository });
+  return invoke<SessionWorktree>("agent_session_create_worktree", { project, branch, repository, agent });
 }
 
-/** Whether a worktree of `project` is trusted, and what its settings would do now. */
-export function worktreeTrust(project: string, worktree: string): Promise<FolderTrust> {
-  return invoke<FolderTrust>("agent_session_worktree_trust", { project, worktree });
+/** Whether a worktree of `project` is trusted for `agent` (any when null), and what its settings would do now. */
+export function worktreeTrust(project: string, worktree: string, agent: AgentId | null = null): Promise<FolderTrust> {
+  return invoke<FolderTrust>("agent_session_worktree_trust", { project, worktree, agent });
 }
 
 /** Trust a worktree of `project`. Fails if its settings changed since `fingerprint`. */

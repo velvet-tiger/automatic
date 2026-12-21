@@ -96,6 +96,7 @@ import { PinnedPanels } from "./rail/RailPanel";
 import { SaveMemoryDialog } from "./rail/SaveMemoryDialog";
 import { ASSISTANT_REPLY_ATTR, SelectionMenu } from "./rail/SelectionMenu";
 import { useDictation } from "../../../lib/dictation";
+import { isAgentPrompt } from "./composerSend";
 import { useOptionalTerminal } from "../../../components/terminal/TerminalContext";
 
 /**
@@ -326,7 +327,8 @@ export default function SessionPanel({
     // Attached files alone make a message.
     if (!text && files.length === 0) return;
     setInput("");
-    if (holding) {
+    // Only a prompt waits: a `!` command or `/compact` acts at once.
+    if (holding && isAgentPrompt(text, files.length)) {
       // Held until the turn ends. The files go with it.
       setQueued((current) => queueMessage(current, text, files));
       setAttachments((current) => current.filter((a) => !files.includes(a.path)));

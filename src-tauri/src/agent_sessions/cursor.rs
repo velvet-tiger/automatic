@@ -349,6 +349,20 @@ impl CursorProtocol {
         Step { events, send: Vec::new() }
     }
 
+    /// Answer every open permission request as cancelled, as ACP asks of a
+    /// client that stops a turn, and close each card.
+    fn cancel_open_permissions(&mut self) -> Step {
+        let mut ids: Vec<String> = self.permissions.keys().cloned().collect();
+        ids.sort();
+        let mut step = Step::default();
+        for id in ids {
+            let open = self.permissions.remove(&id).expect("listed above");
+            step.send.push(acp::reply(&open.rpc_id, acp::permission_cancelled()));
+            step.events.push(SessionEvent::PermissionResolved { request_id: id });
+        }
+        step
+    }
+
     /// Whether Automatic answers permission requests for the user. Automatic
     /// itself enforces Allow all, so this takes the stricter of the mode now
     /// and a mode change Cursor has not confirmed: leaving Allow all stops
@@ -386,7 +400,11 @@ impl CursorProtocol {
 
         // Allow all, or a server whose tools run without asking: answer for
         // the user with "allow once", which Cursor does not remember.
-        let auto = self.allows_all() || server.as_ref().is_some_and(|s| self.start.auto_allow_servers.contains(s));
+        // A server's tools run without asking only for an MCP call: a shell
+        // command or file change that names a server never does.
+        let mcp_call = !matches!(kind.as_str(), "execute" | "edit" | "delete" | "move" | "read" | "search" | "fetch");
+        let auto = self.allows_all()
+            || (mcp_call && server.as_ref().is_some_and(|s| self.start.auto_allow_servers.contains(s)));
         let allow_once = options.iter().find(|o| o.allows && o.id == "allow-once").or_else(|| options.iter().find(|o| o.allows && !o.label.contains("always")));
         if let (true, Some(allow), Some(action)) = (auto, allow_once, action) {
             if let Some(id) = &tool_call_id {
@@ -469,9 +487,12 @@ impl AgentProtocol for CursorProtocol {
             self.turn_active = true;
             return Ok(Step::event(SessionEvent::TurnStarted));
         };
-        // A message during a turn stops that turn and starts the next.
+        // A message during a turn stops that turn and starts the next. The
+        // stopped turn's open requests are answered first, as for a cancel.
         let mut step = Step::default();
-        if !self.turn_active {
+        if self.turn_active {
+            step = self.cancel_open_permissions();
+        } else {
             self.turn_active = true;
             step.events.push(SessionEvent::TurnStarted);
         }
@@ -488,15 +509,7 @@ impl AgentProtocol for CursorProtocol {
             self.turn_active = false;
             return Step::event(SessionEvent::TurnEnded { stop: TurnStop::Cancelled, message: None });
         };
-        // ACP: the client answers open permission requests as cancelled.
-        let mut ids: Vec<String> = self.permissions.keys().cloned().collect();
-        ids.sort();
-        let mut step = Step::default();
-        for id in ids {
-            let open = self.permissions.remove(&id).expect("listed above");
-            step.send.push(acp::reply(&open.rpc_id, acp::permission_cancelled()));
-            step.events.push(SessionEvent::PermissionResolved { request_id: id });
-        }
+        let mut step = self.cancel_open_permissions();
         step.send.push(acp::notification("session/cancel", json!({ "sessionId": session_id })));
         step
     }

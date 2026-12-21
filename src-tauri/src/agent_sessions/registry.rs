@@ -61,7 +61,13 @@ pub fn prepare_launch(
     if !project_dir.is_dir() {
         return Err(format!("The project folder '{}' does not exist", project_dir.display()));
     }
-    if !trust.is_trusted(project_dir)? {
+    if !trust.is_trusted_for(project_dir, kind)? {
+        if trust.is_trusted(project_dir)? {
+            return Err(format!(
+                "Review and trust the folder '{}' again before starting a Cursor session there. It holds Cursor settings that Automatic did not show when you trusted it.",
+                project_dir.display()
+            ));
+        }
         return Err(format!(
             "Trust the folder '{}' before starting a session there",
             project_dir.display()
@@ -548,6 +554,22 @@ mod tests {
         let trust = TrustStore::at(data.path().join("trusted-folders.json"));
         let err = prepare_launch(AgentKind::Claude, None, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap_err();
         assert!(err.contains("Trust the folder"), "{}", err);
+    }
+
+    #[test]
+    fn a_cursor_session_needs_trust_given_with_cursor_settings_shown() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join(".git")).unwrap();
+        std::fs::create_dir_all(project.path().join(".cursor")).unwrap();
+        std::fs::write(project.path().join(".cursor/hooks.json"), r#"{"hooks":{}}"#).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("trusted-folders.json");
+        let key = std::fs::canonicalize(project.path()).unwrap().to_string_lossy().into_owned();
+        // A record from before Cursor's files were scanned.
+        std::fs::write(&path, serde_json::json!({ "folders": { key: "2026-01-01T00:00:00Z" } }).to_string()).unwrap();
+        let trust = TrustStore::at(path);
+        let err = prepare_launch(AgentKind::Cursor, None, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::AcceptEdits, &SessionFacts::default()).unwrap_err();
+        assert!(err.contains("trust the folder") && err.contains("again"), "{}", err);
     }
 
     #[tokio::test]

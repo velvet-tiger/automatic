@@ -4,6 +4,7 @@ import {
   defaultModeFor,
   holdsMessage,
   modeFor,
+  modeNoteFor,
   modesFor,
   queueMessage,
   queuedToSend,
@@ -1860,9 +1861,15 @@ describe("Cursor", () => {
       expect(defaultModeFor(agent)).toBe("ask");
     }
     expect(defaultModeFor("cursor")).toBe("acceptEdits");
-    expect(modeFor("cursor", "ask")).toBe("acceptEdits");
+    expect(modeFor("cursor", "ask")).toBe("readOnly");
+    expect(modeFor("cursor", "auto")).toBe("readOnly");
     expect(modeFor("cursor", "plan")).toBe("plan");
     expect(modeFor("claude", "readOnly")).toBe("ask");
+  });
+
+  it("tells the New session form that Cursor cannot ask before edits", () => {
+    expect(modeNoteFor("cursor")).toBe("Cursor cannot ask before it edits files.");
+    expect(modeNoteFor("claude")).toBeNull();
   });
 
   it("holds a message sent mid-turn only for an agent that would stop the turn for it", () => {

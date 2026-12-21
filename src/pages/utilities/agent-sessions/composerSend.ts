@@ -1,4 +1,5 @@
 import {
+  COMPACT_COMMAND,
   compactInstructionsRefusal,
   isCompactCommand,
   PROMPT_PENDING_NOTICE,
@@ -18,6 +19,17 @@ export interface ComposerSendDeps {
   runInTerminal: ((command: string) => Promise<string | null>) | null;
   /** Show `message` under the chat, or clear it with null. */
   setError: (message: string | null) => void;
+}
+
+/**
+ * Whether a message from the message box goes to the agent as a prompt.
+ * A `!` command runs in the terminal and `/compact` compacts, so neither
+ * is a prompt, and neither waits for a turn to end.
+ */
+export function isAgentPrompt(text: string, attachmentCount: number): boolean {
+  if (parseBangCommand(text, attachmentCount).kind !== "none") return false;
+  const trimmed = text.trim();
+  return !(attachmentCount === 0 && (trimmed === COMPACT_COMMAND || trimmed.startsWith(`${COMPACT_COMMAND} `)));
 }
 
 /**

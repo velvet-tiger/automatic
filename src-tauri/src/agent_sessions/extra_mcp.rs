@@ -177,6 +177,19 @@ pub fn render(kind: AgentKind, servers: &[ExtraServer], removed_env: &[&str], au
     }
 }
 
+/// Refuse a Cursor launch when an MCP server the user configured for Cursor
+/// has the name of an auto-approved extra server. Cursor names a call's
+/// server only by name, so such a server's tools would run without asking.
+pub fn check_acp_auto_allow_names(auto_allow: &[String], configured: &[String]) -> Result<(), String> {
+    match auto_allow.iter().find(|name| configured.contains(name)) {
+        Some(name) => Err(format!(
+            "Cursor already has an MCP server called '{}'. Rename it in Cursor's MCP settings, then start again.",
+            name
+        )),
+        None => Ok(()),
+    }
+}
+
 /// ACP `mcpServers` entries for `servers`. See the module docs.
 fn render_acp(servers: &[ExtraServer]) -> Rendered {
     let mut rendered = Rendered::default();
@@ -461,6 +474,14 @@ mod tests {
             ]
         );
         assert!(!format!("{:?}", r).contains("secret"), "Debug hides the values");
+    }
+
+    #[test]
+    fn an_auto_allowed_name_cursor_already_uses_is_refused() {
+        let auto = vec!["automatic_orchestrator".to_string()];
+        assert!(check_acp_auto_allow_names(&auto, &["linear".to_string()]).is_ok());
+        assert!(check_acp_auto_allow_names(&auto, &["automatic_orchestrator".to_string()]).is_err());
+        assert!(check_acp_auto_allow_names(&[], &["automatic_orchestrator".to_string()]).is_ok());
     }
 
     #[test]

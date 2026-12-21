@@ -106,6 +106,14 @@ describe("SessionPanel messages sent mid-turn", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it("runs a ! command at once while a Cursor turn runs", async () => {
+    const onSend = vi.fn(() => Promise.resolve(true));
+    render(panel("cursor", working, onSend));
+    type("!ls");
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("!ls", []));
+    expect(screen.queryByRole("status", { name: "Message waiting" })).toBeNull();
+  });
+
   it("sends a Claude Code message into the running turn", async () => {
     const onSend = vi.fn(() => Promise.resolve(true));
     render(panel("claude", working, onSend));

@@ -2059,6 +2059,14 @@ mod tests {
     }
 
     #[test]
+    fn read_only_is_refused_with_one_error_and_no_request() {
+        let mut claude = ClaudeProtocol::new();
+        let step = claude.set_mode(PermissionMode::ReadOnly);
+        assert!(step.send.is_empty());
+        assert!(matches!(&step.events[..], [SessionEvent::Error { message }] if message.contains("Read only")));
+    }
+
+    #[test]
     fn set_mode_sends_a_request_and_reports_the_confirmed_mode() {
         let mut claude = ClaudeProtocol::new();
         let step = claude.set_mode(PermissionMode::AllowAll);

@@ -131,7 +131,9 @@ impl LaunchSpec {
 
     /// This launch with `servers` added for the agent. See [`extra_mcp`]
     /// for how each CLI gets them. For Claude, `write_config` stores the
-    /// config file, which holds secrets, and returns its path.
+    /// config file, which holds secrets, and returns its path. For Cursor,
+    /// refuses an auto-approved server whose name Cursor's own MCP settings
+    /// already use (see [`cursor_configured_servers`], which reads files).
     pub fn with_extra_servers(
         mut self,
         kind: AgentKind,
@@ -149,6 +151,10 @@ impl LaunchSpec {
         }
         self.args.extend(rendered.args);
         self.extra_env.extend(rendered.env.into_iter().map(|(k, v)| (k, EnvValue(v))));
+        if !rendered.auto_allow_servers.is_empty() {
+            let configured = cursor_configured_servers(&self.cwd, crate::core::home_dir().ok().as_deref());
+            extra_mcp::check_acp_auto_allow_names(&rendered.auto_allow_servers, &configured)?;
+        }
         self.acp_mcp_servers.0.extend(rendered.acp_servers);
         self.auto_allow_servers.extend(rendered.auto_allow_servers);
         Ok(self)
@@ -370,6 +376,26 @@ pub fn read_version(program: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// The MCP server names Cursor itself would load for a session in `cwd`:
+/// those in `.cursor/mcp.json` in `cwd` and the folders above it that a
+/// session reads, and in `<home>/.cursor/mcp.json`. A file that cannot be
+/// read adds no names. Reads files.
+pub fn cursor_configured_servers(cwd: &Path, home: Option<&Path>) -> Vec<String> {
+    let mut files: Vec<PathBuf> = super::trust::settings_folders(cwd).iter().map(|dir| dir.join(".cursor/mcp.json")).collect();
+    files.extend(home.map(|home| home.join(".cursor/mcp.json")));
+    files
+        .iter()
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .flat_map(|json| {
+            json.get("mcpServers")
+                .and_then(serde_json::Value::as_object)
+                .map(|servers| servers.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
 /// A new, empty folder that only the user can open, for a CLI check that
 /// needs a working folder, such as a model list. A CLI loads the agent
 /// config it finds in its working folder and may search the folders above
@@ -456,6 +482,23 @@ mod tests {
     /// Stands in for the rendered session instructions.
     const TEXT: &str = "Automatic's instructions for this session.";
 
+    #[test]
+    fn cursors_own_server_names_come_from_the_folder_and_home() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join(".git")).unwrap();
+        std::fs::create_dir_all(project.path().join(".cursor")).unwrap();
+        std::fs::write(project.path().join(".cursor/mcp.json"), r#"{"mcpServers":{"automatic_orchestrator":{"command":"x"}}}"#).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".cursor")).unwrap();
+        std::fs::write(home.path().join(".cursor/mcp.json"), r#"{"mcpServers":{"linear":{"url":"https://x"}}}"#).unwrap();
+        let names = cursor_configured_servers(project.path(), Some(home.path()));
+        assert_eq!(names, vec!["automatic_orchestrator".to_string(), "linear".to_string()]);
+        let tools = ExtraServer::Http { name: "automatic_orchestrator".into(), url: "http://127.0.0.1:4100/mcp".into(), sse: false, headers: vec![], auto_approve: true };
+        let spec = launch_spec(AgentKind::Cursor, PathBuf::from("/bin/x"), project.path(), None, &ModelChoice::default(), PermissionMode::AcceptEdits, TEXT.into()).unwrap();
+        let err = spec.with_extra_servers(AgentKind::Cursor, &[tools], |_| panic!("no file")).unwrap_err();
+        assert!(err.contains("already has an MCP server called 'automatic_orchestrator'"), "{}", err);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_check_folder_is_new_private_inside_automatics_folder_and_removed() {
@@ -499,6 +542,32 @@ mod tests {
         quick.args(["-c", "echo ready; exit 3"]);
         let output = output_within(quick, Duration::from_secs(10), "the check").unwrap();
         assert_eq!((String::from_utf8_lossy(&output.stdout).as_ref(), output.status.code()), ("ready\n", Some(3)));
+    }
+
+    #[test]
+    fn cursor_runs_cursor_agent_acp_without_its_api_keys_and_from_its_dated_version() {
+        let spec = launch_spec(AgentKind::Cursor, PathBuf::from("/bin/cursor-agent"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::AcceptEdits, TEXT.into()).unwrap();
+        assert_eq!(spec.args, vec!["acp".to_string()]);
+        for key in ["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN", "CURSOR_API_ENDPOINT"] {
+            assert!(spec.removed_env.contains(&key), "{} is removed", key);
+        }
+        assert_eq!(AgentKind::Cursor.binary(), "cursor-agent");
+        let lookup = super::super::setup::choose_program(AgentKind::Cursor, &crate::core::AgentCli::default(), |name| {
+            assert_eq!(name, "cursor-agent", "never the generic `agent`");
+            Some(PathBuf::from("/opt/bin/cursor-agent"))
+        });
+        assert_eq!(lookup, super::super::setup::ProgramChoice::Found { program: PathBuf::from("/opt/bin/cursor-agent"), from_override: false });
+        assert_eq!(check_version(AgentKind::Cursor, "2026.10.22-27dcf5f\n"), Ok((2026, 10, 22)));
+        assert!(check_version(AgentKind::Cursor, "2026.10.21-abc1234").is_err());
+        assert!(launch_spec(AgentKind::Cursor, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).is_err());
+    }
+
+    #[test]
+    fn read_only_is_refused_for_claude_and_codex() {
+        for kind in [AgentKind::Claude, AgentKind::Codex] {
+            let err = launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::ReadOnly, TEXT.into()).unwrap_err();
+            assert!(err.contains("Read only"), "{}", err);
+        }
     }
 
     #[test]

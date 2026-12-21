@@ -209,13 +209,15 @@ pub(crate) fn project_folder(project: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("Project '{}' has no folder set", project))
 }
 
-/// Whether `project`'s folder is trusted, and what its own agent settings
-/// would do in a session.
+/// Whether `project`'s folder is trusted for a session of `agent` (any
+/// agent when `None`), and what its own agent settings would do in a
+/// session.
 #[tauri::command]
-pub async fn agent_session_folder_trust(project: String) -> Result<FolderTrust, String> {
+pub async fn agent_session_folder_trust(project: String, agent: Option<String>) -> Result<FolderTrust, String> {
+    let kind = agent.as_deref().map(AgentKind::parse).transpose()?;
     let folder = project_folder(&project)?;
     let trust = TrustStore::default_location()?;
-    tauri::async_runtime::spawn_blocking(move || trust.folder_trust(&folder))
+    tauri::async_runtime::spawn_blocking(move || trust.folder_trust_for(&folder, kind))
         .await
         .map_err(|e| format!("could not check the folder: {}", e))?
 }
@@ -264,7 +266,9 @@ pub async fn agent_session_create_worktree(
     project: String,
     branch: String,
     repository: Option<String>,
+    agent: Option<String>,
 ) -> Result<SessionWorktree, String> {
+    let kind = agent.as_deref().map(AgentKind::parse).transpose()?;
     let folder = project_folder(&project)?;
     let trust = TrustStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -274,7 +278,7 @@ pub async fn agent_session_create_worktree(
         let created = crate::sync::create_session_worktree(&parsed, repository.as_deref(), &branch)?;
         let worktree = PathBuf::from(&created.folder);
         trust.trust_matching_worktree(&folder, &worktree)?;
-        let trust = trust.folder_trust(&worktree)?;
+        let trust = trust.folder_trust_for(&worktree, kind)?;
         Ok(SessionWorktree { created, trust })
     })
     .await
@@ -324,12 +328,13 @@ pub async fn agent_session_create_review_worktree(
 /// settings would do now. The review screen reads it again when the
 /// settings changed after the worktree was made.
 #[tauri::command]
-pub async fn agent_session_worktree_trust(project: String, worktree: String) -> Result<FolderTrust, String> {
+pub async fn agent_session_worktree_trust(project: String, worktree: String, agent: Option<String>) -> Result<FolderTrust, String> {
+    let kind = agent.as_deref().map(AgentKind::parse).transpose()?;
     let main = project_folder(&project)?;
     let trust = TrustStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
         let folder = worktree_of(&main, Path::new(&worktree))?;
-        trust.folder_trust(&folder)
+        trust.folder_trust_for(&folder, kind)
     })
     .await
     .map_err(|e| format!("could not check the worktree: {}", e))?

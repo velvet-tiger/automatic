@@ -1049,6 +1049,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cursor_run_is_refused_before_any_folder_is_touched() {
+        let _home = crate::core::temp_test_home();
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("orch-1").join("run");
+        let access = control::RunAccess { url: "http://127.0.0.1:4100/mcp".into(), token: "t".into() };
+        let err = run_launch_spec(AgentKind::Cursor, None, &folder, &ModelChoice::default(), PermissionMode::AcceptEdits, &access, &[], "r1")
+            .unwrap_err();
+        assert!(err.contains("Cursor"), "{}", err);
+        assert!(!root.path().join("orch-1").exists(), "nothing was made");
+    }
+
+    #[test]
     fn a_run_gets_only_the_fixed_instructions() {
         use crate::agent_sessions::instructions::SESSION_INSTRUCTIONS;
         assert_eq!(run_instructions(), SESSION_INSTRUCTIONS);

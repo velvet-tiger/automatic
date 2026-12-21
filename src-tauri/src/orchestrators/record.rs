@@ -968,6 +968,10 @@ mod tests {
         assert!(refuse_orchestrator_agent(AgentKind::Cursor).unwrap_err().contains("Cursor"));
         assert!(refuse_orchestrator_agent(AgentKind::Claude).is_ok());
         assert!(refuse_orchestrator_agent(AgentKind::Codex).is_ok());
+        let err = Orchestrator::create(ID, OrchestratorDraft { agent: AgentKind::Cursor, ..draft() }, "t0").unwrap_err();
+        assert!(err.contains("Cursor"), "{}", err);
+        let saved = Orchestrator::create(ID, draft(), "t0").unwrap();
+        assert!(saved.edited(OrchestratorDraft { agent: AgentKind::Cursor, ..draft() }).is_err());
     }
 
     #[test]

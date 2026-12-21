@@ -1544,6 +1544,49 @@ esac
         assert!(confirm_plan(AgentKind::Codex, &work).unwrap_err().contains("was removed"));
     }
 
+    #[test]
+    fn reads_cursor_sign_in_states() {
+        assert_eq!(parse_cursor_status(r#"{"status":"unauthenticated","isAuthenticated":false}"#), Ok(SetupState::SignedOut));
+        assert_eq!(
+            parse_cursor_status(r#"{"status":"authenticated","isAuthenticated":true,"hasAccessToken":true}"#),
+            Ok(SetupState::Ready)
+        );
+        assert_eq!(
+            parse_cursor_status(r#"{"status":"authenticated","isAuthenticated":true,"hasAccessToken":false}"#),
+            Ok(SetupState::ApiKey)
+        );
+        assert!(parse_cursor_status(r#"{"status":"authenticated"}"#).is_err());
+        assert!(parse_cursor_status("Not logged in").is_err());
+    }
+
+    #[test]
+    fn cursor_signs_in_and_out_without_plans() {
+        let program = Some(Path::new("/opt/bin/cursor-agent"));
+        let ready = actions(AgentKind::Cursor, SetupState::Ready, program, None).unwrap();
+        let commands: Vec<&str> = ready.iter().map(|a| a.command.as_str()).collect();
+        assert_eq!(commands, ["'/opt/bin/cursor-agent' update", "'/opt/bin/cursor-agent' login", "'/opt/bin/cursor-agent' logout"]);
+        assert!(actions(AgentKind::Cursor, SetupState::NotInstalled, None, None).unwrap().is_empty());
+        assert!(plan_env(AgentKind::Cursor, Some(&plan(PLAN_ID, "Work", "/h"))).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cursor_is_checked_and_its_account_read_on_its_default_plan_only() {
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let program = test_cli::stub(dir.path(), AgentKind::Cursor);
+        assert_eq!(program.file_name().unwrap(), "cursor-agent");
+        save_cli_location(AgentKind::Cursor, Some(program.to_string_lossy().into_owned())).unwrap();
+        let settings = crate::core::read_settings().unwrap();
+        let checked = check_agent(AgentKind::Cursor, cli_settings(&settings, AgentKind::Cursor), None);
+        assert_eq!((checked.state, checked.version.as_deref()), (SetupState::Ready, Some("2026.12.15")));
+        let account = read_account(AgentKind::Cursor, program.clone(), None).await.unwrap().unwrap();
+        assert_eq!((account.email.as_str(), account.plan.as_deref()), ("default", Some("Pro+")));
+        let work = plan(PLAN_ID, "Work", "/h");
+        assert!(read_account(AgentKind::Cursor, program, Some(work)).await.is_err());
+        assert!(add_plan(AgentKind::Cursor, "Work").unwrap_err().contains("one account only"));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn codex_reads_the_account_of_the_plan_it_is_given() {
