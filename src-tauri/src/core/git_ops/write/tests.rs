@@ -1764,12 +1764,23 @@ fn a_stash_that_conflicts_names_the_files_and_is_kept() {
     commit_file(&root, "a.txt", "committed\n");
     let err = w.stash_pop(&hash).unwrap_err();
     assert!(err.contains("conflicts in:\na.txt"), "{err}");
+    assert!(!err.contains("printed nothing"), "{err}");
     assert_eq!(repo.stashes().unwrap().len(), 1);
     // Uncommitted changes in the way are git's own message, not a conflict.
     git(&root, &["reset", "-q", "--hard"]);
     std::fs::write(root.join("a.txt"), "local\n").unwrap();
     let err = w.stash_apply(&hash).unwrap_err();
     assert!(err.contains("would be overwritten"), "{err}");
+
+    // An untracked file git could not put back is named beside a conflict.
+    std::fs::write(root.join("u.txt"), "stashed\n").unwrap();
+    let hash = w.stash_push(None, true).unwrap();
+    commit_file(&root, "a.txt", "committed again\n");
+    std::fs::write(root.join("u.txt"), "in the way\n").unwrap();
+    let err = w.stash_pop(&hash).unwrap_err();
+    assert!(err.contains("conflicts in:\na.txt"), "{err}");
+    assert!(err.contains("u.txt already exists"), "{err}");
+    assert_eq!(repo.stashes().unwrap().len(), 2, "the stash is kept");
 }
 
 #[test]

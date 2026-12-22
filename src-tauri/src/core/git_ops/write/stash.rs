@@ -9,7 +9,7 @@
 //! so nothing is lost.
 
 use super::undo::Recorded;
-use super::{args, Kind, WriteRepo};
+use super::{args, printed_nothing, Kind, WriteRepo};
 use crate::core::git_ops::operation::ConflictFile;
 use crate::core::git_ops::stash::parse_stashes;
 use crate::core::git_ops::validate::{check_hash, check_stash_message};
@@ -173,7 +173,16 @@ impl WriteRepo<'_> {
             return Err(error);
         }
         match self.repo.conflict_files() {
-            Ok((files, _)) if !files.is_empty() => Err(conflict_message(&files)),
+            Ok((files, _)) if !files.is_empty() => {
+                let conflicts = conflict_message(&files);
+                // git may also say what else went wrong, such as an untracked
+                // file it left in the stash because one is in its place.
+                if error == printed_nothing("stash apply") {
+                    Err(conflicts)
+                } else {
+                    Err(format!("{conflicts}\n\n{error}"))
+                }
+            }
             // The first error says more than a failure to list conflicts.
             _ => Err(error),
         }
