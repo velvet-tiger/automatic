@@ -530,7 +530,7 @@ export default function SessionPanel({
           {renaming ? (
             <SessionTitleInput
               title={session.title}
-              className="max-w-md ui2:min-w-40 ui2:max-w-[50%]"
+              className="max-w-md ui2:min-w-24 ui2:max-w-[50%]"
               onSave={onRename}
               onDone={() => setRenaming(false)}
             />
@@ -538,8 +538,8 @@ export default function SessionPanel({
             <span
               onDoubleClick={() => setRenaming(true)}
               title="Double-click to rename"
-              // The title takes up to half the row and keeps at least 160px. The rail gets the rest, and always has room for its menu button.
-              className="truncate font-medium text-text-base cursor-text ui2:min-w-40 ui2:max-w-[50%]"
+              // The title takes up to half the row and keeps at least 96px. The branch gives up its space first. The rail gets the rest, and always has room for its menu button.
+              className="truncate font-medium text-text-base cursor-text ui2:min-w-24 ui2:max-w-[50%]"
             >
               {session.title ?? "New session"}
             </span>
@@ -903,7 +903,7 @@ function WorktreeLabel({ branch, folder }: { branch: string; folder: string }) {
   const rail = useOptionalRail();
   if (rail?.gitInRail) return null;
   return (
-    <span className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono ui2:min-w-16 ui2:max-w-[30%]" title={`Worktree: ${folder}`}>
+    <span className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono ui2:min-w-3 ui2:max-w-[30%] ui2:shrink-[3] ui2:overflow-hidden" title={`Worktree: ${folder}`}>
       <GitBranch size={11} className="shrink-0" />
       <span className="truncate">{branch}</span>
     </span>

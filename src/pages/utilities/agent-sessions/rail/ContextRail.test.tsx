@@ -559,11 +559,25 @@ describe("ContextRail in UI 2.0", () => {
     });
   });
 
+  it("counts a hidden dev server that failed as a problem", async () => {
+    await withSharedRow({ chip: 100, bare: 20, wide: 40, rail: 44, row: 400 }, async () => {
+      await mockRail({
+        list_dev_server_statuses: [
+          { id: "b", project: "App", name: "Web", package_manager: "npm", script: "dev", subdirectory: "", running: false, exit_code: 1 },
+        ],
+      });
+      renderShared();
+      expect(await screen.findByRole("button", { name: /^\d+ more chips, one has a problem$/ })).toHaveClass("text-danger");
+    });
+  });
+
   it("leaves the menu button plain while no hidden chip needs the user", async () => {
     await withSharedRow({ chip: 100, bare: 20, wide: 40, rail: 44, row: 400 }, async () => {
       await mockRail();
       renderShared();
-      expect(await screen.findByRole("button", { name: /^\d+ more chips$/ })).not.toHaveClass("text-warning", "text-danger");
+      const more = await screen.findByRole("button", { name: /^\d+ more chips$/ });
+      expect(more).not.toHaveClass("text-warning");
+      expect(more).not.toHaveClass("text-danger");
     });
   });
 

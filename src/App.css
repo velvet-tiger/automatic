@@ -64,6 +64,7 @@
   --color-warning-hover: var(--warning-hover);
   --color-warning-text: var(--warning-text);
   --color-success-text: var(--success-text);
+  --color-danger-text: var(--danger-text);
   --color-on-hold: var(--on-hold);
   --color-danger: var(--danger);
   --color-danger-hover: var(--danger-hover);
@@ -152,6 +153,7 @@
      values, because their dot colours are too pale to read. */
   --warning-text: color-mix(in srgb, var(--warning) 75%, var(--text-base));
   --success-text: var(--success);
+  --danger-text: color-mix(in srgb, var(--danger) 65%, var(--text-base));
 
   --success: #22c55e;
   --success-light: #4ade80;

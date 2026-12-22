@@ -7,6 +7,7 @@ import {
   saveHiddenChips,
   savedShowLabels,
   saveShowLabels,
+  serversDot,
   toggleId,
   type RailChipId,
 } from "../../../../lib/contextRail";
@@ -26,7 +27,7 @@ type Open = { id: RailChipId | "more"; left: number } | null;
 const TONE_CLASS = {
   plain: "text-text-muted",
   warn: "text-warning ui2:text-warning-text",
-  bad: "text-danger",
+  bad: "text-danger ui2:text-danger-text",
   strong: "text-text-base",
 } as const;
 
@@ -41,7 +42,10 @@ const HIDDEN_TONE_LABEL = { warn: "needs attention", bad: "has a problem" } as c
 /** The worst tone among chips moved into the menu, or null when none needs the user. */
 function hiddenTone(ids: RailChipId[], rail: RailValue): keyof typeof HIDDEN_TONE_LABEL | null {
   const tones = ids.map((id) => chipTone(id, rail));
-  if (tones.includes("bad")) return "bad";
+  // A failed server shows as a red dot inside its chip, not as the chip's tone.
+  const serverFailed =
+    ids.includes("servers") && rail.servers.status === "loaded" && serversDot(rail.servers.value) === "failed";
+  if (serverFailed || tones.includes("bad")) return "bad";
   return tones.includes("warn") ? "warn" : null;
 }
 
@@ -174,11 +178,11 @@ export default function ContextRail() {
           {moreLabel(overflowed.length)}
         </button>
       </nav>
-      {/* UI 2.0 shows the notice under the row, because the rail can be too narrow to hold it. */}
+      {/* UI 2.0 shows the notice under the row, because the rail can be too narrow to hold it. It sits above an open panel. */}
       {ui2 && rail.notice && (
         <span
           role="status"
-          className="pointer-events-none absolute left-5 top-full z-40 mt-1 max-w-[80%] truncate rounded-md border border-line bg-bg-input px-2 py-1 text-[11px] text-text-muted shadow-lg"
+          className="pointer-events-none absolute left-5 top-full z-50 mt-1 max-w-[80%] truncate rounded-md border border-line bg-bg-input px-2 py-1 text-[11px] text-text-muted shadow-lg"
         >
           {rail.notice}
         </span>
