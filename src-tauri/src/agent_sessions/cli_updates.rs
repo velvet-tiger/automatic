@@ -345,10 +345,17 @@ fn output_tail(text: &str) -> &str {
 /// command's output. Blocks.
 pub fn run_update(kind: AgentKind) -> Result<String, String> {
     let program = program_for(kind)?.ok_or_else(|| format!("{} is not installed.", kind.label()))?;
+    // Run in a private empty folder with the API-key variables removed, as
+    // the other unattended CLI runs do, so the update reads no project config.
+    let folder = launch::private_check_folder()?;
     let mut command = crate::spawn_safe::safe_command_captured(&program);
-    command.arg("update").stderr(std::process::Stdio::piped());
+    command.arg("update").current_dir(folder.path()).stderr(std::process::Stdio::piped());
+    for name in launch::REMOVED_ENV {
+        command.env_remove(name);
+    }
     let what = format!("'{} update'", program.display());
     let output = launch::output_within(command, UPDATE_LIMIT, &what)?;
+    drop(folder);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
