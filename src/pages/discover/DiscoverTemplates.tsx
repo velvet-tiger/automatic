@@ -1,5 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useUi2 } from "../../lib/ui2";
+import { DISCOVER_GRID, DiscoverCard } from "./DiscoverCard";
+import { DiscoverHeader } from "./DiscoverHeader";
 import {
   Search,
   Download,
@@ -198,6 +201,15 @@ function DependencyPanel({ report }: { report: TemplateDependencyReport }) {
 
 // ── Card ─────────────────────────────────────────────────────────────────────
 
+/** What a template sets up, as UI 2.0 lists it on the card. Pure. */
+function templateFacts({ skills, mcp_servers: servers, unified_instruction }: BundledProjectTemplate): string[] {
+  const facts: string[] = [];
+  if (skills.length > 0) facts.push(`${skills.length} skill${skills.length !== 1 ? "s" : ""}`);
+  if (servers.length > 0) facts.push(`${servers.length} server${servers.length !== 1 ? "s" : ""}`);
+  if (unified_instruction?.trim()) facts.push("Instructions");
+  return facts;
+}
+
 function TemplateCard({
   template,
   imported,
@@ -209,6 +221,22 @@ function TemplateCard({
 }) {
   const style = categoryStyle(template.category);
   const hasInstruction = !!(template.unified_instruction?.trim());
+  const ui2 = useUi2();
+
+  if (ui2) {
+    return (
+      <DiscoverCard
+        icon={<TemplateIcon template={template} size={28} />}
+        title={template.display_name}
+        subtitle={template.category}
+        status={imported ? "Imported" : null}
+        description={template.description}
+        details={templateFacts(template)}
+        tags={template.tags}
+        onClick={onClick}
+      />
+    );
+  }
 
   return (
     <button
@@ -561,6 +589,7 @@ function TemplateDetail({
 // ── Main Component ────────────────────────────────────────────────────────────
 
 export default function DiscoverTemplates({ resetKey, onNavigateToTemplate, initialTemplateName, onInitialTemplateConsumed }: { resetKey?: number; onNavigateToTemplate?: (name: string) => void; initialTemplateName?: string | null; onInitialTemplateConsumed?: () => void }) {
+  const ui2 = useUi2();
   const [allTemplates, setAllTemplates] = useState<BundledProjectTemplate[]>([]);
   const [results, setResults] = useState<BundledProjectTemplate[]>([]);
   const [query, setQuery] = useState("");
@@ -668,43 +697,56 @@ export default function DiscoverTemplates({ resetKey, onNavigateToTemplate, init
   // Landing
   return (
     <div className="flex h-full flex-col overflow-y-auto custom-scrollbar bg-bg-base">
-      <div className="flex flex-col px-6 pt-10 pb-10 w-full">
-        <div className="w-full max-w-[1400px] mx-auto">
+      <div className="flex flex-col px-6 pt-10 pb-10 w-full ui2:px-5 ui2:pt-0 ui2:pb-5">
+        <div className="w-full max-w-[1400px] mx-auto ui2:max-w-none">
+          {ui2 && (
+            <DiscoverHeader
+              title="Templates"
+              total={loading ? null : results.length}
+              query={query}
+              onQuery={setQuery}
+              placeholder="Search templates"
+            />
+          )}
 
           {/* Heading */}
-          <div className="text-center mb-6 max-w-lg mx-auto">
-            <div className="w-12 h-12 mx-auto mb-4 rounded-2xl bg-brand/10 border border-brand/20 flex items-center justify-center">
-              <FolderOpen size={20} className="text-brand" strokeWidth={1.5} />
+          {!ui2 && (
+            <div className="text-center mb-6 max-w-lg mx-auto">
+              <div className="w-12 h-12 mx-auto mb-4 rounded-2xl bg-brand/10 border border-brand/20 flex items-center justify-center">
+                <FolderOpen size={20} className="text-brand" strokeWidth={1.5} />
+              </div>
+              <h2 className="text-[18px] font-semibold text-text-base mb-1.5">Discover Templates</h2>
+              <p className="text-[13px] text-text-muted leading-relaxed">
+                Pre-built project configurations for common stacks. Import a template to add it to
+                your Project Templates library, then apply it to any project.
+              </p>
             </div>
-            <h2 className="text-[18px] font-semibold text-text-base mb-1.5">Discover Templates</h2>
-            <p className="text-[13px] text-text-muted leading-relaxed">
-              Pre-built project configurations for common stacks. Import a template to add it to
-              your Project Templates library, then apply it to any project.
-            </p>
-          </div>
+          )}
 
           {/* Search */}
-          <div className="max-w-2xl mx-auto w-full mb-6">
-            <div className="relative">
-              <Search size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search by name, category, or tag…"
-                autoFocus
-                className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-xl pl-11 pr-10 py-3 text-[14px] text-text-base placeholder-text-muted/60 outline-none transition-colors shadow-sm"
-              />
-              {query && (
-                <button
-                  onClick={() => setQuery("")}
-                  className="absolute right-4 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-base transition-colors"
-                >
-                  <X size={14} />
-                </button>
-              )}
+          {!ui2 && (
+            <div className="max-w-2xl mx-auto w-full mb-6">
+              <div className="relative">
+                <Search size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search by name, category, or tag…"
+                  autoFocus
+                  className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-xl pl-11 pr-10 py-3 text-[14px] text-text-base placeholder-text-muted/60 outline-none transition-colors shadow-sm"
+                />
+                {query && (
+                  <button
+                    onClick={() => setQuery("")}
+                    className="absolute right-4 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-base transition-colors"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Results */}
           {loading ? (
@@ -724,15 +766,17 @@ export default function DiscoverTemplates({ resetKey, onNavigateToTemplate, init
             </div>
           ) : (
             <>
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                  {query.trim() ? `${results.length} result${results.length !== 1 ? "s" : ""}` : "Featured Templates"}
-                </h3>
-                {!query.trim() && importedNames.size > 0 && (
-                  <span className="text-[11px] text-brand">{importedNames.size} imported</span>
-                )}
-              </div>
-              <div className="grid grid-cols-3 2xl:grid-cols-4 gap-4">
+              {!ui2 && (
+                <div className="flex items-center justify-between mb-4">
+                  <h3 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                    {query.trim() ? `${results.length} result${results.length !== 1 ? "s" : ""}` : "Featured Templates"}
+                  </h3>
+                  {!query.trim() && importedNames.size > 0 && (
+                    <span className="text-[11px] text-brand">{importedNames.size} imported</span>
+                  )}
+                </div>
+              )}
+              <div className={ui2 ? DISCOVER_GRID : "grid grid-cols-3 2xl:grid-cols-4 gap-4"}>
                 {results.map((t) => (
                   <TemplateCard
                     key={t.name}

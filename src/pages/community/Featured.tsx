@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useUi2 } from "../../lib/ui2";
+import { DISCOVER_GRID, DiscoverCard } from "../discover/DiscoverCard";
 import {
   Star,
   ExternalLink,
@@ -249,6 +251,7 @@ interface FeaturedProps {
 // ── Component ──────────────────────────────────────────────────────────────
 
 export default function Featured({ onNavigateToTab, onNavigateToSettings }: FeaturedProps) {
+  const ui2 = useUi2();
   const [items, setItems] = useState<FeaturedItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -510,6 +513,45 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
                   ))}
                 </div>
               </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (ui2) {
+    return (
+      <div className="h-full overflow-y-auto custom-scrollbar">
+        <div className="px-5 pb-5">
+          <div className="py-3.5">
+            <h1 className="text-[19px] font-semibold tracking-tight text-text-base">Featured</h1>
+            <p className="mt-1 text-[13px] text-text-subtle">
+              Curated tools, skills, and resources from the AI coding community.
+            </p>
+          </div>
+          <div className={DISCOVER_GRID}>
+            {items.map((item) =>
+              item.placeholder ? (
+                <div
+                  key={item.id}
+                  className="flex min-h-[110px] flex-col items-center justify-center rounded-[10px] border border-dashed border-line text-[12px] text-text-subtle"
+                >
+                  <span className="font-medium">Coming soon</span>
+                  <span className="text-[11px]">{typeLabel(item.type)}</span>
+                </div>
+              ) : (
+                <DiscoverCard
+                  key={item.id}
+                  icon={<FeaturedIcon item={item} size={28} />}
+                  title={item.name}
+                  subtitle={item.author.name}
+                  description={item.description}
+                  details={[typeLabel(item.type)]}
+                  tags={item.tags}
+                  onClick={() => setSelectedId(item.id)}
+                />
+              ),
             )}
           </div>
         </div>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useUi2 } from "../../lib/ui2";
 import {
   ArrowRight,
   Layers,
@@ -128,7 +129,51 @@ const ASSET_CARDS: AssetCard[] = [
   },
 ];
 
+/** The cards of the UI 2.0 overview. */
+const OVERVIEW_CARDS = [
+  { tab: "discover-collections", title: "Collections", description: "Bundles of skills, servers and templates for one kind of work.", icon: PackageOpen, countKey: "collections" },
+  { tab: "discover-templates", title: "Templates", description: "Ready-made project setups for common stacks.", icon: Layers, countKey: "templates" },
+  { tab: "skill-store", title: "Skills", description: "Reusable workflows, searched live on skills.sh.", icon: Puzzle, countKey: "skills" },
+  { tab: "discover-mcp", title: "MCP Servers", description: "Give agents access to databases, APIs and search.", icon: Server, countKey: "mcp" },
+] as const satisfies readonly { tab: string; title: string; description: string; icon: React.ElementType; countKey: keyof Counts }[];
+
+/** The UI 2.0 overview: one card per catalogue, and the whole card opens it. */
+function DiscoverOverview({ counts, onNavigate }: DiscoverProps & { counts: Counts }) {
+  return (
+    <div className="flex-1 h-full overflow-y-auto custom-scrollbar bg-bg-base">
+      <div className="mx-auto max-w-[800px] px-5 py-7">
+        <h1 className="text-[19px] font-semibold tracking-tight text-text-base">Discover</h1>
+        <p className="mt-1 text-[13px] text-text-subtle">
+          Find skills, servers and templates. Anything you install goes to your Library.
+        </p>
+        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {OVERVIEW_CARDS.map(({ tab, title, description, icon: Icon, countKey }) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => onNavigate(tab)}
+              className="flex items-start gap-3 rounded-[10px] border border-line p-4 text-left transition-colors hover:bg-hovered"
+            >
+              <Icon size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-text-subtle" />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-baseline gap-2">
+                  <span className="flex-1 text-[13px] font-semibold text-text-base">{title}</span>
+                  {counts[countKey] !== null && (
+                    <span className="text-[12px] tabular-nums text-text-subtle">{counts[countKey]}</span>
+                  )}
+                </span>
+                <span className="mt-1 block text-[12.5px] leading-relaxed text-text-subtle">{description}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Discover({ onNavigate }: DiscoverProps) {
+  const ui2 = useUi2();
   const [counts, setCounts] = useState<Counts>({
     collections: null,
     templates: null,
@@ -162,6 +207,8 @@ export default function Discover({ onNavigate }: DiscoverProps) {
     }
     loadCounts();
   }, []);
+
+  if (ui2) return <DiscoverOverview counts={counts} onNavigate={onNavigate} />;
 
   return (
     <div className="flex-1 h-full overflow-y-auto p-8 custom-scrollbar bg-bg-base">
