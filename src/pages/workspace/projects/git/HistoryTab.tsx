@@ -378,7 +378,8 @@ function CommitRows({ commits, layout, laneWidth, head, branches, selected, onSe
       // The list keeps its own place when rows change height, so the browser must not adjust it too.
       // The scrollbar always keeps its room. If it came and went with the rows' heights, it would change the
       // width those heights depend on.
-      className={`isolate flex-1 min-h-0 overflow-y-scroll custom-scrollbar [&::-webkit-scrollbar-corner]:bg-transparent [overflow-anchor:none] ${wrap ? "overflow-x-hidden" : "overflow-x-auto"}`}
+      // No elastic bounce at the ends: a scroll position outside the list would move the rows against it.
+      className={`isolate flex-1 min-h-0 overflow-y-scroll overscroll-y-none custom-scrollbar [&::-webkit-scrollbar-corner]:bg-transparent [overflow-anchor:none] ${wrap ? "overflow-x-hidden" : "overflow-x-auto"}`}
       // Focus moved by the keyboard stops clear of the pinned cells.
       style={wrap ? undefined : { scrollPaddingLeft: rows.tree, scrollPaddingRight: metaPinned ? rows.metaWidth : 0 }}
     >
