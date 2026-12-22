@@ -138,9 +138,9 @@ function isSet(choice: ModelChoice | undefined): choice is ModelChoice {
  * new sessions of the agent, or resets that default. It is hidden with
  * `defaults` "edited", for the Settings screen whose value is that default.
  *
- * `compact` shows the model's short name on the trigger, for the footer of
- * a running session. With no model or effort chosen, the trigger shows the
- * one the CLI will use (`reportedModel`, `defaultEffort`) when known.
+ * The trigger names the model as the list does, so an alias such as "opus"
+ * shows its version. With no model or effort chosen, it shows the one the
+ * CLI will use (`reportedModel`, `defaultEffort`) when known.
  */
 export default function ModelPicker({
   agents,
@@ -152,7 +152,6 @@ export default function ModelPicker({
   value,
   onChange,
   disabled = false,
-  compact = false,
   reportedModel = null,
   defaultEffort = null,
   defaults = "cli",
@@ -170,7 +169,6 @@ export default function ModelPicker({
   /** Gets the new choice, with an effort the new model lacks reset. */
   onChange: (choice: ModelChoice) => void;
   disabled?: boolean;
-  compact?: boolean;
   /** The model the CLI reported, or will use, when no model is chosen. */
   reportedModel?: string | null;
   /** The effort the CLI will use when no effort is chosen. */
@@ -267,13 +265,8 @@ export default function ModelPicker({
   const showAll = allOpen && !searching;
 
   const agentText = agents.find((a) => a.agent === agent && a.plan === plan)?.label ?? agent;
-  const modelText = value.model
-    ? compact
-      ? modelShortLabel(value.model)
-      : labelOf(value.model)
-    : reportedModel
-      ? labelOf(reportedModel)
-      : "Default";
+  const shownModel = value.model ?? reportedModel;
+  const modelText = shownModel ? labelOf(shownModel) : "Default";
   const shownEffort = value.effort ?? (value.model === null ? defaultChoice.effort : null) ?? defaultEffort;
   const effortText = shownEffort !== null && effortRows.length > 0 ? effortChoiceLabel(shownEffort, effectiveOption) : null;
   const effortHeading = effectiveModel ? labelOf(effectiveModel) : "Default";

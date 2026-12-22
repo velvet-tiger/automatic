@@ -129,6 +129,15 @@ describe("ModelPicker", () => {
     expect(screen.getByRole("button", { name: "Model" })).toHaveAccessibleDescription("Claude Opus Medium");
   });
 
+  it("shows the version of a model chosen by its alias, and the alias until the list loads", () => {
+    const { unmount } = render(<Picker models={GROUPED} initial={{ model: "opus", effort: null }} />);
+    expect(screen.getByRole("button", { name: "Model" })).toHaveAccessibleDescription(/^Claude Opus 5\.5/);
+    unmount();
+
+    render(<Picker models={[]} initial={{ model: "opus", effort: null }} />);
+    expect(screen.getByRole("button", { name: "Model" })).toHaveAccessibleDescription(/^Claude Opus(?! 5)/);
+  });
+
   it("opens a panel with the search box focused and every model listed", async () => {
     render(<Picker />);
     await userEvent.click(screen.getByRole("button", { name: "Model" }));

@@ -779,7 +779,6 @@ export default function SessionPanel({
                     value={choice}
                     onChange={(next) => void pickChoice(next)}
                     disabled={!running}
-                    compact
                     reportedModel={reportedModel}
                   />
                 </>
