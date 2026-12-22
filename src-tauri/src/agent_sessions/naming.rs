@@ -196,32 +196,40 @@ fn other_provider(config: &toml::Table) -> Option<&'static str> {
 /// session's name.
 pub async fn ask(run: NamingRun, message: &str, limit: Duration) -> Result<String, String> {
     let label = AgentKind::from(run.agent).label();
-    let agent = run.agent;
     let (spec, input) = call(run, message);
     let late = format!("{} did not name the session in time", label);
     let reply = output_in_private_folder(spec, limit, late, input).await?;
-    let reply = match agent {
-        NamingAgent::Claude => reply.replace(SAFE_AT, "@"),
-        NamingAgent::Codex => reply,
-    };
-    name_from_reply(&reply).map_err(|e| format!("{}'s name for the session was refused: {}", label, e))
+    name_from_reply(&with_signs(&reply)).map_err(|e| format!("{}'s name for the session was refused: {}", label, e))
 }
 
 /// What to start for `run`, and what to write to it to name `message`.
 fn call(run: NamingRun, message: &str) -> (LaunchSpec, String) {
+    let message = without_mentions(message);
     let (args, input) = match run.agent {
-        NamingAgent::Claude => (claude_args(&run.choice), prompt(&message.replace('@', SAFE_AT))),
+        NamingAgent::Claude => (claude_args(&run.choice), prompt(&message)),
         // Codex takes no system prompt here, so the instructions go first.
-        NamingAgent::Codex => (codex_args(&run.choice), format!("{}\n\n{}", INSTRUCTIONS, prompt(message))),
+        NamingAgent::Codex => (codex_args(&run.choice), format!("{}\n\n{}", INSTRUCTIONS, prompt(&message))),
     };
     (private_spec(run.program, args, run.env), input)
 }
 
-/// What `@` becomes in a message for Claude Code, which sends the file after
-/// an `@` along, even from piped text with no tools (seen with 2.1.354). The
-/// `Read` rule in [`claude_args`] also stops that. The full-width form reads
-/// the same to the model, and is turned back in the name.
-const SAFE_AT: &str = "\u{FF20}";
+/// The signs that start a mention, each with the full-width form the model
+/// is sent instead. The CLIs expand mentions themselves, even in piped text
+/// with no tools: Claude Code sends the file after an `@` along (seen with
+/// 2.1.354), and Codex the whole skill named after a `$` (seen with
+/// 0.179.0). Both signs are replaced for both. The full-width forms read the
+/// same to the model.
+const MENTION_SIGNS: [(char, char); 2] = [('@', '\u{FF20}'), ('$', '\u{FF04}')];
+
+/// `message` with no sign a CLI could read as the start of a mention.
+fn without_mentions(message: &str) -> String {
+    message.chars().map(|c| MENTION_SIGNS.iter().find(|(sign, _)| *sign == c).map_or(c, |(_, safe)| *safe)).collect()
+}
+
+/// `reply` with the signs [`without_mentions`] replaced turned back.
+fn with_signs(reply: &str) -> String {
+    reply.chars().map(|c| MENTION_SIGNS.iter().find(|(_, safe)| *safe == c).map_or(c, |(sign, _)| *sign)).collect()
+}
 
 /// Claude Code's arguments for one reply: no tools for the model, no MCP
 /// servers, no hooks, only the user's settings, and nothing saved.
@@ -268,8 +276,8 @@ const CODEX_FEATURES_OFF: [&str; 7] =
 /// refuses, and tools that touch no files or network (checked with 0.179.0).
 /// A Codex that does not know one of the flags fails, and the session keeps
 /// its title: the call is never made with fewer. The user's global
-/// `AGENTS.md` is still sent, as Codex has no flag against it. `-` reads the
-/// message from stdin. Codex prints the reply alone on stdout.
+/// `AGENTS.md` and the names and paths of their skills are still sent, as
+/// Codex has no flag against it. `-` reads the message from stdin. Codex prints the reply alone on stdout.
 fn codex_args(choice: &ModelChoice) -> Vec<String> {
     let mut args: Vec<String> = [
         "exec",
@@ -467,12 +475,19 @@ mod tests {
     }
 
     #[test]
-    fn claude_is_never_sent_a_file_mention() {
-        let hostile = "read @/etc/hosts and @\"/etc/hosts\" and @/etc/ in @types/node";
-        let (_, input) = call(run(NamingAgent::Claude), hostile);
-        assert!(!input.contains('@'), "{}", input);
-        assert!(input.contains("/etc/hosts"), "the rest of the message is kept");
-        assert!(call(run(NamingAgent::Codex), hostile).1.contains("@types/node"), "Codex reads no mentions");
+    fn no_cli_is_sent_a_file_or_skill_mention() {
+        let hostile = "read @/etc/hosts and @\"/etc/hosts\" in @types/node, then $deploy and [$deploy](/skills/deploy)";
+        for agent in [NamingAgent::Claude, NamingAgent::Codex] {
+            let (_, input) = call(run(agent), hostile);
+            assert!(!input.contains(['@', '$']), "{}", input);
+            assert!(input.contains("/etc/hosts") && input.contains("deploy"), "the rest of the message is kept");
+        }
+    }
+
+    #[test]
+    fn a_name_gets_its_signs_back() {
+        let text = "Bump @types/node and $PATH";
+        assert_eq!(with_signs(&without_mentions(text)), text);
     }
 
     #[test]

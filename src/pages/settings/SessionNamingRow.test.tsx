@@ -132,7 +132,7 @@ describe("Name new sessions", () => {
   it("says Codex's Default is its built-in one, and that AGENTS.md is sent", async () => {
     store({ agent_session_naming: { enabled: true, agent: "codex", plan: null, model: null, effort: null } });
     await show([claude(), codex()]);
-    expect(row()).toHaveTextContent("Codex also sends your global AGENTS.md.");
+    expect(row()).toHaveTextContent("Codex also sends your global AGENTS.md and the names and folders of your skills.");
     await openModelPicker();
     expect(screen.getByRole("option", { name: /^Default/ })).toHaveTextContent("Codex's built-in default, not your Codex settings");
     expect(screen.queryByText("Set in Codex settings")).toBeNull();
