@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 
 const STORAGE_KEY = "automatic.ui2";
 const ON = "on";
 const CHANGE_EVENT = "automatic:ui2";
 
-/** Whether the UI 2.0 preview is on. A missing or unknown stored value means off. */
+/** Whether the UI 2.0 preview is stored as on. A missing or unknown stored value means off. */
 export function isUi2On(): boolean {
   try {
     return localStorage.getItem(STORAGE_KEY) === ON;
@@ -20,7 +20,12 @@ function applyUi2(on: boolean): void {
   else delete document.documentElement.dataset.ui;
 }
 
-/** Applies the stored choice. Call once at startup. */
+/** Whether UI 2.0 is applied now. It can differ from the stored choice when localStorage refuses the write. */
+function isUi2Applied(): boolean {
+  return document.documentElement.dataset.ui === "2";
+}
+
+/** Applies the stored choice. Call once at startup, before the first render. */
 export function applyStoredUi2(): void {
   applyUi2(isUi2On());
 }
@@ -34,7 +39,23 @@ export function setUi2(on: boolean): void {
     // The look still applies for this session. It is not kept after a restart.
   }
   applyUi2(on);
-  window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, { detail: on }));
+  window.dispatchEvent(new Event(CHANGE_EVENT));
+}
+
+/** Calls `onChange` when UI 2.0 is turned on or off, here or in another window. */
+function subscribeUi2(onChange: () => void): () => void {
+  const onStorage = (e: StorageEvent) => {
+    // A null key means the whole store was cleared.
+    if (e.key !== STORAGE_KEY && e.key !== null) return;
+    applyStoredUi2();
+    onChange();
+  };
+  window.addEventListener(CHANGE_EVENT, onChange);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(CHANGE_EVENT, onChange);
+    window.removeEventListener("storage", onStorage);
+  };
 }
 
 /**
@@ -43,24 +64,5 @@ export function setUi2(on: boolean): void {
  * the `ui2:` classes instead.
  */
 export function useUi2(): boolean {
-  const [on, setOn] = useState<boolean>(isUi2On);
-
-  useEffect(() => {
-    const onChange = (e: Event) => setOn((e as CustomEvent<boolean>).detail);
-    const onStorage = (e: StorageEvent) => {
-      // A null key means the whole store was cleared.
-      if (e.key !== STORAGE_KEY && e.key !== null) return;
-      const stored = isUi2On();
-      applyUi2(stored);
-      setOn(stored);
-    };
-    window.addEventListener(CHANGE_EVENT, onChange);
-    window.addEventListener("storage", onStorage);
-    return () => {
-      window.removeEventListener(CHANGE_EVENT, onChange);
-      window.removeEventListener("storage", onStorage);
-    };
-  }, []);
-
-  return on;
+  return useSyncExternalStore(subscribeUi2, isUi2Applied);
 }

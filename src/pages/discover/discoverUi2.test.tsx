@@ -3,9 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { setUi2 } from "../../lib/ui2";
+import Featured from "../community/Featured";
 import Discover from "./Discover";
+import DiscoverCollections from "./DiscoverCollections";
 import DiscoverMcp from "./DiscoverMcp";
 import DiscoverTemplates from "./DiscoverTemplates";
+import SkillStore from "./SkillStore";
 
 const LOCAL = {
   registry: "npm",
@@ -50,6 +53,36 @@ const TEMPLATE = {
   providers: [],
   agents: [],
   project_files: [],
+};
+
+const COLLECTION = {
+  id: "c1",
+  name: "Web starter",
+  slug: "web-starter",
+  description: "A set for web work.",
+  author: { type: "local" },
+  icon: null,
+  tags: [],
+  skills: [{ name: "a", display_name: "Skill A", description: "First.", source: "acme/skills", id: "acme/skills/a", kind: "github" }],
+  mcp_servers: [],
+  templates: [],
+};
+
+const FEATURED = {
+  id: "f1",
+  name: "Demo tool",
+  type: "tool",
+  description: "A short line.",
+  about: "The whole story.",
+  icon: null,
+  author: { name: "Acme", url: "https://example.com" },
+  creator: null,
+  links: { website: null, github: null },
+  marketplace_target: null,
+  app_target: null,
+  plugin_target: null,
+  external_url: null,
+  tags: [],
 };
 
 beforeEach(() => {
@@ -126,4 +159,43 @@ it("lists what a template sets up as plain text", async () => {
   const card = await screen.findByRole("button", { name: /^Laravel API/ });
   expect(card).toHaveTextContent("2 skills · 1 server");
   expect(card).toHaveTextContent("php, rest");
+});
+
+it("keeps the number of templates in view while a search narrows them", async () => {
+  const other = { ...TEMPLATE, name: "rails", display_name: "Rails API" };
+  mockInvoke({
+    list_bundled_templates: JSON.stringify([TEMPLATE, other]),
+    search_bundled_templates: JSON.stringify([other]),
+    get_templates: [],
+  });
+  render(<DiscoverTemplates />);
+  await screen.findByRole("button", { name: /^Laravel API/ });
+  fireEvent.change(screen.getByRole("textbox", { name: "Search templates" }), { target: { value: "rails" } });
+  expect(await screen.findByText("1 of 2")).toBeInTheDocument();
+});
+
+describe("Opening an item", () => {
+  it("opens a skill, and offers sample searches as plain buttons beside a link to skills.sh", async () => {
+    mockInvoke({ get_skill_sources: "{}", get_skills: [], search_remote_skills: [], fetch_remote_skill_content: "# How to use it" });
+    render(<SkillStore />);
+    expect(screen.getByRole("link", { name: "skills.sh" })).toHaveAttribute("href", "https://skills.sh");
+    expect(screen.getByText("Try").parentElement!.querySelector("[aria-pressed]")).toBeNull();
+
+    fireEvent.click(screen.getAllByRole("button", { name: /installs/ })[0]);
+    expect(await screen.findByText("How to use it")).toBeInTheDocument();
+  });
+
+  it("opens a collection", async () => {
+    mockInvoke({ search_collections: JSON.stringify([COLLECTION]), get_skill_sources: "{}", list_mcp_server_configs: [] });
+    render(<DiscoverCollections />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Web starter/ }));
+    expect(await screen.findByText("Skill A")).toBeInTheDocument();
+  });
+
+  it("opens a featured item", async () => {
+    mockInvoke({ get_featured_community: JSON.stringify([FEATURED]) });
+    render(<Featured onNavigateToTab={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Demo tool/ }));
+    expect(await screen.findByText("The whole story.")).toBeInTheDocument();
+  });
 });

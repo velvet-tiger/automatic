@@ -25,12 +25,12 @@ const session: SessionSummary = {
   backgroundTasks: 0,
 };
 
-async function renderPanel() {
-  await mockRail({ agent_session_models: [], check_installed_editors: [] });
+async function renderPanel(over: Partial<SessionSummary> = {}, routes: Parameters<typeof mockRail>[0] = {}) {
+  await mockRail({ agent_session_models: [], check_installed_editors: [], ...routes });
   const noop = () => {};
   render(
     <SessionPanel
-      session={session}
+      session={{ ...session, ...over }}
       agents={[]}
       projectName="demo"
       projectDirectory="/tmp/demo"
@@ -53,8 +53,12 @@ async function renderPanel() {
       onRename={() => undefined}
     />,
   );
-  await screen.findByRole("navigation", { name: "Project context" });
 }
+
+const railShown = () => screen.findByRole("navigation", { name: "Project context" });
+/** The branch in the title line, outside the rail. */
+const branchLabel = () => screen.queryByTitle("Worktree: /tmp/demo");
+const IN_WORKTREE = { worktreeBranch: "session/retry" };
 
 /** Whether the title's row also holds the rail. */
 const sharesRow = () =>
@@ -73,11 +77,13 @@ afterEach(() => {
 describe("SessionPanel header", () => {
   it("keeps the rail in its own row until UI 2.0 is on", async () => {
     await renderPanel();
+    await railShown();
     expect(sharesRow()).toBe(false);
   });
 
   it("shares one row in UI 2.0, and keeps a draft message when the look changes", async () => {
     await renderPanel();
+    await railShown();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "half a thought" } });
 
     act(() => setUi2(true));
@@ -88,5 +94,31 @@ describe("SessionPanel header", () => {
     act(() => setUi2(false));
     await waitFor(() => expect(sharesRow()).toBe(false));
     expect(screen.getByRole("textbox")).toHaveValue("half a thought");
+  });
+
+  it("leaves the branch to the Git chip in UI 2.0", async () => {
+    setUi2(true);
+    await renderPanel(IN_WORKTREE);
+    await railShown();
+    await waitFor(() => expect(branchLabel()).toBeNull());
+  });
+
+  it("names the branch in UI 2.0 when the user turned the Git chip off", async () => {
+    localStorage.setItem("automatic.agentSessions.rail.hiddenChips", JSON.stringify(["git"]));
+    setUi2(true);
+    await renderPanel(IN_WORKTREE);
+    await railShown();
+    expect(branchLabel()).toHaveTextContent("session/retry");
+  });
+
+  it("names the branch in UI 2.0 when the project cannot be read", async () => {
+    setUi2(true);
+    await renderPanel(IN_WORKTREE, {
+      read_project: () => {
+        throw new Error("no such project");
+      },
+    });
+    await screen.findByText(/Could not read the project/);
+    expect(branchLabel()).toHaveTextContent("session/retry");
   });
 });

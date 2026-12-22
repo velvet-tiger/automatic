@@ -30,5 +30,5 @@ export const UI2_QUIET = "ui2:text-text-subtle";
 /** Turns a coloured pill into plain text. Never use it on a warning or a security badge. */
 export const UI2_PLAIN_PILL =
   "ui2:rounded-none ui2:border-transparent ui2:bg-transparent ui2:px-0 ui2:text-[11px] ui2:font-normal ui2:text-text-subtle";
-/** The "New" mark of a recently added item, as coloured text. */
-export const UI2_NEW_MARK = "ui2:bg-transparent ui2:px-0 ui2:text-[11px] ui2:font-medium ui2:normal-case ui2:tracking-normal";
+/** The "New" mark of a recently added item, as plain text. The brand colour is too pale to read at this size in some themes. */
+export const UI2_NEW_MARK = "ui2:bg-transparent ui2:px-0 ui2:text-[11px] ui2:font-medium ui2:normal-case ui2:tracking-normal ui2:text-text-muted";

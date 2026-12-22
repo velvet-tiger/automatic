@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useUi2 } from "../../lib/ui2";
 import { DISCOVER_GRID, DiscoverCard } from "./DiscoverCard";
-import { DiscoverFilter, DiscoverHeader } from "./DiscoverHeader";
+import { DiscoverHeader, DiscoverSuggestion } from "./DiscoverHeader";
 import { trackSkillInstalled, trackSkillUpdated } from "../../lib/analytics";
 import { AuthorSection } from "../../components/AuthorPanel";
 import { handleExternalLinkClick } from "../../lib/externalLinks";
@@ -558,10 +558,22 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                 <div className="mb-3.5 -ml-1.5 flex flex-wrap items-center gap-0.5">
                   <span className="px-1.5 text-[12px] text-text-subtle">Try</span>
                   {SAMPLE_SEARCHES.map((s) => (
-                    <DiscoverFilter key={s} on={false} onClick={() => setQuery(s)}>
+                    <DiscoverSuggestion key={s} onClick={() => setQuery(s)}>
                       {s}
-                    </DiscoverFilter>
+                    </DiscoverSuggestion>
                   ))}
+                  <span className="ml-auto text-[12px] text-text-subtle">
+                    From{" "}
+                    <a
+                      href="https://skills.sh"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={handleExternalLinkClick("https://skills.sh")}
+                      className="text-text-base underline decoration-line underline-offset-2 hover:decoration-current"
+                    >
+                      skills.sh
+                    </a>
+                  </span>
                 </div>
               </>
             )}

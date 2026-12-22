@@ -544,8 +544,7 @@ export default function SessionPanel({
               {session.title ?? "New session"}
             </span>
           )}
-          {/* The rail's menu names the branch when its Git chip does not fit, so the shared row leaves it out. */}
-          {session.worktreeBranch && !(ui2 && hasRail) && <WorktreeLabel branch={session.worktreeBranch} folder={session.folder} />}
+          {session.worktreeBranch && <WorktreeLabel branch={session.worktreeBranch} folder={session.folder} />}
           {ui2 && hasRail && <ContextRail />}
           <div className="ml-auto shrink-0 flex items-center gap-1">
             {!running && canResume && (
@@ -896,14 +895,15 @@ export default function SessionPanel({
 
 /**
  * The worktree branch in the title line. Hidden while the rail's Git chip
- * shows it, and shown again when that chip is turned off or moved into the
- * rail's menu.
+ * shows it, and shown again when that chip is turned off, when the rail
+ * cannot read the project, or when the chip moved into the rail's menu. In
+ * UI 2.0 the menu is enough, because this line has no room for both.
  */
 function WorktreeLabel({ branch, folder }: { branch: string; folder: string }) {
   const rail = useOptionalRail();
   if (rail?.gitInRail) return null;
   return (
-    <span className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono" title={`Worktree: ${folder}`}>
+    <span className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono ui2:min-w-16 ui2:max-w-[30%]" title={`Worktree: ${folder}`}>
       <GitBranch size={11} className="shrink-0" />
       <span className="truncate">{branch}</span>
     </span>

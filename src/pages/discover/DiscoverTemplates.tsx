@@ -702,7 +702,8 @@ export default function DiscoverTemplates({ resetKey, onNavigateToTemplate, init
           {ui2 && (
             <DiscoverHeader
               title="Templates"
-              total={loading ? null : results.length}
+              total={loading ? null : allTemplates.length}
+              shown={results.length}
               query={query}
               onQuery={setQuery}
               placeholder="Search templates"

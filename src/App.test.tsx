@@ -3,7 +3,7 @@
  * sidebar and the session provider wiring. The pages themselves are stubs
  * that report what App passes them.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { mockInvoke, resetInvokeMock } from "./test/tauriMock";
@@ -16,6 +16,7 @@ import { LAST_AREAS_STORAGE_KEY } from "./lib/projectAreas";
 import { INBOX_STORAGE_KEY } from "./plugins/github-prs/inboxStore";
 import type { ProjectArea } from "./lib/projectAreas";
 import { setUi2 } from "./lib/ui2";
+import { LIBRARY_GROUPS } from "./lib/libraryGroups";
 
 /** What App last passed the session provider. */
 const provider = vi.hoisted(() => ({ active: false, project: null as string | null }));
@@ -132,6 +133,18 @@ vi.mock("./pages/workspace/Projects", () => ({
     );
   },
 }));
+vi.mock("./pages/workspace/Templates", () => ({ default: () => <h1>Templates page</h1> }));
+vi.mock("./pages/workspace/Profiles", () => ({ default: () => <h1>Profiles page</h1> }));
+vi.mock("./pages/workspace/Contexts", () => ({ default: () => <h1>Contexts page</h1> }));
+vi.mock("./pages/workspace/Instructions", () => ({ default: () => <h1>Instructions page</h1> }));
+vi.mock("./pages/workspace/Rules", () => ({ default: () => <h1>Rules page</h1> }));
+vi.mock("./pages/workspace/Subagents", () => ({ default: () => <h1>Sub-Agents page</h1> }));
+vi.mock("./pages/workspace/Commands", () => ({ default: () => <h1>Commands page</h1> }));
+vi.mock("./pages/workspace/Hooks", () => ({ default: () => <h1>Hooks page</h1> }));
+vi.mock("./pages/workspace/Skills", () => ({ default: () => <h1>Skills page</h1> }));
+vi.mock("./pages/workspace/McpServers", () => ({ default: () => <h1>MCP Servers page</h1> }));
+vi.mock("./pages/workspace/Providers", () => ({ default: () => <h1>Providers page</h1> }));
+vi.mock("./pages/workspace/Tools", () => ({ default: () => <h1>Tools page</h1> }));
 vi.mock("./pages/library/Library", () => ({ default: () => <div data-testid="library" /> }));
 vi.mock("./contexts/UpdateContext", () => ({ UpdateProvider: ({ children }: { children: ReactNode }) => <>{children}</> }));
 vi.mock("./components/UpdateToast", () => ({ default: () => null }));
@@ -264,6 +277,34 @@ describe("App Workspace navigation", () => {
       act(() => setUi2(false));
     }
     expect(screen.getByText("My Library")).toBeInTheDocument();
+  });
+
+  describe("in UI 2.0", () => {
+    beforeEach(() => setUi2(true));
+    afterEach(() => act(() => setUi2(false)));
+
+    it("opens the page of every item in the grouped Library sidebar", async () => {
+      await mountApp(true);
+      fireEvent.click(screen.getByRole("button", { name: "Library" }));
+      await screen.findByTestId("library");
+      for (const { title, sections } of LIBRARY_GROUPS) {
+        for (const section of sections) {
+          const group = screen.getByText(title).parentElement!;
+          fireEvent.click(within(group).getByRole("button", { name: section.title }));
+          expect(screen.getByRole("heading", { name: `${section.title} page` })).toBeInTheDocument();
+        }
+      }
+    });
+
+    it("draws the top bar's Discover links without the brand fill", async () => {
+      await mountApp(true);
+      fireEvent.click(screen.getByRole("button", { name: "Library" }));
+      for (const [item, link] of [["Skills", "Skill Store"], ["Templates", "Discover Templates"], ["MCP Servers", "Discover MCP Servers"]]) {
+        fireEvent.click(screen.getByRole("button", { name: item }));
+        // Themes style .bg-brand outside the layers, so a ui2: class cannot undo it.
+        expect(screen.getByRole("button", { name: link })).not.toHaveClass("bg-brand");
+      }
+    });
   });
 
   it("keeps a project on Settings, with no session column, while agents are off", async () => {

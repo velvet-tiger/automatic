@@ -1,12 +1,14 @@
 import { Plus, Workflow } from "lucide-react";
 import { orchestratorSummaryLine, orchestratorsForView } from "../../../lib/orchestrators";
+import { useUi2 } from "../../../lib/ui2";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import ScheduleIndicator from "./ScheduleIndicator";
 
 /**
  * The orchestrators pinned above the session list. Each row is one line: the
  * orchestrator's name, then its work, such as "3 working, 1 needs you". The
- * name shortens first; the full text shows on hover. A count of items that
+ * name shortens first; the full text shows on hover. In UI 2.0 the work
+ * shortens first, and leaves out the count the badge shows. A count of items that
  * need the user shows as an amber badge, muted while the orchestrator is
  * paused. Selecting a row opens the orchestrator's view. The plus button
  * opens the form for a new one.
@@ -24,6 +26,7 @@ export default function OrchestratorList() {
     creatingOrchestrator,
     showNewOrchestrator,
   } = useAgentSessions();
+  const ui2 = useUi2();
   const shown = orchestratorsForView(orchestrators, projectFilter, scopeFilter);
 
   return (
@@ -57,11 +60,14 @@ export default function OrchestratorList() {
                 }`}
               >
                 <Workflow size={14} aria-hidden="true" className={`shrink-0 ${o.paused ? "text-text-muted" : "text-brand"}`} />
-                <span className="flex-1 min-w-0 flex items-center gap-1.5">
+                {/* In UI 2.0 the summary gives up its space before the name does. */}
+                <span className="flex-1 min-w-0 flex items-center gap-1.5 ui2:mr-auto ui2:flex-initial">
                   <span className="min-w-0 truncate text-[13px] font-medium text-text-base ui2:font-normal">{o.name}</span>
                   <ScheduleIndicator schedule={o} paused={o.paused} />
                 </span>
-                <span className="max-w-[55%] truncate text-[11px] text-text-muted ui2:max-w-[42%] ui2:text-text-subtle">{orchestratorSummaryLine(o)}</span>
+                <span className="max-w-[55%] truncate text-[11px] text-text-muted ui2:max-w-none ui2:min-w-0 ui2:shrink-[999] ui2:text-text-subtle">
+                  {orchestratorSummaryLine(o, ui2)}
+                </span>
                 {o.needsYou > 0 && (
                   <span
                     aria-label={`${o.needsYou} need you`}

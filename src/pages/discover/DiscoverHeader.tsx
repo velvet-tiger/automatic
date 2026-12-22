@@ -1,6 +1,9 @@
 import type { ReactNode, Ref } from "react";
 import { Loader2, Search, X } from "lucide-react";
 
+const FILTER_CLASS = "rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors";
+const FILTER_OFF_CLASS = "text-text-subtle hover:bg-hovered hover:text-text-base";
+
 /**
  * The first line of a Discover page in UI 2.0: its title, how many items it
  * lists and the search field. `shown` is the number left after filtering;
@@ -65,6 +68,15 @@ export function DiscoverHeader({
   );
 }
 
+/** A sample search in a Discover page's "Try" row. It runs once, so it has no on state. */
+export function DiscoverSuggestion({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} className={`${FILTER_CLASS} ${FILTER_OFF_CLASS}`}>
+      {children}
+    </button>
+  );
+}
+
 /** A plain tab in a Discover page's filter row. */
 export function DiscoverFilter({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
   return (
@@ -72,9 +84,7 @@ export function DiscoverFilter({ on, onClick, children }: { on: boolean; onClick
       type="button"
       aria-pressed={on}
       onClick={onClick}
-      className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
-        on ? "bg-selected text-text-base" : "text-text-subtle hover:bg-hovered hover:text-text-base"
-      }`}
+      className={`${FILTER_CLASS} ${on ? "bg-selected text-text-base" : FILTER_OFF_CLASS}`}
     >
       {children}
     </button>

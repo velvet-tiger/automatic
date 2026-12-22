@@ -147,8 +147,10 @@
   --line: color-mix(in srgb, var(--text-base) 9%, transparent);
   --text-placeholder: #a1a1aa; /* Zinc-400 — 5.2:1 on bg-input #2e2e34, meets WCAG AA */
 
-  /* Status words. Light themes darken them where the dot colour is too pale to read. */
-  --warning-text: var(--warning);
+  /* Status words. Mixing in the text colour keeps the warning one at 4.5:1 or
+     better on a badge tint over a selected row. Light themes set darker
+     values, because their dot colours are too pale to read. */
+  --warning-text: color-mix(in srgb, var(--warning) 75%, var(--text-base));
   --success-text: var(--success);
 
   --success: #22c55e;
@@ -453,8 +455,8 @@
   --text-subtle: #566375;
   --text-placeholder: #64748b; /* Slate-500 — 4.85:1 on white bg-input, meets WCAG AA */
 
-  --warning-text: #b45309;
-  --success-text: #15803d;
+  --warning-text: #8f3f06;
+  --success-text: #14733a;
   --success: #10b981;
   --success-light: #34d399;
   --success-active: #059669;
@@ -572,6 +574,7 @@
   --text-subtle: #4f665b;
   --text-placeholder: #5f7066; /* 5.1:1 on white bg-input */
 
+  --warning-text: #7a4a05;
   --success: #15803d;
   --success-light: #22c55e;
   --success-active: #166534;
@@ -771,8 +774,8 @@
   --text-subtle: #5f5f68;
   --text-placeholder: #71717a; /* Zinc-500 — 4.83:1 on white bg-input, meets WCAG AA */
 
-  --warning-text: #b45309;
-  --success-text: #15803d;
+  --warning-text: #8f3f06;
+  --success-text: #14733a;
   --success: #22c55e;
   --success-light: #4ade80;
   --success-active: #16a34a;
@@ -1027,6 +1030,19 @@ body {
   --chart-agents: #6b6b6b;
   --chart-commands: #7a7a7a;
   --chart-hooks: #8a8a8a;
+}
+
+/* Native controls, such as checkboxes and selects, follow the theme in UI 2.0. */
+[data-ui="2"] {
+  color-scheme: dark;
+}
+
+[data-ui="2"][data-theme="light"],
+[data-ui="2"][data-theme="arctic-light"],
+[data-ui="2"][data-theme="corporate-light"],
+[data-ui="2"][data-theme="accessible"],
+[data-ui="2"][data-theme="christmas-light"] {
+  color-scheme: light;
 }
 
 /* Syntax colours for code blocks (src/lib/codeHighlighter.ts). Dark themes

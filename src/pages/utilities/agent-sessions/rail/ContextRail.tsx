@@ -12,7 +12,7 @@ import {
 } from "../../../../lib/contextRail";
 import { availableChips, ChipContent, chipTone } from "./chips";
 import { MoreMenu } from "./MoreMenu";
-import { useRail } from "./RailContext";
+import { useRail, type RailValue } from "./RailContext";
 import { RailPopover } from "./RailPanel";
 import { useChipOverflow } from "./useChipOverflow";
 import { useDismiss } from "../../../../lib/useDismiss";
@@ -25,7 +25,7 @@ type Open = { id: RailChipId | "more"; left: number } | null;
 
 const TONE_CLASS = {
   plain: "text-text-muted",
-  warn: "text-warning",
+  warn: "text-warning ui2:text-warning-text",
   bad: "text-danger",
   strong: "text-text-base",
 } as const;
@@ -33,6 +33,16 @@ const TONE_CLASS = {
 /** The colour of a chip that is not open. UI 2.0 quiets the plain ones. */
 function toneClass(tone: keyof typeof TONE_CLASS): string {
   return tone === "plain" ? `${TONE_CLASS.plain} ui2:text-text-subtle ui2:hover:text-text-base` : TONE_CLASS[tone];
+}
+
+/** What the "more" button says about the chips it hides, by their worst tone. */
+const HIDDEN_TONE_LABEL = { warn: "needs attention", bad: "has a problem" } as const;
+
+/** The worst tone among chips moved into the menu, or null when none needs the user. */
+function hiddenTone(ids: RailChipId[], rail: RailValue): keyof typeof HIDDEN_TONE_LABEL | null {
+  const tones = ids.map((id) => chipTone(id, rail));
+  if (tones.includes("bad")) return "bad";
+  return tones.includes("warn") ? "warn" : null;
 }
 
 const MORE_CLASS = "flex items-center h-6 px-2 shrink-0 rounded-md text-[12px] transition-colors";
@@ -63,9 +73,13 @@ export default function ContextRail() {
 
   const { setGitInRail } = rail;
   // With only the error row on screen, the Git chip is not shown either.
-  const gitShown = shown.includes("git") && !rail.project.projectError;
+  const gitShown = (ui2 ? chips : shown).includes("git") && !rail.project.projectError;
   useEffect(() => setGitInRail(gitShown), [gitShown, setGitInRail]);
   useEffect(() => () => setGitInRail(false), [setGitInRail]);
+
+  // UI 2.0 hides more chips, so a warning among them must still show.
+  const moreTone = ui2 ? hiddenTone(overflowed, rail) : null;
+  const moreName = overflowed.length > 0 ? `${overflowed.length} more chips` : "Rail chips";
 
   const anchorLeft = (el: HTMLElement | null): number => {
     const rail = refs.root.current;
@@ -142,7 +156,7 @@ export default function ContextRail() {
             {ui2 ? <span className="sr-only">Could not refresh the project</span> : "Could not refresh the project"}
           </span>
         )}
-        {rail.notice && (
+        {!ui2 && rail.notice && (
           <span role="status" className="shrink-0 text-[11px] text-text-muted truncate max-w-[40%]">
             {rail.notice}
           </span>
@@ -150,16 +164,25 @@ export default function ContextRail() {
         <button
           ref={refs.more}
           type="button"
-          aria-label={overflowed.length > 0 ? `${overflowed.length} more chips` : "Rail chips"}
+          aria-label={moreTone ? `${moreName}, one ${HIDDEN_TONE_LABEL[moreTone]}` : moreName}
           aria-expanded={open?.id === "more"}
           onClick={(e) => toggleOpen("more", e.currentTarget)}
           className={`${MORE_CLASS} hover:bg-surface-hover hover:text-text-base ui2:hover:bg-hovered ui2:hover:text-text-base ${
-            open?.id === "more" ? "bg-bg-input text-text-base ui2:bg-selected" : "text-text-muted ui2:text-text-subtle"
+            open?.id === "more" ? "bg-bg-input text-text-base ui2:bg-selected" : moreTone ? TONE_CLASS[moreTone] : "text-text-muted ui2:text-text-subtle"
           }`}
         >
           {moreLabel(overflowed.length)}
         </button>
       </nav>
+      {/* UI 2.0 shows the notice under the row, because the rail can be too narrow to hold it. */}
+      {ui2 && rail.notice && (
+        <span
+          role="status"
+          className="pointer-events-none absolute left-5 top-full z-40 mt-1 max-w-[80%] truncate rounded-md border border-line bg-bg-input px-2 py-1 text-[11px] text-text-muted shadow-lg"
+        >
+          {rail.notice}
+        </span>
+      )}
       {/* Invisible copy of every chip and both widths of the more button, measured to decide which fit. */}
       <div aria-hidden="true" className="absolute inset-0 overflow-hidden invisible pointer-events-none">
         <div ref={refs.measure} className="absolute left-0 top-0 flex w-max gap-1">

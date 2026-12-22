@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { applyStoredUi2, isUi2On, setUi2, useUi2 } from "./ui2";
 
@@ -47,6 +47,21 @@ describe("useUi2", () => {
     expect(result.current).toBe(true);
     act(() => setUi2(false));
     expect(result.current).toBe(false);
+  });
+
+  it("is on for a component that mounts after localStorage refused the write", () => {
+    const setItem = vi.fn(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem });
+    try {
+      setUi2(true);
+      expect(setItem).toHaveBeenCalled();
+      expect(isUi2On()).toBe(false);
+      expect(renderHook(() => useUi2()).result.current).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("follows a change made in another window", () => {
