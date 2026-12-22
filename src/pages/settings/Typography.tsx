@@ -112,7 +112,7 @@ export default function SettingsTypography() {
       <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
         Fonts you do not have installed fall back to the default.
       </p>
-      <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden divide-y divide-border-strong/40">
+      <div className="bg-bg-input border border-border-strong/40 rounded-lg divide-y divide-border-strong/40">
         <FontRow slot="interface" title="Interface font" description="Everything outside code.">
           <p className="px-3 py-2 rounded-md bg-bg-input-dark border border-border-strong/40 text-[13px] text-text-base leading-relaxed">
             Sync the frontend-design skill to every project, then check the Summary tab for drift.

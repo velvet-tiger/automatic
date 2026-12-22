@@ -79,7 +79,9 @@ const REVIEW_STATE_LABEL: Record<string, string> = {
 };
 
 const sectionLabel = "text-[11px] font-semibold uppercase tracking-wide text-text-muted";
-const panel = "bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden";
+// For a panel that holds a dropdown list, which a clipping panel would cut off.
+const openPanel = "bg-bg-input border border-border-strong/40 rounded-lg";
+const panel = `${openPanel} overflow-hidden`;
 const button =
   "flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] border border-border-strong/40 text-text-base hover:bg-surface-hover disabled:opacity-40";
 const primary =
@@ -637,7 +639,7 @@ function ReviewForm({
   return (
     <section className="space-y-2">
       <div className={sectionLabel}>Review</div>
-      <div className={`${panel} p-3 space-y-2`}>
+      <div className={`${openPanel} p-3 space-y-2`}>
         <textarea
           ref={boxRef}
           aria-label="Review comment"
