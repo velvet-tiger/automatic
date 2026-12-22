@@ -58,6 +58,9 @@ pub struct WorkerInfo {
     /// starts a turn by itself when one ends.
     pub background_tasks: usize,
     pub on_hold: bool,
+    /// The user paused it. Orchestrators leave it alone until the user
+    /// restarts it, as they do for the user's hold.
+    pub paused: bool,
     pub archived: bool,
     /// The orchestrator that started it, if one did.
     pub orchestrator_id: Option<String>,
@@ -212,7 +215,7 @@ pub trait SessionControl: Send + Sync {
     /// steering the worker if it is mid-turn.
     fn send(&self, session_id: String, text: String, from: String) -> Pending<'_, ()>;
     /// Answer an open question in a running worker.
-    fn answer(&self, session_id: &str, request_id: &str, answers: Answers) -> Result<(), String>;
+    fn answer(&self, session_id: &str, request_id: &str, answers: Answers, from: &str) -> Result<(), String>;
     /// Where worker `session_id`'s work is in git. Blocks on git.
     fn work_place(&self, session_id: &str) -> Result<WorkPlace, String>;
     /// Whether the user has `session_id` open in a focused window now. An
@@ -223,6 +226,10 @@ pub trait SessionControl: Send + Sync {
     /// End a worker if it runs and put it on hold for orchestrator `by`,
     /// recording `reason` and what the hold cut off on its record.
     fn hold_worker(&self, session_id: String, by: String, reason: HoldReason) -> Pending<'_, ()>;
+    /// End the CLI of a worker the user paused, leaving it paused and on
+    /// nobody's hold, so only the user's Restart sets it going again. A
+    /// worker that is not running is left as it is.
+    fn end_paused_worker(&self, session_id: String) -> Pending<'_, ()>;
     /// Take a worker off orchestrator `by`'s hold, and resume it if it can
     /// resume. Refused, changing nothing, unless `by` still holds it for
     /// `reason`. A failed resume leaves it held, so it can be tried again.

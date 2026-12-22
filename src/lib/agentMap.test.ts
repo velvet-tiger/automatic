@@ -410,9 +410,10 @@ describe("needsYouItems and statusLine", () => {
         sessionFixture("b", "app", { activity: "waiting", orchestratorId: "o", workStage: "mergeQueue" }),
         sessionFixture("c", "app", { activity: "question" }),
         sessionFixture("d", "app", { onHold: true }),
+        sessionFixture("e", "app", { paused: true }),
       ]),
     );
-    expect(model.sessions.map(statusLine)).toEqual(["Working · 2 subagents", "Merging", "Asked a question", "On hold"]);
+    expect(model.sessions.map(statusLine)).toEqual(["Working · 2 subagents", "Merging", "Asked a question", "On hold", "Paused"]);
   });
 });
 

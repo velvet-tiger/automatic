@@ -17,6 +17,9 @@ import {
   renameSession,
   setSessionComplete,
   setSessionOnHold,
+  pauseSession,
+  PROMPT_PENDING_NOTICE,
+  restartPausedSession,
   SESSIONS_CHANGED_EVENT,
   sessionsForProjects,
   sweepCompleteSessions,
@@ -96,6 +99,8 @@ export interface AgentSessionsState {
   setArchived: (sessionId: string, archived: boolean, from: ArchiveFrom) => Promise<void>;
   /** Put a saved session On hold, or take it off hold. Holding ends a running session first. */
   setOnHold: (sessionId: string, onHold: boolean) => Promise<void>;
+  /** Pause a working session (true), or ask a paused one to carry on (false). */
+  setPaused: (sessionId: string, paused: boolean) => Promise<void>;
   /**
    * Move a saved session to another project, by key. It then runs in that
    * project's folder. A running session restarts there.
@@ -550,6 +555,20 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     [refreshSessions],
   );
 
+  const setPaused = useCallback(
+    async (sessionId: string, paused: boolean) => {
+      setSessionError(null);
+      try {
+        const status = await (paused ? pauseSession(sessionId) : restartPausedSession(sessionId));
+        if (status === "pending") setSessionError(PROMPT_PENDING_NOTICE);
+      } catch (e: unknown) {
+        setSessionError(`Could not ${paused ? "pause" : "restart"} the session: ${String(e)}`);
+      }
+      await refreshSessions();
+    },
+    [refreshSessions],
+  );
+
   const moveToProject = useCallback(
     async (sessionId: string, project: string) => {
       setSessionError(null);
@@ -627,6 +646,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     clearDraft,
     setArchived,
     setOnHold,
+    setPaused,
     moveToProject,
     setComplete,
     rename,

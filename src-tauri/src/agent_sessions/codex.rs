@@ -1538,7 +1538,7 @@ fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::agent_sessions::events::{main_transcript_json, AnsweredQuestion};
     use crate::agent_sessions::usage::{ContextUsage, UsageLimit};
@@ -2192,7 +2192,7 @@ mod tests {
     }
 
     /// The async question Codex 0.172.0 sent in the live test, trimmed.
-    fn asking_message() -> Value {
+    pub(crate) fn asking_message() -> Value {
         json!({ "method": "item/completed", "params": { "threadId": "t", "turnId": "u", "item": {
             "type": "agentMessage", "id": "call_1", "text": "Colour preference\n- Red\n- Blue",
             "phase": "final_answer", "delivery": "async",
@@ -2201,7 +2201,7 @@ mod tests {
     }
 
     /// A protocol with a thread and a running turn `u`.
-    fn mid_turn() -> CodexProtocol {
+    pub(crate) fn mid_turn() -> CodexProtocol {
         let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.thread_id = Some("t".into());
         protocol.prompt("ask me", &[]).unwrap();

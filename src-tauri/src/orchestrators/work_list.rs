@@ -35,6 +35,8 @@ pub enum WorkStatus {
     HeldByOrchestrator,
     /// Held by the user.
     HeldByUser,
+    /// Paused by the user: asked to finish its step and wait.
+    PausedByUser,
     /// Running, with its turn finished and nothing to review or merge yet.
     Idle,
     /// Its branch is committed and waits for a review or checks.
@@ -58,6 +60,7 @@ impl WorkStatus {
             WorkStatus::HeldByPause => "held by the user's pause",
             WorkStatus::HeldByOrchestrator => "held by an orchestrator",
             WorkStatus::HeldByUser => "held by the user",
+            WorkStatus::PausedByUser => "paused by the user",
             WorkStatus::Idle => "idle, turn finished",
             WorkStatus::Review => "in review",
             WorkStatus::MergeQueue => "in the merge queue",
@@ -77,6 +80,7 @@ impl WorkStatus {
             WorkStatus::HeldByPause => "heldByPause",
             WorkStatus::HeldByOrchestrator => "heldByOrchestrator",
             WorkStatus::HeldByUser => "heldByUser",
+            WorkStatus::PausedByUser => "pausedByUser",
             WorkStatus::Idle => "idle",
             WorkStatus::Review => "review",
             WorkStatus::MergeQueue => "mergeQueue",
@@ -85,14 +89,17 @@ impl WorkStatus {
         }
     }
 
-    /// Whether it is held, by anyone.
+    /// Whether it is held, by anyone, or paused by the user.
     pub fn held(self) -> bool {
-        matches!(self, WorkStatus::HeldByPause | WorkStatus::HeldByOrchestrator | WorkStatus::HeldByUser)
+        matches!(
+            self,
+            WorkStatus::HeldByPause | WorkStatus::HeldByOrchestrator | WorkStatus::HeldByUser | WorkStatus::PausedByUser
+        )
     }
 }
 
-/// What `worker` is doing now. What it does live comes first: a hold, a
-/// turn, an open question or approval, background tasks. Otherwise its
+/// What `worker` is doing now. What it does live comes first: a hold, an
+/// open question or approval, the user's pause, a turn, background tasks. Otherwise its
 /// work `stage`, as the engine last recorded it, says whether it waits for
 /// a review, a merge or nothing. `stage` is `None` for a session no
 /// ledger tracks, such as the user's own.
@@ -105,9 +112,10 @@ pub fn status_of(worker: &WorkerInfo, stage: Option<Stage>) -> WorkStatus {
         };
     }
     match worker.activity {
-        Some(SessionActivity::Working) => return WorkStatus::Working,
         Some(SessionActivity::NeedsApproval) => return WorkStatus::Approval,
         Some(SessionActivity::Question) => return WorkStatus::Question,
+        _ if worker.paused => return WorkStatus::PausedByUser,
+        Some(SessionActivity::Working) => return WorkStatus::Working,
         Some(SessionActivity::Waiting) if worker.background_tasks > 0 => return WorkStatus::Background,
         _ => {}
     }
@@ -292,6 +300,18 @@ mod tests {
         w.activity = None;
         assert_eq!(status_of(&w, Some(Stage::Working)), WorkStatus::Ended);
         assert_eq!(status_of(&w, Some(Stage::Done)), WorkStatus::Done);
+    }
+
+    #[test]
+    fn a_pause_shows_over_a_turn_but_not_over_a_hold_or_an_open_request() {
+        let paused = |activity: Option<SessionActivity>| WorkerInfo { paused: true, running: activity.is_some(), activity, ..my_worker("w", "p") };
+        for activity in [Some(SessionActivity::Working), Some(SessionActivity::Waiting), None] {
+            assert_eq!(status_of(&paused(activity), Some(Stage::Review)), WorkStatus::PausedByUser);
+        }
+        assert_eq!(status_of(&paused(Some(SessionActivity::Question)), None), WorkStatus::Question);
+        assert_eq!(status_of(&paused(Some(SessionActivity::NeedsApproval)), None), WorkStatus::Approval);
+        let held = WorkerInfo { on_hold: true, hold_reason: Some(HoldReason::User), ..paused(None) };
+        assert_eq!(status_of(&held, None), WorkStatus::HeldByUser);
     }
 
     #[test]

@@ -137,6 +137,7 @@ export type WorkStatus =
   | "heldByPause"
   | "heldByOrchestrator"
   | "heldByUser"
+  | "pausedByUser"
   | "idle"
   | "review"
   | "mergeQueue"

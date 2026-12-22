@@ -25,6 +25,9 @@ import {
   agentChoices,
   agentChoicesIn,
   archiveChangedText,
+  canPause,
+  isSetAside,
+  pauseLabel,
   knownPlan,
   setupFor,
   clampDetailsSidebarWidth,
@@ -1023,11 +1026,12 @@ describe("session groups", () => {
     backgroundTasks: 0,
   });
 
-  it("shows the groups as needs you, waiting, working, on hold, complete, then earlier", () => {
+  it("shows the groups as needs you, waiting, working, paused, on hold, complete, then earlier", () => {
     expect(SESSION_GROUPS.map((group) => group.key)).toEqual([
       "needsYou",
       "waiting",
       "working",
+      "paused",
       "onHold",
       "complete",
       "earlier",
@@ -1225,6 +1229,15 @@ describe("grouping by project", () => {
     expect(groups[2]!.sessions.map((s) => s.id)).toEqual(["a1", "a2"]);
   });
 
+  it("does not rank a project by its paused sessions", () => {
+    const paused = { ...session("p1", "k2", true, "waiting"), paused: true };
+    const groups = groupSessionsByProject([paused, session("w1", "k1", true, "working")], name);
+    expect(groups.map((g) => [g.name, g.state, g.sessions.length])).toEqual([
+      ["Zeta", "working", 1],
+      ["Alpha", null, 1],
+    ]);
+  });
+
   it("returns no groups for no sessions", () => {
     expect(groupSessionsByProject([], name)).toEqual([]);
   });
@@ -1273,6 +1286,56 @@ describe("archived sessions", () => {
 
   it("treats a session saved before archiving existed as not archived", () => {
     expect(isArchivedSession(listed(false, null))).toBe(false);
+  });
+});
+
+describe("paused sessions", () => {
+  const base: SessionSummary = {
+    id: "s", agent: "claude", project: "p", folder: "/p", title: null, agentSessionId: null,
+    startedAt: "2026-12-07T00:00:00Z", updatedAt: "2026-12-07T00:00:00Z",
+    running: true, activity: "waiting", activitySince: null, backgroundTasks: 0, paused: true,
+  };
+
+  it("puts a paused session in Paused, running or ended, unless it needs the user or is held", () => {
+    const groups = groupSessions([
+      { ...base, id: "idle" },
+      { ...base, id: "pausing", activity: "working" },
+      { ...base, id: "ended", running: false, activity: null, completeOverride: true },
+      { ...base, id: "asks", activity: "needsApproval" },
+      { ...base, id: "held", onHold: true },
+    ]);
+    expect(groups.paused.map((s) => s.id)).toEqual(["idle", "pausing", "ended"]);
+    expect(groups.needsYou.map((s) => s.id)).toEqual(["asks"]);
+    expect(groups.onHold.map((s) => s.id)).toEqual(["held"]);
+  });
+
+  it("shows the Paused dot, says Pausing while work goes on, and leaves the state counts", () => {
+    expect(sessionDotState(base)).toBe("paused");
+    expect(sessionDotState({ ...base, activity: "question" })).toBe("needsYou");
+    expect(sessionDotState({ ...base, onHold: true })).toBe("onHold");
+    expect(pauseLabel(base)).toBe("Paused");
+    expect(pauseLabel({ ...base, activity: "working" })).toBe("Pausing");
+    expect(countSessions([base])).toEqual({ needsYou: 0, working: 0, waiting: 0, total: 1 });
+    expect(isSetAside({ ...base, activity: "question" })).toBe(false);
+  });
+
+  it("offers Pause only for a session with work that is not set aside", () => {
+    const working: SessionSummary = { ...base, paused: false, activity: "working" };
+    expect(canPause(working)).toBe(true);
+    expect(canPause({ ...working, activity: "waiting", backgroundTasks: 1 })).toBe(true);
+    expect(canPause({ ...working, activity: "waiting" })).toBe(false);
+    expect(canPause({ ...working, activity: "waiting", retryPending: true })).toBe(true);
+    expect(canPause({ ...working, paused: true })).toBe(false);
+    expect(canPause({ ...working, onHold: true })).toBe(false);
+    expect(canPause({ ...working, running: false })).toBe(false);
+  });
+
+  it("shows the pause message as Automatic's", () => {
+    const view = applyEvent(EMPTY_SESSION, { type: "userPrompt", text: "Pause", origin: { kind: "pause" } });
+    expect(view.entries).toEqual([{ kind: "orchestrator", text: "Pause", name: "Automatic" }]);
+    expect(view.paused).toBe(true);
+    expect(applyEvent(view, { type: "turnStarted" }).paused).toBe(true);
+    expect(applyEvent(view, { type: "userPrompt", text: "hi" }).paused).toBe(false);
   });
 });
 

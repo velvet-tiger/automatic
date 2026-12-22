@@ -5,6 +5,7 @@ import {
   groupSessionsByOrchestrator,
   groupSessionsByProject,
   isArchivedSession,
+  canPause,
   isCompleteSession,
   linkedSessionIds,
   nestReviewers,
@@ -74,6 +75,7 @@ const HEADING_TONE: Record<keyof SessionGroups, string> = {
   waiting: "text-success",
   working: "text-brand",
   onHold: "text-on-hold",
+  paused: "text-paused",
   complete: "text-text-muted",
   earlier: "text-text-muted",
 };
@@ -155,8 +157,9 @@ function confirmNote(session: SessionSummary, action: SessionAction): string {
  * in the main pane.
  *
  * Right-clicking a session, or pressing the Menu key on it, opens a menu with
- * Rename, Mark complete or Mark not complete, Put on hold or Remove from
- * hold, and Move to project. Move to project lists the other projects; the
+ * Rename, Mark complete or Mark not complete, Pause while the agent works or
+ * Restart while it is paused, Put on hold or Remove from hold, and Move to
+ * project. Move to project lists the other projects; the
  * session then runs in the chosen project's folder (see
  * `moveSessionToProject`). Rename turns the title into a text box and never
  * stops the session.
@@ -211,6 +214,7 @@ export default function SessionList() {
     scopeFilter,
     setArchived,
     setOnHold,
+    setPaused,
     moveToProject,
     projects,
     setComplete,
@@ -642,6 +646,27 @@ export default function SessionList() {
                     void setComplete(menuSession.id, true);
                   },
                 },
+            ...(menuSession.paused && !menuSession.onHold
+              ? [
+                  {
+                    label: "Restart",
+                    onSelect: () => {
+                      closeMenu();
+                      void setPaused(menuSession.id, false);
+                    },
+                  },
+                ]
+              : canPause(menuSession)
+                ? [
+                    {
+                      label: "Pause",
+                      onSelect: () => {
+                        closeMenu();
+                        void setPaused(menuSession.id, true);
+                      },
+                    },
+                  ]
+                : []),
             menuSession.onHold
               ? {
                   label: "Remove from hold",

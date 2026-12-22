@@ -5,6 +5,7 @@
 // is saved to the session's transcript first.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -21,12 +22,14 @@ use crate::agent_sessions::before_session::{self, FileFingerprints};
 use crate::agent_sessions::guarded_git::GuardedGit;
 use crate::core::git_ops::branches::MergeHints;
 use crate::agent_sessions::hold::{self, HeldWith, HoldReason};
+use crate::agent_sessions::launch::LaunchSpec;
 use crate::agent_sessions::instructions::{session_instructions, SessionFacts, WorktreeFacts};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
 use crate::agent_sessions::naming;
 use crate::agent_sessions::next_step::{self, NextStep, NextStepState};
 use crate::agent_sessions::notice::{notice_for, Notice};
+use crate::agent_sessions::pause;
 use crate::agent_sessions::registry::{self, AttentionSink, Emit, SessionRegistry};
 use crate::agent_sessions::restart;
 use crate::agent_sessions::session_requests::{open_request_ids, SessionToolAccess};
@@ -70,6 +73,8 @@ pub struct SessionSummary {
     /// Open background tasks that are not subagents, such as shell
     /// commands. 0 when it is not running.
     background_tasks: usize,
+    /// Whether a failed turn waits to be retried.
+    retry_pending: bool,
     /// The ids of the subagents running now, sorted. Empty when it is not
     /// running. The Agent Map draws one moon per id.
     running_subagents: Vec<String>,
@@ -86,6 +91,7 @@ impl SessionSummary {
             running: activity.is_some(),
             activity: activity.as_ref().map(|a| a.state),
             background_tasks: activity.as_ref().map_or(0, |a| a.background_tasks),
+            retry_pending: activity.as_ref().is_some_and(|a| a.retry_pending),
             running_subagents: activity.as_ref().map_or_else(Vec::new, |a| a.running_subagents.clone()),
             activity_since: activity.map(|a| a.since),
             record,
@@ -796,6 +802,11 @@ pub async fn agent_session_resume(
     sessions: State<'_, SessionRegistry>,
     session_id: String,
 ) -> Result<(), String> {
+    resume_saved(&app, &sessions, session_id).await
+}
+
+/// [`agent_session_resume`], for any caller in the app.
+async fn resume_saved(app: &AppHandle, sessions: &SessionRegistry, session_id: String) -> Result<(), String> {
     let store = TranscriptStore::default_location()?;
     let record = store.load_record(&session_id)?;
     refuse_orchestrator_run(&record)?;
@@ -812,7 +823,7 @@ pub async fn agent_session_resume(
     notices.extend(unarchived);
     notices.extend(restore_removed_worktree(&mut record).await?);
     let cut_off = record.held_with.clone();
-    if let Err(e) = launch(&app, &sessions, record, resume, notices).await {
+    if let Err(e) = launch(app, sessions, record, resume, notices).await {
         // A start that failed after saving the record left it unarchived,
         // without the event that says so. It did not run, so it goes back.
         if was_archived && !sessions.is_running(&session_id) {
@@ -828,7 +839,7 @@ pub async fn agent_session_resume(
         app.state::<Hub>().refresh_work(&session_id);
     }
     if let Some(text) = cut_off.as_ref().and_then(hold::continue_prompt) {
-        continue_after_hold(&app, &sessions, &session_id, text).await;
+        continue_after_hold(app, sessions, &session_id, text).await;
     }
     Ok(())
 }
@@ -1288,6 +1299,7 @@ async fn launch_with(
     let saved_store = store.clone();
     let (spec, recorder, open_requests) = tauri::async_runtime::spawn_blocking(move || {
         let spec = launch_spec_for(&record, &trust, resume.as_deref(), run.as_ref(), launch_tools.as_deref())?;
+        let spec = LaunchSpec { paused: record.paused, ..spec };
         let last_seq = store.last_seq(&record.id)?;
         // Requests the agent made before still wait for the user.
         let saved = store.read_events(&record.id)?.into_iter().map(|s| s.event).collect::<Vec<_>>();
@@ -1344,7 +1356,7 @@ fn launch_spec_for(
     resume: Option<&str>,
     run: Option<&(RunAccess, Vec<String>)>,
     tools: Option<&SessionToolAccess>,
-) -> Result<crate::agent_sessions::launch::LaunchSpec, String> {
+) -> Result<LaunchSpec, String> {
     match run {
         Some((access, servers)) => crate::orchestrators::run_launch_spec(
             record.agent,
@@ -1371,17 +1383,17 @@ fn launch_spec_for(
 /// them, for example because Cursor's settings already use the server's
 /// name, the session starts without them and is not told about them.
 fn with_session_tools(
-    spec: crate::agent_sessions::launch::LaunchSpec,
+    spec: LaunchSpec,
     record: &SessionRecord,
     facts: SessionFacts,
     tools: &SessionToolAccess,
-) -> crate::agent_sessions::launch::LaunchSpec {
+) -> LaunchSpec {
     match spec.clone().with_extra_servers(record.agent, &[tools.server()], |text| tools.write_config(text)) {
         Ok(with_tools) => with_tools,
         Err(e) => {
             eprintln!("[automatic] agent session {} starts without the session tools: {}", record.id, e);
             let facts = SessionFacts { can_request_sessions: false, ..facts };
-            crate::agent_sessions::launch::LaunchSpec { instructions: session_instructions(&facts), ..spec }
+            LaunchSpec { instructions: session_instructions(&facts), ..spec }
         }
     }
 }
@@ -1404,7 +1416,7 @@ pub(crate) fn session_launch_spec(
     trust: &TrustStore,
     resume: Option<&str>,
     facts: &SessionFacts,
-) -> Result<crate::agent_sessions::launch::LaunchSpec, String> {
+) -> Result<LaunchSpec, String> {
     registry::prepare_launch(
         record.agent,
         record.plan.as_deref(),
@@ -1754,7 +1766,7 @@ const STOP_BEFORE_CHANGE_LIMIT: std::time::Duration = std::time::Duration::from_
 /// transcript while the CLI runs would pull the file out from under it, so
 /// archive and delete end the session first. A session that is not running
 /// returns at once.
-async fn stop_before_change(sessions: &SessionRegistry, session_id: &str) -> Result<(), String> {
+pub(crate) async fn stop_before_change(sessions: &SessionRegistry, session_id: &str) -> Result<(), String> {
     sessions
         .stop_and_wait(session_id, STOP_BEFORE_CHANGE_LIMIT)
         .await
@@ -2169,7 +2181,7 @@ pub(crate) async fn set_on_hold(sessions: &SessionRegistry, session_id: String, 
             stop_before_change(sessions, &session_id).await?;
             match update_saved_record(&session_id, move |record| record.held(by, reason, cut_off)).await? {
                 Some(_) => Ok(()),
-                None => Err("The session was put on hold by someone else meanwhile, so it was left as it is.".into()),
+                None => Err("The session was paused or put on hold by someone else meanwhile, so it was left as it is.".into()),
             }
         }
         HoldChange::Release if sessions.is_running(&session_id) => Err("End the session before you take it off hold".into()),
@@ -2364,6 +2376,7 @@ pub async fn agent_session_prompt(
             context,
             attachments: attachments.clone(),
             reply: Some(reply),
+            origin: None,
         },
         None => SessionCommand::Prompt {
             text,
@@ -2430,10 +2443,117 @@ pub async fn agent_session_restart_turn(
 
     let (reply, taken) = tokio::sync::oneshot::channel();
     let command = match handover {
-        Some(context) => SessionCommand::PromptWithContext { text, context, attachments: Vec::new(), reply: Some(reply) },
+        Some(context) => SessionCommand::PromptWithContext { text, context, attachments: Vec::new(), reply: Some(reply), origin },
         None => SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply), origin },
     };
     send_prompt(&sessions, &session_id, command, taken, &[]).await
+}
+
+/// Send running session `session_id` Automatic's own message `text`, shown
+/// as from `origin`. A pending handover goes with it, as with the user's.
+async fn send_automatic_text(
+    sessions: &SessionRegistry,
+    session_id: &str,
+    text: &str,
+    origin: PromptOrigin,
+) -> Result<PromptStatus, String> {
+    let store = TranscriptStore::default_location()?;
+    let id = session_id.to_string();
+    let handover = tauri::async_runtime::spawn_blocking(move || pending_handover(&store, &id))
+        .await
+        .map_err(|e| format!("could not read the session: {}", e))??;
+    let (reply, taken) = tokio::sync::oneshot::channel();
+    let (text, attachments, reply, origin) = (text.to_string(), Vec::new(), Some(reply), Some(origin));
+    let command = match handover {
+        Some(context) => SessionCommand::PromptWithContext { text, context, attachments, reply, origin },
+        None => SessionCommand::Prompt { text, attachments, reply, origin },
+    };
+    send_prompt(sessions, session_id, command, taken, &[]).await
+}
+
+/// Whether a pause has something to send to the session of `record`:
+/// `Ok(false)` when it is paused already. `has_work` is
+/// [`SessionRegistry::has_work`]. Pure.
+fn pause_needed(record: &SessionRecord, has_work: Option<bool>) -> Result<bool, String> {
+    if record.orchestrator_run.is_some() {
+        return Err("An orchestrator run cannot be paused. Pause its orchestrator instead.".into());
+    }
+    if record.paused {
+        return Ok(false);
+    }
+    match has_work {
+        None => Err("The session is not running, so there is nothing to pause".into()),
+        Some(false) => Err("The agent is not working on anything, so there is nothing to pause".into()),
+        Some(true) => Ok(true),
+    }
+}
+
+/// Pause the session of `record`: `send` the pause message unless it is
+/// paused already. `has_work` is [`SessionRegistry::has_work`].
+async fn pause_with<S, F>(record: &SessionRecord, has_work: Option<bool>, send: S) -> Result<PromptStatus, String>
+where
+    S: FnOnce(&'static str, PromptOrigin) -> F,
+    F: Future<Output = Result<PromptStatus, String>>,
+{
+    if !pause_needed(record, has_work)? {
+        return Ok(PromptStatus::Sent);
+    }
+    send(pause::PAUSE_TEXT, PromptOrigin::Pause).await
+}
+
+/// Set the paused session of `record` going again: `resume` it first when
+/// it is not `running`, then `send` the message that ends the pause.
+async fn restart_with<R, G, S, F>(record: &SessionRecord, running: bool, resume: R, send: S) -> Result<PromptStatus, String>
+where
+    R: FnOnce() -> G,
+    G: Future<Output = Result<(), String>>,
+    S: FnOnce(&'static str, PromptOrigin) -> F,
+    F: Future<Output = Result<PromptStatus, String>>,
+{
+    if !record.paused {
+        return Err("The session is not paused".into());
+    }
+    if !running {
+        resume().await?;
+    }
+    send(pause::CONTINUE_TEXT, PromptOrigin::Automatic).await
+}
+
+/// Pause a session: ask its agent to finish its step and wait. The CLI
+/// keeps running. The session is paused once the agent takes the message
+/// (see [`crate::agent_sessions::pause`]). A paused session is sent
+/// nothing, so a repeated call is safe. Cursor stops its running turn for
+/// the message, as for any other.
+#[tauri::command]
+pub async fn agent_session_pause(
+    sessions: State<'_, SessionRegistry>,
+    hub: State<'_, Hub>,
+    session_id: String,
+) -> Result<PromptStatus, String> {
+    let record = load_saved_record(&session_id).await?;
+    let send = |text, origin| send_automatic_text(&sessions, &session_id, text, origin);
+    let status = pause_with(&record, sessions.has_work(&session_id), send).await?;
+    hub.refresh_work(&session_id);
+    Ok(status)
+}
+
+/// Set a paused session going again: resume it first when its CLI has
+/// ended, then ask the agent to carry on, which ends the pause. A resume
+/// that worked stands when the message then fails, and the session stays
+/// paused, so the user can try again. Fails when it is not paused.
+#[tauri::command]
+pub async fn agent_session_restart_paused(
+    app: AppHandle,
+    sessions: State<'_, SessionRegistry>,
+    hub: State<'_, Hub>,
+    session_id: String,
+) -> Result<PromptStatus, String> {
+    let record = load_saved_record(&session_id).await?;
+    let resume = || resume_saved(&app, &sessions, session_id.clone());
+    let send = |text, origin| send_automatic_text(&sessions, &session_id, text, origin);
+    let status = restart_with(&record, sessions.is_running(&session_id), resume, send).await?;
+    hub.refresh_work(&session_id);
+    Ok(status)
 }
 
 /// Check that the files at `attachments` (absolute paths) can be attached,
@@ -2807,7 +2927,7 @@ pub fn agent_session_answer_question(
     request_id: String,
     answers: Option<Answers>,
 ) -> Result<(), String> {
-    sessions.send(&session_id, SessionCommand::AnswerQuestion { request_id, answers })
+    sessions.send(&session_id, SessionCommand::AnswerQuestion { request_id, answers, reply: None, origin: None })
 }
 
 /// Change a running session's permission mode. A `modeChanged` event
@@ -2850,15 +2970,13 @@ mod tests {
         assert!(start_external_ref(&"a".repeat(crate::orchestrators::tools::EXTERNAL_REF_CHARS + 1)).is_err());
     }
 
-    #[tokio::test]
-    async fn archiving_or_deleting_a_running_session_stops_it_first() {
-        use crate::agent_sessions::launch::LaunchSpec;
-        let dir = tempfile::tempdir().unwrap();
-        // `cat` stays alive until its input closes, like an idle CLI.
-        let spec = LaunchSpec {
+    /// A launch of `cat`, which stays alive until its input closes, like an
+    /// idle CLI.
+    fn cat_spec(cwd: &Path) -> LaunchSpec {
+        LaunchSpec {
             program: "/bin/cat".into(),
             args: Vec::new(),
-            cwd: dir.path().to_path_buf(),
+            cwd: cwd.to_path_buf(),
             removed_env: &[],
             resume: None,
             choice: ModelChoice::default(),
@@ -2868,7 +2986,14 @@ mod tests {
             instructions: String::new(),
             acp_mcp_servers: Default::default(),
             auto_allow_servers: Vec::new(),
-        };
+            paused: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn archiving_or_deleting_a_running_session_stops_it_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = cat_spec(dir.path());
         let registry = SessionRegistry::default();
         registry.start(AgentKind::Claude, &spec, ID, Arc::new(|_: &str, _: SessionEvent| {}), Arc::new(|_: &str, _| {})).unwrap();
         assert!(registry.is_running(ID));
@@ -2876,23 +3001,6 @@ mod tests {
         assert!(!registry.is_running(ID));
         // A session that is not running has nothing to stop.
         stop_before_change(&registry, "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d").await.unwrap();
-    }
-
-    fn cat_spec(dir: &Path) -> crate::agent_sessions::launch::LaunchSpec {
-        crate::agent_sessions::launch::LaunchSpec {
-            program: "/bin/cat".into(),
-            args: Vec::new(),
-            cwd: dir.to_path_buf(),
-            removed_env: &[],
-            resume: None,
-            choice: ModelChoice::default(),
-            mode: PermissionMode::Ask,
-            extra_env: Vec::new(),
-            plan: None,
-            instructions: String::new(),
-            acp_mcp_servers: Default::default(),
-            auto_allow_servers: Vec::new(),
-        }
     }
 
     #[cfg(unix)]
@@ -3025,11 +3133,13 @@ esac
             state: SessionActivity::Working,
             since: "t1".into(),
             background_tasks: 0,
+            retry_pending: true,
             running_subagents: vec!["a1".into(), "b2".into()],
         };
         let listed = summaries(vec![record("live"), record("ended")], HashMap::from([("live".to_string(), live)]), &HashMap::new());
         let json: Vec<serde_json::Value> = listed.iter().map(|s| serde_json::to_value(s).unwrap()).collect();
         assert_eq!(json[0]["runningSubagents"], serde_json::json!(["a1", "b2"]));
+        assert_eq!((&json[0]["retryPending"], &json[1]["retryPending"]), (&true.into(), &false.into()));
         assert_eq!(json[1]["runningSubagents"], serde_json::json!([]), "a session that is not running has none");
     }
 
@@ -3050,6 +3160,85 @@ esac
         );
         assert_eq!(*seen.borrow(), vec!["worker".to_string()], "the user's own session is not a worker");
         assert_eq!(stages.get("worker"), Some(&WorkStatus::Review));
+    }
+
+    #[test]
+    fn a_pause_needs_work_to_stop_and_is_sent_once() {
+        let record = SessionRecord::new("s", AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+        assert_eq!(pause_needed(&record, Some(true)), Ok(true));
+        assert!(pause_needed(&record, Some(false)).unwrap_err().contains("not working"));
+        assert!(pause_needed(&record, None).unwrap_err().contains("not running"));
+        let paused = SessionRecord { paused: true, ..record.clone() };
+        assert_eq!(pause_needed(&paused, Some(true)), Ok(false), "a second press sends nothing");
+        let run = SessionRecord { orchestrator_run: Some("orch".into()), ..record };
+        assert!(pause_needed(&run, Some(true)).unwrap_err().contains("orchestrator"));
+    }
+
+    #[tokio::test]
+    async fn a_pause_sends_the_pause_message_once() {
+        let record = SessionRecord::new("s", AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+        let sent = std::cell::RefCell::new(Vec::new());
+        let send = |text: &'static str, origin| {
+            sent.borrow_mut().push((text, origin));
+            std::future::ready(Ok(PromptStatus::Sent))
+        };
+        assert!(pause_with(&record, Some(true), send).await.is_ok());
+        assert_eq!(*sent.borrow(), vec![(pause::PAUSE_TEXT, PromptOrigin::Pause)]);
+        assert!(pause_with(&SessionRecord { paused: true, ..record.clone() }, Some(true), send).await.is_ok());
+        assert!(pause_with(&record, Some(false), send).await.is_err());
+        assert_eq!(sent.borrow().len(), 1, "nothing more was sent");
+    }
+
+    #[tokio::test]
+    async fn a_restart_resumes_an_ended_session_before_it_sends_the_message() {
+        let record = SessionRecord::new("s", AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+        let paused = SessionRecord { paused: true, ..record.clone() };
+        let calls = std::cell::RefCell::new(Vec::new());
+        let resume = || {
+            calls.borrow_mut().push(("resume", None));
+            std::future::ready(Ok(()))
+        };
+        let send = |text: &'static str, origin| {
+            calls.borrow_mut().push((text, Some(origin)));
+            std::future::ready(Ok(PromptStatus::Sent))
+        };
+        let message = (pause::CONTINUE_TEXT, Some(PromptOrigin::Automatic));
+        assert!(restart_with(&paused, false, resume, send).await.is_ok());
+        assert_eq!(calls.take(), vec![("resume", None), message.clone()]);
+        assert!(restart_with(&paused, true, resume, send).await.is_ok());
+        assert_eq!(calls.take(), vec![message], "a running session is not resumed");
+        assert!(restart_with(&record, true, resume, send).await.unwrap_err().contains("not paused"));
+        let failed = || std::future::ready(Err("no CLI".to_string()));
+        assert!(restart_with(&paused, false, failed, send).await.is_err());
+        assert!(calls.take().is_empty(), "nothing is sent to a session that did not resume");
+    }
+
+    #[tokio::test]
+    async fn an_automatic_message_records_who_sent_it_with_or_without_a_handover() {
+        let store = TranscriptStore::default_location().unwrap();
+        for handover_pending in [false, true] {
+            let id = uuid::Uuid::new_v4().to_string();
+            let dir = tempfile::tempdir().unwrap();
+            let record = SessionRecord::new(&id, AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+            store.save_record(&record).unwrap();
+            Recorder::new(store.clone(), record, 0)
+                .record(&SessionEvent::UserPrompt { text: "Fix the login".into(), attachments: Vec::new(), origin: None });
+            let record = SessionRecord { handover_pending, ..store.load_record(&id).unwrap() };
+            store.save_record(&record).unwrap();
+            assert_eq!(pending_handover(&store, &id).unwrap().is_some(), handover_pending);
+
+            let registry = SessionRegistry::default();
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen = Arc::clone(&events);
+            let sink = Arc::new(move |_: &str, event: SessionEvent| seen.lock().unwrap().push(event));
+            registry.start(AgentKind::Claude, &cat_spec(dir.path()), &id, sink, Arc::new(|_: &str, _| {})).unwrap();
+            let status = send_automatic_text(&registry, &id, pause::PAUSE_TEXT, PromptOrigin::Pause).await;
+            assert!(matches!(status, Ok(PromptStatus::Sent)));
+            let prompt = events.lock().unwrap().iter().find(|e| matches!(e, SessionEvent::UserPrompt { .. })).cloned();
+            let expected = SessionEvent::UserPrompt { text: pause::PAUSE_TEXT.into(), attachments: Vec::new(), origin: Some(PromptOrigin::Pause) };
+            assert_eq!(prompt, Some(expected), "handover: {}", handover_pending);
+            stop_before_change(&registry, &id).await.unwrap();
+        }
     }
 
     #[tokio::test]

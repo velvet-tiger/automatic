@@ -13,6 +13,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::events::{SessionEvent, TurnStop};
+use super::pause::paused_after;
 
 /// What the agent reads before each retry. It asks the agent to check its
 /// work first, because the failed turn may already have changed files.
@@ -71,13 +72,15 @@ pub struct Scheduled {
     pub delay: Duration,
 }
 
-/// The retries of the current run of failed turns, and the retry that is
-/// waiting to fire.
+/// The retries of the current run of failed turns, the retry that is
+/// waiting to fire, and whether the user paused the session. A paused
+/// session is never retried: a retry tells the agent to carry on.
 #[derive(Debug)]
 pub struct RetryTimer {
     delays: &'static [Duration],
     used: usize,
     due: Option<Instant>,
+    paused: bool,
 }
 
 impl RetryTimer {
@@ -86,7 +89,19 @@ impl RetryTimer {
             delays,
             used: 0,
             due: None,
+            paused: false,
         }
+    }
+
+    /// This timer for a session that starts `paused`, such as one that
+    /// resumes after the app restarted.
+    pub fn starting_paused(self, paused: bool) -> Self {
+        Self { paused, ..self }
+    }
+
+    /// Whether the last message the agent took was the pause message.
+    pub fn paused(&self) -> bool {
+        self.paused
     }
 
     /// When the waiting retry fires, if one waits.
@@ -102,6 +117,9 @@ impl RetryTimer {
     /// Updates the timer for the events a step emitted, as they were at
     /// `now`. Returns the events to emit for the change.
     pub fn observe(&mut self, events: &[SessionEvent], now: Instant) -> Vec<SessionEvent> {
+        if let Some(paused) = last_prompt_pauses(events) {
+            self.paused = paused;
+        }
         let mut changes = Vec::new();
         if self.due.is_some()
             && events
@@ -140,7 +158,7 @@ impl RetryTimer {
     }
 
     fn turn_ended(&mut self, stop: TurnStop, message: Option<&str>) -> Option<Scheduled> {
-        let transient = stop == TurnStop::Failed && message.is_some_and(is_transient);
+        let transient = !self.paused && stop == TurnStop::Failed && message.is_some_and(is_transient);
         match self.delays.get(self.used) {
             Some(&delay) if transient => {
                 self.used += 1;
@@ -150,14 +168,23 @@ impl RetryTimer {
                     delay,
                 })
             }
-            // A turn that completes, is stopped, or fails for another reason
-            // ends the run. So does a turn that fails after the last retry.
+            // A turn that completes, is stopped, fails for another reason, or
+            // ends while the session is paused ends the run. So does a turn that fails after the last retry.
             _ => {
                 self.used = 0;
                 None
             }
         }
     }
+}
+
+/// Whether the last message taken in `events` pauses the session. `None`
+/// when no message was taken.
+fn last_prompt_pauses(events: &[SessionEvent]) -> Option<bool> {
+    events.iter().rev().find_map(|event| match event {
+        SessionEvent::UserPrompt { origin, .. } => Some(paused_after(origin.as_ref())),
+        _ => None,
+    })
 }
 
 /// The stop and message of the last turn that ended in `events`.
@@ -282,6 +309,23 @@ mod tests {
             timer.observe(&[failed("API Error: 503")], now),
             vec![scheduled(1, 2, 1000)]
         );
+    }
+
+    #[test]
+    fn a_paused_session_is_not_retried_until_another_message_is_taken() {
+        use crate::agent_sessions::events::PromptOrigin;
+        let prompt = |origin| SessionEvent::UserPrompt { text: "t".into(), attachments: Vec::new(), origin };
+        let now = Instant::now();
+        let mut timer = RetryTimer::new(TWO);
+        timer.observe(&[prompt(Some(PromptOrigin::Pause))], now);
+        assert!(timer.paused());
+        assert!(timer.observe(&[failed("API Error: 503")], now).is_empty());
+        assert_eq!(timer.due(), None);
+        timer.observe(&[prompt(None)], now);
+        assert_eq!(timer.observe(&[failed("API Error: 503")], now), vec![scheduled(1, 2, 1000)]);
+
+        let mut resumed = RetryTimer::new(TWO).starting_paused(true);
+        assert!(resumed.observe(&[failed("API Error: 503")], now).is_empty());
     }
 
     #[test]

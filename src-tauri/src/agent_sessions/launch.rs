@@ -73,6 +73,9 @@ pub struct LaunchSpec {
     pub acp_mcp_servers: AcpServers,
     /// Cursor only: the extra MCP servers whose tools run without asking.
     pub auto_allow_servers: Vec<String>,
+    /// Whether the session starts paused, because the user paused it before
+    /// it ended or the app quit. Nothing of this reaches the CLI.
+    pub paused: bool,
 }
 
 /// ACP `mcpServers` entries. They hold secrets, so `Debug` shows only how
@@ -275,6 +278,7 @@ pub fn launch_spec(
         instructions,
         acp_mcp_servers: AcpServers::default(),
         auto_allow_servers: Vec::new(),
+        paused: false,
     })
 }
 

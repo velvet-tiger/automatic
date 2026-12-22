@@ -7,14 +7,22 @@ const UI2_DOT =
 /**
  * The dot for a running session's state: amber when it needs the user, a
  * pulsing brand dot while a turn runs, and green while it waits for the
- * user's next message. A held session gets the On hold colour. The session
+ * user's next message. A held session gets the On hold colour, and a
+ * paused one its own. The session
  * list and the project column both draw it, so their colours match. It is
  * decorative: the text beside it says the state for screen readers.
  */
-export default function SessionDot({ state }: { state: SessionState | "onHold" }) {
+export default function SessionDot({ state }: { state: SessionState | "onHold" | "paused" }) {
   if (state === "onHold") {
     return (
       <span className={`text-on-hold ${UI2_DOT}`} aria-hidden="true" data-session-state={state}>
+        ●
+      </span>
+    );
+  }
+  if (state === "paused") {
+    return (
+      <span className={`text-paused ${UI2_DOT}`} aria-hidden="true" data-session-state={state}>
         ●
       </span>
     );

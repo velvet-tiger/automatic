@@ -125,7 +125,7 @@ describe("AllPullRequests", () => {
       <AllPullRequests
         scope="Core"
         scopeKeys={{ status: "ready", keys: new Set(["key-docs"]), error: null }}
-        sessions={[running({ id: "a", project: "key-app", activity: "question" }), running({ id: "d", project: "Docs", activity: "working" })]}
+        sessions={[running({ id: "a", project: "key-app", activity: "question" }), running({ id: "d", project: "Docs", activity: "working" }), running({ id: "p", project: "key-docs", activity: "waiting", paused: true })]}
         onShowScopeSessions={() => {}}
         onOpenScopeSettings={() => {}}
         onShowScopeProjects={() => {}}

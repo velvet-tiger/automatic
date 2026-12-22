@@ -188,15 +188,17 @@ fn review_stage(worker: &WorkerInfo) -> Stage {
         Some(SessionActivity::Working) => Stage::Working,
         Some(SessionActivity::Question | SessionActivity::NeedsApproval) => Stage::Question,
         Some(SessionActivity::Waiting) => Stage::Waiting,
-        None if worker.on_hold => Stage::Waiting,
+        None if worker.on_hold || worker.paused => Stage::Waiting,
         None => Stage::Ended,
     }
 }
 
 /// What a worker that is not a review or archived does, for its stage. A
-/// held worker's CLI has ended, but its work still waits.
+/// held worker's CLI has ended, and a paused one's may have, but its work
+/// still waits.
 fn effective_activity(worker: &WorkerInfo) -> Option<SessionActivity> {
-    if worker.on_hold { Some(SessionActivity::Waiting) } else { worker.activity }
+    let ended_paused = worker.paused && worker.activity.is_none();
+    if worker.on_hold || ended_paused { Some(SessionActivity::Waiting) } else { worker.activity }
 }
 
 /// What a worker's stage reads from git, or `None` when its stage does not
@@ -546,6 +548,11 @@ impl Engine {
         };
         let reply = last_reply(&self.control.transcript(&reviewer.id)?);
         let Some(verdict) = parse_verdict(&reply) else {
+            if reviewer.paused {
+                // The user stopped the review part way. It is still pending,
+                // and gives its verdict once the user restarts it.
+                return Ok(());
+            }
             let need = (key.as_str(), "A review ended without a verdict line");
             self.note(&orchestrator, author, "a review ended", "no verdict line", Some(need));
             return Ok(());
