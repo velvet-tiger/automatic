@@ -26,6 +26,19 @@ import {
   warningFindings,
 } from "../../lib/assetSecurity";
 import SecurityScanBar from "../../components/SecurityScanBar";
+import {
+  UI2_NEW_MARK,
+  UI2_PAGE_TITLE,
+  UI2_PRIMARY_BUTTON,
+  UI2_QUIET,
+  UI2_ROW,
+  UI2_ROW_ICON,
+  UI2_ROW_OFF,
+  UI2_ROW_ON,
+  UI2_SEARCH,
+  UI2_TOOLBAR,
+  UI2_TOOLBAR_ROW,
+} from "../../lib/ui2Classes";
 
 interface RuleEntry {
   id: string;
@@ -485,8 +498,8 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
       <tr
         key={entry.id}
         onClick={() => loadRule(entry.id)}
-        className={`group cursor-pointer border-b border-border-strong/20 last:border-b-0 transition-colors ${
-          isFocused ? "bg-bg-sidebar/60" : "hover:bg-bg-input/70"
+        className={`group cursor-pointer border-b border-border-strong/20 last:border-b-0 transition-colors ${UI2_ROW} ${
+          isFocused ? `bg-bg-sidebar/60 ${UI2_ROW_ON}` : `hover:bg-bg-input/70 ${UI2_ROW_OFF}`
         }`}
       >
         <td className="px-3 py-2 w-9" onClick={(e) => e.stopPropagation()}>
@@ -509,7 +522,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
           )}
         </td>
         <td className="px-3 py-2 w-11">
-          <div className={ICONS.rule.iconBox}>
+          <div className={`${ICONS.rule.iconBox} ${UI2_ROW_ICON}`}>
             <ScrollText size={15} className={ICONS.rule.iconColor} />
           </div>
         </td>
@@ -517,15 +530,15 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
           <div className="flex items-center gap-2 min-w-0">
             <div className="min-w-0">
               <div className="text-[13px] font-medium text-text-base truncate">{entry.name}</div>
-              <div className="text-[10px] text-text-muted truncate font-mono">{entry.id}</div>
+              <div className={`text-[10px] text-text-muted truncate font-mono ${UI2_QUIET}`}>{entry.id}</div>
             </div>
             {recentIds.has(entry.id) && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">New</span>
+              <span className={`shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider ${UI2_NEW_MARK}`}>New</span>
             )}
           </div>
         </td>
         <td className="px-3 py-2">
-          <span className={`inline-flex items-center text-[11px] ${origin.className} truncate max-w-[200px]`} title={origin.title}>
+          <span className={`inline-flex items-center text-[11px] ${origin.className} ${UI2_QUIET} truncate max-w-[200px]`} title={origin.title}>
             {origin.label}
           </span>
         </td>
@@ -548,9 +561,9 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
     <div className="flex h-full w-full flex-col bg-bg-base">
 
       {/* ── Top Toolbar ──────────────────────────────────────────────────── */}
-      <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
-        <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
-          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+      <div className={`shrink-0 border-b border-border-strong/40 bg-bg-input/40 ${UI2_TOOLBAR}`}>
+        <div className={`flex items-center justify-between px-4 pt-3 pb-2 gap-3 ${UI2_TOOLBAR_ROW}`}>
+          <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_PAGE_TITLE}`}>
             Rules
           </span>
 
@@ -562,7 +575,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                 placeholder="Search rules…"
                 value={search}
                 onChange={e => setSearch(e.target.value)}
-                className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
+                className={`w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors ${UI2_SEARCH}`}
               />
               {search && (
                 <button
@@ -576,7 +589,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
 
             <button
               onClick={startCreateNew}
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors"
+              className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors ${UI2_PRIMARY_BUTTON}`}
               title="New Rule"
             >
               <Plus size={12} /> New Rule

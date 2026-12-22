@@ -39,6 +39,7 @@ import { useSessionList } from "./pages/utilities/agent-sessions/useSessionList"
 import Recommendations from "./pages/Recommendations";
 import Settings from "./pages/Settings";
 import Library from "./pages/library/Library";
+import { LIBRARY_GROUPS } from "./lib/libraryGroups";
 import Discover from "./pages/discover/Discover";
 import DiscoverTemplates from "./pages/discover/DiscoverTemplates";
 import DiscoverMcp from "./pages/discover/DiscoverMcp";
@@ -933,7 +934,24 @@ function App() {
           )}
 
           {/* ── Library sidebar ─────────────────────────────────────────── */}
-          {activeSection === "library" && (
+          {activeSection === "library" && ui2 && (
+            <div className="space-y-3">
+              <ul>
+                <NavItem id="library-home" icon={LibraryIcon} label="Overview" />
+              </ul>
+              {LIBRARY_GROUPS.map((group) => (
+                <div key={group.title}>
+                  <p className="px-3 mb-1 text-[11px] font-medium text-text-subtle">{group.title}</p>
+                  <ul className="space-y-0.5">
+                    {group.sections.map((section) => (
+                      <NavItem key={section.tab} id={section.tab} icon={section.icon} label={section.title} />
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          )}
+          {activeSection === "library" && !ui2 && (
             <div className="space-y-3">
               <div>
                 <ul className="space-y-0.5 mb-2">

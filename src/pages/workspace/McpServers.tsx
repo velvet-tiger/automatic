@@ -66,6 +66,20 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { ICONS } from "../../lib/icons";
+import {
+  UI2_BUTTON,
+  UI2_NEW_MARK,
+  UI2_PAGE_TITLE,
+  UI2_PLAIN_PILL,
+  UI2_PRIMARY_BUTTON,
+  UI2_ROW,
+  UI2_ROW_ICON,
+  UI2_ROW_OFF,
+  UI2_ROW_ON,
+  UI2_SEARCH,
+  UI2_TOOLBAR,
+  UI2_TOOLBAR_ROW,
+} from "../../lib/ui2Classes";
 
 /** The bundled catalogue's templated URLs. The editor honours a server's
  *  `_url_template` only when it is one of these. */
@@ -1312,8 +1326,8 @@ export default function McpServers({
       <tr
         key={name}
         onClick={() => selectServer(name)}
-        className={`group cursor-pointer border-b border-border-strong/20 last:border-b-0 transition-colors ${
-          isFocused ? "bg-bg-sidebar/60" : "hover:bg-bg-input/70"
+        className={`group cursor-pointer border-b border-border-strong/20 last:border-b-0 transition-colors ${UI2_ROW} ${
+          isFocused ? `bg-bg-sidebar/60 ${UI2_ROW_ON}` : `hover:bg-bg-input/70 ${UI2_ROW_OFF}`
         }`}
       >
         <td className="px-3 py-2 w-9" onClick={(e) => e.stopPropagation()}>
@@ -1333,7 +1347,7 @@ export default function McpServers({
           {rowEntry ? (
             <McpServerIcon icon={rowEntry.icon} title={rowEntry.title} size={32} />
           ) : (
-            <div className={ICONS.mcp.iconBox}>
+            <div className={`${ICONS.mcp.iconBox} ${UI2_ROW_ICON}`}>
               <Server size={15} className={ICONS.mcp.iconColor} />
             </div>
           )}
@@ -1357,11 +1371,11 @@ export default function McpServers({
               checking={checkingNames.has(name)}
             />
             {recentIds.has(name) && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">New</span>
+              <span className={`shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider ${UI2_NEW_MARK}`}>New</span>
             )}
             {scopes[name] !== undefined && (
               <span
-                className="shrink-0 px-1.5 py-0.5 rounded-full border border-brand/30 bg-brand/10 text-brand text-[10px] font-medium leading-none truncate max-w-[180px]"
+                className={`shrink-0 px-1.5 py-0.5 rounded-full border border-brand/30 bg-brand/10 text-brand text-[10px] font-medium leading-none truncate max-w-[180px] ${UI2_PLAIN_PILL}`}
                 title="Only this project can see this server"
               >
                 {scopeLabel(scopes[name]!)}
@@ -1388,9 +1402,9 @@ export default function McpServers({
     <div className="flex h-full w-full flex-col bg-bg-base">
 
       {/* ── Top Toolbar ──────────────────────────────────────────────────── */}
-      <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
-        <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
-          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+      <div className={`shrink-0 border-b border-border-strong/40 bg-bg-input/40 ${UI2_TOOLBAR}`}>
+        <div className={`flex items-center justify-between px-4 pt-3 pb-2 gap-3 ${UI2_TOOLBAR_ROW}`}>
+          <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_PAGE_TITLE}`}>
             MCP Servers
           </span>
 
@@ -1402,7 +1416,7 @@ export default function McpServers({
                 placeholder="Search servers…"
                 value={search}
                 onChange={e => setSearch(e.target.value)}
-                className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
+                className={`w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors ${UI2_SEARCH}`}
               />
               {search && (
                 <button
@@ -1420,7 +1434,7 @@ export default function McpServers({
                 void runConnectionCheck(true);
               }}
               disabled={checkingNames.size > 0}
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input hover:bg-bg-sidebar text-[12px] text-text-base transition-colors disabled:opacity-50"
+              className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input hover:bg-bg-sidebar text-[12px] text-text-base transition-colors disabled:opacity-50 ${UI2_BUTTON}`}
               title="Check the connection and sign-in status of every remote server"
             >
               <RefreshCw size={12} className={checkingNames.size > 0 ? "animate-spin" : ""} /> Check now
@@ -1428,7 +1442,7 @@ export default function McpServers({
 
             <button
               onClick={() => setImportOpen(true)}
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input hover:bg-bg-sidebar text-[12px] text-text-base transition-colors"
+              className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input hover:bg-bg-sidebar text-[12px] text-text-base transition-colors ${UI2_BUTTON}`}
               title="Import MCP Server from JSON"
             >
               <ClipboardPaste size={12} /> Import
@@ -1436,7 +1450,7 @@ export default function McpServers({
 
             <button
               onClick={startCreate}
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors"
+              className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors ${UI2_PRIMARY_BUTTON}`}
               title="New Server"
             >
               <Plus size={12} /> New Server

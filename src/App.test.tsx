@@ -4,7 +4,7 @@
  * that report what App passes them.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { mockInvoke, resetInvokeMock } from "./test/tauriMock";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "./lib/agentSessionsSetting";
@@ -15,6 +15,7 @@ import type { ScopeKeysState } from "./lib/sessionScope";
 import { LAST_AREAS_STORAGE_KEY } from "./lib/projectAreas";
 import { INBOX_STORAGE_KEY } from "./plugins/github-prs/inboxStore";
 import type { ProjectArea } from "./lib/projectAreas";
+import { setUi2 } from "./lib/ui2";
 
 /** What App last passed the session provider. */
 const provider = vi.hoisted(() => ({ active: false, project: null as string | null }));
@@ -245,6 +246,24 @@ describe("App Workspace navigation", () => {
     await waitFor(() => expect(projects()).toHaveAttribute("data-key", "key-a"));
     expect(projects()).toHaveAttribute("data-area", "sessions");
     expect(provider.active).toBe(true);
+  });
+
+  it("groups the Library sidebar in UI 2.0, and keeps the open screen when the look changes", async () => {
+    await mountApp(true);
+    fireEvent.click(screen.getByRole("button", { name: "Library" }));
+    const overview = await screen.findByTestId("library");
+    expect(screen.getByText("My Library")).toBeInTheDocument();
+
+    act(() => setUi2(true));
+    try {
+      expect(screen.queryByText("My Library")).toBeNull();
+      const group = screen.getByText("Connect").parentElement!;
+      expect(within(group).getAllByRole("button").map((b) => b.textContent)).toEqual(["MCP Servers", "Providers", "Tools"]);
+      expect(screen.getByTestId("library")).toBe(overview);
+    } finally {
+      act(() => setUi2(false));
+    }
+    expect(screen.getByText("My Library")).toBeInTheDocument();
   });
 
   it("keeps a project on Settings, with no session column, while agents are off", async () => {

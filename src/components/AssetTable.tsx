@@ -79,9 +79,9 @@ export function AssetTable<T>({
           const rest = recentIds ? items.filter((i) => !recentIds.has(getId(i))) : items;
           const colSpan = columns.length + (selection ? 1 : 0);
           return (
-            <table className="w-full border-collapse text-[12px]">
-              <thead className="sticky top-0 bg-bg-input/95 backdrop-blur z-10">
-                <tr className="border-b border-border-strong/40 text-left text-[11px] font-medium uppercase tracking-wide text-text-muted">
+            <table className="w-full border-collapse text-[12px] ui2:[&_tr>*:first-child]:pl-5 ui2:[&_tr>*:last-child]:pr-5 ui2:[&_input]:align-middle">
+              <thead className="sticky top-0 bg-bg-input/95 backdrop-blur z-10 ui2:bg-bg-base/95">
+                <tr className="border-b border-border-strong/40 text-left text-[11px] font-medium uppercase tracking-wide text-text-muted ui2:border-line ui2:normal-case ui2:tracking-normal ui2:text-text-subtle">
                   {selection && (
                     <th className="px-3 py-2 w-9">
                       <SelectAllCheckbox {...selection} />
@@ -96,7 +96,7 @@ export function AssetTable<T>({
               </thead>
               <tbody>
                 {recent.length > 0 && (
-                  <tr className="bg-bg-input/30">
+                  <tr className="bg-bg-input/30 ui2:bg-transparent">
                     <td colSpan={colSpan} className="px-3 py-1.5">
                       <RecentlyAddedSectionLabel />
                     </td>
