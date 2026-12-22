@@ -45,6 +45,17 @@ describe("sessionStatesByProject", () => {
     expect(states.size).toBe(0);
   });
 
+  it("leaves out paused sessions, unless one needs the user", () => {
+    const states = sessionStatesByProject(
+      [
+        summary("1", { running: true, activity: "working", paused: true }),
+        summary("2", { project: "key-b", running: true, activity: "needsApproval", paused: true }),
+      ],
+      SUMMARIES,
+    );
+    expect(states).toEqual(new Map([["key-b", "needsYou"]]));
+  });
+
   it("counts a session saved under a project name for that project, and drops unknown projects", () => {
     const states = sessionStatesByProject(
       [
@@ -63,6 +74,7 @@ describe("stripSessions", () => {
       summary("ended"),
       summary("working", { running: true, activity: "working" }),
       summary("held", { running: true, activity: "question", onHold: true }),
+      summary("paused", { running: true, activity: "waiting", paused: true }),
       summary("approval", { running: true, activity: "needsApproval" }),
       summary("waiting", { running: true, activity: "waiting" }),
       summary("question", { running: true, activity: "question" }),

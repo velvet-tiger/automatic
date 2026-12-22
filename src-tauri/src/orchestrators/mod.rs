@@ -775,8 +775,9 @@ impl Hub {
 }
 
 /// Pause orchestrator `id`: save it paused, end its run, and hold every
-/// worker it started that is running, except those the user paused. Each hold is recorded on the
-/// worker's record as a pause hold, with what it cut off, so [`resume`]
+/// worker it started that is running. A worker the user paused is not held:
+/// it stays paused, so only the user restarts it, and its CLI is ended only
+/// if it still has work. Each hold is recorded on the worker's record as a pause hold, with what it cut off, so [`resume`]
 /// can release it and tell it to carry on. A worker that cannot be held is
 /// logged and the rest go on. Holding stops early if the orchestrator is
 /// no longer paused, so no worker is left held with nothing to release it.
@@ -790,10 +791,11 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
     let orchestrator = off_runtime(move || records.update(&owner, |o| o.pause_at(&stamp))).await??;
     running.send(Input::Stop { orchestrator_id: id.to_string() });
     let mut held = Vec::new();
+    let mut ended = Vec::new();
     let mut cut_short: Option<String> = None;
     let control = Arc::clone(&running.control);
     let workers = off_runtime(move || control.workers()).await??;
-    for worker in workers.into_iter().filter(|w| w.running && !w.paused && w.orchestrator_id.as_deref() == Some(id)) {
+    for worker in workers.into_iter().filter(|w| w.running && w.orchestrator_id.as_deref() == Some(id)) {
         // Read again before each hold. An unreadable record stops the
         // holding too, so the decision below still records what was held.
         let (records, owner) = (running.records.clone(), id.to_string());
@@ -809,22 +811,58 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
                 break;
             }
         }
+        if worker.paused {
+            if end_if_user_paused(running, &worker.id).await {
+                ended.push(worker.id);
+            }
+            continue;
+        }
         // Recorded first: once held, the session has no live transcript.
         running.control.notice(&worker.id, acted(&orchestrator.name, OrchestratorAction::HeldByPause));
         match running.control.hold_worker(worker.id.clone(), id.to_string(), HoldReason::Pause).await {
             Ok(()) => held.push(worker.id),
-            Err(e) => eprintln!("[automatic] could not hold worker {} while pausing: {}", worker.id, e),
+            Err(e) => {
+                eprintln!("[automatic] could not hold worker {} while pausing: {}", worker.id, e);
+                // The user may have paused it since the list was read,
+                // which refuses the hold.
+                if end_if_user_paused(running, &worker.id).await {
+                    ended.push(worker.id);
+                }
+            }
         }
     }
+    let user_paused = match ended.len() {
+        0 => String::new(),
+        n => format!("; ended {} worker(s) the user paused", n),
+    };
     let outcome = match cut_short {
-        Some(why) => format!("paused; held {} worker(s), then stopped because {}", held.len(), why.replace(|c: char| c.is_control(), " ")),
-        None => format!("paused; held {} worker(s)", held.len()),
+        Some(why) => format!("paused; held {} worker(s){}, then stopped because {}", held.len(), user_paused, why.replace(|c: char| c.is_control(), " ")),
+        None => format!("paused; held {} worker(s){}", held.len(), user_paused),
     };
     let logged = log_off(running, id, &at, "pause", "The user paused the orchestrator", &outcome, |_| {}).await;
     running.changed(id);
     drop(exclusive);
+    held.extend(ended);
     refresh_stages(running, &held).await;
     logged.map(|()| orchestrator)
+}
+
+/// End worker `id` if the user paused it and it still has work, read again
+/// now. Returns whether it was ended. A failure is logged, so a pause goes
+/// on to the other workers.
+async fn end_if_user_paused(running: &Running, id: &str) -> bool {
+    let control = Arc::clone(&running.control);
+    let result = match off_runtime(move || control.workers()).await.and_then(|r| r) {
+        Ok(workers) if workers.iter().any(|w| w.id == id && w.running && w.paused && w.holds_slot()) => {
+            running.control.end_paused_worker(id.to_string()).await.map(|()| true)
+        }
+        Ok(_) => Ok(false),
+        Err(e) => Err(e),
+    };
+    result.unwrap_or_else(|e| {
+        eprintln!("[automatic] could not end the paused worker {} while pausing: {}", id, e);
+        false
+    })
 }
 
 /// Work out the stages of `ids` again, after a pause, resume or release.
@@ -1054,6 +1092,7 @@ fn read_beta_setting() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_sessions::activity::SessionActivity;
 
     #[test]
     fn a_cursor_run_is_refused_before_any_folder_is_touched() {
@@ -1604,14 +1643,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pausing_the_orchestrator_leaves_a_worker_the_user_paused() {
+    async fn pausing_the_orchestrator_ends_a_busy_worker_the_user_paused_and_holds_it_for_nobody() {
         let control = FakeControl::with_projects(&["p"]);
-        control.workers.lock().unwrap().push(WorkerInfo { paused: true, ..my_worker("w1", "p") });
-        control.workers.lock().unwrap().push(my_worker("w2", "p"));
+        let idle = WorkerInfo { paused: true, activity: Some(SessionActivity::Waiting), background_tasks: 0, ..my_worker("idle", "p") };
+        let busy = WorkerInfo { paused: true, activity: Some(SessionActivity::Working), ..my_worker("busy", "p") };
+        control.workers.lock().unwrap().extend([idle, busy, my_worker("other", "p")]);
         let s = started(control).await;
         pause(&s.running, ORCH).await.unwrap();
-        assert!(!worker_of(&s.control, "w1").on_hold);
-        assert!(worker_of(&s.control, "w2").on_hold);
+        assert_eq!(*s.control.ended.lock().unwrap(), vec!["busy".to_string()]);
+        assert_eq!(*s.control.held.lock().unwrap(), vec!["other".to_string()]);
+        assert!(worker_of(&s.control, "idle").running, "an idle one has nothing to stop");
+        let outcome = s.running.ledgers.read(ORCH).unwrap().decisions.last().cloned().unwrap().outcome;
+        assert_eq!(outcome, "paused; held 1 worker(s); ended 1 worker(s) the user paused");
+
+        resume(&s.running, ORCH).await.unwrap();
+        assert_eq!(*s.control.released.lock().unwrap(), vec!["other".to_string()]);
+        let busy = worker_of(&s.control, "busy");
+        assert!(busy.paused && !busy.running && !busy.on_hold, "only the user restarts it");
     }
 
     #[tokio::test]

@@ -226,6 +226,10 @@ pub trait SessionControl: Send + Sync {
     /// End a worker if it runs and put it on hold for orchestrator `by`,
     /// recording `reason` and what the hold cut off on its record.
     fn hold_worker(&self, session_id: String, by: String, reason: HoldReason) -> Pending<'_, ()>;
+    /// End the CLI of a worker the user paused, leaving it paused and on
+    /// nobody's hold, so only the user's Restart sets it going again. A
+    /// worker that is not running is left as it is.
+    fn end_paused_worker(&self, session_id: String) -> Pending<'_, ()>;
     /// Take a worker off orchestrator `by`'s hold, and resume it if it can
     /// resume. Refused, changing nothing, unless `by` still holds it for
     /// `reason`. A failed resume leaves it held, so it can be tried again.

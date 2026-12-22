@@ -209,8 +209,11 @@ export function outcomeText(d: Decision): string {
   if (known) return known;
   if (isRunEnd(d)) return "Ended";
   if (isRunFailure(d)) return "Could not start";
-  const paused = /^paused; held (\d+) worker\(s\)$/.exec(outcome);
-  if (paused) return paused[1] === "0" ? "Paused" : `Paused, held ${paused[1]}`;
+  const paused = /^paused; held (\d+) worker\(s\)(?:; ended (\d+) worker\(s\) the user paused)?$/.exec(outcome);
+  if (paused) {
+    const held = paused[1] === "0" ? "" : `, held ${paused[1]}`;
+    return `Paused${held}${paused[2] === undefined ? "" : `, ended ${paused[2]} you paused`}`;
+  }
   if (/^resumed; /.test(outcome)) return "Resumed, some still held";
   if (/^set aside: |^not recorded: /.test(outcome)) return "Waiting on you";
   const text = plainText(outcome);

@@ -548,6 +548,11 @@ impl Engine {
         };
         let reply = last_reply(&self.control.transcript(&reviewer.id)?);
         let Some(verdict) = parse_verdict(&reply) else {
+            if reviewer.paused {
+                // The user stopped the review part way. It is still pending,
+                // and gives its verdict once the user restarts it.
+                return Ok(());
+            }
             let need = (key.as_str(), "A review ended without a verdict line");
             self.note(&orchestrator, author, "a review ended", "no verdict line", Some(need));
             return Ok(());

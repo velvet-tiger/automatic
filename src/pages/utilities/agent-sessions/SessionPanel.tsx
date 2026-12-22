@@ -376,8 +376,19 @@ export default function SessionPanel({
   const canSteer = turnRunning && STEERS_MID_TURN[agent];
   const canSend = canStartTurn || canSteer || holding;
 
+  // A pause from the session list reaches this panel only as the pause
+  // message. A message held at that point would end the pause, so it goes
+  // back to the box. One the user holds after that is their own choice.
+  const seenPaused = useRef(view.paused);
+  const justPaused = view.paused && !seenPaused.current;
+  useEffect(() => {
+    if (justPaused) editQueued();
+    seenPaused.current = view.paused;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.paused]);
+
   // The held message goes once the turn has ended.
-  const toSend = queuedToSend(queued, canStartTurn);
+  const toSend = justPaused ? null : queuedToSend(queued, canStartTurn);
   useEffect(() => {
     if (!toSend) return;
     setQueued(null);
@@ -414,7 +425,7 @@ export default function SessionPanel({
     setSettingPause(true);
     void onSetPaused(next).finally(() => setSettingPause(false));
   };
-  const hasWork = turnRunning || (running && (subagentsRunning.length > 0 || session.backgroundTasks > 0));
+  const hasWork = turnRunning || (running && (subagentsRunning.length > 0 || session.backgroundTasks > 0 || session.retryPending === true));
   const pausable = onSetPaused !== undefined && hasWork && !session.paused && !session.onHold && !settingPause;
   const backgroundWait = canStartTurn ? backgroundTasksLabel(session) : null;
   const nextStepWanted =

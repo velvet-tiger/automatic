@@ -523,6 +523,10 @@ impl SessionControl for AppControl {
         })
     }
 
+    fn end_paused_worker(&self, session_id: String) -> Pending<'_, ()> {
+        Box::pin(async move { sessions_cmd::stop_before_change(&self.sessions(), &session_id).await })
+    }
+
     fn archive_worker(&self, session_id: String) -> Pending<'_, ()> {
         Box::pin(async move {
             sessions_cmd::set_archived(&self.app, &self.sessions(), &session_id, true, ArchiveSource::Orchestrator).await
@@ -1752,8 +1756,8 @@ mod tests {
             "t",
         );
         record.orchestrator_run = Some("o".into());
-        let asking = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::NeedsApproval, since: "t".into(), background_tasks: 0, running_subagents: Vec::new() };
-        let working = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::Working, since: "t".into(), background_tasks: 0, running_subagents: Vec::new() };
+        let asking = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::NeedsApproval, since: "t".into(), background_tasks: 0, retry_pending: false, running_subagents: Vec::new() };
+        let working = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::Working, since: "t".into(), background_tasks: 0, retry_pending: false, running_subagents: Vec::new() };
         assert!(run_needs_user(&[(record.clone(), Some(asking))], "o"));
         assert!(!run_needs_user(&[(record.clone(), Some(working))], "o"));
         assert!(!run_needs_user(&[(record, None)], "o"));

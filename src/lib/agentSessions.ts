@@ -45,6 +45,9 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "sessionRequestClosed",
   // A Waiting session with open background tasks says so in the list.
   "backgroundTasksChanged",
+  // A retry that waits is work, so Pause shows for it.
+  "retryScheduled",
+  "retryCancelled",
 ]);
 
 export type AgentId = "claude" | "codex" | "cursor";
@@ -936,6 +939,9 @@ export interface SessionSummary {
   /** Open background tasks that are not subagents, such as shell commands.
    * The agent starts a turn by itself when one ends. 0 when not running. */
   backgroundTasks: number;
+  /** Whether a failed turn waits to be retried. Missing from builds before
+   * the field existed. */
+  retryPending?: boolean;
   /** The ids of the subagents running now, sorted. Empty when not running.
    * Missing from builds before the field existed. */
   runningSubagents?: string[];
@@ -1044,12 +1050,12 @@ export function pauseLabel(session: SessionSummary): "Pausing" | "Paused" {
 }
 
 /**
- * Whether the session list offers Pause: the agent works on a turn, or has
- * background tasks open. The backend checks again.
+ * Whether the session list offers Pause: the agent works on a turn, has
+ * background tasks open, or waits to retry a failed turn. The backend checks again.
  */
 export function canPause(session: SessionSummary): boolean {
   if (!session.running || session.onHold === true || session.paused === true) return false;
-  return session.activity === "working" || session.backgroundTasks > 0;
+  return session.activity === "working" || session.backgroundTasks > 0 || session.retryPending === true;
 }
 
 /**
@@ -1227,7 +1233,7 @@ export interface ProjectSessionGroup {
   project: string;
   /** The name shown in the heading. */
   name: string;
-  /** The most urgent state among the project's sessions, or null when none runs. Orders the groups. */
+  /** The most urgent state among the project's sessions, or null when none runs. Sessions the user set aside do not count. Orders the groups. */
   state: SessionState | null;
   sessions: SessionSummary[];
 }
@@ -1250,7 +1256,7 @@ export function groupSessionsByProject(
   const groups = [...byProject].map(([project, list]) => ({
     project,
     name: projectName(project),
-    state: mostUrgentState(list.map(sessionState)),
+    state: mostUrgentState(list.filter((s) => !isSetAside(s)).map(sessionState)),
     sessions: list,
   }));
   const rank = (state: SessionState | null) => (state === null ? URGENCY_ORDER.length : URGENCY_ORDER.indexOf(state));
@@ -3201,6 +3207,9 @@ export interface SessionView {
   /** Automatic quit while a turn ran, and the user has not restarted it or
    * sent anything since. Offers to restart the turn. */
   interruptedTurn: boolean;
+  /** The last message the agent took was the pause message. The list record
+   * says whether the session is paused now: a hold ends a pause too. */
+  paused: boolean;
   /** Entries of subagents the transcript does not show yet, by subagent id.
    * The protocols report a subagent before its own events, but a subagent
    * entry that arrives late takes these when it is made. */
@@ -3220,6 +3229,7 @@ export const EMPTY_SESSION: SessionView = {
   questions: [],
   sessionRequests: [],
   interruptedTurn: false,
+  paused: false,
   unplacedSubagentEntries: {},
 };
 
@@ -3238,6 +3248,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return {
         ...view,
         interruptedTurn: false,
+        paused: event.origin?.kind === "pause",
         entries: [
           ...view.entries,
           promptEntry(event),

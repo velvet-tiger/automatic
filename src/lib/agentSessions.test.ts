@@ -1213,6 +1213,15 @@ describe("grouping by project", () => {
     expect(groups[2]!.sessions.map((s) => s.id)).toEqual(["a1", "a2"]);
   });
 
+  it("does not rank a project by its paused sessions", () => {
+    const paused = { ...session("p1", "k2", true, "waiting"), paused: true };
+    const groups = groupSessionsByProject([paused, session("w1", "k1", true, "working")], name);
+    expect(groups.map((g) => [g.name, g.state, g.sessions.length])).toEqual([
+      ["Zeta", "working", 1],
+      ["Alpha", null, 1],
+    ]);
+  });
+
   it("returns no groups for no sessions", () => {
     expect(groupSessionsByProject([], name)).toEqual([]);
   });
@@ -1299,6 +1308,7 @@ describe("paused sessions", () => {
     expect(canPause(working)).toBe(true);
     expect(canPause({ ...working, activity: "waiting", backgroundTasks: 1 })).toBe(true);
     expect(canPause({ ...working, activity: "waiting" })).toBe(false);
+    expect(canPause({ ...working, activity: "waiting", retryPending: true })).toBe(true);
     expect(canPause({ ...working, paused: true })).toBe(false);
     expect(canPause({ ...working, onHold: true })).toBe(false);
     expect(canPause({ ...working, running: false })).toBe(false);
@@ -1307,6 +1317,9 @@ describe("paused sessions", () => {
   it("shows the pause message as Automatic's", () => {
     const view = applyEvent(EMPTY_SESSION, { type: "userPrompt", text: "Pause", origin: { kind: "pause" } });
     expect(view.entries).toEqual([{ kind: "orchestrator", text: "Pause", name: "Automatic" }]);
+    expect(view.paused).toBe(true);
+    expect(applyEvent(view, { type: "turnStarted" }).paused).toBe(true);
+    expect(applyEvent(view, { type: "userPrompt", text: "hi" }).paused).toBe(false);
   });
 });
 

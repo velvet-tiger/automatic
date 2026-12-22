@@ -111,6 +111,65 @@ describe("SessionPanel pause", () => {
     expect(screen.getByRole("button", { name: "Restart" })).toBeTruthy();
   });
 
+  it("offers Pause while a failed turn waits to be retried", () => {
+    render(panel({ activity: "waiting", retryPending: true }, EMPTY_SESSION, () => Promise.resolve()));
+    expect(pauseButton()).not.toBeNull();
+  });
+
+  it("hides the Next step bar while paused", async () => {
+    const nextStep = {
+      state: "unmerged",
+      folder: "/tmp/demo",
+      inWorktree: true,
+      branch: "fix/scroll",
+      mainBranch: "main",
+      uncommittedFiles: 0,
+      beforeSessionFiles: [],
+      aheadOfMain: 1,
+      sessionCommits: null,
+      head: "50a2b9ea",
+    };
+    mockInvoke({ agent_session_models: [], check_installed_editors: [], agent_session_next_step: nextStep });
+    const finished: SessionView = {
+      ...EMPTY_SESSION,
+      entries: [
+        { kind: "user", text: "Fix the scroll", attachments: [] },
+        { kind: "assistant", text: "Done." },
+      ],
+    };
+    const pause = () => Promise.resolve();
+    const { rerender } = render(panel({ activity: "waiting" }, finished, pause));
+    expect(await screen.findByRole("region", { name: "Next step" })).toBeTruthy();
+    rerender(panel({ activity: "waiting", paused: true }, finished, pause));
+    expect(screen.queryByRole("region", { name: "Next step" })).toBeNull();
+  });
+
+  it("moves a waiting Cursor message back when the pause came from the list, even as the turn ends", async () => {
+    const onSend = vi.fn(() => Promise.resolve(true));
+    const pause = () => Promise.resolve();
+    const { rerender } = render(panel({ agent: "cursor" }, working, pause, onSend));
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "next" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box.value).toBe("");
+    // The pause message and the turn's end arrive in one update.
+    await act(async () => rerender(panel({ agent: "cursor", activity: "waiting" }, { ...EMPTY_SESSION, paused: true }, pause, onSend)));
+    expect(box.value).toBe("next");
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("still sends a Cursor message the user holds while the agent is pausing", async () => {
+    const onSend = vi.fn(() => Promise.resolve(true));
+    const pause = () => Promise.resolve();
+    const pausing: SessionView = { ...working, paused: true };
+    const { rerender } = render(panel({ agent: "cursor", paused: true }, pausing, pause, onSend));
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "next" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await act(async () => rerender(panel({ agent: "cursor", paused: true, activity: "waiting" }, { ...pausing, turnActive: false }, pause, onSend)));
+    expect(onSend).toHaveBeenCalledWith("next", []);
+  });
+
   it("moves a waiting Cursor message back to the box, so it does not end the pause", async () => {
     const onSend = vi.fn(() => Promise.resolve(true));
     const { rerender } = render(panel({ agent: "cursor" }, working, () => Promise.resolve(), onSend));

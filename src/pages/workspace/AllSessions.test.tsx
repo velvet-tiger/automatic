@@ -137,6 +137,8 @@ describe("AllSessions", () => {
     provider.sessions = [
       { id: "a", project: "key-app", running: true, activity: "question" },
       { id: "d", project: "Docs", running: true, activity: "working" },
+      // Waiting ranks above Working, but the user set this one aside.
+      { id: "p", project: "Docs", running: true, activity: "waiting", paused: true },
     ];
     provider.scopeFilter = new Set(["key-docs"]);
     try {

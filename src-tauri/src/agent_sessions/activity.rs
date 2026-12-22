@@ -90,6 +90,8 @@ pub struct Activity {
     /// New sessions the agent asked the user to start, by request id. They
     /// wait for the user past the end of the turn.
     session_requests: HashSet<String>,
+    /// A failed turn waits to be retried, so the agent carries on by itself.
+    retry_pending: bool,
     /// The user paused the session, so a turn that ends is no news to them.
     paused: bool,
     /// When [`Activity::state`] last changed, as RFC 3339.
@@ -106,6 +108,7 @@ impl Activity {
             approvals: HashMap::new(),
             questions: HashMap::new(),
             session_requests: HashSet::new(),
+            retry_pending: false,
             paused: false,
             since: now.to_string(),
         }
@@ -116,6 +119,12 @@ impl Activity {
     pub fn with_session_requests(self, open: impl IntoIterator<Item = String>) -> Self {
         let session_requests = self.session_requests.iter().cloned().chain(open).collect();
         Self { session_requests, ..self }
+    }
+
+    /// This activity for a session that starts `paused`, such as one that
+    /// resumes after the app restarted.
+    pub fn starting_paused(self, paused: bool) -> Self {
+        Self { paused, ..self }
     }
 
     /// The most urgent thing the session is doing.
@@ -142,10 +151,15 @@ impl Activity {
         }
     }
 
-    /// Whether the agent has work a pause can stop: a turn, a subagent or a
-    /// background task. A question left open after its turn is not work.
+    /// Whether the agent has work a pause can stop: a turn, a subagent, a
+    /// background task or a retry that waits. A question left open after its turn is not work.
     pub fn has_work(&self) -> bool {
-        self.turn_active || !self.subagents.is_empty() || self.background_tasks > 0
+        self.turn_active || !self.subagents.is_empty() || self.background_tasks > 0 || self.retry_pending
+    }
+
+    /// Whether a failed turn waits to be retried.
+    pub fn retry_pending(&self) -> bool {
+        self.retry_pending
     }
 
     /// When the state last changed.
@@ -176,7 +190,12 @@ impl Activity {
         let agent_before = self.agent_state();
         match event {
             SessionEvent::UserPrompt { origin, .. } => self.paused = paused_after(origin.as_ref()),
-            SessionEvent::TurnStarted => self.turn_active = true,
+            SessionEvent::TurnStarted => {
+                self.turn_active = true;
+                self.retry_pending = false;
+            }
+            SessionEvent::RetryScheduled { .. } => self.retry_pending = true,
+            SessionEvent::RetryCancelled => self.retry_pending = false,
             SessionEvent::SubagentUpdated { subagent_id, status, .. } => {
                 if *status == SubagentStatus::Running {
                     self.subagents.insert(subagent_id.clone());
@@ -223,6 +242,7 @@ impl Activity {
                 self.turn_active = false;
                 self.subagents.clear();
                 self.background_tasks = 0;
+                self.retry_pending = false;
                 self.approvals.clear();
                 self.questions.clear();
             }
@@ -254,6 +274,27 @@ mod tests {
 
     fn question(id: &str) -> SessionEvent {
         SessionEvent::QuestionAsked { request_id: id.into(), questions: Vec::new(), answer_as_message: false, subagent_id: None }
+    }
+
+    #[test]
+    fn a_waiting_retry_is_work_a_pause_can_stop() {
+        let scheduled = SessionEvent::RetryScheduled { attempt: 1, max_retries: 2, delay_ms: 10 };
+        let exited = SessionEvent::Exited { code: None, requested: false };
+        for over in [SessionEvent::RetryCancelled, SessionEvent::TurnStarted, exited] {
+            let mut activity = Activity::new("t0");
+            activity.apply(&scheduled, "t1");
+            assert!(activity.has_work() && activity.retry_pending());
+            activity.apply(&over, "t2");
+            assert!(!activity.retry_pending(), "{:?}", over);
+        }
+    }
+
+    #[test]
+    fn a_session_that_resumes_paused_stays_quiet_when_a_turn_ends() {
+        let mut activity = Activity::new("t0").starting_paused(true);
+        activity.apply(&SessionEvent::TurnStarted, "t1");
+        let ended = SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None };
+        assert_eq!(activity.apply(&ended, "t2"), None);
     }
 
     fn resolved(id: &str) -> SessionEvent {

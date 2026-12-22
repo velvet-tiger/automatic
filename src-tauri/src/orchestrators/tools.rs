@@ -1006,7 +1006,7 @@ impl Toolbox {
             Ok(worker) => worker,
             Err(refusal) => return Err(self.refuse_a(&scope, tool, Some(&params.session_id), Some(&params.session_id), &params.reason, refusal).await),
         };
-        if worker.paused && !worker.on_hold && change != StateChange::Archive {
+        if worker.paused && !worker.on_hold {
             return Err(format!("Nothing changed: {}.", PAUSED_BY_USER));
         }
         let already = match change {
@@ -1409,6 +1409,9 @@ impl Toolbox {
         if workers.iter().any(|w| w.id == old.id && w.activity == Some(SessionActivity::Working)) {
             return Err(REVIEW_WORKING.into());
         }
+        if workers.iter().any(|w| w.id == old.id && w.paused) {
+            return Err(format!("That review was left as it is: {}.", PAUSED_BY_USER));
+        }
         // The old review is about to go, so it holds no slot in the checks.
         let others: Vec<WorkerInfo> = workers.into_iter().filter(|w| w.id != old.id).collect();
         let ledger = self.ledger_off_thread(&scope.orchestrator.id).await?;
@@ -1719,6 +1722,10 @@ impl Toolbox {
         let _held = self.start_lock.lock().await;
         let workers = self.workers_off_thread().await?;
         let current = workers.iter().find(|w| w.id == worker.id);
+        // The user may have paused it while this call waited.
+        if current.is_some_and(|w| w.paused) {
+            return Err(format!("The message was not sent: {}.", PAUSED_BY_USER));
+        }
         let busy = current.is_some_and(WorkerInfo::holds_slot);
         if !busy {
             let load = live_load(id, &workers, current.map(|w| slot_unit(id, w, &workers)));
@@ -1779,6 +1786,9 @@ impl Toolbox {
         }
         if !worker.running {
             return Err("The session is not running, so its questions are closed.".into());
+        }
+        if worker.paused {
+            return Err(format!("Nothing was answered: {}.", PAUSED_BY_USER));
         }
         self.check_not_viewing(&worker.id)?;
         let events = self.control.transcript(&worker.id)?;
@@ -3075,7 +3085,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_resume", async move { toolbox.set_state(&call, params.0, StateChange::Resume).await }).await
     }
 
-    #[tool(name = "orch_archive", description = "Archive a finished worker this orchestrator started (or was handed), ending its CLI. Its transcript is kept. Archiving an archived worker does nothing.")]
+    #[tool(name = "orch_archive", description = "Archive a finished worker this orchestrator started (or was handed), ending its CLI. Its transcript is kept. Archiving an archived worker does nothing. A worker the user paused is refused: only the user restarts or archives it.")]
     async fn orch_archive(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -3176,6 +3186,8 @@ pub(crate) mod tests {
         pub notices: Mutex<Vec<(String, SessionEvent)>>,
         pub held: Mutex<Vec<String>>,
         pub released: Mutex<Vec<String>>,
+        /// Workers the user paused whose CLI a pause ended.
+        pub ended: Mutex<Vec<String>>,
         pub runs: Mutex<Vec<RunStart>>,
         pub run_messages: Mutex<Vec<(String, String)>>,
         /// What the engine recorded beside each run message.
@@ -3379,6 +3391,17 @@ pub(crate) mod tests {
                     w.hold_reason = Some(reason);
                 }
                 self.held.lock().unwrap().push(session_id);
+                Ok(())
+            })
+        }
+        fn end_paused_worker(&self, session_id: String) -> Pending<'_, ()> {
+            Box::pin(async move {
+                if let Some(w) = self.workers.lock().unwrap().iter_mut().find(|w| w.id == session_id) {
+                    w.running = false;
+                    w.activity = None;
+                    w.background_tasks = 0;
+                }
+                self.ended.lock().unwrap().push(session_id);
                 Ok(())
             })
         }
@@ -4881,20 +4904,24 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_worker_the_user_paused_takes_no_message_hold_or_resume() {
+    async fn a_worker_the_user_paused_takes_no_message_answer_or_change_of_state() {
         let f = fixture(Preset::Custom);
         let paused = WorkerInfo { paused: true, activity: Some(SessionActivity::Waiting), ..my_worker("w1", "p") };
         f.control.workers.lock().unwrap().push(paused.clone());
-        for change in [StateChange::Hold, StateChange::Resume] {
+        for change in [StateChange::Hold, StateChange::Resume, StateChange::Archive] {
             let err = f.toolbox.set_state(&f.grant, state_params("w1"), change).await.unwrap_err();
             assert!(err.contains("the user paused"), "{}", err);
         }
-        assert!(f.control.held.lock().unwrap().is_empty());
+        assert!(f.control.held.lock().unwrap().is_empty() && f.control.archived.lock().unwrap().is_empty());
         let send = SendParams { session_id: "w1".into(), text: "Go on".into(), reason: "r".into(), client_id: "c1".into() };
         let mut sender = f.records.load(ORCH).unwrap();
         sender.policy.send_message.allow = true;
+        sender.policy.answer_question.allow = true;
         f.records.save(&sender).unwrap();
         let err = f.toolbox.send(&f.grant, send).await.unwrap_err();
+        assert!(err.contains("the user paused"), "{}", err);
+        let answer = AnswerParams { session_id: "w1".into(), request_id: "r1".into(), answers: answers(), reason: "r".into() };
+        let err = f.toolbox.answer(&f.grant, answer).unwrap_err();
         assert!(err.contains("the user paused"), "{}", err);
         for origin in [MessageOrigin::Run, MessageOrigin::Engine] {
             let why = why_not_send(f.control.as_ref(), &sender, &paused, std::slice::from_ref(&paused), origin);
@@ -4902,6 +4929,44 @@ pub(crate) mod tests {
         }
         assert!(f.control.sent.lock().unwrap().is_empty());
         assert!(merged_work_to_archive("w1", std::slice::from_ref(&paused)).is_empty(), "a merge leaves it open");
+    }
+
+    /// Runs `call` until it waits for the start lock, pauses worker `id` as
+    /// the user, then lets the call go on.
+    async fn paused_while_waiting(f: &Fixture, id: &str, call: impl std::future::Future<Output = Result<String, String>> + Send + 'static) -> String {
+        let slots = f.toolbox.start_lock.lock().await;
+        let call = tokio::spawn(call);
+        // A call that has not reached the lock by then meets the first
+        // check instead, so the wait can hide a fault but not cause one.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        f.control.workers.lock().unwrap().iter_mut().find(|w| w.id == id).unwrap().paused = true;
+        drop(slots);
+        call.await.unwrap().unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn a_worker_paused_while_a_message_waits_for_a_slot_does_not_get_it() {
+        let f = fixture(Preset::Custom);
+        f.control.workers.lock().unwrap().push(my_worker("w1", "p"));
+        f.records.update(ORCH, |o| o.policy.send_message.allow = true).unwrap();
+        let (toolbox, grant) = (Arc::clone(&f.toolbox), f.grant.clone());
+        let send = SendParams { session_id: "w1".into(), text: "Go on".into(), reason: "r".into(), client_id: "c1".into() };
+        let err = paused_while_waiting(&f, "w1", async move { toolbox.send(&grant, send).await }).await;
+        assert!(err.contains("the user paused"), "{}", err);
+        assert!(f.control.sent.lock().unwrap().is_empty());
+        assert!(!f.ledgers.read(ORCH).unwrap().client_id_seen("c1"), "it can be sent after the restart");
+    }
+
+    #[tokio::test]
+    async fn a_review_paused_while_its_restart_waits_is_left_as_it_is() {
+        let f = fixture(Preset::Reviewer);
+        let Some((_tmp, _)) = author_with_work(&f) else { return };
+        let review = WorkerInfo { reviews: Some(AUTHOR_ID.into()), ..my_worker("old-review", "p") };
+        f.control.workers.lock().unwrap().extend([my_worker(AUTHOR_ID, "p"), review]);
+        let (toolbox, grant) = (Arc::clone(&f.toolbox), f.grant.clone());
+        let err = paused_while_waiting(&f, "old-review", async move { toolbox.restart_review(&grant, restart("old-review")).await }).await;
+        assert!(err.contains("the user paused"), "{}", err);
+        assert!(f.control.archived.lock().unwrap().is_empty() && f.control.started.lock().unwrap().is_empty());
     }
 
     fn hold_params(session: &str, force: Option<bool>) -> HoldParams {

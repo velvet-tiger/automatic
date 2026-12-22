@@ -783,6 +783,48 @@ describe("scoped lists", () => {
     }
   });
 
+  it.each([
+    { paused: false, dots: 1 },
+    { paused: true, dots: 0 },
+  ])("draws $dots dots on a pull request whose working session has paused: $paused", async ({ paused, dots }) => {
+    const branch = "session/20261218-a1b2";
+    const author = {
+      id: "author-1",
+      agent: "claude",
+      project: TAG.key,
+      folder: `/web/.automatic/worktrees/${branch}`,
+      title: "Fix the login drawer",
+      agentSessionId: null,
+      startedAt: "2026-12-18T01:00:00Z",
+      updatedAt: "2026-12-18T01:00:00Z",
+      running: true,
+      activity: "working",
+      activitySince: "2026-12-18T01:00:00Z",
+      backgroundTasks: 0,
+      worktreeBranch: branch,
+      paused,
+    };
+    mockInvoke({
+      github_status: SIGNED_IN,
+      read_settings: { agent_sessions_enabled: true },
+      agent_session_list: [author],
+      agent_session_transcript: [],
+      github_inbox: inbox({ ...summary(1, "First change"), headRef: branch }),
+    });
+    await act(() => loadAgentSessionsEnabled());
+    try {
+      render(
+        <AgentSessionsProvider active={false}>
+          <PullRequests onOpenSession={vi.fn()} />
+        </AgentSessionsProvider>,
+      );
+      const pill = await screen.findByText("Opened by session");
+      expect(pill.querySelectorAll("[data-session-state]")).toHaveLength(dots);
+    } finally {
+      resetAgentSessionsEnabledForTests();
+    }
+  });
+
   it("shows the scope's notice in place of the list", async () => {
     mockInvoke({ github_status: SIGNED_IN, github_inbox: scopedInbox() });
     const { rerender } = render(page({ kind: "keys", keys: new Set() }, { kind: "loading" }));

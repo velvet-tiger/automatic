@@ -72,6 +72,17 @@ describe("AllAgentMap", () => {
     expect(onOpenScopeSettings).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves paused sessions out of the dot on Sessions", () => {
+    provider.sessions = [
+      sessionFixture("d", "key-app", { running: true, activity: "working" }),
+      // Waiting ranks above Working, but the user set this one aside.
+      sessionFixture("p", "key-app", { running: true, activity: "waiting", paused: true }),
+    ];
+    renderPage();
+    const switcher = screen.getByRole("group", { name: "Workspace area" });
+    expect(within(switcher).getByRole("button", { name: /Sessions/ })).toHaveTextContent("Working");
+  });
+
   it("shows a group's Projects and names the group", () => {
     const { onShowScopeProjects } = renderPage("Core");
     const switcher = screen.getByRole("group", { name: "Group area" });

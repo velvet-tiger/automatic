@@ -145,6 +145,24 @@ fn the_engine_writes_every_stage_into_the_ledger() {
 }
 
 #[test]
+fn a_review_the_user_paused_is_still_pending_and_asks_nothing_of_the_user() {
+    let (f, engine) = review_fixture();
+    let decisions = f.ledgers.read(ORCH).unwrap().decisions.len();
+    f.control.workers.lock().unwrap().iter_mut().find(|w| w.id == REVIEWER).unwrap().paused = true;
+    f.control.transcripts.lock().unwrap().insert(REVIEWER.into(), reply("I stopped after two files."));
+    engine.after_turn(REVIEWER, TurnStop::Completed).unwrap();
+    let ledger = f.ledgers.read(ORCH).unwrap();
+    assert_eq!(ledger.decisions.len(), decisions, "no missing verdict is recorded: {:?}", ledger.decisions);
+    assert!(ledger.approvals.is_empty());
+    assert!(engine.work.read(AUTHOR).unwrap().pending_review.is_some());
+
+    f.control.workers.lock().unwrap().iter_mut().find(|w| w.id == REVIEWER).unwrap().paused = false;
+    f.control.transcripts.lock().unwrap().insert(REVIEWER.into(), reply("VERDICT: approved"));
+    engine.after_turn(REVIEWER, TurnStop::Completed).unwrap();
+    assert!(engine.work.read(AUTHOR).unwrap().pending_review.is_none(), "the verdict counts after the restart");
+}
+
+#[test]
 fn every_ledger_write_by_the_engine_tells_the_open_view() {
     let (f, _) = review_fixture();
     let (engine, heard) = engine_heard(&f);
