@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::branches::{DeleteOutcome, StartPoint, SwitchChanges};
+use super::undo::{LoggedAction, MoveAction, Recorded};
 use super::{CancelFlag, WriteRepo, UNTRUSTED};
 use crate::core::git_guard::git_available;
 use crate::core::git_ops::GitRepo;
@@ -1234,6 +1235,65 @@ fn a_gitlink_that_is_not_checked_out_still_turns_on_the_submodule_guards() {
         .extra
         .iter()
         .any(|(k, v)| k == "core.fsmonitor" && v.is_empty()));
+}
+
+/// A linked worktree keeps its own submodule git folder, which the scan
+/// does not read while the checked-out branch has no gitlink for it. With
+/// `submodule.recurse` on, checking out a branch that has one runs that
+/// folder's filters, so every write turns it off.
+#[cfg(unix)]
+#[test]
+fn writes_never_check_out_a_submodule_the_scan_did_not_read() {
+    if !git_available() {
+        return;
+    }
+    let (tmp, root) = with_submodule(|src| {
+        std::fs::write(src.join(".gitattributes"), "* filter=sneaky\n").unwrap();
+        git(src, &["add", ".gitattributes"]);
+        git(src, &["commit", "-q", "--no-verify", "-m", "attrs"]);
+    });
+    let worktree = tmp.path().join("linked");
+    let folder = worktree.to_str().unwrap();
+    git(&root, &["worktree", "add", "-q", "-b", "with-lib", folder]);
+    git(&worktree, &["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
+    let modules = PathBuf::from(git(&worktree.join("lib"), &["rev-parse", "--absolute-git-dir"]));
+    let with_lib = git(&worktree, &["rev-parse", "HEAD"]);
+    git(&worktree, &["switch", "-q", "--recurse-submodules", "-c", "without-lib", "main~1"]);
+    let without_lib = git(&worktree, &["rev-parse", "HEAD"]);
+    assert!(!worktree.join("lib").exists());
+
+    let marker = tmp.path().join("filter-ran");
+    let smudge = format!("sh -c 'touch {}; cat'", marker.display());
+    git(&root, &["config", "--file", modules.join("config").to_str().unwrap(), "filter.sneaky.smudge", &smudge]);
+    git(&root, &["config", "submodule.recurse", "true"]);
+    // git alone runs the filter, so the case is a real one.
+    git(&worktree, &["switch", "-q", "--no-guess", "with-lib"]);
+    assert!(marker.exists(), "plain git runs the filter");
+    git(&worktree, &["switch", "-q", "without-lib"]);
+    std::fs::remove_file(&marker).unwrap();
+
+    let repo = open(&worktree);
+    let scan = repo.trust_scan().unwrap();
+    assert!(scan.items.iter().all(|i| i.name != "filter.sneaky.smudge"), "the scan did not see it");
+    trusted(&repo).switch_branch("with-lib", SwitchChanges::Bring).unwrap();
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), "with-lib");
+    assert!(!marker.exists(), "the switch ran the submodule's filter");
+
+    // Undo resets the working tree with the same builder. Here it goes
+    // back from a merge that dropped the submodule.
+    git(&worktree, &["switch", "-q", "without-lib"]);
+    let undone = LoggedAction::now(
+        Recorded::BranchMoved {
+            action: MoveAction::Merge,
+            branch: "without-lib".into(),
+            before: Some(with_lib.clone()),
+            after: without_lib,
+        },
+        "Merge".into(),
+    );
+    trusted(&repo).undo(&undone).unwrap();
+    assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), with_lib);
+    assert!(!marker.exists(), "Undo ran the submodule's filter");
 }
 
 #[cfg(unix)]

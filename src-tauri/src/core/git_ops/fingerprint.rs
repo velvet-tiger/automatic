@@ -6,11 +6,12 @@
 //! The scan fails closed. It fingerprints every repository-scope setting
 //! (local, worktree, files those include, and each submodule's), except a
 //! short list git itself writes in normal use that cannot run a program,
-//! send traffic elsewhere or rewrite local refs, branch variables git
-//! never reads, such as a session's start branch ([`needs_no_trust`]), and
-//! a submodule's address when it repeats the one its git folder already has
-//! ([`without_repeated_submodule_addresses`]). A list of known risky keys only decides the order the trust notice shows
-//! them in, so a key missing from it is still fingerprinted.
+//! send traffic elsewhere or rewrite local refs, branch variables git never
+//! reads, such as a session's start branch ([`needs_no_trust`]), and a
+//! submodule's address when it repeats the one its git folder already has
+//! ([`without_repeated_submodule_addresses`]). A list of known risky keys
+//! only decides the order the trust notice shows them in, so a key missing
+//! from it is still fingerprinted.
 //!
 //! Submodules count too: a write such as `git add` or `git stash` runs git
 //! inside each submodule with that submodule's own config and hooks. So
@@ -72,17 +73,23 @@ const GIT_BRANCH_VARIABLES: [&str; 6] = ["remote", "pushremote", "merge", "merge
 /// Whether a repository-scope setting needs no trust: one of
 /// [`PLAIN_KEYS`], a branch's upstream that names a remote this config
 /// defines (`branch.<b>.remote`, `branch.<b>.merge` to a branch,
-/// `branch.<b>.rebase` true, false or merges), or a remote's standard
-/// fetch refspec, `+refs/heads/*:refs/remotes/<name>/*`. git writes these
-/// itself on clone, branch creation and `push -u`, so the app's own
-/// actions never ask for trust again. A branch variable git does not read
+/// `branch.<b>.rebase` true, false or merges), or a remote's standard fetch
+/// refspec, `+refs/heads/*:refs/remotes/<name>/*`. git writes these itself
+/// on clone, branch creation and `push -u`, so the app's own actions never
+/// ask for trust again. A branch variable git does not read
 /// ([`GIT_BRANCH_VARIABLES`]) needs no trust either: Automatic writes one
-/// for every session branch and removes it with the branch, and other
-/// tools do the same, so counting them asked for trust after every
-/// session. `submodule.<name>.active` set to true or false needs none: it
-/// only says whether git visits that submodule, and the scan reads every
-/// submodule's settings and hooks either way. `remotes` are the remotes this config defines. Every other
-/// setting is fingerprinted.
+/// for every session branch and removes it with the branch, and other tools
+/// do the same, so counting them asked for trust after every session.
+/// `submodule.<name>.active` set to true or false needs none. It can only
+/// make git visit a submodule or skip it. The scan reads the settings and
+/// hooks of every submodule that is checked out, and no write checks one
+/// out, because the trusted commands turn `submodule.recurse` off
+/// ([`crate::core::git_guard::trusted_write_command`]).
+/// `submodule.<name>.update` can hold a command, so it counts. That leaves
+/// a limit: when `.gitmodules` sets `update`, `git submodule deinit` and
+/// `git submodule update --init` remove and rewrite that setting, so they
+/// still ask for trust again. `remotes` are the remotes this config
+/// defines. Every other setting is fingerprinted.
 pub(crate) fn needs_no_trust(key: &str, value: &str, remotes: &std::collections::BTreeSet<String>) -> bool {
     if PLAIN_KEYS.contains(&key) {
         return !value.chars().any(char::is_control);
@@ -108,35 +115,48 @@ pub(crate) fn needs_no_trust(key: &str, value: &str, remotes: &std::collections:
 }
 
 /// `settings`, the repository's own, without each `submodule.<name>.url`
-/// that repeats an address already in the fingerprint: the one
-/// `remote.origin.url` of the submodule's git folder. `modules` holds the
-/// submodule folders every worktree shares, by submodule name, with their
-/// settings.
+/// that repeats an address already in the fingerprint: the only remote
+/// address of the submodule's git folder, whatever that remote is called
+/// (`clone.defaultRemoteName` renames it). `modules` holds the submodule
+/// folders every worktree shares, by submodule name, with their settings.
 ///
 /// Worktrees share one config file, so `git submodule deinit` in any of
 /// them removes this setting for all, and `git submodule update --init`
 /// writes it back. The submodule's git folder stays through both. An
 /// address that differs, or one for a submodule with no shared git folder,
-/// is kept: git would clone from it.
+/// is kept: git would clone from it. So is every address of a submodule
+/// that has more than one, because git uses the last.
 fn without_repeated_submodule_addresses(
     settings: Vec<ScopedSetting>,
     modules: &std::collections::BTreeMap<String, &[ScopedSetting]>,
 ) -> Vec<ScopedSetting> {
+    let mut addresses: std::collections::BTreeMap<String, usize> = Default::default();
+    for s in settings.iter().filter(|s| submodule_address_name(&s.key).is_some()) {
+        *addresses.entry(s.key.clone()).or_default() += 1;
+    }
     let repeats = |s: &ScopedSetting| {
-        let Some(name) = s.key.strip_prefix("submodule.").and_then(|r| r.strip_suffix(".url")) else {
+        let Some(name) = submodule_address_name(&s.key) else {
             return false;
         };
+        if addresses.get(&s.key) != Some(&1) {
+            return false;
+        }
         let Some(module) = modules.get(name) else {
             return false;
         };
-        let origins: Vec<&str> = module
+        let remotes: Vec<&str> = module
             .iter()
-            .filter(|m| m.key == "remote.origin.url")
+            .filter(|m| m.key.starts_with("remote.") && m.key.ends_with(".url"))
             .map(|m| m.value.as_str())
             .collect();
-        origins == [s.value.as_str()]
+        remotes == [s.value.as_str()]
     };
-    settings.into_iter().filter(|s| !repeats(s)).collect()
+    settings.iter().filter(|s| !repeats(s)).cloned().collect()
+}
+
+/// The submodule's name in a `submodule.<name>.url` key.
+fn submodule_address_name(key: &str) -> Option<&str> {
+    key.strip_prefix("submodule.")?.strip_suffix(".url")
 }
 
 /// The remotes `settings` define with an address, by group: the
@@ -1425,27 +1445,40 @@ mod tests {
 
     #[test]
     fn only_a_submodule_address_that_repeats_its_git_folders_is_left_out() {
-        let origin = |url: &str| setting("submodule x", "remote.origin.url", url);
-        let same = [origin("https://h/a")];
-        let two = [origin("https://h/a"), origin("https://h/b")];
-        let other = [setting("submodule x", "remote.fork.url", "https://h/a")];
+        let remote = |name: &str, url: &str| setting("submodule x", &format!("remote.{name}.url"), url);
+        let same = [remote("origin", "https://h/a")];
+        let two = [remote("origin", "https://h/a"), remote("origin", "https://h/b")];
+        let fork = [remote("origin", "https://h/a"), remote("fork", "https://h/b")];
+        let renamed = [remote("upstream", "https://h/a"), setting("submodule x", "remote.upstream.pushurl", "https://h/p")];
         let modules: std::collections::BTreeMap<String, &[ScopedSetting]> = [
             ("a.b/c".to_string(), &same[..]),
             ("two".to_string(), &two[..]),
-            ("other".to_string(), &other[..]),
+            ("fork".to_string(), &fork[..]),
+            ("renamed".to_string(), &renamed[..]),
+            ("none".to_string(), &[]),
         ]
         .into();
         let url = |name: &str, value: &str| setting("local", &format!("submodule.{name}.url"), value);
-        assert!(without_repeated_submodule_addresses(vec![url("a.b/c", "https://h/a")], &modules).is_empty());
+        let repeated = vec![url("a.b/c", "https://h/a"), url("renamed", "https://h/a")];
+        assert!(without_repeated_submodule_addresses(repeated, &modules).is_empty());
         let kept = vec![
             url("a.b/c", "https://h/b"),
             url("two", "https://h/a"),
-            url("other", "https://h/a"),
+            url("fork", "https://h/a"),
+            url("none", "https://h/a"),
             url("uncloned", "https://h/a"),
             setting("local", "submodule.a.b/c.update", "https://h/a"),
             setting("local", "remote.origin.url", "https://h/a"),
         ];
         assert_eq!(without_repeated_submodule_addresses(kept.clone(), &modules), kept);
+        // git uses the last of two addresses, so neither is left out.
+        for second in [
+            setting("local", "submodule.a.b/c.url", "https://h/a"),
+            setting("worktree", "submodule.a.b/c.url", "https://h/a"),
+        ] {
+            let both = vec![url("a.b/c", "https://h/b"), second];
+            assert_eq!(without_repeated_submodule_addresses(both.clone(), &modules), both);
+        }
     }
 
     #[test]

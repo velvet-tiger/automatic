@@ -97,6 +97,17 @@ impl GitCheckout {
             }
         }
     }
+
+    /// Whether this checkout needs git trust again because Automatic's
+    /// check changed, for one [`GitCheckout::git_trusted`] refused. A
+    /// session worktree with no record of its own relied on the project
+    /// folder's, so that record answers for it.
+    pub fn check_changed(&self, store: &TrustStore) -> Result<bool, String> {
+        match self {
+            Self::SessionWorktree { worktree, project } if !store.git_recorded(worktree)? => store.git_record_outdated(project),
+            _ => store.git_record_outdated(self.dir()),
+        }
+    }
 }
 
 /// The checkout a saved session's direct git actions use, for a command
@@ -641,6 +652,40 @@ mod tests {
         git(&f.project, &["config", "--local", "submodule.lib.url", "https://example.com/other.git"]);
         git(&f.project, &["config", "--file", module.to_str().unwrap(), "remote.origin.url", "https://example.com/other.git"]);
         assert_eq!(both_trusted(&f), (false, false));
+    }
+
+    /// Rewrite `dir`'s git trust record as one of fingerprint form `form`.
+    fn set_record_form(store: &TrustStore, file: &Path, dir: &Path, form: u32) {
+        assert!(store.git_recorded(dir).unwrap());
+        let mut saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        saved["git"][dir.to_str().unwrap()]["form"] = form.into();
+        std::fs::write(file, saved.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_session_worktree_says_the_check_changed_when_the_trust_it_relied_on_is_of_an_older_form() {
+        if !git_available() {
+            return;
+        }
+        let f = fixture();
+        let file = f.project.parent().unwrap().join("trusted-folders.json");
+        let checkout = session_worktree(&f);
+        let project = GitCheckout::Own(f.project.clone());
+        assert!(!checkout.check_changed(&f.store).unwrap(), "nothing was ever trusted");
+        trust(&f.store, &f.project);
+        assert!(!checkout.check_changed(&f.store).unwrap());
+        set_record_form(&f.store, &file, &f.project, 3);
+        assert_eq!(both_trusted(&f), (false, false));
+        assert!(project.check_changed(&f.store).unwrap());
+        assert!(checkout.check_changed(&f.store).unwrap());
+        let scan = open(&f.project).trust_scan().unwrap();
+        assert_eq!(main_checkout_trust(&f.store, &f.project, &scan).unwrap(), MainCheckoutTrust::CheckChanged);
+        // A record of its own answers for the worktree.
+        trust(&f.store, &f.worktree);
+        assert!(!checkout.check_changed(&f.store).unwrap());
+        set_record_form(&f.store, &file, &f.worktree, 3);
+        trust(&f.store, &f.project);
+        assert!(checkout.check_changed(&f.store).unwrap());
     }
 
     /// The git folder of the worktree's own copy of the submodule.

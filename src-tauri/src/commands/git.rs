@@ -242,7 +242,7 @@ pub async fn git_trust(project: String, session: Option<String>) -> Result<Optio
         let git = repo.trust_scan()?;
         let folder = store.folder_trust(repo.dir())?;
         let trusted = checkout.git_trusted(&store, &git)?;
-        let check_changed = !trusted && store.git_record_outdated(repo.dir())?;
+        let check_changed = !trusted && checkout.check_changed(&store)?;
         let changed = !trusted && !check_changed && store.git_recorded(repo.dir())?;
         Ok(GitTrustState {
             trusted,
