@@ -797,6 +797,21 @@ describe("git cards in the chat", () => {
     expect(screen.getAllByRole("group", { name: /^Git:/ })).toHaveLength(1);
   });
 
+  it("shows the newest card as a line of text once a notice says the step is done", async () => {
+    await backend(true);
+    const session = replying("Merge it.\n\n```automatic-git\nmerge\n```");
+    session.entries.push({
+      kind: "notice",
+      topic: "git",
+      text: "Merged session/s1 into main.",
+      git: { action: "merge", branch: "session/s1", into: "main", hash: "acdac51", note: null },
+    });
+    renderPanel(undefined, undefined, session);
+    await hideBar();
+    expect(await screen.findByText("Git step: merge this branch into the main branch.")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /^Git:/ })).toBeNull();
+  });
+
   it("keeps a code block for a push of the session's branch in an earlier reply", async () => {
     await backend(true);
     renderPanel(undefined, undefined, twoReplies("Then push:\n\n```bash\ngit push -u origin session/s1\n```", "Done."));
