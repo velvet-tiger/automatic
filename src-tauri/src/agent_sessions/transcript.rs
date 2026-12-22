@@ -105,6 +105,11 @@ pub struct SessionRecord {
     /// repository config. `None` in records saved before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_start_branch: Option<String>,
+    /// The branch the worktree was on when archiving removed it, when that
+    /// was not `worktree_branch`. Resume makes the worktree again on it, then
+    /// clears this. `None` in records saved before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_other_branch: Option<String>,
     /// The linked worktrees of the session folder when the session started,
     /// so the Next Step bar can find one the agent made. `None` in records
     /// saved before the snapshot existed, and those never guess.
@@ -397,6 +402,7 @@ impl SessionRecord {
             on_hold: false,
             worktree_branch: None,
             worktree_start_branch: None,
+            worktree_other_branch: None,
             worktrees_at_start: None,
             orchestrator_id: None,
             requested_by: None,
@@ -643,6 +649,7 @@ mod tests {
             on_hold: false,
             worktree_branch: None,
             worktree_start_branch: None,
+            worktree_other_branch: None,
             worktrees_at_start: None,
             orchestrator_id: None,
             requested_by: None,
@@ -667,6 +674,17 @@ mod tests {
         let old = serde_json::to_value(record()).unwrap();
         assert!(old.get("requestedBy").is_none());
         assert_eq!(serde_json::from_value::<SessionRecord>(old).unwrap().requested_by, None);
+    }
+
+    #[test]
+    fn the_other_branch_of_a_removed_worktree_round_trips_and_old_records_load_without_it() {
+        let left = SessionRecord { worktree_other_branch: Some("feature/y".into()), ..record() };
+        let saved = serde_json::to_value(&left).unwrap();
+        assert_eq!(saved["worktreeOtherBranch"], "feature/y");
+        assert_eq!(serde_json::from_value::<SessionRecord>(saved).unwrap(), left);
+        let old = serde_json::to_value(record()).unwrap();
+        assert!(old.get("worktreeOtherBranch").is_none());
+        assert_eq!(serde_json::from_value::<SessionRecord>(old).unwrap().worktree_other_branch, None);
     }
 
     #[test]

@@ -439,6 +439,7 @@ fn a_rebase_or_cherry_pick_in_progress_is_skipped() {
     for (state, operation) in [
         ("rebase-merge/head-name", "a rebase"),
         ("CHERRY_PICK_HEAD", "a cherry-pick"),
+        ("sequencer/todo", "a cherry-pick or revert"),
     ] {
         let repo = repo();
         let dir = &repo.root;

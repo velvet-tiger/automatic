@@ -473,7 +473,9 @@ pub enum SessionEvent {
     /// detected state again. Automatic makes this event itself.
     CompleteMarked { complete: Option<bool> },
     /// The session's worktree had been removed, and Automatic made it again
-    /// at the same path so the session could resume. `branch_recreated`:
+    /// at the same path so the session could resume. `branch` is the one
+    /// checked out in it, which can be another than the session's own.
+    /// `branch_recreated`:
     /// the branch was gone too, so it was made again from the main
     /// checkout's `HEAD`, and the work on the old branch is not in the
     /// worktree. `warnings` are setup steps that did not work.
@@ -581,6 +583,10 @@ pub enum SessionEvent {
         /// How many files kept it, those in `kept_files` included.
         #[serde(default, skip_serializing_if = "is_zero")]
         kept_file_count: usize,
+        /// The branch checked out in the removed worktree when it was not
+        /// the session's. It is kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        other_branch: Option<String>,
     },
 }
 
@@ -1340,6 +1346,7 @@ mod tests {
                     problem: None,
                     kept_files: Vec::new(),
                     kept_file_count: 0,
+                    other_branch: None,
                 },
                 json!({ "type": "worktreeCleanedUp", "branchName": "session/x", "worktree": "removed", "branch": "kept_unmerged" }),
             ),
@@ -1351,19 +1358,33 @@ mod tests {
                     problem: None,
                     kept_files: vec!["a.txt".into()],
                     kept_file_count: 1,
+                    other_branch: None,
                 },
                 json!({ "type": "worktreeCleanedUp", "branchName": "session/x", "worktree": "kept_changes", "branch": "kept_with_worktree",
                         "keptFiles": ["a.txt"], "keptFileCount": 1 }),
+            ),
+            (
+                SessionEvent::WorktreeCleanedUp {
+                    branch_name: "session/x".into(),
+                    worktree: WorktreeRemoval::Removed,
+                    branch: BranchRemoval::Deleted,
+                    problem: None,
+                    kept_files: Vec::new(),
+                    kept_file_count: 0,
+                    other_branch: Some("feature/y".into()),
+                },
+                json!({ "type": "worktreeCleanedUp", "branchName": "session/x", "worktree": "removed", "branch": "deleted",
+                        "otherBranch": "feature/y" }),
             ),
         ];
         for (event, expected) in cases {
             assert_eq!(serde_json::to_value(&event).unwrap(), expected);
         }
-        // A cleanup saved before it named the files loads, and saves the same.
+        // A cleanup saved before it named files or another branch loads, and saves the same.
         let old = json!({ "type": "worktreeCleanedUp", "branchName": "session/x", "worktree": "kept_changes", "branch": "kept_with_worktree" });
         let loaded: SessionEvent = serde_json::from_value(old.clone()).unwrap();
         assert!(
-            matches!(&loaded, SessionEvent::WorktreeCleanedUp { kept_files, kept_file_count: 0, .. } if kept_files.is_empty()),
+            matches!(&loaded, SessionEvent::WorktreeCleanedUp { kept_files, kept_file_count: 0, other_branch: None, .. } if kept_files.is_empty()),
             "{loaded:?}"
         );
         assert_eq!(serde_json::to_value(&loaded).unwrap(), old);

@@ -256,8 +256,8 @@ fn next_step_for(record: &SessionRecord, project: &Project) -> Result<NextStep, 
     let session_folder = PathBuf::from(&record.folder);
     let dirty = record.dirty_at_start.as_ref();
     if let Some(branch) = &record.worktree_branch {
-        if !session_folder.exists() {
-            return removed_worktree_step(&session_folder, branch, project);
+        if !session_folder.exists() || crate::sync::holds_only_ds_store(&session_folder) {
+            return removed_worktree_step(record, branch, project);
         }
         return read_next_step(&session_folder, true, project, StartRecord { head: None, dirty, branch: record.worktree_start_branch.as_deref() });
     }
@@ -297,11 +297,12 @@ fn newest_new_worktree(
     Ok(newest.map(|(_, path)| path))
 }
 
-/// The state of a session whose worktree `folder` is gone. Finished when
-/// `branch` is gone from the project's repository too. Otherwise no bar,
-/// since the branch may still hold work that is not merged.
-fn removed_worktree_step(folder: &Path, branch: &str, project: &Project) -> Result<NextStep, String> {
-    let mut step = NextStep::none(folder, true);
+/// The state of `record`'s session, whose worktree, made on `branch`, is
+/// gone. Finished when `branch` is gone from the project's repository too,
+/// and the other branch archiving kept, if any, is gone or merged. Otherwise
+/// no bar, since a branch may still hold work that is not merged.
+fn removed_worktree_step(record: &SessionRecord, branch: &str, project: &Project) -> Result<NextStep, String> {
+    let mut step = NextStep::none(Path::new(&record.folder), true);
     step.branch = Some(branch.to_string());
     let repo = Path::new(&project.directory);
     if !repo.is_dir() {
@@ -311,10 +312,27 @@ fn removed_worktree_step(folder: &Path, branch: &str, project: &Project) -> Resu
         return Ok(step);
     };
     let git = GuardedGit::open(install, repo, PURPOSE)?;
-    if !git.has_local_branch(branch)? {
-        step.state = NextStepState::Finished;
+    if git.has_local_branch(branch)? {
+        return Ok(step);
     }
+    if let Some(other) = &record.worktree_other_branch {
+        let hints = MergeHints { setting: project.merge_branch.as_deref(), recorded_start: record.worktree_start_branch.as_deref() };
+        if git.has_local_branch(other)? && !is_merged(&git, hints, other)? {
+            step.branch = Some(other.clone());
+            return Ok(step);
+        }
+    }
+    step.state = NextStepState::Finished;
     Ok(step)
+}
+
+/// Whether the branch picked with `hints` has all the commits of `branch`.
+/// False when there is no such branch.
+fn is_merged(git: &GuardedGit, hints: MergeHints, branch: &str) -> Result<bool, String> {
+    match git.merge_branch(hints)?.found() {
+        Some(main) => git.is_merged_into(branch, &main),
+        None => Ok(false),
+    }
 }
 
 /// The paths Automatic's managed `.gitignore` block ignores in `folder`,
@@ -908,13 +926,32 @@ mod tests {
         let wt = worktree(&root, "session/one");
         git(&root, &["worktree", "remove", &wt.to_string_lossy()]);
 
+        let mut record = SessionRecord { worktree_branch: Some("session/one".into()), ..record(&wt, None) };
+
         // The branch may still hold work, so there is no bar yet.
-        let step = removed_worktree_step(&wt, "session/one", &p).unwrap();
+        let step = next_step_for(&record, &p).unwrap();
         assert_eq!(step.state, NextStepState::None);
 
         git(&root, &["branch", "-d", "session/one"]);
-        let step = removed_worktree_step(&wt, "session/one", &p).unwrap();
+        let step = next_step_for(&record, &p).unwrap();
         assert_eq!((step.state, step.branch.as_deref()), (NextStepState::Finished, Some("session/one")));
+
+        // A folder Finder made again for its own file is still a gone one.
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".DS_Store"), "finder").unwrap();
+        assert_eq!(next_step_for(&record, &p).unwrap().state, NextStepState::Finished);
+
+        // The other branch the worktree was on still holds work, until it is merged.
+        git(&root, &["checkout", "-q", "-b", "feature/y"]);
+        std::fs::write(root.join("y.txt"), "y").unwrap();
+        git(&root, &["add", "y.txt"]);
+        git(&root, &["commit", "-q", "-m", "y"]);
+        git(&root, &["checkout", "-q", "-"]);
+        record.worktree_other_branch = Some("feature/y".into());
+        let step = next_step_for(&record, &p).unwrap();
+        assert_eq!((step.state, step.branch.as_deref()), (NextStepState::None, Some("feature/y")));
+        git(&root, &["merge", "-q", "--ff-only", "feature/y"]);
+        assert_eq!(next_step_for(&record, &p).unwrap().state, NextStepState::Finished);
     }
 
     #[test]

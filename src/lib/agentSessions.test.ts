@@ -496,6 +496,13 @@ describe("applyEvent", () => {
     expect(view.entries[1]).toMatchObject({ text: expect.stringContaining("git said no.") });
   });
 
+  it("names the other branch a removed worktree was on", () => {
+    const view = replay([
+      { type: "worktreeCleanedUp", branchName: "session/x", worktree: "removed", branch: "deleted", otherBranch: "feature/y" },
+    ]);
+    expect(view.entries[0]).toMatchObject({ topic: "worktree", text: expect.stringContaining("Branch feature/y was checked out in it and is kept.") });
+  });
+
   it("names the files that kept a worktree, and still reads a cleanup saved without them", () => {
     const kept = { type: "worktreeCleanedUp", branchName: "session/x", worktree: "kept_changes", branch: "kept_with_worktree" } as const;
     const view = replay([kept, { ...kept, keptFiles: ["a.txt"], keptFileCount: 2 }]);
@@ -1783,6 +1790,7 @@ describe("archive cleanup", () => {
     problem: null,
     keptFiles: [],
     keptFileCount: 0,
+    otherBranch: null,
     ...over,
   });
 
@@ -1800,6 +1808,12 @@ describe("archive cleanup", () => {
     expect(parseArchiveCleanup(wire)).toEqual(cleanup({ worktree: "kept_changes", branch: "kept_with_worktree", keptFiles: ["a.txt"], keptFileCount: 1 }));
   });
 
+  it("reads the other branch the worktree was on, and refuses one that is not a name", () => {
+    expect(parseArchiveCleanup({ ...wire, otherBranch: "feature/y" })?.otherBranch).toBe("feature/y");
+    expect(parseArchiveCleanup({ ...wire, otherBranch: null })?.otherBranch).toBeNull();
+    expect(() => parseArchiveCleanup({ ...wire, otherBranch: 3 })).toThrow(/not a name/);
+  });
+
   it("reads null as archiving that left the worktree alone", () => {
     expect(parseArchiveCleanup(null)).toBeNull();
   });
@@ -1810,6 +1824,7 @@ describe("archive cleanup", () => {
       "already_gone",
       "kept_changes",
       "kept_off_branch",
+      "kept_operation",
       "kept_unpushed_submodule",
       "kept_nested_repository",
       "gone_kept_unpushed_submodule",
@@ -1854,6 +1869,7 @@ describe("archive cleanup message", () => {
     problem: null,
     keptFiles: [],
     keptFileCount: 0,
+    otherBranch: null,
     ...over,
   });
 
@@ -1887,9 +1903,22 @@ describe("archive cleanup message", () => {
     );
   });
 
-  it("says the worktree was kept because it is off its branch", () => {
+  it("says the worktree was kept because it is on no branch", () => {
     expect(archiveCleanupMessage(cleanup({ worktree: "kept_off_branch", branch: "kept_with_worktree" }))).toBe(
-      "Kept the worktree because it is not on the session's branch.",
+      "Kept the worktree because no branch is checked out in it.",
+    );
+  });
+
+  it("says the worktree was kept because a git operation is not finished", () => {
+    expect(archiveCleanupMessage(cleanup({ worktree: "kept_operation", branch: "kept_with_worktree" }))).toBe(
+      "Kept the worktree because a git operation in it is not finished.",
+    );
+  });
+
+  it("names the other branch the removed worktree was on", () => {
+    expect(archiveCleanupMessage(cleanup({ otherBranch: "feature/y" }))).toBe(
+      "Removed the worktree. Branch feature/y was checked out in it and is kept. " +
+        "Files git ignores in it, such as build output, went with it. Deleted branch session/x.",
     );
   });
 

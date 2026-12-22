@@ -862,7 +862,7 @@ export type SessionEvent =
     }
   /** Archiving removed or kept the session's worktree, and deleted or kept
    * its branch. */
-  | { type: "worktreeCleanedUp"; branchName: string; worktree: WorktreeRemoval; branch: BranchRemoval; problem?: string; keptFiles?: string[]; keptFileCount?: number };
+  | { type: "worktreeCleanedUp"; branchName: string; worktree: WorktreeRemoval; branch: BranchRemoval; problem?: string; keptFiles?: string[]; keptFileCount?: number; otherBranch?: string };
 
 /** What archived or unarchived a session. Mirrors `ArchiveSource` in `agent_sessions/events.rs`. */
 export type ArchiveSource = "chat" | "sessionList" | "finished" | "orchestrator" | "resume";
@@ -2719,6 +2719,7 @@ export type WorktreeRemoval =
   | "already_gone"
   | "kept_changes"
   | "kept_off_branch"
+  | "kept_operation"
   | "kept_unpushed_submodule"
   | "kept_nested_repository"
   | "gone_kept_unpushed_submodule"
@@ -2740,6 +2741,8 @@ export interface ArchiveCleanup {
   keptFiles: string[];
   /** How many files kept the worktree, those in `keptFiles` included. */
   keptFileCount: number;
+  /** The branch checked out in a removed worktree when it was not the session's. It is kept. Null otherwise. */
+  otherBranch: string | null;
 }
 
 const WORKTREE_REMOVALS: readonly WorktreeRemoval[] = [
@@ -2747,6 +2750,7 @@ const WORKTREE_REMOVALS: readonly WorktreeRemoval[] = [
   "already_gone",
   "kept_changes",
   "kept_off_branch",
+  "kept_operation",
   "kept_unpushed_submodule",
   "kept_nested_repository",
   "gone_kept_unpushed_submodule",
@@ -2764,7 +2768,7 @@ const BRANCH_REMOVALS: readonly BranchRemoval[] = ["deleted", "already_gone", "k
 export function parseArchiveCleanup(raw: unknown): ArchiveCleanup | null {
   if (raw === null) return null;
   if (!isRecord(raw)) throw new Error("Archive cleanup is not an object");
-  const { folder, branchName, worktree, branch, problem, keptFiles, keptFileCount } = raw;
+  const { folder, branchName, worktree, branch, problem, keptFiles, keptFileCount, otherBranch = null } = raw;
   if (typeof folder !== "string" || typeof branchName !== "string") {
     throw new Error("Archive cleanup has no folder or branch name");
   }
@@ -2785,7 +2789,10 @@ export function parseArchiveCleanup(raw: unknown): ArchiveCleanup | null {
   if (typeof keptFileCount !== "number") {
     throw new Error("Archive cleanup has a kept file count that is not a number");
   }
-  return { folder, branchName, worktree: worktreeRemoval, branch: branchRemoval, problem, keptFiles, keptFileCount };
+  if (otherBranch !== null && typeof otherBranch !== "string") {
+    throw new Error("Archive cleanup has another branch that is not a name");
+  }
+  return { folder, branchName, worktree: worktreeRemoval, branch: branchRemoval, problem, keptFiles, keptFileCount, otherBranch };
 }
 
 /**
@@ -2829,17 +2836,21 @@ function keptChangesSentence(files: string[], count: number): string {
 }
 
 /** The worktree part of an archive message, or null when there is nothing to say. */
-function worktreeSentence(cleanup: Pick<ArchiveCleanup, "worktree" | "keptFiles" | "keptFileCount">): string | null {
+function worktreeSentence(cleanup: Pick<ArchiveCleanup, "worktree" | "keptFiles" | "keptFileCount" | "otherBranch">): string | null {
   switch (cleanup.worktree) {
     // `git worktree remove --force` deletes ignored files too.
-    case "removed":
-      return "Removed the worktree. Files git ignores in it, such as build output, went with it.";
+    case "removed": {
+      const other = cleanup.otherBranch === null ? "" : ` Branch ${cleanup.otherBranch} was checked out in it and is kept.`;
+      return `Removed the worktree.${other} Files git ignores in it, such as build output, went with it.`;
+    }
     case "already_gone":
       return null;
     case "kept_changes":
       return keptChangesSentence(cleanup.keptFiles, cleanup.keptFileCount);
     case "kept_off_branch":
-      return "Kept the worktree because it is not on the session's branch.";
+      return "Kept the worktree because no branch is checked out in it.";
+    case "kept_operation":
+      return "Kept the worktree because a git operation in it is not finished.";
     case "kept_unpushed_submodule":
       return "Kept the worktree because a submodule in it has commits that are not pushed.";
     case "kept_nested_repository":
@@ -3432,6 +3443,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         // A cleanup saved before it named the files has neither.
         keptFiles: event.keptFiles ?? [],
         keptFileCount: event.keptFileCount ?? 0,
+        otherBranch: event.otherBranch ?? null,
       });
       if (text === null) return view;
       return { ...view, entries: [...view.entries, { kind: "notice", topic: problem === null ? "worktree" : "problem", text }] };

@@ -843,49 +843,65 @@ async fn continue_after_hold(app: &AppHandle, sessions: &SessionRegistry, sessio
 /// missing. Re-trusts the new worktree when it adds no settings to the
 /// trusted project folder, as for a newly made worktree. When the branch
 /// had to be made again, `record` takes the branch it started from now,
-/// so the session merges back where its new branch began.
+/// so the session merges back where its new branch began. The worktree comes
+/// back on the branch it was on when it was removed, when that still can be
+/// checked out.
 async fn restore_removed_worktree(record: &mut SessionRecord) -> Result<Option<SessionEvent>, String> {
+    let mut changed = record.clone();
+    let (changed, event) = tauri::async_runtime::spawn_blocking(move || {
+        let event = restore_removed_worktree_now(&mut changed)?;
+        Ok::<_, String>((changed, event))
+    })
+    .await
+    .map_err(|e| format!("could not restore the worktree: {}", e))??;
+    *record = changed;
+    Ok(event)
+}
+
+/// [`restore_removed_worktree`] on this thread. Blocks.
+fn restore_removed_worktree_now(record: &mut SessionRecord) -> Result<Option<SessionEvent>, String> {
     let Some(branch) = record.worktree_branch.clone() else {
         return Ok(None);
     };
     let folder = PathBuf::from(&record.folder);
-    if path_taken(&folder) {
+    if !worktree_gone(&folder) {
+        // A resume that failed after it made the worktree again saved nothing.
+        if crate::sync::main_checkout_of(&folder).is_ok() {
+            record.worktree_other_branch = None;
+        }
         return Ok(None);
     }
-    let project = record.project.clone();
-    let project_dir = project_folder(&project)?;
+    let project_dir = project_folder(&record.project)?;
     let trust = TrustStore::default_location()?;
-    let restored = tauri::async_runtime::spawn_blocking(move || {
-        let raw = crate::core::read_project(&project)?;
-        let parsed: crate::core::Project =
-            serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
-        let restored = crate::sync::restore_session_worktree(&parsed, &folder, &branch)
-            .map_err(|e| format!("Could not make this session's removed worktree again: {}", e))?;
-        trust.trust_matching_worktree(&project_dir, &folder)?;
-        Ok::<_, String>(restored)
-    })
-    .await
-    .map_err(|e| format!("could not restore the worktree: {}", e))??;
+    let raw = crate::core::read_project(&record.project)?;
+    let parsed: crate::core::Project =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", record.project, e))?;
+    let restored = crate::sync::restore_session_worktree(&parsed, &folder, &branch, record.worktree_other_branch.as_deref())
+        .map_err(|e| format!("Could not make this session's removed worktree again: {}", e))?;
+    trust.trust_matching_worktree(&project_dir, &folder)?;
     Ok(Some(take_restored_worktree(record, restored)))
 }
 
 /// Bring `record` in step with the worktree `restored` made again, and
 /// return the event that tells the user. A branch made again started from
-/// where restore chose, so the record's start branch becomes that one.
+/// where restore chose, so the record's start branch becomes that one. The
+/// other branch the worktree was removed on has served its purpose.
 fn take_restored_worktree(record: &mut SessionRecord, restored: crate::sync::RestoredWorktree) -> SessionEvent {
     if restored.branch_recreated {
         record.worktree_start_branch = restored.start_branch;
     }
+    record.worktree_other_branch = None;
     SessionEvent::WorktreeRestored {
-        branch: record.worktree_branch.clone().unwrap_or_default(),
+        branch: restored.other_branch.or_else(|| record.worktree_branch.clone()).unwrap_or_default(),
         branch_recreated: restored.branch_recreated,
         warnings: restored.warnings,
     }
 }
 
-/// Whether anything, even a broken link, is at `path`.
-fn path_taken(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok()
+/// Whether the session worktree `folder` is gone: nothing, not even a broken
+/// link, is there, or only the file Finder makes in a folder it shows.
+fn worktree_gone(folder: &Path) -> bool {
+    std::fs::symlink_metadata(folder).is_err() || crate::sync::holds_only_ds_store(folder)
 }
 
 /// How long a switch waits for the old agent to stop.
@@ -1087,6 +1103,7 @@ fn moved_record(old: &SessionRecord, project: &str, target: &MoveTarget) -> Sess
         moved_from: Some(old.folder.clone()),
         worktree_branch: None,
         worktree_start_branch: None,
+        worktree_other_branch: None,
         worktrees_at_start: Some(target.worktrees_at_start.clone()),
         head_at_start: target.head_at_start.clone(),
         dirty_at_start: target.dirty_at_start.clone(),
@@ -1154,7 +1171,7 @@ pub async fn resume_live_sessions(app: AppHandle) {
         let result = match record.agent_session_id.clone() {
             // Resume makes a removed worktree again. At startup it is left
             // alone, since it was most likely removed on purpose.
-            Some(_) if record.worktree_branch.is_some() && !path_taken(Path::new(&record.folder)) => Err(format!(
+            Some(_) if record.worktree_branch.is_some() && worktree_gone(Path::new(&record.folder)) => Err(format!(
                 "its worktree {} was removed. Resume the session to make the worktree again",
                 record.folder
             )),
@@ -1756,6 +1773,7 @@ impl ArchiveCleanup {
             problem: self.removal.problem.clone(),
             kept_files: self.removal.kept_files.clone(),
             kept_file_count: self.removal.kept_file_count,
+            other_branch: self.removal.other_branch.clone(),
         }
     }
 }
@@ -1870,7 +1888,9 @@ fn cleanup_archived(
 }
 
 /// Remove `record`'s worktree on `branch` for [`archive_cleanup`], and
-/// forget the folder's trust when the worktree is gone. `at_start` is given
+/// forget the folder's trust when the worktree is gone. A worktree removed on
+/// another branch has that branch saved in the session's record, for resume;
+/// a save that fails is only a problem to report. `at_start` is given
 /// only for a session that failed to start: see
 /// [`crate::sync::undo_session_worktree`].
 pub(crate) fn remove_worktree_of(
@@ -1894,8 +1914,19 @@ pub(crate) fn remove_worktree_of(
     if folder_gone {
         // A stale entry would trust a later worktree made at this path.
         if let Err(e) = TrustStore::default_location().and_then(|trust| trust.forget(&folder)) {
-            let problem = format!("Automatic could not forget that you trusted this folder: {}", e);
-            removal.problem = Some(removal.problem.map_or(problem.clone(), |p| format!("{} {}", p, problem)));
+            removal.add_problem(format!("Automatic could not forget that you trusted this folder: {}", e));
+        }
+    }
+    let other = removal.restore_branch.clone();
+    if removal.worktree == crate::sync::WorktreeRemoval::Removed && other != record.worktree_other_branch {
+        let saved = TranscriptStore::default_location().and_then(|store| {
+            store.update_record(&record.id, |saved| Some(SessionRecord { worktree_other_branch: other, ..saved }))
+        });
+        if let Err(e) = saved {
+            removal.add_problem(format!(
+                "Automatic could not save which branch the worktree was on, so resuming the session uses its own branch: {}",
+                e
+            ));
         }
     }
     Ok(removal)
@@ -2657,7 +2688,10 @@ pub async fn agent_session_sweep_complete(
         .await
         .map_err(|e| format!("could not list the sessions: {}", e))??;
     let candidates: Vec<SessionRecord> =
-        next_step::sweep_candidates(&records, |id| sessions.is_running(id), |folder| Path::new(folder).exists())
+        next_step::sweep_candidates(&records, |id| sessions.is_running(id), |folder| {
+            let folder = Path::new(folder);
+            folder.exists() && !crate::sync::holds_only_ds_store(folder)
+        })
             .into_iter()
             .cloned()
             .collect();
@@ -3148,10 +3182,10 @@ mod tests {
     fn a_recreated_branch_gives_the_record_its_new_start_branch() {
         let mut record = worktree_record(ID, "/work/proj/.automatic/worktrees/session-x");
         record.worktree_start_branch = Some("dev".into());
-        let kept = crate::sync::RestoredWorktree { branch_recreated: false, warnings: Vec::new(), start_branch: None };
+        let kept = crate::sync::RestoredWorktree { branch_recreated: false, warnings: Vec::new(), start_branch: None, other_branch: None };
         take_restored_worktree(&mut record, kept);
         assert_eq!(record.worktree_start_branch.as_deref(), Some("dev"), "a kept branch keeps its start");
-        let made = crate::sync::RestoredWorktree { branch_recreated: true, warnings: Vec::new(), start_branch: Some("main".into()) };
+        let made = crate::sync::RestoredWorktree { branch_recreated: true, warnings: Vec::new(), start_branch: Some("main".into()), other_branch: None };
         let event = take_restored_worktree(&mut record, made);
         assert_eq!(record.worktree_start_branch.as_deref(), Some("main"));
         assert!(matches!(event, SessionEvent::WorktreeRestored { branch_recreated: true, .. }), "{event:?}");
@@ -3333,6 +3367,8 @@ mod tests {
                 problem: None,
                 kept_files: vec!["a.txt".into(), "b.txt".into(), "c.txt".into()],
                 kept_file_count: 7,
+                other_branch: Some("feature/y".into()),
+                restore_branch: Some("feature/y".into()),
             },
         };
         assert_eq!(
@@ -3345,6 +3381,7 @@ mod tests {
                 "problem": null,
                 "keptFiles": ["a.txt", "b.txt", "c.txt"],
                 "keptFileCount": 7,
+                "otherBranch": "feature/y",
             })
         );
         assert_eq!(
@@ -3356,6 +3393,7 @@ mod tests {
                 problem: None,
                 kept_files: vec!["a.txt".into(), "b.txt".into(), "c.txt".into()],
                 kept_file_count: 7,
+                other_branch: Some("feature/y".into()),
             }
         );
     }
@@ -3566,5 +3604,111 @@ mod tests {
 
         assert_eq!(cleanup.removal.worktree, crate::sync::WorktreeRemoval::AlreadyGone, "{:?}", cleanup.removal.problem);
         assert!(!trust.load().unwrap().contains(&folder), "the gone worktree is still trusted");
+    }
+
+    /// Resume's restore of `record`'s worktree, with what it tells the user.
+    fn restored(record: &mut SessionRecord) -> (String, Vec<String>) {
+        match restore_removed_worktree_now(record).expect("restore") {
+            Some(SessionEvent::WorktreeRestored { branch, warnings, .. }) => (branch, warnings),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn branch_on(folder: &Path) -> String {
+        std::fs::read_to_string(crate::core::git_common_dir(folder).unwrap().join("worktrees/session-x/HEAD"))
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    #[test]
+    fn a_session_archived_on_another_branch_resumes_on_it_and_can_be_archived_again() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (folder, record) = archived_worktree_session(&tmp, "archive-other-branch");
+        let store = TranscriptStore::default_location().unwrap();
+        let registry = SessionRegistry::default();
+        git(&folder, &["checkout", "-q", "-b", "feature/y"]);
+
+        for _ in 0..2 {
+            let cleanup = archive_cleanup(&registry, &record.id, true).expect("a report");
+            assert_eq!(cleanup.removal.worktree, crate::sync::WorktreeRemoval::Removed, "{:?}", cleanup.removal.problem);
+            assert_eq!(cleanup.removal.problem, None);
+            assert!(matches!(cleanup.event(), SessionEvent::WorktreeCleanedUp { other_branch: Some(b), .. } if b == "feature/y"));
+            let mut saved = store.load_record(&record.id).unwrap();
+            assert_eq!(saved.worktree_other_branch.as_deref(), Some("feature/y"));
+            assert_eq!(saved.worktree_branch.as_deref(), Some("session/x"));
+
+            // Archiving again with the folder already gone forgets nothing.
+            archive_cleanup(&registry, &record.id, true).expect("a report");
+            assert_eq!(store.load_record(&record.id).unwrap(), saved);
+
+            // The session's own branch was deleted as merged by now.
+            assert_eq!(restored(&mut saved), ("feature/y".to_string(), Vec::new()));
+            assert_eq!(branch_on(&folder), "ref: refs/heads/feature/y");
+            assert_eq!(saved.worktree_other_branch, None);
+            assert_eq!(saved.worktree_branch.as_deref(), Some("session/x"));
+            store.save_record(&saved).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_merged_workers_worktree_on_another_branch_is_removed_and_remembered() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (folder, mut record) = archived_worktree_session(&tmp, "orchestrator-other-branch");
+        let store = TranscriptStore::default_location().unwrap();
+        record.orchestrator_id = Some("o1".into());
+        store.save_record(&record).unwrap();
+        git(&folder, &["checkout", "-q", "-b", "feature/y"]);
+
+        let cleanup = merged_worker_cleanup(&SessionRegistry::default(), &record.id).expect("a report");
+
+        assert_eq!(cleanup.removal.worktree, crate::sync::WorktreeRemoval::Removed, "{:?}", cleanup.removal.problem);
+        assert_eq!(cleanup.problem(), None);
+        assert!(!folder.exists());
+        assert_eq!(store.load_record(&record.id).unwrap().worktree_other_branch.as_deref(), Some("feature/y"));
+    }
+
+    #[test]
+    fn a_branch_that_cannot_be_saved_is_a_problem_and_the_worktree_still_goes() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (folder, record) = archived_worktree_session(&tmp, "archive-unsaved-branch");
+        git(&folder, &["checkout", "-q", "-b", "feature/y"]);
+        // Nothing saved to change.
+        let unsaved = SessionRecord { id: uuid::Uuid::new_v4().to_string(), ..record.clone() };
+
+        let removal = remove_worktree_of(&unsaved, "session/x", None, &SessionRegistry::default());
+
+        // The saved copy is archived, so it does not count as using the folder.
+        let removal = removal.unwrap();
+        assert_eq!(removal.worktree, crate::sync::WorktreeRemoval::Removed);
+        let problem = removal.problem.expect("a problem");
+        assert!(problem.contains("could not save which branch"), "{problem}");
+        assert!(!problem.contains("feature/y"), "{problem}");
+    }
+
+    #[test]
+    fn a_folder_with_only_finders_file_counts_as_removed_on_resume() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (folder, mut record) = archived_worktree_session(&tmp, "resume-ds-store");
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join(".DS_Store"), "finder").unwrap();
+        std::fs::write(folder.join("notes.txt"), "mine").unwrap();
+        record.worktree_other_branch = Some("feature/y".into());
+
+        // Another file: resume leaves the folder as it is.
+        assert_eq!(restore_removed_worktree_now(&mut record).unwrap(), None);
+        assert!(folder.join("notes.txt").is_file() && folder.join(".DS_Store").is_file());
+        assert_eq!(record.worktree_other_branch.as_deref(), Some("feature/y"), "not a worktree, so nothing was restored");
+
+        std::fs::remove_file(folder.join("notes.txt")).unwrap();
+        let (branch, warnings) = restored(&mut record);
+        assert_eq!(branch, "session/x");
+        assert!(warnings[0].contains("feature/y no longer exists"), "{warnings:?}");
+        assert_eq!(branch_on(&folder), "ref: refs/heads/session/x");
     }
 }

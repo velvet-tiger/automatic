@@ -202,6 +202,18 @@ impl<'a> GuardedGit<'a> {
         Ok(String::from_utf8_lossy(&output.stdout).lines().any(|line| line == local))
     }
 
+    /// Whether local branch `into` has every commit of local branch `branch`.
+    pub(crate) fn is_merged_into(&self, branch: &str, into: &str) -> Result<bool, String> {
+        let (branch, into) = (format!("refs/heads/{}", branch), format!("refs/heads/{}", into));
+        let output = self.run(&["merge-base", "--is-ancestor", &branch, &into], "merge-base")?;
+        // Exit 1 means "not an ancestor"; anything else is a failure.
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(self.failure("merge-base", &output)),
+        }
+    }
+
     /// The commits HEAD has that local branch `main` does not.
     pub(crate) fn ahead_of(&self, main: &str) -> Result<Option<u64>, String> {
         let range = format!("refs/heads/{}..HEAD", main);

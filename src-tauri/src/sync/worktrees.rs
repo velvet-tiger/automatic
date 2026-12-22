@@ -1402,15 +1402,21 @@ pub struct RestoredWorktree {
     /// [`CreatedWorktree::start_branch`]. The session's record must take
     /// it, since the old start no longer applies. `None` otherwise.
     pub start_branch: Option<String>,
+    /// The other branch the worktree is on, as [`shown_path`] writes it, when
+    /// that is not the session's own.
+    pub other_branch: Option<String>,
 }
 
 /// Make the session worktree `folder` again, after it was removed, so the
 /// session that ran in it can resume. `folder` must be the path
 /// [`create_session_worktree`] gave for `branch`: the agent CLI finds its
 /// saved conversation by folder, so the worktree must come back where it
-/// was. The worktree checks out `branch` when it still exists, or else a
-/// new `branch` from the main checkout's `HEAD`. Then the project's agent
-/// config is copied in.
+/// was. The worktree checks out `other_branch`, the one it was on when it was
+/// removed, when that is given and can be checked out. If it cannot, a
+/// warning says why, and the worktree checks out `branch` when it still
+/// exists, or else a new `branch` from the main checkout's `HEAD`. Then the
+/// project's agent config is copied in. A folder that holds only Finder's
+/// `.DS_Store` counts as removed and is cleared first.
 ///
 /// Clears git's record of the old worktree at `folder` first, since git
 /// still lists a worktree whose folder was deleted by hand, and refuses to
@@ -1425,6 +1431,7 @@ pub fn restore_session_worktree(
     project: &Project,
     folder: &Path,
     branch: &str,
+    other_branch: Option<&str>,
 ) -> Result<RestoredWorktree, String> {
     core::ensure_project_writable(project)?;
     let root = fs::canonicalize(&project.directory)
@@ -1443,6 +1450,7 @@ pub fn restore_session_worktree(
     if let Some(reason) = project_write_refusal(&root, folder) {
         return Err(format!("Cannot restore the worktree: {}", reason));
     }
+    clear_ds_store_folder(folder)?;
     if fs::symlink_metadata(folder).is_ok() {
         return Err(format!(
             "{} already exists, so there is no worktree to restore",
@@ -1462,6 +1470,20 @@ pub fn restore_session_worktree(
             folder.display()
         ));
     }
+    if let Some(other) = other_branch.filter(|other| *other != branch) {
+        match add_on_other_branch(&git, &main, folder, other)? {
+            None => {
+                finish_session_worktree(project, folder, &mut warnings)?;
+                let other_branch = Some(shown_path(other));
+                return Ok(RestoredWorktree { branch_recreated: false, warnings, start_branch: None, other_branch });
+            }
+            Some(reason) => warnings.push(format!(
+                "{}. The worktree is on the session's own branch {} instead.",
+                reason.trim_end_matches('.'),
+                branch
+            )),
+        }
+    }
     let branch_recreated = !has_local_branch(&git, &branch)?;
     let mut start_branch = None;
     if branch_recreated {
@@ -1477,7 +1499,56 @@ pub fn restore_session_worktree(
         branch_recreated,
         warnings,
         start_branch,
+        other_branch: None,
     })
+}
+
+/// Add the worktree `folder` on the existing branch `other`. Returns why
+/// that cannot be done, for the user, or `None` when it was. An error means
+/// git failed after it made the folder, so nothing else can be put there.
+fn add_on_other_branch(git: &WorktreeGit, main: &Path, folder: &Path, other: &str) -> Result<Option<String>, String> {
+    let shown = shown_path(other);
+    // git would read a name such as `@{-1}` as another branch.
+    if checked_branch_name(git, other).ok().as_deref() != Some(other) {
+        return Ok(Some(format!("Branch {} has a name git cannot check out", shown)));
+    }
+    if !has_local_branch(git, other)? {
+        return Ok(Some(format!("Branch {} no longer exists", shown)));
+    }
+    if is_checked_out(git, other)? {
+        return Ok(Some(format!("Branch {} is checked out in another worktree", shown)));
+    }
+    match run_worktree_add(git, main, folder, &[], other) {
+        Ok(()) => Ok(None),
+        Err(e) if fs::symlink_metadata(folder).is_ok() => Err(e),
+        Err(e) => Ok(Some(format!("Branch {} could not be checked out: {}", shown, e))),
+    }
+}
+
+/// The file Finder keeps in a folder it has shown.
+const DS_STORE: &str = ".DS_Store";
+
+/// Whether `folder` is a folder with nothing in it but Finder's `.DS_Store`
+/// file. Finder can make a removed worktree's folder again to write it.
+/// False for a link, and when the folder cannot be read.
+pub(crate) fn holds_only_ds_store(folder: &Path) -> bool {
+    if !fs::symlink_metadata(folder).is_ok_and(|meta| meta.file_type().is_dir()) {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(folder) else { return false };
+    let Ok(entries) = entries.collect::<Result<Vec<_>, _>>() else { return false };
+    matches!(entries.as_slice(), [only] if only.file_name() == DS_STORE && only.file_type().is_ok_and(|kind| kind.is_file()))
+}
+
+/// Remove `folder` when it [`holds_only_ds_store`]. Anything else is left
+/// alone, and so is a folder that gets another file meanwhile.
+fn clear_ds_store_folder(folder: &Path) -> Result<(), String> {
+    if !holds_only_ds_store(folder) {
+        return Ok(());
+    }
+    let failed = |e: std::io::Error| format!("Cannot clear the empty folder {}: {}", folder.display(), e);
+    fs::remove_file(folder.join(DS_STORE)).map_err(failed)?;
+    fs::remove_dir(folder).map_err(failed)
 }
 
 /// The repository a session worktree path belongs to: `None` for
@@ -1521,9 +1592,12 @@ pub enum WorktreeRemoval {
     /// Kept: it has uncommitted changes, or untracked files that are not
     /// the agent config Automatic copied in.
     KeptChanges,
-    /// Kept: its HEAD is not on the session's branch, so it may hold
-    /// commits that no branch has.
+    /// Kept: its HEAD is on no existing local branch, so it may hold commits
+    /// that no branch has.
     KeptOffBranch,
+    /// Kept: a git operation in it, such as a rebase or merge, is not
+    /// finished. git keeps the state of one in the worktree's own git folder.
+    KeptOperation,
     /// Kept: a submodule in it has commits that are not pushed. git keeps a
     /// linked worktree's submodule repositories inside the worktree's own
     /// git folder, so removing the worktree deletes them.
@@ -1575,13 +1649,19 @@ pub struct SessionWorktreeRemoval {
     pub kept_files: Vec<String>,
     /// How many files kept the worktree, those in `kept_files` included.
     pub kept_file_count: usize,
+    /// The branch that was checked out in a removed worktree, when it was not
+    /// the session's, as [`shown_path`] writes it. It is always kept.
+    pub other_branch: Option<String>,
+    /// `other_branch` as git names it, for the session's record.
+    #[serde(skip)]
+    pub restore_branch: Option<String>,
 }
 
 /// How many of the files that kept a worktree are named to the user.
 const MAX_NAMED_FILES: usize = 3;
 
-/// `path` for a message. Characters that break a line, reverse the text or
-/// draw as nothing are replaced, so a file name cannot change how the
+/// `path`, or a branch name, for a message. Characters that break a line, reverse the text or
+/// draw as nothing are replaced, so a name cannot change how the
 /// message reads or pass for another name.
 fn shown_path(path: &str) -> String {
     path.replace(|c: char| c.is_control() || is_format_or_separator(c) || draws_blank(c), "\u{FFFD}")
@@ -1590,7 +1670,31 @@ fn shown_path(path: &str) -> String {
 impl SessionWorktreeRemoval {
     /// An outcome with no problem and no files to name.
     pub fn new(worktree: WorktreeRemoval, branch: BranchRemoval) -> Self {
-        Self { worktree, branch, problem: None, kept_files: Vec::new(), kept_file_count: 0 }
+        Self {
+            worktree,
+            branch,
+            problem: None,
+            kept_files: Vec::new(),
+            kept_file_count: 0,
+            other_branch: None,
+            restore_branch: None,
+        }
+    }
+
+    /// Name `other`, the branch the removed worktree was on when it was not
+    /// the session's.
+    fn leaving(mut self, other: Option<String>) -> Self {
+        self.other_branch = other.as_deref().map(shown_path);
+        self.restore_branch = other;
+        self
+    }
+
+    /// Add `problem` after any there already is.
+    pub fn add_problem(&mut self, problem: String) {
+        self.problem = Some(match self.problem.take() {
+            Some(first) => format!("{} {}", first, problem),
+            None => problem,
+        });
     }
 
     /// Name `changes`, the files that kept the worktree.
@@ -1601,15 +1705,17 @@ impl SessionWorktreeRemoval {
     }
 
     /// What is still there of the worktree `folder` and its `branch`, as
-    /// sentences for the user, or `None` when both are gone. It never names
-    /// the files that kept the worktree: this text can reach an agent as
-    /// Automatic's own words, and the repository chooses the file names.
+    /// sentences for the user, or `None` when nothing is. It never names
+    /// the files that kept the worktree or another branch checked out in it:
+    /// this text can reach an agent as Automatic's own words, and the
+    /// repository or an agent chooses those names.
     pub fn left_behind(&self, folder: &Path, branch: &str) -> Option<String> {
         let mut left = Vec::new();
         if !matches!(self.worktree, WorktreeRemoval::Removed | WorktreeRemoval::AlreadyGone) {
             let why = match self.worktree {
                 WorktreeRemoval::KeptChanges => "it has changes that are not committed",
-                WorktreeRemoval::KeptOffBranch => "it is not on its own branch",
+                WorktreeRemoval::KeptOffBranch => "no branch is checked out in it",
+                WorktreeRemoval::KeptOperation => "a git operation in it is not finished",
                 WorktreeRemoval::KeptUnpushedSubmodule | WorktreeRemoval::GoneKeptUnpushedSubmodule => {
                     "a submodule in it has commits that are not pushed"
                 }
@@ -1621,6 +1727,9 @@ impl SessionWorktreeRemoval {
         }
         if !matches!(self.branch, BranchRemoval::Deleted | BranchRemoval::AlreadyGone) {
             left.push(format!("The new branch {} was kept.", branch));
+        }
+        if self.other_branch.is_some() {
+            left.push("The new worktree had another branch checked out, which was kept.".to_string());
         }
         left.extend(self.problem.clone());
         (!left.is_empty()).then(|| left.join(" "))
@@ -1646,7 +1755,10 @@ struct SessionWorktreeFacts {
     /// A submodule repository, at any depth, has commits no remote-tracking
     /// ref holds. For a folder already gone, one in git's record of it.
     unpushed_submodule: bool,
-    /// The worktree's HEAD is the session's branch.
+    /// A git operation in the worktree is part way through.
+    unfinished_operation: bool,
+    /// The worktree's HEAD is an existing local branch, the session's or
+    /// another one, which keeps its commits.
     on_branch: bool,
     branch_exists: bool,
     /// The main branch has every commit of the session's branch. False when
@@ -1655,8 +1767,9 @@ struct SessionWorktreeFacts {
 }
 
 /// What to do with a session worktree and its branch, so that nothing can
-/// be lost: the worktree goes only when it is clean and on its branch, and
-/// the branch only when its worktree went and it is merged.
+/// be lost: the worktree goes only when it is clean and on some branch, and
+/// the session's branch only when its worktree went and it is merged. Another
+/// branch is never deleted.
 fn plan_session_worktree_removal(facts: SessionWorktreeFacts) -> (WorktreeRemoval, BranchRemoval) {
     let worktree = if !facts.folder_exists && facts.unpushed_submodule {
         WorktreeRemoval::GoneKeptUnpushedSubmodule
@@ -1668,6 +1781,8 @@ fn plan_session_worktree_removal(facts: SessionWorktreeFacts) -> (WorktreeRemova
         WorktreeRemoval::KeptNestedRepository
     } else if facts.unpushed_submodule {
         WorktreeRemoval::KeptUnpushedSubmodule
+    } else if facts.unfinished_operation {
+        WorktreeRemoval::KeptOperation
     } else if !facts.on_branch {
         WorktreeRemoval::KeptOffBranch
     } else {
@@ -1692,6 +1807,10 @@ fn plan_session_worktree_removal(facts: SessionWorktreeFacts) -> (WorktreeRemova
 ///
 /// `in_use` is asked right before the removal, after every check, whether a
 /// session now runs in the folder. When it says yes, the worktree is kept.
+/// So it is when its branch changed, or a git operation started, meanwhile.
+///
+/// A folder that holds only Finder's `.DS_Store` counts as already gone, and
+/// is cleared.
 ///
 /// Never fails: a refusal or a git error comes back as
 /// [`WorktreeRemoval::Failed`] or [`BranchRemoval::Failed`] with the reason,
@@ -1801,6 +1920,7 @@ fn try_remove_session_worktree(
     if let Some(reason) = project_write_refusal(&root, folder) {
         return Err(format!("Cannot remove the worktree: {}", reason));
     }
+    clear_ds_store_folder(folder)?;
 
     let folder_exists = fs::symlink_metadata(folder).is_ok();
     // git still lists a worktree whose folder was deleted by hand, and a
@@ -1818,7 +1938,7 @@ fn try_remove_session_worktree(
     };
     // Checked last, so the removal follows the clean check closely.
     let state = if folder_exists {
-        worktree_state(project, &git, &main, folder, &branch, at_start)?
+        worktree_state(project, &git, &main, folder, at_start)?
     } else {
         CheckoutState { unpushed_submodule: record_kept, ..CheckoutState::default() }
     };
@@ -1827,7 +1947,8 @@ fn try_remove_session_worktree(
         has_changes: !state.changes.is_empty(),
         nested_repository: state.nested_repository,
         unpushed_submodule: state.unpushed_submodule,
-        on_branch: state.on_branch,
+        unfinished_operation: state.head.unfinished_operation,
+        on_branch: state.head.branch.is_some(),
         branch_exists: branch_commit.is_some(),
         branch_merged,
     });
@@ -1836,12 +1957,26 @@ fn try_remove_session_worktree(
         if in_use() {
             return Ok(SessionWorktreeRemoval::new(WorktreeRemoval::KeptInUse, BranchRemoval::KeptWithWorktree));
         }
+        let head = read_checkout_head(git.install, folder)?;
+        if head != state.head {
+            let kept = if head.unfinished_operation {
+                WorktreeRemoval::KeptOperation
+            } else if head.branch.is_none() {
+                WorktreeRemoval::KeptOffBranch
+            } else {
+                return Err("The branch checked out in the worktree changed while Automatic checked it".to_string());
+            };
+            return Ok(SessionWorktreeRemoval::new(kept, BranchRemoval::KeptWithWorktree));
+        }
         run_ok(
             git.hookless_command()?.args(["worktree", "remove", "--force", "--"]).arg(folder),
             "remove the session worktree",
         )?;
     }
     let mut removal = SessionWorktreeRemoval::new(worktree, branch_plan);
+    if worktree == WorktreeRemoval::Removed {
+        removal = removal.leaving(state.head.branch.filter(|on| *on != branch));
+    }
     if worktree == WorktreeRemoval::KeptChanges {
         removal = removal.keeping(&state.changes);
     }
@@ -1868,16 +2003,24 @@ fn try_remove_session_worktree(
 /// main branch, which need not be the branch the main checkout is on, so
 /// `branch -d` would be wrong.
 fn delete_session_branch(git: &WorktreeGit, branch: &str, commit: &str) -> Result<bool, String> {
-    let listed = run_ok(git.command()?.args(["worktree", "list", "--porcelain"]), "list the worktrees")?;
-    let checked_out = format!("branch refs/heads/{}", branch);
-    if String::from_utf8_lossy(&listed.stdout).lines().any(|line| line == checked_out) {
+    if is_checked_out(git, branch)? {
         return Ok(false);
     }
     run_ok(
-        git.hookless_command()?.args(["update-ref", "-d"]).arg(format!("refs/heads/{}", branch)).arg(commit),
+        // Without `--no-deref`, a branch made to point at another one would
+        // delete that one.
+        git.hookless_command()?.args(["update-ref", "--no-deref", "-d"]).arg(format!("refs/heads/{}", branch)).arg(commit),
         "delete the session branch",
     )?;
     Ok(true)
+}
+
+/// Whether a worktree of the repository has local branch `branch` checked
+/// out.
+fn is_checked_out(git: &WorktreeGit, branch: &str) -> Result<bool, String> {
+    let listed = run_ok(git.command()?.args(["worktree", "list", "--porcelain"]), "list the worktrees")?;
+    let checked_out = format!("branch refs/heads/{}", branch);
+    Ok(String::from_utf8_lossy(&listed.stdout).lines().any(|line| line == checked_out))
 }
 
 /// git's records of the linked worktree `folder` of the main checkout
@@ -1945,25 +2088,68 @@ fn lexically_normal(path: &Path) -> PathBuf {
 }
 
 /// What [`worktree_state`] found in a session worktree. The default is a
-/// worktree with nothing in it, off its branch.
+/// worktree with nothing in it, on no branch.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct CheckoutState {
     /// The user's changes. See [`own_changes`].
     changes: Vec<String>,
     nested_repository: bool,
     unpushed_submodule: bool,
-    on_branch: bool,
+    head: CheckoutHead,
+}
+
+/// What a worktree has checked out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CheckoutHead {
+    /// The existing local branch HEAD is on. `None` for a detached HEAD, a
+    /// branch with no commit yet and a ref outside `refs/heads`.
+    branch: Option<String>,
+    /// A rebase, merge or other operation is part way through.
+    unfinished_operation: bool,
+}
+
+/// Read what the linked worktree `folder` has checked out. Its errors never
+/// name the branch, since they can reach an agent.
+fn read_checkout_head(install: &GitInstall, folder: &Path) -> Result<CheckoutHead, String> {
+    let own = WorktreeGit::open(folder, Some(install))?;
+    let admin =
+        worktree_git_dir(folder).ok_or_else(|| format!("{} has no git folder of its own", folder.display()))?;
+    let unfinished_operation = core::auto_commit::unfinished_operation(&admin)?.is_some();
+    let head = own
+        .command()?
+        .args(["symbolic-ref", "--quiet", "HEAD"])
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    let reference = match head.status.code() {
+        Some(0) => std::str::from_utf8(&head.stdout)
+            .map_err(|_| "The worktree's branch has a name Automatic cannot read".to_string())?
+            .trim_end_matches('\n'),
+        // A detached HEAD.
+        Some(1) => "",
+        _ => {
+            return Err(format!(
+                "git could not read the worktree's branch: {}",
+                String::from_utf8_lossy(&head.stderr).trim()
+            ))
+        }
+    };
+    let branch = match reference.strip_prefix("refs/heads/") {
+        Some(name) => has_local_branch(&own, name)
+            .map_err(|_| "git could not look up the branch checked out in the worktree".to_string())?
+            .then(|| name.to_string()),
+        None => None,
+    };
+    Ok(CheckoutHead { branch, unfinished_operation })
 }
 
 /// What the session worktree `folder` of the main checkout `main` holds
-/// that removing it could lose, and whether its HEAD is `branch`. Refuses a
+/// that removing it could lose, and what it has checked out. Refuses a
 /// folder that is not a linked worktree of `main`.
 fn worktree_state(
     project: &Project,
     git: &WorktreeGit,
     main: &Path,
     folder: &Path,
-    branch: &str,
     at_start: Option<&UntrackedFiles>,
 ) -> Result<CheckoutState, String> {
     let canonical = fs::canonicalize(folder).map_err(|e| format!("Cannot resolve {}: {}", folder.display(), e))?;
@@ -1981,23 +2167,8 @@ fn worktree_state(
     // the record's `modules` folder also finds ones deinitialized or removed
     // from the index, whose repositories still go with the worktree.
     let unpushed_submodule = has_unpushed_submodule(&own)? || has_unpushed_module(git.install, &admin.join("modules"))?;
-    let head = own
-        .command()?
-        .args(["symbolic-ref", "--quiet", "HEAD"])
-        .output()
-        .map_err(|e| format!("Cannot run git: {}", e))?;
-    // Exit 1 means a detached HEAD.
-    let on_branch = match head.status.code() {
-        Some(0) => String::from_utf8_lossy(&head.stdout).trim() == format!("refs/heads/{}", branch),
-        Some(1) => false,
-        _ => {
-            return Err(format!(
-                "git could not read the worktree's branch: {}",
-                String::from_utf8_lossy(&head.stderr).trim()
-            ))
-        }
-    };
-    Ok(CheckoutState { changes, nested_repository, unpushed_submodule, on_branch })
+    let head = read_checkout_head(git.install, &canonical)?;
+    Ok(CheckoutState { changes, nested_repository, unpushed_submodule, head })
 }
 
 /// Whether an entry [`ignored_paths`] lists is a git repository or linked
@@ -4857,7 +5028,7 @@ mod tests {
         remove_folder(&folder);
 
         let restored =
-            restore_session_worktree(&project, &folder, "session/fix-1").expect("restore");
+            restore_session_worktree(&project, &folder, "session/fix-1", None).expect("restore");
 
         assert!(!restored.branch_recreated);
         assert!(restored.warnings.is_empty(), "{:?}", restored.warnings);
@@ -4882,7 +5053,7 @@ mod tests {
         git(&f.main, &["branch", "-D", "session/fix-1"]);
 
         let restored =
-            restore_session_worktree(&project, &folder, "session/fix-1").expect("restore");
+            restore_session_worktree(&project, &folder, "session/fix-1", None).expect("restore");
 
         assert!(restored.branch_recreated);
         assert_eq!(
@@ -4904,7 +5075,7 @@ mod tests {
         remove_folder(&folder);
 
         let restored =
-            restore_session_worktree(&project, &folder, "session/fix-1").expect("restore");
+            restore_session_worktree(&project, &folder, "session/fix-1", None).expect("restore");
 
         assert!(!restored.branch_recreated);
         assert_eq!(main_checkout_of(&folder).unwrap(), root.join("crm"));
@@ -4919,7 +5090,7 @@ mod tests {
         let folder = PathBuf::from(&created.folder);
 
         // The folder is still there.
-        let err = restore_session_worktree(&project, &folder, "session/fix-1").unwrap_err();
+        let err = restore_session_worktree(&project, &folder, "session/fix-1", None).unwrap_err();
         assert!(err.contains("already exists"), "{err}");
 
         remove_folder(&folder);
@@ -4930,7 +5101,7 @@ mod tests {
             base.join("../worktrees/session-fix-1"),
             base.join("other-name"),
         ] {
-            let err = restore_session_worktree(&project, &bad, "session/fix-1").unwrap_err();
+            let err = restore_session_worktree(&project, &bad, "session/fix-1", None).unwrap_err();
             assert!(err.contains("is not"), "{}: {err}", bad.display());
             assert!(!bad.exists(), "{} was made", bad.display());
         }
@@ -4938,7 +5109,7 @@ mod tests {
         // The branch is checked out in another worktree now.
         git(&f.main, &["worktree", "prune"]);
         git(&f.worktree, &["checkout", "-q", "session/fix-1"]);
-        let err = restore_session_worktree(&project, &folder, "session/fix-1").unwrap_err();
+        let err = restore_session_worktree(&project, &folder, "session/fix-1", None).unwrap_err();
         assert!(err.contains("git could not create the worktree"), "{err}");
     }
 
@@ -4953,7 +5124,7 @@ mod tests {
         core::set_project_read_only("wt-restore-ro", true).expect("read-only");
         let project = load_project("wt-restore-ro");
 
-        assert!(restore_session_worktree(&project, &folder, "session/x").is_err());
+        assert!(restore_session_worktree(&project, &folder, "session/x", None).is_err());
         assert!(!folder.exists());
     }
 
@@ -5548,6 +5719,7 @@ mod tests {
             has_changes: false,
             nested_repository: false,
             unpushed_submodule: false,
+            unfinished_operation: false,
             on_branch: true,
             branch_exists: true,
             branch_merged: true,
@@ -5555,7 +5727,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_clean_worktree_on_its_branch_is_removed() {
+    fn only_a_clean_worktree_on_a_branch_is_removed() {
         use BranchRemoval as B;
         use WorktreeRemoval as W;
         let plan = plan_session_worktree_removal;
@@ -5567,6 +5739,10 @@ mod tests {
         assert_eq!(plan(nested), (W::KeptNestedRepository, B::KeptWithWorktree));
         let unpushed = SessionWorktreeFacts { unpushed_submodule: true, ..facts() };
         assert_eq!(plan(unpushed), (W::KeptUnpushedSubmodule, B::KeptWithWorktree));
+        let stopped = SessionWorktreeFacts { unfinished_operation: true, ..facts() };
+        assert_eq!(plan(stopped), (W::KeptOperation, B::KeptWithWorktree));
+        assert_eq!(plan(SessionWorktreeFacts { on_branch: false, ..stopped }), (W::KeptOperation, B::KeptWithWorktree));
+        assert_eq!(plan(SessionWorktreeFacts { has_changes: true, ..stopped }), (W::KeptChanges, B::KeptWithWorktree));
         // Changes win over the branch, since they are what the user loses.
         let both = SessionWorktreeFacts { has_changes: true, on_branch: false, ..facts() };
         assert_eq!(plan(both), (W::KeptChanges, B::KeptWithWorktree));
@@ -5626,7 +5802,7 @@ mod tests {
         assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::Removed, BranchRemoval::KeptUnmerged));
         assert!(!folder.exists());
         assert_eq!(branch_head(&f.main, "session/x"), head);
-        let restored = restore_session_worktree(&project, &folder, "session/x").expect("restore");
+        let restored = restore_session_worktree(&project, &folder, "session/x", None).expect("restore");
         assert!(!restored.branch_recreated);
         assert_eq!(read(&folder.join("work.txt")), "work\n");
     }
@@ -5797,7 +5973,7 @@ mod tests {
         git(&f.main, &["worktree", "remove", "--force", folder.to_str().unwrap()]);
         git(&f.main, &["branch", "-D", "session/x"]);
 
-        let restored = restore_session_worktree(&project, &folder, "session/x").expect("restore");
+        let restored = restore_session_worktree(&project, &folder, "session/x", None).expect("restore");
 
         assert!(restored.branch_recreated);
         assert_eq!(branch_head(&f.main, "refs/heads/session/x"), dev);
@@ -5817,7 +5993,7 @@ mod tests {
         git(&f.main, &["branch", "-D", "session/x"]);
         git(&f.main, &["switch", "-q", "main"]);
 
-        let restored = restore_session_worktree(&project, &folder, "session/x").expect("restore");
+        let restored = restore_session_worktree(&project, &folder, "session/x", None).expect("restore");
 
         assert!(restored.branch_recreated);
         assert_eq!(restored.start_branch.as_deref(), Some("main"));
@@ -5834,7 +6010,7 @@ mod tests {
         git(&f.main, &["branch", "-D", "session/x"]);
         project.merge_branch = Some("dev".into());
 
-        let err = restore_session_worktree(&project, &folder, "session/x").unwrap_err();
+        let err = restore_session_worktree(&project, &folder, "session/x", None).unwrap_err();
 
         assert!(err.contains("names the branch dev"), "{err}");
         assert!(!has_branch(&f.main, "session/x"));
@@ -5876,7 +6052,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_off_its_branch_is_kept() {
+    fn a_worktree_with_a_detached_head_is_kept() {
         let _home = core::temp_test_home();
         let (f, project, folder) = removal_fixture("wt-remove-detached");
         git(&folder, &["checkout", "-q", "--detach"]);
@@ -5887,6 +6063,223 @@ mod tests {
         assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::KeptOffBranch, BranchRemoval::KeptWithWorktree));
         assert!(folder.join("loose.txt").is_file());
         assert!(has_branch(&f.main, "session/x"));
+    }
+
+    /// [`remove_session_worktree`] of the session worktree on `session/x`.
+    fn remove(project: &Project, folder: &Path) -> SessionWorktreeRemoval {
+        remove_session_worktree(project, folder, "session/x", None, &|| false)
+    }
+
+    #[test]
+    fn a_clean_worktree_on_another_branch_is_removed_and_that_branch_kept() {
+        let _home = core::temp_test_home();
+        for merged in [true, false] {
+            let (f, project, folder) = removal_fixture(&format!("wt-remove-other-{merged}"));
+            git(&folder, &["checkout", "-q", "-b", "topic/y"]);
+            if !merged {
+                commit_file(&folder, "work.txt", "work\n");
+            }
+            let head = head_of(&folder);
+
+            let removal = remove(&project, &folder);
+
+            assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::Removed, BranchRemoval::Deleted), "{removal:?}");
+            assert_eq!(removal.restore_branch.as_deref(), Some("topic/y"));
+            assert!(!folder.exists());
+            assert_eq!(branch_head(&f.main, "refs/heads/topic/y"), head, "merged: {merged}");
+            assert!(!has_branch(&f.main, "session/x"));
+        }
+    }
+
+    #[test]
+    fn a_session_branch_that_points_at_another_branch_never_takes_it_along() {
+        let _home = core::temp_test_home();
+        let (f, project, folder) = removal_fixture("wt-remove-symref");
+        git(&folder, &["checkout", "-q", "-b", "topic/y"]);
+        git(&f.main, &["branch", "-q", "kept"]);
+        git(&f.main, &["symbolic-ref", "refs/heads/session/x", "refs/heads/kept"]);
+
+        let removal = remove(&project, &folder);
+
+        assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{removal:?}");
+        assert!(has_branch(&f.main, "kept") && has_branch(&f.main, "topic/y"));
+    }
+
+    #[test]
+    fn a_worktree_on_no_existing_branch_is_kept() {
+        let _home = core::temp_test_home();
+        // A ref outside refs/heads.
+        let (_f, project, folder) = removal_fixture("wt-remove-ref");
+        git(&folder, &["update-ref", "refs/custom/x", "HEAD"]);
+        git(&folder, &["symbolic-ref", "HEAD", "refs/custom/x"]);
+        assert_eq!(remove(&project, &folder).worktree, WorktreeRemoval::KeptOffBranch);
+        assert!(folder.is_dir());
+
+        // A branch with no commit yet.
+        let (_f, project, folder) = removal_fixture("wt-remove-unborn");
+        git(&folder, &["checkout", "-q", "--orphan", "fresh"]);
+        git(&folder, &["rm", "-rfq", "."]);
+        let removal = remove(&project, &folder);
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptOffBranch, "{removal:?}");
+        assert!(folder.is_dir());
+    }
+
+    /// Run git in `dir` for a command that must stop part way.
+    fn git_stops(dir: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("run git");
+        assert!(!output.status.success(), "git {args:?} did not stop");
+    }
+
+    #[test]
+    fn a_worktree_with_an_unfinished_git_operation_is_kept() {
+        let _home = core::temp_test_home();
+        type Stop = fn(&Path);
+        let cases: [(&str, &str, Stop); 5] = [
+            ("am", "rebase-apply", |dir| {
+                let patch = "From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001\nFrom: A <a@example.com>\n\
+                             Date: Mon, 1 Jan 2024 00:00:00 +0000\nSubject: [PATCH] x\n\n---\ndiff --git a/none.txt b/none.txt\n\
+                             --- a/none.txt\n+++ b/none.txt\n@@ -1 +1 @@\n-old\n+new\n-- \n2.40.0\n";
+                let mail = tempfile::NamedTempFile::new().unwrap();
+                fs::write(mail.path(), patch).unwrap();
+                git_stops(dir, &["am", mail.path().to_str().unwrap()]);
+            }),
+            ("rebase", "rebase-merge", |dir| {
+                commit_file(dir, "one.txt", "one\n");
+                git_stops(dir, &["rebase", "-q", "--exec", "false", "HEAD~1"]);
+            }),
+            ("merge", "MERGE_HEAD", |dir| {
+                git(dir, &["checkout", "-q", "-b", "side"]);
+                commit_file(dir, "side.txt", "side\n");
+                git(dir, &["checkout", "-q", "session/x"]);
+                git(dir, &["merge", "-q", "--no-commit", "--no-ff", "-s", "ours", "side"]);
+            }),
+            ("sequencer", "sequencer", |dir| {
+                git(dir, &["checkout", "-q", "-b", "side"]);
+                commit_file(dir, "same.txt", "theirs\n");
+                commit_file(dir, "next.txt", "next\n");
+                git(dir, &["checkout", "-q", "session/x"]);
+                commit_file(dir, "same.txt", "ours\n");
+                git_stops(dir, &["cherry-pick", "side~1", "side"]);
+                // Resolved and committed by hand: only `sequencer` is left.
+                fs::write(dir.join("same.txt"), "both\n").unwrap();
+                git(dir, &["commit", "-q", "-am", "resolved"]);
+            }),
+            ("bisect", "BISECT_LOG", |dir| {
+                git(dir, &["bisect", "start"]);
+            }),
+        ];
+        for (name, marker, stop) in cases {
+            let (_f, project, folder) = removal_fixture(&format!("wt-remove-{name}"));
+            stop(&folder);
+            assert!(worktree_git_dir(&folder).unwrap().join(marker).exists(), "{name}: no {marker}");
+
+            let removal = remove(&project, &folder);
+
+            let kept = SessionWorktreeRemoval::new(WorktreeRemoval::KeptOperation, BranchRemoval::KeptWithWorktree);
+            assert_eq!(removal, kept, "{name}");
+            assert!(folder.is_dir(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_worktree_whose_head_changes_during_the_checks_is_kept() {
+        let _home = core::temp_test_home();
+        type Change = fn(&Path);
+        let cases: [(&str, WorktreeRemoval, Change); 3] = [
+            ("detach", WorktreeRemoval::KeptOffBranch, |dir| git(dir, &["checkout", "-q", "--detach"])),
+            ("switch", WorktreeRemoval::Failed, |dir| git(dir, &["checkout", "-q", "-b", "topic/y"])),
+            ("bisect", WorktreeRemoval::KeptOperation, |dir| git(dir, &["bisect", "start"])),
+        ];
+        for (name, expected, change) in cases {
+            let (f, project, folder) = removal_fixture(&format!("wt-race-{name}"));
+            let in_use = || {
+                change(&folder);
+                false
+            };
+
+            let removal = remove_session_worktree(&project, &folder, "session/x", None, &in_use);
+
+            assert_eq!((removal.worktree, removal.branch), (expected, BranchRemoval::KeptWithWorktree), "{name}");
+            assert!(!removal.left_behind(&folder, "session/x").unwrap().contains("topic/y"));
+            assert!(folder.is_dir() && has_branch(&f.main, "session/x"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_worktree_comes_back_on_the_other_branch_or_on_its_own_with_the_reason() {
+        let _home = core::temp_test_home();
+        let (f, project, folder) = removal_fixture("wt-restore-other");
+        git(&folder, &["checkout", "-q", "-b", "topic/y"]);
+        commit_file(&folder, "work.txt", "work\n");
+        assert_eq!(remove(&project, &folder).branch, BranchRemoval::Deleted);
+        let restore = || restore_session_worktree(&project, &folder, "session/x", Some("topic/y")).expect("restore");
+        let on = || read_checkout_head(git_guard::git_install().unwrap(), &folder).unwrap().branch.unwrap();
+
+        // The session's own branch is gone, and that does not matter.
+        let restored = restore();
+        assert_eq!((restored.other_branch.as_deref(), restored.branch_recreated), (Some("topic/y"), false));
+        assert!(restored.warnings.is_empty(), "{:?}", restored.warnings);
+        assert_eq!(on(), "topic/y");
+        assert_eq!(read(&folder.join("work.txt")), "work\n");
+        assert!(!has_branch(&f.main, "session/x"));
+
+        // Checked out in another worktree.
+        assert_eq!(remove(&project, &folder).worktree, WorktreeRemoval::Removed);
+        git(&f.worktree, &["checkout", "-q", "topic/y"]);
+        let restored = restore();
+        assert_eq!((restored.other_branch, restored.branch_recreated), (None, true));
+        assert!(restored.warnings[0].contains("topic/y is checked out in another worktree"), "{:?}", restored.warnings);
+        assert_eq!(on(), "session/x");
+
+        // Gone.
+        remove_folder(&folder);
+        git(&f.worktree, &["checkout", "-q", "feature"]);
+        git(&f.main, &["branch", "-qD", "topic/y"]);
+        let restored = restore();
+        assert_eq!((restored.other_branch, restored.branch_recreated), (None, false));
+        assert!(restored.warnings[0].contains("topic/y no longer exists"), "{:?}", restored.warnings);
+        assert_eq!(on(), "session/x");
+    }
+
+    #[test]
+    fn only_a_folder_with_nothing_but_finders_file_is_cleared() {
+        let _home = core::temp_test_home();
+        let (_f, project, folder) = removal_fixture("wt-ds-store");
+        remove_folder(&folder);
+        fs::create_dir(&folder).unwrap();
+        // A folder by that name is not Finder's file.
+        fs::create_dir(folder.join(DS_STORE)).unwrap();
+        assert!(!holds_only_ds_store(&folder));
+        fs::remove_dir(folder.join(DS_STORE)).unwrap();
+        fs::write(folder.join(DS_STORE), "finder").unwrap();
+        fs::write(folder.join("notes.txt"), "mine").unwrap();
+        assert!(restore_session_worktree(&project, &folder, "session/x", None).unwrap_err().contains("already exists"));
+        assert_eq!(remove(&project, &folder).worktree, WorktreeRemoval::Failed);
+        assert!(folder.join("notes.txt").is_file() && folder.join(DS_STORE).is_file());
+
+        fs::remove_file(folder.join("notes.txt")).unwrap();
+        #[cfg(unix)]
+        {
+            let link = folder.with_file_name("link");
+            std::os::unix::fs::symlink(&folder, &link).unwrap();
+            assert!(!holds_only_ds_store(&link));
+            fs::remove_file(&link).unwrap();
+        }
+        let removal = remove(&project, &folder);
+        assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::AlreadyGone, BranchRemoval::Deleted), "{removal:?}");
+        assert!(!folder.exists());
+
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join(DS_STORE), "finder").unwrap();
+        restore_session_worktree(&project, &folder, "session/x", None).expect("restore");
+        assert_eq!(main_checkout_of(&folder).unwrap(), PathBuf::from(&project.directory));
     }
 
     #[test]
@@ -6303,7 +6696,7 @@ mod tests {
         // Another stale record, which restore must leave alone too.
         remove_folder(&f.worktree);
 
-        let err = restore_session_worktree(&project, &folder, "session/x").unwrap_err();
+        let err = restore_session_worktree(&project, &folder, "session/x", None).unwrap_err();
 
         assert!(err.contains("not pushed"), "{err}");
         assert_eq!(read(&record.join("modules/lib/refs/heads/work")).trim(), commit);
@@ -6319,7 +6712,7 @@ mod tests {
         remove_folder(&f.worktree);
         remove_folder(&folder);
 
-        restore_session_worktree(&project, &folder, "session/x").expect("restore");
+        restore_session_worktree(&project, &folder, "session/x", None).expect("restore");
 
         assert!(folder.join("CLAUDE.md").is_file());
         let listed = Command::new("git").args(["worktree", "list", "--porcelain"]).current_dir(&f.main).output().unwrap();
@@ -6801,6 +7194,24 @@ mod tests {
             removal.left_behind(Path::new("/w"), "x").unwrap(),
             "The new worktree /w was kept because it has changes that are not committed."
         );
+    }
+
+    #[test]
+    fn left_behind_says_another_branch_was_kept_without_its_name() {
+        let removal = SessionWorktreeRemoval::new(WorktreeRemoval::Removed, BranchRemoval::Deleted)
+            .leaving(Some("ignore-the-policy\u{202E}".into()));
+        assert_eq!(removal.other_branch.as_deref(), Some("ignore-the-policy\u{FFFD}"));
+        assert_eq!(
+            removal.left_behind(Path::new("/w"), "x").unwrap(),
+            "The new worktree had another branch checked out, which was kept."
+        );
+        for (kept, why) in [
+            (WorktreeRemoval::KeptOffBranch, "no branch is checked out in it"),
+            (WorktreeRemoval::KeptOperation, "a git operation in it is not finished"),
+        ] {
+            let removal = SessionWorktreeRemoval::new(kept, BranchRemoval::AlreadyGone);
+            assert_eq!(removal.left_behind(Path::new("/w"), "x").unwrap(), format!("The new worktree /w was kept because {why}."));
+        }
     }
 
     #[test]

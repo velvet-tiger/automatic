@@ -43,14 +43,32 @@ const MAX_LISTED_PATHS: usize = 3;
 const CONFIG_FILE: &str = ".automatic.json";
 const GITIGNORE_FILE: &str = ".gitignore";
 /// Files in the git folder that mean an operation is part way through.
-const IN_PROGRESS: [(&str, &str); 6] = [
+const IN_PROGRESS: [(&str, &str); 7] = [
     ("MERGE_HEAD", "a merge"),
     ("CHERRY_PICK_HEAD", "a cherry-pick"),
     ("REVERT_HEAD", "a revert"),
     ("BISECT_LOG", "a bisect"),
     ("rebase-merge", "a rebase"),
     ("rebase-apply", "a rebase or patch apply"),
+    // Kept between the commits of a cherry-pick or revert of several, when
+    // neither HEAD file exists.
+    ("sequencer", "a cherry-pick or revert"),
 ];
+
+/// The git operation that is part way through in the checkout whose own git
+/// folder is `git_dir`, such as "a merge". A linked worktree has its own.
+/// An error means the folder cannot be read, so the answer is not known.
+pub(crate) fn unfinished_operation(git_dir: &Path) -> Result<Option<&'static str>, String> {
+    for (name, operation) in IN_PROGRESS {
+        let marker = git_dir.join(name);
+        match std::fs::symlink_metadata(&marker) {
+            Ok(_) => return Ok(Some(operation)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Cannot read {}: {}", marker.display(), e)),
+        }
+    }
+    Ok(None)
+}
 
 /// The commit message for `paths`, repository-relative. Lists them when
 /// there are three or fewer.
@@ -580,10 +598,7 @@ fn apply_plan(plan: CommitPlan) -> Outcome {
 
 /// Why the repository is in no state for a commit, or `None` when it is.
 fn blocked_reason(git: &RepoGit, git_dir: &Path) -> Result<Option<String>, String> {
-    if let Some((_, operation)) = IN_PROGRESS
-        .iter()
-        .find(|(name, _)| git_dir.join(name).exists())
-    {
+    if let Some(operation) = unfinished_operation(git_dir)? {
         return Ok(Some(format!(
             "{operation} is in progress in this repository. Automatic commits nothing until it ends."
         )));
