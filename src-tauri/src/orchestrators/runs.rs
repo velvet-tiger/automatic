@@ -260,6 +260,9 @@ pub struct OrchEvent {
     pub session_id: Option<String>,
     /// The worker's project name, for the chat.
     pub label: Option<String>,
+    /// The orchestrator that started that worker, or `None` for the user.
+    /// Read again before delivery, since the settings may have changed.
+    pub started_by: Option<String>,
     /// What the user typed, for a user message only.
     pub user_text: Option<String>,
     /// For an answer: the item's key and the option the user picked.
@@ -281,12 +284,18 @@ pub struct PeerNote {
 impl OrchEvent {
     /// An event about no worker, such as the schedule.
     pub fn plain(at: String, kind: EventKind, text: String) -> Self {
-        Self { at, kind, text, session_id: None, label: None, user_text: None, answer: None, message: None }
+        Self { at, kind, text, session_id: None, label: None, started_by: None, user_text: None, answer: None, message: None }
     }
 
-    /// An event about worker `session_id` in project `label`.
-    pub fn about(at: String, kind: EventKind, text: String, session_id: &str, label: &str) -> Self {
-        Self { session_id: Some(session_id.to_string()), label: Some(label.to_string()), ..Self::plain(at, kind, text) }
+    /// An event about worker `session_id` in project `label`, started by
+    /// orchestrator `started_by`, or by the user.
+    pub fn about(at: String, kind: EventKind, text: String, session_id: &str, label: &str, started_by: Option<&str>) -> Self {
+        Self {
+            session_id: Some(session_id.to_string()),
+            label: Some(label.to_string()),
+            started_by: started_by.map(str::to_string),
+            ..Self::plain(at, kind, text)
+        }
     }
 
     /// What the engine records about this event beside its message. Built
@@ -591,8 +600,7 @@ pub fn first_message(
         notes = NOTE_RULE,
         archive = ARCHIVE_RULE,
         end_run = END_RUN_RULE,
-        other_sessions =
-            if orchestrator.policy.act_on_user_sessions.allow { String::new() } else { format!("{}\n", OTHER_SESSIONS_RULE) },
+        other_sessions = other_sessions_text(orchestrator),
         handled = handled,
         ledger = fence("ledger", ledger),
         events = render_events(events),
@@ -634,9 +642,17 @@ fn run_start_repositories(control: &dyn SessionControl, project: &str) -> Vec<St
     })
 }
 
-/// A message to a live run with the events since its last one.
-pub fn events_message(events: &[OrchEvent]) -> String {
-    format!("## New events\n{}", render_events(events))
+/// A message to a live run of `orchestrator` with the events since its last
+/// one. It repeats [`OTHER_SESSIONS_RULE`] while that applies, because the
+/// user may have turned the setting off after the run started.
+pub fn events_message(orchestrator: &Orchestrator, events: &[OrchEvent]) -> String {
+    format!("{}## New events\n{}", other_sessions_text(orchestrator), render_events(events))
+}
+
+/// [`OTHER_SESSIONS_RULE`] on a line of its own, or nothing when the user
+/// lets the orchestrator act on sessions it did not start.
+fn other_sessions_text(orchestrator: &Orchestrator) -> String {
+    if orchestrator.policy.act_on_user_sessions.allow { String::new() } else { format!("{}\n", OTHER_SESSIONS_RULE) }
 }
 
 /// What reaches the router.
@@ -951,7 +967,7 @@ impl Router {
             if frees_slot {
                 state.waits_for_slot = false;
             }
-            let event = OrchEvent::about(at.to_string(), kind, text, session_id, &scope_project.name);
+            let event = OrchEvent::about(at.to_string(), kind, text, session_id, &scope_project.name, started_by);
             state.batch.push(event, now, false);
         }
     }
@@ -980,6 +996,7 @@ impl Router {
                 format!("the work of session {} in {} {}", moved.session_id, project.name, what),
                 &moved.session_id,
                 &project.name,
+                moved.started_by.as_deref(),
             );
             self.states.entry(orchestrator.id.clone()).or_default().batch.push(event, now, false);
         }
@@ -1084,7 +1101,7 @@ impl Router {
             match wake(false, state.batch.due(now, self.config.window), state.run.as_ref(), retry_waiting) {
                 Wake::Wait => {}
                 Wake::StartRun => self.start_run(&orchestrator, now).await,
-                Wake::SendTo(run_id) => self.send_to_run(&orchestrator.id, run_id, now).await,
+                Wake::SendTo(run_id) => self.send_to_run(&orchestrator, run_id, now).await,
             }
         }
     }
@@ -1227,7 +1244,7 @@ impl Router {
                     row.since,
                     if row.status == super::work_list::WorkStatus::Ended { ", and its CLI is not running" } else { "" }
                 );
-                let event = OrchEvent::about(at.clone(), EventKind::Stalled, text, &row.session_id, &project);
+                let event = OrchEvent::about(at.clone(), EventKind::Stalled, text, &row.session_id, &project, Some(&id));
                 self.states.entry(id).or_default().batch.push(event, now, false);
             }
         }
@@ -1258,12 +1275,25 @@ impl Router {
         (self.on_change)(id);
     }
 
+    /// Take the events waiting for `orchestrator`, without those about a
+    /// session that is no longer its concern: the user may have turned the
+    /// setting off, or a hand-off may have ended, since they were heard.
+    fn take_events(&mut self, orchestrator: &Orchestrator) -> Vec<OrchEvent> {
+        let mut events = match self.states.get_mut(&orchestrator.id) {
+            Some(state) => state.batch.take(),
+            None => return Vec::new(),
+        };
+        let snapshot = self.snapshot();
+        events.retain(|e| e.session_id.is_none() || concerns(&snapshot, orchestrator, e.started_by.as_deref()));
+        events
+    }
+
     async fn start_run(&mut self, orchestrator: &Orchestrator, now: Instant) {
         let id = orchestrator.id.clone();
-        let events = match self.states.get_mut(&id) {
-            Some(state) => state.batch.take(),
-            None => return,
-        };
+        let events = self.take_events(orchestrator);
+        if events.is_empty() {
+            return;
+        }
         // Read off the async task, which routes every orchestrator's events.
         let (ledgers, control, read_id, scope) = (self.ledgers.clone(), Arc::clone(&self.control), id.clone(), orchestrator.scope.clone());
         let engine = self.engine.clone();
@@ -1324,13 +1354,14 @@ impl Router {
         (self.on_change)(id);
     }
 
-    async fn send_to_run(&mut self, id: &str, run_id: String, now: Instant) {
-        let events = match self.states.get_mut(id) {
-            Some(state) => state.batch.take(),
-            None => return,
-        };
+    async fn send_to_run(&mut self, orchestrator: &Orchestrator, run_id: String, now: Instant) {
+        let id = orchestrator.id.as_str();
+        let events = self.take_events(orchestrator);
+        if events.is_empty() {
+            return;
+        }
         let details = engine_message(EngineMessageKind::Events, &events);
-        let result = self.control.send_to_run(run_id.clone(), events_message(&events), details).await;
+        let result = self.control.send_to_run(run_id.clone(), events_message(orchestrator, &events), details).await;
         let Some(state) = self.states.get_mut(id) else { return };
         match result {
             Ok(()) => {
@@ -2008,6 +2039,72 @@ mod tests {
         for starter in [KEEPS, DELETED, HANDS_OFF, ORCH] {
             assert_eq!(heard_from(true, Some(starter)), (6, 6), "{}", starter);
         }
+    }
+
+    fn set_other_sessions(f: &Fixture, allow: bool) {
+        f.records.update(ORCH, |o| o.policy.act_on_user_sessions.allow = allow).unwrap();
+    }
+
+    fn user_says(text: &str) -> Input {
+        Input::User { orchestrator_id: ORCH.into(), text: text.into(), at: "t".into() }
+    }
+
+    #[tokio::test]
+    async fn events_heard_before_the_setting_was_turned_off_start_no_run() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Custom);
+        set_other_sessions(&f, true);
+        let (mut router, _) = router(&f);
+        let t0 = Instant::now();
+        router.take(question_input("r1"), t0);
+        // A failed start puts the events back, and they are checked again.
+        *f.control.fail_runs.lock().unwrap() = true;
+        router.tick(t0 + Duration::from_secs(31)).await;
+        assert!(!router.states[ORCH].batch.is_empty(), "the events wait for the next try");
+        *f.control.fail_runs.lock().unwrap() = false;
+        set_other_sessions(&f, false);
+        router.tick(t0 + Duration::from_secs(3600)).await;
+        assert!(f.control.runs.lock().unwrap().is_empty());
+        assert!(router.states[ORCH].batch.is_empty());
+
+        // What still qualifies goes out without what does not.
+        set_other_sessions(&f, true);
+        router.tick(t0 + Duration::from_secs(3601)).await;
+        router.take(question_input("r2"), t0 + Duration::from_secs(3601));
+        router.take(own_turn_ended("mine"), t0 + Duration::from_secs(3601));
+        router.take(user_says("Status?"), t0 + Duration::from_secs(3601));
+        set_other_sessions(&f, false);
+        router.tick(t0 + Duration::from_secs(3602)).await;
+        let message = f.control.runs.lock().unwrap()[0].first_message.clone();
+        assert!(message.contains("The user wrote: Status?") && message.contains("session mine in Project p ended a turn"), "{}", message);
+        assert!(!message.contains("asked question r2"), "{}", message);
+    }
+
+    #[tokio::test]
+    async fn a_live_run_hears_only_what_still_qualifies_and_is_told_the_setting_is_off() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Custom);
+        set_other_sessions(&f, true);
+        let (mut router, _) = router(&f);
+        let t0 = Instant::now();
+        router.take(user_says("Hello"), t0);
+        router.tick(t0).await;
+        let run_id = f.control.runs.lock().unwrap()[0].run_id.clone();
+        let turn_ended = || Input::Run { run_id: run_id.clone(), signal: RunSignal::TurnEnded };
+        router.take(turn_ended(), t0);
+        router.take(user_says("Still on"), t0);
+        router.tick(t0).await;
+        router.take(turn_ended(), t0);
+
+        router.take(question_input("r1"), t0);
+        set_other_sessions(&f, false);
+        router.tick(t0 + Duration::from_secs(31)).await;
+        assert_eq!(f.control.run_messages.lock().unwrap().len(), 1, "the user's session is no longer its concern");
+        router.take(user_says("Now off"), t0 + Duration::from_secs(32));
+        router.tick(t0 + Duration::from_secs(32)).await;
+        let sent = f.control.run_messages.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2);
+        assert!(!sent[0].1.contains(OTHER_SESSIONS_RULE), "{}", sent[0].1);
+        assert!(sent[1].1.starts_with(OTHER_SESSIONS_RULE) && sent[1].1.contains("The user wrote: Now off"), "{}", sent[1].1);
+        assert!(!sent[1].1.contains("asked question"), "{}", sent[1].1);
     }
 
     #[tokio::test]
