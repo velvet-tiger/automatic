@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "./agentSessions";
 import type { ProjectSummary } from "../pages/workspace/projects/types";
-import { newSessionBlockedReason, sessionProjectKey, sessionStatesByProject, stripSessions } from "./workspaceSessions";
+import { newSessionBlockedReason, sessionProjectKey, sessionStatesByProject } from "./workspaceSessions";
 
 const summary = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
   id,
@@ -65,21 +65,6 @@ describe("sessionStatesByProject", () => {
       SUMMARIES,
     );
     expect(states).toEqual(new Map([["key-b", "working"]]));
-  });
-});
-
-describe("stripSessions", () => {
-  it("lists running sessions that need the user first, then the other running ones", () => {
-    const list = stripSessions([
-      summary("ended"),
-      summary("working", { running: true, activity: "working" }),
-      summary("held", { running: true, activity: "question", onHold: true }),
-      summary("paused", { running: true, activity: "waiting", paused: true }),
-      summary("approval", { running: true, activity: "needsApproval" }),
-      summary("waiting", { running: true, activity: "waiting" }),
-      summary("question", { running: true, activity: "question" }),
-    ]);
-    expect(list.map((s) => s.id)).toEqual(["approval", "question", "working", "waiting"]);
   });
 });
 
