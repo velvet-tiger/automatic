@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
 import { refreshPlugins } from "../../../plugins/usePlugin";
 import { resetSessionColumnWidthsForTests } from "../../../lib/useSessionColumnWidths";
-import type { SessionSummary } from "../../../lib/agentSessions";
+import { EMPTY_DRAFT, saveDraft, type SessionSummary } from "../../../lib/agentSessions";
 
 // The editor and the session pane have their own tests. Here the editor keeps its top bar
 // and swaps its body for `areaContent`, as the real one does.
@@ -31,8 +31,15 @@ vi.mock("../../utilities/AgentSessions", () => ({
 }));
 
 vi.mock("../../../plugins/dev-servers/ServersPanel", () => ({
-  default: ({ projectKey, projectDirectory }: { projectKey: string; projectDirectory: string }) => (
-    <div data-testid="servers-pane">{`${projectKey} ${projectDirectory}`}</div>
+  default: ({ projectKey, projectDirectory, onSendToAgent }: { projectKey: string; projectDirectory: string; onSendToAgent?: (message: string) => void }) => (
+    <>
+      <div data-testid="servers-pane">{`${projectKey} ${projectDirectory}`}</div>
+      {onSendToAgent && (
+        <button type="button" onClick={() => onSendToAgent("the log")}>
+          Send to agent
+        </button>
+      )}
+    </>
   ),
 }));
 
@@ -66,9 +73,9 @@ vi.mock("./git/GitArea", () => ({
 }));
 
 /** The project the session provider shows, as App last passed it. */
-const provider = vi.hoisted(() => ({ projectFilter: "key-a" as string | null, open: vi.fn() }));
+const provider = vi.hoisted(() => ({ projectFilter: "key-a" as string | null, open: vi.fn(), startDraft: vi.fn() }));
 vi.mock("../../utilities/agent-sessions/AgentSessionsProvider", () => ({
-  useAgentSessions: () => ({ projectFilter: provider.projectFilter, open: provider.open }),
+  useAgentSessions: () => ({ projectFilter: provider.projectFilter, open: provider.open, startDraft: provider.startDraft }),
 }));
 
 import ProjectAreas from "./ProjectAreas";
@@ -137,6 +144,36 @@ describe("ProjectAreas", () => {
     resetAgentSessionsEnabledForTests();
     sessions = [];
     provider.projectFilter = "key-a";
+    provider.startDraft.mockReset();
+    saveDraft("key-a", EMPTY_DRAFT);
+  });
+
+  it("opens a new session with a dev server's output", async () => {
+    await setAgents(true, true);
+    const onOpenArea = renderAreas({ area: "servers" });
+    fireEvent.click(screen.getByRole("button", { name: "Send to agent" }));
+    expect(provider.startDraft).toHaveBeenCalledWith("key-a", "the log");
+    expect(onOpenArea).toHaveBeenCalledWith("sessions");
+  });
+
+  it("keeps unsent text when a dev server's output is added", async () => {
+    saveDraft("key-a", { text: "half a thought", files: [] });
+    await setAgents(true, true);
+    renderAreas({ area: "servers" });
+    fireEvent.click(screen.getByRole("button", { name: "Send to agent" }));
+    expect(provider.startDraft).toHaveBeenCalledWith("key-a", "half a thought\n\nthe log");
+  });
+
+  it("offers no Send to agent while agents are off or the project is read-only", async () => {
+    await setAgents(false, true);
+    renderAreas({ area: "servers" });
+    expect(screen.getByTestId("servers-pane")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send to agent" })).toBeNull();
+    cleanup();
+    await setAgents(true, true);
+    renderAreas({ area: "servers", readOnly: true });
+    expect(screen.getByTestId("servers-pane")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send to agent" })).toBeNull();
   });
 
   it("shows no session list while the provider still shows the previous project", async () => {

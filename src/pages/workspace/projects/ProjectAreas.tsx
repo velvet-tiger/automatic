@@ -1,7 +1,7 @@
 import { useCallback, useMemo, type ComponentProps } from "react";
-import { mostUrgentState, sessionState, sessionsForProject, type SessionSummary } from "../../../lib/agentSessions";
+import { mostUrgentState, savedDraft, sessionState, sessionsForProject, type SessionSummary } from "../../../lib/agentSessions";
 import { useAgentSessionsEnabled } from "../../../lib/agentSessionsSetting";
-import type { ProjectEditorTab } from "../../../lib/contextRail";
+import { appendToMessage, type ProjectEditorTab } from "../../../lib/contextRail";
 import { shownArea, type ProjectArea } from "../../../lib/projectAreas";
 import { newSessionBlockedReason } from "../../../lib/workspaceSessions";
 import ServersPanel from "../../../plugins/dev-servers/ServersPanel";
@@ -16,8 +16,8 @@ import type { GitLinks } from "./git/links";
 import { useAskAgent } from "./git/useAskAgent";
 import { ProjectEditor } from "./editor/ProjectEditor";
 
-/** The editor props ProjectAreas passes through. It sets the switcher and the Sessions link itself. */
-type EditorProps = Omit<ComponentProps<typeof ProjectEditor>, "topBarAccessory" | "areaContent" | "serversAreaShown" | "onShowAgentSessions">;
+/** The editor props ProjectAreas passes through. It sets the switcher and the session links itself. */
+type EditorProps = Omit<ComponentProps<typeof ProjectEditor>, "topBarAccessory" | "areaContent" | "serversAreaShown" | "onShowAgentSessions" | "onSendToAgent">;
 
 interface ProjectAreasProps {
   /** The open project's local_key, or null in the new project wizard, which has no areas. */
@@ -74,7 +74,7 @@ export default function ProjectAreas({
   editorProps,
 }: ProjectAreasProps) {
   const setting = useAgentSessionsEnabled();
-  const { projectFilter, open: openSession } = useAgentSessions();
+  const { projectFilter, open: openSession, startDraft } = useAgentSessions();
   // The wizard has no Sessions area.
   const agentsEnabled = projectKey === null ? false : setting;
   const pluginServers = usePlugin("dev-servers");
@@ -109,6 +109,16 @@ export default function ProjectAreas({
       <AreaSwitcher area={shown} areas={areas} onChange={(next) => onOpenArea(next)} sessionState={state} />
     ) : null;
 
+  const newSessionBlocked = newSessionBlockedReason(hasFolder, readOnly);
+  /** Opens a new session with `message` in its message box, after any unsent text already there. */
+  const sendToAgent =
+    agentsEnabled === true && projectKey !== null && newSessionBlocked === null
+      ? (message: string) => {
+          startDraft(projectKey, appendToMessage(savedDraft(projectKey).text, message));
+          onOpenArea("sessions");
+        }
+      : undefined;
+
   const serversArea =
     shown === "servers" && projectKey !== null ? (
       <div className="h-full overflow-hidden">
@@ -117,7 +127,7 @@ export default function ProjectAreas({
         {directory === null ? (
           <p className="p-6 text-[13px] text-text-muted">This project has no folder, so it cannot run dev servers.</p>
         ) : (
-          <ServersPanel projectKey={projectKey} projectDirectory={directory} />
+          <ServersPanel projectKey={projectKey} projectDirectory={directory} onSendToAgent={sendToAgent} />
         )}
       </div>
     ) : undefined;
@@ -179,7 +189,7 @@ export default function ProjectAreas({
           <AgentSessions
             onOpenSettings={(_projectKey, tab) => onOpenArea("settings", tab)}
             onOpenGit={gitEnabled ? () => onOpenArea("git") : undefined}
-            newSessionBlocked={newSessionBlockedReason(hasFolder, readOnly)}
+            newSessionBlocked={newSessionBlocked}
           />
         </div>
       </SessionListLayout>
@@ -194,6 +204,7 @@ export default function ProjectAreas({
         areaContent={sessionsArea ?? serversArea ?? pullsArea ?? gitArea}
         serversAreaShown={serversArea !== undefined}
         onShowAgentSessions={agentsEnabled === true ? () => onOpenArea("sessions") : undefined}
+        onSendToAgent={sendToAgent}
       />
     </div>
   );

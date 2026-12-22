@@ -9,6 +9,7 @@ import {
   Copy,
   ExternalLink,
   Loader2,
+  MessageSquareShare,
   Pencil,
   Play,
   Plus,
@@ -18,10 +19,12 @@ import {
   X,
 } from "lucide-react";
 import { openExternalUrl } from "../../lib/externalLinks";
+import { terminalChatMessage } from "../../lib/terminal";
 import {
   formatServerUrlLabel,
   PACKAGE_MANAGERS,
   applyDetectedPackageManager,
+  describeServerCommand,
   describeServerDetails,
   packageManagerBadge,
   packageManagerLabel,
@@ -40,6 +43,12 @@ interface ServersPanelProps {
   /** The project's local_key. */
   projectKey: string;
   projectDirectory: string;
+  /**
+   * Puts a server's output in a new agent session's message box, for the
+   * user to review and send. Unset hides "Send to agent", such as while
+   * agents are off.
+   */
+  onSendToAgent?: (message: string) => void;
 }
 
 interface FormState {
@@ -64,7 +73,7 @@ function statusFor(statuses: DevServerStatus[], id: string): DevServerStatus | u
   return statuses.find((s) => s.id === id);
 }
 
-export default function ServersPanel({ projectKey, projectDirectory }: ServersPanelProps) {
+export default function ServersPanel({ projectKey, projectDirectory, onSendToAgent }: ServersPanelProps) {
   const [configs, setConfigs] = useState<ServerConfig[]>([]);
   const [statuses, setStatuses] = useState<DevServerStatus[]>([]);
   const [loading, setLoading] = useState(true);
@@ -273,6 +282,17 @@ export default function ServersPanel({ projectKey, projectDirectory }: ServersPa
     [projectDirectory]
   );
 
+  /** Hand `config`'s captured output to the agent, with the command and the folder it ran in. */
+  const sendLog = (config: ServerConfig, send: (message: string) => void) => {
+    send(
+      terminalChatMessage({
+        cwd: config.subdirectory ? `${projectDirectory}/${config.subdirectory}` : projectDirectory,
+        command: describeServerCommand(config),
+        text: logLines.map((line) => line.text).join("\n"),
+      })
+    );
+  };
+
   const openCreateForm = () => {
     setFormError(null);
     setForm({ ...EMPTY_FORM });
@@ -443,6 +463,7 @@ export default function ServersPanel({ projectKey, projectDirectory }: ServersPa
                 onStop={() => handleStop(config)}
                 onEdit={() => openEditForm(config)}
                 onDelete={() => handleDelete(config)}
+                onSendToAgent={onSendToAgent && (() => sendLog(config, onSendToAgent))}
               />
             ))}
           </div>
@@ -479,6 +500,8 @@ interface ServerRowProps {
   onStop: () => void;
   onEdit: () => void;
   onDelete: () => void;
+  /** Hands the shown log to an agent. Unset hides the button. */
+  onSendToAgent?: () => void;
 }
 
 // Pixel threshold from the bottom that still counts as "at the bottom" —
@@ -496,6 +519,7 @@ function ServerRow({
   onStop,
   onEdit,
   onDelete,
+  onSendToAgent,
 }: ServerRowProps) {
   const running = status?.running ?? false;
   const lastError = status?.last_error ?? null;
@@ -677,16 +701,30 @@ function ServerRow({
 
       {expanded && (
         <div className="border-t border-border-strong/40 bg-bg-base relative">
-          <button
-            onClick={handleCopy}
-            disabled={logLines.length === 0}
-            className="absolute top-2 right-2 z-10 flex items-center gap-1 px-2 py-1 rounded-md text-[11px] bg-bg-input/90 border border-border-strong/50 text-text-muted hover:text-text-base hover:border-brand/60 transition-colors disabled:opacity-40 disabled:pointer-events-none"
-            title="Copy output"
-            aria-label="Copy output"
-          >
-            {copied ? <Check size={11} /> : <Copy size={11} />}
-            {copied ? "Copied" : "Copy"}
-          </button>
+          <div className="absolute top-2 right-2 z-10 flex items-center gap-1.5">
+            {onSendToAgent && (
+              <button
+                onClick={onSendToAgent}
+                disabled={logLines.length === 0}
+                className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] bg-bg-input/90 border border-border-strong/50 text-text-muted hover:text-text-base hover:border-brand/60 transition-colors disabled:opacity-40 disabled:pointer-events-none"
+                title="Start a new session with this output in the message box. Nothing is sent until you send it."
+                aria-label="Send to agent"
+              >
+                <MessageSquareShare size={11} />
+                Send to agent
+              </button>
+            )}
+            <button
+              onClick={handleCopy}
+              disabled={logLines.length === 0}
+              className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] bg-bg-input/90 border border-border-strong/50 text-text-muted hover:text-text-base hover:border-brand/60 transition-colors disabled:opacity-40 disabled:pointer-events-none"
+              title="Copy output"
+              aria-label="Copy output"
+            >
+              {copied ? <Check size={11} /> : <Copy size={11} />}
+              {copied ? "Copied" : "Copy"}
+            </button>
+          </div>
           <div
             ref={logScrollRef}
             onScroll={handleScroll}

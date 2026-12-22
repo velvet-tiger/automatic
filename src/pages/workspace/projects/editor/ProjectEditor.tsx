@@ -233,6 +233,8 @@ interface ProjectEditorProps {
   onNavigateToContexts?: () => void;
   /** Switches this project to its Sessions area, for the Memory tab's "Tidy with a session". Unset while agents are off. */
   onShowAgentSessions?: () => void;
+  /** Opens a new session with a dev server's output in its message box. Unset while the project cannot take a session. */
+  onSendToAgent?: (message: string) => void;
   /** Shown at the left of the top bar, such as the Sessions | Settings switcher. */
   topBarAccessory?: ReactNode;
   /**
@@ -272,6 +274,7 @@ export function ProjectEditor({
   onNavigateToRule,
   onNavigateToContexts,
   onShowAgentSessions,
+  onSendToAgent,
   topBarAccessory,
   areaContent,
   serversAreaShown = false,
@@ -4463,7 +4466,7 @@ export function ProjectEditor({
             )}
             {activeToolName === "dev-servers" && !serversAreaShown && selectedKey && project && (
               <div className="flex-1 overflow-hidden">
-                <ServersPanel projectKey={selectedKey} projectDirectory={project.directory} />
+                <ServersPanel projectKey={selectedKey} projectDirectory={project.directory} onSendToAgent={onSendToAgent} />
               </div>
             )}
             {/* ── Tools tab (under Configuration) ──────────────────── */}
