@@ -39,7 +39,11 @@ export interface OrchestratorPolicy {
   answerQuestion: { allow: boolean };
   /** Send messages to the sessions it started. */
   sendMessage: { allow: boolean };
-  /** Answer the open question of sessions it did not start. Nothing else. */
+  /**
+   * Hear the events of sessions it did not start and was not handed, raise
+   * them with the user, and answer their open question. Nothing else. Off,
+   * it can still list and read them.
+   */
   actOnUserSessions: { allow: boolean };
   /** The mode its sessions start in. Never "allowAll". */
   workerPermissionMode: PermissionMode;
@@ -534,8 +538,8 @@ const RULE_WORDS: Record<string, string> = {
   "limits.max_weekly_plan_percent": "the plan's weekly limit is nearly used",
   "answer_question.allow": "it may not answer questions",
   "send_message.allow": "it may not send messages",
-  "act_on_user_sessions": "that session is yours",
-  "act_on_user_sessions.allow": "it may not act on your sessions",
+  "act_on_user_sessions": "it did not start that session",
+  "act_on_user_sessions.allow": "it may not act on sessions it did not start",
   "session.permission_mode": "that session runs in Allow all",
   hand_off_to: "another orchestrator owns that session",
   "merge.allow": "merging is not allowed",

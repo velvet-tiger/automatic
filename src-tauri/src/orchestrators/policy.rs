@@ -47,6 +47,13 @@ impl Refusal {
             self.rule, self.message
         )
     }
+
+    /// [`Refusal::tool_text`] for a refusal about a session that is not
+    /// the orchestrator's concern (see [`check_concern`]). The user's
+    /// setting already decided it, so the run is told not to ask.
+    pub fn unconcerned_text(&self) -> String {
+        format!("Refused by policy rule `{}`: {} Leave that session alone, and do not escalate this.", self.rule, self.message)
+    }
 }
 
 /// What a start would add to, counted by the caller.
@@ -98,6 +105,20 @@ pub fn owner(caller: &str, worker_orchestrator: Option<&str>, hand_off_to: &[Str
         Some(id) if id == caller => Owner::Me,
         Some(_) if hand_off_to.iter().any(|h| h == caller) => Owner::HandedOff,
         Some(_) => Owner::Other,
+    }
+}
+
+/// Whether an orchestrator may hear a session's events and raise it with
+/// the user: a session it started or was handed, or any session when the
+/// user lets it act on sessions it did not start.
+pub fn check_concern(policy: &Policy, owner: Owner) -> Result<(), Refusal> {
+    match owner {
+        Owner::Me | Owner::HandedOff => Ok(()),
+        Owner::Other | Owner::User if policy.act_on_user_sessions.allow => Ok(()),
+        Owner::Other | Owner::User => Err(Refusal::new(
+            "act_on_user_sessions.allow",
+            "This orchestrator may not act on sessions it did not start.",
+        )),
     }
 }
 
@@ -389,6 +410,21 @@ mod tests {
 
     fn preset(p: Preset) -> Policy {
         Policy::for_preset(p, PermissionMode::Ask)
+    }
+
+    #[test]
+    fn sessions_it_did_not_start_concern_it_only_with_the_rule() {
+        let mut policy = preset(Preset::Custom);
+        for owner in [Owner::Me, Owner::HandedOff] {
+            assert!(check_concern(&policy, owner).is_ok(), "{:?}", owner);
+        }
+        for owner in [Owner::Other, Owner::User] {
+            assert_eq!(check_concern(&policy, owner).unwrap_err().rule, "act_on_user_sessions.allow", "{:?}", owner);
+        }
+        policy.act_on_user_sessions.allow = true;
+        for owner in [Owner::Me, Owner::HandedOff, Owner::Other, Owner::User] {
+            assert!(check_concern(&policy, owner).is_ok(), "{:?}", owner);
+        }
     }
 
     #[test]

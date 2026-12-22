@@ -677,10 +677,11 @@ impl Toolbox {
     }
 
     /// [`Toolbox::refuse`], off the async runtime.
-    async fn refuse_a(self: &Arc<Self>, scope: &CallScope, tool: &str, target: Option<&str>, reason: &str, refusal: Refusal) -> String {
+    async fn refuse_a(self: &Arc<Self>, scope: &CallScope, tool: &str, target: Option<&str>, session: Option<&str>, reason: &str, refusal: Refusal) -> String {
         let text = refusal.tool_text();
-        let (scope, tool, target, reason) = (scope.clone(), tool.to_string(), target.map(str::to_string), reason.to_string());
-        match self.off(move |t| t.refuse(&scope, &tool, target.as_deref(), &reason, refusal)).await {
+        let (scope, tool, target, session, reason) =
+            (scope.clone(), tool.to_string(), target.map(str::to_string), session.map(str::to_string), reason.to_string());
+        match self.off(move |t| t.refuse(&scope, &tool, target.as_deref(), session.as_deref(), &reason, refusal)).await {
             Ok(text) => text,
             Err(e) => {
                 eprintln!("[automatic] could not log an orchestrator refusal: {}", e);
@@ -732,7 +733,7 @@ impl Toolbox {
         short_text("session_id", &params.session_id)?;
         let worker = match self.controlled_worker_a(&scope, &params.session_id).await? {
             Ok(worker) => worker,
-            Err(refusal) => return Err(self.refuse_a(&scope, "orch_run_checks", Some(&params.session_id), &params.reason, refusal).await),
+            Err(refusal) => return Err(self.refuse_a(&scope, "orch_run_checks", Some(&params.session_id), Some(&params.session_id), &params.reason, refusal).await),
         };
         let orchestrator = scope.orchestrator.clone();
         let target = worker.id.clone();
@@ -848,7 +849,7 @@ impl Toolbox {
                 let text = conflict_text(&refusal, &branch_target, sent_back.as_ref());
                 match sent_back {
                     None => {
-                        self.refuse_a(&scope, "orch_merge", Some(&target), &params.reason, refusal).await;
+                        self.refuse_a(&scope, "orch_merge", Some(&target), Some(&target), &params.reason, refusal).await;
                     }
                     Some(result) => {
                         let outcome = format!(
@@ -870,7 +871,7 @@ impl Toolbox {
                 let archived = self.archive_merged(&scope, &target).await;
                 Ok(format!("{} {}", text, archived))
             }
-            Err(Refused::Policy(refusal)) => Err(self.refuse_a(&scope, "orch_merge", Some(&target), &params.reason, refusal).await),
+            Err(Refused::Policy(refusal)) => Err(self.refuse_a(&scope, "orch_merge", Some(&target), Some(&target), &params.reason, refusal).await),
             Err(Refused::Other(text)) => {
                 self.decide_a(&scope.orchestrator.id, "orch_merge", Some(&target), &params.reason, &format!("refused: {}", text), |_| {}).await?;
                 Err(text)
@@ -996,7 +997,7 @@ impl Toolbox {
         short_text("session_id", &params.session_id)?;
         let worker = match self.controlled_worker_a(&scope, &params.session_id).await? {
             Ok(worker) => worker,
-            Err(refusal) => return Err(self.refuse_a(&scope, tool, Some(&params.session_id), &params.reason, refusal).await),
+            Err(refusal) => return Err(self.refuse_a(&scope, tool, Some(&params.session_id), Some(&params.session_id), &params.reason, refusal).await),
         };
         let already = match change {
             StateChange::Hold => worker.on_hold,
@@ -1095,6 +1096,16 @@ impl Toolbox {
         Ok(())
     }
 
+    /// Whether `session_id` is in scope but not the orchestrator's concern
+    /// (see [`policy::check_concern`]). A session that cannot be found is
+    /// not one, so a refusal about it still reaches the user.
+    fn is_unconcerned(&self, scope: &CallScope, session_id: &str) -> bool {
+        self.worker(scope, session_id).is_ok_and(|worker| {
+            let owner = self.engine.owner(&scope.orchestrator.id, &worker);
+            policy::check_concern(&scope.orchestrator.policy, owner).is_err()
+        })
+    }
+
     /// Log a decision, and run `also` on the same ledger write.
     fn decide(
         &self,
@@ -1121,16 +1132,19 @@ impl Toolbox {
         Ok(())
     }
 
-    /// Log a policy refusal and put it in the user's Needs you list. Returns
+    /// Log a policy refusal and put it in the user's Needs you list, unless
+    /// it is one the user is not asked about: a wait for a slot, or one
+    /// about a `session` that is not the orchestrator's concern. Returns
     /// the text the tool gives back.
     ///
     /// Callers bound a target the model gave before they get here; the
     /// target is still cut to one short line, so no caller can put a long
     /// or many-line text in the ledger.
-    fn refuse(&self, scope: &CallScope, tool: &str, target: Option<&str>, reason: &str, refusal: Refusal) -> String {
+    fn refuse(&self, scope: &CallScope, tool: &str, target: Option<&str>, session: Option<&str>, reason: &str, refusal: Refusal) -> String {
         let target: Option<String> = target.map(|t| clip(&t.replace(|c: char| c.is_control(), " "), SHORT_TEXT));
         let target = target.as_deref();
-        let text = refusal.tool_text();
+        let unconcerned = session.is_some_and(|id| self.is_unconcerned(scope, id));
+        let text = if unconcerned { refusal.unconcerned_text() } else { refusal.tool_text() };
         let key = format!("policy: {}", refusal.rule);
         let now = self.now();
         let summary = format!("The orchestrator could not {}: {}", tool_words(tool), refusal.message);
@@ -1144,7 +1158,9 @@ impl Toolbox {
         let logged = self.decide(&scope.orchestrator.id, tool, target, reason, &outcome, |l| {
             if waits {
                 l.resolve_approval(&key);
-            } else {
+            } else if !unconcerned {
+                // An item is keyed by rule, so one already there may be
+                // about another session. An unconcerned refusal leaves it.
                 l.upsert_approval(&key, &summary, Some(reason), None, &[], &now);
             }
         });
@@ -1304,7 +1320,7 @@ impl Toolbox {
         let review = match params.reviews.clone() {
             Some(author) => match self.review_request(&scope, &author, &prompt).await? {
                 Ok(review) => Some(review),
-                Err(refusal) => return Err(self.refuse_a(&scope, "orch_start_session", Some(&author), &params.reason, refusal).await),
+                Err(refusal) => return Err(self.refuse_a(&scope, "orch_start_session", Some(&author), Some(&author), &params.reason, refusal).await),
             },
             None => None,
         };
@@ -1332,7 +1348,7 @@ impl Toolbox {
             }
             Ok(Planned::Start(plan)) => plan,
             Err(StartRefused::Policy(refusal)) => {
-                return Err(self.refuse_a(&scope, "orch_start_session", Some(&params.project), &params.reason, refusal).await)
+                return Err(self.refuse_a(&scope, "orch_start_session", Some(&params.project), None, &params.reason, refusal).await)
             }
             Err(StartRefused::Other(text)) => return Err(text),
         };
@@ -1355,7 +1371,7 @@ impl Toolbox {
         short_text("review_session_id", &params.review_session_id)?;
         let (_, author) = match self.restartable_review_a(&scope, &params.review_session_id).await? {
             Ok(found) => found,
-            Err(StartRefused::Policy(refusal)) => return Err(self.refuse_a(&scope, TOOL, Some(&params.review_session_id), &params.reason, refusal).await),
+            Err(StartRefused::Policy(refusal)) => return Err(self.refuse_a(&scope, TOOL, Some(&params.review_session_id), Some(&params.review_session_id), &params.reason, refusal).await),
             Err(StartRefused::Other(text)) => return Err(text),
         };
         // The new brief reads git, so it is written before the pause lock
@@ -1363,7 +1379,7 @@ impl Toolbox {
         let context = format!("This review replaces an earlier one. Why: {}", params.reason.trim());
         let review = match self.review_request(&scope, &author, &context).await? {
             Ok(review) => review,
-            Err(refusal) => return Err(self.refuse_a(&scope, TOOL, Some(&author), &params.reason, refusal).await),
+            Err(refusal) => return Err(self.refuse_a(&scope, TOOL, Some(&author), Some(&author), &params.reason, refusal).await),
         };
         let lock = self.pause_lock(&grant.orchestrator_id);
         let acting = lock.read().await;
@@ -1373,7 +1389,7 @@ impl Toolbox {
         let old = match self.restartable_review_a(&scope, &params.review_session_id).await? {
             Ok((old, again)) if again == author => old,
             Ok(_) => return Err("That review changed meanwhile, so nothing was done. Try again.".into()),
-            Err(StartRefused::Policy(refusal)) => return Err(self.refuse_a(&scope, TOOL, Some(&params.review_session_id), &params.reason, refusal).await),
+            Err(StartRefused::Policy(refusal)) => return Err(self.refuse_a(&scope, TOOL, Some(&params.review_session_id), Some(&params.review_session_id), &params.reason, refusal).await),
             Err(StartRefused::Other(text)) => return Err(text),
         };
         let slots = self.start_lock.lock().await;
@@ -1406,7 +1422,7 @@ impl Toolbox {
         let plan = match self.plan_start(&scope, &start, context, Some(review), &[], &others, &ledger, false) {
             Ok(Planned::Start(plan)) => plan,
             Ok(Planned::Existing(id)) => return Err(format!("Session {} already does this work.", id)),
-            Err(StartRefused::Policy(refusal)) => return Err(self.refuse_a(&scope, TOOL, Some(&old.id), &params.reason, refusal).await),
+            Err(StartRefused::Policy(refusal)) => return Err(self.refuse_a(&scope, TOOL, Some(&old.id), Some(&old.id), &params.reason, refusal).await),
             Err(StartRefused::Other(text)) => return Err(text),
         };
         if let Err(e) = self.control.archive_worker(old.id.clone()).await {
@@ -1674,7 +1690,7 @@ impl Toolbox {
             return Err("That session is a review. Automatic writes its brief; orchestrators do not message it.".into());
         }
         if let Err(refusal) = policy::check_send(&scope.orchestrator.policy, target_of(&worker, id)) {
-            return Err(self.refuse_a(&scope, "orch_send", Some(&worker.id), &params.reason, refusal).await);
+            return Err(self.refuse_a(&scope, "orch_send", Some(&worker.id), Some(&worker.id), &params.reason, refusal).await);
         }
         if !worker.running {
             return Err("The session is not running, so it cannot take a message.".into());
@@ -1691,7 +1707,7 @@ impl Toolbox {
         if !busy {
             let load = live_load(id, &workers, current.map(|w| slot_unit(id, w, &workers)));
             if let Err(refusal) = policy::check_live_workers(&scope.orchestrator.policy, load) {
-                return Err(self.refuse_a(&scope, "orch_send", Some(&worker.id), &params.reason, refusal).await);
+                return Err(self.refuse_a(&scope, "orch_send", Some(&worker.id), Some(&worker.id), &params.reason, refusal).await);
             }
         }
         let (owner, reserving) = (id.to_string(), client_id.to_string());
@@ -1743,7 +1759,7 @@ impl Toolbox {
         }
         let aimed = target_of(&worker, &scope.orchestrator.id);
         if let Err(refusal) = policy::check_answer(&scope.orchestrator.policy, aimed) {
-            return Err(self.refuse(&scope, "orch_answer", Some(&target), &params.reason, refusal));
+            return Err(self.refuse(&scope, "orch_answer", Some(&target), Some(&worker.id), &params.reason, refusal));
         }
         if !worker.running {
             return Err("The session is not running, so its questions are closed.".into());
@@ -1808,7 +1824,7 @@ impl Toolbox {
         let policy = &scope.orchestrator.policy;
         let sent = self.ledgers.read(&me)?.messages_since(&hour_ago);
         if let Err(refusal) = policy::check_message(policy, &to, kind, sent) {
-            return Err(self.refuse(&scope, "orch_message", Some(&to), &params.reason, refusal));
+            return Err(self.refuse(&scope, "orch_message", Some(&to), None, &params.reason, refusal));
         }
         let Some(recipient) = recipient else {
             return Err("That orchestrator no longer exists.".into());
@@ -1829,7 +1845,7 @@ impl Toolbox {
         match reserved {
             Reserved::Done => {}
             Reserved::Seen => return Ok(already()),
-            Reserved::Refused(refusal) => return Err(self.refuse(&scope, "orch_message", Some(&to), &params.reason, refusal)),
+            Reserved::Refused(refusal) => return Err(self.refuse(&scope, "orch_message", Some(&to), None, &params.reason, refusal)),
         }
         let received = self.ledgers.update(&recipient.id, |l| {
             l.record_decision(Decision {
@@ -1900,14 +1916,21 @@ impl Toolbox {
     }
 
     /// `orch_escalate`: put an item in the user's Needs you list, keyed by
-    /// subject.
+    /// subject. Refused about a session that is not the orchestrator's
+    /// concern (see [`policy::check_concern`]).
     pub fn escalate(&self, grant: &Grant, params: EscalateParams) -> Result<String, String> {
         let scope = self.acting_scope(grant, &params.reason)?;
         let subject = own_subject(&params.subject)?;
         let summary = one_line("summary", &params.summary)?.to_string();
         let options = escalation_options(&params.options)?;
         if let Some(session) = &params.session_id {
-            self.worker(&scope, session)?;
+            let worker = self.worker(&scope, session)?;
+            let owner = self.engine.owner(&scope.orchestrator.id, &worker);
+            if let Err(refusal) = policy::check_concern(&scope.orchestrator.policy, owner) {
+                // The session first, as the Activity tab reads it.
+                let target = format!("{} {}", worker.id, subject);
+                return Err(self.refuse(&scope, "orch_escalate", Some(&target), Some(&worker.id), &params.reason, refusal));
+            }
         }
         let now = self.now();
         let detail = params.detail.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(|d| message_text("detail", d)).transpose()?;
@@ -2698,7 +2721,7 @@ pub struct EscalateParams {
     pub summary: String,
     #[serde(default)]
     pub detail: Option<String>,
-    /// The worker it concerns, if any.
+    /// The session it concerns, if any. Always give it when there is one.
     #[serde(default)]
     pub session_id: Option<String>,
     /// The choices the user picks from, if the question has a fixed set.
@@ -3056,7 +3079,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_note", off_thread(&self.toolbox, move |t| t.note(&call, params.0))).await
     }
 
-    #[tool(name = "orch_escalate", description = "Put an item in the user's Waiting on you list, for anything the user must decide. Write the summary as the question the user must answer, and pass the choices as options when there is a fixed set. Keyed by subject: a repeat updates the item. A pick of one of the options removes the item. Call orch_resolve once you have acted on an answer the user sent as a message.")]
+    #[tool(name = "orch_escalate", description = "Put an item in the user's Waiting on you list, for anything the user must decide. Write the summary as the question the user must answer, and pass the choices as options when there is a fixed set. Give session_id when the item is about a session. Refused for a session this orchestrator did not start and was not handed, unless the user lets it act on such sessions. Keyed by subject: a repeat updates the item. A pick of one of the options removes the item. Call orch_resolve once you have acted on an answer the user sent as a message.")]
     async fn orch_escalate(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -3956,7 +3979,7 @@ pub(crate) mod tests {
         // A refusal's target is one short line, whatever a caller passes.
         let scope = f.toolbox.scope(&f.grant).unwrap();
         let refusal = Refusal { rule: "scope", message: "m".into() };
-        f.toolbox.refuse(&scope, "orch_hold", Some(&format!("a\nb{}", "c".repeat(2 * SHORT_TEXT))), "r", refusal);
+        f.toolbox.refuse(&scope, "orch_hold", Some(&format!("a\nb{}", "c".repeat(2 * SHORT_TEXT))), None, "r", refusal);
         let target = f.ledgers.read(ORCH).unwrap().decisions[0].target.clone().unwrap();
         assert!(!target.contains('\n') && target.chars().count() <= SHORT_TEXT + 1, "{}", target);
     }
@@ -4107,6 +4130,127 @@ pub(crate) mod tests {
         assert_eq!(f.ledgers.read(ORCH).unwrap().approvals[0].options, vec!["Ship", "Wait"]);
         f.toolbox.escalate(&f.grant, escalate_with(&["Ship tomorrow"])).unwrap();
         assert_eq!(f.ledgers.read(ORCH).unwrap().approvals[0].options, vec!["Ship tomorrow"]);
+    }
+
+    #[test]
+    fn a_session_it_did_not_start_is_escalated_only_with_the_rule() {
+        let about = |session: &str| EscalateParams { session_id: Some(session.into()), ..escalate_with(&[]) };
+        let f = fixture(Preset::Custom);
+        f.control.workers.lock().unwrap().extend([worker("users", "p"), my_worker("mine", "p")]);
+        let err = f.toolbox.escalate(&f.grant, about("users")).unwrap_err();
+        assert!(err.contains("act_on_user_sessions.allow") && !err.contains("orch_escalate"), "{}", err);
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        assert!(ledger.approvals.is_empty(), "the user is not asked");
+        let decision = ledger.decisions.last().unwrap();
+        assert_eq!((decision.tool.as_str(), decision.target.as_deref()), ("orch_escalate", Some("users release")));
+        assert!(decision.outcome.starts_with("refused by act_on_user_sessions.allow"), "{}", decision.outcome);
+
+        f.toolbox.escalate(&f.grant, about("mine")).unwrap();
+        assert_eq!(f.ledgers.read(ORCH).unwrap().approvals.len(), 1);
+        f.records.update(ORCH, |o| o.policy.act_on_user_sessions.allow = true).unwrap();
+        f.toolbox.escalate(&f.grant, about("users")).unwrap();
+        assert_eq!(f.ledgers.read(ORCH).unwrap().approvals[0].session_id.as_deref(), Some("users"));
+    }
+
+    const STARTER: &str = "0b6f6f0e-0000-4000-8000-00000000000a";
+
+    /// Add the session "theirs", with the open question r1, started by
+    /// another orchestrator, which hands it off when `handed_off`.
+    fn add_theirs(f: &Fixture, handed_off: bool) {
+        let mut starter = f.records.load(ORCH).unwrap();
+        starter.id = STARTER.into();
+        starter.policy.hand_off_to = if handed_off { vec![ORCH.into()] } else { Vec::new() };
+        f.records.insert(&starter).unwrap();
+        f.control.workers.lock().unwrap().push(WorkerInfo { orchestrator_id: Some(STARTER.into()), ..worker("theirs", "p") });
+        f.control.transcripts.lock().unwrap().insert("theirs".into(), vec![asked("r1", false)]);
+    }
+
+    fn add_users(f: &Fixture) {
+        f.control.workers.lock().unwrap().push(worker("users", "p"));
+        f.control.transcripts.lock().unwrap().insert("users".into(), vec![asked("r1", false)]);
+    }
+
+    fn answer_to(session: &str) -> AnswerParams {
+        AnswerParams { session_id: session.into(), request_id: "r1".into(), answers: answers(), reason: "r".into() }
+    }
+
+    fn item_keys(f: &Fixture) -> Vec<String> {
+        f.ledgers.read(ORCH).unwrap().approvals.into_iter().map(|a| a.key).collect()
+    }
+
+    #[test]
+    fn a_handed_off_session_is_escalated_without_the_rule() {
+        let about = || EscalateParams { session_id: Some("theirs".into()), ..escalate_with(&[]) };
+        let kept = fixture(Preset::Custom);
+        add_theirs(&kept, false);
+        assert!(kept.toolbox.escalate(&kept.grant, about()).unwrap_err().contains("act_on_user_sessions.allow"));
+        let handed = fixture(Preset::Custom);
+        add_theirs(&handed, true);
+        handed.toolbox.escalate(&handed.grant, about()).unwrap();
+        assert_eq!(item_keys(&handed), ["release"]);
+    }
+
+    #[tokio::test]
+    async fn refusals_about_a_handed_off_session_ask_the_user() {
+        let f = fixture(Preset::Custom);
+        add_theirs(&f, true);
+        assert!(f.toolbox.answer(&f.grant, answer_to("theirs")).unwrap_err().contains("call orch_escalate"));
+        assert!(f.toolbox.send(&f.grant, send_params("theirs", "c1")).await.unwrap_err().contains("call orch_escalate"));
+        assert_eq!(item_keys(&f), ["policy: act_on_user_sessions.allow", "policy: act_on_user_sessions"]);
+    }
+
+    #[tokio::test]
+    async fn refusals_about_a_users_session_ask_the_user_with_the_setting_on() {
+        let f = fixture(Preset::Custom);
+        add_users(&f);
+        f.records
+            .update(ORCH, |o| {
+                o.policy.act_on_user_sessions.allow = true;
+                o.policy.answer_question.allow = false;
+            })
+            .unwrap();
+        assert!(f.toolbox.answer(&f.grant, answer_to("users")).unwrap_err().contains("call orch_escalate"));
+        assert!(f.toolbox.send(&f.grant, send_params("users", "c1")).await.unwrap_err().contains("call orch_escalate"));
+        assert_eq!(item_keys(&f), ["policy: answer_question.allow", "policy: act_on_user_sessions"]);
+        f.ledgers.update(ORCH, |l| Ok(l.approvals.clear())).unwrap();
+        assert!(f.toolbox.set_state(&f.grant, state_params("users"), StateChange::Hold).await.unwrap_err().contains("call orch_escalate"));
+        assert_eq!(item_keys(&f), ["policy: act_on_user_sessions"]);
+    }
+
+    #[tokio::test]
+    async fn refusals_about_a_session_that_is_not_its_concern_are_only_logged() {
+        let f = fixture(Preset::Custom);
+        add_users(&f);
+        add_theirs(&f, false);
+        // An item with the same key, about another session.
+        f.ledgers
+            .update(ORCH, |l| Ok(l.upsert_approval("policy: hand_off_to", "The orchestrator could not merge", None, None, &[], "t0")))
+            .unwrap();
+        let mut errors = vec![
+            f.toolbox.answer(&f.grant, answer_to("users")).unwrap_err(),
+            f.toolbox.set_state(&f.grant, state_params("users"), StateChange::Hold).await.unwrap_err(),
+            f.toolbox.set_state(&f.grant, state_params("theirs"), StateChange::Hold).await.unwrap_err(),
+        ];
+        f.records
+            .update(ORCH, |o| {
+                o.policy.answer_question.allow = false;
+                o.policy.send_message.allow = false;
+            })
+            .unwrap();
+        errors.push(f.toolbox.answer(&f.grant, answer_to("theirs")).unwrap_err());
+        errors.push(f.toolbox.send(&f.grant, send_params("users", "c1")).await.unwrap_err());
+        for err in &errors {
+            assert!(err.contains("Leave that session alone") && !err.contains("orch_escalate"), "{}", err);
+        }
+        assert_eq!(item_keys(&f), ["policy: hand_off_to"], "nothing is added, and the other item stays");
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        let rules: Vec<&str> = ledger
+            .decisions
+            .iter()
+            .filter_map(|d| d.outcome.strip_prefix("refused by ").and_then(|o| o.split(':').next()))
+            .collect();
+        assert_eq!(rules, ["act_on_user_sessions.allow", "act_on_user_sessions", "hand_off_to", "answer_question.allow", "send_message.allow"]);
+        assert!(f.slot_waits.lock().unwrap().is_empty());
     }
 
     #[test]
