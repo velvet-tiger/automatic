@@ -354,10 +354,15 @@ impl WriteRepo<'_> {
             return Err(format!("{}\n\n{}", locked_message(&lock), printed));
         }
         if printed.is_empty() {
-            return Err(format!("git {} failed and printed nothing.", what));
+            return Err(printed_nothing(what));
         }
         Err(format!("git {} failed:\n{}", what, printed))
     }
+}
+
+/// The error of a write that failed without a word from git.
+fn printed_nothing(what: &str) -> String {
+    format!("git {what} failed and printed nothing.")
 }
 
 /// What a network action printed, and whether git succeeded. Every URL

@@ -1167,6 +1167,27 @@ mod tests {
     }
 
     #[test]
+    fn a_form_3_record_says_the_check_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("project");
+        fs::create_dir_all(folder.join(".git")).unwrap();
+        let key = fs::canonicalize(&folder).unwrap().to_string_lossy().into_owned();
+        // Form 3 counted the submodule settings form 4 leaves out.
+        fs::write(
+            tmp.path().join("trusted-folders.json"),
+            serde_json::to_string(&json!({
+                "folders": { &key: "2026-12-22T00:00:00Z" },
+                "git": { &key: { "fingerprint": "fp", "trustedAt": "2026-12-22T00:00:00Z", "form": 3 } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let store = TrustStore::at(tmp.path().join("trusted-folders.json"));
+        assert!(!store.is_git_trusted(&folder, "fp").unwrap());
+        assert!(store.git_record_outdated(&folder).unwrap());
+    }
+
+    #[test]
     fn a_fingerprint_is_replaced_only_while_the_trusted_one_matches() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().join("project");

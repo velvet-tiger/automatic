@@ -6,16 +6,25 @@
 //! The scan fails closed. It fingerprints every repository-scope setting
 //! (local, worktree, files those include, and each submodule's), except a
 //! short list git itself writes in normal use that cannot run a program,
-//! send traffic elsewhere or rewrite local refs, and branch variables git
-//! never reads, such as a session's start branch ([`needs_no_trust`]). A
-//! list of known risky keys only decides the order the trust notice shows
-//! them in, so a key missing from it is still fingerprinted.
+//! send traffic elsewhere or rewrite local refs, branch variables git never
+//! reads, such as a session's start branch ([`needs_no_trust`]), and a
+//! submodule's address when it repeats the one its git folder already has
+//! ([`without_repeated_submodule_addresses`]). A list of known risky keys
+//! only decides the order the trust notice shows them in, so a key missing
+//! from it is still fingerprinted.
 //!
 //! Submodules count too: a write such as `git add` or `git stash` runs git
 //! inside each submodule with that submodule's own config and hooks. So
-//! the scan also reads every submodule git folder it can find: those under
-//! `<git dir>/modules/`, nested ones included, and a `.git` folder inside a
-//! submodule's checkout.
+//! the scan also reads every submodule git folder: those under the shared
+//! `<git dir>/modules/` and a linked worktree's own, nested ones included,
+//! whether or not the checked-out branch has the submodule. A `modules/`
+//! folder it cannot read in full makes the repository one that cannot be
+//! trusted. A git folder kept anywhere else, such as a `.git` folder inside
+//! a submodule's checkout, is found only through the index, so not while
+//! the checked-out branch lacks that submodule. The writes that can bring
+//! such a submodule back leave out the summary for which git would go into
+//! it (`WriteRepo::switch_with`, `stash_apply` and `pull`), and the scan
+//! before the next write finds it.
 //!
 //! The scan only reads. Settings come from `git config` through the read
 //! builder, which runs no program, and hooks are listed and hashed as files.
@@ -71,15 +80,24 @@ const GIT_BRANCH_VARIABLES: [&str; 6] = ["remote", "pushremote", "merge", "merge
 /// Whether a repository-scope setting needs no trust: one of
 /// [`PLAIN_KEYS`], a branch's upstream that names a remote this config
 /// defines (`branch.<b>.remote`, `branch.<b>.merge` to a branch,
-/// `branch.<b>.rebase` true, false or merges), or a remote's standard
-/// fetch refspec, `+refs/heads/*:refs/remotes/<name>/*`. git writes these
-/// itself on clone, branch creation and `push -u`, so the app's own
-/// actions never ask for trust again. A branch variable git does not read
+/// `branch.<b>.rebase` true, false or merges), or a remote's standard fetch
+/// refspec, `+refs/heads/*:refs/remotes/<name>/*`. git writes these itself
+/// on clone, branch creation and `push -u`, so the app's own actions never
+/// ask for trust again. A branch variable git does not read
 /// ([`GIT_BRANCH_VARIABLES`]) needs no trust either: Automatic writes one
-/// for every session branch and removes it with the branch, and other
-/// tools do the same, so counting them asked for trust after every
-/// session. `remotes` are the remotes this config defines. Every other
-/// setting is fingerprinted.
+/// for every session branch and removes it with the branch, and other tools
+/// do the same, so counting them asked for trust after every session.
+/// `submodule.<name>.active` set to true or false needs none. It can only
+/// make git visit a submodule or skip it, and the scan reads the settings
+/// and hooks of the same submodule git folders whether it is on or off. As
+/// a second guard, the trusted commands
+/// turn `submodule.recurse` off, so no write checks a submodule out
+/// ([`crate::core::git_guard::trusted_write_command`]).
+/// `submodule.<name>.update` can hold a command, so it counts. That leaves
+/// a limit: when `.gitmodules` sets `update`, `git submodule deinit` and
+/// `git submodule update --init` remove and rewrite that setting, so they
+/// still ask for trust again. `remotes` are the remotes this config
+/// defines. Every other setting is fingerprinted.
 pub(crate) fn needs_no_trust(key: &str, value: &str, remotes: &std::collections::BTreeSet<String>) -> bool {
     if PLAIN_KEYS.contains(&key) {
         return !value.chars().any(char::is_control);
@@ -98,7 +116,68 @@ pub(crate) fn needs_no_trust(key: &str, value: &str, remotes: &std::collections:
     if let Some((name, "fetch")) = key.strip_prefix("remote.").and_then(|r| r.rsplit_once('.')) {
         return value == format!("+refs/heads/*:refs/remotes/{name}/*");
     }
+    if let Some((_, "active")) = key.strip_prefix("submodule.").and_then(|r| r.rsplit_once('.')) {
+        return matches!(value, "true" | "false");
+    }
     false
+}
+
+/// `settings`, the repository's own, without each `submodule.<name>.url`
+/// that repeats an address already in the fingerprint: the one git cloned
+/// the submodule's git folder from ([`cloned_from`]). `modules` holds the
+/// submodule folders every worktree shares, by submodule name, with their
+/// settings.
+///
+/// Worktrees share one config file, so `git submodule deinit` in any of
+/// them removes this setting for all, and `git submodule update --init`
+/// writes it back. The submodule's git folder stays through both. An
+/// address that differs, or one for a submodule with no shared git folder,
+/// is kept: git would clone from it. So is every address of a submodule
+/// that has more than one, because git uses the last.
+fn without_repeated_submodule_addresses(
+    settings: Vec<ScopedSetting>,
+    modules: &std::collections::BTreeMap<String, &[ScopedSetting]>,
+) -> Vec<ScopedSetting> {
+    let mut addresses: std::collections::BTreeMap<String, usize> = Default::default();
+    for s in settings.iter().filter(|s| submodule_address_name(&s.key).is_some()) {
+        *addresses.entry(s.key.clone()).or_default() += 1;
+    }
+    let repeats = |s: &ScopedSetting| {
+        let Some(name) = submodule_address_name(&s.key) else {
+            return false;
+        };
+        if addresses.get(&s.key) != Some(&1) {
+            return false;
+        }
+        let Some(module) = modules.get(name) else {
+            return false;
+        };
+        cloned_from(module) == Some(s.value.as_str())
+    };
+    settings.iter().filter(|s| !repeats(s)).cloned().collect()
+}
+
+/// The address a submodule's git folder was cloned from, by its settings:
+/// `origin`'s, or its only remote's when none is called `origin`
+/// (`clone.defaultRemoteName` renames it). `None` when that remote has more
+/// than one address, or when nothing says which remote it is.
+fn cloned_from(module: &[ScopedSetting]) -> Option<&str> {
+    let addresses = |wanted: &dyn Fn(&str) -> bool| -> Vec<&str> {
+        module.iter().filter(|m| wanted(&m.key)).map(|m| m.value.as_str()).collect()
+    };
+    let mut found = addresses(&|key| key == "remote.origin.url");
+    if found.is_empty() {
+        found = addresses(&|key| key.starts_with("remote.") && key.ends_with(".url"));
+    }
+    match found.as_slice() {
+        [address] => Some(address),
+        _ => None,
+    }
+}
+
+/// The submodule's name in a `submodule.<name>.url` key.
+fn submodule_address_name(key: &str) -> Option<&str> {
+    key.strip_prefix("submodule.")?.strip_suffix(".url")
 }
 
 /// The remotes `settings` define with an address, by group: the
@@ -192,13 +271,16 @@ pub const MAX_HOOK_FILES: usize = 200;
 pub const MAX_HOOK_BYTES: u64 = 4 * 1024 * 1024;
 /// Changes when the fingerprint's form changes, so an old record never
 /// matches a new form by chance.
-const FINGERPRINT_VERSION: &[u8] = b"automatic-git-trust-v3";
+const FINGERPRINT_VERSION: &[u8] = b"automatic-git-trust-v4";
 /// The fingerprint form as a number, kept in each trust record. A record
 /// of an older form means Automatic's check changed, not the repository.
 /// Version 1 covered only the known risky settings; version 2 covers every
 /// setting outside [`needs_no_trust`]; version 3 leaves out the branch
-/// variables git does not read ([`GIT_BRANCH_VARIABLES`]).
-pub const FINGERPRINT_FORM: u32 = 3;
+/// variables git does not read ([`GIT_BRANCH_VARIABLES`]); version 4 leaves
+/// out `submodule.<name>.active`, and `submodule.<name>.url` when it
+/// repeats the submodule's own address
+/// ([`without_repeated_submodule_addresses`]).
+pub const FINGERPRINT_FORM: u32 = 4;
 
 /// One thing the repository would run or redirect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -258,9 +340,10 @@ pub struct GitTrustScan {
     /// the main checkout's. This is set only when each such folder matches
     /// the main checkout's folder for the same submodule: every setting is
     /// one that folder has, except a `core.worktree` naming this worktree's
-    /// checkout of the submodule, and every hook is one that folder has,
-    /// byte for byte. `None` in a main checkout, or when anything else
-    /// differs.
+    /// checkout of the submodule (or, while the checked-out branch has no
+    /// such submodule, any folder inside this worktree), and every hook is
+    /// one that folder has, byte for byte. `None` in a main checkout, or
+    /// when anything else differs.
     #[serde(skip)]
     pub main_checkout_fingerprint: Option<String>,
     /// Filters a submodule defines that no config of the repository or the
@@ -725,6 +808,7 @@ impl GitRepo {
                 hooks: sub_hooks,
             });
         }
+        settings = without_repeated_submodule_addresses(settings, &shared_modules(&paths.common_dir, &scanned));
         let main_checkout_fingerprint = if untrustable.is_some() {
             None
         } else {
@@ -754,29 +838,39 @@ impl GitRepo {
     }
 
     /// Every submodule git folder: those under the common git folder's
-    /// `modules/`, nested ones included, and the git folder of every
-    /// gitlink in the index, followed through a `.git` file, and through
-    /// each submodule's own index for nested ones. A gitlink whose checkout
+    /// `modules/` and, in a linked worktree, under the worktree's own,
+    /// nested ones included, whether or not the index names them; and the
+    /// git folder of every gitlink in the index, followed through a `.git`
+    /// file, and through each submodule's own index for nested ones. A gitlink whose checkout
     /// has no `.git` is not checked out, so git runs nothing there. Any
     /// git folder that cannot be found or read, or that lies outside the
     /// repository's git folder and work tree, and any cap that is reached,
     /// sets [`SubmoduleFind::problem`]: the scan is then not one to trust.
     fn submodule_git_dirs(&self, paths: &WritePaths) -> Result<SubmoduleFind, String> {
         let mut find = SubmoduleFind::default();
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen: std::collections::BTreeMap<PathBuf, usize> = Default::default();
         let roots: Vec<PathBuf> = [&paths.common_dir, &paths.top]
             .iter()
             .filter_map(|p| std::fs::canonicalize(p).ok())
             .collect();
-        if collect_module_dirs(&paths.common_dir.join("modules"), "", 0, &mut find.dirs) {
-            find.fail(format!(
-                "This repository's submodules go deeper than {MAX_SUBMODULE_DEPTH} levels or number more than \
-                 {MAX_SUBMODULES}, more than Automatic checks"
-            ));
+        collect_module_dirs(&paths.common_dir.join("modules"), "", 0, &mut find);
+        // A linked worktree keeps the folders of its own submodules here. A
+        // switch to a branch without the submodule leaves both this folder
+        // and the checkout, and a switch back uses them again.
+        let same = |a: &Path, b: &Path| matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b);
+        if !same(&paths.git_dir, &paths.common_dir) {
+            collect_module_dirs(&paths.git_dir.join("modules"), "", 0, &mut find);
         }
-        for dir in &find.dirs {
-            if let Ok(canonical) = std::fs::canonicalize(&dir.git_dir) {
-                seen.insert(canonical);
+        // By canonical path, with each folder's place in `find.dirs`.
+        for dir in std::mem::take(&mut find.dirs) {
+            match std::fs::canonicalize(&dir.git_dir) {
+                Ok(canonical) => {
+                    if let std::collections::btree_map::Entry::Vacant(slot) = seen.entry(canonical) {
+                        slot.insert(find.dirs.len());
+                        find.dirs.push(dir);
+                    }
+                }
+                Err(e) => find.fail(format!("Automatic could not read {}: {e}", dir.git_dir.display())),
             }
         }
         // Gitlinks, from the repository's index, then each submodule's.
@@ -835,12 +929,15 @@ impl GitRepo {
                     ));
                     continue;
                 }
-                if seen.insert(resolved.clone()) {
+                let index = *seen.entry(resolved.clone()).or_insert(find.dirs.len());
+                if index == find.dirs.len() {
                     find.dirs.push(SubmoduleDir {
                         label: label.clone(),
                         git_dir: resolved.clone(),
+                        checkout: None,
                     });
                 }
+                find.dirs[index].checkout.get_or_insert_with(|| checkout.clone());
                 queue.push((checkout, Some(resolved), label, depth + 1));
             }
             if find.dirs.len() > MAX_SUBMODULES || find.gitlinks > MAX_SUBMODULES * 4 {
@@ -912,12 +1009,29 @@ impl GitRepo {
                 sub.git_dir.display()
             ));
         };
+        // git then takes hooks from the folder it names, which the scan does
+        // not list. git writes one only for a linked worktree.
+        match std::fs::symlink_metadata(sub.git_dir.join("commondir")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => {
+                return refuse(format!(
+                    "The git folder of the submodule {} has a commondir file, which makes git use another folder's hooks",
+                    sub.label
+                ))
+            }
+        }
         let git_dir_arg = format!("--git-dir={git_dir}");
+        // git enters the folder `core.worktree` names before it reads config,
+        // and fails when that is gone, as after `git submodule deinit` or a
+        // switch to a branch without the submodule. Any folder that exists
+        // will do: the settings read are the same.
+        let work_tree_arg = format!("--work-tree={git_dir}");
         // Includes are refused below, so reading without them is complete.
         let read = |pattern: &str| -> Result<Vec<ScopedSetting>, String> {
             let out = self.output_allowing(
                 &[
                     &git_dir_arg,
+                    &work_tree_arg,
                     "config",
                     "--show-scope",
                     "--no-includes",
@@ -978,8 +1092,13 @@ type SubmoduleScan = (Vec<ScopedSetting>, Vec<HookFile>, Option<String>);
 /// A submodule's git folder, and how it is named to the user.
 #[derive(Debug, Clone)]
 struct SubmoduleDir {
+    /// Its name for a folder found under a `modules/` folder, or its path
+    /// from the top of the repository for one only the index led to.
     label: String,
     git_dir: PathBuf,
+    /// Where the index has it checked out. `None` when the checked-out
+    /// branch has no such submodule, or it is not checked out.
+    checkout: Option<PathBuf>,
 }
 
 /// What [`GitRepo::submodule_git_dirs`] found.
@@ -1005,6 +1124,30 @@ struct ScannedSubmodule {
     dir: SubmoduleDir,
     settings: Vec<ScopedSetting>,
     hooks: Vec<HookFile>,
+}
+
+/// The settings of each scanned submodule folder under `common_dir`'s
+/// `modules/`, by submodule name: git keeps the submodule `<name>` at
+/// `modules/<name>`, wherever it is checked out. A worktree's own submodule
+/// folders are left out, so the main checkout and its worktrees get the
+/// same answer.
+fn shared_modules<'a>(
+    common_dir: &Path,
+    submodules: &'a [ScannedSubmodule],
+) -> std::collections::BTreeMap<String, &'a [ScopedSetting]> {
+    // A folder that cannot be resolved matches nothing, so its address
+    // stays in the fingerprint.
+    let Ok(root) = std::fs::canonicalize(common_dir.join("modules")) else {
+        return Default::default();
+    };
+    submodules
+        .iter()
+        .filter_map(|sub| {
+            let dir = std::fs::canonicalize(&sub.dir.git_dir).ok()?;
+            let parts: Option<Vec<&str>> = dir.strip_prefix(&root).ok()?.iter().map(|part| part.to_str()).collect();
+            Some((parts?.join("/"), sub.settings.as_slice()))
+        })
+        .collect()
 }
 
 /// [`GitTrustScan::main_checkout_fingerprint`] for a scan at `paths`.
@@ -1057,17 +1200,16 @@ fn main_checkout_fingerprint(
                 return None;
             }
         }
-        // Its work tree must be this worktree's checkout of the submodule,
-        // where the scan found its gitlink.
-        let [value] = worktree_values.as_slice() else {
-            return None;
+        // Its work tree must be this worktree's checkout of the submodule.
+        // When the index has none, it must be a folder in this worktree, or
+        // unset, as `git switch --recurse-submodules` leaves it.
+        let ours = match (worktree_values.as_slice(), &sub.dir.checkout) {
+            ([value], Some(checkout)) => canonical(&sub.dir.git_dir.join(value))? == canonical(checkout)?,
+            ([value], None) => names_a_folder_inside(&canonical(&sub.dir.git_dir)?, value, &canonical(&paths.top)?),
+            ([], None) => true,
+            _ => false,
         };
-        let checkout = sub
-            .dir
-            .label
-            .split('/')
-            .fold(paths.top.clone(), |acc, part| acc.join(part));
-        if canonical(&sub.dir.git_dir.join(value))? != canonical(&checkout)? {
+        if !ours {
             return None;
         }
         if !sub
@@ -1149,31 +1291,41 @@ pub(crate) fn parse_git_file(text: &str) -> Option<&str> {
     (!path.is_empty() && !path.contains(['\n', '\r', '\0'])).then_some(path)
 }
 
-/// The git folders under `modules`, a `modules/` folder of git: each child
-/// with a `HEAD` is one, and may hold a `modules/` of its own. `prefix`
-/// names the parents for the label. Returns true when a cap stopped the
-/// walk with folders left unread.
-fn collect_module_dirs(
-    modules: &Path,
-    prefix: &str,
-    depth: usize,
-    found: &mut Vec<SubmoduleDir>,
-) -> bool {
-    let Ok(entries) = std::fs::read_dir(modules) else {
-        return false;
+/// Add the git folders under `modules`, a `modules/` folder of git, to
+/// `find`: each child with a `HEAD` is one, and may hold a `modules/` of its
+/// own. `prefix` names the parents for the label. Fails closed, through
+/// [`SubmoduleFind::fail`]: a folder that cannot be listed, a `HEAD` that is
+/// not a file Automatic can read (git accepts one that is a dangling
+/// symlink), and a cap that stops the walk. A missing `modules` holds none.
+fn collect_module_dirs(modules: &Path, prefix: &str, depth: usize, find: &mut SubmoduleFind) {
+    let entries = match std::fs::read_dir(modules).and_then(|entries| entries.collect::<Result<Vec<_>, _>>()) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            find.fail(format!("Automatic could not list the submodule folder {}: {e}", modules.display()));
+            return;
+        }
     };
-    let mut dirs: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_dir())
-        .collect();
-    if dirs.is_empty() {
-        return false;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for path in entries.into_iter().map(|e| e.path()) {
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_dir() => dirs.push(path),
+            // A plain file, such as `.DS_Store`, is no submodule.
+            Ok(_) => {}
+            Err(e) => find.fail(format!("Automatic could not read {}: {e}", path.display())),
+        }
     }
-    if depth >= MAX_SUBMODULE_DEPTH || found.len() > MAX_SUBMODULES {
-        return true;
+    if dirs.is_empty() {
+        return;
+    }
+    if depth >= MAX_SUBMODULE_DEPTH || find.dirs.len() > MAX_SUBMODULES {
+        find.fail(format!(
+            "This repository's submodules go deeper than {MAX_SUBMODULE_DEPTH} levels or number more than \
+             {MAX_SUBMODULES}, more than Automatic checks"
+        ));
+        return;
     }
     dirs.sort();
-    let mut capped = false;
     for dir in dirs {
         let name = dir
             .file_name()
@@ -1184,18 +1336,63 @@ fn collect_module_dirs(
         } else {
             format!("{prefix}/{name}")
         };
-        if dir.join("HEAD").is_file() {
-            found.push(SubmoduleDir {
-                label: label.clone(),
-                git_dir: dir.clone(),
-            });
-            capped |= collect_module_dirs(&dir.join("modules"), &label, depth + 1, found);
-        } else {
+        match has_head(&dir) {
+            Ok(true) => {
+                find.dirs.push(SubmoduleDir {
+                    label: label.clone(),
+                    git_dir: dir.clone(),
+                    checkout: None,
+                });
+                collect_module_dirs(&dir.join("modules"), &label, depth + 1, find);
+            }
             // A submodule named `a/b` keeps its folder at `modules/a/b`.
-            capped |= collect_module_dirs(&dir, &label, depth + 1, found);
+            Ok(false) => collect_module_dirs(&dir, &label, depth + 1, find),
+            Err(e) => find.fail(format!("Automatic could not read {}: {e}", dir.join("HEAD").display())),
         }
     }
-    capped || found.len() > MAX_SUBMODULES
+}
+
+/// Whether the folder `dir` holds a `HEAD`, which makes it a git folder. An
+/// error when it holds one that is not a file Automatic can read. A real
+/// folder called `HEAD` does not count, as in git: where the file system
+/// ignores case, it is the submodule `a/head` in `modules/a`.
+fn has_head(dir: &Path) -> std::io::Result<bool> {
+    let head = dir.join("HEAD");
+    match std::fs::symlink_metadata(&head) {
+        Ok(meta) if meta.is_dir() => return Ok(false),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    if !std::fs::metadata(&head)?.is_file() {
+        return Err(std::io::Error::other("it is not a file"));
+    }
+    std::fs::File::open(&head).map(|_| true)
+}
+
+/// Whether `value`, the `core.worktree` of the submodule git folder
+/// `git_dir`, names a folder inside `top`, which need not exist. Both are
+/// canonical. Each symlink is followed before the next part, so a `..`
+/// after one leaves the folder it points to, as in the file system. One
+/// that cannot be followed is refused.
+fn names_a_folder_inside(git_dir: &Path, value: &str, top: &Path) -> bool {
+    let mut path = PathBuf::new();
+    for part in git_dir.join(value).components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                path.pop();
+            }
+            other => path.push(other),
+        }
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_symlink()) {
+            match std::fs::canonicalize(&path) {
+                Ok(real) => path = real,
+                Err(_) => return false,
+            }
+        }
+    }
+    path != top && path.starts_with(top)
 }
 
 /// The driver name in a `filter.<name>.<variable>` key.
@@ -1337,6 +1534,99 @@ mod tests {
             &[],
         );
         assert_eq!(items[0].name, "url.https://me:tok@host/.insteadof");
+    }
+
+    #[test]
+    fn a_submodules_on_off_setting_needs_no_trust() {
+        let none = Default::default();
+        for value in ["true", "false"] {
+            assert!(needs_no_trust("submodule.a.b.active", value, &none), "{value}");
+        }
+        for (key, value) in [
+            ("submodule.lib.active", ""),
+            ("submodule.lib.active", "!touch /tmp/x"),
+            ("submodule.active", "true"),
+            ("submodule.lib.update", "!touch /tmp/x"),
+            ("submodule.lib.url", "https://example.com/lib"),
+            ("submodule.recurse", "true"),
+        ] {
+            assert!(!needs_no_trust(key, value, &none), "{key}={value}");
+        }
+    }
+
+    #[test]
+    fn only_a_submodule_address_that_repeats_its_git_folders_is_left_out() {
+        let remote = |name: &str, url: &str| setting("submodule x", &format!("remote.{name}.url"), url);
+        let same = [remote("origin", "https://h/a")];
+        let two = [remote("origin", "https://h/a"), remote("origin", "https://h/b")];
+        let fork = [remote("origin", "https://h/a"), remote("fork", "https://h/b")];
+        let renamed = [remote("upstream", "https://h/a"), setting("submodule x", "remote.upstream.pushurl", "https://h/p")];
+        let unclear = [remote("upstream", "https://h/a"), remote("fork", "https://h/b")];
+        let modules: std::collections::BTreeMap<String, &[ScopedSetting]> = [
+            ("a.b/c".to_string(), &same[..]),
+            ("two".to_string(), &two[..]),
+            ("fork".to_string(), &fork[..]),
+            ("renamed".to_string(), &renamed[..]),
+            ("unclear".to_string(), &unclear[..]),
+            ("none".to_string(), &[]),
+        ]
+        .into();
+        let url = |name: &str, value: &str| setting("local", &format!("submodule.{name}.url"), value);
+        let repeated = vec![url("a.b/c", "https://h/a"), url("renamed", "https://h/a"), url("fork", "https://h/a")];
+        assert!(without_repeated_submodule_addresses(repeated, &modules).is_empty());
+        let kept = vec![
+            url("a.b/c", "https://h/b"),
+            url("two", "https://h/a"),
+            url("fork", "https://h/b"),
+            url("unclear", "https://h/a"),
+            url("none", "https://h/a"),
+            url("uncloned", "https://h/a"),
+            setting("local", "submodule.a.b/c.update", "https://h/a"),
+            setting("local", "remote.origin.url", "https://h/a"),
+        ];
+        assert_eq!(without_repeated_submodule_addresses(kept.clone(), &modules), kept);
+        // git uses the last of two addresses, so neither is left out.
+        for second in [
+            setting("local", "submodule.a.b/c.url", "https://h/a"),
+            setting("worktree", "submodule.a.b/c.url", "https://h/a"),
+        ] {
+            let both = vec![url("a.b/c", "https://h/b"), second];
+            assert_eq!(without_repeated_submodule_addresses(both.clone(), &modules), both);
+        }
+    }
+
+    #[test]
+    fn a_folder_called_head_is_no_git_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        // `modules/libs/head`, as a file system that ignores case shows it.
+        let module = dir.path().join("libs").join("HEAD");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let mut find = SubmoduleFind::default();
+        collect_module_dirs(dir.path(), "", 0, &mut find);
+        assert_eq!(find.problem, None);
+        let labels: Vec<&str> = find.dirs.iter().map(|d| d.label.as_str()).collect();
+        assert_eq!(labels, ["libs/HEAD"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_work_tree_path_is_followed_as_the_file_system_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let (git_dir, top, outside) = (base.join("g"), base.join("top"), base.join("outside").join("deep"));
+        for folder in [&git_dir, &top.join("lib"), &outside] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, top.join("link")).unwrap();
+        std::os::unix::fs::symlink(top.join("lib"), top.join("inner")).unwrap();
+        std::os::unix::fs::symlink("nowhere", top.join("dangling")).unwrap();
+        for inside in ["../top/lib", "../top/gone", "../top/gone/deeper", "../top/inner", "../top/lib/../gone"] {
+            assert!(names_a_folder_inside(&git_dir, inside, &top), "{inside}");
+        }
+        for bad in ["../top", "../outside", "../top/link", "../top/link/../evil", "../top/link/new", "../top/dangling", "../top-2"] {
+            assert!(!names_a_folder_inside(&git_dir, bad, &top), "{bad}");
+        }
     }
 
     #[test]

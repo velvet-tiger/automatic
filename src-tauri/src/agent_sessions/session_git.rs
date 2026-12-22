@@ -97,6 +97,17 @@ impl GitCheckout {
             }
         }
     }
+
+    /// Whether this checkout needs git trust again because Automatic's
+    /// check changed, for one [`GitCheckout::git_trusted`] refused. A
+    /// session worktree with no record of its own relied on the project
+    /// folder's, so that record answers for it.
+    pub fn check_changed(&self, store: &TrustStore) -> Result<bool, String> {
+        match self {
+            Self::SessionWorktree { worktree, project } if !store.git_recorded(worktree)? => store.git_record_outdated(project),
+            _ => store.git_record_outdated(self.dir()),
+        }
+    }
 }
 
 /// The checkout a saved session's direct git actions use, for a command
@@ -566,6 +577,187 @@ mod tests {
         git(&f.project.join("lib"), &["config", "branch.main.vscode-merge-base", "origin/main"]);
         trust(&f.store, &f.project);
         f
+    }
+
+    /// Whether the project folder and the session worktree both keep the
+    /// project folder's git trust, as they are now.
+    fn both_trusted(f: &Fixture) -> (bool, bool) {
+        let project = f.store.is_git_trusted(&f.project, &fingerprint(&f.project)).unwrap();
+        let scan = open(&f.worktree).trust_scan().unwrap();
+        (project, session_worktree(f).git_trusted(&f.store, &scan).unwrap())
+    }
+
+    /// Turn the submodule at `path` off and on again in the worktree, as
+    /// an agent's clean-up and set-up do, and check trust after each.
+    fn assert_trust_survives_submodule_commands(f: &Fixture, path: &str) {
+        let listed = |dir: &Path| git(dir, &["config", "--local", "--list"]).contains("submodule.");
+        assert!(listed(&f.project));
+        assert_eq!(both_trusted(f), (true, true), "before");
+        git(&f.worktree, &["submodule", "deinit", "-q", "-f", path]);
+        assert!(!listed(&f.project), "deinit in a worktree changes the shared config");
+        assert_eq!(both_trusted(f), (true, true), "after deinit");
+        git(&f.worktree, &["-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q", path]);
+        assert!(listed(&f.project));
+        assert_eq!(both_trusted(f), (true, true), "after update --init");
+    }
+
+    #[test]
+    fn turning_a_submodule_off_and_on_in_a_worktree_keeps_the_project_folders_trust() {
+        if !git_available() {
+            return;
+        }
+        assert_trust_survives_submodule_commands(&submodule_fixture(true), "lib");
+        // A developer's fork beside `origin` changes nothing.
+        let f = submodule_fixture(true);
+        git(&f.project.join("lib"), &["remote", "add", "fork", "https://example.com/fork.git"]);
+        trust(&f.store, &f.project);
+        assert_trust_survives_submodule_commands(&f, "lib");
+    }
+
+    #[test]
+    fn a_submodule_whose_name_is_not_its_path_keeps_the_project_folders_trust() {
+        if !git_available() {
+            return;
+        }
+        let f = submodule_fixture(false);
+        let source = f.project.parent().unwrap().join("lib-source");
+        git(
+            &f.project,
+            &["-c", "protocol.file.allow=always", "submodule", "add", "-q", "--name", "group/named.lib", source.to_str().unwrap(), "vendor"],
+        );
+        git(&f.project, &["commit", "-q", "--no-verify", "-m", "add vendor"]);
+        git(&f.worktree, &["merge", "-q", "--ff-only", "main"]);
+        git(&f.project, &["config", "--remove-section", "submodule.lib"]);
+        git(&f.worktree, &["-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q", "vendor"]);
+        trust(&f.store, &f.project);
+        assert_trust_survives_submodule_commands(&f, "vendor");
+        assert_trust_survives_switching_away(&f, "vendor", "main~2");
+    }
+
+    #[test]
+    fn a_submodule_setting_that_could_run_or_fetch_something_new_still_needs_trust() {
+        if !git_available() {
+            return;
+        }
+        let f = submodule_fixture(true);
+        let url = git(&f.project, &["config", "submodule.lib.url"]);
+        for (key, value) in [
+            ("submodule.lib.url", "https://example.com/other.git"),
+            ("submodule.lib.update", "!touch /tmp/x"),
+            // No git folder for it yet, so git would clone from here.
+            ("submodule.new.url", url.as_str()),
+        ] {
+            git(&f.worktree, &["config", "--local", key, value]);
+            assert_eq!(both_trusted(&f), (false, false), "{key}");
+            git(&f.worktree, &["config", "--local", "--unset", key]);
+            assert_eq!(both_trusted(&f), (true, true), "{key} removed");
+        }
+        // The submodule's own address is still checked, even when both
+        // change together.
+        let module = f.project.join(".git/modules/lib/config");
+        git(&f.project, &["config", "--local", "submodule.lib.url", "https://example.com/other.git"]);
+        git(&f.project, &["config", "--file", module.to_str().unwrap(), "remote.origin.url", "https://example.com/other.git"]);
+        assert_eq!(both_trusted(&f), (false, false));
+    }
+
+    /// Move the worktree to a new branch at `without`, a commit that has no
+    /// submodule at `path`, and back, and check trust at each step.
+    fn assert_trust_survives_switching_away(f: &Fixture, path: &str, without: &str) {
+        let has_gitlink = || git(&f.worktree, &["ls-files", "-s"]).contains("160000");
+        assert_eq!(both_trusted(f), (true, true), "before");
+        git(&f.worktree, &["switch", "-q", "-c", "plain", without]);
+        assert!(!has_gitlink());
+        assert!(f.worktree.join(path).join(".git").exists(), "git leaves the checkout");
+        assert_eq!(both_trusted(f), (true, true), "checkout left");
+        std::fs::remove_dir_all(f.worktree.join(path)).unwrap();
+        assert_eq!(both_trusted(f), (true, true), "checkout gone");
+        git(&f.worktree, &["switch", "-q", "session/one"]);
+        assert!(has_gitlink());
+        assert_eq!(both_trusted(f), (true, true), "back, not checked out");
+        git(&f.worktree, &["-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q", path]);
+        // This switch also unsets the submodule folder's core.worktree.
+        git(&f.worktree, &["switch", "-q", "--recurse-submodules", "plain"]);
+        assert!(!f.worktree.join(path).exists());
+        assert_eq!(both_trusted(f), (true, true), "removed by git");
+    }
+
+    #[test]
+    fn a_branch_without_the_submodule_keeps_the_project_folders_trust() {
+        if !git_available() {
+            return;
+        }
+        assert_trust_survives_switching_away(&submodule_fixture(true), "lib", "main~1");
+    }
+
+    #[test]
+    fn a_leftover_submodule_folder_that_differs_still_needs_the_worktrees_own_trust() {
+        if !git_available() {
+            return;
+        }
+        let f = submodule_fixture(true);
+        let dir = worktree_submodule_git_dir(&f);
+        let config = dir.join("config");
+        let config = config.to_str().unwrap();
+        git(&f.worktree, &["switch", "-q", "-c", "plain", "main~1"]);
+        assert_eq!(both_trusted(&f), (true, true));
+        let work_tree = git(&f.project, &["config", "--file", config, "core.worktree"]);
+        let elsewhere = f.project.parent().unwrap().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let mut refused = vec![elsewhere.to_str().unwrap().to_string(), format!("{work_tree}/../.."), f.worktree.to_str().unwrap().to_string()];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&elsewhere, f.worktree.join("link")).unwrap();
+            for inside in ["link", "link/not-there"] {
+                refused.push(f.worktree.join(inside).to_str().unwrap().to_string());
+            }
+        }
+        for value in &refused {
+            git(&f.project, &["config", "--file", config, "core.worktree", value]);
+            assert_eq!(both_trusted(&f), (true, false), "{value}");
+        }
+        git(&f.project, &["config", "--file", config, "core.worktree", &work_tree]);
+        assert_eq!(both_trusted(&f), (true, true));
+        // A setting or a hook the project's copy lacks.
+        git(&f.project, &["config", "--file", config, "core.fsmonitor", "/tmp/x"]);
+        assert_eq!(both_trusted(&f), (true, false));
+        git(&f.project, &["config", "--file", config, "--unset", "core.fsmonitor"]);
+        std::fs::create_dir_all(dir.join("hooks")).unwrap();
+        std::fs::write(dir.join("hooks").join("post-checkout"), "#!/bin/sh\n").unwrap();
+        assert_eq!(both_trusted(&f), (true, false));
+    }
+
+    /// Rewrite `dir`'s git trust record as one of fingerprint form `form`.
+    fn set_record_form(store: &TrustStore, file: &Path, dir: &Path, form: u32) {
+        assert!(store.git_recorded(dir).unwrap());
+        let mut saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        saved["git"][dir.to_str().unwrap()]["form"] = form.into();
+        std::fs::write(file, saved.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_session_worktree_says_the_check_changed_when_the_trust_it_relied_on_is_of_an_older_form() {
+        if !git_available() {
+            return;
+        }
+        let f = fixture();
+        let file = f.project.parent().unwrap().join("trusted-folders.json");
+        let checkout = session_worktree(&f);
+        let project = GitCheckout::Own(f.project.clone());
+        assert!(!checkout.check_changed(&f.store).unwrap(), "nothing was ever trusted");
+        trust(&f.store, &f.project);
+        assert!(!checkout.check_changed(&f.store).unwrap());
+        set_record_form(&f.store, &file, &f.project, 3);
+        assert_eq!(both_trusted(&f), (false, false));
+        assert!(project.check_changed(&f.store).unwrap());
+        assert!(checkout.check_changed(&f.store).unwrap());
+        let scan = open(&f.project).trust_scan().unwrap();
+        assert_eq!(main_checkout_trust(&f.store, &f.project, &scan).unwrap(), MainCheckoutTrust::CheckChanged);
+        // A record of its own answers for the worktree.
+        trust(&f.store, &f.worktree);
+        assert!(!checkout.check_changed(&f.store).unwrap());
+        set_record_form(&f.store, &file, &f.worktree, 3);
+        trust(&f.store, &f.project);
+        assert!(checkout.check_changed(&f.store).unwrap());
     }
 
     /// The git folder of the worktree's own copy of the submodule.

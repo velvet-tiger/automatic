@@ -9,7 +9,8 @@
 //! so nothing is lost.
 
 use super::undo::Recorded;
-use super::{args, Kind, WriteRepo};
+use super::{args, printed_nothing, Kind, WriteRepo};
+use crate::core::git_ops::operation::ConflictFile;
 use crate::core::git_ops::stash::parse_stashes;
 use crate::core::git_ops::validate::{check_hash, check_stash_message};
 use crate::core::git_ops::GitRepo;
@@ -93,6 +94,21 @@ fn added<'a>(before: &[StashSlot], after: &'a [StashSlot]) -> Vec<&'a StashSlot>
         .collect()
 }
 
+/// Conflicting files a message names before it only counts the rest.
+const NAMED_CONFLICTS: usize = 10;
+
+/// What to tell the user when applying a stash left conflicts in `files`.
+fn conflict_message(files: &[ConflictFile]) -> String {
+    let mut lines: Vec<String> = files.iter().take(NAMED_CONFLICTS).map(|f| f.path.clone()).collect();
+    if files.len() > NAMED_CONFLICTS {
+        lines.push(format!("and {} more", files.len() - NAMED_CONFLICTS));
+    }
+    format!(
+        "The stash was applied with conflicts in:\n{}\n\nResolve them in the Changes tab. The stash is still in the Stashes tab.",
+        lines.join("\n")
+    )
+}
+
 impl WriteRepo<'_> {
     /// Stash the working tree's changes, with `message` when given, and
     /// untracked files when `include_untracked`. Returns the new stash's
@@ -141,10 +157,35 @@ impl WriteRepo<'_> {
     }
 
     /// Apply the stash with commit `hash` to the working tree and keep it.
+    ///
+    /// `--quiet` leaves out the status git prints at the end, which would
+    /// run git inside a submodule the stash brings back before the trust
+    /// scan could see it (as for [`Self::switch_branch`]). It also leaves
+    /// out git's report of conflicts, so this names the files instead.
     pub fn stash_apply(&self, hash: &str) -> Result<(), String> {
         let slot = self.repo.find_stash(hash)?;
-        let a = args(["stash", "apply", "--end-of-options", &slot.hash]);
-        self.run(&a, "stash apply", Kind::Tree).map(|_| ())
+        let (before, _) = self.repo.conflict_files()?;
+        let a = args(["stash", "apply", "--quiet", "--end-of-options", &slot.hash]);
+        let Err(error) = self.run(&a, "stash apply", Kind::Tree) else {
+            return Ok(());
+        };
+        if !before.is_empty() {
+            return Err(error);
+        }
+        match self.repo.conflict_files() {
+            Ok((files, _)) if !files.is_empty() => {
+                let conflicts = conflict_message(&files);
+                // git may also say what else went wrong, such as an untracked
+                // file it left in the stash because one is in its place.
+                if error == printed_nothing("stash apply") {
+                    Err(conflicts)
+                } else {
+                    Err(format!("{conflicts}\n\n{error}"))
+                }
+            }
+            // The first error says more than a failure to list conflicts.
+            _ => Err(error),
+        }
     }
 
     /// Apply the stash with commit `hash`, then drop it. When the apply

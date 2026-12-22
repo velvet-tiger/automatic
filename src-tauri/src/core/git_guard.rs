@@ -472,6 +472,10 @@ pub(crate) fn check_git_merges(
 ///   fetches a missing object (`GIT_NO_LAZY_FETCH=1`). Otherwise a
 ///   checkout in a partial clone would run whatever `remote.*.url` names,
 ///   such as an `ext::` command;
+/// - never checks out or updates a submodule along with the repository
+///   (`submodule.recurse=false`), whatever the user or the repository set.
+///   Doing so would run the filters of a submodule that is not checked out
+///   yet;
 /// - opens no console window on Windows.
 ///
 /// `extra` are `GIT_CONFIG_*` entries set on top, which beat the
@@ -487,6 +491,7 @@ pub(crate) fn trusted_write_command(git: &GitInstall, dir: &Path, extra: &[(Stri
         .arg("--no-pager")
         .args(["-c", "core.editor=false"])
         .args(["-c", "sequence.editor=false"])
+        .args(["-c", "submodule.recurse=false"])
         .args(["-c", "protocol.allow=never"])
         .arg("-C")
         .arg(git_dir_arg(dir));
@@ -510,6 +515,7 @@ pub(crate) const NETWORK_PROTOCOLS: &str = "https:http:ssh:git:file";
 /// - only [`NETWORK_PROTOCOLS`] may be used, whatever the config says;
 /// - a partial clone may fetch the objects it lacks, from the same
 ///   remotes, under the same limit;
+/// - submodules stay as they are here too (`submodule.recurse=false`);
 /// - git never asks on a terminal (`GIT_TERMINAL_PROMPT=0`), and no askpass
 ///   program the app inherited runs: `GIT_ASKPASS` and `SSH_ASKPASS` are
 ///   removed. The caller also runs git with no controlling terminal, so
@@ -529,6 +535,7 @@ pub(crate) fn trusted_network_command(git: &GitInstall, dir: &Path, extra: &[(St
         .arg("--no-pager")
         .args(["-c", "core.editor=false"])
         .args(["-c", "sequence.editor=false"])
+        .args(["-c", "submodule.recurse=false"])
         .arg("-C")
         .arg(git_dir_arg(dir));
     set_config_entries(&mut command, extra);
@@ -1539,7 +1546,7 @@ mod tests {
         let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(
             args,
-            ["--no-pager", "-c", "core.editor=false", "-c", "sequence.editor=false", "-C", "/repo"]
+            ["--no-pager", "-c", "core.editor=false", "-c", "sequence.editor=false", "-c", "submodule.recurse=false", "-C", "/repo"]
         );
         let quiet = trusted_network_command_without_hooks(git, Path::new("/repo"), &RepoConfig::default(), &[]).unwrap();
         assert!(quiet.get_envs().any(|(k, v)| k == "GIT_CONFIG_KEY_0" && v == Some(OsStr::new("core.hooksPath"))));
@@ -1578,6 +1585,8 @@ mod tests {
                 "core.editor=false",
                 "-c",
                 "sequence.editor=false",
+                "-c",
+                "submodule.recurse=false",
                 "-c",
                 "protocol.allow=never",
                 "-C",
