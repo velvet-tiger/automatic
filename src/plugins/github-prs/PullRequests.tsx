@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Circle, FolderGit2, GitPullRequest, Loader2, RefreshCw, XCircle } from "lucide-react";
 import { FooterSelect } from "../../components/FooterSelect";
 import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
-import { isArchivedSession, mostUrgentState, sessionState, type SessionSummary } from "../../lib/agentSessions";
+import { isArchivedSession, isSetAside, mostUrgentState, sessionState, type SessionSummary } from "../../lib/agentSessions";
 import SessionDot from "../../pages/utilities/agent-sessions/SessionDot";
 import { useSessionList } from "../../pages/utilities/agent-sessions/useSessionList";
 import {
@@ -432,7 +432,7 @@ function ChecksIcon({ state }: { state: ChecksState | null }) {
  * One pull request in the list. `reviews` are its agent review sessions:
  * when there are any, an "Agent review" tag shows, with the dot of the most
  * urgent running one. `author` is the session that opened it, if any: a
- * "Opened by session" tag shows, with its dot while it is not archived or on hold.
+ * "Opened by session" tag shows, with its dot while it is not archived, paused or on hold.
  */
 function PullRow({
   pull,
@@ -448,9 +448,9 @@ function PullRow({
   author: SessionSummary | null;
 }) {
   const decision = pull.reviewDecision ? DECISION_LABEL[pull.reviewDecision] : null;
-  const reviewState = mostUrgentState(reviews.filter((s) => s.onHold !== true).map(sessionState));
+  const reviewState = mostUrgentState(reviews.filter((s) => !isSetAside(s)).map(sessionState));
   const authorState =
-    author && author.onHold !== true && !isArchivedSession(author) ? mostUrgentState([sessionState(author)]) : null;
+    author && !isSetAside(author) && !isArchivedSession(author) ? mostUrgentState([sessionState(author)]) : null;
   return (
     <li>
       <button

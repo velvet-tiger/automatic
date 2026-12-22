@@ -18,6 +18,7 @@ use super::events::{Answers, AttachedFile, PromptOrigin, SessionEvent};
 use super::jsonl::{json_line, write_line, JsonLineReader, Line};
 use super::mode::PermissionMode;
 use super::next_step::NextStepState;
+use super::pause::{while_paused, WhilePaused, PAUSED_TEXT};
 use super::retry::{RetryTimer, CARRY_ON, RETRY_DELAYS};
 
 /// What a protocol wants done after handling an input: events for the GUI
@@ -93,8 +94,15 @@ pub enum SessionCommand {
     },
     Cancel,
     RespondPermission { request_id: String, option_id: String },
-    /// `answers` is `None` when the user skipped the question.
-    AnswerQuestion { request_id: String, answers: Option<Answers> },
+    /// `answers` is `None` when the user skipped the question. `origin` and
+    /// `reply` are as for [`SessionCommand::Prompt`]: an answer that goes in
+    /// as a message is recorded with that origin.
+    AnswerQuestion {
+        request_id: String,
+        answers: Option<Answers>,
+        reply: Option<PromptReply>,
+        origin: Option<PromptOrigin>,
+    },
     /// A message sent with `context` ahead of it, such as the conversation
     /// so far after a switch of agent. The agent gets both; the transcript
     /// records `text` only.
@@ -103,6 +111,8 @@ pub enum SessionCommand {
         context: String,
         attachments: Vec<Attachment>,
         reply: Option<PromptReply>,
+        /// Who sent it, when it was not the user.
+        origin: Option<PromptOrigin>,
     },
     SetMode(PermissionMode),
     SetChoice(ModelChoice),
@@ -168,6 +178,46 @@ fn finish_prompt(
     }
 }
 
+/// What is left of a command that reached a paused session.
+enum Unsettled {
+    /// The session handles it as usual.
+    Command(Option<SessionCommand>),
+    /// It was answered already, and leaves only this step.
+    Step(Step),
+}
+
+/// Answer a message a paused session does not send: a second pause counts
+/// as sent, and one from an orchestrator or the engine is refused, as is an
+/// orchestrator's answer to a question. Any
+/// other command comes back as it was.
+fn settle_while_paused(command: Option<SessionCommand>) -> Unsettled {
+    let verdict = match &command {
+        Some(
+            SessionCommand::Prompt { origin, .. }
+            | SessionCommand::PromptWithContext { origin, .. }
+            | SessionCommand::AnswerQuestion { origin, .. },
+        ) => while_paused(origin.as_ref()),
+        _ => WhilePaused::Send,
+    };
+    let (attachments, reply) = match command {
+        Some(
+            SessionCommand::Prompt { attachments, reply, .. } | SessionCommand::PromptWithContext { attachments, reply, .. },
+        ) if verdict != WhilePaused::Send => (attachments, reply),
+        Some(SessionCommand::AnswerQuestion { reply, .. }) if verdict != WhilePaused::Send => (Vec::new(), reply),
+        command => return Unsettled::Command(command),
+    };
+    attachments::remove_copies(&attachments);
+    if verdict == WhilePaused::Refuse {
+        let step = refuse(PAUSED_TEXT.into(), reply);
+        return Unsettled::Step(step.unwrap_or_else(|message| Step::event(SessionEvent::Error { message })));
+    }
+    if let Some(reply) = reply {
+        // The caller may have stopped waiting; the session is paused anyway.
+        let _ = reply.send(Ok(()));
+    }
+    Unsettled::Step(Step::default())
+}
+
 /// Tell the caller of a taken message how it went, after its step was
 /// applied. The reply waits until then because the step's events set the
 /// session's activity: a caller that reads the activity once it hears
@@ -181,6 +231,19 @@ fn confirm_prompt(reply: Option<PromptReply>, applied: &Result<(), SessionEnd>) 
     };
     // The caller may have stopped waiting; the message is sent anyway.
     let _ = reply.send(outcome);
+}
+
+/// Finish an answer the protocol took or refused, as [`finish_compact`]
+/// does. A protocol that sends the answer as a message records it as the
+/// user's, so the message gets the `origin` of who answered here.
+fn finish_answer(result: Result<Step, String>, reply: Option<PromptReply>, origin: Option<PromptOrigin>) -> Result<Step, String> {
+    let mut step = finish_compact(result, reply)?;
+    for event in &mut step.events {
+        if let SessionEvent::UserPrompt { origin: recorded, .. } = event {
+            recorded.clone_from(&origin);
+        }
+    }
+    Ok(step)
 }
 
 /// Finish a compaction the protocol took or refused, as [`finish_prompt`]
@@ -238,13 +301,18 @@ pub enum SessionEnd {
 
 /// Drive `protocol` until the CLI's output ends or the GUI stops the
 /// session. `emit` receives every event in order. A turn that fails on a
-/// fault that may pass is retried on [`RETRY_DELAYS`].
+/// fault that may pass is retried on [`RETRY_DELAYS`]. `paused` says
+/// whether the session starts paused, for one that resumes. The loop owns
+/// the pause from then on: each message the agent takes sets it. A paused
+/// session is not retried, takes no second pause, and refuses messages from
+/// its orchestrator and the engine.
 pub async fn run_session<P, R, W, E>(
     protocol: P,
     output: R,
     input: W,
     commands: mpsc::Receiver<SessionCommand>,
     emit: E,
+    paused: bool,
 ) -> SessionEnd
 where
     P: AgentProtocol,
@@ -252,7 +320,7 @@ where
     W: AsyncWrite + Unpin,
     E: Fn(SessionEvent),
 {
-    run_session_with_retries(protocol, output, input, commands, emit, RETRY_DELAYS).await
+    run_session_with_retries(protocol, output, input, commands, emit, RETRY_DELAYS, paused).await
 }
 
 /// [`run_session`] with the retry waits given, so a test does not wait an
@@ -264,6 +332,7 @@ pub async fn run_session_with_retries<P, R, W, E>(
     mut commands: mpsc::Receiver<SessionCommand>,
     emit: E,
     delays: &'static [Duration],
+    paused: bool,
 ) -> SessionEnd
 where
     P: AgentProtocol,
@@ -272,7 +341,7 @@ where
     E: Fn(SessionEvent),
 {
     let mut reader = JsonLineReader::new(output);
-    let mut retries = RetryTimer::new(delays);
+    let mut retries = RetryTimer::new(delays).starting_paused(paused);
 
     // A CLI can stop reading its input for a while. Claude Code does so
     // until its startup, MCP servers included, is done, which can take
@@ -304,7 +373,11 @@ where
                 retries.fired();
                 let step = match protocol.prompt(CARRY_ON, &[]) {
                     Ok(step) => step,
-                    Err(message) => Step::event(SessionEvent::Error { message }),
+                    // The announced retry will not come, so it is taken back.
+                    Err(message) => Step {
+                        events: vec![SessionEvent::RetryCancelled, SessionEvent::Error { message }],
+                        send: Vec::new(),
+                    },
                 };
                 if let Err(end) = apply(step, &mut retries, &outbox, &emit) {
                     return end;
@@ -331,6 +404,19 @@ where
                 Err(e) => return SessionEnd::Failed(format!("could not read the agent's output: {}", e)),
             },
             command = commands.recv() => {
+                let command = if retries.paused() {
+                    match settle_while_paused(command) {
+                        Unsettled::Command(command) => command,
+                        Unsettled::Step(step) => {
+                            if let Err(end) = apply(step, &mut retries, &outbox, &emit) {
+                                return end;
+                            }
+                            continue;
+                        }
+                    }
+                } else {
+                    command
+                };
                 // A message, a compaction or a stop is the user acting. It
                 // drops a waiting retry and starts the count again.
                 if matches!(
@@ -355,9 +441,9 @@ where
                         taken = reply;
                         step
                     }
-                    Some(SessionCommand::PromptWithContext { text, context, attachments, reply }) => {
+                    Some(SessionCommand::PromptWithContext { text, context, attachments, reply, origin }) => {
                         let result = protocol.prompt(&format!("{}\n\n{}", context, text), &attachments);
-                        let (step, reply) = finish_prompt(result, text, &attachments, reply, None);
+                        let (step, reply) = finish_prompt(result, text, &attachments, reply, origin);
                         taken = reply;
                         step
                     }
@@ -365,8 +451,8 @@ where
                     Some(SessionCommand::RespondPermission { request_id, option_id }) => {
                         protocol.respond_permission(&request_id, &option_id)
                     }
-                    Some(SessionCommand::AnswerQuestion { request_id, answers }) => {
-                        protocol.answer_question(&request_id, answers)
+                    Some(SessionCommand::AnswerQuestion { request_id, answers, reply, origin }) => {
+                        finish_answer(protocol.answer_question(&request_id, answers), reply, origin)
                     }
                     Some(SessionCommand::SetMode(mode)) => Ok(protocol.set_mode(mode)),
                     Some(SessionCommand::SetChoice(choice)) => protocol.set_choice(choice),
@@ -520,6 +606,23 @@ mod tests {
         answer
     }
 
+    /// The session loop for a session that starts unpaused.
+    async fn run_session<P, R, W, E>(
+        protocol: P,
+        output: R,
+        input: W,
+        commands: mpsc::Receiver<SessionCommand>,
+        emit: E,
+    ) -> SessionEnd
+    where
+        P: AgentProtocol,
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+        E: Fn(SessionEvent),
+    {
+        super::run_session(protocol, output, input, commands, emit, false).await
+    }
+
     #[tokio::test]
     async fn drives_a_permission_round_trip_over_streams() {
         let (ours, theirs) = duplex(64 * 1024);
@@ -666,6 +769,7 @@ mod tests {
             receiver,
             move |e| seen.lock().unwrap().push(e),
             QUICK_RETRY,
+            false,
         )
         .await;
         driver.await.unwrap();
@@ -709,6 +813,7 @@ mod tests {
             receiver,
             move |e| seen.lock().unwrap().push(e),
             AN_HOUR,
+            false,
         )
         .await;
         driver.await.unwrap();
@@ -743,6 +848,7 @@ mod tests {
             receiver,
             move |e| seen.lock().unwrap().push(e),
             QUICK_RETRY,
+            false,
         )
         .await;
         driver.await.unwrap();
@@ -753,6 +859,137 @@ mod tests {
         let events = events.lock().unwrap();
         let scheduled = events.iter().filter(|e| matches!(e, SessionEvent::RetryScheduled { .. })).count();
         assert_eq!(scheduled, 1, "events: {:?}", events);
+    }
+
+    fn text_from(text: &str, origin: Option<PromptOrigin>) -> (SessionCommand, oneshot::Receiver<Result<(), String>>) {
+        let (reply, answer) = oneshot::channel();
+        let command = SessionCommand::Prompt { text: text.into(), attachments: Vec::new(), reply: Some(reply), origin };
+        (command, answer)
+    }
+
+    /// Runs `drive` against a session whose every turn fails on a dropped
+    /// connection. Returns what the CLI was sent and the events.
+    async fn failing_session<F, D>(delays: &'static [Duration], paused: bool, drive: F) -> (Vec<String>, Vec<SessionEvent>)
+    where
+        F: FnOnce(mpsc::Sender<SessionCommand>, Arc<Mutex<Vec<SessionEvent>>>) -> D,
+        D: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let (ours, theirs) = duplex(64 * 1024);
+        let cli = tokio::spawn(fake_claude_failing(theirs, usize::MAX));
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(8);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let driver = tokio::spawn(drive(commands, Arc::clone(&events)));
+        let emit = move |e| seen.lock().unwrap().push(e);
+        let end = run_session_with_retries(ClaudeProtocol::new(), read, write, receiver, emit, delays, paused).await;
+        driver.await.unwrap();
+        assert_eq!(end, SessionEnd::Stopped);
+        let events = events.lock().unwrap().clone();
+        (cli.await.unwrap(), events)
+    }
+
+    #[tokio::test]
+    async fn a_paused_session_is_not_retried_and_takes_one_pause() {
+        let (sent, events) = failing_session(QUICK_RETRY, false, |commands, gui| async move {
+            // Both are queued before the loop reads either, as two quick
+            // presses are.
+            let (first, first_answer) = text_from("pause", Some(PromptOrigin::Pause));
+            let (second, second_answer) = text_from("pause", Some(PromptOrigin::Pause));
+            commands.send(first).await.unwrap();
+            commands.send(second).await.unwrap();
+            assert_eq!(first_answer.await.unwrap(), Ok(()));
+            assert_eq!(second_answer.await.unwrap(), Ok(()));
+            wait_until(&gui, |events| failed_turns(events) == 1).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            commands.send(SessionCommand::Stop).await.unwrap();
+        })
+        .await;
+        assert_eq!(sent.len(), 1, "one pause, and no retry: {:?}", sent);
+        assert!(!events.iter().any(|e| matches!(e, SessionEvent::RetryScheduled { .. })), "events: {:?}", events);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_resumes_paused_refuses_its_orchestrator_and_takes_the_user() {
+        let (sent, events) = failing_session(QUICK_RETRY, true, |commands, _| async move {
+            let origins = [PromptOrigin::Orchestrator { name: "Dispatcher".into() }, PromptOrigin::Engine { message: None }];
+            for origin in origins {
+                let (command, answer) = text_from("go on", Some(origin));
+                commands.send(command).await.unwrap();
+                assert_eq!(answer.await.unwrap(), Err(PAUSED_TEXT.to_string()));
+            }
+            let (command, answer) = text_from("hello", None);
+            commands.send(command).await.unwrap();
+            assert_eq!(answer.await.unwrap(), Ok(()));
+            // The user's message ended the pause.
+            let (command, answer) = text_from("next", Some(PromptOrigin::Orchestrator { name: "Dispatcher".into() }));
+            commands.send(command).await.unwrap();
+            assert_eq!(answer.await.unwrap(), Ok(()));
+            commands.send(SessionCommand::Stop).await.unwrap();
+        })
+        .await;
+        assert!(sent.iter().all(|m| !m.contains("go on")), "{:?}", sent);
+        let prompts = events.iter().filter(|e| matches!(e, SessionEvent::UserPrompt { .. })).count();
+        assert_eq!(prompts, 2, "a refused message is not recorded: {:?}", events);
+    }
+
+    /// Answers a question Codex asked in a message, as `origin`, in a
+    /// session that starts `paused`. Returns the reply and the origin of
+    /// each recorded message.
+    async fn answer_codex_message(paused: bool, origin: Option<PromptOrigin>) -> (Result<(), String>, Vec<Option<PromptOrigin>>) {
+        use crate::agent_sessions::codex::tests::{asking_message, mid_turn};
+        let (ours, theirs) = duplex(64 * 1024);
+        let (read, write) = split(ours);
+        let (_cli_read, mut cli) = split(theirs);
+        let (commands, receiver) = mpsc::channel(4);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let (seen, gui) = (Arc::clone(&events), Arc::clone(&events));
+        let driver = tokio::spawn(async move {
+            write_json(&mut cli, &asking_message()).await.unwrap();
+            wait_until(&gui, |events| events.iter().any(|e| matches!(e, SessionEvent::QuestionAsked { .. }))).await;
+            let (reply, answer) = oneshot::channel();
+            let answers = Some([("0".to_string(), vec!["Blue".to_string()])].into_iter().collect());
+            let command = SessionCommand::AnswerQuestion { request_id: "call_1".into(), answers, reply: Some(reply), origin };
+            commands.send(command).await.unwrap();
+            let answer = answer.await.unwrap();
+            commands.send(SessionCommand::Stop).await.unwrap();
+            answer
+        });
+        super::run_session(mid_turn(), read, write, receiver, move |e| seen.lock().unwrap().push(e), paused).await;
+        let answer = driver.await.unwrap();
+        let events = events.lock().unwrap();
+        let origins = events.iter().filter_map(|e| match e {
+            SessionEvent::UserPrompt { origin, .. } => Some(origin.clone()),
+            _ => None,
+        });
+        (answer, origins.collect())
+    }
+
+    #[tokio::test]
+    async fn a_paused_session_refuses_an_orchestrators_answer_and_takes_the_users() {
+        let orchestrator = Some(PromptOrigin::Orchestrator { name: "Dispatcher".into() });
+        assert_eq!(answer_codex_message(true, orchestrator.clone()).await, (Err(PAUSED_TEXT.to_string()), vec![]));
+        assert_eq!(answer_codex_message(true, None).await, (Ok(()), vec![None]));
+        assert_eq!(answer_codex_message(false, orchestrator.clone()).await, (Ok(()), vec![orchestrator]), "recorded as the orchestrator's");
+    }
+
+    #[tokio::test]
+    async fn a_pause_during_a_retry_wait_drops_the_retry() {
+        const AN_HOUR: &[Duration] = &[Duration::from_secs(3600)];
+        let (sent, events) = failing_session(AN_HOUR, false, |commands, gui| async move {
+            commands.send(SessionCommand::text("hi".into())).await.unwrap();
+            wait_until(&gui, |events| events.iter().any(|e| matches!(e, SessionEvent::RetryScheduled { .. }))).await;
+            let (command, answer) = text_from("pause", Some(PromptOrigin::Pause));
+            commands.send(command).await.unwrap();
+            assert_eq!(answer.await.unwrap(), Ok(()));
+            wait_until(&gui, |events| failed_turns(events) == 2).await;
+            commands.send(SessionCommand::Stop).await.unwrap();
+        })
+        .await;
+        assert_eq!(sent.len(), 2, "the message and the pause: {:?}", sent);
+        assert!(events.contains(&SessionEvent::RetryCancelled));
+        let scheduled = events.iter().filter(|e| matches!(e, SessionEvent::RetryScheduled { .. })).count();
+        assert_eq!(scheduled, 1, "the failed pause turn is not retried: {:?}", events);
     }
 
     /// A Claude prompt for "look" carrying a `len`-byte base64 image.
@@ -861,6 +1098,7 @@ mod tests {
                     context: "Earlier: X".into(),
                     attachments: Vec::new(),
                     reply: None,
+                    origin: Some(PromptOrigin::Pause),
                 })
                 .await
                 .unwrap();
@@ -875,7 +1113,7 @@ mod tests {
         let message = cli.await.unwrap();
 
         assert_eq!(message["message"]["content"][0]["text"], "Earlier: X\n\nCarry on");
-        assert_eq!(events.lock().unwrap()[0], SessionEvent::UserPrompt { text: "Carry on".into(), attachments: vec![], origin: None });
+        assert_eq!(events.lock().unwrap()[0], SessionEvent::UserPrompt { text: "Carry on".into(), attachments: vec![], origin: Some(PromptOrigin::Pause) });
     }
 
     /// Send one prompt with a reply over a session no CLI answers, then

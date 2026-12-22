@@ -686,6 +686,8 @@ pub fn run() {
             agent_session_set_complete,
             agent_session_sweep_complete,
             agent_session_set_on_hold,
+            agent_session_pause,
+            agent_session_restart_paused,
             agent_session_rename,
             agent_session_delete,
             orchestrator_list,

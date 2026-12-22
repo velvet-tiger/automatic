@@ -305,4 +305,16 @@ describe("Composer in UI 2.0", () => {
     fireEvent.click(stop);
     expect(onStop).toHaveBeenCalledTimes(1);
   });
+
+  it("pauses from the footer, beside Stop", () => {
+    const onPause = vi.fn();
+    render(
+      <Composer value="" placeholder="Message" onChange={() => {}} onSubmit={() => {}} canSend onStop={() => {}} onPause={onPause} left={<span>pickers</span>} />,
+    );
+    const pause = screen.getByRole("button", { name: "Pause this session" });
+    expect(pause.parentElement).toContainElement(screen.getByRole("button", { name: "Stop this turn" }));
+    expect(screen.getByRole("textbox").parentElement).not.toContainElement(pause);
+    fireEvent.click(pause);
+    expect(onPause).toHaveBeenCalledTimes(1);
+  });
 });

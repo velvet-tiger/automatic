@@ -13,21 +13,18 @@ import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ProjectsOverview } from "./projects/overview/ProjectsOverview";
 import ProjectAreas from "./projects/ProjectAreas";
-import SessionsStrip from "./projects/overview/SessionsStrip";
 import type { Project, ProjectTemplate, ProjectSummary } from "./projects/types";
 import { driftChecked, isDrifted } from "./projects/helpers";
 import { useDriftSweep } from "./projects/useDriftSweep";
 import { trackProjectCreated, trackProjectSynced } from "../../lib/analytics";
 import { ProjectDiscoveryDialog } from "../../components/ProjectDiscoveryDialog";
 import { announceAddedProjects, type AddedProject } from "../../components/ProjectDiscovery";
-import { isArchived, loadProjectSummaries, projectKeyOf, projectNameForKey, resolveProjectKey } from "../../lib/projectIdentity";
+import { isArchived, loadProjectSummaries, projectKeyOf, resolveProjectKey } from "../../lib/projectIdentity";
 import { PROJECT_ORDER_STORAGE_KEY, SELECTED_PROJECT_STORAGE_KEY } from "../../lib/projectStorageMigration";
-import { countSessions, sessionsForProject, sessionsForProjects, type SessionCounts, type SessionSummary } from "../../lib/agentSessions";
-import { useScopeProjectKeysState } from "../../lib/sessionScope";
+import { countSessions, sessionsForProject, type SessionCounts, type SessionSummary } from "../../lib/agentSessions";
 import type { ProjectEditorTab } from "../../lib/contextRail";
 import { DEFAULT_PROJECT_AREA, type ProjectArea } from "../../lib/projectAreas";
 import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
-import { useAgentSessions } from "../utilities/agent-sessions/AgentSessionsProvider";
 
 interface ProjectsProps {
   /** Increment to navigate back to the projects list (deselects any open project). */
@@ -51,13 +48,10 @@ interface ProjectsProps {
   projectArea?: ProjectArea;
   /**
    * Opens a project on an area, at an editor tab for Settings when given.
-   * Session links (cards, the front page strip, the switcher) need it; when
-   * unset, nothing about sessions shows.
+   * Session links (cards, the switcher) need it; when unset, nothing about sessions shows.
    */
   onOpenProjectArea?: (projectKey: string, area: ProjectArea, tab?: ProjectEditorTab) => void;
-  /** Opens the All sessions view of every project, from the front page strip with no group filter. */
-  onShowAllSessions?: () => void;
-  /** Opens the Sessions view of the page's scope (`filterGroup`), from the switcher and from the strip of a group or Other Projects. */
+  /** Opens the Sessions view of the page's scope (`filterGroup`), from the switcher. */
   onShowScopeSessions?: () => void;
   /** Opens the Agent Map of the page's scope (`filterGroup`), from the switcher. */
   onShowScopeMap?: () => void;
@@ -115,7 +109,6 @@ export default function Projects({
   onNavigateToContexts,
   projectArea = DEFAULT_PROJECT_AREA,
   onOpenProjectArea,
-  onShowAllSessions,
   onShowScopeSessions,
   onShowScopeMap,
   onShowScopePulls,
@@ -365,7 +358,6 @@ export default function Projects({
 
   // ── Agent sessions on the overview cards ────────────────────────────────
   const agentSessionsEnabled = useAgentSessionsEnabled();
-  const { open: openSession } = useAgentSessions();
   const showingOverview = !selectedKey && !isCreating;
   const cardSessions = agentSessionsEnabled === true && onOpenProjectArea !== undefined;
   const sessionCounts = useMemo(() => {
@@ -381,37 +373,9 @@ export default function Projects({
 
   const handleShowSessions = (key: string) => onOpenProjectArea?.(key, "sessions");
 
-  // The strip lists the sessions of the page's scope: every project, the
-  // group, or Other Projects. Until a group's projects are read it shows
-  // nothing, so other groups' sessions never flash in. A failed first read
-  // shows its error in place of the list.
-  const stripScope = useScopeProjectKeysState(cardSessions ? filterGroup : null);
-  const stripSessionList: readonly SessionSummary[] | null =
-    !sessions ? null
-      : stripScope.status === "all" ? sessions
-        : stripScope.status === "ready"
-          ? sessionsForProjects(sessions, stripScope.keys, (key) => projectNameForKey(summaries, key) ?? key)
-          : stripScope.status === "error" ? [] : null;
-  const stripError = stripScope.status === "error" || stripScope.status === "ready" ? stripScope.error : null;
-  const stripShowAll = filterGroup ? onShowScopeSessions : onShowAllSessions;
-
-  // A session saved under a project name (before keys existed) opens that
-  // project too. A session of a removed or unregistered project has no
-  // Sessions area, so it opens in the All sessions view.
-  const handleOpenStripSession = (session: SessionSummary) => {
-    void openSession(session.id);
-    const key = resolveProjectKey(summaries, session.project);
-    if (key === null) onShowAllSessions?.();
-    else onOpenProjectArea?.(key, "sessions");
-  };
-  const stripProjectName = (project: string) => {
-    const key = resolveProjectKey(summaries, project);
-    return (key !== null ? projectNameForKey(summaries, key) : null) ?? project;
-  };
-
   // ── Render ───────────────────────────────────────────────────────────────
   // While a project is asked to open, the page stays empty rather than show
-  // the front page, with its full-width sessions strip, for a moment. That
+  // the front page for a moment. That
   // covers the list still loading and a known project not yet selected. A
   // project the loaded list does not have falls back to the front page; it
   // opens if a later reload of the list brings it.
@@ -451,17 +415,6 @@ export default function Projects({
           onShowScopeSessions={cardSessions ? onShowScopeSessions : undefined}
           onShowScopeMap={cardSessions ? onShowScopeMap : undefined}
           onShowScopePulls={onShowScopePulls}
-          sessionsStrip={
-            cardSessions && stripSessionList && stripShowAll ? (
-              <SessionsStrip
-                sessions={stripSessionList}
-                error={stripError}
-                projectName={stripProjectName}
-                onOpen={handleOpenStripSession}
-                onShowAll={stripShowAll}
-              />
-            ) : null
-          }
         />
         <ProjectDiscoveryDialog
           isOpen={showDiscovery}

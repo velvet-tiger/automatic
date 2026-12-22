@@ -86,6 +86,7 @@ export default function AgentSessions({
     clearDraft,
     startDraft,
     setArchived,
+    setPaused,
     rename,
     showNew,
     orchestratorId,
@@ -121,12 +122,13 @@ export default function AgentSessions({
     exists: (id) => sessions.some((s) => s.id === id),
   };
 
-  /** The chat pane for `openSession`, whose live feed is `feed`. `aboveComposer` shows right above its message box. */
+  /** The chat pane for `openSession`, whose live feed is `feed`. `aboveComposer` shows right above its message box. `canPauseHere` is false for an orchestrator run, which its orchestrator pauses. */
   const panelFor = (
     openSession: SessionSummary,
     feed: SessionFeed,
     aboveComposer: ReactNode = null,
     showInProject?: () => void,
+    canPauseHere = true,
   ) => (
     <SessionPanel
       key={openSession.id}
@@ -171,6 +173,7 @@ export default function AgentSessions({
           if ((await restartTurn(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
         })
       }
+      onSetPaused={!canPauseHere ? undefined : (paused) => setPaused(openSession.id, paused)}
       onArchive={() => void setArchived(openSession.id, true, "chat")}
       onRename={(title) => void rename(openSession.id, title)}
       onCancel={() => act(() => cancelTurn(openSession.id))}
@@ -258,7 +261,7 @@ export default function AgentSessions({
             key={orchestratorId}
             id={orchestratorId}
             runPanel={(run, aboveComposer) =>
-              feed && feed.sessionId === run.id ? panelFor(run, feed, aboveComposer) : null
+              feed && feed.sessionId === run.id ? panelFor(run, feed, aboveComposer, undefined, false) : null
             }
           />
         ) : feed && openSession ? (
