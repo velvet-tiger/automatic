@@ -71,7 +71,7 @@ export function MergeBranchCard({ projectKey, value, disabled = false, onChange 
   const missing = branches.kind === "names" && value !== undefined && !names.includes(value);
 
   return (
-    <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden">
+    <div className="bg-bg-input border border-border-strong/40 rounded-lg">
       <div className="px-4 py-3 flex items-center justify-between gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[13px] font-medium text-text-base">

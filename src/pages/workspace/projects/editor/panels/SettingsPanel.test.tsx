@@ -281,6 +281,15 @@ describe("SettingsPanel merge branch setting", () => {
     expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "git_branches")).toEqual([["git_branches", { project: "app-key" }]]);
   });
 
+  // The test DOM has no layout, so this checks for the class that cuts the list off.
+  it("opens the branch list outside any clipping card", async () => {
+    renderMerge();
+    const picker = screen.getByRole("button", { name: PICKER }) as HTMLButtonElement;
+    await waitFor(() => expect(picker.disabled).toBe(false));
+    fireEvent.click(picker);
+    expect(screen.getByRole("listbox", { name: PICKER }).closest(".overflow-hidden")).toBeNull();
+  });
+
   it("saves a chosen branch as a project edit", async () => {
     const props = renderMerge();
     await waitFor(() => expect((screen.getByRole("button", { name: PICKER }) as HTMLButtonElement).disabled).toBe(false));
