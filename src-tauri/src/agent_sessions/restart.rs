@@ -6,6 +6,7 @@
 //! chooses to, so a turn that brought the app down cannot loop.
 
 use super::events::{AttachedFile, PromptOrigin, SessionEvent, TurnStop};
+use super::pause::paused_after;
 use super::transcript::SavedEvent;
 
 /// The start of every restart message. A restart of a restart sends the
@@ -79,10 +80,11 @@ pub fn open_prompt(events: &[SavedEvent]) -> Option<(&str, &[AttachedFile])> {
 /// restart that found its turn open came after it, and nothing has ended
 /// that turn or started another since. For a retry, that message is the
 /// request the retries were serving. `None` when there is no turn to
-/// restart, or the user already moved on.
+/// restart, or the user already moved on. `None` too when that message was
+/// a pause: sending it again would pause the session again.
 pub fn restartable_prompt(events: &[SavedEvent]) -> Option<(&str, &[AttachedFile])> {
     let state = read_turns(events);
-    if state.resumed_open {
+    if state.resumed_open && !paused_after(state.origin) {
         state.prompt
     } else {
         None
@@ -148,6 +150,13 @@ mod tests {
 
     fn restarted(interrupted_turn: bool) -> SessionEvent {
         SessionEvent::ResumedAfterRestart { interrupted_turn }
+    }
+
+    #[test]
+    fn a_pause_is_never_the_message_to_restart() {
+        let pause = SessionEvent::UserPrompt { text: "Pause".into(), attachments: vec![], origin: Some(PromptOrigin::Pause) };
+        let events = saved(vec![prompt("one"), SessionEvent::TurnStarted, pause, restarted(true)]);
+        assert_eq!(restartable_prompt(&events), None);
     }
 
     #[test]

@@ -481,7 +481,7 @@ async fn orch_merge_archives_the_author_and_its_idle_reviews_then_removes_the_wo
     let text = f.toolbox.merge(&f.grant, merge_params()).await.unwrap();
     assert!(text.starts_with("Merged work into main."), "{}", text);
     assert!(text.contains(&format!("archived 2 finished session(s): {}, {}", REVIEWER, AUTHOR)), "{}", text);
-    assert!(text.contains(&format!("Still open (busy, held by the user, not yours, or the archive failed): {}", BUSY)), "{}", text);
+    assert!(text.contains(&format!("Still open (busy, paused or held by the user, not yours, or the archive failed): {}", BUSY)), "{}", text);
     assert_eq!(*f.control.archived.lock().unwrap(), vec![REVIEWER.to_string(), AUTHOR.to_string()]);
     assert_eq!(*f.control.removed_worktrees.lock().unwrap(), vec![AUTHOR.to_string()], "only the author's own worktree");
     let ledger = f.ledgers.read(ORCH).unwrap();
@@ -502,7 +502,7 @@ async fn a_failed_archive_after_a_merge_keeps_the_merge_and_the_worktree() {
     let (f, _engine, _tmp, main, _wt) = queue_with_repo();
     *f.control.fail_archives.lock().unwrap() = true;
     let text = f.toolbox.merge(&f.grant, merge_params()).await.unwrap();
-    assert!(text.starts_with("Merged work into main.") && text.contains(&format!("Still open (busy, held by the user, not yours, or the archive failed): {}", AUTHOR)), "{}", text);
+    assert!(text.starts_with("Merged work into main.") && text.contains(&format!("Still open (busy, paused or held by the user, not yours, or the archive failed): {}", AUTHOR)), "{}", text);
     assert!(git(&main, &["log", "--oneline", "-1"]).contains("Merge work"));
     assert!(f.control.removed_worktrees.lock().unwrap().is_empty(), "an author still open keeps its worktree");
     let ledger = f.ledgers.read(ORCH).unwrap();

@@ -12,6 +12,7 @@
  */
 import {
   isArchivedSession,
+  isPaused,
   isStagedWork,
   sessionState,
   type AgentId,
@@ -92,7 +93,7 @@ const GROUP_COLOURS = [
   "var(--chart-rules)",
   "var(--chart-agents)",
   "var(--chart-commands)",
-  "var(--chart-hooks)",
+  "var(--paused)",
 ];
 /** The tint of projects in no group. */
 export const UNGROUPED_COLOUR = "var(--text-muted)";
@@ -111,10 +112,10 @@ export function groupColour(index: number): string {
 
 /**
  * What a session on the map is doing. `needsYou` wins over the rest. A held
- * session shows On hold. `ended` is a session that stopped running a short
+ * session shows On hold, and a paused one Paused. `ended` is a session that stopped running a short
  * while ago (see ENDED_FADE_MS).
  */
-export type MapActivity = "needsYou" | "working" | "waiting" | "onHold" | "ended";
+export type MapActivity = "needsYou" | "working" | "waiting" | "onHold" | "paused" | "ended";
 
 /** The four parts of the stage ring, in order. */
 export const STAGE_LABELS = ["Working", "Review", "Merge queue", "Done"] as const;
@@ -299,7 +300,7 @@ export function isOnMap(session: SessionSummary, now: number, namedByApproval: b
 }
 
 /**
- * A session's activity on the map. A need wins. Then a hold, then the
+ * A session's activity on the map. A need wins. Then a hold, then a pause, then the
  * running state from `sessionState`, so colours match the session list.
  * Work waiting on review or a merge that is not running waits on its
  * orchestrator. Anything else has ended.
@@ -307,6 +308,7 @@ export function isOnMap(session: SessionSummary, now: number, namedByApproval: b
 export function mapActivity(session: SessionSummary, need: MapNeed | null): MapActivity {
   if (need !== null) return "needsYou";
   if (session.onHold === true) return "onHold";
+  if (isPaused(session)) return "paused";
   const state = sessionState(session);
   if (state !== null) return state;
   if (isStagedWork(session)) return "waiting";
@@ -1184,6 +1186,7 @@ export function statusLine(s: MapSession): string {
   if (s.need !== null) return s.need.kind === "question" ? "Asked a question" : "Wants approval";
   if (s.activity === "ended") return s.workStage === "done" ? "Merged" : "Ended";
   if (s.activity === "onHold") return "On hold";
+  if (s.activity === "paused") return "Paused";
   if (s.workStage === "review") return "In review";
   if (s.workStage === "mergeQueue") return s.activity === "working" ? "Merging" : "Ready to merge";
   if (s.activity === "working") {
@@ -1233,12 +1236,13 @@ const CLUSTER_BUCKETS: readonly { key: string; label: string; colour: string }[]
   { key: "mergeQueue", label: "ready", colour: "var(--chart-mcp)" },
   { key: "waiting", label: "waiting", colour: "var(--success)" },
   { key: "onHold", label: "on hold", colour: "var(--on-hold)" },
+  { key: "paused", label: "paused", colour: "var(--paused)" },
   { key: "ended", label: "ended", colour: "var(--text-muted)" },
 ];
 
 /** The one bucket a cluster member counts in. */
 function bucketOf(s: MapSession): string {
-  if (s.activity === "working" || s.activity === "ended" || s.activity === "onHold") return s.activity;
+  if (s.activity === "working" || s.activity === "ended" || s.activity === "onHold" || s.activity === "paused") return s.activity;
   if (s.workStage === "review" || s.workStage === "mergeQueue") return s.workStage;
   return "waiting";
 }
@@ -1267,6 +1271,8 @@ export function activityColour(activity: MapActivity): string {
       return "var(--success)";
     case "onHold":
       return "var(--on-hold)";
+    case "paused":
+      return "var(--paused)";
     case "ended":
       return "var(--text-muted)";
   }

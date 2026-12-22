@@ -57,6 +57,7 @@ import {
   type ModelChoice,
   type PendingPermission,
   type PermissionMode,
+  isPaused,
   sessionDotState,
   backgroundTasksLabel,
   type SessionRequest,
@@ -143,6 +144,7 @@ export default function SessionPanel({
   onSwitchAgent,
   onResume,
   onRestartTurn,
+  onSetPaused,
   onArchive,
   onRename,
   aboveComposer = null,
@@ -195,6 +197,10 @@ export default function SessionPanel({
   onResume: () => Promise<void>;
   /** Ask the agent to carry on with the turn Automatic stopped when it quit. */
   onRestartTurn: () => void;
+  /** Pause the session (true), or ask a paused one to carry on (false).
+   * Settles once that is done or has failed. Undefined hides both, as for
+   * an orchestrator run. */
+  onSetPaused?: (paused: boolean) => Promise<void>;
   /** Archive this session, from the Next Step bar. */
   onArchive: () => void;
   /** Give this session a new name. */
@@ -396,9 +402,24 @@ export default function SessionPanel({
   // same way: the agent starts a turn by itself when they end.
   const [nextStepHidden, setNextStepHidden] = useState(false);
   const subagentsRunning = runningSubagents(view.entries);
+  // The saved record says whether the session is paused: a hold ends a pause
+  // without a word in the transcript.
+  const paused = isPaused(session);
+  const [settingPause, setSettingPause] = useState(false);
+  const setPaused = (next: boolean) => {
+    if (!onSetPaused || settingPause) return;
+    // A message that waits for the turn would end the pause, so it goes back to the box.
+    if (next) editQueued();
+    jumpToLatest();
+    setSettingPause(true);
+    void onSetPaused(next).finally(() => setSettingPause(false));
+  };
+  const hasWork = turnRunning || (running && (subagentsRunning.length > 0 || session.backgroundTasks > 0));
+  const pausable = onSetPaused !== undefined && hasWork && !session.paused && !session.onHold && !settingPause;
   const backgroundWait = canStartTurn ? backgroundTasksLabel(session) : null;
   const nextStepWanted =
     canStartTurn &&
+    !session.paused &&
     !loading &&
     view.permissions.length === 0 &&
     view.questions.length === 0 &&
@@ -687,7 +708,29 @@ export default function SessionPanel({
         <div className="px-6 pb-5 pt-1 shrink-0">
           <div className="max-w-[760px] mx-auto">
             {aboveComposer}
-            {running && view.interruptedTurn && !view.turnActive && (
+            {paused && onSetPaused && (
+              <div
+                role="status"
+                aria-label="Session paused"
+                className="mb-2 flex items-center gap-3 rounded-md border border-border-strong/40 bg-bg-input px-3 py-2 text-[12px] text-text-muted"
+              >
+                <span className="flex-1">
+                  {turnRunning || subagentsRunning.length > 0
+                    ? "Pausing. The agent finishes its current step first."
+                    : "Paused. Restart to carry on, or send a message."}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPaused(false)}
+                  disabled={settingPause}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40"
+                >
+                  <Play size={11} />
+                  Restart
+                </button>
+              </div>
+            )}
+            {running && !session.paused && view.interruptedTurn && !view.turnActive && (
               <div className="mb-2 flex items-center gap-3 rounded-md border border-border-strong/40 bg-bg-input px-3 py-2 text-[12px] text-text-muted">
                 <span className="flex-1">The agent's last turn stopped when Automatic restarted.</span>
                 <button
@@ -747,6 +790,7 @@ export default function SessionPanel({
               dictationNotice={dictation.notice}
               onDismissDictationNotice={dictation.dismissNotice}
               onStop={turnRunning ? onCancel : undefined}
+              onPause={pausable ? () => setPaused(true) : undefined}
               placeholder={
                 canSteer
                   ? "Add to what the agent is doing"

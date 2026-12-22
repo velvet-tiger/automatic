@@ -1,5 +1,5 @@
 import type { ProjectEditorTab } from "../../lib/contextRail";
-import { mostUrgentState, sessionState, sessionsForProjects } from "../../lib/agentSessions";
+import { isSetAside, mostUrgentState, sessionState, sessionsForProjects } from "../../lib/agentSessions";
 import { UNGROUPED_SCOPE, type SessionScope } from "../../lib/sessionScope";
 import { sessionProjectKey } from "../../lib/workspaceSessions";
 import AgentSessions from "../utilities/AgentSessions";
@@ -48,7 +48,7 @@ export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePro
   const { projects, sessions, scopeFilter, projectName } = useAgentSessions();
 
   const shown = scopeFilter === null ? sessions : sessionsForProjects(sessions, scopeFilter, projectName);
-  const state = mostUrgentState(shown.filter((s) => s.onHold !== true).map(sessionState));
+  const state = mostUrgentState(shown.filter((s) => !isSetAside(s)).map(sessionState));
 
   const groupScope = scope !== null && scope !== UNGROUPED_SCOPE;
   const areas: SwitcherArea[] = [

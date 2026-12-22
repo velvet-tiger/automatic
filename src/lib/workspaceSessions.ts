@@ -3,7 +3,7 @@
  * of each project in the project tree, the sessions on the front page strip,
  * and why a project cannot take a new session.
  */
-import { mostUrgentState, sessionState, type SessionState, type SessionSummary } from "./agentSessions";
+import { isSetAside, mostUrgentState, sessionState, type SessionState, type SessionSummary } from "./agentSessions";
 import { resolveProjectKey } from "./projectIdentity";
 import type { ProjectSummary } from "../pages/workspace/projects/types";
 
@@ -22,7 +22,7 @@ export function sessionStatesByProject(
 ): Map<string, SessionState> {
   const byProject = new Map<string, (SessionState | null)[]>();
   for (const session of sessions) {
-    if (session.onHold === true) continue;
+    if (isSetAside(session)) continue;
     const key = resolveProjectKey(summaries, session.project);
     if (key === null) continue;
     const list = byProject.get(key);
@@ -39,11 +39,11 @@ export function sessionStatesByProject(
 
 /**
  * The sessions the front page lists: running ones that need the user
- * first, then the other running ones. Held and ended sessions are left out.
+ * first, then the other running ones. Held, paused and ended sessions are left out.
  * Each part keeps the order it was given.
  */
 export function stripSessions(sessions: readonly SessionSummary[]): SessionSummary[] {
-  const running = sessions.filter((s) => s.onHold !== true && sessionState(s) !== null);
+  const running = sessions.filter((s) => !isSetAside(s) && sessionState(s) !== null);
   return [
     ...running.filter((s) => sessionState(s) === "needsYou"),
     ...running.filter((s) => sessionState(s) !== "needsYou"),

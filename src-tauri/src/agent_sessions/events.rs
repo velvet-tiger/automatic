@@ -40,8 +40,11 @@ pub enum PromptOrigin {
     #[serde(rename_all = "camelCase")]
     Orchestrator { name: String },
     /// Automatic wrote it to a session the user resumed after a hold, to
-    /// tell the agent what the hold cut off.
+    /// tell the agent what the hold cut off, or restarted after a pause.
     Automatic,
+    /// The user pressed Pause: Automatic's message that asks the agent to
+    /// finish its step and wait. See [`super::pause`].
+    Pause,
     /// Another session's agent wrote it as the brief for this session, and
     /// the user approved it. `title` is that session's title then.
     #[serde(rename_all = "camelCase")]

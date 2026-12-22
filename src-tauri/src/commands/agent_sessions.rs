@@ -26,6 +26,7 @@ use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
 use crate::agent_sessions::next_step::{self, NextStep, NextStepState};
 use crate::agent_sessions::notice::{notice_for, Notice};
+use crate::agent_sessions::pause;
 use crate::agent_sessions::registry::{self, AttentionSink, Emit, SessionRegistry};
 use crate::agent_sessions::restart;
 use crate::agent_sessions::session_requests::{open_request_ids, SessionToolAccess};
@@ -773,6 +774,11 @@ pub async fn agent_session_resume(
     sessions: State<'_, SessionRegistry>,
     session_id: String,
 ) -> Result<(), String> {
+    resume_saved(&app, &sessions, session_id).await
+}
+
+/// [`agent_session_resume`], for any caller in the app.
+async fn resume_saved(app: &AppHandle, sessions: &SessionRegistry, session_id: String) -> Result<(), String> {
     let store = TranscriptStore::default_location()?;
     let record = store.load_record(&session_id)?;
     refuse_orchestrator_run(&record)?;
@@ -789,7 +795,7 @@ pub async fn agent_session_resume(
     notices.extend(unarchived);
     notices.extend(restore_removed_worktree(&mut record).await?);
     let cut_off = record.held_with.clone();
-    if let Err(e) = launch(&app, &sessions, record, resume, notices).await {
+    if let Err(e) = launch(app, sessions, record, resume, notices).await {
         // A start that failed after saving the record left it unarchived,
         // without the event that says so. It did not run, so it goes back.
         if was_archived && !sessions.is_running(&session_id) {
@@ -805,7 +811,7 @@ pub async fn agent_session_resume(
         app.state::<Hub>().refresh_work(&session_id);
     }
     if let Some(text) = cut_off.as_ref().and_then(hold::continue_prompt) {
-        continue_after_hold(&app, &sessions, &session_id, text).await;
+        continue_after_hold(app, sessions, &session_id, text).await;
     }
     Ok(())
 }
@@ -2084,7 +2090,7 @@ pub(crate) async fn set_on_hold(sessions: &SessionRegistry, session_id: String, 
             stop_before_change(sessions, &session_id).await?;
             match update_saved_record(&session_id, move |record| record.held(by, reason, cut_off)).await? {
                 Some(_) => Ok(()),
-                None => Err("The session was put on hold by someone else meanwhile, so it was left as it is.".into()),
+                None => Err("The session was paused or put on hold by someone else meanwhile, so it was left as it is.".into()),
             }
         }
         HoldChange::Release if sessions.is_running(&session_id) => Err("End the session before you take it off hold".into()),
@@ -2279,6 +2285,7 @@ pub async fn agent_session_prompt(
             context,
             attachments: attachments.clone(),
             reply: Some(reply),
+            origin: None,
         },
         None => SessionCommand::Prompt {
             text,
@@ -2345,10 +2352,91 @@ pub async fn agent_session_restart_turn(
 
     let (reply, taken) = tokio::sync::oneshot::channel();
     let command = match handover {
-        Some(context) => SessionCommand::PromptWithContext { text, context, attachments: Vec::new(), reply: Some(reply) },
+        Some(context) => SessionCommand::PromptWithContext { text, context, attachments: Vec::new(), reply: Some(reply), origin },
         None => SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply), origin },
     };
     send_prompt(&sessions, &session_id, command, taken, &[]).await
+}
+
+/// Send running session `session_id` Automatic's own message `text`, shown
+/// as from `origin`. A pending handover goes with it, as with the user's.
+async fn send_automatic_text(
+    sessions: &SessionRegistry,
+    session_id: &str,
+    text: &str,
+    origin: PromptOrigin,
+) -> Result<PromptStatus, String> {
+    let store = TranscriptStore::default_location()?;
+    let id = session_id.to_string();
+    let handover = tauri::async_runtime::spawn_blocking(move || pending_handover(&store, &id))
+        .await
+        .map_err(|e| format!("could not read the session: {}", e))??;
+    let (reply, taken) = tokio::sync::oneshot::channel();
+    let (text, attachments, reply, origin) = (text.to_string(), Vec::new(), Some(reply), Some(origin));
+    let command = match handover {
+        Some(context) => SessionCommand::PromptWithContext { text, context, attachments, reply, origin },
+        None => SessionCommand::Prompt { text, attachments, reply, origin },
+    };
+    send_prompt(sessions, session_id, command, taken, &[]).await
+}
+
+/// Whether a pause has something to send to the session of `record`:
+/// `Ok(false)` when it is paused already. `has_work` is
+/// [`SessionRegistry::has_work`]. Pure.
+fn pause_needed(record: &SessionRecord, has_work: Option<bool>) -> Result<bool, String> {
+    if record.orchestrator_run.is_some() {
+        return Err("An orchestrator run cannot be paused. Pause its orchestrator instead.".into());
+    }
+    if record.paused {
+        return Ok(false);
+    }
+    match has_work {
+        None => Err("The session is not running, so there is nothing to pause".into()),
+        Some(false) => Err("The agent is not working on anything, so there is nothing to pause".into()),
+        Some(true) => Ok(true),
+    }
+}
+
+/// Pause a session: ask its agent to finish its step and wait. The CLI
+/// keeps running. The session is paused once the agent takes the message
+/// (see [`crate::agent_sessions::pause`]). A paused session is sent
+/// nothing, so a repeated call is safe. Cursor stops its running turn for
+/// the message, as for any other.
+#[tauri::command]
+pub async fn agent_session_pause(
+    sessions: State<'_, SessionRegistry>,
+    hub: State<'_, Hub>,
+    session_id: String,
+) -> Result<PromptStatus, String> {
+    let record = load_saved_record(&session_id).await?;
+    if !pause_needed(&record, sessions.has_work(&session_id))? {
+        return Ok(PromptStatus::Sent);
+    }
+    let status = send_automatic_text(&sessions, &session_id, pause::PAUSE_TEXT, PromptOrigin::Pause).await?;
+    hub.refresh_work(&session_id);
+    Ok(status)
+}
+
+/// Set a paused session going again: resume it first when its CLI has
+/// ended, then ask the agent to carry on, which ends the pause. A resume
+/// that worked stands when the message then fails, and the session stays
+/// paused, so the user can try again. Fails when it is not paused.
+#[tauri::command]
+pub async fn agent_session_restart_paused(
+    app: AppHandle,
+    sessions: State<'_, SessionRegistry>,
+    hub: State<'_, Hub>,
+    session_id: String,
+) -> Result<PromptStatus, String> {
+    if !load_saved_record(&session_id).await?.paused {
+        return Err("The session is not paused".into());
+    }
+    if !sessions.is_running(&session_id) {
+        resume_saved(&app, &sessions, session_id.clone()).await?;
+    }
+    let status = send_automatic_text(&sessions, &session_id, pause::CONTINUE_TEXT, PromptOrigin::Automatic).await?;
+    hub.refresh_work(&session_id);
+    Ok(status)
 }
 
 /// Check that the files at `attachments` (absolute paths) can be attached,
@@ -2838,6 +2926,18 @@ mod tests {
         );
         assert_eq!(*seen.borrow(), vec!["worker".to_string()], "the user's own session is not a worker");
         assert_eq!(stages.get("worker"), Some(&WorkStatus::Review));
+    }
+
+    #[test]
+    fn a_pause_needs_work_to_stop_and_is_sent_once() {
+        let record = SessionRecord::new("s", AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+        assert_eq!(pause_needed(&record, Some(true)), Ok(true));
+        assert!(pause_needed(&record, Some(false)).unwrap_err().contains("not working"));
+        assert!(pause_needed(&record, None).unwrap_err().contains("not running"));
+        let paused = SessionRecord { paused: true, ..record.clone() };
+        assert_eq!(pause_needed(&paused, Some(true)), Ok(false), "a second press sends nothing");
+        let run = SessionRecord { orchestrator_run: Some("orch".into()), ..record };
+        assert!(pause_needed(&run, Some(true)).unwrap_err().contains("orchestrator"));
     }
 
     #[tokio::test]

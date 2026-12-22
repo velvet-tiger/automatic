@@ -775,7 +775,7 @@ impl Hub {
 }
 
 /// Pause orchestrator `id`: save it paused, end its run, and hold every
-/// worker it started that is running. Each hold is recorded on the
+/// worker it started that is running, except those the user paused. Each hold is recorded on the
 /// worker's record as a pause hold, with what it cut off, so [`resume`]
 /// can release it and tell it to carry on. A worker that cannot be held is
 /// logged and the rest go on. Holding stops early if the orchestrator is
@@ -793,7 +793,7 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
     let mut cut_short: Option<String> = None;
     let control = Arc::clone(&running.control);
     let workers = off_runtime(move || control.workers()).await??;
-    for worker in workers.into_iter().filter(|w| w.running && w.orchestrator_id.as_deref() == Some(id)) {
+    for worker in workers.into_iter().filter(|w| w.running && !w.paused && w.orchestrator_id.as_deref() == Some(id)) {
         // Read again before each hold. An unreadable record stops the
         // holding too, so the decision below still records what was held.
         let (records, owner) = (running.records.clone(), id.to_string());
@@ -1601,6 +1601,17 @@ mod tests {
         assert!(error_notices(&s.control, "switched")[0].contains("Allow all"));
         assert!(error_notices(&s.control, "review")[0].contains("it is a review"));
         assert!(worker_of(&s.control, "switched").held_with.is_some(), "kept for the user's next resume");
+    }
+
+    #[tokio::test]
+    async fn pausing_the_orchestrator_leaves_a_worker_the_user_paused() {
+        let control = FakeControl::with_projects(&["p"]);
+        control.workers.lock().unwrap().push(WorkerInfo { paused: true, ..my_worker("w1", "p") });
+        control.workers.lock().unwrap().push(my_worker("w2", "p"));
+        let s = started(control).await;
+        pause(&s.running, ORCH).await.unwrap();
+        assert!(!worker_of(&s.control, "w1").on_hold);
+        assert!(worker_of(&s.control, "w2").on_hold);
     }
 
     #[tokio::test]

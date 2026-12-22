@@ -18,10 +18,11 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::choice::ModelChoice;
-use super::events::SessionEvent;
+use super::events::{PromptOrigin, SessionEvent};
 use super::hold::{HeldWith, HoldReason};
 use super::mode::PermissionMode;
 use super::next_step::NextStepState;
+use super::pause::paused_after;
 use super::AgentKind;
 
 /// The longest title kept from a session's first message, in characters.
@@ -92,6 +93,13 @@ pub struct SessionRecord {
     /// Records saved before holds existed load as not held.
     #[serde(default)]
     pub on_hold: bool,
+    /// The user paused the session: its agent was asked to finish its step
+    /// and wait. Its CLI can keep running. Set by the pause message and
+    /// cleared by the next other message or a hold, so it outlives an exit,
+    /// an app restart and a resume. Records saved before pauses existed
+    /// load as not paused.
+    #[serde(default)]
+    pub paused: bool,
     /// The branch Automatic created a worktree on for this session, when
     /// `folder` is that worktree. `None` for a session in the project
     /// folder. The agent can switch branches later, so this is the branch
@@ -395,6 +403,7 @@ impl SessionRecord {
             moved_from: None,
             archived: false,
             on_hold: false,
+            paused: false,
             worktree_branch: None,
             worktree_start_branch: None,
             worktrees_at_start: None,
@@ -432,12 +441,13 @@ impl SessionRecord {
     /// `by` is `None`, for `reason`, with what the hold cut off. Never
     /// left live, so it does not start again at the next app start. An
     /// orchestrator's hold does not replace a hold already in place, which
-    /// may be the user's: `None` then. The user's hold always applies.
+    /// may be the user's, nor the user's pause: `None` then. The user's hold
+    /// always applies, and ends a pause.
     pub fn held(&self, by: Option<String>, reason: HoldReason, cut_off: Option<HeldWith>) -> Option<SessionRecord> {
-        if by.is_some() && self.on_hold {
+        if by.is_some() && (self.on_hold || self.paused) {
             return None;
         }
-        Some(SessionRecord { on_hold: true, live: false, held_by: by, hold_reason: Some(reason), held_with: cut_off, ..self.clone() })
+        Some(SessionRecord { on_hold: true, paused: false, live: false, held_by: by, hold_reason: Some(reason), held_with: cut_off, ..self.clone() })
     }
 
     /// The record taken off orchestrator `by`'s hold, only while `by`
@@ -480,8 +490,13 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
         }
         // A message the agent took has carried any pending handover. Sending
         // a message is also how the user picks a held session up again.
-        SessionEvent::UserPrompt { text, .. } => Some(SessionRecord {
-            title: record.title.clone().filter(|t| !t.trim().is_empty()).or_else(|| title_from(text)),
+        SessionEvent::UserPrompt { text, origin, .. } => Some(SessionRecord {
+            title: record.title.clone().filter(|t| !t.trim().is_empty()).or_else(|| match origin {
+                // Automatic's own words say nothing about the work.
+                Some(PromptOrigin::Pause | PromptOrigin::Automatic) => None,
+                _ => title_from(text),
+            }),
+            paused: paused_after(origin.as_ref()),
             updated_at: now.to_string(),
             handover_pending: false,
             moved_from: None,
@@ -641,6 +656,7 @@ mod tests {
             moved_from: None,
             archived: false,
             on_hold: false,
+            paused: false,
             worktree_branch: None,
             worktree_start_branch: None,
             worktrees_at_start: None,
@@ -1040,6 +1056,26 @@ mod tests {
         assert!(users.released_by("orch", Some(HoldReason::Pause)).is_none(), "the user took it over");
         let released = held.released_by("orch", Some(HoldReason::Pause)).unwrap();
         assert!(!released.on_hold && released.held_with.is_some(), "what was cut off stays until the agent is told");
+    }
+
+    #[test]
+    fn the_pause_message_pauses_a_session_until_the_next_other_message_or_a_hold() {
+        let sent = |origin| SessionEvent::UserPrompt { text: "Pause".into(), attachments: vec![], origin };
+        let paused = updated_record(&SessionRecord { live: true, ..record() }, &sent(Some(PromptOrigin::Pause)), "t").unwrap();
+        assert!(paused.paused);
+        assert_eq!(paused.title, None, "the pause message names no session");
+        let exited = updated_record(&paused, &SessionEvent::Exited { code: Some(0), requested: true }, "t").unwrap();
+        assert!(exited.paused, "an exit keeps the pause");
+        assert!(updated_record(&exited, &SessionEvent::Resumed, "t").is_none_or(|r| r.paused), "a resume keeps the pause");
+        assert!(!updated_record(&paused, &sent(None), "t").unwrap().paused);
+        assert!(!updated_record(&paused, &sent(Some(PromptOrigin::Automatic)), "t").unwrap().paused);
+        let held = paused.held(None, HoldReason::User, None).unwrap();
+        assert!(held.on_hold && !held.paused, "the user's hold ends the pause");
+        assert!(paused.held(Some("orch".into()), HoldReason::Pause, None).is_none(), "an orchestrator's does not replace it");
+        let mut old = serde_json::to_value(&paused).unwrap();
+        assert!(serde_json::from_value::<SessionRecord>(old.clone()).unwrap().paused);
+        old.as_object_mut().unwrap().remove("paused");
+        assert!(!serde_json::from_value::<SessionRecord>(old).unwrap().paused);
     }
 
     #[test]

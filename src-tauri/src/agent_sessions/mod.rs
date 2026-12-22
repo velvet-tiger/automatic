@@ -58,6 +58,7 @@ pub mod file_refs;
 pub(crate) mod guarded_git;
 pub mod handover;
 pub mod hold;
+pub mod pause;
 pub mod instructions;
 pub mod jsonl;
 pub mod launch;

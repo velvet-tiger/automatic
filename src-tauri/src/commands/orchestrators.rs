@@ -194,6 +194,7 @@ pub(crate) fn workers_from(
                 title: r.title,
                 agent: r.agent,
                 on_hold: r.on_hold,
+                paused: r.paused,
                 archived: r.archived,
                 orchestrator_id: r.orchestrator_id,
                 external_ref: r.external_ref,

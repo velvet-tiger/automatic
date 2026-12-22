@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { AlertCircle, ArrowUp, FileText, Loader2, Mic, Paperclip, Sparkles, Square, X } from "lucide-react";
+import { AlertCircle, ArrowUp, FileText, Loader2, Mic, Paperclip, Pause, Sparkles, Square, X } from "lucide-react";
 import { pickAttachmentFiles } from "../../../lib/agentSessions";
 import type { ComposerAttachment } from "./attachments";
 
@@ -24,6 +24,7 @@ export default function Composer({
   canSend,
   busy = false,
   onStop,
+  onPause,
   left,
   right,
   attachments = [],
@@ -51,6 +52,8 @@ export default function Composer({
    * shows next to it only while there is a message to send.
    */
   onStop?: () => void;
+  /** When set, a pause button shows before the stop button. */
+  onPause?: () => void;
   left?: ReactNode;
   right?: ReactNode;
   /** Files attached to the message, shown as chips. */
@@ -151,6 +154,17 @@ export default function Composer({
           placeholder={placeholder}
           className="flex-1 min-h-[24px] bg-transparent text-[14px] leading-6 text-text-base resize-none focus:outline-none placeholder:text-text-muted/70 custom-scrollbar disabled:opacity-50"
         />
+        {onPause && (
+          <button
+            type="button"
+            onClick={onPause}
+            title="Pause: the agent finishes its step, then waits"
+            aria-label="Pause this session"
+            className="flex items-center justify-center w-7 h-7 shrink-0 rounded-full border border-border-strong/60 text-text-base hover:bg-surface-hover transition-colors"
+          >
+            <Pause size={12} fill="currentColor" />
+          </button>
+        )}
         {onStop && (
           <button
             onClick={onStop}

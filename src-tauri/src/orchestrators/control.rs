@@ -58,6 +58,9 @@ pub struct WorkerInfo {
     /// starts a turn by itself when one ends.
     pub background_tasks: usize,
     pub on_hold: bool,
+    /// The user paused it. Orchestrators leave it alone until the user
+    /// restarts it, as they do for the user's hold.
+    pub paused: bool,
     pub archived: bool,
     /// The orchestrator that started it, if one did.
     pub orchestrator_id: Option<String>,

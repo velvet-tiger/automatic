@@ -103,6 +103,8 @@ pub enum SessionCommand {
         context: String,
         attachments: Vec<Attachment>,
         reply: Option<PromptReply>,
+        /// Who sent it, when it was not the user.
+        origin: Option<PromptOrigin>,
     },
     SetMode(PermissionMode),
     SetChoice(ModelChoice),
@@ -355,9 +357,9 @@ where
                         taken = reply;
                         step
                     }
-                    Some(SessionCommand::PromptWithContext { text, context, attachments, reply }) => {
+                    Some(SessionCommand::PromptWithContext { text, context, attachments, reply, origin }) => {
                         let result = protocol.prompt(&format!("{}\n\n{}", context, text), &attachments);
-                        let (step, reply) = finish_prompt(result, text, &attachments, reply, None);
+                        let (step, reply) = finish_prompt(result, text, &attachments, reply, origin);
                         taken = reply;
                         step
                     }
@@ -861,6 +863,7 @@ mod tests {
                     context: "Earlier: X".into(),
                     attachments: Vec::new(),
                     reply: None,
+                    origin: None,
                 })
                 .await
                 .unwrap();

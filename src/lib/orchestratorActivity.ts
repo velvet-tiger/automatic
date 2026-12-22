@@ -20,6 +20,7 @@ export const STATUS_LABEL: Record<WorkStatus, string> = {
   heldByPause: "Held: paused by you",
   heldByOrchestrator: "Held by the orchestrator",
   heldByUser: "Held by you",
+  pausedByUser: "Paused by you",
   idle: "Idle",
   review: "In review",
   mergeQueue: "Ready to merge",

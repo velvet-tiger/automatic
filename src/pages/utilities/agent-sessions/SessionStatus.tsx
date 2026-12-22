@@ -1,6 +1,8 @@
 import {
   attentionLabel,
   backgroundTasksLabel,
+  isPaused,
+  pauseLabel,
   sessionDotState,
   whenLabel,
   type SessionSummary,
@@ -15,6 +17,8 @@ import SessionDot from "./SessionDot";
  * - On hold: an On hold dot. The user set this, so it replaces what the
  *   session is doing. The group heading already says On hold, so the words
  *   are for screen readers only, which cannot see the dot.
+ * - Paused: a Paused dot. "Pausing" shows until the turn ends. After that
+ *   the word is for screen readers only, as for On hold.
  * - Needs you: an amber dot and "Question" or "Approval needed".
  * - Working: a pulsing blue dot.
  * - Waiting: a green dot and when the last turn ended. With a background
@@ -24,6 +28,7 @@ import SessionDot from "./SessionDot";
  */
 export default function SessionStatus({ session, children }: { session: SessionSummary; children: React.ReactNode }) {
   const held = session.onHold === true;
+  const paused = isPaused(session) ? pauseLabel(session) : null;
   const attention = session.running && !held ? attentionLabel(session.activity) : null;
   const background = held ? null : backgroundTasksLabel(session);
   const state = sessionDotState(session);
@@ -40,6 +45,8 @@ export default function SessionStatus({ session, children }: { session: SessionS
         </span>
       )}
       {held && <span className="sr-only">On hold: </span>}
+      {paused === "Paused" && <span className="sr-only">Paused: </span>}
+      {paused === "Pausing" && <span>Pausing · </span>}
       {attention && <span className="font-medium text-warning">{attention} · </span>}
       {background && <span>{background} · </span>}
       {children}

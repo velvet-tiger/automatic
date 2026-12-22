@@ -53,6 +53,7 @@
   --color-warning: var(--warning);
   --color-warning-hover: var(--warning-hover);
   --color-on-hold: var(--on-hold);
+  --color-paused: var(--paused);
   --color-danger: var(--danger);
   --color-danger-hover: var(--danger-hover);
 }
@@ -90,6 +91,9 @@
   --chart-agents: #eda100;
   --chart-commands: #e87ba4;
   --chart-hooks: #9085e9;
+
+  /* A paused session's dot. A theme whose On hold is pink overrides it. */
+  --paused: var(--chart-commands);
 
   /* Avatar palette — focus on indigo and violet */
   --avatar-0: var(--brand);
@@ -255,6 +259,7 @@
   --success-active: #059669;
   --warning: #ffea00;
   --on-hold: #ff4fd8;
+  --paused: var(--chart-hooks);
   --warning-hover: #fde047;
   --danger: #ff0055;
   --danger-hover: #f43f5e;

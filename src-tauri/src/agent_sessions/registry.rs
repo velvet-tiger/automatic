@@ -333,6 +333,12 @@ impl SessionRegistry {
             .collect()
     }
 
+    /// Whether session `session_id` has work a pause can stop (see
+    /// [`Activity::has_work`]). `None` when it is not running.
+    pub fn has_work(&self, session_id: &str) -> Option<bool> {
+        self.sessions.lock().unwrap().get(session_id).map(|h| h.activity.has_work())
+    }
+
     /// Queue `command` for a session.
     pub fn send(&self, session_id: &str, command: SessionCommand) -> Result<(), String> {
         let sessions = self.sessions.lock().unwrap();

@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::events::{SessionEvent, SubagentStatus, TurnStop};
+use super::pause::paused_after;
 
 /// What a running session is doing now. The session list ranks Question and
 /// NeedsApproval first, then Waiting, then Working. The declaration order does not set the rank.
@@ -89,6 +90,8 @@ pub struct Activity {
     /// New sessions the agent asked the user to start, by request id. They
     /// wait for the user past the end of the turn.
     session_requests: HashSet<String>,
+    /// The user paused the session, so a turn that ends is no news to them.
+    paused: bool,
     /// When [`Activity::state`] last changed, as RFC 3339.
     since: String,
 }
@@ -103,6 +106,7 @@ impl Activity {
             approvals: HashMap::new(),
             questions: HashMap::new(),
             session_requests: HashSet::new(),
+            paused: false,
             since: now.to_string(),
         }
     }
@@ -138,6 +142,12 @@ impl Activity {
         }
     }
 
+    /// Whether the agent has work a pause can stop: a turn, a subagent or a
+    /// background task. A question left open after its turn is not work.
+    pub fn has_work(&self) -> bool {
+        self.turn_active || !self.subagents.is_empty() || self.background_tasks > 0
+    }
+
     /// When the state last changed.
     pub fn since(&self) -> &str {
         &self.since
@@ -159,11 +169,13 @@ impl Activity {
     }
 
     /// Take one event the session emitted at `now`. Returns what the user
-    /// should hear about, if the event left the session waiting for them.
+    /// should hear about, if the event left the session waiting for them. A
+    /// finished turn stays quiet while paused: the user asked for it to stop.
     pub fn apply(&mut self, event: &SessionEvent, now: &str) -> Option<Attention> {
         let before = self.state();
         let agent_before = self.agent_state();
         match event {
+            SessionEvent::UserPrompt { origin, .. } => self.paused = paused_after(origin.as_ref()),
             SessionEvent::TurnStarted => self.turn_active = true,
             SessionEvent::SubagentUpdated { subagent_id, status, .. } => {
                 if *status == SubagentStatus::Running {
@@ -220,7 +232,7 @@ impl Activity {
         if after != before {
             self.since = now.to_string();
         }
-        attention_for(agent_before, self.agent_state(), event)
+        attention_for(agent_before, self.agent_state(), event).filter(|a| !(self.paused && *a == Attention::TurnFinished))
     }
 }
 
@@ -348,6 +360,41 @@ mod tests {
 
     fn ended(stop: TurnStop) -> SessionEvent {
         SessionEvent::TurnEnded { stop, message: None }
+    }
+
+    fn sent(origin: Option<crate::agent_sessions::events::PromptOrigin>) -> SessionEvent {
+        SessionEvent::UserPrompt { text: "t".into(), attachments: vec![], origin }
+    }
+
+    #[test]
+    fn a_paused_session_finishes_its_turn_quietly_until_it_carries_on() {
+        use crate::agent_sessions::events::PromptOrigin;
+        let mut activity = Activity::new("t0");
+        activity.apply(&SessionEvent::TurnStarted, "t1");
+        activity.apply(&sent(Some(PromptOrigin::Pause)), "t2");
+        assert_eq!(activity.apply(&ended(TurnStop::Completed), "t3"), None);
+        activity.apply(&SessionEvent::TurnStarted, "t4");
+        assert_eq!(activity.apply(&permission("p"), "t5"), Some(Attention::NeedsApproval), "a request still calls");
+        activity.apply(&resolved("p"), "t6");
+        assert_eq!(activity.apply(&ended(TurnStop::Failed), "t7"), Some(Attention::TurnFailed), "an error still calls");
+        activity.apply(&sent(Some(PromptOrigin::Automatic)), "t8");
+        activity.apply(&SessionEvent::TurnStarted, "t9");
+        assert_eq!(activity.apply(&ended(TurnStop::Completed), "t10"), Some(Attention::TurnFinished));
+    }
+
+    #[test]
+    fn only_a_turn_a_subagent_or_a_background_task_is_work_to_pause() {
+        let mut activity = Activity::new("t0");
+        activity.apply(&question("q"), "t1");
+        assert!(!activity.has_work(), "a question left after its turn");
+        activity.apply(&SessionEvent::BackgroundTasksChanged { count: 1 }, "t2");
+        assert!(activity.has_work());
+        activity.apply(&SessionEvent::BackgroundTasksChanged { count: 0 }, "t3");
+        activity.apply(&subagent("a", SubagentStatus::Running), "t4");
+        assert!(activity.has_work());
+        activity.apply(&subagent("a", SubagentStatus::Completed), "t5");
+        activity.apply(&SessionEvent::TurnStarted, "t6");
+        assert!(activity.has_work());
     }
 
     #[test]
