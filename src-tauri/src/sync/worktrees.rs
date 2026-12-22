@@ -6688,15 +6688,16 @@ mod tests {
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
 
         for (folder, branch, other, pull_request, hook_runs) in [
-            (&ours, "session/x", Some("topic/y"), false, false),
-            (&pull, "fix/pr-7", None, true, false),
             // A branch made in a pull request's worktree can hold its files.
             (&pull, "fix/pr-7", Some("topic/y"), true, false),
+            (&pull, "fix/pr-7", None, true, false),
+            (&ours, "session/x", Some("topic/y"), false, false),
             // The session's own branch keeps the user's hooks.
             (&ours, "session/x", None, false, true),
         ] {
             git(&f.main, &["worktree", "remove", "--force", folder.to_str().unwrap()]);
             let restored = restore_session_worktree(&project, folder, branch, other, &|_| Ok(())).expect("restore");
+            assert_eq!(restored.other_branch.as_deref(), other, "{:?}", restored.warnings);
             assert_eq!(restored.pull_request, pull_request, "{branch} {other:?}");
             assert_eq!(ran.exists(), hook_runs, "{branch} {other:?}");
         }
