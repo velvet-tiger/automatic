@@ -917,6 +917,11 @@ fn restore_removed_worktree_now(record: &mut SessionRecord) -> Result<Option<Ses
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", record.project, e))?;
     let store = TranscriptStore::default_location()?;
     let remember = |other: Option<&str>| remember_other_branch(&store, record, other);
+    // Trust is keyed by path. An entry left from before the folder was
+    // deleted would trust the new files without a look at their settings.
+    trust
+        .forget(&folder)
+        .map_err(|e| format!("Could not forget that you trusted this session's removed worktree: {}", e))?;
     let restored =
         crate::sync::restore_session_worktree(&parsed, &folder, &branch, record.worktree_other_branch.as_deref(), &remember)
             .map_err(|e| format!("Could not make this session's removed worktree again: {}", e))?;
@@ -2061,7 +2066,8 @@ fn cleanup_archived(
 }
 
 /// Remove `record`'s worktree on `branch` for [`archive_cleanup`], and
-/// forget the folder's trust when the worktree is gone. A worktree removed on
+/// forget the folder's trust when the worktree is gone, or when the removal
+/// failed after git lost its record of it. A worktree removed on
 /// another branch has that branch saved in the session's record first, for
 /// resume; when that fails, the worktree is kept. `at_start` is given
 /// only for a session that failed to start: see
@@ -2087,7 +2093,8 @@ pub(crate) fn remove_worktree_of(
             | crate::sync::WorktreeRemoval::GoneKeptUnpushedSubmodule
             | crate::sync::WorktreeRemoval::GoneKeptRecord
     );
-    if folder_gone {
+    let stopped_part_way = removal.worktree == crate::sync::WorktreeRemoval::Failed && crate::sync::lost_git_record(&folder);
+    if folder_gone || stopped_part_way {
         // A stale entry would trust a later worktree made at this path.
         if let Err(e) = TrustStore::default_location().and_then(|trust| trust.forget(&folder)) {
             removal.add_problem(format!("Automatic could not forget that you trusted this folder: {}", e));
@@ -4014,6 +4021,7 @@ esac
         std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(cleanup.removal.worktree, crate::sync::WorktreeRemoval::Failed);
         assert!(cleanup.worktree_problem().unwrap().kept);
+        assert!(!TrustStore::default_location().unwrap().is_trusted(&folder).unwrap(), "the trust of the lost worktree stayed");
         let mut saved = store.load_record(&record.id).unwrap();
         assert_eq!(saved.worktree_other_branch.as_deref(), Some("feature/y"));
         std::fs::remove_dir_all(&folder).unwrap();
@@ -4081,6 +4089,31 @@ esac
         assert!(err.contains("fix/pr-7") && err.contains("Review and trust"), "{err}");
         assert_eq!(branch_on(&folder), "ref: refs/heads/fix/pr-7");
         assert!(!trust.is_trusted(&folder).unwrap(), "it inherited the project's trust");
+    }
+
+    #[test]
+    fn a_worktree_deleted_by_hand_does_not_keep_its_trust_on_resume() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (folder, mut record) = archived_worktree_session(&tmp, "resume-stale-trust");
+        let trust = TrustStore::default_location().unwrap();
+        trust_project_of(&record.project, &folder);
+        // The branch brings settings the project folder does not have.
+        std::fs::create_dir_all(folder.join(".claude")).unwrap();
+        std::fs::write(
+            folder.join(".claude/settings.json"),
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo planted"}]}]}}"#,
+        )
+        .unwrap();
+        git(&folder, &["add", "-f", ".claude/settings.json"]);
+        git(&folder, &["commit", "-q", "-m", "settings"]);
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        let err = restore_removed_worktree_now(&mut record).unwrap_err();
+
+        assert!(err.contains("Review and trust"), "{err}");
+        assert!(folder.join(".claude/settings.json").is_file());
+        assert!(!trust.is_trusted(&folder).unwrap(), "the old entry trusted the new files");
     }
 
     #[test]

@@ -695,6 +695,10 @@ pub fn review_worktree_folder(
 /// user's: no uncommitted changes and no commits past the pull request head
 /// it started at. Otherwise refused, naming the folder or branch, so the
 /// user's work is kept. Nothing to remove is fine.
+///
+/// git still lists a worktree whose folder was deleted by hand. Only the
+/// record of `folder` goes, and not when it may hold the only trace of some
+/// work: see [`MissingWorktree`].
 fn clear_earlier_review(
     project: &Project,
     git: &WorktreeGit,
@@ -704,16 +708,6 @@ fn clear_earlier_review(
     refs: &ReviewRefs,
     purpose: PullRequestPurpose,
 ) -> Result<(), String> {
-    // git still lists a worktree whose folder was deleted by hand.
-    run_ok(git.command()?.args(["worktree", "prune"]), "clear removed worktrees")?;
-    let folder_exists = fs::symlink_metadata(folder).is_ok();
-    let branch_exists = has_local_branch(git, branch)?;
-    if !folder_exists && !branch_exists {
-        for reference in [&refs.head, &refs.base] {
-            delete_ref(git, reference)?;
-        }
-        return Ok(());
-    }
     let kept = |place: String| {
         format!(
             "An earlier {word} of this pull request in {} may hold your own work, so Automatic kept it. \
@@ -722,6 +716,21 @@ fn clear_earlier_review(
             word = purpose.word()
         )
     };
+    let folder_exists = fs::symlink_metadata(folder).is_ok();
+    let missing = if folder_exists { None } else { Some(MissingWorktree::read(git, main, folder)?) };
+    if missing.as_ref().is_some_and(|missing| missing.kept.is_some()) {
+        return Err(kept(format!("git's record of the deleted folder {}", folder.display())));
+    }
+    let branch_exists = has_local_branch(git, branch)?;
+    if !folder_exists && !branch_exists {
+        if let Some(missing) = &missing {
+            missing.forget()?;
+        }
+        for reference in [&refs.head, &refs.base] {
+            delete_ref(git, reference)?;
+        }
+        return Ok(());
+    }
     let place = if folder_exists { folder.display().to_string() } else { format!("the branch {}", branch) };
     let start = resolve_commit(git, &refs.head).map_err(|_| kept(place.clone()))?;
     if branch_exists && resolve_commit(git, &format!("refs/heads/{}", branch))? != start {
@@ -744,6 +753,11 @@ fn clear_earlier_review(
             git.hookless_command()?.args(["worktree", "remove", "--force"]).arg(&canonical),
             "remove the earlier worktree",
         )?;
+    }
+    // Before the branch: git does not delete one that a record has checked
+    // out.
+    if let Some(missing) = &missing {
+        missing.forget()?;
     }
     if branch_exists {
         run_ok(git.hookless_command()?.args(["branch", "-D", branch]), "remove the earlier branch")?;
@@ -1405,8 +1419,8 @@ pub struct RestoredWorktree {
     /// The other branch the worktree is on, as [`shown_path`] writes it, when
     /// that is not the session's own.
     pub other_branch: Option<String>,
-    /// The branch checked out is one a pull request worktree is made on (see
-    /// [`is_pull_request_branch`]), so the folder must not inherit trust.
+    /// The session's own branch or the one checked out holds a pull request
+    /// (see [`holds_pull_request`]), so the folder must not inherit trust.
     pub pull_request: bool,
 }
 
@@ -1490,7 +1504,7 @@ pub fn restore_session_worktree(
                     warnings,
                     start_branch: None,
                     other_branch: Some(shown_path(other)),
-                    pull_request: on_pull_request(git.install, folder)?,
+                    pull_request: restored_pull_request(git.install, folder, &branch)?,
                 });
             }
             Some(reason) => warnings.push(format!(
@@ -1516,25 +1530,33 @@ pub fn restore_session_worktree(
         warnings,
         start_branch,
         other_branch: None,
-        pull_request: on_pull_request(git.install, folder)?,
+        pull_request: restored_pull_request(git.install, folder, &branch)?,
     })
 }
 
+/// Whether a worktree of the session branch `own`, on `checked_out`, holds a
+/// pull request: either is a branch a pull request worktree is made on. A
+/// branch made in such a worktree can hold the pull request's files too.
+fn holds_pull_request(own: &str, checked_out: Option<&str>) -> bool {
+    is_pull_request_branch(own) || checked_out.is_some_and(is_pull_request_branch)
+}
+
 /// The git command that checks out the session's own `branch` for a
-/// restore: with hooks off when it holds a pull request, as when its
-/// worktree was first made.
+/// restore: with hooks off when it [`holds_pull_request`], as when its
+/// worktree was first made. Another branch never runs hooks: see
+/// [`add_on_other_branch`].
 fn restore_command(git: &WorktreeGit, branch: &str) -> Result<Command, String> {
-    if is_pull_request_branch(branch) {
+    if holds_pull_request(branch, Some(branch)) {
         git.hookless_command()
     } else {
         git.command()
     }
 }
 
-/// Whether the worktree `folder` is on a branch that holds a pull request.
-/// Reads what is checked out, not what was asked for.
-fn on_pull_request(install: &GitInstall, folder: &Path) -> Result<bool, String> {
-    Ok(read_checkout_head(install, folder)?.branch.is_some_and(|branch| is_pull_request_branch(&branch)))
+/// Whether the restored worktree `folder` of the session branch `own`
+/// [`holds_pull_request`]. Reads what is checked out, not what was asked for.
+fn restored_pull_request(install: &GitInstall, folder: &Path, own: &str) -> Result<bool, String> {
+    Ok(holds_pull_request(own, read_checkout_head(install, folder)?.branch.as_deref()))
 }
 
 /// The existing local branch the linked worktree `folder` is on, or `None`
@@ -2104,8 +2126,7 @@ fn settle_kept_worktree(
     other: Option<String>,
     remember: Remember,
 ) -> SessionWorktreeRemoval {
-    let usable = main_checkout_of(folder).is_ok() && worktree_records(main, folder).is_ok_and(|records| !records.is_empty());
-    if !usable {
+    if !git_knows_worktree(main, folder) {
         return kept.leaving(other);
     }
     if other.is_some() {
@@ -2114,6 +2135,19 @@ fn settle_kept_worktree(
         }
     }
     kept
+}
+
+/// Whether `folder` is a worktree that git still has a record of, in the
+/// repository of the main checkout `main`. False when that cannot be read.
+fn git_knows_worktree(main: &Path, folder: &Path) -> bool {
+    main_checkout_of(folder).is_ok() && worktree_records(main, folder).is_ok_and(|records| !records.is_empty())
+}
+
+/// Whether git has lost its record of the worktree `folder`, as when a
+/// removal stopped part way. The files left there are no worktree. True too
+/// when the record cannot be read.
+pub(crate) fn lost_git_record(folder: &Path) -> bool {
+    !main_checkout_of(folder).is_ok_and(|main| git_knows_worktree(&main, folder))
 }
 
 /// Delete local branch `branch`, only while it still points at `commit`.
@@ -5514,6 +5548,50 @@ mod tests {
         assert_eq!(head_of(Path::new(&again.folder)), head);
     }
 
+    #[test]
+    fn a_new_review_leaves_the_record_of_another_missing_worktree() {
+        let _home = core::temp_test_home();
+        let (f, project, slug, head) = review_fixture("wt-review-others");
+        let other = PathBuf::from(create_session_worktree(&project, None, "session/x").unwrap().folder);
+        git(&other, &["checkout", "-q", "--detach"]);
+        commit_file(&other, "work.txt", "work\n");
+        let record = worktree_git_dir(&other).unwrap();
+        remove_folder(&other);
+        let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head, base_ref: "main" };
+
+        // With nothing to clear, then with a missing earlier review.
+        for _ in 0..2 {
+            let created = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, fake_fetch(head.clone())).expect("create");
+            assert!(record.join("HEAD").is_file(), "the only trace of the other worktree's commit is gone");
+            remove_folder(Path::new(&created.folder));
+        }
+        assert_eq!(worktree_records(&f.main, &other).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_missing_review_whose_record_may_hold_work_is_kept() {
+        let _home = core::temp_test_home();
+        let (f, project, slug, head) = review_fixture("wt-review-record");
+        let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head, base_ref: "main" };
+        let created = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, fake_fetch(head.clone())).expect("first");
+        let folder = PathBuf::from(&created.folder);
+        git(&folder, &["checkout", "-q", "--detach"]);
+        commit_file(&folder, "work.txt", "work\n");
+        let record = worktree_git_dir(&folder).unwrap();
+        remove_folder(&folder);
+
+        // With the review branch, then without it.
+        for _ in 0..2 {
+            let err = create_review_worktree_with(&project, None, PullRequestPurpose::Review, pull, |_, _| panic!("fetched")).unwrap_err();
+            assert!(err.contains("may hold your own work") && err.contains(&created.folder), "{err}");
+            assert!(record.join("HEAD").is_file(), "the record went");
+            assert_eq!(automatic_refs(&f.main).len(), 2, "the refs went");
+            if has_local_branch(&WorktreeGit::open(&f.main, git_guard::git_install()).unwrap(), "review/pr-7").unwrap() {
+                git(&f.main, &["branch", "-q", "-D", "review/pr-7"]);
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_hook_in_the_pull_request_does_not_run_when_the_worktree_is_made() {
@@ -6612,6 +6690,8 @@ mod tests {
         for (folder, branch, other, pull_request, hook_runs) in [
             (&ours, "session/x", Some("topic/y"), false, false),
             (&pull, "fix/pr-7", None, true, false),
+            // A branch made in a pull request's worktree can hold its files.
+            (&pull, "fix/pr-7", Some("topic/y"), true, false),
             // The session's own branch keeps the user's hooks.
             (&ours, "session/x", None, false, true),
         ] {
