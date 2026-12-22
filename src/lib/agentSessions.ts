@@ -30,6 +30,7 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "resumedAfterRestart",
   "resumed",
   "renamed",
+  "autoNamed",
   // The list groups by the work state and the complete mark, so a change to either moves a session.
   "workStateChanged",
   "completeMarked",
@@ -798,6 +799,9 @@ export type SessionEvent =
   | { type: "projectMoved"; project: string; projectName: string; folder: string }
   /** The user renamed the session. The list shows the new title. */
   | { type: "renamed"; title: string }
+  /** A model named the session. It took `title` only if it still had the
+   * title `replaces`. The list shows the result. Not shown in the chat. */
+  | { type: "autoNamed"; title: string; replaces: string }
   /** The git work state the Next Step check found. Not shown in the chat. */
   | { type: "workStateChanged"; state: NextStepState }
   /** The user marked the session complete or not, or cleared the mark.
@@ -3317,6 +3321,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ],
       };
     case "renamed":
+    case "autoNamed":
     case "backgroundTasksChanged":
     case "workStateChanged":
     case "completeMarked":

@@ -24,6 +24,7 @@ use crate::agent_sessions::hold::{self, HeldWith, HoldReason};
 use crate::agent_sessions::instructions::{session_instructions, SessionFacts, WorktreeFacts};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
+use crate::agent_sessions::naming;
 use crate::agent_sessions::next_step::{self, NextStep, NextStepState};
 use crate::agent_sessions::notice::{notice_for, Notice};
 use crate::agent_sessions::registry::{self, AttentionSink, Emit, SessionRegistry};
@@ -1282,7 +1283,8 @@ async fn launch_with(
         }
     });
     let recorded = registry::recording_sink(Arc::new(recorder), emit);
-    let sink = holding(tools, observed_sink(app.clone(), &saved, Arc::clone(&recorded)));
+    let named = naming::naming_sink(&saved, session_namer(app.clone()), Arc::clone(&recorded));
+    let sink = holding(tools, observed_sink(app.clone(), &saved, named));
     if let Err(e) = sessions.start(kind, &spec, &id, Arc::clone(&sink), on_attention) {
         // Another start of this session won the race. It is running, so
         // its record must stay live.
@@ -1516,6 +1518,51 @@ fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSi
         app.state::<Hub>().observe(&origin, &event);
         sink(session_id, event);
     })
+}
+
+/// Names a session from its first message, in a task of its own, so the chat
+/// never waits for it. A failure is logged without the message, and the
+/// session keeps its title.
+fn session_namer(app: AppHandle) -> impl Fn(&str, String) + Send + Sync + 'static {
+    move |session_id: &str, message: String| {
+        let app = app.clone();
+        let session_id = session_id.to_string();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = name_session(&app, &session_id, &message).await {
+                eprintln!("[automatic] could not name agent session {}: {}", session_id, e);
+            }
+        });
+    }
+}
+
+/// Ask the model chosen in Settings > Coding agents to name session
+/// `session_id` after `message`, its first, and give it that name. Does
+/// nothing when naming is off.
+async fn name_session(app: &AppHandle, session_id: &str, message: &str) -> Result<(), String> {
+    let Some(replaces) = transcript::title_from(message) else { return Ok(()) };
+    let Some(run) = blocking(naming::prepare).await? else { return Ok(()) };
+    let title = naming::ask(run, message, naming::NAMING_TIMEOUT).await?;
+    if take_name(&app.state::<SessionRegistry>(), session_id, title, replaces).await? {
+        announce_sessions_changed(app);
+    }
+    Ok(())
+}
+
+/// Give a session the name `title` in place of `replaces`. Its record is
+/// left alone when it no longer holds `replaces`, because the user named it
+/// meanwhile. A running session records the name itself and sends the
+/// event, as a rename does. Returns whether a saved record was changed
+/// here, which no event says.
+async fn take_name(sessions: &SessionRegistry, session_id: &str, title: String, replaces: String) -> Result<bool, String> {
+    let event = SessionEvent::AutoNamed { title, replaces };
+    if sessions.record_event(session_id, event.clone(), RECORD_LIMIT).await? {
+        return Ok(false);
+    }
+    let changed = update_saved_record(session_id, move |record| {
+        transcript::updated_record(&record, &event, &chrono::Utc::now().to_rfc3339())
+    })
+    .await?;
+    Ok(changed.is_some())
 }
 
 /// An [`AttentionSink`] that shows a system notification when a session
@@ -2791,6 +2838,66 @@ mod tests {
         assert!(!registry.is_running(ID));
         // A session that is not running has nothing to stop.
         stop_before_change(&registry, "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d").await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_running_session_records_its_name_and_a_name_typed_first_wins() {
+        let _home = crate::core::temp_test_home();
+        let store = TranscriptStore::default_location().unwrap();
+        for (typed, expected) in [(None, "Fix the build"), (Some("Mine"), "Mine")] {
+            let id = uuid::Uuid::new_v4().to_string();
+            let record = SessionRecord { title: Some("the build is broken".into()), ..claude_record() };
+            let record = SessionRecord { id: id.clone(), ..record };
+            store.save_record(&record).unwrap();
+            let sink = registry::recording_sink(Arc::new(Recorder::new(store.clone(), record, 0)), Arc::new(|_: &str, _, _| {}));
+            let dir = tempfile::tempdir().unwrap();
+            // `cat` stays alive until its input closes, like an idle CLI.
+            let spec = crate::agent_sessions::launch::LaunchSpec {
+                program: "/bin/cat".into(),
+                args: Vec::new(),
+                cwd: dir.path().to_path_buf(),
+                removed_env: &[],
+                resume: None,
+                choice: ModelChoice::default(),
+                mode: PermissionMode::Ask,
+                extra_env: Vec::new(),
+                plan: None,
+                instructions: String::new(),
+                acp_mcp_servers: Default::default(),
+                auto_allow_servers: Vec::new(),
+            };
+            let registry = SessionRegistry::default();
+            registry.start(AgentKind::Claude, &spec, &id, sink, Arc::new(|_: &str, _| {})).unwrap();
+            if let Some(typed) = typed {
+                assert!(registry.rename(&id, typed, RENAME_LIMIT).await.unwrap());
+            }
+            let saved_here = take_name(&registry, &id, "Fix the build".into(), "the build is broken".into()).await.unwrap();
+            assert!(!saved_here, "the running session sends its own event");
+            assert_eq!(store.load_record(&id).unwrap().title.as_deref(), Some(expected));
+            stop_before_change(&registry, &id).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ended_session_takes_its_name_unless_the_user_typed_one() {
+        let _home = crate::core::temp_test_home();
+        let store = TranscriptStore::default_location().unwrap();
+        let registry = SessionRegistry::default();
+        let take = |id: String| take_name(&registry, ID, id, "the build is broken".into());
+        let ended = SessionRecord { id: ID.into(), title: Some("the build is broken".into()), ..claude_record() };
+        store.save_record(&ended).unwrap();
+        assert!(take("Fix the build".into()).await.unwrap(), "the list is told to read again");
+        let named = store.load_record(ID).unwrap();
+        assert_eq!(named, SessionRecord { title: Some("Fix the build".into()), ..ended.clone() }, "only the title changes");
+
+        store.save_record(&SessionRecord { title: Some("Mine".into()), ..ended }).unwrap();
+        assert!(!take("Fix the build".into()).await.unwrap());
+        assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("Mine"));
+
+        store.delete(ID).unwrap();
+        assert!(take("Fix the build".into()).await.is_err());
+        assert!(store.load_record(ID).is_err(), "a deleted session is not made again");
     }
 
     #[test]

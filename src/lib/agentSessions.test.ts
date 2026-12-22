@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { agentSetup } from "../test/agentSetup";
 import modeFallback from "./modeFallback.fixture.json";
 import {
+  LIST_CHANGING_EVENTS,
   cursorBareModel,
   cursorBracketEffort,
   effortChoiceLabel,
@@ -223,6 +224,12 @@ describe("retry notices", () => {
 });
 
 describe("applyEvent", () => {
+  it("shows nothing in the chat for a name a model gave, and reads the list again", () => {
+    const before = replay([{ type: "userPrompt", text: "the build is broken" }]);
+    expect(replay([{ type: "autoNamed", title: "Fix the build", replaces: "the build is broken" }], before)).toEqual(before);
+    expect(LIST_CHANGING_EVENTS.has("autoNamed")).toBe(true);
+  });
+
   it("leaves the conversation alone for the work state and the complete mark", () => {
     const before = replay([{ type: "userPrompt", text: "codeword?" }]);
     const after = replay(

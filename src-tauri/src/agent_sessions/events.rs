@@ -410,6 +410,12 @@ pub enum SessionEvent {
     /// CLI never sees it. It goes through the session so the record the
     /// running session holds takes the new title.
     Renamed { title: String },
+    /// A model named the session from its first message. The record takes
+    /// `title` only while it still holds `replaces`, the title it got from
+    /// that message, so a name the user typed meanwhile stays. Automatic
+    /// makes this event itself; the CLI never sees it, and the chat shows
+    /// nothing for it.
+    AutoNamed { title: String, replaces: String },
     /// The CLI reported plan limits or context use. A `None` field did not
     /// change. Only true while the session runs: a saved one is history.
     #[serde(rename_all = "camelCase")]
@@ -1176,6 +1182,10 @@ mod tests {
             (
                 SessionEvent::Renamed { title: "Fix the build".into() },
                 json!({ "type": "renamed", "title": "Fix the build" }),
+            ),
+            (
+                SessionEvent::AutoNamed { title: "Fix the build".into(), replaces: "the build is broken again".into() },
+                json!({ "type": "autoNamed", "title": "Fix the build", "replaces": "the build is broken again" }),
             ),
             (
                 SessionEvent::BackgroundTasksChanged { count: 2 },

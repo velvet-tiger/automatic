@@ -129,6 +129,23 @@ describe("AgentSessionsProvider when the backend changes the list", () => {
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
   });
 
+  it("reads the list again when a model named a session, and shows its new title", async () => {
+    let title = "the build is broken";
+    mount([]);
+    mockInvoke({
+      agent_session_list_agents: [],
+      agent_session_list: () => [{ ...session("s-app", "key-app"), title }],
+      agent_session_transcript: [],
+      get_project_summaries: [],
+    });
+    const subscription = vi.mocked(listen).mock.calls.find(([name]) => name === AGENT_SESSION_EVENT);
+    const handler = subscription![1] as (event: { event: string; id: number; payload: unknown }) => void;
+    title = "Fix the build";
+    const event = { type: "autoNamed", title, replaces: "the build is broken" };
+    await act(async () => handler({ event: AGENT_SESSION_EVENT, id: 1, payload: { sessionId: "s-app", seq: 3, event } }));
+    await waitFor(() => expect(state!.sessions?.map((s) => s.title)).toEqual(["Fix the build"]));
+  });
+
   it("reads the Next Step ahead of time when a turn ends, and drops it when a turn starts", async () => {
     mount([session("s-app", "key-app")]);
     await waitFor(() => expect(state!.sessions).toHaveLength(1));

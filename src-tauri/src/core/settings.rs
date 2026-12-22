@@ -165,6 +165,10 @@ pub struct Settings {
     /// pick. Set in Settings > Workspace.
     #[serde(default)]
     pub agent_session_defaults: SessionDefaults,
+    /// The model that names a new session after its first message. On with
+    /// Claude Haiku when missing. Set in Settings > Coding agents.
+    #[serde(default)]
+    pub agent_session_naming: SessionNaming,
     /// Where each agent CLI is, and whether new sessions offer it. Set in
     /// Settings > Coding agents. Only [`update_settings`] changes it, as
     /// with the writable-folders choices, so a page that read settings
@@ -466,21 +470,117 @@ fn session_name(value: Option<&serde_json::Value>, field: &str) -> Option<String
     if value.is_null() {
         return None;
     }
-    // `=` and `,` appear in Cursor's model ids, as in `agent_sessions::choice`.
-    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '[' | ']' | '=' | ',');
     match value.as_str() {
-        Some(name)
-            if !name.is_empty()
-                && name.len() <= MAX_SESSION_NAME
-                && !name.starts_with('-')
-                && name.chars().all(allowed) =>
-        {
-            Some(name.to_string())
-        }
+        Some(name) if is_session_name(name) => Some(name.to_string()),
         _ => {
             warn_session_default(field, "is not a valid name, so the CLI's default is used");
             None
         }
+    }
+}
+
+/// Whether `name` is a model or effort name, as [`session_name`] describes.
+fn is_session_name(name: &str) -> bool {
+    // `=` and `,` appear in Cursor's model ids, as in `agent_sessions::choice`.
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '[' | ']' | '=' | ',');
+    !name.is_empty() && name.len() <= MAX_SESSION_NAME && !name.starts_with('-') && name.chars().all(allowed)
+}
+
+/// The model that names a new session after its first message.
+///
+/// The first message goes to `agent`'s provider, so a value Automatic does
+/// not accept turns naming off. It is never replaced by another agent, plan
+/// or model, which could send the message somewhere the user did not choose.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct SessionNaming {
+    pub enabled: bool,
+    pub agent: NamingAgent,
+    /// The plan of `agent`, by id. `None` is the Default plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// `None` is the CLI's own default. It is written as `null`, because a
+    /// missing model reads as [`NamingAgent::starting_model`].
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// The agent CLIs that can name a session: those
+/// `agent_sessions::naming` can run for one reply.
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NamingAgent {
+    #[default]
+    Claude,
+    Codex,
+}
+
+impl NamingAgent {
+    /// The model used when none was ever chosen: Claude's smallest. Codex
+    /// names its models by version, so it starts with its own default.
+    fn starting_model(self) -> Option<String> {
+        match self {
+            Self::Claude => Some("haiku".to_string()),
+            Self::Codex => None,
+        }
+    }
+}
+
+impl Default for SessionNaming {
+    fn default() -> Self {
+        let agent = NamingAgent::default();
+        Self { enabled: true, agent, plan: None, model: agent.starting_model(), effort: None }
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionNaming {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(SessionNaming::from_value(&value))
+    }
+}
+
+impl SessionNaming {
+    /// Read the setting from JSON. `null` reads as the default, and any
+    /// value Automatic does not accept as naming turned off. Never fails.
+    pub fn from_value(value: &serde_json::Value) -> Self {
+        if value.is_null() {
+            return Self::default();
+        }
+        Self::checked(value).unwrap_or_else(|problem| {
+            // The value itself is left out, as in `parse_error`.
+            eprintln!("[automatic] settings.json: agent_session_naming{}, so sessions are not named", problem);
+            Self { enabled: false, ..Self::default() }
+        })
+    }
+
+    /// The setting in `value`, or which part of it is not accepted.
+    fn checked(value: &serde_json::Value) -> Result<Self, &'static str> {
+        use serde_json::Value;
+        let map = value.as_object().ok_or(" is not an object")?;
+        let set = |field: &str| map.get(field).filter(|v| !v.is_null());
+        let name = |field: &str, problem: &'static str| match set(field) {
+            None => Ok(None),
+            Some(v) => v.as_str().filter(|n| is_session_name(n)).map(|n| Some(n.to_string())).ok_or(problem),
+        };
+        let enabled = match set("enabled") {
+            None => true,
+            Some(v) => v.as_bool().ok_or(".enabled is not true or false")?,
+        };
+        let agent = match set("agent").map(Value::as_str) {
+            None => NamingAgent::default(),
+            Some(Some("claude")) => NamingAgent::Claude,
+            Some(Some("codex")) => NamingAgent::Codex,
+            Some(_) => return Err(".agent is not an agent that can name sessions"),
+        };
+        let plan = match set("plan") {
+            None => None,
+            Some(v) => Some(v.as_str().filter(|id| is_plan_id(id)).ok_or(".plan is not a plan id")?.to_string()),
+        };
+        let model = match map.get("model") {
+            None => agent.starting_model(),
+            Some(_) => name("model", ".model is not a valid name")?,
+        };
+        Ok(Self { enabled, agent, plan, model, effort: name("effort", ".effort is not a valid name")? })
     }
 }
 
@@ -553,6 +653,7 @@ impl Default for Settings {
             agent_sessions_archive_removes_worktree: true,
             session_notifications_enabled: true,
             agent_session_defaults: SessionDefaults::default(),
+            agent_session_naming: SessionNaming::default(),
             agent_clis: AgentClis::default(),
             auto_update_agent_clis: true,
             pull_requests_refresh_open_minutes: default_pull_requests_refresh_open_minutes(),
@@ -1563,6 +1664,74 @@ mod tests {
         .expect("partial");
         assert_eq!(partial.agent_session_defaults.claude.model.as_deref(), Some("sonnet"));
         assert_eq!(partial.agent_session_defaults.claude.effort, None);
+    }
+
+    // ── Session naming ────────────────────────────────────────────────────────
+
+    /// `agent_session_naming` as read from a settings file holding `value`.
+    fn naming_in(value: serde_json::Value) -> SessionNaming {
+        let text = serde_json::json!({ "sync_mode": "copy", "agent_session_naming": value }).to_string();
+        let parsed: Settings = serde_json::from_str(&text).expect("a bad value must not fail the whole file");
+        assert_eq!(parsed.sync_mode, "copy");
+        parsed.agent_session_naming
+    }
+
+    #[test]
+    fn session_naming_is_on_with_haiku_when_missing() {
+        let dir = tmp();
+        fs::write(settings_path(dir.path()), r#"{"sync_mode":"symlink"}"#).expect("write legacy");
+        let on = SessionNaming { enabled: true, agent: NamingAgent::Claude, plan: None, model: Some("haiku".into()), effort: None };
+        assert_eq!(read_at(dir.path()).expect("read").agent_session_naming, on);
+        assert_eq!(naming_in(serde_json::Value::Null), on);
+        assert_eq!(naming_in(serde_json::json!({})), on);
+        assert_eq!(naming_in(serde_json::json!({ "enabled": null, "agent": null, "plan": null, "effort": null })), on);
+    }
+
+    #[test]
+    fn a_naming_agent_with_no_model_never_gets_another_agents() {
+        assert_eq!(naming_in(serde_json::json!({ "agent": "codex" })).model, None);
+        // Null is the user's pick of the CLI's own default.
+        assert_eq!(naming_in(serde_json::json!({ "agent": "claude", "model": null })).model, None);
+    }
+
+    #[test]
+    fn malformed_session_naming_is_off_and_never_another_provider() {
+        for bad in [
+            serde_json::json!("claude"),
+            serde_json::json!(true),
+            serde_json::json!([]),
+            serde_json::json!({ "enabled": "yes" }),
+            serde_json::json!({ "enabled": true, "agent": "cursor" }),
+            serde_json::json!({ "enabled": true, "agent": "gemini" }),
+            serde_json::json!({ "enabled": true, "agent": 7 }),
+            serde_json::json!({ "enabled": true, "plan": "../work" }),
+            serde_json::json!({ "enabled": true, "model": "--dangerous" }),
+            serde_json::json!({ "enabled": true, "model": 5 }),
+            serde_json::json!({ "enabled": true, "agent": "codex", "effort": "very high" }),
+        ] {
+            assert!(!naming_in(bad.clone()).enabled, "{bad}");
+        }
+    }
+
+    #[test]
+    fn session_naming_round_trips() {
+        let dir = tmp();
+        for naming in [
+            SessionNaming::default(),
+            SessionNaming { enabled: false, ..SessionNaming::default() },
+            SessionNaming { model: None, ..SessionNaming::default() },
+            SessionNaming {
+                enabled: true,
+                agent: NamingAgent::Codex,
+                plan: Some("0123456789abcdef0123456789abcdef".into()),
+                model: Some("gpt-5.5-codex-mini".into()),
+                effort: Some("low".into()),
+            },
+        ] {
+            let settings = Settings { agent_session_naming: naming.clone(), ..Settings::default() };
+            write_at(dir.path(), &settings).expect("write");
+            assert_eq!(read_at(dir.path()).expect("read").agent_session_naming, naming);
+        }
     }
 
     // ── Agent CLIs ────────────────────────────────────────────────────────────
