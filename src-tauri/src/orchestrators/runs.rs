@@ -540,6 +540,12 @@ The user has not let you act on sessions you did not start, unless another orche
 You may list and read them, so that your work does not clash with theirs. \
 Do not report on them, track them, or escalate their questions or approvals.";
 
+/// What a live run is told while the setting is on. An earlier message may
+/// have carried [`OTHER_SESSIONS_RULE`], which this takes back.
+pub const OTHER_SESSIONS_ALLOWED: &str = "\
+The user lets you act on sessions you did not start, within your policy. \
+This replaces any earlier message that told you to leave them alone.";
+
 /// How every run closes finished workers. Part of the fixed run text, so
 /// every orchestrator follows it whatever its playbook says.
 pub const ARCHIVE_RULE: &str = "\
@@ -643,10 +649,11 @@ fn run_start_repositories(control: &dyn SessionControl, project: &str) -> Vec<St
 }
 
 /// A message to a live run of `orchestrator` with the events since its last
-/// one. It repeats [`OTHER_SESSIONS_RULE`] while that applies, because the
-/// user may have turned the setting off after the run started.
+/// one. It says each time whether the run may act on sessions it did not
+/// start, because the user may have changed the setting since it started.
 pub fn events_message(orchestrator: &Orchestrator, events: &[OrchEvent]) -> String {
-    format!("{}## New events\n{}", other_sessions_text(orchestrator), render_events(events))
+    let rule = if orchestrator.policy.act_on_user_sessions.allow { OTHER_SESSIONS_ALLOWED } else { OTHER_SESSIONS_RULE };
+    format!("{}\n## New events\n{}", rule, render_events(events))
 }
 
 /// [`OTHER_SESSIONS_RULE`] on a line of its own, or nothing when the user
@@ -2105,6 +2112,14 @@ mod tests {
         assert!(!sent[0].1.contains(OTHER_SESSIONS_RULE), "{}", sent[0].1);
         assert!(sent[1].1.starts_with(OTHER_SESSIONS_RULE) && sent[1].1.contains("The user wrote: Now off"), "{}", sent[1].1);
         assert!(!sent[1].1.contains("asked question"), "{}", sent[1].1);
+
+        // Turned on again, the run is told the limit no longer applies.
+        router.take(turn_ended(), t0 + Duration::from_secs(33));
+        set_other_sessions(&f, true);
+        router.take(user_says("On again"), t0 + Duration::from_secs(33));
+        router.tick(t0 + Duration::from_secs(33)).await;
+        let last = f.control.run_messages.lock().unwrap().last().unwrap().1.clone();
+        assert!(last.starts_with(OTHER_SESSIONS_ALLOWED) && last.contains("The user wrote: On again"), "{}", last);
     }
 
     #[tokio::test]
