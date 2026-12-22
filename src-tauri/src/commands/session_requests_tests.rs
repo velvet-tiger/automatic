@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent_sessions::events::SessionRequestOutcome;
 use crate::agent_sessions::choice::ModelChoice;
 use crate::agent_sessions::mode::PermissionMode;
 
@@ -297,7 +298,7 @@ mod starting {
         let program = setup::test_cli::stub(dir.path(), AgentKind::Claude);
         setup::save_cli_location(AgentKind::Claude, Some(program.to_string_lossy().into_owned())).unwrap();
         let sessions = Arc::new(FakeSessions::default());
-        let host = Arc::new(SessionHost { sessions: Arc::clone(&sessions) });
+        let host = Arc::new(SessionHost::new(Arc::clone(&sessions)));
         let timing = Timing { limit: Duration::from_millis(50), poll: Duration::from_millis(10) };
         Fixture { _home: home, dir, folder, sessions, book: Arc::new(RequestBook::with_timing(host, timing)) }
     }
@@ -333,7 +334,7 @@ mod starting {
         let f = fixture();
         let request = f.ask().await;
         assert_eq!(git(&f.folder, &["worktree", "list"]).lines().count(), 1, "asking makes nothing");
-        let id = f.book.answer(ASKER, &request, true).await.unwrap().unwrap();
+        let id = f.book.answer(ASKER, &request, Answer::Start).await.unwrap().unwrap();
         let record = saved_record(&id).unwrap().unwrap();
         assert_eq!(id, request.request_id);
         assert_eq!((record.agent, record.permission_mode, record.project.as_str()), (request.agent, request.permission_mode, "shop-key"));
@@ -354,16 +355,16 @@ mod starting {
         for (cli, reason) in [
             (Cli::NoLaunch { saved: false }, "The CLI could not start"),
             (Cli::NoLaunch { saved: true }, "The CLI could not start"),
-            (Cli::Refuses, "The new session did not take its brief: Unknown option"),
-            (Cli::FailsAfter, "Codex refused thread/start"),
+            (Cli::Refuses, "Claude Code reported: \"Unknown option\""),
+            (Cli::FailsAfter, "Claude Code reported: \"Codex refused thread/start\""),
         ] {
             f.cli(cli);
-            assert_eq!(f.book.answer(ASKER, &request, true).await.unwrap_err(), reason);
+            assert_eq!(f.book.answer(ASKER, &request, Answer::Start).await.unwrap_err(), reason);
             f.assert_clean(&request.request_id);
             assert_eq!(f.book.list(ASKER).await.unwrap()[0].error.as_deref(), Some(reason));
         }
         f.cli(Cli::Takes);
-        assert!(f.book.answer(ASKER, &request, true).await.unwrap().is_some());
+        assert!(f.book.answer(ASKER, &request, Answer::Start).await.unwrap().is_some());
     }
 
     #[tokio::test]
@@ -371,7 +372,7 @@ mod starting {
         let f = fixture();
         let request = f.ask().await;
         f.cli(Cli::WritesThenRefuses);
-        let err = f.book.answer(ASKER, &request, true).await.unwrap_err();
+        let err = f.book.answer(ASKER, &request, Answer::Start).await.unwrap_err();
         let folder = f.sessions.launched.lock().unwrap()[0].folder.clone();
         assert!(err.contains(&folder) && err.contains("changes that are not committed"), "{}", err);
         assert!(Path::new(&folder).join("notes.txt").exists());
@@ -383,7 +384,7 @@ mod starting {
         let f = fixture();
         let request = f.ask().await;
         f.cli(Cli::Pending);
-        assert_eq!(f.book.answer(ASKER, &request, true).await.unwrap(), None);
+        assert_eq!(f.book.answer(ASKER, &request, Answer::Start).await.unwrap(), None);
         assert!(f.sessions.is_running(&request.request_id));
         assert!(f.book.list(ASKER).await.unwrap()[0].starting);
         let origin = PromptOrigin::Session { session_id: ASKER.into(), title: None };
@@ -404,20 +405,115 @@ mod starting {
         let request = f.ask().await;
         f.cli(Cli::Pending);
         // The crash: launched, with a worktree, but no brief and no CLI.
-        SessionHost { sessions: Arc::clone(&f.sessions) }.start_requested(ASKER.into(), request.clone()).await.unwrap();
+        SessionHost::new(Arc::clone(&f.sessions)).start_requested(ASKER.into(), request.clone()).await.unwrap();
         f.sessions.running.lock().unwrap().clear();
         let old = saved_record(&request.request_id).unwrap().unwrap().folder;
         f.cli(Cli::Takes);
-        f.book.answer(ASKER, &request, true).await.unwrap().unwrap();
+        f.book.answer(ASKER, &request, Answer::Start).await.unwrap().unwrap();
         assert!(!Path::new(&old).exists());
         assert_eq!(f.session_branches().lines().count(), 1);
 
         // The crash: the session took its brief, but the answer was not saved.
         let second = f.book.ask(ASKER, StartSessionParams { title: "Second".into(), ..params() }).await.unwrap();
-        SessionHost { sessions: Arc::clone(&f.sessions) }.start_requested(ASKER.into(), second.clone()).await.unwrap();
+        SessionHost::new(Arc::clone(&f.sessions)).start_requested(ASKER.into(), second.clone()).await.unwrap();
         let launches = f.sessions.launched.lock().unwrap().len();
-        assert_eq!(f.book.answer(ASKER, &second, true).await.unwrap(), Some(second.request_id));
+        assert_eq!(f.book.answer(ASKER, &second, Answer::Start).await.unwrap(), Some(second.request_id));
         assert_eq!(f.sessions.launched.lock().unwrap().len(), launches);
+    }
+
+    fn brief() -> SessionEvent {
+        let origin = PromptOrigin::Session { session_id: ASKER.into(), title: None };
+        SessionEvent::UserPrompt { text: "Fix it".into(), attachments: vec![], origin: Some(origin) }
+    }
+
+    fn typed() -> SessionEvent {
+        SessionEvent::UserPrompt { text: "Use npm".into(), attachments: vec![], origin: None }
+    }
+
+    impl Fixture {
+        /// A start whose CLI has not answered. Returns its worktree.
+        async fn start_unconfirmed(&self, request: &SessionRequest) -> PathBuf {
+            self.cli(Cli::Pending);
+            assert_eq!(self.book.answer(ASKER, request, Answer::Start).await.unwrap(), None);
+            PathBuf::from(saved_record(&request.request_id).unwrap().unwrap().folder)
+        }
+
+        /// What the app is after a restart: nothing in memory, and the
+        /// sessions resumed.
+        fn restarted(&self) -> Arc<RequestBook> {
+            let timing = Timing { limit: Duration::from_millis(50), poll: Duration::from_millis(10) };
+            Arc::new(RequestBook::with_timing(Arc::new(SessionHost::new(Arc::clone(&self.sessions))), timing))
+        }
+
+        async fn outcome(&self) -> Option<SessionRequestOutcome> {
+            self.book.list(ASKER).await.unwrap()[0].outcome.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn ending_a_start_removes_it_or_keeps_what_holds_work() {
+        for (what, part) in [("nothing", None), ("brief", Some("took its brief")), ("typed", Some("you wrote in it")), ("file", Some("not committed"))] {
+            let f = fixture();
+            let request = f.ask().await;
+            let folder = f.start_unconfirmed(&request).await;
+            let id = request.request_id.clone();
+            match what {
+                "brief" => [brief(), opened()].into_iter().for_each(|e| append(&id, e)),
+                "typed" => append(&id, typed()),
+                "file" => std::fs::write(folder.join("notes.txt"), "from a hook").unwrap(),
+                _ => {}
+            }
+            f.book.answer(ASKER, &request, Answer::Decline).await.unwrap();
+            assert!(!f.sessions.is_running(&id), "{}", what);
+            match (f.outcome().await.unwrap(), part) {
+                (SessionRequestOutcome::Declined, None) => f.assert_clean(&id),
+                (SessionRequestOutcome::Kept { session_id, note }, Some(part)) => {
+                    assert!(note.contains(part), "{}", note);
+                    assert!(saved_record(&session_id).unwrap().is_some() && folder.exists());
+                }
+                other => panic!("{}: {:?}", what, other),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_session_the_user_wrote_in_keeps_its_messages() {
+        let f = fixture();
+        let request = f.ask().await;
+        let folder = f.start_unconfirmed(&request).await;
+        let id = &request.request_id;
+        append(id, typed());
+        append(id, SessionEvent::Exited { code: Some(1), requested: false });
+        for _ in 0..200 {
+            if f.outcome().await.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(matches!(f.outcome().await, Some(SessionRequestOutcome::Kept { .. })));
+        assert!(saved_events(id).unwrap().contains(&typed()));
+        assert!(folder.exists());
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_check_again_cleans_up_a_session_without_its_brief() {
+        let f = fixture();
+        let request = f.ask().await;
+        SessionHost::new(Arc::clone(&f.sessions)).start_requested(ASKER.into(), request.clone()).await.unwrap();
+        f.sessions.briefs.lock().unwrap().clear();
+        let store = TranscriptStore::default_location().unwrap();
+        store.delete(&request.request_id).unwrap();
+        store.save_record(&f.sessions.launched.lock().unwrap()[0]).unwrap();
+        append(&request.request_id, opened());
+        append(ASKER, SessionEvent::SessionRequestStarting { request_id: request.request_id.clone() });
+        let after = f.restarted();
+        let launches = f.sessions.launched.lock().unwrap().len();
+        assert!(after.answer(ASKER, &request, Answer::Check).await.unwrap_err().contains("never took its brief"));
+        f.assert_clean(&request.request_id);
+        assert_eq!(f.sessions.launched.lock().unwrap().len(), launches);
+        let state = after.list(ASKER).await.unwrap().remove(0);
+        assert!(!state.starting && state.outcome.is_none());
+        assert!(after.answer(ASKER, &request, Answer::Start).await.unwrap().is_some());
     }
 
     #[tokio::test]
@@ -504,7 +600,7 @@ mod live_approval {
         let folder = trusted_project(dir.path(), agent);
         let sessions = LiveSessions::default();
         let registry = sessions.registry.clone();
-        let book = Arc::new(RequestBook::new(Arc::new(SessionHost { sessions })));
+        let book = Arc::new(RequestBook::new(Arc::new(SessionHost::new(sessions))));
         let params = StartSessionParams {
             title: "Say the word".into(),
             prompt: "Reply with only the word PELICAN. Do nothing else.".into(),
@@ -512,7 +608,7 @@ mod live_approval {
             ..Default::default()
         };
         let request = book.ask(ASKER, params).await.unwrap();
-        let id = book.answer(ASKER, &request, true).await.unwrap().expect("confirmed within the limit");
+        let id = book.answer(ASKER, &request, Answer::Start).await.unwrap().expect("confirmed within the limit");
         eprintln!("{:?} confirmed in {:?}", agent, request.permission_mode);
         assert!(book.list(ASKER).await.unwrap()[0].outcome.is_some());
         let record = saved_record(&id).unwrap().unwrap();

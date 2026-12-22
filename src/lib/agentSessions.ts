@@ -655,7 +655,18 @@ export interface SessionRequest {
 }
 
 /** How the user answered a session request. Mirrors `SessionRequestOutcome`. */
-export type SessionRequestOutcome = { kind: "started"; sessionId: string } | { kind: "declined" };
+export type SessionRequestOutcome =
+  | { kind: "started"; sessionId: string }
+  | { kind: "declined" }
+  /** Its session was started and then ended or failed, and is kept. `note` says why. */
+  | { kind: "kept"; sessionId: string; note: string };
+
+/**
+ * What the user pressed on a session request's card. Mirrors `Answer`.
+ * Only `start` starts a session. `check` finds out how a start that is not
+ * confirmed came out.
+ */
+export type SessionRequestAnswerKind = "start" | "check" | "decline";
 
 /** What kind of event an orchestrator hears. Mirrors `EngineEventKind`. */
 export type EngineEventKind =
@@ -2590,12 +2601,11 @@ export function answerQuestion(sessionId: string, requestId: string, answers: An
 /**
  * Answer a session an agent asked to start. `shown` is the request as the
  * card showed it: the backend starts exactly that, and refuses when its own
- * copy differs. `approve` starts it and resolves to its id, or to null while
- * the start is not confirmed; otherwise it is declined. Rejects when it
- * could not start, and the request then stays open.
+ * copy differs. Resolves to the new session's id once it started, else to
+ * null. Rejects when it could not start, and the request then stays open.
  */
-export function answerSessionRequest(sessionId: string, shown: SessionRequest, approve: boolean): Promise<string | null> {
-  return invoke<string | null>("agent_session_answer_request", { sessionId, shown, approve });
+export function answerSessionRequest(sessionId: string, shown: SessionRequest, answer: SessionRequestAnswerKind): Promise<string | null> {
+  return invoke<string | null>("agent_session_answer_request", { sessionId, shown, answer });
 }
 
 /**
@@ -2885,7 +2895,8 @@ export type NoticeTopic =
   | "orchestrator"
   | "archive"
   | "sessionStarted"
-  | "sessionDeclined";
+  | "sessionDeclined"
+  | "sessionKept";
 
 /** The parts of a git notice the chat shows as chips. */
 export interface GitNoticeDetail {
@@ -2900,9 +2911,9 @@ export interface GitNoticeDetail {
 
 /** A line Automatic adds to the chat. `text` is the whole line as plain text. */
 export type NoticeEntry =
-  | { kind: "notice"; topic: Exclude<NoticeTopic, "git" | "gitStopped" | "sessionStarted">; text: string }
-  /** The user approved a session the agent asked for. `sessionId` opens it. */
-  | { kind: "notice"; topic: "sessionStarted"; text: string; sessionId: string }
+  | { kind: "notice"; topic: Exclude<NoticeTopic, "git" | "gitStopped" | "sessionStarted" | "sessionKept">; text: string }
+  /** A session the agent asked for started, or was kept after it ended or failed. `sessionId` opens it. */
+  | { kind: "notice"; topic: "sessionStarted" | "sessionKept"; text: string; sessionId: string }
   | { kind: "notice"; topic: "git"; text: string; git: GitNoticeDetail }
   | { kind: "notice"; topic: "gitStopped"; text: string; action: SessionGitAction };
 
@@ -2927,6 +2938,7 @@ const NOTICE_LAYOUT: Record<NoticeTopic, NoticeLayout> = {
   archive: "divider",
   sessionStarted: "card",
   sessionDeclined: "divider",
+  sessionKept: "card",
 };
 
 /**
@@ -3357,9 +3369,14 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
 
 /** The chat line for how the user answered a session request. */
 function sessionRequestNotice(title: string, outcome: SessionRequestOutcome): NoticeEntry {
-  return outcome.kind === "started"
-    ? { kind: "notice", topic: "sessionStarted", text: `The agent named it "${title}".`, sessionId: outcome.sessionId }
-    : { kind: "notice", topic: "sessionDeclined", text: `You declined to start the session the agent named "${title}".` };
+  switch (outcome.kind) {
+    case "started":
+      return { kind: "notice", topic: "sessionStarted", text: `The agent named it "${title}".`, sessionId: outcome.sessionId };
+    case "declined":
+      return { kind: "notice", topic: "sessionDeclined", text: `You declined to start the session the agent named "${title}".` };
+    case "kept":
+      return { kind: "notice", topic: "sessionKept", text: `The agent named it "${title}". ${outcome.note}`, sessionId: outcome.sessionId };
+  }
 }
 
 const ENDED_TEXT = "The session has ended.";

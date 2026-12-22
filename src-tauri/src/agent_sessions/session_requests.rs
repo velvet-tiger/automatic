@@ -23,7 +23,11 @@
 //! fails first reopens the card with its error. One that has not answered
 //! after [`CONFIRM_LIMIT`] is left running, since a CLI can be that slow:
 //! the card then says the start is not confirmed, and closes by itself when
-//! the CLI answers.
+//! the CLI answers. Nothing on that card starts a session: Check again only
+//! finds out how the start came out ([`Answer::Check`]).
+//!
+//! A session that holds a message from the user, or that took its brief, is
+//! never deleted ([`Kept`]).
 //!
 //! Orchestrator runs have tools of their own and their workers are bound by
 //! their orchestrator's limits, so neither gets these tools.
@@ -31,7 +35,8 @@
 //! [`RequestBook`] holds the rules and reaches the app through
 //! [`RequestHost`], so tests drive it without one.
 
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -47,7 +52,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::choice::{ModelChoice, ModelOption};
-use super::events::{PromptOrigin, SessionEvent, SessionRequest, SessionRequestOutcome};
+use super::events::{is_format_or_separator, PromptOrigin, SessionEvent, SessionRequest, SessionRequestOutcome};
 use super::extra_mcp::{ExtraServer, SecretHeader};
 use super::mode::PermissionMode;
 use super::transcript::TITLE_CHARS;
@@ -75,6 +80,15 @@ const CONFIRM_POLL: Duration = Duration::from_millis(500);
 const MAX_BLANK_LINES: usize = 3;
 const MAX_SPACES: usize = 100;
 
+/// How long the user's answer waits before it asks again whether the watch
+/// is done with the request.
+const CLAIM_POLL: Duration = Duration::from_millis(10);
+
+/// The most of a CLI's own error, and of a whole one, that the card and the
+/// asking agent get.
+const MAX_CLI_ERROR: usize = 400;
+const MAX_ERROR: usize = 2_000;
+
 /// Work on the app's side of a [`RequestHost`].
 pub type Pending<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
@@ -86,7 +100,8 @@ pub struct RequestState {
     pub request: SessionRequest,
     /// Why the last approved start failed, while the request is open.
     pub error: Option<String>,
-    /// The user approved it, and its session runs but has not confirmed.
+    /// The user approved it, and its session had not confirmed. Stays set
+    /// when the request then closes as started.
     pub starting: bool,
     /// `None`: it still waits for the user.
     pub outcome: Option<SessionRequestOutcome>,
@@ -115,7 +130,6 @@ pub fn requests_in(events: &[SessionEvent]) -> Vec<RequestState> {
             SessionEvent::SessionRequestClosed { request_id, outcome, .. } => {
                 for state in requests.iter_mut().filter(|r| r.request.request_id == *request_id) {
                     state.error = None;
-                    state.starting = false;
                     state.outcome = Some(outcome.clone());
                 }
             }
@@ -139,17 +153,46 @@ pub enum Progress {
     Waiting,
     /// Its CLI has a session and the brief.
     Taken,
-    /// It ended or was blocked before that, with the CLI's error.
-    Failed(String),
+    /// It ended or was blocked before that, with the CLI's own words if it
+    /// gave any.
+    Failed(Option<String>),
+}
+
+/// Why a session that did not start as asked was not deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kept {
+    /// It took its brief.
+    Brief,
+    /// The user wrote in it.
+    UserWrote,
+    /// Its worktree or branch could not be removed, as this says.
+    Worktree(String),
+}
+
+/// What became of a session that was given up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    /// It is deleted, or there was none. The text names what was left behind.
+    Removed(Option<String>),
+    Kept(Kept),
+}
+
+/// Why the session with these saved `events` must not be deleted, if it must
+/// not. Pure.
+pub fn worth_keeping(events: &[SessionEvent]) -> Option<Kept> {
+    if progress_in(events, true) == Progress::Taken {
+        return Some(Kept::Brief);
+    }
+    let from_user = |event: &SessionEvent| matches!(event, SessionEvent::UserPrompt { origin: None, .. });
+    events.iter().any(from_user).then_some(Kept::UserWrote)
 }
 
 /// How far the session with the saved `events` has come. `running`: its CLI
 /// still runs, read before the events were. Claude opens its session only
 /// once it has a message, and Codex and Cursor take a message before they
 /// have one, so neither the brief nor the CLI's session is enough alone.
-/// Errors when the session holds a message that did not come from a session
-/// request: it is another session with the same id. Pure.
-pub fn progress_in(events: &[SessionEvent], running: bool) -> Result<Progress, String> {
+/// Pure.
+pub fn progress_in(events: &[SessionEvent], running: bool) -> Progress {
     let mut briefed = false;
     let mut opened = false;
     let mut blocked = false;
@@ -157,9 +200,6 @@ pub fn progress_in(events: &[SessionEvent], running: bool) -> Result<Progress, S
     for event in events {
         match event {
             SessionEvent::UserPrompt { origin: Some(PromptOrigin::Session { .. }), .. } => briefed = true,
-            SessionEvent::UserPrompt { .. } if !briefed => {
-                return Err("Another session already has this request's id, so nothing was started".into());
-            }
             SessionEvent::Started { .. } => opened = true,
             SessionEvent::AuthRequired { hint } => (blocked, problem) = (true, Some(hint.clone())),
             SessionEvent::Error { message } => problem = Some(message.clone()),
@@ -171,13 +211,13 @@ pub fn progress_in(events: &[SessionEvent], running: bool) -> Result<Progress, S
             _ => {}
         }
         if briefed && opened {
-            return Ok(Progress::Taken);
+            return Progress::Taken;
         }
     }
     if blocked || !running {
-        return Ok(Progress::Failed(problem.unwrap_or_else(|| "The agent ended before it took the brief".into())));
+        return Progress::Failed(problem);
     }
-    Ok(Progress::Waiting)
+    Progress::Waiting
 }
 
 // ── What the agent asks for ──────────────────────────────────────────────
@@ -349,12 +389,52 @@ fn check_visible(what: &str, text: &str) -> Result<(), String> {
 }
 
 /// Whether `c` draws as nothing or as a space, without being a plain space,
-/// tab or line break or one of the format characters refused elsewhere.
+/// tab or line break: Unicode's Default_Ignorable_Code_Point, with the
+/// unassigned ones, and others that WebKit draws as a blank. Some of them are
+/// refused elsewhere too, as format characters.
 fn draws_blank(c: char) -> bool {
     matches!(
         u32::from(c),
-        0x00A0 | 0x034F | 0x115F | 0x1160 | 0x1680 | 0x17B4 | 0x17B5 | 0x2000..=0x200A | 0x202F | 0x205F | 0x2800 | 0x3000 | 0x3164 | 0xFFA0
+        // Default_Ignorable_Code_Point, as of Unicode 16.
+        0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E
+            | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFF8 | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF
+            // Spaces, and characters with no visible shape.
+            | 0x00A0 | 0x1680 | 0x2000..=0x200A | 0x202F | 0x205F | 0x2800 | 0x3000 | 0xFFFC | 0x16FE4 | 0x1D159
     )
+}
+
+/// `text` from outside Automatic as one plain line of at most `max`
+/// characters: blanks, line breaks and hidden characters become single
+/// spaces. A longer text loses its middle, since what failed is said first
+/// and what was left behind last. Pure.
+fn plain_line(text: &str, max: usize) -> String {
+    let hidden = |c: char| c.is_control() || is_format_or_separator(c) || draws_blank(c);
+    let spaced: String = text.chars().map(|c| if hidden(c) { ' ' } else { c }).collect();
+    let line: Vec<char> = spaced.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
+    if line.len() <= max {
+        return line.into_iter().collect();
+    }
+    let part = |chars: &[char]| chars.iter().collect::<String>();
+    format!("{} ... {}", part(&line[..max / 2]), part(&line[line.len() - max / 2..]))
+}
+
+/// Why `agent`'s CLI did not take the brief, for the user and the asking
+/// agent. The CLI's own `words` are quoted as its, because the repository
+/// can influence them. Pure.
+fn cli_failure(agent: AgentKind, words: Option<&str>) -> String {
+    match words.map(|words| plain_line(words, MAX_CLI_ERROR).replace('"', "'")).filter(|words| !words.is_empty()) {
+        Some(words) => format!("{} reported: \"{}\"", agent.label(), words),
+        None => format!("{} ended before it took the brief", agent.label()),
+    }
+}
+
+/// `first` and then `second` as sentences.
+fn sentences(first: &str, second: Option<&str>) -> String {
+    match second {
+        Some(second) => format!("{}. {}", first.trim_end_matches('.'), second),
+        None => first.to_string(),
+    }
 }
 
 /// Whether the agent named a model or effort, which must then be checked
@@ -451,13 +531,17 @@ pub trait RequestHost: Send + Sync {
     fn record(&self, id: String, event: SessionEvent) -> Pending<'_, ()>;
     /// Start the session `request` describes, as session
     /// `request.request_id`, and send it its brief, without waiting for the
-    /// CLI to open its session. On failure nothing is left running.
+    /// CLI to open its session. A session that fails after it was saved is
+    /// left for [`RequestHost::end`].
     fn start(&self, asker: String, request: SessionRequest) -> Pending<'_, ()>;
     /// How far session `id` has come. Changes nothing.
     fn progress(&self, id: String) -> Pending<'_, Progress>;
-    /// End and remove session `id`, which never took its brief, with the
-    /// worktree made for it. Errors with what had to be left behind.
-    fn discard(&self, id: String) -> Pending<'_, ()>;
+    /// Give up session `id`: end it and delete it with the worktree made for
+    /// it, unless it is [`worth_keeping`]. `by_user`: the user chose to end
+    /// it, so it always ends, and it is kept too when its worktree is. After
+    /// a failure instead, one worth keeping is left as it is. Fine when
+    /// there is no such session.
+    fn end(&self, id: String, by_user: bool) -> Pending<'_, Ended>;
 }
 
 /// How long an approval waits for the new session, and how often it looks.
@@ -473,19 +557,39 @@ impl Default for Timing {
     }
 }
 
+/// What the user pressed on a request's card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Answer {
+    /// Start session.
+    Start,
+    /// Check again: find out how an unconfirmed start came out. Never starts
+    /// a session.
+    Check,
+    /// Not now, or End it once a session was started.
+    Decline,
+}
+
+/// Who is working on a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Claimant {
+    User,
+    Watch,
+}
+
 /// The session requests of every session.
 pub struct RequestBook {
     host: Arc<dyn RequestHost>,
     /// Held from counting a session's open requests to recording one more.
     asking: tokio::sync::Mutex<()>,
-    /// The requests being answered now, by id.
-    answering: Mutex<HashSet<String>>,
+    /// The requests being worked on now, by id.
+    claims: Mutex<HashMap<String, Claimant>>,
     /// The requests whose unconfirmed start is being watched, by id.
     watching: Mutex<HashSet<String>>,
     timing: Timing,
 }
 
-/// Marks a request as being answered until dropped.
+/// Marks a request as being worked on until dropped.
 struct Claim<'a> {
     book: &'a RequestBook,
     request_id: String,
@@ -493,7 +597,7 @@ struct Claim<'a> {
 
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
-        self.book.answering.lock().unwrap().remove(&self.request_id);
+        self.book.claims.lock().unwrap().remove(&self.request_id);
     }
 }
 
@@ -504,7 +608,7 @@ impl RequestBook {
 
     /// [`RequestBook::new`], with its own waits.
     pub fn with_timing(host: Arc<dyn RequestHost>, timing: Timing) -> Self {
-        Self { host, asking: tokio::sync::Mutex::new(()), answering: Mutex::default(), watching: Mutex::default(), timing }
+        Self { host, asking: tokio::sync::Mutex::new(()), claims: Mutex::default(), watching: Mutex::default(), timing }
     }
 
     /// Record the request session `asker` makes, for the user to answer.
@@ -541,16 +645,18 @@ impl RequestBook {
         Ok(requests_in(&self.host.events(asker.to_string()).await?))
     }
 
-    /// The user's answer to `shown`, the request as the card showed it, in
-    /// session `asker`. `approve` starts the session and returns its id, or
-    /// `None` while its start is not confirmed. Only the user's click may
+    /// The user's `answer` to `shown`, the request as the card showed it, in
+    /// session `asker`. Returns the new session's id once it started, and
+    /// `None` when it did not or is not confirmed. Only the user's click may
     /// reach this: no tool calls it. A start that fails is recorded on the
     /// request, which stays open.
     ///
-    /// An approval is refused when the transcript no longer holds exactly
-    /// what was shown, or holds the id twice.
-    pub async fn answer(self: &Arc<Self>, asker: &str, shown: &SessionRequest, approve: bool) -> Result<Option<String>, String> {
-        let _claim = self.claim(&shown.request_id)?;
+    /// Only [`Answer::Start`] starts a session, and not while the transcript
+    /// says that a start is under way: that one is then settled instead. It
+    /// is refused when the transcript no longer holds exactly what was
+    /// shown, or holds the id twice.
+    pub async fn answer(self: &Arc<Self>, asker: &str, shown: &SessionRequest, answer: Answer) -> Result<Option<String>, String> {
+        let _claim = self.claim_for_user(&shown.request_id).await?;
         let saved: Vec<RequestState> = self
             .list(asker)
             .await?
@@ -558,83 +664,133 @@ impl RequestBook {
             .filter(|state| state.request.request_id == shown.request_id)
             .collect();
         let state = saved.first().ok_or("This session has no such request")?;
-        if state.outcome.is_some() {
-            return Err("You already answered this request".into());
+        match (&state.outcome, answer) {
+            (None, _) => {}
+            // The watch settled it while the click was on its way.
+            (Some(SessionRequestOutcome::Started { .. }), Answer::Decline) if state.starting => {}
+            (Some(SessionRequestOutcome::Started { session_id }), Answer::Check) => return Ok(Some(session_id.clone())),
+            (Some(_), Answer::Check) => return Ok(None),
+            (Some(_), _) => return Err("You already answered this request".into()),
         }
-        if !approve {
-            return self.decline(asker, shown).await;
+        if answer == Answer::Decline {
+            return self.decline(asker, shown).await.map(|()| None);
         }
         if saved.len() > 1 || state.request != *shown {
             return Err("This request changed after the card was shown, so nothing was started. Choose Not now, and ask the agent to request the session again.".into());
         }
-        check_settled(shown)?;
-        self.approve(asker, shown, state.starting).await
-    }
-
-    /// Decline `request`. A session an earlier approval made is not left
-    /// behind: one that took its brief counts as started after all, and any
-    /// other is removed.
-    async fn decline(&self, asker: &str, request: &SessionRequest) -> Result<Option<String>, String> {
-        match self.host.progress(request.request_id.clone()).await? {
-            Progress::Taken => return Ok(Some(self.close_started(asker, request).await)),
-            Progress::Absent => {}
-            Progress::Waiting | Progress::Failed(_) => {
-                if let Err(error) = self.host.discard(request.request_id.clone()).await {
-                    return Err(self.failed(asker, request, error).await);
-                }
-            }
+        if state.starting {
+            return self.settle_start(asker, shown).await;
         }
-        self.host.record(asker.to_string(), closed(request, SessionRequestOutcome::Declined)).await?;
-        Ok(None)
+        if answer == Answer::Check {
+            // The watch recorded a failure while the click was on its way.
+            return Ok(None);
+        }
+        check_settled(shown)?;
+        self.start(asker, shown).await
     }
 
-    /// Start `request`'s session, or pick up the one an earlier approval
-    /// left, and wait for its CLI. `starting`: the transcript already says
-    /// that its start is not confirmed.
-    async fn approve(self: &Arc<Self>, asker: &str, request: &SessionRequest, starting: bool) -> Result<Option<String>, String> {
-        let id = &request.request_id;
-        let begun = match self.host.progress(id.clone()).await? {
-            Progress::Taken | Progress::Waiting => Ok(()),
-            Progress::Absent => self.host.start(asker.to_string(), request.clone()).await,
-            Progress::Failed(_) => match self.host.discard(id.clone()).await {
-                Ok(()) => self.host.start(asker.to_string(), request.clone()).await,
-                Err(e) => Err(e),
+    /// Decline `request`, and end the session an earlier approval made. One
+    /// that took its brief or holds work is kept, and the chat says so.
+    async fn decline(&self, asker: &str, request: &SessionRequest) -> Result<(), String> {
+        let id = request.request_id.clone();
+        let outcome = match self.host.end(id.clone(), true).await? {
+            Ended::Removed(_) => SessionRequestOutcome::Declined,
+            Ended::Kept(why) => SessionRequestOutcome::Kept {
+                session_id: id,
+                note: match why {
+                    Kept::Brief => "You ended it after it took its brief. Automatic kept the session and its files.".into(),
+                    Kept::UserWrote => "You ended it. Automatic kept the session and its files, because you wrote in it.".into(),
+                    Kept::Worktree(left) => format!("You ended it. Automatic kept the session. {}", plain_line(&left, MAX_ERROR)),
+                },
             },
         };
-        if let Err(error) = begun {
-            return Err(self.failed(asker, request, error).await);
+        self.host.record(asker.to_string(), closed(request, outcome)).await
+    }
+
+    /// Find out how the start of `request` came out, which the transcript
+    /// says is not confirmed. A session that has not taken its brief is given
+    /// up, unless this run of the app still watches it: that CLI is only
+    /// slow. Never starts a session.
+    async fn settle_start(&self, asker: &str, request: &SessionRequest) -> Result<Option<String>, String> {
+        let progress = match self.host.progress(request.request_id.clone()).await? {
+            Progress::Waiting if !self.watching.lock().unwrap().contains(&request.request_id) => {
+                return self.start_failed(asker, request, "The new session never took its brief").await;
+            }
+            progress => progress,
+        };
+        self.conclude(asker, request, progress).await.unwrap_or(Ok(None))
+    }
+
+    /// Start `request`'s session and wait for its CLI. A session an approval
+    /// made before a crash is used when it took its brief, else replaced.
+    async fn start(self: &Arc<Self>, asker: &str, request: &SessionRequest) -> Result<Option<String>, String> {
+        let id = &request.request_id;
+        match self.host.progress(id.clone()).await? {
+            Progress::Taken => return Ok(Some(self.close_started(asker, request).await)),
+            Progress::Absent => {}
+            Progress::Waiting | Progress::Failed(_) => match self.host.end(id.clone(), false).await {
+                Ok(Ended::Removed(None)) => {}
+                Ok(Ended::Removed(Some(left))) => return Err(self.failed(asker, request, &left).await),
+                Ok(Ended::Kept(Kept::Brief)) => return Ok(Some(self.close_started(asker, request).await)),
+                Ok(Ended::Kept(_)) => {
+                    return Err("Another session already has this request's id, so nothing was started. Choose Not now, and ask the agent to request the session again.".into());
+                }
+                Err(e) => return Err(self.failed(asker, request, &e).await),
+            },
+        }
+        if let Err(error) = self.host.start(asker.to_string(), request.clone()).await {
+            // The CLI's own error says more than the refused message.
+            let cause = match self.host.progress(id.clone()).await {
+                Ok(Progress::Failed(Some(words))) => cli_failure(request.agent, Some(&words)),
+                _ => error,
+            };
+            return self.start_failed(asker, request, &cause).await;
         }
         let deadline = tokio::time::Instant::now() + self.timing.limit;
         loop {
             let progress = self.host.progress(id.clone()).await?;
             if let Some(result) = self.conclude(asker, request, progress).await {
-                return result.map(Some);
+                return result;
             }
             if tokio::time::Instant::now() >= deadline {
                 break;
             }
             tokio::time::sleep(self.timing.poll).await;
         }
-        if !starting {
-            self.host.record(asker.to_string(), SessionEvent::SessionRequestStarting { request_id: id.clone() }).await?;
-        }
+        self.host.record(asker.to_string(), SessionEvent::SessionRequestStarting { request_id: id.clone() }).await?;
         self.watch(asker.to_string(), request.clone());
         Ok(None)
     }
 
-    /// Record how a start came out: the new session's id, or why it failed.
-    /// `None`: it is not decided yet.
-    async fn conclude(&self, asker: &str, request: &SessionRequest, progress: Progress) -> Option<Result<String, String>> {
-        let error = match progress {
+    /// Record how a start came out, and return what [`RequestBook::answer`]
+    /// does. `None`: it is not decided yet.
+    async fn conclude(&self, asker: &str, request: &SessionRequest, progress: Progress) -> Option<Result<Option<String>, String>> {
+        let cause = match progress {
             Progress::Waiting => return None,
-            Progress::Taken => return Some(Ok(self.close_started(asker, request).await)),
+            Progress::Taken => return Some(Ok(Some(self.close_started(asker, request).await))),
             Progress::Absent => "The new session was deleted before it took its brief".to_string(),
-            Progress::Failed(error) => match self.host.discard(request.request_id.clone()).await {
-                Ok(()) => error,
-                Err(left) => format!("{}. {}", error.trim_end_matches('.'), left),
-            },
+            Progress::Failed(words) => cli_failure(request.agent, words.as_deref()),
         };
-        Some(Err(self.failed(asker, request, error).await))
+        Some(self.start_failed(asker, request, &cause).await)
+    }
+
+    /// Give up the session of `request`, which failed with `cause`, and
+    /// record that. The request stays open for another try, unless the user
+    /// wrote in the session: that is kept, and has the request's id.
+    async fn start_failed(&self, asker: &str, request: &SessionRequest, cause: &str) -> Result<Option<String>, String> {
+        let id = request.request_id.clone();
+        let left = match self.host.end(id.clone(), false).await {
+            Ok(Ended::Kept(Kept::Brief)) => return Ok(Some(self.close_started(asker, request).await)),
+            Ok(Ended::Kept(Kept::UserWrote)) => {
+                let note = sentences(&plain_line(cause, MAX_ERROR), Some("Automatic kept the session and its files, because you wrote in it."));
+                self.host.record(asker.to_string(), closed(request, SessionRequestOutcome::Kept { session_id: id, note })).await?;
+                return Ok(None);
+            }
+            Ok(Ended::Kept(Kept::Worktree(left))) => Some(left),
+            Ok(Ended::Removed(left)) => left,
+            Err(e) => Some(e),
+        };
+        Err(self.failed(asker, request, &sentences(cause, left.as_deref())).await)
     }
 
     /// Keep looking at a start that was not confirmed in time, so the card
@@ -657,7 +813,7 @@ impl RequestBook {
         loop {
             tokio::time::sleep(self.timing.poll).await;
             // The user is answering the card right now.
-            let Ok(_claim) = self.claim(&request.request_id) else { continue };
+            let Ok(_claim) = self.claim(&request.request_id, Claimant::Watch) else { continue };
             match self.look(asker, request).await {
                 Ok(false) => {}
                 Ok(true) => return,
@@ -671,7 +827,9 @@ impl RequestBook {
 
     /// One look at a watched start. Returns whether it is decided.
     async fn look(&self, asker: &str, request: &SessionRequest) -> Result<bool, String> {
-        let waits = |state: &RequestState| state.request.request_id == request.request_id && state.starting;
+        let waits = |state: &RequestState| {
+            state.request.request_id == request.request_id && state.starting && state.outcome.is_none()
+        };
         if !self.list(asker).await?.iter().any(waits) {
             return Ok(true);
         }
@@ -691,8 +849,10 @@ impl RequestBook {
         session_id
     }
 
-    /// Record that `request` failed with `error`, and return it.
-    async fn failed(&self, asker: &str, request: &SessionRequest, error: String) -> String {
+    /// Record that `request` failed with `error`, as a plain line, and
+    /// return that.
+    async fn failed(&self, asker: &str, request: &SessionRequest, error: &str) -> String {
+        let error = plain_line(error, MAX_ERROR);
         let failed = SessionEvent::SessionRequestFailed { request_id: request.request_id.clone(), error: error.clone() };
         if let Err(e) = self.host.record(asker.to_string(), failed).await {
             eprintln!("[automatic] could not record a failed session request in {}: {}", asker, e);
@@ -700,11 +860,26 @@ impl RequestBook {
         error
     }
 
-    fn claim(&self, request_id: &str) -> Result<Claim<'_>, String> {
-        if !self.answering.lock().unwrap().insert(request_id.to_string()) {
-            return Err("This request is being answered already".into());
+    fn claim(&self, request_id: &str, claimant: Claimant) -> Result<Claim<'_>, Claimant> {
+        match self.claims.lock().unwrap().entry(request_id.to_string()) {
+            Entry::Occupied(held) => Err(*held.get()),
+            Entry::Vacant(free) => {
+                free.insert(claimant);
+                Ok(Claim { book: self, request_id: request_id.to_string() })
+            }
         }
-        Ok(Claim { book: self, request_id: request_id.to_string() })
+    }
+
+    /// Claim `request_id` for the user's click. Waits while the watch looks
+    /// at it, and refuses only when another click is being answered.
+    async fn claim_for_user(&self, request_id: &str) -> Result<Claim<'_>, String> {
+        loop {
+            match self.claim(request_id, Claimant::User) {
+                Ok(claim) => return Ok(claim),
+                Err(Claimant::User) => return Err("This request is being answered already".into()),
+                Err(Claimant::Watch) => tokio::time::sleep(CLAIM_POLL).await,
+            }
+        }
     }
 }
 
@@ -764,6 +939,7 @@ fn states_text(states: &[RequestState]) -> String {
                 None => ("waiting for the user", None),
                 Some(SessionRequestOutcome::Started { session_id }) => ("started", Some(session_id)),
                 Some(SessionRequestOutcome::Declined) => ("declined", None),
+                Some(SessionRequestOutcome::Kept { session_id, .. }) => ("ended, and its session was kept for the user", Some(session_id)),
             };
             json!({
                 "requestId": state.request.request_id,

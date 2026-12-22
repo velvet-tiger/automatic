@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CirclePlus, Loader2, TriangleAlert } from "lucide-react";
-import { effortLabel, modeLabel, providerLabel, type PendingSessionRequest } from "../../../lib/agentSessions";
+import { effortLabel, modeLabel, providerLabel, type PendingSessionRequest, type SessionRequestAnswerKind } from "../../../lib/agentSessions";
 import { sendSessionRequestAnswer, useSessionRequestAnswer } from "../../../lib/sessionRequestAnswers";
 import type { EngineLinks } from "./EngineMessageCard";
 import { useAgentModels } from "./ModelPicker";
@@ -77,10 +77,9 @@ function startLabel(sending: boolean, starting: boolean): string {
  * It is in Automatic's hands, not the agent CLI's, so it asks in every
  * permission mode. A failed start shows its reason and can be tried again.
  * One whose CLI has not answered yet says so, and closes by itself when it
- * does.
+ * does. No button starts a session then: Check again finds out how it went.
  *
- * `onAnswer` starts (true) or declines (false) the session. It rejects with
- * why it could not. `links` opens a session that is starting.
+ * `onAnswer` sends what the user pressed. It rejects with why that failed. `links` opens a session that is starting.
  */
 export default function SessionRequestCard({
   pending,
@@ -89,16 +88,20 @@ export default function SessionRequestCard({
 }: {
   pending: PendingSessionRequest;
   links?: EngineLinks;
-  onAnswer: (approve: boolean) => Promise<void>;
+  onAnswer: (answer: SessionRequestAnswerKind) => Promise<void>;
 }) {
   const { request, starting } = pending;
   const answer = useSessionRequestAnswer(request.requestId);
   const models = useAgentModels(request.agent, request.plan);
   const modelName = models.find((m) => m.id === request.model)?.label ?? request.model;
   const agent = providerLabel(request.agent);
-  const error = answer.error ?? pending.error;
+  // The transcript's error wins once it is newer, so a refused click never
+  // hides why the CLI failed.
+  const error = pending.error === answer.errorBefore ? (answer.error ?? pending.error) : pending.error;
   const busy = answer.sending !== null;
-  const send = (approve: boolean) => void sendSessionRequestAnswer(request.requestId, approve, () => onAnswer(approve));
+  const confirm = starting ? "check" : "start";
+  const send = (kind: SessionRequestAnswerKind) =>
+    void sendSessionRequestAnswer(request.requestId, kind, pending.error, () => onAnswer(kind));
 
   return (
     <section
@@ -159,16 +162,16 @@ export default function SessionRequestCard({
         <button
           type="button"
           disabled={busy}
-          onClick={() => send(true)}
+          onClick={() => send(confirm)}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50"
         >
-          {answer.sending === "start" && <Loader2 size={12} className="animate-spin" />}
-          {startLabel(answer.sending === "start", starting)}
+          {answer.sending === confirm && <Loader2 size={12} className="animate-spin" />}
+          {startLabel(answer.sending === confirm, starting)}
         </button>
         <button
           type="button"
           disabled={busy}
-          onClick={() => send(false)}
+          onClick={() => send("decline")}
           className="px-3 py-1.5 rounded-md border border-border-strong/40 text-text-base hover:bg-surface-hover transition-colors disabled:opacity-50"
         >
           {starting ? "End it" : "Not now"}

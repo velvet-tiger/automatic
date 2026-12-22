@@ -41,6 +41,7 @@ const TOPIC_ICON: Record<NoticeTopic, LucideIcon> = {
   archive: Archive,
   sessionStarted: CirclePlus,
   sessionDeclined: CircleSlash,
+  sessionKept: CircleSlash,
 };
 
 /** A branch, commit or other git name, drawn as a small mono chip. */
@@ -116,6 +117,8 @@ function cardLabel(entry: NoticeEntry): string {
       return "Error";
     case "sessionStarted":
       return "Session started";
+    case "sessionKept":
+      return "Session kept";
     default:
       return "Worktree";
   }
@@ -127,6 +130,7 @@ function cardTone(entry: NoticeEntry): { edge: string; label: string } {
     case "problem":
       return { edge: "border-l-danger bg-danger/5", label: "text-danger" };
     case "gitStopped":
+    case "sessionKept":
       return { edge: "border-l-warning bg-warning/5", label: "text-warning" };
     case "git":
     case "sessionStarted":
@@ -140,7 +144,7 @@ function cardTone(entry: NoticeEntry): { edge: string; label: string } {
  * A card for a notice about the work or a problem: a coloured left edge,
  * an uppercase label and the details. Git notices show their branches,
  * hash and note as chips and text; the others show their text as written.
- * A started session has a button that opens it, until it is deleted.
+ * A started or kept session has a button that opens it, until it is deleted.
  */
 function NoticeCard({ entry, links }: { entry: NoticeEntry; links?: EngineLinks }) {
   const Icon = entry.topic === "git" ? GIT_ICON[entry.git.action] : TOPIC_ICON[entry.topic];
@@ -165,7 +169,7 @@ function NoticeCard({ entry, links }: { entry: NoticeEntry; links?: EngineLinks 
       ) : (
         <span className={`min-w-0 flex-1 whitespace-pre-wrap break-words ${problem ? "text-danger" : "text-text-base"}`}>{entry.text}</span>
       )}
-      {entry.topic === "sessionStarted" && links?.exists(entry.sessionId) && (
+      {(entry.topic === "sessionStarted" || entry.topic === "sessionKept") && links?.exists(entry.sessionId) && (
         <button type="button" onClick={() => links.open(entry.sessionId)} className="shrink-0 text-[11px] text-brand hover:underline">
           Open session
         </button>

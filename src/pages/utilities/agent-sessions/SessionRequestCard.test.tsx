@@ -105,7 +105,7 @@ describe("SessionRequestCard", () => {
     expect(screen.getByRole("button", { name: "Starting" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Not now" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Starting" }));
-    expect(onAnswer.mock.calls).toEqual([[true]]);
+    expect(onAnswer.mock.calls).toEqual([["start"]]);
     await act(async () => finish());
     expect(screen.getByRole("button", { name: "Start session" })).toBeEnabled();
   });
@@ -113,7 +113,7 @@ describe("SessionRequestCard", () => {
   it("declines", async () => {
     const { onAnswer } = showCard();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Not now" })));
-    expect(onAnswer).toHaveBeenCalledWith(false);
+    expect(onAnswer).toHaveBeenCalledWith("decline");
   });
 
   it("shows why a start failed and can be tried again", async () => {
@@ -128,6 +128,15 @@ describe("SessionRequestCard", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("The CLI is turned off");
   });
 
+  it("shows a newer error from the transcript instead of a refused click's", async () => {
+    const { card, rerender } = showCard({}, { starting: true }, vi.fn(() => Promise.reject("This request is being answered already")));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
+    expect(screen.getByRole("alert")).toHaveTextContent("being answered already");
+    const failed = { ...card.props.pending, starting: false, error: 'Claude Code reported: "Not signed in"' };
+    rerender(<SessionRequestCard pending={failed} onAnswer={vi.fn(() => Promise.resolve())} />);
+    expect(screen.getByRole("alert")).toHaveTextContent('Claude Code reported: "Not signed in"');
+  });
+
   it("does not claim a start the CLI has not confirmed", async () => {
     const open = vi.fn();
     const { onAnswer } = showCard({}, { starting: true }, undefined, { title: () => null, open, exists: () => true });
@@ -136,7 +145,7 @@ describe("SessionRequestCard", () => {
     expect(open).toHaveBeenCalledWith(`card-${nextId}`);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "End it" })));
-    expect(onAnswer.mock.calls).toEqual([[true], [false]]);
+    expect(onAnswer.mock.calls).toEqual([["check"], ["decline"]]);
   });
 });
 
@@ -171,6 +180,17 @@ describe("session requests in a transcript", () => {
     expect(screen.queryByRole("button", { name: "Open session" })).not.toBeInTheDocument();
   });
 
+  it("close with why the session was kept, and open it", () => {
+    const outcome = { kind: "kept" as const, sessionId: "r1", note: "You ended it. Automatic kept the session." };
+    const notice = replay([asked, { type: "sessionRequestClosed", requestId: "r1", title: request.title, outcome }]).entries[0];
+    if (notice?.kind !== "notice") throw new Error("expected a notice");
+    const open = vi.fn();
+    render(<NoticeLine entry={notice} links={{ title: () => null, open, exists: () => true }} />);
+    expect(screen.getByRole("note")).toHaveTextContent('Session keptThe agent named it "Fix the cart". You ended it. Automatic kept the session.');
+    fireEvent.click(screen.getByRole("button", { name: "Open session" }));
+    expect(open).toHaveBeenCalledWith("r1");
+  });
+
   it("close with a line when declined", () => {
     const view = replay([asked, { type: "sessionRequestClosed", requestId: "r1", title: request.title, outcome: { kind: "declined" } }]);
     expect(view.sessionRequests).toEqual([]);
@@ -180,8 +200,8 @@ describe("session requests in a transcript", () => {
   it("send back the request as the card showed it", async () => {
     const calls: unknown[] = [];
     mockInvoke({ agent_session_answer_request: (args: unknown) => (calls.push(args), "r1") });
-    await answerSessionRequest("s1", request, true);
-    expect(calls).toEqual([{ sessionId: "s1", shown: request, approve: true }]);
+    await answerSessionRequest("s1", request, "start");
+    expect(calls).toEqual([{ sessionId: "s1", shown: request, answer: "start" }]);
   });
 
   it("show the new session's first message as from the session that asked, not the user", () => {

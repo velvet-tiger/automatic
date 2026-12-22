@@ -181,9 +181,9 @@ export default function AgentSessions({
       }
       onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
       onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}
-      onAnswerSessionRequest={async (shown, approve) => {
+      onAnswerSessionRequest={async (shown, answer) => {
         // The card shows a failure, so it is not put on the page as well.
-        await answerSessionRequest(openSession.id, shown, approve);
+        await answerSessionRequest(openSession.id, shown, answer);
         // So that Open session finds the new one in the list.
         await refreshSessions();
       }}

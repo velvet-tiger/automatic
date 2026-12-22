@@ -60,6 +60,7 @@ import {
   sessionDotState,
   backgroundTasksLabel,
   type SessionRequest,
+  type SessionRequestAnswerKind,
   type SessionSummary,
   type SessionView,
   type SubagentEntry,
@@ -182,7 +183,7 @@ export default function SessionPanel({
   onAnswerQuestion: (requestId: string, answers: Answers | null) => void;
   /** The user approved or declined a session the agent asked to start.
    * Rejects with why it could not start. */
-  onAnswerSessionRequest: (shown: SessionRequest, approve: boolean) => Promise<void>;
+  onAnswerSessionRequest: (shown: SessionRequest, answer: SessionRequestAnswerKind) => Promise<void>;
   /** The user picked a mode. The view changes once the agent confirms it. */
   onSetMode: (mode: PermissionMode) => void;
   /** The user picked a model or effort. The view changes once the agent
@@ -635,7 +636,7 @@ export default function SessionPanel({
                   key={pending.request.requestId}
                   pending={pending}
                   links={engineLinks}
-                  onAnswer={(approve) => onAnswerSessionRequest(pending.request, approve)}
+                  onAnswer={(answer) => onAnswerSessionRequest(pending.request, answer)}
                 />
               ))}
               {working && (
@@ -1124,7 +1125,7 @@ function sameEntryProps(before: EntryProps, after: EntryProps): boolean {
 
 /** Whether `entry` has a link to another session. */
 function usesLinks(entry: TranscriptEntry): boolean {
-  return entry.kind === "engine" || (entry.kind === "notice" && entry.topic === "sessionStarted");
+  return entry.kind === "engine" || (entry.kind === "notice" && (entry.topic === "sessionStarted" || entry.topic === "sessionKept"));
 }
 
 const Entry = memo(EntryView, sameEntryProps);

@@ -100,6 +100,10 @@ pub enum SessionRequestOutcome {
     #[serde(rename_all = "camelCase")]
     Started { session_id: String },
     Declined,
+    /// The user approved it, and then ended it, or it failed. Its session
+    /// was kept because it may hold work. `note` says why, for the user.
+    #[serde(rename_all = "camelCase")]
+    Kept { session_id: String, note: String },
 }
 
 /// What a message from the orchestrator engine to a run holds.
@@ -1028,6 +1032,10 @@ mod tests {
             (
                 closed(SessionRequestOutcome::Started { session_id: "r1".into() }),
                 json!({ "type": "sessionRequestClosed", "requestId": "r1", "title": "T", "outcome": { "kind": "started", "sessionId": "r1" } }),
+            ),
+            (
+                closed(SessionRequestOutcome::Kept { session_id: "r1".into(), note: "N".into() }),
+                json!({ "type": "sessionRequestClosed", "requestId": "r1", "title": "T", "outcome": { "kind": "kept", "sessionId": "r1", "note": "N" } }),
             ),
             (
                 closed(SessionRequestOutcome::Declined),

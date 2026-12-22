@@ -8,15 +8,19 @@
  */
 
 import { useSyncExternalStore } from "react";
+import type { SessionRequestAnswerKind } from "./agentSessions";
 
 export interface SessionRequestAnswer {
   /** The answer being sent. Null: none. */
-  sending: "start" | "decline" | null;
+  sending: SessionRequestAnswerKind | null;
   /** Why the last answer failed. Null: it did not. */
   error: string | null;
+  /** The error the transcript held when that answer was sent. A different
+   * one there now is newer than `error`. */
+  errorBefore: string | null;
 }
 
-const NONE: SessionRequestAnswer = { sending: null, error: null };
+const NONE: SessionRequestAnswer = { sending: null, error: null, errorBefore: null };
 
 const answers = new Map<string, SessionRequestAnswer>();
 const subscribers = new Set<() => void>();
@@ -40,15 +44,21 @@ export function useSessionRequestAnswer(requestId: string): SessionRequestAnswer
 
 /**
  * Send the answer to `requestId` with `send`, which rejects with why it
- * failed. Does nothing while an answer to the same request is on its way.
+ * failed. `errorBefore` is the error the transcript holds now. Does nothing
+ * while an answer to the same request is on its way.
  */
-export async function sendSessionRequestAnswer(requestId: string, approve: boolean, send: () => Promise<void>): Promise<void> {
+export async function sendSessionRequestAnswer(
+  requestId: string,
+  answer: SessionRequestAnswerKind,
+  errorBefore: string | null,
+  send: () => Promise<void>,
+): Promise<void> {
   if (answers.get(requestId)?.sending) return;
-  set(requestId, { sending: approve ? "start" : "decline", error: null });
+  set(requestId, { sending: answer, error: null, errorBefore });
   try {
     await send();
     set(requestId, NONE);
   } catch (e: unknown) {
-    set(requestId, { sending: null, error: e instanceof Error ? e.message : String(e) });
+    set(requestId, { sending: null, error: e instanceof Error ? e.message : String(e), errorBefore });
   }
 }

@@ -4,23 +4,25 @@
 // asks the user to start, and the one command that starts it, which only the
 // user's click on the card calls.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Manager, State};
 
 use super::agent_sessions::{self as sessions_cmd, blocking};
-use super::orchestrators::{check_project_trusted, undo_worktree, worker_worktree, worktree_branch};
+use super::orchestrators::{check_project_trusted, undo_worktree, worker_worktree, worktree_branch, WorkerWorktree};
 use crate::agent_sessions::events::{PromptOrigin, SessionEvent, SessionRequest};
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::session_requests::{
-    agent_and_plan, check_choice, config_root, names_a_choice, progress_in, settle, Asker, Pending, Place, Progress,
-    RequestBook, RequestHost, SessionToolAccess, SessionTools, StartSessionParams,
+    agent_and_plan, check_choice, config_root, names_a_choice, progress_in, settle, worth_keeping, Answer, Asker, Ended, Kept,
+    Pending, Place, Progress, RequestBook, RequestHost, SessionToolAccess, SessionTools, StartSessionParams,
 };
 use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::TrustStore;
 use crate::agent_sessions::{attachments, setup, AgentKind};
+use crate::sync::UntrackedFiles;
 
 /// How long a running session gets to record a session request event.
 const RECORD_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -37,7 +39,7 @@ pub struct SessionRequests {
 
 impl SessionRequests {
     fn book(&self, app: &AppHandle) -> Arc<RequestBook> {
-        Arc::clone(self.book.get_or_init(|| Arc::new(RequestBook::new(Arc::new(SessionHost { sessions: AppSessions { app: app.clone() } })))))
+        Arc::clone(self.book.get_or_init(|| Arc::new(RequestBook::new(Arc::new(SessionHost::new(AppSessions { app: app.clone() }))))))
     }
 }
 
@@ -80,19 +82,18 @@ pub(crate) async fn session_tool_access(app: &AppHandle, record: &SessionRecord)
 }
 
 /// Answer the request `shown` that session `session_id`'s agent made.
-/// `shown` is the request as the card showed it, and only that starts.
-/// `approve` starts the new session and returns its id, or `None` when its
-/// CLI has not answered in time: the request then says so and closes by
-/// itself. Only the card in the chat calls this.
+/// `shown` is the request as the card showed it, and only that starts. See
+/// [`RequestBook::answer`] for what each `answer` does and returns. Only the
+/// card in the chat calls this.
 #[tauri::command]
 pub async fn agent_session_answer_request(
     app: AppHandle,
     requests: State<'_, SessionRequests>,
     session_id: String,
     shown: SessionRequest,
-    approve: bool,
+    answer: Answer,
 ) -> Result<Option<String>, String> {
-    requests.book(&app).answer(&session_id, &shown, approve).await
+    requests.book(&app).answer(&session_id, &shown, answer).await
 }
 
 /// The running sessions, as [`SessionHost`] uses them. Apart from it, so
@@ -170,6 +171,10 @@ async fn send_brief(
 /// [`RequestHost`] over the saved sessions and the running ones.
 struct SessionHost<S> {
     sessions: S,
+    /// The untracked files each new worktree held before its session ran, by
+    /// session id, until that session took its brief or was given up. Lost
+    /// with the app: a worktree is then kept when in doubt.
+    untracked: Mutex<HashMap<String, UntrackedFiles>>,
 }
 
 impl<S: Sessions> RequestHost for SessionHost<S> {
@@ -197,28 +202,40 @@ impl<S: Sessions> RequestHost for SessionHost<S> {
         // Read before the events, so a session that ends in between shows
         // as one that still waits, and the next look sees its end.
         let running = self.sessions.is_running(&id);
-        Box::pin(blocking(move || {
-            if saved_record(&id)?.is_none() {
-                return Ok(Progress::Absent);
+        Box::pin(async move {
+            let looked = id.clone();
+            let progress = blocking(move || {
+                if saved_record(&looked)?.is_none() {
+                    return Ok(Progress::Absent);
+                }
+                Ok(progress_in(&saved_events(&looked)?, running))
+            })
+            .await?;
+            if progress == Progress::Taken {
+                self.untracked.lock().unwrap().remove(&id);
             }
-            progress_in(&saved_events(&id)?, running)
-        }))
+            Ok(progress)
+        })
     }
 
-    fn discard(&self, id: String) -> Pending<'_, ()> {
-        Box::pin(async move { self.discard_session(id).await })
+    fn end(&self, id: String, by_user: bool) -> Pending<'_, Ended> {
+        Box::pin(async move { self.end_session(id, by_user).await })
     }
 }
 
 impl<S: Sessions> SessionHost<S> {
-    /// Start the session the user approved and send it its brief. A failure
-    /// removes what was made for it.
+    fn new(sessions: S) -> Self {
+        Self { sessions, untracked: Mutex::default() }
+    }
+
+    /// Start the session the user approved and send it its brief. When it
+    /// fails before its record is saved, its worktree is removed here.
     async fn start_requested(&self, asker: String, request: SessionRequest) -> Result<(), String> {
         let approved = request.clone();
-        let (origin, folder, worktree) = blocking(move || {
+        let (origin, folder, made) = blocking(move || {
             let record = TranscriptStore::default_location()?.load_record(&asker)?;
-            let (folder, worktree) = requested_folder(&record, &approved)?;
-            Ok((PromptOrigin::Session { session_id: asker, title: record.title }, folder, worktree))
+            let (folder, made) = requested_folder(&record, &approved)?;
+            Ok((PromptOrigin::Session { session_id: asker, title: record.title }, folder, made))
         })
         .await?;
         let id = request.request_id.clone();
@@ -229,8 +246,8 @@ impl<S: Sessions> SessionHost<S> {
             choice: crate::agent_sessions::choice::ModelChoice { model: request.model.clone(), effort: request.effort.clone() },
             permission_mode: request.permission_mode,
             project: request.project.clone(),
-            folder: folder.clone(),
-            worktree: worktree.clone(),
+            folder,
+            worktree: made.as_ref().map(|(branch, made)| (branch.clone(), made.start_branch.clone())),
             title: Some(request.title.clone()),
             external_ref: None,
         };
@@ -241,61 +258,73 @@ impl<S: Sessions> SessionHost<S> {
         if let Err(error) = launched {
             // A launch can fail before or after it saved the record.
             let saved = id.clone();
-            if blocking(move || saved_record(&saved)).await?.is_some() {
-                return Err(self.discarded(id, error).await);
+            let is_saved = blocking(move || saved_record(&saved)).await?.is_some();
+            let Some((branch, made)) = made else { return Err(error) };
+            if is_saved {
+                self.remember_untracked(id, made);
+                return Err(error);
             }
-            let Some((branch, start_branch)) = worktree else { return Err(error) };
             return Err(blocking(move || {
                 let project = saved_project(&request.project)?;
-                let trust = TrustStore::default_location()?;
-                Ok(undo_worktree(&project, &trust, &folder, &branch, start_branch.as_deref(), error))
+                Ok(undo_worktree(&project, &TrustStore::default_location()?, &made, &branch, error))
             })
             .await?);
         }
-        match self.sessions.send(id.clone(), request.prompt.clone(), origin).await {
+        if let Some((_, made)) = made {
+            self.remember_untracked(id.clone(), made);
+        }
+        match self.sessions.send(id, request.prompt.clone(), origin).await {
             // Pending: a slow CLI may still take it, which `progress` tells.
             Ok(sessions_cmd::PromptStatus::Sent | sessions_cmd::PromptStatus::Pending) => Ok(()),
-            Err(error) => {
-                // The CLI's own error says more than the refused message.
-                let looked = id.clone();
-                let cause = match blocking(move || progress_in(&saved_events(&looked)?, true)).await {
-                    Ok(Progress::Failed(cause)) => cause,
-                    _ => error,
-                };
-                Err(self.discarded(id, format!("The new session did not take its brief: {}", cause)).await)
-            }
+            Err(error) => Err(format!("The new session did not take its brief: {}", error)),
         }
     }
 
-    /// `error`, after removing session `id`, which failed with it. What
-    /// could not be removed is added to the message.
-    async fn discarded(&self, id: String, error: String) -> String {
-        match self.discard_session(id).await {
-            Ok(()) => error,
-            Err(left) => format!("{}. {}", error.trim_end_matches('.'), left),
+    fn remember_untracked(&self, id: String, made: WorkerWorktree) {
+        if let Some(files) = made.untracked {
+            self.untracked.lock().unwrap().insert(id, files);
         }
     }
 
-    /// End and delete session `id`, which never took its brief and so holds
-    /// nothing of the user's, with the worktree made for it. Errors when
-    /// something had to be left behind, and names it.
-    async fn discard_session(&self, id: String) -> Result<(), String> {
+    /// [`RequestHost::end`].
+    async fn end_session(&self, id: String, by_user: bool) -> Result<Ended, String> {
+        let look = |id: String| {
+            blocking(move || match saved_record(&id)? {
+                Some(record) => Ok(Some((record, worth_keeping(&saved_events(&id)?)))),
+                None => Ok(None),
+            })
+        };
+        match look(id.clone()).await? {
+            None => return Ok(Ended::Removed(None)),
+            Some((_, Some(why))) if !by_user => return Ok(Ended::Kept(why)),
+            Some(_) => {}
+        }
         self.sessions.stop(id.clone()).await?;
+        // It could take its brief, or a message, until it ended.
+        let record = match look(id.clone()).await? {
+            None => return Ok(Ended::Removed(None)),
+            Some((_, Some(why))) => return Ok(Ended::Kept(why)),
+            Some((record, None)) => record,
+        };
         let registry = self.sessions.registry();
-        let left = blocking(move || {
-            let Some(record) = saved_record(&id)? else { return Ok(None) };
+        let untracked = self.untracked.lock().unwrap().remove(&id);
+        let ended = blocking(move || {
             let left = match &record.worktree_branch {
-                // Removes only a clean worktree, and only a branch with nothing new on it.
-                Some(branch) => sessions_cmd::remove_worktree_of(&record, branch, &registry)?.left_behind(Path::new(&record.folder), branch),
+                // Removes only a worktree without changes, and only a branch with nothing new on it.
+                Some(branch) => sessions_cmd::remove_worktree_of(&record, branch, untracked.as_ref(), &registry)?
+                    .left_behind(Path::new(&record.folder), branch),
                 None => None,
             };
+            if let Some(left) = left.clone().filter(|_| by_user) {
+                return Ok(Ended::Kept(Kept::Worktree(left)));
+            }
             attachments::remove_session(&attachments::default_root()?, &id)?;
             TranscriptStore::default_location()?.delete(&id)?;
-            Ok(left)
+            Ok(Ended::Removed(left))
         })
         .await?;
         self.sessions.removed();
-        left.map_or(Ok(()), Err)
+        Ok(ended)
     }
 }
 
@@ -455,10 +484,10 @@ fn check_cli_enabled(settings: &crate::core::Settings, agent: AgentKind) -> Resu
     Err(format!("{} is turned off in Settings > Coding agents", agent.label()))
 }
 
-/// The folder an approved request runs in, with the branch of the worktree
-/// made for it and the branch that one started from. Makes the worktree.
+/// The folder an approved request runs in, with the branch and details of
+/// the worktree made for it. Makes the worktree.
 /// Blocks.
-fn requested_folder(asker: &SessionRecord, request: &SessionRequest) -> Result<(PathBuf, Option<(String, Option<String>)>), String> {
+fn requested_folder(asker: &SessionRecord, request: &SessionRequest) -> Result<(PathBuf, Option<(String, WorkerWorktree)>), String> {
     let trust = TrustStore::default_location()?;
     check_startable(asker, request, &trust)?;
     let project_dir = PathBuf::from(&request.folder);
@@ -467,8 +496,8 @@ fn requested_folder(asker: &SessionRecord, request: &SessionRequest) -> Result<(
     }
     let project = saved_project(&request.project)?;
     let branch = worktree_branch();
-    let (folder, start_branch) = worker_worktree(&project, &project_dir, request.repository.as_deref(), &trust, &branch)?;
-    Ok((folder, Some((branch, start_branch))))
+    let made = worker_worktree(&project, &project_dir, request.repository.as_deref(), &trust, &branch)?;
+    Ok((made.folder.clone(), Some((branch, made))))
 }
 
 #[cfg(test)]

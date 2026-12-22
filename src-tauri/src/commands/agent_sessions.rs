@@ -1860,15 +1860,18 @@ fn cleanup_archived(
             problem: None,
         }));
     }
-    let removed = remove_worktree_of(&record, &branch, sessions);
+    let removed = remove_worktree_of(&record, &branch, None, sessions);
     Some(cleanup(removed.unwrap_or_else(crate::sync::SessionWorktreeRemoval::failed)))
 }
 
 /// Remove `record`'s worktree on `branch` for [`archive_cleanup`], and
-/// forget the folder's trust when the worktree is gone.
+/// forget the folder's trust when the worktree is gone. `at_start` is given
+/// only for a session that failed to start: see
+/// [`crate::sync::undo_session_worktree`].
 pub(crate) fn remove_worktree_of(
     record: &SessionRecord,
     branch: &str,
+    at_start: Option<&crate::sync::UntrackedFiles>,
     sessions: &SessionRegistry,
 ) -> Result<crate::sync::SessionWorktreeRemoval, String> {
     let raw = crate::core::read_project(&record.project)?;
@@ -1876,7 +1879,7 @@ pub(crate) fn remove_worktree_of(
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", record.project, e))?;
     let folder = PathBuf::from(&record.folder);
     let in_use = || folder_in_use_now(record, sessions);
-    let mut removal = crate::sync::remove_session_worktree(&parsed, &folder, branch, record.worktree_start_branch.as_deref(), &in_use);
+    let mut removal = crate::sync::undo_session_worktree(&parsed, &folder, branch, record.worktree_start_branch.as_deref(), at_start, &in_use);
     let folder_gone = matches!(
         removal.worktree,
         crate::sync::WorktreeRemoval::Removed
