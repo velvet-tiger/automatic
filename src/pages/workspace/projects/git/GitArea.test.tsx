@@ -579,6 +579,27 @@ describe("Wrap text", () => {
     expect(shown()).toBe(before);
   });
 
+  it.each(["top", "end"])("reaches the %s of the list over rows that grow, and stays there", async (end) => {
+    const box = await openHistory();
+    clampScroll(box);
+    fireEvent.click(toggle());
+    fireEvent.click(row(0));
+    // A jump leaves the rows on both sides of its commit unmeasured.
+    fireEvent.click(await screen.findByRole("button", { name: "0000000" }));
+    const last = () => parseFloat(list().style.height) - VIEWPORT;
+    if (end === "top") {
+      while (box.scrollTop > 0) fireEvent.scroll(box, { target: { scrollTop: box.scrollTop - 400 } });
+    } else {
+      // The end moves away as its rows grow, and a scrollbar held there sends no more events.
+      fireEvent.scroll(box, { target: { scrollTop: last() } });
+    }
+    const shown = () => (end === "top" ? edges(row(0)).top - box.scrollTop : edges(row(199)).bottom - box.scrollTop);
+    expect(shown()).toBe(end === "top" ? 0 : VIEWPORT);
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
+    expect(shown()).toBe(end === "top" ? 0 : VIEWPORT);
+    expect(box.scrollTop).toBe(end === "top" ? 0 : last());
+  });
+
   it("stays where a jump near the end stopped when the next page arrives", async () => {
     let arrive: (reply: unknown) => void = () => {};
     routes({

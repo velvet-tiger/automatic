@@ -153,6 +153,9 @@ export function useCommitRows({ commits, lanes, wrap, scrollToRef }: CommitRowsI
   /** Where the list last scrolled itself, so the event that follows is not taken for the user's. */
   const placed = useRef(0);
 
+  /** Whether the user's last scroll reached the end of the list. */
+  const atEnd = useRef(false);
+
   /** Scrolls to `top` in the rows' own offsets and draws them there. */
   const place = useCallback((el: HTMLElement, top: number) => {
     if (Math.abs(el.scrollTop - top) >= 1) el.scrollTop = top;
@@ -173,13 +176,19 @@ export function useCommitRows({ commits, lanes, wrap, scrollToRef }: CommitRowsI
       return;
     }
     const changed = before.offsets !== offsets || before.wrap !== wrap;
-    if (!changed && (scrolling || shift === 0)) return;
     // The box can have scrolled since its last scroll event, so start from where it is now. The one
     // exception is a list that just got shorter, where the browser has already moved the box to the new end.
     const end = Math.max(0, offsets[commits.length]! - el.clientHeight);
     const clamped = el.scrollTop >= end - 1 && scrollTop > el.scrollTop;
     const live = clamped ? scrollTop : el.scrollTop;
-    const top = heldTop(before, commits, offsets, live - shift, el.clientHeight) ?? live - shift;
+    if (before.commits !== commits) atEnd.current = false;
+    // The shift must not keep the user from either end. Once the box reaches one, or the rows run out before
+    // it does, the list shows that end, however much its rows grow.
+    let edge: number | null = null;
+    if (scrolling && (live <= 0 || live < shift)) edge = 0;
+    else if (scrolling && (atEnd.current || live - shift > end)) edge = end;
+    if (!changed && edge === null && (scrolling || shift === 0)) return;
+    const top = edge ?? heldTop(before, commits, offsets, live - shift, el.clientHeight) ?? live - shift;
     if (scrolling && before.wrap === wrap) {
       setScrollTop(live);
       setShift(live - top);
@@ -202,8 +211,12 @@ export function useCommitRows({ commits, lanes, wrap, scrollToRef }: CommitRowsI
   }, [scrollToRef, commits]);
 
   const onScroll = () => {
-    const top = box.current?.scrollTop ?? 0;
+    const el = box.current;
+    if (el === null) return;
+    const top = el.scrollTop;
     setScrollTop(top);
+    // Rows drawn lower than their offsets make the box that much taller. The last pixel allows for rounding.
+    atEnd.current = top >= offsets[commits.length]! + Math.max(0, shift) - el.clientHeight - 1;
     if (top === placed.current) return;
     setScrolling(true);
     clearTimeout(idle.current);
