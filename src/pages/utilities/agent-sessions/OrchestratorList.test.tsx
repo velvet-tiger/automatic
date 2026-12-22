@@ -17,6 +17,7 @@ import {
   setOrchestratorsEnabled,
 } from "../../../lib/orchestratorsSetting";
 import { agentSetup } from "../../../test/agentSetup";
+import { setUi2 } from "../../../lib/ui2";
 
 const ready: AgentSetup = agentSetup();
 
@@ -107,6 +108,21 @@ describe("OrchestratorList", () => {
     await act(async () => {
       await Promise.all([loadAgentSessionsEnabled(), loadOrchestratorsEnabled()]);
     });
+  });
+
+  it("does not repeat the badge's count in the row's line in UI 2.0, and keeps it in the tooltip", async () => {
+    renderList([orchestrator({})]);
+    // UI 2.0 draws the list in another place, so each look finds its own row.
+    const row = () => screen.findByTitle("Question helper: 3 working, 1 needs you");
+    expect(await row()).toHaveTextContent("3 working, 1 needs you");
+    act(() => setUi2(true));
+    try {
+      expect(await row()).toHaveTextContent("3 working");
+      expect(await row()).not.toHaveTextContent("needs you");
+      expect(screen.getByLabelText("1 need you")).toHaveTextContent("1");
+    } finally {
+      act(() => setUi2(false));
+    }
   });
 
   it("is not shown, and orchestrators are not read, while orchestrators are off", async () => {

@@ -1,5 +1,8 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useUi2 } from "../../lib/ui2";
+import { DISCOVER_GRID, DiscoverCard } from "./DiscoverCard";
+import { DiscoverHeader } from "./DiscoverHeader";
 import { AuthorSection, type AuthorDescriptor } from "../../components/AuthorPanel";
 import { handleExternalLinkClick } from "../../lib/externalLinks";
 import { SkillAvatar } from "../../components/SkillAvatar";
@@ -648,6 +651,17 @@ function CollectionDetail({
 
 // ── Collection card ───────────────────────────────────────────────────────
 
+/** What a collection holds, as UI 2.0 lists it on the card. Pure. */
+function collectionFacts(collection: Collection, installedCount: number, allInstalled: boolean): string[] {
+  const { skills, mcp_servers: servers, templates } = collection;
+  const facts: string[] = [];
+  if (skills.length > 0) facts.push(`${skills.length} skill${skills.length !== 1 ? "s" : ""}`);
+  if (servers.length > 0) facts.push(`${servers.length} server${servers.length !== 1 ? "s" : ""}`);
+  if (templates.length > 0) facts.push(`${templates.length} template${templates.length !== 1 ? "s" : ""}`);
+  if (installedCount > 0 && !allInstalled) facts.push(`${installedCount} of ${skills.length} skills installed`);
+  return facts;
+}
+
 function CollectionCard({
   collection,
   installedCount,
@@ -659,6 +673,22 @@ function CollectionCard({
 }) {
   const total = collection.skills.length + collection.mcp_servers.length + collection.templates.length;
   const allInstalled = total > 0 && installedCount >= collection.skills.length;
+  const ui2 = useUi2();
+
+  if (ui2) {
+    return (
+      <DiscoverCard
+        icon={<CollectionIcon collection={collection} size={28} />}
+        title={collection.name}
+        subtitle={collection.installed_by ? `From ${collection.installed_by}` : `${total} item${total !== 1 ? "s" : ""}`}
+        status={allInstalled ? "Installed" : null}
+        description={collection.description}
+        details={collectionFacts(collection, installedCount, allInstalled)}
+        tags={collection.tags}
+        onClick={onClick}
+      />
+    );
+  }
 
   return (
     <button
@@ -758,6 +788,7 @@ export default function DiscoverCollections({
   initialQuery?: string | null;
   onInitialQueryConsumed?: () => void;
 }) {
+  const ui2 = useUi2();
   const [collections, setCollections] = useState<Collection[]>([]);
   const [collectionsLoading, setCollectionsLoading] = useState(true);
   const [query, setQuery] = useState("");
@@ -872,59 +903,75 @@ export default function DiscoverCollections({
 
   return (
     <div className="flex h-full flex-col overflow-y-auto custom-scrollbar bg-bg-base">
-      <div className="flex flex-col px-6 pt-10 pb-10 w-full">
-        <div className="w-full max-w-[1400px] mx-auto">
+      <div className="flex flex-col px-6 pt-10 pb-10 w-full ui2:px-5 ui2:pt-0 ui2:pb-5">
+        <div className="w-full max-w-[1400px] mx-auto ui2:max-w-none">
+          {ui2 && (
+            <DiscoverHeader
+              title="Collections"
+              total={collectionsLoading ? null : collections.length}
+              shown={filtered.length}
+              query={query}
+              onQuery={setQuery}
+              placeholder="Search collections"
+            />
+          )}
 
           {/* Heading */}
-          <div className="text-center mb-6 max-w-lg mx-auto">
-            <div
-              className={`w-12 h-12 mx-auto mb-4 rounded-2xl ${ACCENT_BG} border ${ACCENT_BORDER} flex items-center justify-center`}
-            >
-              <Layers size={20} className={ACCENT_TEXT} strokeWidth={1.5} />
+          {!ui2 && (
+            <div className="text-center mb-6 max-w-lg mx-auto">
+              <div
+                className={`w-12 h-12 mx-auto mb-4 rounded-2xl ${ACCENT_BG} border ${ACCENT_BORDER} flex items-center justify-center`}
+              >
+                <Layers size={20} className={ACCENT_TEXT} strokeWidth={1.5} />
+              </div>
+              <h2 className="text-[18px] font-semibold text-text-base mb-1.5">
+                Collections
+              </h2>
+              <p className="text-[13px] text-text-muted leading-relaxed">
+                Curated bundles of skills, MCP servers, and templates grouped by theme.
+                Import an entire collection at once, or pick individual items.
+              </p>
             </div>
-            <h2 className="text-[18px] font-semibold text-text-base mb-1.5">
-              Collections
-            </h2>
-            <p className="text-[13px] text-text-muted leading-relaxed">
-              Curated bundles of skills, MCP servers, and templates grouped by theme.
-              Import an entire collection at once, or pick individual items.
-            </p>
-          </div>
+          )}
 
           {/* Search */}
-          <div className="max-w-2xl mx-auto w-full mb-6">
-            <div className="relative">
-              <Search
-                size={16}
-                className="absolute left-4 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none"
-              />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search collections, skills, tags…"
-                autoFocus
-                className={`w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:${ACCENT_BORDER} rounded-xl pl-11 pr-10 py-3 text-[14px] text-text-base placeholder-text-muted/60 outline-none transition-colors shadow-sm`}
-              />
-              {query && (
-                <button
-                  onClick={() => setQuery("")}
-                  className="absolute right-4 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-base transition-colors"
-                >
-                  <X size={14} />
-                </button>
-              )}
+          {!ui2 && (
+            <div className="max-w-2xl mx-auto w-full mb-6">
+              <div className="relative">
+                <Search
+                  size={16}
+                  className="absolute left-4 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none"
+                />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search collections, skills, tags…"
+                  autoFocus
+                  className={`w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:${ACCENT_BORDER} rounded-xl pl-11 pr-10 py-3 text-[14px] text-text-base placeholder-text-muted/60 outline-none transition-colors shadow-sm`}
+                />
+                {query && (
+                  <button
+                    onClick={() => setQuery("")}
+                    className="absolute right-4 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-base transition-colors"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Results header */}
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-              {query.trim()
-                ? `${filtered.length} result${filtered.length !== 1 ? "s" : ""}`
-                : `${collections.length} Collection${collections.length !== 1 ? "s" : ""}`}
-            </h3>
-          </div>
+          {!ui2 && (
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                {query.trim()
+                  ? `${filtered.length} result${filtered.length !== 1 ? "s" : ""}`
+                  : `${collections.length} Collection${collections.length !== 1 ? "s" : ""}`}
+              </h3>
+            </div>
+          )}
 
           {/* Grid */}
           {collectionsLoading ? (
@@ -950,7 +997,7 @@ export default function DiscoverCollections({
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-3 2xl:grid-cols-4 gap-4">
+            <div className={ui2 ? DISCOVER_GRID : "grid grid-cols-3 2xl:grid-cols-4 gap-4"}>
               {filtered.map((c) => (
                 <CollectionCard
                   key={c.id}

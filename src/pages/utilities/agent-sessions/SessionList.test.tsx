@@ -4,13 +4,16 @@
  * a delete or an archive that cuts off work in progress. A right-click menu
  * puts a session On hold or takes it off hold, and moves it to another project.
  */
-import { describe, it, expect, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs, type InvokeRoute } from "../../../test/tauriMock";
 import { AgentSessionsProvider } from "./AgentSessionsProvider";
 import SessionList from "./SessionList";
 import type { AgentSetup, SessionSummary } from "../../../lib/agentSessions";
 import { agentSetup } from "../../../test/agentSetup";
+import { setUi2 } from "../../../lib/ui2";
+import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
+import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../../../lib/orchestratorsSetting";
 
 const FIX = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
 const REFACTOR = "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d";
@@ -638,5 +641,87 @@ describe("SessionList holds", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Archived (1)" }));
     fireEvent.contextMenu(screen.getByText("Fix the build"));
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+});
+
+describe("SessionList in UI 2.0", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+    setUi2(true);
+  });
+
+  afterEach(() => {
+    act(() => {
+      setUi2(false);
+      resetOrchestratorsEnabledForTests();
+      resetAgentSessionsEnabledForTests();
+    });
+    localStorage.clear();
+  });
+
+  const row = (id: string) => document.querySelector<HTMLElement>(`[data-session-row="${id}"]`)!;
+
+  it("names the agent only when the listed sessions use more than one", async () => {
+    renderList([session({}), session({ id: NOTES, title: "Write notes", project: "key-docs" })]);
+    await screen.findByText("Fix the build");
+    expect(row(FIX)).not.toHaveTextContent("Claude Code");
+    expect(row(FIX)).toHaveTextContent("App");
+    expect(row(NOTES)).toHaveTextContent("Docs");
+  });
+
+  it("names every agent once two agents are listed", async () => {
+    renderList([session({}), session({ id: NOTES, title: "Write notes", agent: "codex" })], {
+      agent_session_list_agents: [ready, agentSetup({ agent: "codex", label: "Codex" })],
+    });
+    await screen.findByText("Fix the build");
+    expect(row(FIX)).toHaveTextContent("Claude Code");
+    expect(row(NOTES)).toHaveTextContent("Codex");
+  });
+
+  it("ignores the agents of archived sessions until they are shown", async () => {
+    renderList([session({}), session({ id: NOTES, title: "Write notes", agent: "codex", archived: true })]);
+    await screen.findByText("Fix the build");
+    expect(row(FIX)).not.toHaveTextContent("Claude Code");
+    fireEvent.click(screen.getByRole("button", { name: "Archived 1" }));
+    expect(row(FIX)).toHaveTextContent("Claude Code");
+  });
+
+  it("counts the rows under each heading, reviews included", async () => {
+    renderList([
+      session({ running: true, activity: "working" }),
+      session({ id: REFACTOR, title: "Review: Fix the build", reviews: FIX, running: true, activity: "working" }),
+      session({ id: NOTES, title: "Write notes" }),
+    ]);
+    await screen.findByText("Fix the build");
+    expect(screen.getByText("Working", { selector: "p > span" }).parentElement).toHaveTextContent(/^Working2$/);
+    expect(screen.getByText("Earlier", { selector: "p > span" }).parentElement).toHaveTextContent(/^Earlier1$/);
+  });
+
+  it("changes the look without closing an open menu", async () => {
+    act(() => setUi2(false));
+    renderList([session({})]);
+    fireEvent.contextMenu(await screen.findByText("Fix the build"));
+    act(() => setUi2(true));
+    expect(screen.getByRole("menu", { name: "Session actions" })).toBeInTheDocument();
+  });
+
+  it("puts New session above the orchestrators", async () => {
+    renderList([session({})], {
+      read_settings: { agent_sessions_enabled: true, orchestrators_enabled: true },
+      orchestrator_list: [],
+    });
+    await act(async () => {
+      await loadAgentSessionsEnabled();
+      await loadOrchestratorsEnabled();
+    });
+    const button = await screen.findByRole("button", { name: "New session" });
+    const heading = await screen.findByText("Orchestrators");
+    expect(button.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => setUi2(false));
+    expect(
+      screen.getByRole("button", { name: "New session" }).compareDocumentPosition(screen.getByText("Orchestrators")) &
+        Node.DOCUMENT_POSITION_PRECEDING,
+    ).toBeTruthy();
   });
 });

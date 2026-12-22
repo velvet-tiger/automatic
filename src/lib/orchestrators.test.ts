@@ -65,6 +65,13 @@ describe("orchestratorSummaryLine", () => {
     );
   });
 
+  it("leaves out what needs the user when the row shows that count", () => {
+    const busy = { ...base, workers: { ...base.workers, working: 3, held: 1 }, needsYou: 2 };
+    expect(orchestratorSummaryLine(busy, true)).toBe("3 working, 1 on hold");
+    expect(orchestratorSummaryLine({ ...base, needsYou: 2 }, true)).toBe("");
+    expect(orchestratorSummaryLine(base, true)).toBe("Watching");
+  });
+
   it("says Paused, Watching or Thinking when there is nothing to count", () => {
     expect(orchestratorSummaryLine({ ...base, paused: true, needsYou: 2 })).toBe("Paused");
     expect(orchestratorSummaryLine(base)).toBe("Watching");

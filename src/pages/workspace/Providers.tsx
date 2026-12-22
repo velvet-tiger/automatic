@@ -11,6 +11,15 @@ import { GlobalMcpTab } from "./providers/GlobalMcpTab";
 import { loadProjectSummaries, projectLabelFor, projectLabels } from "../../lib/projectIdentity";
 import { ProjectNameLabel } from "../../components/ProjectNameLabel";
 import type { ProjectSummary } from "./projects/types";
+import {
+  UI2_PAGE_TITLE,
+  UI2_QUIET,
+  UI2_ROW,
+  UI2_ROW_OFF,
+  UI2_ROW_ON,
+  UI2_TOOLBAR,
+  UI2_TOOLBAR_ROW,
+} from "../../lib/ui2Classes";
 
 interface AgentProject {
   name: string;
@@ -255,8 +264,8 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
     <tr
       key={agent.id}
       onClick={() => selectAgent(agent.id)}
-      className={`group cursor-pointer border-b border-border-strong/20 last:border-b-0 transition-colors ${
-        selectedId === agent.id ? "bg-bg-sidebar/60" : "hover:bg-bg-input/70"
+      className={`group cursor-pointer border-b border-border-strong/20 last:border-b-0 transition-colors ${UI2_ROW} ${
+        selectedId === agent.id ? `bg-bg-sidebar/60 ${UI2_ROW_ON}` : `hover:bg-bg-input/70 ${UI2_ROW_OFF}`
       }`}
     >
       <td className="px-3 py-2 w-11">
@@ -267,7 +276,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
       <td className="px-3 py-2 min-w-0">
         <div className="text-[13px] font-medium text-text-base truncate">{agent.label}</div>
         {agent.projects.length > 0 && (
-          <div className="text-[11px] text-text-muted mt-0.5">
+          <div className={`text-[11px] text-text-muted mt-0.5 ${UI2_QUIET}`}>
             {agent.projects.length} project{agent.projects.length !== 1 ? "s" : ""}
           </div>
         )}
@@ -279,9 +288,9 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
     <div className="flex h-full w-full flex-col bg-bg-base">
 
       {/* ── Top Toolbar ──────────────────────────────────────────────────── */}
-      <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
-        <div className="flex items-center px-4 pt-3 pb-2">
-          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+      <div className={`shrink-0 border-b border-border-strong/40 bg-bg-input/40 ${UI2_TOOLBAR}`}>
+        <div className={`flex items-center px-4 pt-3 pb-2 ${UI2_TOOLBAR_ROW}`}>
+          <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_PAGE_TITLE}`}>
             Providers
           </span>
         </div>

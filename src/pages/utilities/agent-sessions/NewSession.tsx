@@ -720,7 +720,7 @@ export default function NewSession({
       <div className="flex-1 flex flex-col overflow-y-auto custom-scrollbar px-6 py-8">
         {/* my-auto centres the content, and lets it scroll when a trust review makes it tall. */}
         <div className="w-full max-w-[760px] mx-auto my-auto space-y-4">
-          <h1 className="flex flex-wrap items-center justify-center gap-x-1.5 px-2 pb-4 text-center text-[28px] leading-tight font-semibold tracking-tight text-text-base">
+          <h1 className="flex flex-wrap items-center justify-center gap-x-1.5 px-2 pb-4 text-center text-[28px] leading-tight font-semibold tracking-tight text-text-base ui2:text-[26px]">
             {projects.length === 0 ? (
               "Add a project with a folder to start a session"
             ) : (
@@ -795,7 +795,7 @@ export default function NewSession({
               }
             />
 
-            <div className="flex items-center gap-2 min-w-0 px-2 pt-2 text-[12px] text-text-muted">
+            <div className="flex items-center gap-2 min-w-0 px-2 pt-2 text-[12px] text-text-muted ui2:text-text-subtle">
               <div className="flex items-center gap-1 min-w-0">
                 <FooterSelect
                   label="Where"

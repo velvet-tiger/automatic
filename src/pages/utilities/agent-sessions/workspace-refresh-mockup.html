@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workspace refresh mockup</title>
+<!-- Design mockup only. Not loaded by the app. All names are sample data. -->
+<style>
+*{box-sizing:border-box;margin:0}
+button{font:inherit;color:inherit;background:none;border:0;text-align:left;cursor:pointer}
+body{font-family:Inter,Avenir,Helvetica,Arial,sans-serif;background:#0b0b0d;color:#e4e4e7;padding:18px 24px 40px;font-size:13px}
+svg{flex-shrink:0;display:block}
+.controls{display:flex;gap:18px;align-items:center;max-width:1440px;margin:0 auto 14px;flex-wrap:wrap}
+.controls h1{font-size:15px;font-weight:600;margin-right:auto}
+.pick{display:flex;background:#1c1c20;border-radius:8px;padding:3px}
+.pick button{padding:5px 12px;border-radius:6px;color:#a1a1aa}
+.pick button[aria-pressed=true]{background:#3f3f46;color:#fff}
+.win{max-width:1440px;height:880px;margin:0 auto;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;border:1px solid var(--line);color:var(--text);background:var(--frame)}
+.dark{--frame:#18181b;--base:#232328;--input:#2e2e34;--dark:#18181b;--line:#3f3f4699;--soft:#ffffff14;--hover:#ffffff0b;--sel:#ffffff14;--text:#fafafa;--muted:#d4d4d8;--subtle:#a1a1aa;--brand:#6366f1;--link:#a5b4fc;--warn:#f59e0b;--ok:#22c55e;--hold:#38bdf8;--shadow:0 6px 24px #0004}
+.light{--frame:#f1f5f9;--base:#ffffff;--input:#ffffff;--dark:#e8edf3;--line:#dbe3ec;--soft:#0f172a17;--hover:#0f172a08;--sel:#0f172a10;--text:#0f172a;--muted:#475569;--subtle:#5b6980;--brand:#4f46e5;--link:#4338ca;--warn:#b45309;--ok:#15803d;--hold:#0369a1;--shadow:0 6px 24px #0f172a14}
+.row{display:flex;align-items:center;gap:8px;min-width:0}
+.grow{flex:1;min-width:0}.t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.ml{margin-left:auto}
+.dot{width:7px;height:7px;border-radius:50%;flex-shrink:0;display:inline-block}
+.ib{width:28px;height:28px;border-radius:7px;display:flex;align-items:center;justify-content:center;color:var(--subtle)}
+.ib:hover{background:var(--hover);color:var(--text)}
+.titlebar{height:44px;display:flex;align-items:center;padding:0 12px;position:relative;flex-shrink:0}
+.lights{display:flex;gap:8px;margin:0 16px 0 4px}.lights i{width:12px;height:12px;border-radius:50%}
+.seg{position:absolute;left:50%;transform:translateX(-50%);display:flex;gap:2px}
+.seg button,.areas button{padding:5px 12px;border-radius:7px;font-size:12px;font-weight:500;color:var(--subtle);display:flex;align-items:center;gap:6px}
+.seg .on,.areas .on{color:var(--text);background:var(--sel)}
+.body{flex:1;display:flex;min-height:0}
+.tree{width:228px;display:flex;flex-direction:column;flex-shrink:0;padding:4px 8px 8px}
+.tree .scroll,.list,.chat .scroll{overflow-y:auto;scrollbar-width:none}
+.tree .scroll{flex:1}
+.item{width:100%;display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:7px;color:var(--muted)}
+.item:hover{background:var(--hover)}.item.on{background:var(--sel);color:var(--text)}
+.item.proj{padding-left:32px}
+.count{font-size:11px;color:var(--subtle);font-variant-numeric:tabular-nums}
+.cap{font-size:11px;font-weight:500;color:var(--subtle)}
+.panel{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--base)}
+.areas{height:42px;display:flex;align-items:center;gap:2px;padding:0 10px;border-bottom:1px solid var(--soft);flex-shrink:0}
+.list{width:300px;flex-shrink:0;padding:10px 8px;border-right:1px solid var(--soft)}
+.chat{flex:1;min-width:0;display:flex;flex-direction:column}
+.head{height:46px;display:flex;align-items:center;gap:4px;padding:0 10px 0 20px;flex-shrink:0;border-bottom:1px solid var(--soft)}
+.head .name{font-weight:500;margin-right:12px}
+.chip{height:28px;padding:0 8px;border-radius:7px;display:flex;align-items:center;gap:5px;font-size:12px;color:var(--subtle)}
+.chip:hover{background:var(--hover);color:var(--text)}
+.sess{width:100%;display:block;padding:7px 10px;border-radius:8px}
+.sess:hover{background:var(--hover)}.sess.on{background:var(--sel)}
+.sess .ti{font-weight:500}
+.meta{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--subtle);margin-top:3px}
+.meta .q{color:var(--warn);font-weight:500}
+.group{display:flex;justify-content:space-between;padding:16px 10px 5px}
+.new{width:100%;display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;border:1px solid var(--soft);font-weight:500}
+.new:hover{background:var(--hover)}
+.col{max-width:712px;margin:0 auto;padding:22px 0}
+.col p,.col li{line-height:1.65;font-size:13.5px}.col p,.col ul{margin-bottom:12px}.col ul{padding-left:20px}
+.col h3{font-size:14px;font-weight:600;margin:20px 0 6px}
+code{font:12px ui-monospace,Menlo,monospace;background:var(--sel);padding:1px 5px;border-radius:4px}
+.bubble{margin:18px 0 18px auto;width:fit-content;max-width:80%;padding:9px 15px;border-radius:16px;background:var(--sel);font-size:13.5px}
+.ended{text-align:center;color:var(--subtle);font-size:12px;padding:6px 0 0}
+.scroll.pad{flex:1;padding:0 24px}
+.composer{width:calc(100% - 48px);max-width:760px;margin:0 auto 18px;background:var(--input);border:1px solid var(--line);border-radius:14px;padding:14px 14px 10px;box-shadow:var(--shadow)}
+.composer .ph{color:var(--subtle);font-size:14px;min-height:34px}
+.composer .chip{padding:0 6px}
+.send{width:30px;height:30px;border-radius:50%;background:var(--brand);color:#fff;display:flex;align-items:center;justify-content:center}
+.btn{background:var(--brand);color:#fff;border-radius:7px;padding:5px 11px;font-size:12px;font-weight:500;display:flex;gap:6px;align-items:center}
+.side{width:340px;border-left:1px solid var(--soft);padding:14px 16px;flex-shrink:0}
+.side dl{display:grid;grid-template-columns:90px 1fr;gap:10px;margin-top:14px;font-size:12.5px}.side dt{color:var(--subtle)}
+.hero{flex:1;display:flex;flex-direction:column;justify-content:center}
+.hero h2{font-size:26px;font-weight:600;letter-spacing:-.02em;text-align:center;margin-bottom:24px}
+.hero h2 span{border-bottom:2px dotted var(--subtle)}
+.hero .composer{margin-bottom:8px}.hero .composer .ph{min-height:58px}
+.under{width:calc(100% - 48px);max-width:760px;margin:0 auto;display:flex;padding:0 6px}
+/* After: content sits in one rounded panel on the frame. */
+.after .panel{margin:0 8px 8px 0;border:1px solid var(--soft);border-radius:12px;overflow:hidden}
+/* Before: the current app. */
+.before{background:var(--base)}
+.before .titlebar{border-bottom:1px solid var(--line)}
+.before .seg,.before .areas .box{background:var(--input);border:1px solid var(--line);border-radius:8px;padding:2px}
+.before .seg button,.before .areas button,.before .ib,.before .chip,.before .meta{color:var(--muted)}
+.before .seg .on,.before .areas .on,.before .item.on,.before .sess.on{background:var(--dark);color:var(--text)}
+.before .areas .box{display:flex}
+.before .tree{background:var(--input);border-right:1px solid var(--line);padding:12px}
+.before .list{background:var(--input);border-color:var(--line);padding:12px}
+.before .areas,.before .head{border-color:var(--line)}
+.before .rail{height:34px;display:flex;align-items:center;gap:6px;padding:0 20px;background:var(--dark);border-bottom:1px solid var(--line);flex-shrink:0}
+.before .new{border:0;margin-top:12px;color:var(--muted)}
+.before .group .cap,.before .orch{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.before .group{justify-content:flex-start}
+.before .pill{padding:0 6px;border-radius:4px;font-size:10px;line-height:16px;color:var(--text)}
+.before .bubble{background:var(--input);border:1px solid var(--line)}
+.before .ended{color:var(--muted)}
+.before .composer{box-shadow:none}
+/* Library and Discover pages. */
+.dark{color-scheme:dark}.light{color-scheme:light}input{accent-color:var(--brand);display:block}
+.page{flex:1;min-width:0;overflow-y:auto;scrollbar-width:none}
+.inner{max-width:800px;margin:0 auto;padding:30px 28px}
+.inner h2,.pagehead h2{font-size:19px;font-weight:600;letter-spacing:-.01em}
+.lead{color:var(--subtle);line-height:1.55;margin-top:5px}
+.rows{border:1px solid var(--soft);border-radius:10px;overflow:hidden;margin-top:7px}
+.rows .r{width:100%;display:flex;align-items:center;gap:12px;padding:10px 14px;border-top:1px solid var(--soft)}
+.rows .r:first-child{border-top:0}.rows .r:hover,.tile:hover{background:var(--hover)}
+.rows svg,.tile svg{color:var(--subtle)}
+.rows .n{width:104px;font-weight:500}.rows .d{color:var(--subtle);flex:1}
+.g2,.g3{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:22px}.g3{grid-template-columns:repeat(3,1fr);margin-top:16px}
+.tile{border:1px solid var(--soft);border-radius:10px;padding:16px;display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch}
+.tile p{color:var(--subtle);line-height:1.5;margin-top:8px;font-size:12.5px}
+.logo{width:32px;height:32px;border-radius:8px;background:var(--sel);display:flex;align-items:center;justify-content:center;font-weight:600;flex-shrink:0}
+.pagehead{display:flex;align-items:center;gap:8px;padding:14px 20px}
+.search{display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border:1px solid var(--soft);border-radius:8px;color:var(--subtle);width:210px;font-size:12.5px}
+.btn2{display:flex;align-items:center;gap:6px;height:30px;padding:0 11px;border-radius:7px;border:1px solid var(--soft);font-size:12px;font-weight:500}
+.filters{display:flex;gap:2px;align-items:center}
+.filters button{padding:5px 10px;border-radius:7px;font-size:12px;font-weight:500;color:var(--subtle)}
+.filters .on{background:var(--sel);color:var(--text)}.filters i{width:1px;height:16px;background:var(--soft);margin:0 8px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{text-align:left;font-weight:500;font-size:11.5px;color:var(--subtle);padding:7px 12px;border-bottom:1px solid var(--soft)}
+td{padding:10px 12px;border-bottom:1px solid var(--soft);color:var(--subtle)}td b{font-weight:500;color:var(--text)}
+tr:hover td{background:var(--hover)}td:first-child,th:first-child{padding-left:20px;width:44px}
+.added{color:var(--ok);font-size:11.5px;font-weight:500}
+.before .inner{max-width:1024px}.before .inner h2{font-size:24px}.before .lead,.before td,.before .tile p{color:var(--muted)}
+.before .tile{background:var(--input);border-color:var(--line);border-radius:12px;padding:18px;display:flex;flex-direction:column}
+.before .tile p{flex:1}.before .g3{gap:16px}
+.box2{padding:9px;border-radius:9px;background:#6366f11f;border:1px solid #6366f140}.before .box2 svg{color:var(--brand)}
+.bar{display:flex;justify-content:space-between;align-items:center;background:var(--dark);border-radius:8px;padding:8px 12px;font-size:12px;font-weight:500;margin-top:14px}
+.fp{display:inline-flex;gap:6px;align-items:center;padding:5px 11px;border-radius:99px;border:1px solid var(--line);background:var(--dark);font-size:12px;color:var(--muted)}
+.fp.on{background:#6366f126;border-color:#6366f155;color:var(--link)}
+.mini{font-size:10px;padding:2px 8px}
+.before th{font-size:11px;text-transform:uppercase;letter-spacing:.03em;color:var(--muted);background:var(--input);border-color:var(--line)}.before td{border-color:var(--line)}
+.before .search,.before .btn2{background:var(--input);border-color:var(--line)}
+</style>
+</head>
+<body>
+<div class="controls"><h1>Workspace refresh</h1>
+<div class="pick" data-k="ver"></div><div class="pick" data-k="screen"></div><div class="pick" data-k="theme"></div></div>
+<div id="app"></div>
+<script>
+const ICONS={"gauge":"<path d=\"m12 14 4-4\"/><path d=\"M3.34 19a10 10 0 1 1 17.32 0\"/>","book-marked":"<path d=\"M10 2v7.751a.25.25 0 0 0 .407.195l2.28-1.834a.5.5 0 0 1 .627 0l2.28 1.834A.25.25 0 0 0 16 9.751V2\"/><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"/>","notebook-pen":"<path d=\"M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4\"/><path d=\"M2 6h4\"/><path d=\"M2 10h4\"/><path d=\"M2 14h4\"/><path d=\"M2 18h4\"/><path d=\"M21.378 5.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z\"/>","brain":"<path d=\"M12 18V5\"/><path d=\"M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4\"/><path d=\"M17.707 6.294A3 3 0 1 0 12 5a3 3 0 1 0-5.707 1.294\"/><path d=\"M17.996 5.125a4 4 0 0 1 2.526 5.77\"/><path d=\"M18 18a4 4 0 0 0 2-7.465\"/><path d=\"M19.967 17.482a4 4 0 1 1-7.967.517 4 4 0 1 1-7.967-.517\"/><path d=\"M6 18a4 4 0 0 1-2-7.465\"/><path d=\"M6.004 5.125a4 4 0 0 0-2.526 5.77\"/>","git-branch":"<path d=\"M15 6a9 9 0 0 0-9 9V3\"/><circle cx=\"18\" cy=\"6\" r=\"3\"/><circle cx=\"6\" cy=\"18\" r=\"3\"/>","file-diff":"<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\"/><path d=\"M9 10h6\"/><path d=\"M12 13V7\"/><path d=\"M9 17h6\"/>","plus":"<path d=\"M5 12h14\"/><path d=\"M12 5v14\"/>","chevron-down":"<path d=\"m6 9 6 6 6-6\"/>","chevron-right":"<path d=\"m9 18 6-6-6-6\"/>","workflow":"<rect width=\"8\" height=\"8\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M7 11v4a2 2 0 0 0 2 2h4\"/><rect width=\"8\" height=\"8\" x=\"13\" y=\"13\" rx=\"2\"/>","palette":"<path d=\"M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z\"/><circle cx=\"13.5\" cy=\"6.5\" r=\".5\" fill=\"currentColor\"/><circle cx=\"17.5\" cy=\"10.5\" r=\".5\" fill=\"currentColor\"/><circle cx=\"6.5\" cy=\"12.5\" r=\".5\" fill=\"currentColor\"/><circle cx=\"8.5\" cy=\"7.5\" r=\".5\" fill=\"currentColor\"/>","clock":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 6v6l4 2\"/>","paperclip":"<path d=\"m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551\"/>","folder":"<path d=\"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z\"/>","shield":"<path d=\"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z\"/>","sparkles":"<path d=\"M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z\"/><path d=\"M20 2v4\"/><path d=\"M22 4h-4\"/><circle cx=\"4\" cy=\"20\" r=\"2\"/>","arrow-up":"<path d=\"m5 12 7-7 7 7\"/><path d=\"M12 19V5\"/>","play":"<path d=\"M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z\"/>","panel-right":"<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M15 3v18\"/>","panel-left":"<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M9 3v18\"/>","ellipsis":"<circle cx=\"12\" cy=\"12\" r=\"1\"/><circle cx=\"19\" cy=\"12\" r=\"1\"/><circle cx=\"5\" cy=\"12\" r=\"1\"/>","square-terminal":"<path d=\"m7 11 2-2-2-2\"/><path d=\"M11 13h4\"/><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\" ry=\"2\"/>","list":"<path d=\"M3 5h.01\"/><path d=\"M3 12h.01\"/><path d=\"M3 19h.01\"/><path d=\"M8 5h13\"/><path d=\"M8 12h13\"/><path d=\"M8 19h13\"/>","settings":"<path d=\"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>","layout-grid":"<rect width=\"7\" height=\"7\" x=\"3\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"14\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"14\" y=\"14\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"3\" y=\"14\" rx=\"1\"/>","library":"<path d=\"m16 6 4 14\"/><path d=\"M12 6v14\"/><path d=\"M8 8v12\"/><path d=\"M4 4v16\"/>","layout-template":"<rect width=\"18\" height=\"7\" x=\"3\" y=\"3\" rx=\"1\"/><rect width=\"9\" height=\"7\" x=\"3\" y=\"14\" rx=\"1\"/><rect width=\"5\" height=\"7\" x=\"16\" y=\"14\" rx=\"1\"/>","layers":"<path d=\"M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z\"/><path d=\"M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12\"/><path d=\"M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17\"/>","clipboard-list":"<rect width=\"8\" height=\"4\" x=\"8\" y=\"2\" rx=\"1\" ry=\"1\"/><path d=\"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2\"/><path d=\"M12 11h4\"/><path d=\"M12 16h4\"/><path d=\"M8 11h.01\"/><path d=\"M8 16h.01\"/>","scroll-text":"<path d=\"M15 12h-5\"/><path d=\"M15 8h-5\"/><path d=\"M19 17V5a2 2 0 0 0-2-2H4\"/><path d=\"M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3\"/>","messages-square":"<path d=\"M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z\"/><path d=\"M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1\"/>","terminal":"<path d=\"M12 19h8\"/><path d=\"m4 17 6-6-6-6\"/>","webhook":"<path d=\"M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2\"/><path d=\"m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06\"/><path d=\"m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8\"/>","code":"<path d=\"m16 18 6-6-6-6\"/><path d=\"m8 6-6 6 6 6\"/>","server":"<rect width=\"20\" height=\"8\" x=\"2\" y=\"2\" rx=\"2\" ry=\"2\"/><rect width=\"20\" height=\"8\" x=\"2\" y=\"14\" rx=\"2\" ry=\"2\"/><line x1=\"6\" x2=\"6.01\" y1=\"6\" y2=\"6\"/><line x1=\"6\" x2=\"6.01\" y1=\"18\" y2=\"18\"/>","bot":"<path d=\"M12 8V4H8\"/><rect width=\"16\" height=\"12\" x=\"4\" y=\"8\" rx=\"2\"/><path d=\"M2 14h2\"/><path d=\"M20 14h2\"/><path d=\"M15 13v2\"/><path d=\"M9 13v2\"/>","wrench":"<path d=\"M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z\"/>","star":"<path d=\"M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.12 2.12 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.12 2.12 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.12 2.12 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.12 2.12 0 0 0 1.597-1.16z\"/>","package-open":"<path d=\"M12 22v-9\"/><path d=\"M15.17 2.21a1.67 1.67 0 0 1 1.63 0L21 4.57a1.93 1.93 0 0 1 0 3.36L8.82 14.79a1.66 1.66 0 0 1-1.64 0L3 12.43a1.93 1.93 0 0 1 0-3.36z\"/><path d=\"M20 13v3.87a2.06 2.06 0 0 1-1.11 1.83l-6 3.08a1.93 1.93 0 0 1-1.78 0l-6-3.08A2.06 2.06 0 0 1 4 16.87V13\"/><path d=\"M21 12.43a1.93 1.93 0 0 0 0-3.36L8.83 2.2a1.64 1.64 0 0 0-1.63 0L3 4.57a1.93 1.93 0 0 0 0 3.36l12.18 6.86a1.64 1.64 0 0 0 1.63 0z\"/>","puzzle":"<path d=\"M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z\"/>","search":"<path d=\"m21 21-4.34-4.34\"/><circle cx=\"11\" cy=\"11\" r=\"8\"/>","arrow-right":"<path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/>","download":"<path d=\"M12 15V3\"/><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><path d=\"m7 10 5 5 5-5\"/>","tag":"<path d=\"M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z\"/><circle cx=\"7.5\" cy=\"7.5\" r=\".5\" fill=\"currentColor\"/>","cloud":"<path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9\"/>","monitor":"<rect width=\"20\" height=\"14\" x=\"2\" y=\"3\" rx=\"2\"/><line x1=\"8\" x2=\"16\" y1=\"21\" y2=\"21\"/><line x1=\"12\" x2=\"12\" y1=\"17\" y2=\"21\"/>","lock":"<rect width=\"18\" height=\"11\" x=\"3\" y=\"11\" rx=\"2\" ry=\"2\"/><path d=\"M7 11V7a5 5 0 0 1 10 0v4\"/>"};
+const ic=(n,s=14)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
+const OPT={ver:{before:"Before",after:"After"},screen:{chat:"Session",narrow:"Details open",new:"New session",library:"Library",skills:"Skills",discover:"Discover",mcp:"MCP Servers"},theme:{dark:"Dark",light:"Light"}};
+const q=new URLSearchParams(location.hash.slice(1));
+const known=(k,d)=>Object.hasOwn(OPT[k],q.get(k)??"")?q.get(k):d;
+const st={ver:known("ver","after"),screen:known("screen","chat"),theme:known("theme","dark")};
+const HUE={storefront:"#8b7cf6",api:"#4b93e8",mobile:"#1baf7a",docs:"#e08a5b"};
+const TREE=[["Favourites",[["storefront","warn"],["api","ok"],["mobile",""]]],["Shop",[["api","ok"],["billing",""],["checkout",""],["email-templates",""],["inventory",""],["search",""],["storefront","warn"]]],["Platform",[["deploy-tools",""],["docs","hold"],["mobile",""],["monitoring",""]]]];
+const GROUPS=[["Needs you","warn",[["Fix rounding in cart totals","storefront","Question",""],["Move image uploads to signed links","api","Question",""],["Replace the date picker","mobile","Approval needed",""]]],["Waiting","ok",[["Add retry to the webhook sender","api","","2 h ago"],["Show stock levels on product pages","storefront","","3 h ago"]]],["On hold","hold",[["Trim unused permissions","api","","20 Dec"],["Rewrite the setup guide","docs","","20 Dec"]]]];
+const ORCH=[["Merge queue",false],["Dispatcher",true],["Dependency checker",true]];
+const dot=c=>c?`<i class="dot" style="background:var(--${c})"></i>`:"";
+const chip=(i,l="",t="")=>`<button class="chip" title="${t}" aria-label="${t}">${ic(i)}${l}</button>`;
+const ib=(i,t)=>`<button class="ib" title="${t}" aria-label="${t}">${ic(i,15)}</button>`;
+function rail(){return chip("gauge","","Usage")+chip("book-marked","1","Contexts")+chip("notebook-pen","","Notes")+chip("brain","","Memory")+chip("git-branch","Git","Git")+chip("file-diff","","Changes")}
+function tree(b){return `<aside class="tree"><div class="scroll">${SECTION[st.screen]!=="Workspace"?nav():`<button class="item on">${ic("layout-grid")}<span>View All</span></button>
+<div class="row cap" style="padding:14px 4px 4px 10px"><span class="grow">Projects</span>${ib("plus","New group")}</div>
+${TREE.map(([g,ps])=>`<button class="item" style="font-weight:500">${ic("chevron-down")}<span class="grow">${g}</span><span class="count">${ps.length}</span></button>${ps.map(([p,s])=>`<button class="item proj"><span class="grow t">${p}</span>${dot(s)}</button>`).join("")}`).join("")}`}</div>
+<div class="row" style="padding:10px 10px 4px;${b?"border-top:1px solid var(--line)":""}">${ic("workflow")}<b style="font-weight:600">Automatic</b><span class="count">v1.54.0</span>${b?"":`<button class="ib ml" title="Theme" aria-label="Theme">${ic("palette",15)}</button>`}</div></aside>`}
+function list(b){const sel=st.screen!=="new";return `<div class="list">
+${b?"":`<button class="new"${sel?"":` style="background:var(--sel)"`}>${ic("plus")}<span class="grow">New session</span><span class="count">⌘N</span></button>`}
+<div class="row orch cap" style="padding:${b?"0":"14px"} 4px 4px 10px"><span class="grow">Orchestrators</span>${ib("plus","New orchestrator")}</div>
+${ORCH.map(([n,c])=>`<button class="item" style="padding:5px 10px">${ic("workflow")}<span class="t" style="color:var(--text)">${n}</span>${c?`<span style="color:var(--subtle)">${ic("clock",12)}</span>`:""}<span class="count ml">Paused</span></button>`).join("")}
+${b?`<button class="new"${sel?"":` style="background:var(--dark);color:var(--text)"`}>${ic("plus")}New session</button>`:""}
+<div class="row count" style="padding:12px 10px 0">Group by <span class="row" style="gap:3px;color:var(--muted)">Status ${ic("chevron-down",12)}</span></div>
+${GROUPS.map(([g,c,ss],gi)=>`<div class="group"><span class="cap" ${b?`style="color:var(--${c})"`:""}>${g}</span>${b?"":`<span class="count">${ss.length}</span>`}</div>${ss.map(([t,p,a,w],i)=>`<button class="sess ${sel&&gi===1&&i===0?"on":""}"><div class="ti t">${t}</div><div class="meta">${dot(c)}${a?`<span class="q">${a}</span>`:""}${b?`<span>${a?"· ":""}Claude Code</span><span class="pill" style="background:${HUE[p]}40">${p}</span>${w?`<span>· ${w}</span>`:""}`:`<span class="t">${a?"· ":""}${p}</span><span class="ml">${w}</span>`}</div></button>`).join("")}`).join("")}
+<div class="row cap" style="padding:18px 10px 6px">${ic("chevron-right",12)}Archived <span class="count">48</span></div></div>`}
+const foot=`<div class="row" style="margin-top:8px;gap:2px">${chip("paperclip","","Attach files")}${chip("folder","api","Project")}<span class="ml"></span>${chip("shield","Auto","Permission mode")}${chip("sparkles","Opus · Low","Model")}<button class="send" aria-label="Send">${ic("arrow-up",15)}</button></div>`;
+function chat(b){const n=st.screen==="narrow";const T="Add retry to the webhook sender";
+const end=`<button class="btn">${ic("play",12)}Resume</button>${ib("panel-right","Session details")}`;
+const head=b?`<div class="head"><span class="name t">${T}</span><span class="ml"></span>${end}</div><div class="rail">${rail()}<span class="ml"></span>${ib("ellipsis","More")}</div>`
+:`<div class="head"><span class="name t grow">${T}</span>${n?chip("git-branch","Git","Git")+chip("file-diff","","Changes"):rail()}${ib("ellipsis","More")}${end}</div>`;
+return `<div class="chat">${head}<div class="scroll pad"><div class="col">
+<p>The webhook sender now retries failed deliveries. It waits longer after each attempt and stops after five.</p>
+<h3>What changed</h3><ul><li>Timeouts and <code>5xx</code> replies are retried. Other <code>4xx</code> replies are not.</li><li>Each delivery keeps one id, so receivers can ignore repeats.</li><li>The final failure is recorded in <code>delivery_log</code>.</li></ul>
+<h3>Checks</h3><p>All 42 sender tests pass, including one that stops the receiver halfway through a delivery.</p>
+<div class="bubble">Does it retry when we hit a rate limit?</div>
+<p>Yes. A <code>429</code> reply is retried after the time in its <code>Retry-After</code> header. Without that header, the normal delay applies.</p>
+<p>One case needs a decision. Some receivers ask for a wait of over an hour, and the sender currently gives up at that point.</p>
+<p class="ended">The session has ended</p></div></div>
+<div class="composer"><div class="ph">This session has ended. Resume it to continue.</div>${foot}</div></div>
+${n?`<div class="side"><b style="font-weight:600">Session details</b><dl><dt>Agent</dt><dd>Claude Code</dd><dt>Project</dt><dd>api</dd><dt>Branch</dt><dd>fix/webhook-retry</dd><dt>Last active</dt><dd>2 h ago</dd></dl></div>`:""}`}
+function fresh(){return `<div class="chat"><div class="hero"><h2>What should we build in <span>api</span>?</h2><div class="composer"><div class="ph">Describe a task</div>${foot}</div><div class="under">${chip("git-branch","New worktree","Where")}</div></div></div>`}
+const LIB=[["Set up projects",[["layout-template","Templates","Starting points for new projects",6],["layers","Profiles","Sets of settings shared by several projects",4],["book-marked","Contexts","Reference material agents read on demand",3]]],
+["Guide agents",[["clipboard-list","Instructions","The main guidance file for each project",9],["scroll-text","Rules","Standards every agent follows",14],["messages-square","Sub-Agents","Specialists an agent can hand work to",7],["terminal","Commands","Shortcuts for prompts you repeat",5],["webhook","Hooks","Scripts that run on agent events",3],["code","Skills","Workflows agents load when needed",32]]],
+["Connect",[["server","MCP Servers","Databases, APIs and search for agents",11],["bot","Providers","The coding agents you use",5],["wrench","Tools","Developer tools found on this computer",8]]]];
+const DISC=[["package-open","Collections","Bundles of skills, servers and templates for one kind of work.",18,"Browse collections"],["layers","Templates","Ready-made project setups for common stacks.",24,"Browse templates"],["puzzle","Skills","Reusable workflows, searched live on skills.sh.",6,"Browse skills"],["server","MCP Servers","Give agents access to databases, APIs and search.",86,"Browse servers"]];
+const SKILLS=[["api-design","Remote","All agents","Backend"],["accessibility-check","Local","All agents","Frontend"],["changelog-writer","Local","Claude Code","None"],["code-review","Remote","All agents","Quality"],["database-design","Remote","All agents","Backend"],["debugging","Remote","All agents","Quality"],["documentation","Local","All agents","None"],["performance","Remote","Claude Code, Codex","Quality"],["refactoring","Remote","All agents","Quality"],["release-notes","Local","Claude Code","None"],["security-review","Remote","All agents","Quality"],["test-writing","Remote","All agents","Quality"]];
+const MCPS=[["GitHub","GitHub","Read repositories, manage issues and review pull requests.","Remote · Local",1,1],["Linear","Linear","Find, create and update issues and projects.","Remote",1,1],["PostgreSQL","Community","Inspect schemas and run read-only queries.","Local",0,0],["Sentry","Sentry","Look up errors, traces and affected releases.","Remote",1,0],["Playwright","Microsoft","Control a browser to test pages and take screenshots.","Local",0,1],["Notion","Notion","Search and edit pages and databases.","Remote",1,0],["Stripe","Stripe","Work with payments, customers and invoices.","Remote",1,0],["Figma","Figma","Read designs, components and variables.","Remote",1,0],["Filesystem","Community","Read and write files in folders you allow.","Local",0,0]];
+const SECTION={chat:"Workspace",narrow:"Workspace",new:"Workspace",library:"Library",skills:"Library",discover:"Discover",mcp:"Discover"};
+const go=(s,cls,h)=>`<button class="${cls}" ${s?`data-go="${s}"`:""}>${h}</button>`;
+function nav(){const lib=SECTION[st.screen]==="Library";
+const it=(s,i,l)=>go(s,"item"+(s===st.screen?" on":""),ic(i)+`<span>${l}</span>`);
+const cap=l=>`<div class="cap" style="padding:14px 10px 4px">${l}</div>`;const b=st.ver==="before";
+return lib?it("library","library","Overview")+(b?cap("My Library"):"")+LIB.map(([g,rs])=>(b?"":cap(g))+rs.map(([i,n])=>it(n==="Skills"?"skills":"",i,n)).join("")).join("")
+:it("discover","sparkles","Overview")+it("","star","Featured")+DISC.map(([i,n])=>it(n==="MCP Servers"?"mcp":"",i,n)).join("")}
+function overview(b){const lib=st.screen==="library";
+const title=lib?"Library":"Discover";const lead=lib?"Everything Automatic can sync into your projects.":"Find skills, servers and templates. Anything you install goes to your Library.";
+if(b){const cards=lib?LIB.flatMap(g=>g[1]).map(r=>[...r,"Manage "+r[1].toLowerCase()]):DISC;
+return `<div class="page"><div class="inner"><div class="row" style="gap:16px;align-items:flex-start"><div class="box2">${ic(lib?"library":"sparkles",20)}</div><div><h2>${title}</h2><p class="lead">${lead}</p></div></div>
+<div class="${lib?"g3":"g2"}">${cards.map(([i,n,d,c,cta])=>go(n==="Skills"&&lib?"skills":n==="MCP Servers"&&!lib?"mcp":"","tile",`<div class="row" style="gap:12px"><div class="box2">${ic(i,16)}</div><div><b style="font-weight:600">${n}</b><div class="count"><span style="color:var(--link);font-weight:600">${c}</span> ${lib?"saved":"available"}</div></div></div><p>${d}</p><div class="bar">${cta}${ic("arrow-right",11)}</div>`)).join("")}</div></div></div>`}
+return `<div class="page"><div class="inner"><h2>${title}</h2><p class="lead">${lead}</p>${lib?LIB.map(([g,rs])=>`<div class="cap" style="margin-top:20px">${g}</div><div class="rows">${rs.map(([i,n,d,c])=>go(n==="Skills"?"skills":"","r",`${ic(i,16)}<span class="n">${n}</span><span class="d t">${d}</span><span class="count">${c}</span>${ic("chevron-right")}`)).join("")}</div>`).join("")
+:`<div class="g2">${DISC.map(([i,n,d,c])=>go(n==="MCP Servers"?"mcp":"","tile",`<div class="row">${ic(i,17)}<b style="font-weight:600;margin-left:3px">${n}</b><span class="count ml">${c}</span></div><p>${d}</p>`)).join("")}</div>`}</div></div>`}
+function skills(b){const f=`<button class="on">All 32</button><button>Remote 21</button><button>Local 11</button>`;
+return `<div class="page"><div class="pagehead" ${b?'style="border-bottom:1px solid var(--line)"':""}>${b?`<span class="cap" style="font-weight:600;text-transform:uppercase;color:var(--muted)">Skills</span>`:"<h2>Skills</h2>"}<div class="filters" style="margin-left:10px">${f}</div><span class="ml"></span><div class="search">${ic("search",13)}Search skills</div><button class="btn2">${ic("tag",12)}All collections ${ic("chevron-down",12)}</button><button class="btn2">${ic("download",12)}Import</button><button class="btn" style="height:30px">${ic("plus",13)}New skill</button></div>
+<table><thead><tr><th><input type="checkbox" aria-label="Select all"></th><th>Name</th><th>Origin</th><th>Locations</th><th>Collection</th></tr></thead><tbody>${SKILLS.map(([n,o,l,c])=>`<tr><td><input type="checkbox" aria-label="Select ${n}"></td><td><b>${n}</b></td><td>${b?`<span class="fp mini">${o}</span>`:o}</td><td>${l}</td><td>${c==="None"?"":b?`<span class="fp mini on">${c}</span>`:c}</td></tr>`).join("")}</tbody></table></div>`}
+function mcp(b){const cl=[["All",86],["Official",41],["Reference",12],["Community",33]],tr=[["Remote",52,"cloud"],["Local",47,"monitor"],["Auth",49,"lock"]];
+if(b)return `<div class="page" style="padding:30px 24px"><div style="text-align:center"><div class="box2" style="width:fit-content;margin:0 auto 12px">${ic("server",20)}</div><b style="font-size:18px;font-weight:600">MCP Server Directory</b><p class="lead">Browse popular MCP servers. View setup instructions, install commands, and authentication requirements.</p>
+<div class="search" style="width:672px;height:44px;margin:20px auto 12px;border-radius:12px">${ic("search",16)}Search servers...</div>
+${[cl,tr].map((s,j)=>`<div class="row" style="justify-content:center;margin-bottom:8px">${s.map(([l,n,i],k)=>`<button class="fp ${!j&&!k?"on":""}">${i?ic(i,11):""}${l} <span class="count">${n}</span></button>`).join("")}</div>`).join("")}</div>
+<div class="cap" style="margin-top:22px;font-weight:600;text-transform:uppercase">86 servers</div><div class="g3">${MCPS.map(([n,p,d,t,a,x])=>`<button class="tile"><div class="row"><span class="logo">${n[0]}</span><div><b style="font-weight:600">${n}</b><div><span class="fp mini on">${p==="Community"?"Community":"Official"}</span></div></div><span class="ml">${x?`<span class="fp mini" style="color:var(--ok)">Added</span>`:""}</span></div><p>${d}</p><div class="row" style="margin-top:12px;gap:6px">${t.split(" · ").map(v=>`<span class="fp mini">${ic(v==="Remote"?"cloud":"monitor",10)}${v}</span>`).join("")}${a?`<span class="fp mini">${ic("lock",10)}Auth</span>`:""}</div><div class="count" style="border-top:1px solid var(--line);margin-top:10px;padding-top:9px">${p}</div></button>`).join("")}</div></div>`;
+return `<div class="page"><div class="pagehead" style="padding-bottom:8px"><h2>MCP Servers</h2><span class="count">86</span><span class="ml"></span><div class="search" style="width:260px">${ic("search",13)}Search servers</div></div>
+<div class="filters" style="padding:0 12px">${cl.map(([l],k)=>`<button class="${k?"":"on"}">${l}</button>`).join("")}<i></i>${tr.map(([l])=>`<button>${l==="Auth"?"Needs sign-in":l}</button>`).join("")}</div>
+<div class="g3" style="padding:0 20px 20px">${MCPS.map(([n,p,d,t,a,x])=>`<button class="tile"><div class="row" style="gap:10px"><span class="logo">${n[0]}</span><div class="grow"><b style="font-weight:600">${n}</b><div class="count">${p}</div></div>${x?`<span class="added" style="align-self:flex-start">Added</span>`:""}</div><p style="min-height:38px">${d}</p><div class="count" style="margin-top:10px">${t}${a?" · Needs sign-in":""}</div></button>`).join("")}</div></div>`}
+function render(){const work=SECTION[st.screen]==="Workspace";const b=st.ver==="before";
+document.querySelectorAll(".pick").forEach(p=>{const k=p.dataset.k;p.innerHTML=Object.entries(OPT[k]).map(([v,l])=>`<button data-v="${v}" aria-pressed="${st[k]===v}">${l}</button>`).join("")});
+const areas=`<button class="on">Sessions ${dot("warn")}</button><button>Map</button><button>Settings</button><button>Pull Requests</button>`;
+app.innerHTML=`<div class="win ${st.ver} ${st.theme}"><div class="titlebar"><div class="lights"><i style="background:#ec6a5e"></i><i style="background:#f4bf4f"></i><i style="background:#61c554"></i></div>${ib("panel-left","Hide sidebar")}
+<div class="seg">${[["Workspace","chat"],["Library","library"],["Discover","discover"],["Tools",""]].map(([l,s])=>go(s,SECTION[st.screen]===l?"on":"",l)).join("")}</div><div class="row ml" style="gap:4px">${ib("square-terminal","Terminal")}${ib("panel-right","Right panel")}${ib("list","Task log")}${ib("settings","Settings")}</div></div>
+<div class="body">${tree(b)}<main class="panel">${work?`<div class="areas">${b?`<div class="box">${areas}</div>`:areas}</div><div class="body">${list(b)}${st.screen==="new"?fresh():chat(b)}</div>`:st.screen==="skills"?skills(b):st.screen==="mcp"?mcp(b):overview(b)}</main></div></div>`;
+document.querySelectorAll("[data-go]").forEach(x=>x.onclick=()=>{st.screen=x.dataset.go;render()});
+history.replaceState(null,"","#"+new URLSearchParams(st))}
+document.querySelector(".controls").addEventListener("click",e=>{const x=e.target.closest("button");if(!x)return;st[x.parentElement.dataset.k]=x.dataset.v;render()});
+render();
+</script>
+</body>
+</html>

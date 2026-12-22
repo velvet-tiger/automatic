@@ -155,6 +155,7 @@ export default function ModelPicker({
   reportedModel = null,
   defaultEffort = null,
   defaults = "cli",
+  defaultNote,
 }: {
   /** The agents in the left rail, one entry per plan. */
   agents: AgentChoice[];
@@ -181,6 +182,8 @@ export default function ModelPicker({
    * model chosen uses.
    */
   defaults?: "resolved" | "edited" | "cli";
+  /** Says where Default comes from, for a caller that does not use the CLI's settings. */
+  defaultNote?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -603,7 +606,7 @@ export default function ModelPicker({
                     modelRow(
                       r.id ?? "",
                       modelOf(r.id),
-                      r.id === null ? { ...r, note: `Set in ${defaultSource}` } : r,
+                      r.id === null ? { ...r, note: defaultNote ?? `Set in ${defaultSource}` } : r,
                       false,
                     ),
                   )}

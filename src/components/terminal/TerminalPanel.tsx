@@ -21,7 +21,7 @@ export function TerminalToggleButton() {
     <button
       onClick={toggle}
       className={`flex items-center justify-center w-[26px] h-[26px] rounded-md transition-colors ${
-        isOpen ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+        isOpen ? "bg-bg-sidebar text-text-base ui2:bg-selected" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
       }`}
       aria-label={label}
       aria-pressed={isOpen}
@@ -193,7 +193,7 @@ function TabButton({ tab, active, onSelect, onClose }: { tab: TerminalTab; activ
   return (
     <div
       className={`group flex items-center gap-1.5 h-7 pl-2.5 pr-1 rounded-md text-[12px] shrink-0 max-w-[220px] ${
-        active ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+        active ? "bg-bg-sidebar text-text-base ui2:bg-selected" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
       }`}
     >
       <button role="tab" aria-selected={active} onClick={onSelect} className="flex items-center gap-1.5 min-w-0" title={hover}>
@@ -275,14 +275,14 @@ export default function TerminalPanel() {
       // A closed panel's buttons must leave the tab order too.
       inert={!shown}
       className={`relative flex-shrink-0 flex flex-col bg-bg-input overflow-hidden ${
-        shown ? "border-t border-border-strong/40" : ""
+        shown ? "border-t border-border-strong/40 ui2:border-line" : ""
       } ${dragging ? "" : "transition-[height] duration-200 ease-out"}`}
       style={{ height: isOpen ? height : collapsed ? COLLAPSED_HEIGHT : 0 }}
     >
       {isOpen && <HeightHandle height={height} onChange={setHeight} onCommit={saveHeight} onDragChange={setDragging} />}
       {/* A collapsed panel shows only its tab bar; the strip returns when it opens. */}
       {isOpen && confirm !== null && <ConfirmStrip key={confirm.id} confirm={confirm} onAnswer={answerConfirm} />}
-      <div className="flex items-center gap-1 h-9 px-2 border-b border-border-strong/40 select-none">
+      <div className="flex items-center gap-1 h-9 px-2 border-b border-border-strong/40 select-none ui2:border-line">
         <div role="tablist" aria-label="Terminals" className="flex items-center gap-1 min-w-0 overflow-x-auto custom-scrollbar">
           {tabs.map((tab) => (
             <TabButton
@@ -303,7 +303,7 @@ export default function TerminalPanel() {
             if (!isOpen) show();
             newTab();
           }}
-          className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0"
+          className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0 ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
           aria-label="New terminal"
           title="New terminal"
         >
@@ -313,7 +313,7 @@ export default function TerminalPanel() {
         <SendToChatButton key={activeKey} tab={tabs.find((tab) => tab.key === activeKey) ?? null} />
         <button
           onClick={isOpen ? hide : show}
-          className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0"
+          className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0 ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
           aria-label={isOpen ? "Hide terminal" : "Show terminal"}
           title={isOpen ? "Hide terminal. Shells keep running." : "Show terminal"}
         >

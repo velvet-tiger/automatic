@@ -315,15 +315,19 @@ export function removeOrchestratorNote(id: string, key: string): Promise<void> {
   return invoke<void>("orchestrator_remove_note", { id, key });
 }
 
-/** The pinned row's one line, such as "3 working, 1 needs you". */
-export function orchestratorSummaryLine(o: OrchestratorSummary): string {
+/**
+ * The pinned row's one line, such as "3 working, 1 needs you".
+ * `needsYouShown`: the row already shows that count, so the line leaves it
+ * out. The line is then empty when it has nothing else to say.
+ */
+export function orchestratorSummaryLine(o: OrchestratorSummary, needsYouShown = false): string {
   if (o.paused) return "Paused";
   const parts: string[] = [];
   if (o.workers.working > 0) parts.push(`${o.workers.working} working`);
   if (o.workers.question > 0) parts.push(`${o.workers.question} asking`);
-  if (o.needsYou > 0) parts.push(`${o.needsYou} needs you`);
+  if (o.needsYou > 0 && !needsYouShown) parts.push(`${o.needsYou} needs you`);
   if (o.workers.held > 0) parts.push(`${o.workers.held} on hold`);
-  if (parts.length > 0) return parts.join(", ");
+  if (parts.length > 0 || (o.needsYou > 0 && needsYouShown)) return parts.join(", ");
   return o.run ? "Thinking" : "Watching";
 }
 

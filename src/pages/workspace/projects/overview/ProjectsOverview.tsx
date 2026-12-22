@@ -861,12 +861,12 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
       {/* The bar is a size container. Below 1200px the text buttons show only
           their icons, and if that still does not fit, the controls wrap to a
           second row instead of drawing over the area switcher. */}
-      <div className="@container px-6 py-3 border-b border-border-strong/40 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 bg-bg-base/50 flex-shrink-0">
+      <div className="@container px-6 py-3 border-b border-border-strong/40 ui2:border-line ui2:px-2 ui2:py-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 bg-bg-base/50 flex-shrink-0">
         <div className="flex min-w-0 items-center gap-3">
           {scopeSwitcher}
           {/* The plain Workspace page shows no title. Only a group or Other Projects is named. */}
           {filterGroup && (
-            <span className="truncate text-[13px] font-semibold text-text-muted tracking-wide uppercase">
+            <span className="truncate text-[13px] font-semibold text-text-muted tracking-wide uppercase ui2:font-medium ui2:normal-case ui2:tracking-normal">
               {filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup}
             </span>
           )}

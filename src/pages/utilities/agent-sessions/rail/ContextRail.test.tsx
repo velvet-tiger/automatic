@@ -4,13 +4,15 @@
  * Sync health chip that shows only when something is wrong.
  */
 import { invokeMock, resetInvokeMock } from "../../../../test/tauriMock";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { clearGitActivityCache } from "../../../workspace/projects/editor/useProjectGitActivity";
 import type { SessionUsage } from "../../../../lib/agentSessions";
 import ContextRail from "./ContextRail";
 import { PinnedPanels } from "./RailPanel";
 import { mockRail, PROJECT_KEY, project, PULLS_PLUGINS, renderInRail, sessionPull, storePulls, WORKTREE } from "./railFixtures";
+import { setUi2 } from "../../../../lib/ui2";
+import { useRail } from "./RailContext";
 import { resetInboxStoreForTests } from "../../../../plugins/github-prs/inboxStore";
 
 /**
@@ -459,5 +461,133 @@ describe("ContextRail", () => {
     await mockRail({ read_project: () => Promise.reject("no such project") });
     renderInRail(<ContextRail />);
     expect(await screen.findByText(/Could not read the project: no such project/)).toBeInTheDocument();
+  });
+});
+
+describe("ContextRail in UI 2.0", () => {
+  /**
+   * Run `fn` with the rail sharing its row: a rail `rail` wide holds the chip
+   * box and the "more" button, whose width follows its text, in a row `row` wide.
+   */
+  async function withSharedRow(
+    widths: { chip: number; bare: number; wide: number; rail: number; row: number },
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    const moreWidth = (text: string | null) => (text === "⋯" ? widths.bare : widths.wide);
+    const offset = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.measure) return widths.chip;
+      if (this.dataset.measureMore) return moreWidth(this.textContent);
+      return this.tagName === "BUTTON" && this.parentElement?.tagName === "NAV" ? moreWidth(this.textContent) : 0;
+    });
+    const client = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.railRow !== undefined) return widths.row;
+      if (this.parentElement?.tagName !== "NAV") return widths.rail;
+      const more = this.parentElement.querySelector(":scope > button");
+      return Math.max(0, widths.rail - 4 - moreWidth(more?.textContent ?? null));
+    });
+    try {
+      await fn();
+    } finally {
+      offset.mockRestore();
+      client.mockRestore();
+    }
+  }
+
+  function Notify() {
+    const rail = useRail();
+    return <button onClick={() => rail.notify("Attached to the next message")}>notify</button>;
+  }
+
+  const renderShared = () =>
+    renderInRail(
+      <div data-rail-row data-testid="row">
+        <ContextRail />
+        <Notify />
+      </div>,
+    );
+
+  const drifted = (reason: string) => ({
+    check_project_drift: JSON.stringify({
+      drifted: true,
+      agents: [{ agent_id: "claude", agent_label: "Claude Code", files: [{ path: "CLAUDE.md", reason }] }],
+    }),
+  });
+
+  beforeEach(() => setUi2(true));
+  afterEach(() => act(() => setUi2(false)));
+
+  it("settles on the menu button when the chips have no room at all", async () => {
+    // The box is 20px beside the bare button and 0px beside the wide one, so a
+    // count from the box alone would swap between the two on every render.
+    await withSharedRow({ chip: 100, bare: 20, wide: 40, rail: 44, row: 400 }, async () => {
+      await mockRail();
+      renderShared();
+      const more = await screen.findByRole("button", { name: /more chips/ });
+      await waitFor(() => expect(calls("read_project").length).toBeGreaterThan(0));
+      expect(document.querySelectorAll("nav [data-chip]")).toHaveLength(0);
+      expect(more).toHaveTextContent(/^⋯ \d+ more$/);
+    });
+  });
+
+  it("keeps a panel opened near the right edge inside the row", async () => {
+    await withSharedRow({ chip: 40, bare: 20, wide: 40, rail: 600, row: 700 }, async () => {
+      await mockRail();
+      renderShared();
+      await waitFor(() => expect(chip("loadout")).not.toBeNull());
+      vi.spyOn(chip("loadout")!, "getBoundingClientRect").mockReturnValue(new DOMRect(640, 0, 40, 24));
+      fireEvent.click(chip("loadout")!);
+      const left = parseFloat(screen.getByRole("dialog", { name: "Agent loadout" }).style.left);
+      expect(left).toBe(700 - 340 - 8);
+    });
+  });
+
+  it("says on the menu button that a chip hidden for space needs attention", async () => {
+    await withSharedRow({ chip: 100, bare: 20, wide: 40, rail: 44, row: 400 }, async () => {
+      await mockRail(drifted("modified"));
+      renderShared();
+      const more = await screen.findByRole("button", { name: /^\d+ more chips, one needs attention$/ });
+      expect(more).toHaveClass("text-warning");
+    });
+  });
+
+  it("names the worst of the hidden chips", async () => {
+    await withSharedRow({ chip: 100, bare: 20, wide: 40, rail: 44, row: 400 }, async () => {
+      await mockRail({ ...drifted("modified"), list_dev_server_statuses: () => { throw new Error("no tmux"); } });
+      renderShared();
+      const more = await screen.findByRole("button", { name: /^\d+ more chips, one has a problem$/ });
+      expect(more).toHaveClass("text-danger");
+    });
+  });
+
+  it("counts a hidden dev server that failed as a problem", async () => {
+    await withSharedRow({ chip: 100, bare: 20, wide: 40, rail: 44, row: 400 }, async () => {
+      await mockRail({
+        list_dev_server_statuses: [
+          { id: "b", project: "App", name: "Web", package_manager: "npm", script: "dev", subdirectory: "", running: false, exit_code: 1 },
+        ],
+      });
+      renderShared();
+      expect(await screen.findByRole("button", { name: /^\d+ more chips, one has a problem$/ })).toHaveClass("text-danger");
+    });
+  });
+
+  it("leaves the menu button plain while no hidden chip needs the user", async () => {
+    await withSharedRow({ chip: 100, bare: 20, wide: 40, rail: 44, row: 400 }, async () => {
+      await mockRail();
+      renderShared();
+      const more = await screen.findByRole("button", { name: /^\d+ more chips$/ });
+      expect(more).not.toHaveClass("text-warning");
+      expect(more).not.toHaveClass("text-danger");
+    });
+  });
+
+  it("shows a notice without taking space from the chips", async () => {
+    await mockRail();
+    renderShared();
+    await waitFor(() => expect(chip("loadout")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "notify" }));
+    const notice = screen.getByRole("status");
+    expect(notice).toHaveTextContent("Attached to the next message");
+    expect(screen.getByRole("navigation", { name: "Project context" })).not.toContainElement(notice);
   });
 });

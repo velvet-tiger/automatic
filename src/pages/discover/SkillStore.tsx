@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useUi2 } from "../../lib/ui2";
+import { DISCOVER_GRID, DiscoverCard } from "./DiscoverCard";
+import { DiscoverHeader, DiscoverSuggestion } from "./DiscoverHeader";
 import { trackSkillInstalled, trackSkillUpdated } from "../../lib/analytics";
 import { AuthorSection } from "../../components/AuthorPanel";
 import { handleExternalLinkClick } from "../../lib/externalLinks";
@@ -282,6 +285,7 @@ interface SkillSource {
 // ── Component ───────────────────────────────────────────────────────────────
 
 export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdConsumed, initialQuery, onInitialQueryConsumed, initialSkillResult, onInitialSkillResultConsumed }: { resetKey?: number; initialSkillId?: string | null; onInitialSkillIdConsumed?: () => void; initialQuery?: string | null; onInitialQueryConsumed?: () => void; initialSkillResult?: RemoteSkillResult | null; onInitialSkillResultConsumed?: () => void }) {
+  const ui2 = useUi2();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<RemoteSkillResult[]>([]);
   const [selected, setSelected] = useState<RemoteSkillResult | null>(null);
@@ -539,66 +543,119 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
   if (!query.trim() && !selected) {
     return (
       <div className="flex h-full flex-col overflow-y-auto custom-scrollbar bg-bg-base">
-        <div className="flex flex-col px-6 pt-10 pb-10 w-full">
-          <div className="w-full max-w-[1400px] mx-auto">
+        <div className="flex flex-col px-6 pt-10 pb-10 w-full ui2:px-5 ui2:pt-0 ui2:pb-5">
+          <div className="w-full max-w-[1400px] mx-auto ui2:max-w-none">
+            {ui2 && (
+              <>
+                <DiscoverHeader
+                  title="Skills"
+                  total={null}
+                  query={query}
+                  onQuery={setQuery}
+                  placeholder="Search skills.sh"
+                  inputRef={searchInputRef}
+                />
+                <div className="mb-3.5 -ml-1.5 flex flex-wrap items-center gap-0.5">
+                  <span className="px-1.5 text-[12px] text-text-subtle">Try</span>
+                  {SAMPLE_SEARCHES.map((s) => (
+                    <DiscoverSuggestion key={s} onClick={() => setQuery(s)}>
+                      {s}
+                    </DiscoverSuggestion>
+                  ))}
+                  <span className="ml-auto text-[12px] text-text-subtle">
+                    From{" "}
+                    <a
+                      href="https://skills.sh"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={handleExternalLinkClick("https://skills.sh")}
+                      className="text-text-base underline decoration-line underline-offset-2 hover:decoration-current"
+                    >
+                      skills.sh
+                    </a>
+                  </span>
+                </div>
+              </>
+            )}
             {/* Icon + heading */}
-            <div className="text-center mb-6 max-w-lg mx-auto">
-              <div className="w-12 h-12 mx-auto mb-4 rounded-2xl bg-icon-skill/10 border border-success/20 flex items-center justify-center">
-                <Download size={20} className="text-icon-skill" strokeWidth={1.5} />
+            {!ui2 && (
+              <div className="text-center mb-6 max-w-lg mx-auto">
+                <div className="w-12 h-12 mx-auto mb-4 rounded-2xl bg-icon-skill/10 border border-success/20 flex items-center justify-center">
+                  <Download size={20} className="text-icon-skill" strokeWidth={1.5} />
+                </div>
+                <h2 className="text-[18px] font-semibold text-text-base mb-1.5">Skill Store</h2>
+                <p className="text-[13px] text-text-muted leading-relaxed">
+                  Browse and install agent skills from{" "}
+                  <a
+                    href="https://skills.sh"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={handleExternalLinkClick("https://skills.sh")}
+                    className="text-icon-skill hover:text-icon-skill-light transition-colors"
+                  >
+                    skills.sh
+                  </a>
+                  . Skills are reusable instruction sets that extend what your AI agents can do.
+                </p>
               </div>
-              <h2 className="text-[18px] font-semibold text-text-base mb-1.5">Skill Store</h2>
-              <p className="text-[13px] text-text-muted leading-relaxed">
-                Browse and install agent skills from{" "}
-                <a
-                  href="https://skills.sh"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={handleExternalLinkClick("https://skills.sh")}
-                  className="text-icon-skill hover:text-icon-skill-light transition-colors"
-                >
-                  skills.sh
-                </a>
-                . Skills are reusable instruction sets that extend what your AI agents can do.
-              </p>
-            </div>
+            )}
 
             {/* Search + sample chips */}
-            <div className="max-w-2xl mx-auto w-full mb-6">
-              <div className="relative mb-3">
-                <Search size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search for skills…"
-                  autoFocus
-                  className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-icon-skill rounded-xl pl-11 pr-4 py-3 text-[14px] text-text-base placeholder-text-muted/60 outline-none transition-colors shadow-sm"
-                />
-              </div>
+            {!ui2 && (
+              <div className="max-w-2xl mx-auto w-full mb-6">
+                <div className="relative mb-3">
+                  <Search size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search for skills…"
+                    autoFocus
+                    className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-icon-skill rounded-xl pl-11 pr-4 py-3 text-[14px] text-text-base placeholder-text-muted/60 outline-none transition-colors shadow-sm"
+                  />
+                </div>
 
-              {/* Sample searches */}
-              <div className="flex flex-wrap gap-2 justify-center">
-                {SAMPLE_SEARCHES.map((s) => (
-                  <button
-                    key={s}
-                    onClick={() => setQuery(s)}
-                    className="px-3 py-1.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[12px] text-text-muted hover:text-text-base hover:border-border-strong transition-colors"
-                  >
-                    {s}
-                  </button>
-                ))}
+                {/* Sample searches */}
+                <div className="flex flex-wrap gap-2 justify-center">
+                  {SAMPLE_SEARCHES.map((s) => (
+                    <button
+                      key={s}
+                      onClick={() => setQuery(s)}
+                      className="px-3 py-1.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[12px] text-text-muted hover:text-text-base hover:border-border-strong transition-colors"
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Featured skills */}
             <div>
-              <h3 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
+              <h3 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 ui2:mb-2 ui2:font-medium ui2:normal-case ui2:tracking-normal ui2:text-text-subtle">
                 Featured
               </h3>
-              <div className="grid grid-cols-3 2xl:grid-cols-4 gap-4">
+              <div className={ui2 ? DISCOVER_GRID : "grid grid-cols-3 2xl:grid-cols-4 gap-4"}>
                 {featuredSkillsData.map((skill) => {
                   const alreadyImported = Object.values(registry).some((s) => s.id === skill.id);
+                  if (ui2) {
+                    return (
+                      <DiscoverCard
+                        key={skill.id}
+                        icon={<SkillAvatar name={skill.displayName || skill.name} source={skill.source} size={28} />}
+                        title={skill.displayName || skill.name}
+                        subtitle={skill.source}
+                        status={alreadyImported ? "Installed" : null}
+                        description={skill.description}
+                        details={[
+                          `${formatInstalls(skill.installs)} installs`,
+                          ...("license" in skill && skill.license ? [(skill as { license: string }).license] : []),
+                        ]}
+                        onClick={() => handleSelect({ id: skill.id, name: skill.name, source: skill.source, installs: skill.installs })}
+                      />
+                    );
+                  }
                   return (
                     <button
                       key={skill.id}
@@ -674,9 +731,9 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
   return (
     <div className="flex h-full">
       {/* Left pane — search + results */}
-      <div className="w-[320px] flex-shrink-0 border-r border-border-strong/40 flex flex-col">
+      <div className="w-[320px] flex-shrink-0 border-r border-border-strong/40 flex flex-col ui2:border-line">
         {/* Back + search box */}
-        <div className="p-3 border-b border-border-strong/40">
+        <div className="p-3 border-b border-border-strong/40 ui2:border-b-0">
            <button
              onClick={() => { setQuery(""); setSelected(null); setRawContent(""); setPreviewError(null); setResults([]); }}
              className="flex items-center gap-1 text-[11px] text-text-muted hover:text-text-base transition-colors mb-2"
@@ -694,7 +751,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search skills.sh…"
-              className="w-full bg-bg-sidebar border border-border-strong/40 rounded-md pl-8 pr-8 py-1.5 text-[13px] text-text-base placeholder-text-muted focus:outline-none focus:border-brand transition-colors"
+              className="w-full bg-bg-sidebar border border-border-strong/40 rounded-md pl-8 pr-8 py-1.5 text-[13px] text-text-base placeholder-text-muted focus:outline-none focus:border-brand transition-colors ui2:rounded-lg ui2:border-line ui2:bg-transparent"
               autoFocus
             />
             {searching && (
@@ -734,7 +791,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                        key={skill.id}
                        onClick={() => handleSelect(skill)}
                        className={`w-full text-left px-3 py-2.5 transition-colors ${
-                         isActive ? "bg-bg-sidebar" : "hover:bg-bg-sidebar/50"
+                         isActive ? "bg-bg-sidebar ui2:bg-selected" : "hover:bg-bg-sidebar/50 ui2:hover:bg-hovered"
                        } ${isDuplicate ? "opacity-50" : ""}`}
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -755,7 +812,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                       <div className="flex items-center gap-1.5 mt-0.5">
                         <span className="text-[11px] text-text-muted truncate">{skill.source}</span>
                         <span className="text-[10px] text-text-muted">·</span>
-                        <span className="text-[11px] text-icon-skill flex-shrink-0">
+                        <span className="text-[11px] text-icon-skill flex-shrink-0 ui2:text-text-subtle">
                           {formatInstalls(skill.installs)}
                         </span>
                       </div>
