@@ -662,6 +662,34 @@ describe("AgentSessions", () => {
     await waitFor(() => expect((screen.getByRole("button", { name: /Resume/ }) as HTMLButtonElement).disabled).toBe(false));
   });
 
+  it("lets the user review and trust a worktree a resume made again, then resumes", async () => {
+    const folder = "/work/app/.automatic/worktrees/session-x";
+    let trusted = false;
+    mockInvoke(
+      routes({
+        agent_session_list: [summary({ folder, worktreeBranch: "session/x" })],
+        agent_session_resume: () => {
+          if (!trusted) throw new Error("Automatic made this session's worktree again on branch fix/pr-7. Review and trust the folder");
+        },
+        agent_session_worktree_trust: () => ({ folder, trusted, fingerprint: "wt-fp", settings: [] }),
+        agent_session_trust_worktree: () => {
+          trusted = true;
+        },
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Resume/ }));
+    expect(await screen.findByText("Trust this folder?")).toBeTruthy();
+    expect(screen.getByText(/on branch fix\/pr-7/)).toBeTruthy();
+    expect(callsTo("agent_session_resume")).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Trust and start/ }));
+    await waitFor(() => expect(callsTo("agent_session_resume")).toHaveLength(2));
+    expect(callsTo("agent_session_trust_worktree")[0][1]).toEqual({ project: "key-app", worktree: folder, fingerprint: "wt-fp" });
+    await waitFor(() => expect(screen.queryByText("Trust this folder?")).toBeNull());
+  });
+
   it("checks the agent CLIs only once a Sessions area opens", async () => {
     mockInvoke(routes());
     const { rerender } = render(page(false));

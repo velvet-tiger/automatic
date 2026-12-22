@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { AlertCircle, Info } from "lucide-react";
 import {
   cancelTurn,
@@ -19,6 +19,9 @@ import {
   startingChoice,
   switchAgent,
   setPermissionMode,
+  trustWorktree,
+  worktreeTrust,
+  type FolderTrust,
   type SessionFeed,
   type SessionSummary,
 } from "../../lib/agentSessions";
@@ -27,7 +30,7 @@ import { useSessionStartLayers } from "../../lib/sessionDefaultsSetting";
 import { useProjectGroups } from "../../lib/useProjectGroups";
 import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
 import NewOrchestrator from "./agent-sessions/NewOrchestrator";
-import NewSession from "./agent-sessions/NewSession";
+import NewSession, { TrustReview } from "./agent-sessions/NewSession";
 import OrchestratorView from "./agent-sessions/OrchestratorView";
 import SessionPanel from "./agent-sessions/SessionPanel";
 import { sendFromComposer } from "./agent-sessions/composerSend";
@@ -114,6 +117,49 @@ export default function AgentSessions({
   const { groups: projectGroups } = useProjectGroups();
   const terminal = useOptionalTerminal();
 
+  // The worktree a resume needs the user to review before its session starts.
+  const [review, setReview] = useState<{ sessionId: string; trust: FolderTrust } | null>(null);
+  const [trusting, setTrusting] = useState(false);
+
+  /** The trust to review when `session` runs in a worktree that is not trusted, else null. */
+  const reviewFor = async (session: SessionSummary) => {
+    if (!session.worktreeBranch) return null;
+    const trust = await worktreeTrust(session.project, session.folder, session.agent);
+    return trust.trusted ? null : { sessionId: session.id, trust };
+  };
+
+  const resume = async (session: SessionSummary) => {
+    setSessionError(null);
+    setReview(null);
+    try {
+      await resumeSession(session.id);
+      await refreshSessions();
+    } catch (e: unknown) {
+      setSessionError(String(e));
+      try {
+        setReview(await reviewFor(session));
+      } catch (trustError: unknown) {
+        // The resume error is on the page already. A folder that is no
+        // worktree has nothing to review.
+        console.warn("[agent-sessions] could not read the worktree's trust", trustError);
+      }
+    }
+  };
+
+  const trustAndResume = async (session: SessionSummary, trust: FolderTrust) => {
+    setTrusting(true);
+    try {
+      await trustWorktree(session.project, session.folder, trust.fingerprint);
+      await resume(session);
+    } catch (e: unknown) {
+      setSessionError(String(e));
+      // Its settings may have changed since, so show them as they are now.
+      setReview(await reviewFor(session).catch(() => null));
+    } finally {
+      setTrusting(false);
+    }
+  };
+
   // Messages and notices in a chat name other sessions by id; the chat names them by title.
   const engineLinks: EngineLinks = {
     title: (id) => sessions.find((s) => s.id === id)?.title ?? null,
@@ -131,7 +177,20 @@ export default function AgentSessions({
     <SessionPanel
       key={openSession.id}
       session={openSession}
-      aboveComposer={aboveComposer}
+      aboveComposer={
+        review?.sessionId === openSession.id && !openSession.running ? (
+          <div className="mb-2">
+            <TrustReview
+              trust={review.trust}
+              busy={trusting}
+              onTrust={() => void trustAndResume(openSession, review.trust)}
+              onCancel={() => setReview(null)}
+            />
+          </div>
+        ) : (
+          aboveComposer
+        )
+      }
       engineLinks={engineLinks}
       agents={agents}
       projectName={projectName(openSession.project)}
@@ -218,15 +277,7 @@ export default function AgentSessions({
           await refreshSessions();
         })
       }
-      onResume={async () => {
-        setSessionError(null);
-        try {
-          await resumeSession(openSession.id);
-          await refreshSessions();
-        } catch (e: unknown) {
-          setSessionError(String(e));
-        }
-      }}
+      onResume={() => resume(openSession)}
     />
   );
 

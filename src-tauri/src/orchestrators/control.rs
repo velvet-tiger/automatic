@@ -184,6 +184,15 @@ pub struct RunStart {
     pub first_details: EngineMessage,
 }
 
+/// What went wrong while removing a merged worker's worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeProblem {
+    /// The worktree is still there. False: it is gone, and a later step
+    /// failed.
+    pub kept: bool,
+    pub problem: String,
+}
+
 /// What orchestrators may do to sessions. Every method that takes a session
 /// id acts on workers only; the tools check scope before they call.
 pub trait SessionControl: Send + Sync {
@@ -234,9 +243,9 @@ pub trait SessionControl: Send + Sync {
     /// After an archived worker's branch is merged, remove the worktree
     /// Automatic made for it, and its branch, as archiving by hand does
     /// under the user's setting. Only for an author: a review runs in its
-    /// author's worktree. Returns why the worktree was kept, when something
-    /// went wrong. Blocks on git, so never call it under a lock.
-    fn remove_merged_worktree(&self, session_id: String) -> Pending<'_, Option<String>>;
+    /// author's worktree. Returns what went wrong, if anything did. Blocks on
+    /// git, so never call it under a lock.
+    fn remove_merged_worktree(&self, session_id: String) -> Pending<'_, Option<WorktreeProblem>>;
     /// What `agent` on `plan` (`None`: the Default plan) last reported
     /// about its weekly use, kept across restarts.
     fn plan_use(&self, agent: AgentKind, plan: Option<&str>) -> super::policy::PlanUse;

@@ -2727,6 +2727,7 @@ export type WorktreeRemoval =
   | "kept_unpushed_submodule"
   | "kept_nested_repository"
   | "gone_kept_unpushed_submodule"
+  | "gone_kept_record"
   | "kept_in_use"
   | "failed";
 
@@ -2745,7 +2746,7 @@ export interface ArchiveCleanup {
   keptFiles: string[];
   /** How many files kept the worktree, those in `keptFiles` included. */
   keptFileCount: number;
-  /** The branch checked out in a removed worktree when it was not the session's. It is kept. Null otherwise. */
+  /** The branch checked out in a worktree git no longer knows, when it was not the session's. It is kept. Null otherwise. */
   otherBranch: string | null;
 }
 
@@ -2758,6 +2759,7 @@ const WORKTREE_REMOVALS: readonly WorktreeRemoval[] = [
   "kept_unpushed_submodule",
   "kept_nested_repository",
   "gone_kept_unpushed_submodule",
+  "gone_kept_record",
   "kept_in_use",
   "failed",
 ];
@@ -2841,14 +2843,13 @@ function keptChangesSentence(files: string[], count: number): string {
 
 /** The worktree part of an archive message, or null when there is nothing to say. */
 function worktreeSentence(cleanup: Pick<ArchiveCleanup, "worktree" | "keptFiles" | "keptFileCount" | "otherBranch">): string | null {
+  const other = cleanup.otherBranch === null ? "" : ` Branch ${cleanup.otherBranch} was checked out in it and is kept.`;
   switch (cleanup.worktree) {
     // `git worktree remove --force` deletes ignored files too.
-    case "removed": {
-      const other = cleanup.otherBranch === null ? "" : ` Branch ${cleanup.otherBranch} was checked out in it and is kept.`;
+    case "removed":
       return `Removed the worktree.${other} Files git ignores in it, such as build output, went with it.`;
-    }
     case "already_gone":
-      return null;
+      return other === "" ? null : `The worktree folder was already gone.${other}`;
     case "kept_changes":
       return keptChangesSentence(cleanup.keptFiles, cleanup.keptFileCount);
     case "kept_off_branch":
@@ -2861,10 +2862,15 @@ function worktreeSentence(cleanup: Pick<ArchiveCleanup, "worktree" | "keptFiles"
       return "Kept the worktree because it holds another git repository in a folder git ignores.";
     case "gone_kept_unpushed_submodule":
       return "The worktree folder was already gone. Kept git's record of it because a submodule in it has commits that are not pushed.";
+    case "gone_kept_record":
+      return "The worktree folder was already gone. Kept git's record of it because no branch was checked out in it or a git operation in it was not finished, so it may have the only trace of some commits.";
     case "kept_in_use":
       return "Kept the worktree because a session still uses it.";
     case "failed":
-      return "Kept the worktree because removing it failed.";
+      // git's record is gone only when the removal stopped part way.
+      return other === ""
+        ? "Kept the worktree because removing it failed."
+        : `Removing the worktree did not finish, so some of its files may be left.${other}`;
   }
 }
 

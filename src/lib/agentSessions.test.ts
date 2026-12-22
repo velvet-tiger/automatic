@@ -1835,6 +1835,7 @@ describe("archive cleanup", () => {
       "kept_unpushed_submodule",
       "kept_nested_repository",
       "gone_kept_unpushed_submodule",
+      "gone_kept_record",
       "kept_in_use",
       "failed",
     ] as const;
@@ -1919,6 +1920,24 @@ describe("archive cleanup message", () => {
   it("says the worktree was kept because a git operation is not finished", () => {
     expect(archiveCleanupMessage(cleanup({ worktree: "kept_operation", branch: "kept_with_worktree" }))).toBe(
       "Kept the worktree because a git operation in it is not finished.",
+    );
+  });
+
+  it("says git's record of a gone worktree was kept when it may be the only trace of commits", () => {
+    expect(archiveCleanupMessage(cleanup({ worktree: "gone_kept_record", branch: "kept_with_worktree" }))).toBe(
+      "The worktree folder was already gone. Kept git's record of it because no branch was checked out in it or " +
+        "a git operation in it was not finished, so it may have the only trace of some commits.",
+    );
+  });
+
+  it("names the other branch when the folder was already gone, or its removal stopped part way", () => {
+    expect(archiveCleanupMessage(cleanup({ worktree: "already_gone", otherBranch: "feature/y" }))).toBe(
+      "The worktree folder was already gone. Branch feature/y was checked out in it and is kept. Deleted branch session/x.",
+    );
+    expect(
+      archiveCleanupMessage(cleanup({ worktree: "failed", branch: "kept_with_worktree", otherBranch: "feature/y", problem: "git refused" })),
+    ).toBe(
+      "Removing the worktree did not finish, so some of its files may be left. Branch feature/y was checked out in it and is kept. git refused.",
     );
   });
 

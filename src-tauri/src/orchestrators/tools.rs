@@ -38,7 +38,7 @@ use crate::agent_sessions::transcript::TITLE_CHARS;
 use crate::agent_sessions::AgentKind;
 
 use super::checks::CHECK_LIMIT;
-use super::control::{ScopeProject, SessionControl, WorkerInfo, WorkerStart};
+use super::control::{ScopeProject, SessionControl, WorkerInfo, WorkerStart, WorktreeProblem};
 use super::endpoint::Grant;
 use super::ledger::{Decision, LedgerStore, NoteAuthor, PendingAction, Stage, ToolTimeout, WorkItem};
 use super::policy::{self, MessageOrigin, Recipient, Refusal, StartLoad};
@@ -950,12 +950,20 @@ impl Toolbox {
             text.push_str(&format!(" Still open (busy, held by the user, not yours, or the archive failed): {}.", kept.join(", ")));
         }
         if archived.iter().any(|id| id == author) {
-            if let Ok(Some(problem)) | Err(problem) = self.control.remove_merged_worktree(author.to_string()).await {
-                let outcome = format!("archived; kept the worktree: {}", work_list::plain_line(&problem));
+            let removed = self.control.remove_merged_worktree(author.to_string()).await;
+            if let Some(WorktreeProblem { kept, problem }) =
+                removed.unwrap_or_else(|problem| Some(WorktreeProblem { kept: true, problem }))
+            {
+                let done = if kept { "kept the worktree" } else { "removed the worktree, with a problem" };
+                let outcome = format!("archived; {}: {}", done, work_list::plain_line(&problem));
                 self.log_merged_archive(&me, author, &outcome).await;
                 // The problem can quote names from the worker's repository,
                 // so the run gets a fixed note and the ledger the detail.
-                text.push_str(" Its worktree was kept. The ledger says why.");
+                text.push_str(if kept {
+                    " Its worktree was kept. The ledger says why."
+                } else {
+                    " Its worktree was removed, with a problem. The ledger says which."
+                });
             }
         }
         Ok(text)
@@ -3172,6 +3180,8 @@ pub(crate) mod tests {
         pub archived: Mutex<Vec<String>>,
         /// Workers whose worktree removal after a merge was asked for.
         pub removed_worktrees: Mutex<Vec<String>>,
+        /// What removing a merged worker's worktree runs into.
+        pub worktree_problem: Mutex<Option<WorktreeProblem>>,
         /// Every archive fails, as one whose CLI will not stop does.
         pub fail_archives: Mutex<bool>,
         pub plan_use: Mutex<Option<policy::PlanUse>>,
@@ -3376,10 +3386,10 @@ pub(crate) mod tests {
                 Ok(())
             })
         }
-        fn remove_merged_worktree(&self, session_id: String) -> Pending<'_, Option<String>> {
+        fn remove_merged_worktree(&self, session_id: String) -> Pending<'_, Option<WorktreeProblem>> {
             Box::pin(async move {
                 self.removed_worktrees.lock().unwrap().push(session_id);
-                Ok(None)
+                Ok(self.worktree_problem.lock().unwrap().clone())
             })
         }
         fn plan_use(&self, _agent: AgentKind, _plan: Option<&str>) -> policy::PlanUse {
@@ -5564,6 +5574,21 @@ pub(crate) mod tests {
         let workers = vec![author, review, busy, held, paused, gone, other];
         let ids: Vec<&str> = merged_work_to_archive("a", &workers).iter().map(|w| w.id.as_str()).collect();
         assert_eq!(ids, vec!["r1", "r4", "a"], "reviews before the author; busy, user-held, archived and others' reviews left");
+    }
+
+    #[tokio::test]
+    async fn a_merged_workers_worktree_is_called_kept_only_when_it_was() {
+        for (kept, says, never) in [(true, "worktree was kept", "removed"), (false, "worktree was removed", "kept")] {
+            let f = fixture(Preset::Custom);
+            f.control.workers.lock().unwrap().push(WorkerInfo { running: false, activity: None, ..my_worker("a", "p") });
+            *f.control.worktree_problem.lock().unwrap() = Some(WorktreeProblem { kept, problem: "the detail".into() });
+            let scope = f.toolbox.acting_scope_a(&f.grant, "merged").await.unwrap();
+            let text = f.toolbox.archive_merged(&scope, "a").await;
+            assert!(text.contains(says) && !text.contains(never) && !text.contains("the detail"), "{text}");
+            let ledger = f.toolbox.ledger(&f.grant).unwrap();
+            assert!(ledger.contains("the detail") && ledger.contains(if kept { "kept the worktree" } else { "removed the worktree" }), "{ledger}");
+            assert_eq!(ledger.contains("kept the worktree"), kept, "{ledger}");
+        }
     }
 
     #[test]

@@ -22,7 +22,7 @@ use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
-use crate::orchestrators::control::{Pending, RunStart, ScopeProject, SessionControl, WorkPlace, WorkerInfo, WorkerStart};
+use crate::orchestrators::control::{Pending, RunStart, ScopeProject, SessionControl, WorkPlace, WorkerInfo, WorkerStart, WorktreeProblem};
 use crate::orchestrators::repo::Repo;
 use crate::orchestrators::work::Readiness;
 use crate::orchestrators::work_list::WorkRow;
@@ -358,7 +358,7 @@ pub(crate) fn undo_worktree(
 ) -> String {
     let folder = &made.folder;
     let removal =
-        crate::sync::undo_session_worktree(project, folder, branch, made.start_branch.as_deref(), made.untracked.as_ref(), &|| false);
+        crate::sync::undo_session_worktree(project, folder, branch, made.start_branch.as_deref(), made.untracked.as_ref(), &|| false, &|_| Ok(()));
     let mut left: Vec<String> = removal.left_behind(folder, branch).into_iter().collect();
     // A stale entry would trust a later worktree made at this path.
     if let Err(e) = trust.forget(folder) {
@@ -528,7 +528,7 @@ impl SessionControl for AppControl {
         })
     }
 
-    fn remove_merged_worktree(&self, session_id: String) -> Pending<'_, Option<String>> {
+    fn remove_merged_worktree(&self, session_id: String) -> Pending<'_, Option<WorktreeProblem>> {
         Box::pin(async move {
             let live = self.sessions().inner().clone();
             let id = session_id.clone();
@@ -539,7 +539,7 @@ impl SessionControl for AppControl {
                 sessions_cmd::record_in_session(&self.app, &session_id, cleanup.event()).await;
             }
             self.hub().refresh_work(&session_id);
-            Ok(cleanup.and_then(|c| c.problem().map(str::to_string)))
+            Ok(cleanup.and_then(|c| c.worktree_problem()))
         })
     }
 
