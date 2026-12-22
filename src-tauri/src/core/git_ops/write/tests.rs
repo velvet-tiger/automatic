@@ -1312,7 +1312,7 @@ fn a_modules_folder_that_cannot_be_read_in_full_cannot_be_trusted() {
         assert!(reason.contains("planted"), "{reason}");
         std::fs::remove_file(planted.join("HEAD")).unwrap();
         std::fs::create_dir(planted.join("HEAD")).unwrap();
-        assert!(untrustable(checkout).is_some(), "a HEAD that is a folder");
+        assert_eq!(untrustable(checkout), None, "a HEAD that is a folder is no git folder");
         std::fs::remove_dir(planted.join("HEAD")).unwrap();
         std::fs::write(planted.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         mode(&planted.join("HEAD"), 0o000);

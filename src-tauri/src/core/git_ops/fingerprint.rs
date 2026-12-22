@@ -120,10 +120,10 @@ pub(crate) fn needs_no_trust(key: &str, value: &str, remotes: &std::collections:
 }
 
 /// `settings`, the repository's own, without each `submodule.<name>.url`
-/// that repeats an address already in the fingerprint: the only remote
-/// address of the submodule's git folder, whatever that remote is called
-/// (`clone.defaultRemoteName` renames it). `modules` holds the submodule
-/// folders every worktree shares, by submodule name, with their settings.
+/// that repeats an address already in the fingerprint: the one git cloned
+/// the submodule's git folder from ([`cloned_from`]). `modules` holds the
+/// submodule folders every worktree shares, by submodule name, with their
+/// settings.
 ///
 /// Worktrees share one config file, so `git submodule deinit` in any of
 /// them removes this setting for all, and `git submodule update --init`
@@ -149,14 +149,27 @@ fn without_repeated_submodule_addresses(
         let Some(module) = modules.get(name) else {
             return false;
         };
-        let remotes: Vec<&str> = module
-            .iter()
-            .filter(|m| m.key.starts_with("remote.") && m.key.ends_with(".url"))
-            .map(|m| m.value.as_str())
-            .collect();
-        remotes == [s.value.as_str()]
+        cloned_from(module) == Some(s.value.as_str())
     };
     settings.iter().filter(|s| !repeats(s)).cloned().collect()
+}
+
+/// The address a submodule's git folder was cloned from, by its settings:
+/// `origin`'s, or its only remote's when none is called `origin`
+/// (`clone.defaultRemoteName` renames it). `None` when that remote has more
+/// than one address, or when nothing says which remote it is.
+fn cloned_from(module: &[ScopedSetting]) -> Option<&str> {
+    let addresses = |wanted: &dyn Fn(&str) -> bool| -> Vec<&str> {
+        module.iter().filter(|m| wanted(&m.key)).map(|m| m.value.as_str()).collect()
+    };
+    let mut found = addresses(&|key| key == "remote.origin.url");
+    if found.is_empty() {
+        found = addresses(&|key| key.starts_with("remote.") && key.ends_with(".url"));
+    }
+    match found.as_slice() {
+        [address] => Some(address),
+        _ => None,
+    }
 }
 
 /// The submodule's name in a `submodule.<name>.url` key.
@@ -1326,10 +1339,13 @@ fn collect_module_dirs(modules: &Path, prefix: &str, depth: usize, find: &mut Su
 }
 
 /// Whether the folder `dir` holds a `HEAD`, which makes it a git folder. An
-/// error when it holds one that is not a file Automatic can read.
+/// error when it holds one that is not a file Automatic can read. A real
+/// folder called `HEAD` does not count, as in git: where the file system
+/// ignores case, it is the submodule `a/head` in `modules/a`.
 fn has_head(dir: &Path) -> std::io::Result<bool> {
     let head = dir.join("HEAD");
     match std::fs::symlink_metadata(&head) {
+        Ok(meta) if meta.is_dir() => return Ok(false),
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
@@ -1341,9 +1357,10 @@ fn has_head(dir: &Path) -> std::io::Result<bool> {
 }
 
 /// Whether `value`, the `core.worktree` of the submodule git folder
-/// `git_dir`, names a folder inside `top`. Both are canonical. The path
-/// must lie inside as written, and what exists of it must lie inside with
-/// symlinks followed.
+/// `git_dir`, names a folder inside `top`, which need not exist. Both are
+/// canonical. Each symlink is followed before the next part, so a `..`
+/// after one leaves the folder it points to, as in the file system. One
+/// that cannot be followed is refused.
 fn names_a_folder_inside(git_dir: &Path, value: &str, top: &Path) -> bool {
     let mut path = PathBuf::new();
     for part in git_dir.join(value).components() {
@@ -1354,16 +1371,14 @@ fn names_a_folder_inside(git_dir: &Path, value: &str, top: &Path) -> bool {
             }
             other => path.push(other),
         }
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_symlink()) {
+            match std::fs::canonicalize(&path) {
+                Ok(real) => path = real,
+                Err(_) => return false,
+            }
+        }
     }
-    if path == top || !path.starts_with(top) {
-        return false;
-    }
-    // The deepest part that exists, a dangling symlink included, which
-    // cannot be resolved and so is refused.
-    path.ancestors()
-        .find(|p| std::fs::symlink_metadata(p).is_ok())
-        .and_then(|p| std::fs::canonicalize(p).ok())
-        .is_some_and(|real| real.starts_with(top))
+    path != top && path.starts_with(top)
 }
 
 /// The driver name in a `filter.<name>.<variable>` key.
@@ -1532,21 +1547,24 @@ mod tests {
         let two = [remote("origin", "https://h/a"), remote("origin", "https://h/b")];
         let fork = [remote("origin", "https://h/a"), remote("fork", "https://h/b")];
         let renamed = [remote("upstream", "https://h/a"), setting("submodule x", "remote.upstream.pushurl", "https://h/p")];
+        let unclear = [remote("upstream", "https://h/a"), remote("fork", "https://h/b")];
         let modules: std::collections::BTreeMap<String, &[ScopedSetting]> = [
             ("a.b/c".to_string(), &same[..]),
             ("two".to_string(), &two[..]),
             ("fork".to_string(), &fork[..]),
             ("renamed".to_string(), &renamed[..]),
+            ("unclear".to_string(), &unclear[..]),
             ("none".to_string(), &[]),
         ]
         .into();
         let url = |name: &str, value: &str| setting("local", &format!("submodule.{name}.url"), value);
-        let repeated = vec![url("a.b/c", "https://h/a"), url("renamed", "https://h/a")];
+        let repeated = vec![url("a.b/c", "https://h/a"), url("renamed", "https://h/a"), url("fork", "https://h/a")];
         assert!(without_repeated_submodule_addresses(repeated, &modules).is_empty());
         let kept = vec![
             url("a.b/c", "https://h/b"),
             url("two", "https://h/a"),
-            url("fork", "https://h/a"),
+            url("fork", "https://h/b"),
+            url("unclear", "https://h/a"),
             url("none", "https://h/a"),
             url("uncloned", "https://h/a"),
             setting("local", "submodule.a.b/c.update", "https://h/a"),
@@ -1560,6 +1578,40 @@ mod tests {
         ] {
             let both = vec![url("a.b/c", "https://h/b"), second];
             assert_eq!(without_repeated_submodule_addresses(both.clone(), &modules), both);
+        }
+    }
+
+    #[test]
+    fn a_folder_called_head_is_no_git_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        // `modules/libs/head`, as a file system that ignores case shows it.
+        let module = dir.path().join("libs").join("HEAD");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let mut find = SubmoduleFind::default();
+        collect_module_dirs(dir.path(), "", 0, &mut find);
+        assert_eq!(find.problem, None);
+        let labels: Vec<&str> = find.dirs.iter().map(|d| d.label.as_str()).collect();
+        assert_eq!(labels, ["libs/HEAD"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_work_tree_path_is_followed_as_the_file_system_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let (git_dir, top, outside) = (base.join("g"), base.join("top"), base.join("outside").join("deep"));
+        for folder in [&git_dir, &top.join("lib"), &outside] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, top.join("link")).unwrap();
+        std::os::unix::fs::symlink(top.join("lib"), top.join("inner")).unwrap();
+        std::os::unix::fs::symlink("nowhere", top.join("dangling")).unwrap();
+        for inside in ["../top/lib", "../top/gone", "../top/gone/deeper", "../top/inner", "../top/lib/../gone"] {
+            assert!(names_a_folder_inside(&git_dir, inside, &top), "{inside}");
+        }
+        for bad in ["../top", "../outside", "../top/link", "../top/link/../evil", "../top/link/new", "../top/dangling", "../top-2"] {
+            assert!(!names_a_folder_inside(&git_dir, bad, &top), "{bad}");
         }
     }
 

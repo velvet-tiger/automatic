@@ -607,6 +607,11 @@ mod tests {
             return;
         }
         assert_trust_survives_submodule_commands(&submodule_fixture(true), "lib");
+        // A developer's fork beside `origin` changes nothing.
+        let f = submodule_fixture(true);
+        git(&f.project.join("lib"), &["remote", "add", "fork", "https://example.com/fork.git"]);
+        trust(&f.store, &f.project);
+        assert_trust_survives_submodule_commands(&f, "lib");
     }
 
     #[test]
