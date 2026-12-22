@@ -1365,3 +1365,34 @@ fn status_names_the_push_remote_and_whether_the_upstream_has_the_same_name() {
     );
     assert_eq!(open(&root).status().unwrap().push_block, None);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_pull_runs_nothing_from_a_git_folder_left_in_a_checkout() {
+    use super::tests::{touch_vendor, with_leftover_git_folder};
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root, marker) = with_leftover_git_folder();
+    let bare = bare_beside(&root, "origin.git");
+    git(&root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&root, &["push", "-q", "-u", "origin", "main"]);
+    git(&root, &["push", "-q", "origin", "with-vendor:main"]);
+    git(&root, &["config", "merge.autoStash", "true"]);
+    let before = git(&root, &["rev-parse", "HEAD"]);
+    std::fs::write(root.join("a.txt"), "local change\n").unwrap();
+    touch_vendor(&root);
+    let _ = std::fs::remove_file(&marker);
+    git(&root, &["merge", "--ff-only", "with-vendor"]);
+    assert!(marker.exists(), "plain git runs the program");
+    git(&root, &["reset", "-q", "--hard", &before]);
+
+    std::fs::write(root.join("a.txt"), "local change\n").unwrap();
+    touch_vendor(&root);
+    std::fs::remove_file(&marker).unwrap();
+    let repo = open(&root);
+    let pulled = trusted(&repo).pull(PullMode::FastForward, false, &quiet()).unwrap();
+    assert!(matches!(pulled, PullOutcome::Updated { .. }), "{pulled:?}");
+    assert!(!marker.exists(), "the pull ran the program");
+    assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "local change\n");
+}

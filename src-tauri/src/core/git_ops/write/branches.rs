@@ -158,6 +158,7 @@ impl WriteRepo<'_> {
             Some(changes) => {
                 let mut a = args([
                     "switch",
+                    "--quiet",
                     "--no-guess",
                     &format!("--create={name}"),
                     "--end-of-options",
@@ -183,7 +184,7 @@ impl WriteRepo<'_> {
                 name, worktree
             ));
         }
-        let a = args(["switch", "--no-guess", "--end-of-options", name]);
+        let a = args(["switch", "--quiet", "--no-guess", "--end-of-options", name]);
         self.switch_with(name, changes, &a)
     }
 
@@ -191,6 +192,11 @@ impl WriteRepo<'_> {
     /// first for [`SwitchChanges::Stash`] and putting them back when the
     /// switch fails. The stash message carries a random tag, so this stash
     /// is told apart from one another session makes at the same moment.
+    ///
+    /// `switch` must hold `--quiet`. Without it git lists the local changes
+    /// after the switch, which runs git inside each submodule of the new
+    /// branch, with programs from a `.git` folder left in its checkout that
+    /// the trust scan could not find while the index had no gitlink for it.
     fn switch_with(
         &self,
         target: &str,
@@ -240,6 +246,7 @@ impl WriteRepo<'_> {
         check_new_branch(local)?;
         let a = args([
             "switch",
+            "--quiet",
             "--no-guess",
             &format!("--create={local}"),
             "--track",

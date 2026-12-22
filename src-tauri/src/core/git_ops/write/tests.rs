@@ -1647,3 +1647,140 @@ fn every_write_goes_through_the_write_builder_and_every_read_through_git_guard()
         .expect("checked");
     assert!(check < changes.find("remove_file(").unwrap());
 }
+
+/// `repo()` with a branch `with-vendor` whose submodule `vendor` keeps a
+/// real `.git` folder in its checkout, back on `main`, which lacks it. git
+/// leaves `vendor` on disk. Its config then gets a filter that creates the
+/// returned marker, and a file git must compare again to know it is
+/// unchanged.
+#[cfg(unix)]
+pub(super) fn with_leftover_git_folder() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let (tmp, root) = repo();
+    let vendor = root.join("vendor");
+    std::fs::create_dir(&vendor).unwrap();
+    git(&vendor, &["init", "-q", "-b", "main"]);
+    git(&vendor, &["config", "user.name", "T"]);
+    git(&vendor, &["config", "user.email", "t@e"]);
+    commit_file(&vendor, "v.txt", "v\n");
+    git(&root, &["switch", "-q", "-c", "with-vendor"]);
+    git(&root, &["-c", "advice.addEmbeddedRepo=false", "add", "vendor"]);
+    git(&root, &["commit", "-q", "--no-verify", "-m", "vendor"]);
+    git(&root, &["switch", "-q", "main"]);
+    assert!(vendor.join(".git").is_dir(), "git leaves the folder");
+
+    let marker = tmp.path().join("filter-ran");
+    let program = tmp.path().join("filter.sh");
+    std::fs::write(&program, format!("#!/bin/sh\ntouch '{}'\ncat\n", marker.display())).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&vendor, &["config", "filter.planted.clean", program.to_str().unwrap()]);
+    std::fs::create_dir_all(vendor.join(".git/info")).unwrap();
+    std::fs::write(vendor.join(".git/info/attributes"), "* filter=planted\n").unwrap();
+    touch_vendor(&root);
+    (tmp, root, marker)
+}
+
+/// Give the file in `vendor` a time it has not had and the same content.
+/// git compares times by the second, so each call goes back another hour.
+#[cfg(unix)]
+pub(super) fn touch_vendor(root: &Path) {
+    let path = root.join("vendor/v.txt");
+    let earlier = std::fs::metadata(&path).unwrap().modified().unwrap() - std::time::Duration::from_secs(3600);
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(earlier).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_runs_nothing_from_a_git_folder_left_in_a_checkout() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root, marker) = with_leftover_git_folder();
+    git(&root, &["switch", "with-vendor"]);
+    assert!(marker.exists(), "plain git runs the program");
+    git(&root, &["switch", "-q", "main"]);
+
+    let repo = open(&root);
+    git(&root, &["update-ref", "refs/remotes/origin/theirs", "with-vendor"]);
+    git(&root, &["config", "remote.origin.url", "https://example.com/x.git"]);
+    git(&root, &["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
+    let bring = SwitchChanges::Bring;
+    type Switch<'a> = &'a dyn Fn(WriteRepo<'_>) -> Result<(), String>;
+    let switches: [(&str, Switch); 3] = [
+        ("with-vendor", &|w| w.switch_branch("with-vendor", bring)),
+        ("made", &|w| w.create_branch("made", &StartPoint::Ref("refs/heads/with-vendor".into()), Some(bring))),
+        ("theirs", &|w| w.checkout_remote("refs/remotes/origin/theirs", "theirs", bring)),
+    ];
+    for (branch, switch) in switches {
+        touch_vendor(&root);
+        let _ = std::fs::remove_file(&marker);
+        switch(trusted(&repo)).unwrap();
+        assert_eq!(git(&root, &["branch", "--show-current"]), branch);
+        assert!(!marker.exists(), "switching to {branch} ran the program");
+        // The next scan finds the folder and what it would run.
+        let items = repo.trust_scan().unwrap().items;
+        assert!(items.iter().any(|i| i.name == "filter.planted.clean"), "{branch}");
+        git(&root, &["switch", "-q", "main"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stash_apply_runs_nothing_from_a_git_folder_left_in_a_checkout() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root, marker) = with_leftover_git_folder();
+    let gitlink = format!("160000,{},vendor", git(&root, &["rev-parse", "with-vendor:vendor"]));
+    git(&root, &["update-index", "--add", "--cacheinfo", &gitlink]);
+    // git makes no stash of a submodule alone.
+    std::fs::write(root.join("a.txt"), "stashed\n").unwrap();
+    git(&root, &["stash", "push", "-q"]);
+    let hash = git(&root, &["rev-parse", "stash@{0}"]);
+    touch_vendor(&root);
+    let _ = std::fs::remove_file(&marker);
+    git(&root, &["stash", "apply"]);
+    assert!(marker.exists(), "plain git runs the program");
+    git(&root, &["reset", "-q", "--hard"]);
+
+    touch_vendor(&root);
+    std::fs::remove_file(&marker).unwrap();
+    let repo = open(&root);
+    trusted(&repo).stash_apply(&hash).unwrap();
+    assert!(git(&root, &["ls-files", "-s", "vendor"]).starts_with("160000"));
+    assert!(!marker.exists(), "the stash apply ran the program");
+}
+
+#[test]
+fn a_stash_that_conflicts_names_the_files_and_is_kept() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    let repo = open(&root);
+    let w = trusted(&repo);
+    std::fs::write(root.join("a.txt"), "stashed\n").unwrap();
+    let hash = w.stash_push(None, false).unwrap();
+    commit_file(&root, "a.txt", "committed\n");
+    let err = w.stash_pop(&hash).unwrap_err();
+    assert!(err.contains("conflicts in:\na.txt"), "{err}");
+    assert_eq!(repo.stashes().unwrap().len(), 1);
+    // Uncommitted changes in the way are git's own message, not a conflict.
+    git(&root, &["reset", "-q", "--hard"]);
+    std::fs::write(root.join("a.txt"), "local\n").unwrap();
+    let err = w.stash_apply(&hash).unwrap_err();
+    assert!(err.contains("would be overwritten"), "{err}");
+}
+
+#[test]
+fn a_submodule_git_folder_that_borrows_another_folders_hooks_cannot_be_trusted() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = with_submodule(|_| {});
+    let repo = open(&root);
+    assert_eq!(repo.trust_scan().unwrap().untrustable, None);
+    std::fs::write(root.join(".git/modules/lib/commondir"), ".\n").unwrap();
+    let reason = repo.trust_scan().unwrap().untrustable.expect("a commondir file");
+    assert!(reason.contains("commondir"), "{reason}");
+}

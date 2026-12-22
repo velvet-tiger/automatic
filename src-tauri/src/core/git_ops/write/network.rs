@@ -763,8 +763,12 @@ impl WriteRepo<'_> {
                 PullMode::Merge | PullMode::Rebase => self.pull_diverged(mode, &branch, &short, ours, theirs, progress),
             };
         }
+        // With `merge.autoStash`, git puts the changes back with a stash
+        // apply that prints a status, which would run git inside a submodule
+        // the pull just brought in, before the trust scan could see it.
         let merge = args([
             "merge",
+            "--no-autostash",
             "--ff-only",
             "--no-edit",
             "--end-of-options",

@@ -21,7 +21,10 @@
 //! folder it cannot read in full makes the repository one that cannot be
 //! trusted. A git folder kept anywhere else, such as a `.git` folder inside
 //! a submodule's checkout, is found only through the index, so not while
-//! the checked-out branch lacks that submodule.
+//! the checked-out branch lacks that submodule. The writes that can bring
+//! such a submodule back leave out the summary for which git would go into
+//! it (`WriteRepo::switch_with`, `stash_apply` and `pull`), and the scan
+//! before the next write finds it.
 //!
 //! The scan only reads. Settings come from `git config` through the read
 //! builder, which runs no program, and hooks are listed and hashed as files.
@@ -1006,6 +1009,17 @@ impl GitRepo {
                 sub.git_dir.display()
             ));
         };
+        // git then takes hooks from the folder it names, which the scan does
+        // not list. git writes one only for a linked worktree.
+        match std::fs::symlink_metadata(sub.git_dir.join("commondir")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => {
+                return refuse(format!(
+                    "The git folder of the submodule {} has a commondir file, which makes git use another folder's hooks",
+                    sub.label
+                ))
+            }
+        }
         let git_dir_arg = format!("--git-dir={git_dir}");
         // git enters the folder `core.worktree` names before it reads config,
         // and fails when that is gone, as after `git submodule deinit` or a
