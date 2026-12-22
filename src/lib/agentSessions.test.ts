@@ -1914,7 +1914,7 @@ describe("archive cleanup message", () => {
 
   it("says the worktree was kept because an ignored folder holds a repository", () => {
     expect(archiveCleanupMessage(cleanup({ worktree: "kept_nested_repository", branch: "kept_with_worktree" }))).toBe(
-      "Kept the worktree because it holds another git repository in a folder git ignores.",
+      "Kept the worktree because a git repository inside it has work that is not pushed or committed.",
     );
   });
 
