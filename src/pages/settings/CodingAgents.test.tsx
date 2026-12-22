@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../test/tauriMock";
 import { agentSetup } from "../../test/agentSetup";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { AGENT_CLIS_CHANGED_EVENT, type AgentSetup } from "../../lib/agentSessions";
+import { AGENT_CLIS_CHANGED_EVENT, type AgentId, type AgentSetup, type CliUpdate, type CliUpdates } from "../../lib/agentSessions";
 import type { TerminalTab } from "../../components/terminal/TerminalContext";
 import SettingsCodingAgents from "./CodingAgents";
 
@@ -47,8 +47,30 @@ const codex = (over: Partial<AgentSetup> = {}): AgentSetup =>
     ...over,
   });
 
+/** One CLI's update state: no newer version, nothing running, with `over` applied. */
+const cliUpdate = (agent: AgentId, over: Partial<CliUpdate> = {}): CliUpdate => ({
+  agent,
+  installed: null,
+  latest: null,
+  updateAvailable: false,
+  checkError: null,
+  status: { status: "idle" },
+  ...over,
+});
+
+/** The update state with `agents` (the rest idle), auto-update on and checked at `checkedAt`. */
+const cliUpdates = (agents: CliUpdate[] = [], over: Partial<CliUpdates> = {}): CliUpdates => ({
+  autoUpdate: true,
+  checkedAt: Date.now(),
+  agents: (["claude", "codex", "cursor"] as const).map((id) => agents.find((a) => a.agent === id) ?? cliUpdate(id)),
+  ...over,
+});
+
+const CLAUDE_UPDATE = cliUpdate("claude", { installed: "2.1.340", latest: "2.1.341", updateAvailable: true });
+const CODEX_UPDATE = cliUpdate("codex", { installed: "0.172.0", latest: "0.173.0", updateAvailable: true });
+
 function mockAgents(agents: AgentSetup[], extra: Record<string, unknown> = {}) {
-  mockInvoke({ agent_session_list_agents: () => agents, ...extra });
+  mockInvoke({ agent_session_list_agents: () => agents, get_cli_updates: () => cliUpdates(), ...extra });
 }
 
 function calls(command: string): InvokeArgs[] {
@@ -209,6 +231,7 @@ describe("Settings > Coding agents", () => {
   it("shows the backend's reason when a location is refused", async () => {
     mockInvoke({
       agent_session_list_agents: () => [claude()],
+      get_cli_updates: () => cliUpdates(),
       agent_session_set_cli_location: () => Promise.reject("'/opt/tools/claude' is not executable."),
     });
     render(<SettingsCodingAgents />);
@@ -383,6 +406,103 @@ describe("Settings > Coding agents", () => {
         { agent: "codex", plan: null },
         { agent: "codex", plan: WORK },
       ]);
+    });
+  });
+  describe("updates", () => {
+    it("shows a newer version on the row and in the detail, with the manual command", async () => {
+      mockAgents([claude(), codex()], { get_cli_updates: () => cliUpdates([CLAUDE_UPDATE]) });
+      render(<SettingsCodingAgents />);
+      const pane = await screen.findByRole("region", { name: "Claude Code" });
+      expect(await within(pane).findByText("2.1.341 available")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Claude Code v2.1.340/ }).textContent).toContain("Update available");
+      expect(screen.getByRole("button", { name: /Codex v0/ }).textContent).not.toContain("Update available");
+      expect(within(pane).getByText(`'${CLAUDE}' update`)).toBeTruthy();
+      // The Version panel's button replaces the terminal one, so there is one Update.
+      expect(within(pane).getAllByRole("button", { name: "Update" })).toHaveLength(1);
+    });
+
+    it("updates the CLI and checks it again when the update ends", async () => {
+      mockAgents([claude()], {
+        get_cli_updates: () => cliUpdates([CLAUDE_UPDATE]),
+        update_agent_cli: () =>
+          cliUpdates([{ ...CLAUDE_UPDATE, installed: "2.1.341", updateAvailable: false, status: { status: "updated", version: "2.1.341" } }]),
+      });
+      render(<SettingsCodingAgents />);
+      const pane = await screen.findByRole("region", { name: "Claude Code" });
+      fireEvent.click(await within(pane).findByRole("button", { name: "Update" }));
+      await settle();
+      expect(calls("update_agent_cli")).toEqual([{ agent: "claude" }]);
+      expect(within(pane).getByText("Updated to 2.1.341.")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Claude Code v2.1.340/ }).textContent).toContain("Updated to 2.1.341");
+      expect(calls("agent_session_list_agents")).toHaveLength(2);
+    });
+
+    it.each([
+      [{ status: "updating" } as const, "Updating…"],
+      [{ status: "failed", message: "npm ERR! EACCES" } as const, "Update failed"],
+    ])("shows the %o status on the row", async (status, text) => {
+      mockAgents([claude()], { get_cli_updates: () => cliUpdates([{ ...CLAUDE_UPDATE, status }]) });
+      render(<SettingsCodingAgents />);
+      await screen.findByRole("region", { name: "Claude Code" });
+      await settle();
+      expect(screen.getByRole("button", { name: /Claude Code v2.1.340/ }).textContent).toContain(text);
+    });
+
+    it("shows why an update failed in the detail", async () => {
+      mockAgents([claude()], {
+        get_cli_updates: () => cliUpdates([{ ...CLAUDE_UPDATE, status: { status: "failed", message: "npm ERR! EACCES" } }]),
+      });
+      render(<SettingsCodingAgents />);
+      const pane = await screen.findByRole("region", { name: "Claude Code" });
+      expect(await within(pane).findByText("Update failed: npm ERR! EACCES")).toBeTruthy();
+    });
+
+    it("turns auto-update off", async () => {
+      mockAgents([claude()]);
+      render(<SettingsCodingAgents />);
+      const toggle = await screen.findByRole("switch", { name: "Keep agent CLIs up to date" });
+      expect(toggle).toHaveAttribute("aria-checked", "true");
+      expect(toggle).not.toHaveAttribute("title");
+      fireEvent.click(toggle);
+      await settle();
+      expect(calls("set_auto_update_agent_clis")).toEqual([{ enabled: false }]);
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+    });
+
+    it("offers Update all only with auto-update off and two or more updates", async () => {
+      let state = cliUpdates([CLAUDE_UPDATE, CODEX_UPDATE]);
+      mockAgents([claude(), codex()], { get_cli_updates: () => state, update_all_agent_clis: () => cliUpdates([], { autoUpdate: false }) });
+      const { unmount } = render(<SettingsCodingAgents />);
+      await screen.findByRole("region", { name: "Claude Code" });
+      await settle();
+      expect(screen.queryByRole("button", { name: "Update all" })).toBeNull();
+      unmount();
+
+      state = cliUpdates([CLAUDE_UPDATE], { autoUpdate: false });
+      const second = render(<SettingsCodingAgents />);
+      await screen.findByRole("region", { name: "Claude Code" });
+      await settle();
+      expect(screen.queryByRole("button", { name: "Update all" })).toBeNull();
+      second.unmount();
+
+      state = cliUpdates([CLAUDE_UPDATE, CODEX_UPDATE], { autoUpdate: false });
+      render(<SettingsCodingAgents />);
+      fireEvent.click(await screen.findByRole("button", { name: "Update all" }));
+      await settle();
+      expect(calls("update_all_agent_clis")).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: "Update all" })).toBeNull();
+    });
+
+    it("checks for new versions from the header", async () => {
+      mockAgents([claude()], { check_cli_updates: () => cliUpdates([CLAUDE_UPDATE]) });
+      render(<SettingsCodingAgents />);
+      await screen.findByRole("region", { name: "Claude Code" });
+      await settle();
+      fireEvent.click(screen.getByRole("button", { name: /Checked/ }));
+      await settle();
+      expect(calls("check_cli_updates")).toHaveLength(1);
+      expect(calls("agent_session_list_agents")).toHaveLength(2);
+      expect(screen.getByRole("button", { name: /Claude Code v2.1.340/ }).textContent).toContain("Update available");
     });
   });
 });

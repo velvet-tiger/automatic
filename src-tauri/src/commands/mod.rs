@@ -1,6 +1,7 @@
 mod account;
 mod activity;
 mod agent_package;
+mod agent_cli_updates;
 mod agent_sessions;
 mod agents;
 mod ai;
@@ -54,6 +55,7 @@ pub use crate::plugins::maildev::commands::*;
 pub use account::*;
 pub use activity::*;
 pub use agent_package::*;
+pub use agent_cli_updates::*;
 pub use agent_sessions::*;
 pub use orchestrators::*;
 pub use agents::*;

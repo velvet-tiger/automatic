@@ -4,7 +4,7 @@
 //! off the async runtime. [`SessionRegistry::start`] spawns the process and
 //! a task that runs [`run_session`] over its stdio until the session ends.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -91,6 +91,8 @@ pub type EventSink = Arc<dyn Fn(&str, SessionEvent) + Send + Sync>;
 pub type AttentionSink = Arc<dyn Fn(&str, Attention) + Send + Sync>;
 
 struct SessionHandle {
+    /// The CLI the session runs, so an update of that CLI can wait for it.
+    kind: AgentKind,
     commands: mpsc::Sender<SessionCommand>,
     pid: Option<u32>,
     activity: Activity,
@@ -219,6 +221,7 @@ impl SessionRegistry {
         live.insert(
             session_id.clone(),
             SessionHandle {
+                kind,
                 commands,
                 pid,
                 activity: Activity::new(&now()),
@@ -429,6 +432,20 @@ impl SessionRegistry {
             Ok(Err(_)) => wait_for_end(&mut ended, limit).await.map(|()| false),
             Err(_) => Err("The session did not take the change in time".into()),
         }
+    }
+
+    /// The agents with a running session that is in a turn now: working,
+    /// asking a question or waiting for an approval. A session that waits
+    /// for the user's next message is not busy. Used to hold back a CLI
+    /// update until its sessions are between turns.
+    pub fn busy_kinds(&self) -> HashSet<AgentKind> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|handle| handle.activity.state() != SessionActivity::Waiting)
+            .map(|handle| handle.kind)
+            .collect()
     }
 
     /// The state of one running session, or `None` when it is not running.
@@ -768,7 +785,7 @@ mod tests {
         let (ended_tx, ended) = watch::channel(false);
         registry.sessions.lock().unwrap().insert(
             S1.to_string(),
-            SessionHandle { commands, pid: None, activity: Activity::new(&now()), ended },
+            SessionHandle { kind: AgentKind::Claude, commands, pid: None, activity: Activity::new(&now()), ended },
         );
         let sessions = Arc::clone(&registry.sessions);
         tokio::spawn(async move {

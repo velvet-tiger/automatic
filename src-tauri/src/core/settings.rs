@@ -171,6 +171,12 @@ pub struct Settings {
     /// earlier cannot write back an old location.
     #[serde(default)]
     pub agent_clis: AgentClis,
+    /// Whether Automatic updates the agent CLIs when a newer version is
+    /// out, between session turns. On by default; a missing field reads as
+    /// on. Set in Settings > Coding agents. Only [`update_settings`]
+    /// changes it, as with `agent_clis`.
+    #[serde(default = "default_auto_update_agent_clis")]
+    pub auto_update_agent_clis: bool,
     /// How often, in minutes, the pull request list refreshes while a Pull
     /// Requests page is open. `None` means no timed refresh. Set in
     /// Settings > Workspace. Written as `null` when `None`, so the choice
@@ -235,6 +241,10 @@ pub struct AgentPlan {
 }
 
 fn default_agent_cli_enabled() -> bool {
+    true
+}
+
+fn default_auto_update_agent_clis() -> bool {
     true
 }
 
@@ -544,6 +554,7 @@ impl Default for Settings {
             session_notifications_enabled: true,
             agent_session_defaults: SessionDefaults::default(),
             agent_clis: AgentClis::default(),
+            auto_update_agent_clis: true,
             pull_requests_refresh_open_minutes: default_pull_requests_refresh_open_minutes(),
             pull_requests_refresh_closed_minutes: default_pull_requests_refresh_closed_minutes(),
         }
@@ -601,6 +612,7 @@ pub fn write_settings(settings: &Settings) -> Result<(), String> {
         writable_folders_target: stored.writable_folders_target,
         writable_folders_user_consent: stored.writable_folders_user_consent,
         agent_clis: stored.agent_clis,
+        auto_update_agent_clis: stored.auto_update_agent_clis,
         ..settings.clone()
     })
 }
@@ -1049,6 +1061,7 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.sync_mode, "symlink");
         assert!(s.analytics_enabled);
+        assert!(s.auto_update_agent_clis);
         assert!(!s.wizard_completed);
         assert!(!s.welcome_dismissed);
         assert!(s.default_agents.is_empty());
@@ -1603,6 +1616,28 @@ mod tests {
         let stored = read_settings().expect("read");
         assert_eq!(stored.sync_mode, "copy");
         assert_eq!(stored.agent_clis, clis);
+    }
+
+    #[test]
+    fn auto_update_agent_clis_is_on_when_missing() {
+        let dir = tmp();
+        let raw = r#"{"sync_mode":"symlink","agent_sessions_enabled":true}"#;
+        fs::write(settings_path(dir.path()), raw).expect("write legacy");
+        assert!(read_at(dir.path()).expect("read").auto_update_agent_clis);
+        let raw = r#"{"sync_mode":"symlink","auto_update_agent_clis":false}"#;
+        fs::write(settings_path(dir.path()), raw).expect("write off");
+        assert!(!read_at(dir.path()).expect("read").auto_update_agent_clis);
+    }
+
+    #[test]
+    fn write_settings_keeps_the_stored_auto_update_choice() {
+        let _home = crate::core::temp_test_home();
+        update_settings(SettingsRead::Strict, |s| Settings { auto_update_agent_clis: false, ..s }).expect("update");
+        // A page that read settings before the change writes them back.
+        write_settings(&Settings { sync_mode: "copy".into(), ..Settings::default() }).expect("write");
+        let stored = read_settings().expect("read");
+        assert_eq!(stored.sync_mode, "copy");
+        assert!(!stored.auto_update_agent_clis);
     }
 
     #[test]
