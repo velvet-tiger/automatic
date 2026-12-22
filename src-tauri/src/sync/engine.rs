@@ -1069,6 +1069,16 @@ fn sync_agent_configs_step(
     Ok(instruction_targets(project))
 }
 
+/// Add `touched` to `written_files`, each path once. In index mode the same
+/// rule file can be touched more than once in one sync.
+fn add_written(written_files: &mut Vec<String>, touched: Vec<String>) {
+    for path in touched {
+        if !written_files.contains(&path) {
+            written_files.push(path);
+        }
+    }
+}
+
 fn sync_instruction_files_step(
     dir: &PathBuf,
     project: &Project,
@@ -1081,12 +1091,15 @@ fn sync_instruction_files_step(
     // project-local store (parallel to .agents/skills for custom skills),
     // even when index mode is off. Library rule files are only written when
     // index mode is on (inside sync_instruction_target_file).
-    let _ = crate::core::sync_rules_to_automatic_instructions(
+    match crate::core::sync_rules_to_automatic_instructions(
         &project.directory,
         &[],
         &project.custom_rules,
         skip_custom_rules,
-    );
+    ) {
+        Ok(touched) => add_written(written_files, touched),
+        Err(e) => eprintln!("Failed to sync custom rules to .automatic/instructions/: {}", e),
+    }
 
     let unified = project.instruction_mode == "unified";
     let shared_user_content = if unified {
@@ -1639,7 +1652,7 @@ fn sync_instruction_target_file(
             &custom_rule_structs,
             skip_custom_rules,
         ) {
-            Ok(touched) => written_files.extend(touched),
+            Ok(touched) => add_written(written_files, touched),
             Err(e) => eprintln!("Failed to sync rules to .automatic/instructions/: {}", e),
         }
         if let Ok(true) = crate::core::inject_index_into_project_file(

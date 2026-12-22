@@ -496,6 +496,15 @@ describe("applyEvent", () => {
     expect(view.entries[1]).toMatchObject({ text: expect.stringContaining("git said no.") });
   });
 
+  it("names the files that kept a worktree, and still reads a cleanup saved without them", () => {
+    const kept = { type: "worktreeCleanedUp", branchName: "session/x", worktree: "kept_changes", branch: "kept_with_worktree" } as const;
+    const view = replay([kept, { ...kept, keptFiles: ["a.txt"], keptFileCount: 2 }]);
+    expect(view.entries.map((e) => (e.kind === "notice" ? e.text : e.kind))).toEqual([
+      "Kept the worktree because it has changes that are not committed.",
+      "Kept the worktree because it has changes that are not committed: a.txt and 1 more.",
+    ]);
+  });
+
   it("says which orchestrator acted, and when the user's pause or resume held or released the session", () => {
     const view = replay([
       { type: "orchestratorActed", orchestrator: "Question helper", action: "answered", requestId: "r1" },
@@ -1772,6 +1781,8 @@ describe("archive cleanup", () => {
     worktree: "removed",
     branch: "deleted",
     problem: null,
+    keptFiles: [],
+    keptFileCount: 0,
     ...over,
   });
 
@@ -1781,10 +1792,12 @@ describe("archive cleanup", () => {
     worktree: "kept_changes",
     branch: "kept_with_worktree",
     problem: null,
+    keptFiles: ["a.txt"],
+    keptFileCount: 1,
   };
 
   it("reads the flat object the backend sends", () => {
-    expect(parseArchiveCleanup(wire)).toEqual(cleanup({ worktree: "kept_changes", branch: "kept_with_worktree" }));
+    expect(parseArchiveCleanup(wire)).toEqual(cleanup({ worktree: "kept_changes", branch: "kept_with_worktree", keptFiles: ["a.txt"], keptFileCount: 1 }));
   });
 
   it("reads null as archiving that left the worktree alone", () => {
@@ -1807,7 +1820,7 @@ describe("archive cleanup", () => {
     for (const worktree of worktrees) {
       for (const branch of branches) {
         expect(parseArchiveCleanup({ ...wire, worktree, branch, problem: "git said no" })).toEqual(
-          cleanup({ worktree, branch, problem: "git said no" }),
+          cleanup({ worktree, branch, problem: "git said no", keptFiles: ["a.txt"], keptFileCount: 1 }),
         );
       }
     }
@@ -1823,6 +1836,12 @@ describe("archive cleanup", () => {
     expect(() => parseArchiveCleanup({ ...wire, folder: undefined })).toThrow(/no folder or branch name/);
     expect(() => parseArchiveCleanup({ ...wire, problem: 3 })).toThrow(/not text/);
   });
+
+  it("rejects kept files that are not names, or a count that is not a number", () => {
+    expect(() => parseArchiveCleanup({ ...wire, keptFiles: undefined })).toThrow(/not a list of names/);
+    expect(() => parseArchiveCleanup({ ...wire, keptFiles: [3] })).toThrow(/not a list of names/);
+    expect(() => parseArchiveCleanup({ ...wire, keptFileCount: "1" })).toThrow(/not a number/);
+  });
 });
 
 describe("archive cleanup message", () => {
@@ -1833,6 +1852,8 @@ describe("archive cleanup message", () => {
     worktree: "removed",
     branch: "deleted",
     problem: null,
+    keptFiles: [],
+    keptFileCount: 0,
     ...over,
   });
 
@@ -1853,6 +1874,16 @@ describe("archive cleanup message", () => {
   it("says the worktree was kept because it has changes", () => {
     expect(archiveCleanupMessage(cleanup({ worktree: "kept_changes", branch: "kept_with_worktree" }))).toBe(
       "Kept the worktree because it has changes that are not committed.",
+    );
+  });
+
+  it("names the files that kept the worktree, and counts the rest", () => {
+    const kept = { worktree: "kept_changes", branch: "kept_with_worktree" } as const;
+    expect(archiveCleanupMessage(cleanup({ ...kept, keptFiles: ["a.txt"], keptFileCount: 1 }))).toBe(
+      "Kept the worktree because it has changes that are not committed: a.txt.",
+    );
+    expect(archiveCleanupMessage(cleanup({ ...kept, keptFiles: ["a.txt", "b.txt", "c.txt"], keptFileCount: 7 }))).toBe(
+      "Kept the worktree because it has changes that are not committed: a.txt, b.txt, c.txt and 4 more.",
     );
   });
 

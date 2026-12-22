@@ -862,7 +862,7 @@ export type SessionEvent =
     }
   /** Archiving removed or kept the session's worktree, and deleted or kept
    * its branch. */
-  | { type: "worktreeCleanedUp"; branchName: string; worktree: WorktreeRemoval; branch: BranchRemoval; problem?: string };
+  | { type: "worktreeCleanedUp"; branchName: string; worktree: WorktreeRemoval; branch: BranchRemoval; problem?: string; keptFiles?: string[]; keptFileCount?: number };
 
 /** What archived or unarchived a session. Mirrors `ArchiveSource` in `agent_sessions/events.rs`. */
 export type ArchiveSource = "chat" | "sessionList" | "finished" | "orchestrator" | "resume";
@@ -2736,6 +2736,10 @@ export interface ArchiveCleanup {
   branch: BranchRemoval;
   /** What went wrong, for the user. Null when nothing did. */
   problem: string | null;
+  /** For "kept_changes", the first files that kept the worktree. Empty for every other outcome. */
+  keptFiles: string[];
+  /** How many files kept the worktree, those in `keptFiles` included. */
+  keptFileCount: number;
 }
 
 const WORKTREE_REMOVALS: readonly WorktreeRemoval[] = [
@@ -2760,7 +2764,7 @@ const BRANCH_REMOVALS: readonly BranchRemoval[] = ["deleted", "already_gone", "k
 export function parseArchiveCleanup(raw: unknown): ArchiveCleanup | null {
   if (raw === null) return null;
   if (!isRecord(raw)) throw new Error("Archive cleanup is not an object");
-  const { folder, branchName, worktree, branch, problem } = raw;
+  const { folder, branchName, worktree, branch, problem, keptFiles, keptFileCount } = raw;
   if (typeof folder !== "string" || typeof branchName !== "string") {
     throw new Error("Archive cleanup has no folder or branch name");
   }
@@ -2775,7 +2779,13 @@ export function parseArchiveCleanup(raw: unknown): ArchiveCleanup | null {
   if (problem !== null && typeof problem !== "string") {
     throw new Error("Archive cleanup has a problem that is not text");
   }
-  return { folder, branchName, worktree: worktreeRemoval, branch: branchRemoval, problem };
+  if (!Array.isArray(keptFiles) || !keptFiles.every((file): file is string => typeof file === "string")) {
+    throw new Error("Archive cleanup has kept files that are not a list of names");
+  }
+  if (typeof keptFileCount !== "number") {
+    throw new Error("Archive cleanup has a kept file count that is not a number");
+  }
+  return { folder, branchName, worktree: worktreeRemoval, branch: branchRemoval, problem, keptFiles, keptFileCount };
 }
 
 /**
@@ -2810,16 +2820,24 @@ export class ArchiveCleanupUnreadable extends Error {
   }
 }
 
+/** Why a worktree with changes was kept, naming the files when they are known. */
+function keptChangesSentence(files: string[], count: number): string {
+  const reason = "Kept the worktree because it has changes that are not committed";
+  if (files.length === 0) return `${reason}.`;
+  const more = count - files.length;
+  return `${reason}: ${files.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
+}
+
 /** The worktree part of an archive message, or null when there is nothing to say. */
-function worktreeSentence(removal: WorktreeRemoval): string | null {
-  switch (removal) {
+function worktreeSentence(cleanup: Pick<ArchiveCleanup, "worktree" | "keptFiles" | "keptFileCount">): string | null {
+  switch (cleanup.worktree) {
     // `git worktree remove --force` deletes ignored files too.
     case "removed":
       return "Removed the worktree. Files git ignores in it, such as build output, went with it.";
     case "already_gone":
       return null;
     case "kept_changes":
-      return "Kept the worktree because it has changes that are not committed.";
+      return keptChangesSentence(cleanup.keptFiles, cleanup.keptFileCount);
     case "kept_off_branch":
       return "Kept the worktree because it is not on the session's branch.";
     case "kept_unpushed_submodule":
@@ -2866,7 +2884,7 @@ function asSentence(text: string): string {
 export function archiveCleanupMessage(cleanup: Omit<ArchiveCleanup, "folder"> | null): string | null {
   if (cleanup === null) return null;
   const problem = cleanup.problem === null ? null : asSentence(cleanup.problem);
-  const text = [worktreeSentence(cleanup.worktree), branchSentence(cleanup.branchName, cleanup.branch, cleanup.worktree), problem]
+  const text = [worktreeSentence(cleanup), branchSentence(cleanup.branchName, cleanup.branch, cleanup.worktree), problem]
     .filter((part): part is string => part !== null)
     .join(" ");
   return text === "" ? null : text;
@@ -3406,7 +3424,15 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return { ...view, entries: [...view.entries, { kind: "notice", topic: "gitStopped", text: gitStoppedText(event), action: event.action }] };
     case "worktreeCleanedUp": {
       const problem = event.problem ?? null;
-      const text = archiveCleanupMessage({ branchName: event.branchName, worktree: event.worktree, branch: event.branch, problem });
+      const text = archiveCleanupMessage({
+        branchName: event.branchName,
+        worktree: event.worktree,
+        branch: event.branch,
+        problem,
+        // A cleanup saved before it named the files has neither.
+        keptFiles: event.keptFiles ?? [],
+        keptFileCount: event.keptFileCount ?? 0,
+      });
       if (text === null) return view;
       return { ...view, entries: [...view.entries, { kind: "notice", topic: problem === null ? "worktree" : "problem", text }] };
     }

@@ -63,7 +63,7 @@ use crate::core::git_guard::{self, GitInstall, RepoConfig};
 use crate::core::git_ops::branches::{pick_merge_branch, single_config_value, MergeBranch, MergeHints, START_BRANCH_KEY};
 use crate::core::{self, Project, ProjectMode, ProjectSummary};
 
-use super::engine::{fixed_sync_paths, sync_to_directory};
+use super::engine::{fixed_sync_paths, instruction_targets, resolve_rules_for_target, sync_to_directory};
 use super::helpers::project_write_refusal;
 
 /// The outcome of syncing one worktree.
@@ -735,7 +735,7 @@ fn clear_earlier_review(
         if resolve_commit(&old, "HEAD")? != start {
             return Err(kept(place));
         }
-        if has_own_changes(&old, &canonical, project, &ignored_paths(&old)?, None)? {
+        if !own_changes(&old, &canonical, project, &ignored_paths(&old)?, None)?.is_empty() {
             return Err(kept(place));
         }
         run_ok(
@@ -752,44 +752,42 @@ fn clear_earlier_review(
     Ok(())
 }
 
-/// Whether the worktree `folder` holds changes of the user's: any change to
-/// a tracked file, a submodule that moved or has changes of its own, an
-/// untracked file other than the files Automatic's sync recorded writing
-/// there (see [`record_written`]), or an ignored file in one of `project`'s
-/// agent config folders that sync did not record. `ignored` is what
-/// [`ignored_paths`] lists for the worktree. Submodules are always checked,
-/// whatever the repository's config says to ignore.
+/// The user's changes in the worktree `folder`, as paths relative to it: any
+/// change to a tracked file, a submodule that moved or has changes of its
+/// own, an untracked file other than the files Automatic's sync wrote there
+/// (see [`automatics_files`]), or an ignored file in one of `project`'s
+/// agent config folders that sync did not write. Empty means there are none.
+/// `ignored` is what [`ignored_paths`] lists for the worktree. Submodules are
+/// always checked, whatever the repository's config says to ignore.
 ///
 /// `at_start` is given only to undo a start that failed: the untracked files
 /// it lists do not count while they are still as they were then.
-fn has_own_changes(
+fn own_changes(
     git: &WorktreeGit,
     folder: &Path,
     project: &Project,
     ignored: &[String],
     at_start: Option<&UntrackedFiles>,
-) -> Result<bool, String> {
+) -> Result<Vec<String>, String> {
     let tracked = run_ok(
-        git.command()?.args(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"]),
+        git.command()?.args(["status", "--porcelain", "-z", "--untracked-files=no", "--ignore-submodules=none"]),
         "check the worktree for changes",
     )?;
-    if !tracked.stdout.is_empty() {
-        return Ok(true);
-    }
+    let mut changes = changed_paths(&tracked.stdout);
     // Only the files sync wrote, not whole agent folders: a user's or an
     // agent's own new file in `.claude/skills` is still theirs.
-    let ours = recorded_written(folder);
+    let ours = automatics_files(folder, project);
     let unchanged = at_start.map(|files| files.unchanged_in(folder)).unwrap_or_default();
     let excluded: Vec<String> = ours.iter().chain(&unchanged).map(|rel| format!(":(exclude,literal){rel}")).collect();
     let untracked = run_ok(
         git.command()?
-            .args(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", "--", "."])
+            .args(["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none", "--", "."])
             .args(&excluded),
         "check the worktree for new files",
     )?;
-    if !untracked.stdout.is_empty() {
-        return Ok(true);
-    }
+    // This status lists tracked changes too. One made since the first is new.
+    let new: Vec<String> = changed_paths(&untracked.stdout).into_iter().filter(|path| !changes.contains(path)).collect();
+    changes.extend(new);
     // A managed `.gitignore` hides the agent config folders (skills,
     // sub-agents, commands), so a new file there is ignored, and
     // `git worktree remove --force` deletes it. Sync's fixed files, such as
@@ -799,21 +797,101 @@ fn has_own_changes(
         .into_iter()
         .filter(|rel| fs::symlink_metadata(folder.join(rel)).is_ok_and(|meta| meta.file_type().is_dir()))
         .collect();
-    Ok(unrecorded_agent_files(ignored, &agent_folders, &ours))
+    changes.extend(unrecorded_agent_files(ignored, &agent_folders, &ours));
+    Ok(changes)
 }
 
-/// Whether an `ignored` path lies in one of the `agent_paths` folders and
-/// is not among the `recorded` files sync wrote. All paths are
-/// relative to the worktree, with `/` separators.
-fn unrecorded_agent_files(ignored: &[String], agent_paths: &[String], recorded: &[String]) -> bool {
+/// The paths in `output`, from `git status --porcelain -z`, relative to the
+/// worktree. A renamed or copied file counts once, under its new name: git
+/// lists the old name as a field of its own after it. A name that is not
+/// UTF-8 holds replacement characters.
+fn changed_paths(output: &[u8]) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut fields = output.split(|byte| *byte == 0).filter(|field| !field.is_empty());
+    while let Some(field) = fields.next() {
+        let (code, path) = field.split_at(field.len().min(3));
+        if code.iter().take(2).any(|status| matches!(status, b'R' | b'C')) {
+            fields.next();
+        }
+        paths.push(String::from_utf8_lossy(path).into_owned());
+    }
+    paths
+}
+
+/// The files in the worktree `folder` that are Automatic's, relative to it.
+///
+/// Most are the paths [`record_written`] kept. Two kinds are decided by what
+/// they hold now, whatever was recorded: a custom rule file (see
+/// [`unedited_custom_rule_files`]) and Claude Code's local settings file,
+/// which sync edits but never reports.
+fn automatics_files(folder: &Path, project: &Project) -> Vec<String> {
+    let mut ours: Vec<String> = recorded_written(folder).into_iter().filter(|rel| !is_custom_rule_file(rel)).collect();
+    ours.extend(unedited_custom_rule_files(folder, project));
+    if core::local_settings_are_automatics(project, folder) {
+        ours.push(core::LOCAL_SETTINGS_FILE.to_string());
+    }
+    ours
+}
+
+/// Whether `rel`, relative to a checkout, is named like a custom rule's file.
+fn is_custom_rule_file(rel: &str) -> bool {
+    rel.strip_prefix(core::AUTOMATIC_INSTRUCTIONS_DIR)
+        .and_then(|rest| rest.strip_prefix("/custom-"))
+        .is_some_and(|rest| rest.ends_with(".md") && !rest.contains('/'))
+}
+
+/// The custom rule files of `project` as sync would write them now: the path
+/// relative to the checkout, and the SHA-256 of the text. A library rule
+/// whose name starts with `custom-` has a file named the same way in index
+/// mode, so it is listed too. Two rules can share one path.
+fn expected_custom_rule_files(project: &Project) -> Vec<(String, String)> {
+    let library: BTreeSet<String> = instruction_targets(project)
+        .iter()
+        .flat_map(|target| resolve_rules_for_target(project, &target.filename, project.instruction_mode == "unified"))
+        .filter(|rule| rule.starts_with("custom-"))
+        .collect();
+    project
+        .custom_rules
+        .iter()
+        .filter_map(core::InstructionRuleFile::of_custom_rule)
+        .chain(library.iter().filter_map(|rule| core::InstructionRuleFile::of_library_rule(rule)))
+        .map(|file| {
+            let digest = hex::encode(Sha256::digest(file.text.as_bytes()));
+            (format!("{}/{}", core::AUTOMATIC_INSTRUCTIONS_DIR, file.name), digest)
+        })
+        .collect()
+}
+
+/// The custom rule files in the worktree `folder` that hold what sync would
+/// write for one of `project`'s rules, or what it last wrote there. One that
+/// was edited, is a link or cannot be read is left out: it is the user's.
+fn unedited_custom_rule_files(folder: &Path, project: &Project) -> Vec<String> {
+    let known: BTreeSet<(String, String)> =
+        expected_custom_rule_files(project).into_iter().chain(recorded_custom_rules(folder)).collect();
+    let unedited: BTreeSet<String> = known
+        .into_iter()
+        .filter(|(rel, digest)| matches!(file_digest(&folder.join(rel)), Ok(Some(now)) if now == *digest))
+        .map(|(rel, _)| rel)
+        .collect();
+    unedited.into_iter().collect()
+}
+
+/// The `ignored` paths that lie in one of the `agent_paths` folders and are
+/// not among the `recorded` files sync wrote. All paths are relative to the
+/// worktree, with `/` separators.
+fn unrecorded_agent_files(ignored: &[String], agent_paths: &[String], recorded: &[String]) -> Vec<String> {
     let recorded: HashSet<&str> = recorded.iter().map(String::as_str).collect();
-    ignored.iter().any(|path| {
-        let path = path.trim_end_matches('/');
-        let in_agent_config = agent_paths
-            .iter()
-            .any(|agent| path == agent || path.strip_prefix(agent.as_str()).is_some_and(|rest| rest.starts_with('/')));
-        in_agent_config && !recorded.contains(path)
-    })
+    ignored
+        .iter()
+        .filter(|path| {
+            let path = path.trim_end_matches('/');
+            let in_agent_config = agent_paths
+                .iter()
+                .any(|agent| path == agent || path.strip_prefix(agent.as_str()).is_some_and(|rest| rest.starts_with('/')));
+            in_agent_config && !recorded.contains(path)
+        })
+        .cloned()
+        .collect()
 }
 
 /// The paths git ignores in the checkout `git` runs in, relative to it.
@@ -1489,16 +1567,56 @@ pub struct SessionWorktreeRemoval {
     /// `worktree` or `branch` is `Failed`, or a step after a removal that
     /// did not work.
     pub problem: Option<String>,
+    /// For [`WorktreeRemoval::KeptChanges`], the first files that kept the
+    /// worktree, relative to it, at most [`MAX_NAMED_FILES`]. Empty for
+    /// every other outcome.
+    pub kept_files: Vec<String>,
+    /// How many files kept the worktree, those in `kept_files` included.
+    pub kept_file_count: usize,
+}
+
+/// How many of the files that kept a worktree are named to the user.
+const MAX_NAMED_FILES: usize = 3;
+
+/// `path` for a message: a control character, such as a line break, would
+/// let a file name change how the message reads.
+fn shown_path(path: &str) -> String {
+    path.replace(char::is_control, "\u{FFFD}")
 }
 
 impl SessionWorktreeRemoval {
+    /// An outcome with no problem and no files to name.
+    pub fn new(worktree: WorktreeRemoval, branch: BranchRemoval) -> Self {
+        Self { worktree, branch, problem: None, kept_files: Vec::new(), kept_file_count: 0 }
+    }
+
+    /// Name `changes`, the files that kept the worktree.
+    fn keeping(mut self, changes: &[String]) -> Self {
+        self.kept_files = changes.iter().take(MAX_NAMED_FILES).map(|path| shown_path(path)).collect();
+        self.kept_file_count = changes.len();
+        self
+    }
+
+    /// Why a worktree with changes was kept, naming the files when known.
+    fn changes_reason(&self) -> String {
+        let reason = "it has changes that are not committed";
+        if self.kept_files.is_empty() {
+            return reason.to_string();
+        }
+        let names = self.kept_files.join(", ");
+        match self.kept_file_count.saturating_sub(self.kept_files.len()) {
+            0 => format!("{reason}: {names}"),
+            more => format!("{reason}: {names} and {more} more"),
+        }
+    }
+
     /// What is still there of the worktree `folder` and its `branch`, as
     /// sentences for the user, or `None` when both are gone.
     pub fn left_behind(&self, folder: &Path, branch: &str) -> Option<String> {
         let mut left = Vec::new();
         if !matches!(self.worktree, WorktreeRemoval::Removed | WorktreeRemoval::AlreadyGone) {
             let why = match self.worktree {
-                WorktreeRemoval::KeptChanges => "it has changes that are not committed",
+                WorktreeRemoval::KeptChanges => &self.changes_reason(),
                 WorktreeRemoval::KeptOffBranch => "it is not on its own branch",
                 WorktreeRemoval::KeptUnpushedSubmodule | WorktreeRemoval::GoneKeptUnpushedSubmodule => {
                     "a submodule in it has commits that are not pushed"
@@ -1518,11 +1636,7 @@ impl SessionWorktreeRemoval {
 
     /// Nothing was removed, because `problem` stopped it first.
     pub fn failed(problem: String) -> Self {
-        Self {
-            worktree: WorktreeRemoval::Failed,
-            branch: BranchRemoval::KeptWithWorktree,
-            problem: Some(problem),
-        }
+        Self { problem: Some(problem), ..Self::new(WorktreeRemoval::Failed, BranchRemoval::KeptWithWorktree) }
     }
 }
 
@@ -1718,7 +1832,7 @@ fn try_remove_session_worktree(
     };
     let (worktree, branch_plan) = plan_session_worktree_removal(SessionWorktreeFacts {
         folder_exists,
-        has_changes: state.has_changes,
+        has_changes: !state.changes.is_empty(),
         nested_repository: state.nested_repository,
         unpushed_submodule: state.unpushed_submodule,
         on_branch: state.on_branch,
@@ -1728,18 +1842,17 @@ fn try_remove_session_worktree(
 
     if worktree == WorktreeRemoval::Removed {
         if in_use() {
-            return Ok(SessionWorktreeRemoval {
-                worktree: WorktreeRemoval::KeptInUse,
-                branch: BranchRemoval::KeptWithWorktree,
-                problem: None,
-            });
+            return Ok(SessionWorktreeRemoval::new(WorktreeRemoval::KeptInUse, BranchRemoval::KeptWithWorktree));
         }
         run_ok(
             git.hookless_command()?.args(["worktree", "remove", "--force", "--"]).arg(folder),
             "remove the session worktree",
         )?;
     }
-    let mut removal = SessionWorktreeRemoval { worktree, branch: branch_plan, problem: None };
+    let mut removal = SessionWorktreeRemoval::new(worktree, branch_plan);
+    if worktree == WorktreeRemoval::KeptChanges {
+        removal = removal.keeping(&state.changes);
+    }
     if let (BranchRemoval::Deleted, Some(commit)) = (branch_plan, &branch_commit) {
         match delete_session_branch(&git, &branch, commit) {
             Ok(true) => {
@@ -1841,9 +1954,10 @@ fn lexically_normal(path: &Path) -> PathBuf {
 
 /// What [`worktree_state`] found in a session worktree. The default is a
 /// worktree with nothing in it, off its branch.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct CheckoutState {
-    has_changes: bool,
+    /// The user's changes. See [`own_changes`].
+    changes: Vec<String>,
     nested_repository: bool,
     unpushed_submodule: bool,
     on_branch: bool,
@@ -1867,7 +1981,7 @@ fn worktree_state(
     }
     let own = WorktreeGit::open(&canonical, Some(git.install))?;
     let ignored = ignored_paths(&own)?;
-    let has_changes = has_own_changes(&own, &canonical, project, &ignored, at_start)?;
+    let changes = own_changes(&own, &canonical, project, &ignored, at_start)?;
     let nested_repository = ignored.iter().any(|path| is_repository_entry(path));
     let admin = worktree_git_dir(&canonical)
         .ok_or_else(|| format!("{} has no git folder of its own", canonical.display()))?;
@@ -1891,7 +2005,7 @@ fn worktree_state(
             ))
         }
     };
-    Ok(CheckoutState { has_changes, nested_repository, unpushed_submodule, on_branch })
+    Ok(CheckoutState { changes, nested_repository, unpushed_submodule, on_branch })
 }
 
 /// Whether an entry [`ignored_paths`] lists is a git repository or linked
@@ -2296,6 +2410,55 @@ fn record_written(folder: &Path, written: &[String]) -> Result<(), String> {
     );
     let file = dir.join(REVIEW_WRITTEN_FILE);
     write_git_dir_file(&file, &lines.into_iter().collect::<Vec<_>>().join("\n"))
+}
+
+/// The file, in a linked worktree's own git folder, that holds the SHA-256
+/// of each custom rule file as sync last left it: one `<digest> <path>` line
+/// per file. Sync does not overwrite a custom rule file that differs from the
+/// project's rule, so after the rule is edited the worktree keeps the old
+/// text, and only this record shows that nobody edited it there.
+const CUSTOM_RULE_DIGESTS_FILE: &str = "automatic-synced-custom-rules";
+
+/// Record the custom rule files in the worktree `folder` that hold what the
+/// sync that has just run writes for `project`. The digest is of the text
+/// sync writes, so an edit made while it ran is not recorded. A file that
+/// holds anything else keeps its earlier entry, and one that is gone drops
+/// out.
+fn record_custom_rules(folder: &Path, project: &Project) -> Result<(), String> {
+    let dir = worktree_git_dir(folder).ok_or_else(|| format!("{} has no git folder of its own", folder.display()))?;
+    let before = recorded_custom_rules(folder);
+    let mut digests: BTreeMap<String, String> = before
+        .iter()
+        .filter(|(rel, _)| fs::symlink_metadata(folder.join(rel)).is_ok())
+        .map(|(rel, digest)| (rel.clone(), digest.clone()))
+        .collect();
+    for (rel, digest) in expected_custom_rule_files(project) {
+        if file_digest(&folder.join(&rel))?.as_ref() == Some(&digest) {
+            digests.insert(rel, digest);
+        }
+    }
+    if digests == before {
+        return Ok(());
+    }
+    let lines: Vec<String> = digests.iter().map(|(rel, digest)| format!("{digest} {rel}")).collect();
+    write_git_dir_file(&dir.join(CUSTOM_RULE_DIGESTS_FILE), &lines.join("\n"))
+}
+
+/// What [`record_custom_rules`] kept for `folder`: digests by path. Lines
+/// that are not for a custom rule file are skipped. None recorded is empty.
+fn recorded_custom_rules(folder: &Path) -> BTreeMap<String, String> {
+    worktree_git_dir(folder)
+        .map(|dir| dir.join(CUSTOM_RULE_DIGESTS_FILE))
+        .filter(|file| is_regular_file(file))
+        .and_then(|file| fs::read_to_string(file).ok())
+        .map(|text| {
+            text.lines()
+                .filter_map(|line| line.split_once(' '))
+                .filter(|(_, rel)| is_custom_rule_file(rel))
+                .map(|(digest, rel)| (rel.to_string(), digest.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// How deep [`files_at`] and [`has_unpushed_module`] look below where they
@@ -2837,7 +3000,7 @@ fn sync_worktree_for(
         .into_iter()
         .filter(|path| !kept.contains(Path::new(path)))
         .collect();
-    if let Err(e) = record_written(worktree, &result.written) {
+    if let Err(e) = record_written(worktree, &result.written).and_then(|()| record_custom_rules(worktree, &copy)) {
         result.warnings.push(format!(
             "Automatic could not record the files it wrote, so it may keep this worktree when its session is archived: {e}"
         ));
@@ -3358,7 +3521,16 @@ mod tests {
         worktree_flags: &[&str],
         change: impl FnOnce(&mut Project),
     ) -> Fixture {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        fixture_at(tempfile::tempdir().expect("tempdir"), name, worktree_flags, change)
+    }
+
+    /// [`fixture_with`] in the folder `tmp`.
+    fn fixture_at(
+        tmp: tempfile::TempDir,
+        name: &str,
+        worktree_flags: &[&str],
+        change: impl FnOnce(&mut Project),
+    ) -> Fixture {
         let base = fs::canonicalize(tmp.path()).expect("canonical");
         let main = base.join("main");
         fs::create_dir_all(&main).expect("mkdir");
@@ -5444,7 +5616,7 @@ mod tests {
 
         let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
-        assert_eq!(removal, SessionWorktreeRemoval { worktree: WorktreeRemoval::Removed, branch: BranchRemoval::Deleted, problem: None });
+        assert_eq!(removal, SessionWorktreeRemoval::new(WorktreeRemoval::Removed, BranchRemoval::Deleted));
         assert!(!folder.exists());
         assert!(!has_branch(&f.main, "session/x"));
         assert!(!status(&f.main).contains("worktrees"), "{}", status(&f.main));
@@ -5597,7 +5769,7 @@ mod tests {
         git(&f.main, &["config", "--local", "--add", key, "feature"]);
         let folder = PathBuf::from(created.folder);
         let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
-        assert_eq!(removal, SessionWorktreeRemoval { worktree: WorktreeRemoval::Removed, branch: BranchRemoval::Deleted, problem: None });
+        assert_eq!(removal, SessionWorktreeRemoval::new(WorktreeRemoval::Removed, BranchRemoval::Deleted));
         assert!(config_values(&f.main, key).is_empty());
     }
 
@@ -5689,7 +5861,7 @@ mod tests {
 
         let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
 
-        assert_eq!(removal, SessionWorktreeRemoval { worktree: WorktreeRemoval::Removed, branch: BranchRemoval::Deleted, problem: None });
+        assert_eq!(removal, SessionWorktreeRemoval::new(WorktreeRemoval::Removed, BranchRemoval::Deleted));
         assert!(!has_branch(&f.main, "session/x"));
         assert_eq!(config_value(&f.main, "branch.session/x.automaticBase"), None);
     }
@@ -6120,7 +6292,7 @@ mod tests {
         let recorded = vec![".claude/skills/a/SKILL.md".to_string()];
         let check = |ignored: &[&str]| {
             let ignored: Vec<String> = ignored.iter().map(|p| p.to_string()).collect();
-            unrecorded_agent_files(&ignored, &agent, &recorded)
+            !unrecorded_agent_files(&ignored, &agent, &recorded).is_empty()
         };
         assert!(!check(&[".claude/skills/a/SKILL.md", "target/x", "node_modules/y"]));
         assert!(check(&[".claude/skills/a/notes.md"]));
@@ -6407,6 +6579,247 @@ mod tests {
 
             assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{name}: {:?}", removal.problem);
         }
+    }
+
+    const CUSTOM_RULE: &str = ".automatic/instructions/custom-house-rules.md";
+
+    fn house_rules(content: &str) -> Vec<core::CustomRule> {
+        vec![core::CustomRule { name: "House rules".into(), content: content.into() }]
+    }
+
+    /// A session worktree of project `name`, which has a custom rule. Its
+    /// branch commits `ignore` as its `.gitignore`.
+    fn custom_rule_worktree(name: &str, manage_gitignore: bool, ignore: &str) -> (Fixture, Project, PathBuf) {
+        let f = fixture_with(name, &[], |p| {
+            p.manage_gitignore = manage_gitignore;
+            p.custom_rules = house_rules("Use tabs.");
+        });
+        if ignore != BRANCH_GITIGNORE {
+            commit_file(&f.main, ".gitignore", ignore);
+        }
+        let project = load_project(name);
+        let folder = PathBuf::from(create_session_worktree(&project, None, "session/x").expect("create").folder);
+        assert!(folder.join(CUSTOM_RULE).is_file(), "the custom rule was not written");
+        (f, project, folder)
+    }
+
+    fn archive(project: &Project, folder: &Path) -> SessionWorktreeRemoval {
+        remove_session_worktree(project, folder, "session/x", None, &|| false)
+    }
+
+    /// Take the custom rule out of the records in the worktree's git folder,
+    /// as a sync before they held one left them.
+    fn forget_custom_rule_records(folder: &Path) {
+        let dir = worktree_git_dir(folder).unwrap();
+        let kept: Vec<String> = recorded_written(folder).into_iter().filter(|rel| rel != CUSTOM_RULE).collect();
+        fs::write(dir.join(REVIEW_WRITTEN_FILE), kept.join("\n")).unwrap();
+        let _ = fs::remove_file(dir.join(CUSTOM_RULE_DIGESTS_FILE));
+    }
+
+    const OWN_IGNORE: &str = "target/\n.automatic/\n.claude/\n";
+
+    #[test]
+    fn a_clean_worktree_with_a_custom_rule_is_removed() {
+        let _home = core::temp_test_home();
+        for (name, manage_gitignore, ignore) in [
+            ("wt-custom-managed", true, BRANCH_GITIGNORE),
+            ("wt-custom-unmanaged", false, BRANCH_GITIGNORE),
+            ("wt-custom-managed-own", true, OWN_IGNORE),
+            ("wt-custom-unmanaged-own", false, OWN_IGNORE),
+        ] {
+            let (_f, project, folder) = custom_rule_worktree(name, manage_gitignore, ignore);
+            assert!(recorded_written(&folder).contains(&CUSTOM_RULE.to_string()), "{name}: not reported by sync");
+            assert_eq!(archive(&project, &folder), SessionWorktreeRemoval::new(WorktreeRemoval::Removed, BranchRemoval::Deleted), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_worktree_whose_old_record_lacks_the_custom_rule_is_removed_without_a_new_sync() {
+        let _home = core::temp_test_home();
+        for (name, ignore) in [("wt-custom-old", BRANCH_GITIGNORE), ("wt-custom-old-own", OWN_IGNORE)] {
+            let (_f, project, folder) = custom_rule_worktree(name, false, ignore);
+            forget_custom_rule_records(&folder);
+            assert_eq!(archive(&project, &folder).worktree, WorktreeRemoval::Removed, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_edited_custom_rule_file_keeps_the_worktree() {
+        let _home = core::temp_test_home();
+        for (name, ignore) in [("wt-custom-edited", BRANCH_GITIGNORE), ("wt-custom-edited-own", OWN_IGNORE)] {
+            let (_f, project, folder) = custom_rule_worktree(name, false, ignore);
+            let file = folder.join(CUSTOM_RULE);
+            fs::write(&file, format!("{}My own line.\n", read(&file))).unwrap();
+            // A sync leaves the edit alone, and must not adopt it.
+            sync_linked_worktree(&folder).expect("sync again");
+
+            let removal = archive(&project, &folder);
+
+            assert_eq!((removal.worktree, removal.kept_files), (WorktreeRemoval::KeptChanges, vec![CUSTOM_RULE.to_string()]), "{name}");
+            assert!(read(&file).contains("My own line."));
+        }
+    }
+
+    #[test]
+    fn a_new_file_beside_the_custom_rules_keeps_the_worktree() {
+        let _home = core::temp_test_home();
+        for (name, ignore) in [("wt-custom-added", BRANCH_GITIGNORE), ("wt-custom-added-own", OWN_IGNORE)] {
+            let (_f, project, folder) = custom_rule_worktree(name, false, ignore);
+            // Named like a custom rule, with the managed header, but no rule
+            // of the project's.
+            let added = ".automatic/instructions/custom-mine.md";
+            fs::write(folder.join(added), read(&folder.join(CUSTOM_RULE)).replace("tabs", "spaces")).unwrap();
+
+            let removal = archive(&project, &folder);
+
+            assert_eq!((removal.worktree, removal.kept_files), (WorktreeRemoval::KeptChanges, vec![added.to_string()]), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_custom_rule_edited_in_the_project_leaves_an_old_copy_that_does_not_keep_the_worktree() {
+        let _home = core::temp_test_home();
+        let name = "wt-custom-stale";
+        let (_f, mut project, folder) = custom_rule_worktree(name, false, BRANCH_GITIGNORE);
+        project.custom_rules = house_rules("Use spaces.");
+        core::save_project(name, &serde_json::to_string(&project).unwrap()).unwrap();
+        sync_linked_worktree(&folder).expect("sync the edited rule");
+        let file = folder.join(CUSTOM_RULE);
+        let stale = read(&file);
+        assert!(stale.contains("Use tabs."), "sync replaced the old copy, so this test covers nothing");
+
+        fs::write(&file, "Mine.\n").unwrap();
+        assert_eq!(archive(&project, &folder).worktree, WorktreeRemoval::KeptChanges, "an edited old copy");
+        fs::write(&file, stale).unwrap();
+        assert_eq!(archive(&project, &folder).worktree, WorktreeRemoval::Removed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_a_custom_rule_file_keeps_the_worktree() {
+        let _home = core::temp_test_home();
+        let (f, project, folder) = custom_rule_worktree("wt-custom-link", false, BRANCH_GITIGNORE);
+        let copy = f.main.parent().unwrap().join("copy.md");
+        fs::rename(folder.join(CUSTOM_RULE), &copy).unwrap();
+        std::os::unix::fs::symlink(&copy, folder.join(CUSTOM_RULE)).unwrap();
+
+        assert_eq!(archive(&project, &folder).worktree, WorktreeRemoval::KeptChanges);
+    }
+
+    #[test]
+    fn a_library_rule_named_like_a_custom_rule_file_does_not_keep_the_worktree() {
+        let _home = core::temp_test_home();
+        core::save_rule("custom-tone", "Tone", "Be brief.\n").expect("save rule");
+        let name = "wt-custom-library";
+        let f = fixture_with(name, &[], |p| {
+            p.agents = vec!["codex".into()];
+            p.manage_gitignore = false;
+            p.instructions_index_mode = true;
+            p.file_rules.insert("_project".into(), vec!["custom-tone".into()]);
+        });
+        commit_file(&f.main, "AGENTS.md", "# Agents\n");
+        let project = load_project(name);
+        let folder = PathBuf::from(create_session_worktree(&project, None, "session/x").expect("create").folder);
+        assert!(folder.join(".automatic/instructions/custom-tone.md").is_file());
+        // Each sync in index mode removes this file and writes it again.
+        let written = sync_linked_worktree(&folder).expect("sync again").written;
+        let times = written.iter().filter(|path| path.ends_with("custom-tone.md")).count();
+        assert_eq!(times, 1, "{written:?}");
+
+        let removal = archive(&project, &folder);
+
+        assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{removal:?}");
+    }
+
+    #[test]
+    fn local_settings_that_hold_only_automatics_folders_do_not_keep_the_worktree() {
+        let _home = core::temp_test_home();
+        // Only a folder inside the home folder may be granted.
+        let tmp = tempfile::tempdir_in(core::home_dir().unwrap()).unwrap();
+        let name = "wt-local-settings";
+        let f = fixture_at(tmp, name, &[], |p| {
+            p.manage_gitignore = false;
+            // The key Automatic's record of the folders it wrote is kept under.
+            p.local_key = uuid::Uuid::new_v4().to_string();
+        });
+        // Claude Code adds this file to the user's global ignore file, which
+        // would hide it here.
+        git(&f.main, &["config", "core.excludesFile", f.main.join("no-ignores").to_str().unwrap()]);
+        let project = load_project(name);
+        let folder = PathBuf::from(create_session_worktree(&project, None, "session/x").expect("create").folder);
+        let file = folder.join(core::LOCAL_SETTINGS_FILE);
+        let synced = read(&file);
+        let main = f.main.to_str().unwrap();
+        assert!(synced.contains(main), "{synced}");
+        assert!(status(&folder).contains("?? .claude/settings.local.json"), "git does not show the file: {}", status(&folder));
+
+        for (what, text) in [
+            ("an allow rule", serde_json::json!({ "permissions": { "additionalDirectories": [main], "allow": ["Bash(ls)"] } }).to_string()),
+            ("another folder", serde_json::json!({ "permissions": { "additionalDirectories": [main, "/mine"] } }).to_string()),
+            ("another key", serde_json::json!({ "permissions": { "additionalDirectories": [main] }, "model": "x" }).to_string()),
+            ("a key given twice", format!(r#"{{"permissions":{{"allow":["Bash(ls)"]}},"permissions":{{"additionalDirectories":["{main}"]}}}}"#)),
+            ("invalid JSON", format!("{synced},")),
+        ] {
+            fs::write(&file, text).unwrap();
+            let removal = archive(&project, &folder);
+            assert_eq!(
+                (removal.worktree, removal.kept_files),
+                (WorktreeRemoval::KeptChanges, vec![core::LOCAL_SETTINGS_FILE.to_string()]),
+                "{what}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            let copy = f.main.parent().unwrap().join("copy.json");
+            fs::write(&copy, &synced).unwrap();
+            fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink(&copy, &file).unwrap();
+            assert_eq!(archive(&project, &folder).worktree, WorktreeRemoval::KeptChanges, "a link");
+            fs::remove_file(&file).unwrap();
+        }
+
+        fs::write(&file, synced).unwrap();
+        let removal = archive(&project, &folder);
+        assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{removal:?}");
+    }
+
+    #[test]
+    fn a_kept_worktree_names_the_files_that_kept_it() {
+        let _home = core::temp_test_home();
+        let (_f, project, folder) = skill_fixture("wt-remove-names");
+        fs::write(folder.join("CLAUDE.md"), "changed\n").unwrap();
+        git(&folder, &["mv", ".gitignore", "moved file"]);
+        fs::write(folder.join("new é.txt"), "n").unwrap();
+        fs::write(folder.join("other.txt"), "n").unwrap();
+        fs::write(folder.join(".claude/skills/helper/notes.md"), "n").unwrap();
+
+        let removal = archive(&project, &folder);
+
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges);
+        assert_eq!(removal.kept_files, ["CLAUDE.md", "moved file", "new é.txt"]);
+        assert_eq!(removal.kept_file_count, 5, "tracked, untracked and ignored agent files all count");
+        let left = removal.left_behind(&folder, "session/x").unwrap();
+        assert!(
+            left.contains("was kept because it has changes that are not committed: CLAUDE.md, moved file, new é.txt and 2 more."),
+            "{left}"
+        );
+    }
+
+    #[test]
+    fn left_behind_names_every_file_when_few_and_none_when_unknown() {
+        let kept = || SessionWorktreeRemoval::new(WorktreeRemoval::KeptChanges, BranchRemoval::AlreadyGone);
+        let left = |removal: SessionWorktreeRemoval| removal.left_behind(Path::new("/w"), "x").unwrap();
+        assert_eq!(left(kept()), "The new worktree /w was kept because it has changes that are not committed.");
+        assert_eq!(
+            left(kept().keeping(&["a.txt".into(), "b\nc.txt".into()])),
+            "The new worktree /w was kept because it has changes that are not committed: a.txt, b\u{FFFD}c.txt."
+        );
+    }
+
+    #[test]
+    fn a_renamed_file_is_one_changed_path() {
+        assert_eq!(changed_paths(b"R  new\0old\0 M a b\0?? c\0"), ["new", "a b", "c"]);
+        assert!(changed_paths(b"").is_empty());
     }
 
     #[cfg(unix)]

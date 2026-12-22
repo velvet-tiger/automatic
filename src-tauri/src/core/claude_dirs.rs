@@ -1676,6 +1676,52 @@ fn apply_local(
     Ok(())
 }
 
+/// The local settings file of a checkout, relative to it.
+pub(crate) const LOCAL_SETTINGS_FILE: &str = ".claude/settings.local.json";
+
+/// A local settings file that lists working folders and nothing else. Any
+/// other key, a key given twice, or a value of another type is an error.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FoldersOnlySettings {
+    #[serde(default)]
+    permissions: FoldersOnlyPermissions,
+}
+
+/// The `permissions` of [`FoldersOnlySettings`].
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FoldersOnlyPermissions {
+    #[serde(default, rename = "additionalDirectories")]
+    additional_directories: Vec<String>,
+}
+
+/// Whether the local settings file in the checkout `own` (a canonical path)
+/// holds nothing except folders Automatic recorded writing there for
+/// `project`, so deleting it loses nothing of the user's. False for a file
+/// that is missing, a link, unreadable or not valid JSON, and when
+/// Automatic's own record cannot be read: in doubt the file is the user's.
+pub(crate) fn local_settings_are_automatics(project: &Project, own: &Path) -> bool {
+    let path = local_settings_path(own);
+    let is_kind = |path: &Path, wanted: fn(&fs::FileType) -> bool| {
+        fs::symlink_metadata(path).is_ok_and(|meta| wanted(&meta.file_type()))
+    };
+    if !is_kind(&own.join(".claude"), fs::FileType::is_dir) || !is_kind(&path, fs::FileType::is_file) {
+        return false;
+    }
+    let (Some(folder_key), Ok(records)) = (own.to_str(), read_records()) else {
+        return false;
+    };
+    let Ok(Some(text)) = crate::sync::read_project_text(own, &path) else {
+        return false;
+    };
+    let Ok(settings) = serde_json::from_str::<FoldersOnlySettings>(&text) else {
+        return false;
+    };
+    let written = record_of(&records.local_settings, &project.local_key, folder_key).written;
+    settings.permissions.additional_directories.iter().all(|folder| written.contains(folder))
+}
+
 /// Whether `project` has anything for [`sync_writable_folders`] to do: it
 /// uses Claude Code, or Automatic still records entries for it.
 pub fn writable_folders_apply(project: &Project) -> bool {
