@@ -475,7 +475,7 @@ pub(crate) fn check_git_merges(
 /// - never checks out or updates a submodule along with the repository
 ///   (`submodule.recurse=false`), whatever the user or the repository set.
 ///   Doing so would run the filters of a submodule that is not checked out
-///   yet, whose settings the trust scan may not have read;
+///   yet;
 /// - opens no console window on Windows.
 ///
 /// `extra` are `GIT_CONFIG_*` entries set on top, which beat the

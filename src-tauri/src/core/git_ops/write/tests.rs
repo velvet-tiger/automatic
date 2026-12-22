@@ -1237,13 +1237,106 @@ fn a_gitlink_that_is_not_checked_out_still_turns_on_the_submodule_guards() {
         .any(|(k, v)| k == "core.fsmonitor" && v.is_empty()));
 }
 
-/// A linked worktree keeps its own submodule git folder, which the scan
-/// does not read while the checked-out branch has no gitlink for it. With
-/// `submodule.recurse` on, checking out a branch that has one runs that
-/// folder's filters, so every write turns it off.
+/// A linked worktree of `root`, a [`with_submodule`] repository, on the
+/// new branch `with-lib` with the submodule initialised. Returns the
+/// worktree and the git folder of its own copy of the submodule.
+#[cfg(unix)]
+fn linked_with_submodule(tmp: &Path, root: &Path) -> (PathBuf, PathBuf) {
+    let worktree = std::fs::canonicalize(tmp).unwrap().join("linked");
+    git(root, &["worktree", "add", "-q", "-b", "with-lib", worktree.to_str().unwrap()]);
+    git(&worktree, &["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
+    let modules = PathBuf::from(git(&worktree.join("lib"), &["rev-parse", "--absolute-git-dir"]));
+    (worktree, modules)
+}
+
+/// Switching to a branch without the submodule leaves its checkout and the
+/// worktree's git folder for it. Switching back runs git in there, so the
+/// scan must read that folder while the index has no gitlink for it.
 #[cfg(unix)]
 #[test]
-fn writes_never_check_out_a_submodule_the_scan_did_not_read() {
+fn a_linked_worktrees_submodule_is_scanned_on_a_branch_without_it() {
+    use std::os::unix::fs::PermissionsExt;
+    if !git_available() {
+        return;
+    }
+    let (tmp, root) = with_submodule(|_| {});
+    let (worktree, modules) = linked_with_submodule(tmp.path(), &root);
+    git(&worktree, &["switch", "-q", "-c", "without-lib", "main~1"]);
+    assert!(worktree.join("lib/.git").exists(), "git leaves the checkout");
+    let repo = open(&worktree);
+    let before = repo.trust_scan().unwrap();
+    assert_eq!(before.untrustable, None);
+
+    let marker = tmp.path().join("fsmonitor-ran");
+    let program = tmp.path().join("monitor.sh");
+    std::fs::write(&program, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&root, &["config", "--file", modules.join("config").to_str().unwrap(), "core.fsmonitor", program.to_str().unwrap()]);
+    // git alone runs it, even with submodule.recurse off.
+    git(&worktree, &["-c", "submodule.recurse=false", "switch", "with-lib"]);
+    assert!(marker.exists(), "plain git runs the program");
+    git(&worktree, &["switch", "-q", "without-lib"]);
+    std::fs::remove_file(&marker).unwrap();
+
+    // The trust given before the change no longer matches.
+    let refused = repo.for_writes(|now| Ok(now == before.fingerprint), CancelFlag::default());
+    assert_eq!(refused.err().as_deref(), Some(UNTRUSTED));
+    let scan = repo.trust_scan().unwrap();
+    assert!(scan.items.iter().any(|i| i.name == "core.fsmonitor" && i.submodule.is_some()));
+    // And once trusted again, the guards keep it from running.
+    trusted(&repo).switch_branch("with-lib", SwitchChanges::Bring).unwrap();
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), "with-lib");
+    assert!(!marker.exists(), "the switch ran the submodule's program");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_modules_folder_that_cannot_be_read_in_full_cannot_be_trusted() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    if !git_available() {
+        return;
+    }
+    let (tmp, root) = with_submodule(|_| {});
+    let (worktree, own) = linked_with_submodule(tmp.path(), &root);
+    git(&worktree, &["switch", "-q", "-c", "without-lib", "main~1"]);
+    let untrustable = |dir: &Path| open(dir).trust_scan().unwrap().untrustable;
+    let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    for (checkout, modules) in [(&root, root.join(".git/modules")), (&worktree, own.parent().unwrap().to_path_buf())] {
+        assert_eq!(untrustable(checkout), None);
+        let planted = modules.join("planted");
+        std::fs::create_dir(&planted).unwrap();
+        assert_eq!(untrustable(checkout), None, "an empty folder holds nothing");
+        // git reads a HEAD that is a dangling symlink as an unborn branch.
+        symlink("refs/heads/none", planted.join("HEAD")).unwrap();
+        let reason = untrustable(checkout).expect("a dangling HEAD");
+        assert!(reason.contains("planted"), "{reason}");
+        std::fs::remove_file(planted.join("HEAD")).unwrap();
+        std::fs::create_dir(planted.join("HEAD")).unwrap();
+        assert!(untrustable(checkout).is_some(), "a HEAD that is a folder");
+        std::fs::remove_dir(planted.join("HEAD")).unwrap();
+        std::fs::write(planted.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        mode(&planted.join("HEAD"), 0o000);
+        // Root reads files and folders of any mode.
+        let as_root = std::fs::read(planted.join("HEAD")).is_ok();
+        assert_eq!(untrustable(checkout).is_some(), !as_root, "an unreadable HEAD");
+        std::fs::remove_file(planted.join("HEAD")).unwrap();
+        mode(&planted, 0o000);
+        assert_eq!(untrustable(checkout).is_some(), !as_root, "an unreadable child");
+        mode(&planted, 0o755);
+        std::fs::remove_dir(&planted).unwrap();
+        mode(&modules, 0o300);
+        assert_eq!(untrustable(checkout).is_some(), !as_root, "a folder that cannot be listed");
+        mode(&modules, 0o755);
+        assert_eq!(untrustable(checkout), None);
+    }
+}
+
+/// With `submodule.recurse` on, checking out a branch that has a submodule
+/// checks the submodule out too and runs its filters, so every write turns
+/// it off.
+#[cfg(unix)]
+#[test]
+fn writes_never_check_out_a_submodule() {
     if !git_available() {
         return;
     }
@@ -1252,11 +1345,7 @@ fn writes_never_check_out_a_submodule_the_scan_did_not_read() {
         git(src, &["add", ".gitattributes"]);
         git(src, &["commit", "-q", "--no-verify", "-m", "attrs"]);
     });
-    let worktree = tmp.path().join("linked");
-    let folder = worktree.to_str().unwrap();
-    git(&root, &["worktree", "add", "-q", "-b", "with-lib", folder]);
-    git(&worktree, &["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
-    let modules = PathBuf::from(git(&worktree.join("lib"), &["rev-parse", "--absolute-git-dir"]));
+    let (worktree, modules) = linked_with_submodule(tmp.path(), &root);
     let with_lib = git(&worktree, &["rev-parse", "HEAD"]);
     git(&worktree, &["switch", "-q", "--recurse-submodules", "-c", "without-lib", "main~1"]);
     let without_lib = git(&worktree, &["rev-parse", "HEAD"]);
@@ -1274,9 +1363,12 @@ fn writes_never_check_out_a_submodule_the_scan_did_not_read() {
 
     let repo = open(&worktree);
     let scan = repo.trust_scan().unwrap();
-    assert!(scan.items.iter().all(|i| i.name != "filter.sneaky.smudge"), "the scan did not see it");
+    assert!(scan.items.iter().any(|i| i.name == "filter.sneaky.smudge"), "the scan reads it");
+    let checked_out = || worktree.join("lib/l.txt").exists();
+    assert!(!checked_out());
     trusted(&repo).switch_branch("with-lib", SwitchChanges::Bring).unwrap();
     assert_eq!(git(&worktree, &["branch", "--show-current"]), "with-lib");
+    assert!(!checked_out(), "the switch checked the submodule out");
     assert!(!marker.exists(), "the switch ran the submodule's filter");
 
     // Undo resets the working tree with the same builder. Here it goes
@@ -1293,6 +1385,7 @@ fn writes_never_check_out_a_submodule_the_scan_did_not_read() {
     );
     trusted(&repo).undo(&undone).unwrap();
     assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), with_lib);
+    assert!(!checked_out(), "Undo checked the submodule out");
     assert!(!marker.exists(), "Undo ran the submodule's filter");
 }
 
