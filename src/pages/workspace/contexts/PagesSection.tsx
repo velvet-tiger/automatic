@@ -40,6 +40,7 @@ import {
   type PageFolder,
 } from "./pageTree";
 import { describeSaveStatus, useAutosave } from "./useAutosave";
+import { UI2_BOX, UI2_BUTTON, UI2_PRIMARY_BUTTON } from "../../../lib/ui2Classes";
 
 interface PagesSectionProps {
   contextSlug: string;
@@ -221,15 +222,15 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
     : [];
 
   const errorBanner = (
-    <div className="mb-2 flex items-start gap-2 px-3 py-2 bg-danger/10 border border-danger/30 rounded-lg text-[12px] text-danger">
+    <div className="mb-2 flex items-start gap-2 px-3 py-2 bg-danger/10 border border-danger/30 rounded-lg text-[12px] text-danger ui2:text-danger-text">
       <AlertTriangle size={13} className="flex-shrink-0 mt-0.5" />
       <span className="flex-1 break-words">{error}</span>
     </div>
   );
 
   const workspace = (
-    <div className="h-full grid grid-cols-[minmax(0,15rem)_1fr] grid-rows-[minmax(0,1fr)] border border-border-strong/40 rounded-lg bg-bg-input overflow-hidden">
-      <nav className="border-r border-border-strong/30 py-1.5 overflow-y-auto custom-scrollbar" aria-label="Pages">
+    <div className={`h-full grid grid-cols-[minmax(0,15rem)_1fr] grid-rows-[minmax(0,1fr)] border border-border-strong/40 rounded-lg bg-bg-input overflow-hidden ${UI2_BOX}`}>
+      <nav className="border-r border-border-strong/30 py-1.5 overflow-y-auto custom-scrollbar ui2:border-line" aria-label="Pages">
         <TreeItems
           folder={tree}
           depth={0}
@@ -242,7 +243,7 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
       </nav>
       {open ? (
         <div className="flex flex-col min-w-0 min-h-0">
-          <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border-strong/30">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border-strong/30 ui2:border-line">
             <div className="text-[12px] text-text-muted truncate">
               {breadcrumb.map((part) => (
                 <span key={part}>{part} / </span>
@@ -250,10 +251,10 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
               <span className="text-text-base">{pageName(open.path)}</span>
             </div>
             <div className="flex items-center gap-3 flex-shrink-0">
-              <span className={`text-[11px] ${autosave.status.kind === "error" ? "text-danger" : "text-text-muted"}`}>
+              <span className={`text-[11px] ${autosave.status.kind === "error" ? "text-danger ui2:text-danger-text" : "text-text-muted"}`}>
                 {describeSaveStatus(autosave.status)}
               </span>
-              <div className="flex items-center rounded border border-border-strong/40 overflow-hidden" role="group" aria-label="Editor view">
+              <div className="flex items-center rounded border border-border-strong/40 overflow-hidden ui2:border-line" role="group" aria-label="Editor view">
                 {(["write", "preview"] as const).map((mode) => (
                   <button
                     key={mode}
@@ -313,10 +314,10 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
       <div className="flex items-center justify-between">
         <h3 className="text-[14px] font-medium text-text-base">{heading}</h3>
         <div className="flex items-center gap-2">
-          <button onClick={() => setDialog({ type: "new-folder", parent: "" })} className={SECONDARY_BUTTON_CLASS}>
+          <button onClick={() => setDialog({ type: "new-folder", parent: "" })} className={`${SECONDARY_BUTTON_CLASS} ${UI2_BUTTON}`}>
             <FolderPlus size={12} /> New folder
           </button>
-          <button onClick={() => setDialog({ type: "new-page", folder: "" })} className={SECONDARY_BUTTON_CLASS}>
+          <button onClick={() => setDialog({ type: "new-page", folder: "" })} className={`${SECONDARY_BUTTON_CLASS} ${UI2_BUTTON}`}>
             <Plus size={12} /> New page
           </button>
         </div>
@@ -326,11 +327,11 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
       {error && !expanded && errorBanner}
 
       {pages.length === 0 ? (
-        <div className="px-4 py-6 bg-bg-input border border-border-strong/40 rounded-lg text-center">
+        <div className={`px-4 py-6 bg-bg-input border border-border-strong/40 rounded-lg text-center ${UI2_BOX}`}>
           <FileText size={18} className="mx-auto mb-2 text-text-muted" strokeWidth={1.5} />
           <p className="text-[13px] text-text-base mb-1">Write your first page</p>
           <p className="text-[12px] text-text-muted mb-3">Conventions, decisions, or anything an agent should know.</p>
-          <button onClick={() => setDialog({ type: "new-page", folder: "" })} className={`${PRIMARY_BUTTON_CLASS} mx-auto`}>
+          <button onClick={() => setDialog({ type: "new-page", folder: "" })} className={`${PRIMARY_BUTTON_CLASS} mx-auto ${UI2_PRIMARY_BUTTON}`}>
             <Plus size={12} /> New page
           </button>
         </div>
@@ -343,10 +344,10 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
           <div className="flex items-center justify-between">
             <h3 className="text-[14px] font-medium text-text-base">{heading}</h3>
             <div className="flex items-center gap-2">
-              <button onClick={() => setDialog({ type: "new-folder", parent: "" })} className={SECONDARY_BUTTON_CLASS}>
+              <button onClick={() => setDialog({ type: "new-folder", parent: "" })} className={`${SECONDARY_BUTTON_CLASS} ${UI2_BUTTON}`}>
                 <FolderPlus size={12} /> New folder
               </button>
-              <button onClick={() => setDialog({ type: "new-page", folder: "" })} className={SECONDARY_BUTTON_CLASS}>
+              <button onClick={() => setDialog({ type: "new-page", folder: "" })} className={`${SECONDARY_BUTTON_CLASS} ${UI2_BUTTON}`}>
                 <Plus size={12} /> New page
               </button>
             </div>

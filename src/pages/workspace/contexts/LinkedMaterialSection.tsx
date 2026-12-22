@@ -19,6 +19,7 @@ import {
   type ContextSource,
   type LinkedSource,
 } from "./types";
+import { UI2_BOX, UI2_BUTTON, UI2_TEXT_ACTION } from "../../../lib/ui2Classes";
 
 // How long a downloaded copy is reused before the next read downloads the
 // page again. Nothing is fetched in the background.
@@ -146,10 +147,10 @@ export function LinkedMaterialSection({ contextSlug, sources, saveSources }: Lin
       <h3 className="text-[14px] font-medium text-text-base">Linked material</h3>
       <p className="text-[12px] text-text-muted mt-0.5 mb-2">Agents read these where they are. Nothing is copied.</p>
 
-      {error && <p className="mb-2 text-[12px] text-danger">{error}</p>}
+      {error && <p className="mb-2 text-[12px] text-danger ui2:text-danger-text">{error}</p>}
 
       {linked.length > 0 && (
-        <ul className="border border-border-strong/40 rounded-lg bg-bg-input divide-y divide-border-strong/30 mb-2">
+        <ul className={`border border-border-strong/40 rounded-lg bg-bg-input divide-y divide-border-strong/30 mb-2 ${UI2_BOX} ui2:divide-line`}>
           {linked.map((source) => (
             <li key={source.id}>
               <div className="group flex items-center gap-3 px-3 py-2.5">
@@ -159,7 +160,7 @@ export function LinkedMaterialSection({ contextSlug, sources, saveSources }: Lin
                     <span className="text-[13px] text-text-base truncate">{source.display_name || source.id}</span>
                     {source.added_by_agent && (
                       <span
-                        className="flex-shrink-0 inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-1.5 py-px text-[10px] font-medium text-warning"
+                        className="flex-shrink-0 inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-1.5 py-px text-[10px] font-medium text-warning ui2:text-warning-text"
                         title={
                           source.kind === "url"
                             ? "An agent added this. Until you keep it, it can only reach public web addresses."
@@ -175,7 +176,7 @@ export function LinkedMaterialSection({ contextSlug, sources, saveSources }: Lin
                 {source.added_by_agent && (
                   <button
                     onClick={() => void keep(source)}
-                    className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors"
+                    className={`flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors ${UI2_TEXT_ACTION}`}
                     aria-label={`Keep ${source.display_name || source.id}`}
                   >
                     <Check size={12} /> Keep
@@ -183,7 +184,7 @@ export function LinkedMaterialSection({ contextSlug, sources, saveSources }: Lin
                 )}
                 <button
                   onClick={() => setPreviewId(previewId === source.id ? null : source.id)}
-                  className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors"
+                  className={`flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors ${UI2_TEXT_ACTION}`}
                   aria-expanded={previewId === source.id}
                 >
                   <Eye size={12} /> {previewId === source.id ? "Hide preview" : "Preview"}
@@ -206,13 +207,13 @@ export function LinkedMaterialSection({ contextSlug, sources, saveSources }: Lin
       )}
 
       <div className="flex flex-wrap gap-2">
-        <button onClick={() => void startLocal()} className={SECONDARY_BUTTON_CLASS}>
+        <button onClick={() => void startLocal()} className={`${SECONDARY_BUTTON_CLASS} ${UI2_BUTTON}`}>
           <FolderPlus size={12} /> Add a folder or file
         </button>
-        <button onClick={() => startNew("url")} className={SECONDARY_BUTTON_CLASS}>
+        <button onClick={() => startNew("url")} className={`${SECONDARY_BUTTON_CLASS} ${UI2_BUTTON}`}>
           <Link size={12} /> Add a web page
         </button>
-        <button onClick={() => startNew("cloud")} className={SECONDARY_BUTTON_CLASS}>
+        <button onClick={() => startNew("cloud")} className={`${SECONDARY_BUTTON_CLASS} ${UI2_BUTTON}`}>
           <Cloud size={12} /> Add from Automatic cloud
         </button>
       </div>

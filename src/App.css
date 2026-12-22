@@ -4,6 +4,9 @@
    `:where` adds no specificity, so a base `hover:` class still beats a plain
    `ui2:` one. Pair it with `ui2:hover:`. */
 @custom-variant ui2 (&:where([data-ui="2"], [data-ui="2"] *));
+/* `ui2-panel:` is `ui2:` only inside an element marked `data-ui2-panel`. Shared
+   pieces use it when they also show on screens that still have the old look. */
+@custom-variant ui2-panel (&:where([data-ui="2"] [data-ui2-panel] *));
 
 /* Font stacks. Settings > Appearance overrides both on the root element
    (src/lib/typography.ts). Keep these in step with the default entries there. */
@@ -577,6 +580,7 @@
   --text-placeholder: #5f7066; /* 5.1:1 on white bg-input */
 
   --warning-text: #7a4a05;
+  --success-text: #14733a;
   --success: #15803d;
   --success-light: #22c55e;
   --success-active: #166534;

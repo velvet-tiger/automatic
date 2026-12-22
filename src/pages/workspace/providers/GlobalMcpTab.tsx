@@ -6,6 +6,7 @@ import { AlertCircle, CheckCircle2, RefreshCw, Server, XCircle } from "lucide-re
 
 import { McpSelector } from "../../../components/McpSelector";
 import type { AgentWithProjects } from "../Providers";
+import { UI2_BOX, UI2_HEADING, UI2_ROW_BUTTON } from "../../../lib/ui2Classes";
 
 // ── Types mirroring the Rust command shapes ──────────────────────────────────
 
@@ -111,10 +112,10 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
       `${agent.label} does not expose a user-level MCP config file that Automatic can write. Assign MCP servers per project in Workspace.`;
     return (
       <section className="max-w-2xl">
-        <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 flex items-center gap-1.5">
+        <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 flex items-center gap-1.5 ${UI2_HEADING}`}>
           <Server size={12} className="text-text-muted" /> Global MCP
         </label>
-        <div className="flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-border-strong">
+        <div className={`flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-border-strong ${UI2_BOX}`}>
           <AlertCircle size={14} className="text-text-muted flex-shrink-0 mt-0.5" />
           <p className="text-[12px] text-text-muted leading-relaxed">{note}</p>
         </div>
@@ -202,13 +203,13 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
   return (
     <section className="max-w-2xl space-y-6">
       <div>
-        <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 flex items-center gap-1.5">
+        <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 flex items-center gap-1.5 ${UI2_HEADING}`}>
           <Server size={12} className="text-text-muted" /> Global MCP Target
         </label>
-        <div className="rounded-lg border border-border-strong/40 bg-bg-input overflow-hidden">
+        <div className={`rounded-lg border border-border-strong/40 bg-bg-input overflow-hidden ${UI2_BOX}`}>
           <div className="flex items-center justify-between gap-3 px-3 py-2.5">
             <div className="min-w-0">
-              <div className="text-[11px] text-text-muted uppercase tracking-wider">
+              <div className={`text-[11px] text-text-muted uppercase tracking-wider ${UI2_HEADING}`}>
                 {status?.target_exists ? "File" : "File (will be created)"}
               </div>
               <div className="text-[12px] font-mono text-text-base truncate mt-0.5">
@@ -217,25 +218,25 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
             </div>
             <div className="flex items-center gap-2 flex-shrink-0">
               {status?.in_sync ? (
-                <span className="flex items-center gap-1 text-[11px] text-success">
+                <span className="flex items-center gap-1 text-[11px] text-success ui2:text-success-text">
                   <CheckCircle2 size={12} /> In sync
                 </span>
               ) : (
-                <span className="flex items-center gap-1 text-[11px] text-warning">
+                <span className="flex items-center gap-1 text-[11px] text-warning ui2:text-warning-text">
                   <AlertCircle size={12} /> Out of sync
                 </span>
               )}
               <button
                 onClick={onReapply}
                 disabled={busy}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-md border border-border-strong/40 text-[11px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-colors disabled:opacity-50"
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-md border border-border-strong/40 text-[11px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-colors disabled:opacity-50 ${UI2_ROW_BUTTON}`}
               >
                 <RefreshCw size={11} className={busy ? "animate-spin" : ""} /> Re-apply
               </button>
             </div>
           </div>
           {status?.reload_note && (
-            <div className="border-t border-border-strong/30 px-3 py-2 text-[11px] text-text-muted leading-relaxed">
+            <div className="border-t border-border-strong/30 px-3 py-2 text-[11px] text-text-muted leading-relaxed ui2:border-line">
               {status.reload_note}
             </div>
           )}
@@ -279,12 +280,12 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
 
       {ineligible.length > 0 && (
         <div className="text-[11px] text-text-muted leading-relaxed">
-          <div className="uppercase tracking-wider mb-1">Not available at global scope</div>
+          <div className={`uppercase tracking-wider mb-1 ${UI2_HEADING}`}>Not available at global scope</div>
           <ul className="space-y-0.5">
             {ineligible.map((s) => (
               <li key={s.name} className="font-mono">
                 • {s.name}
-                <span className="ml-2 not-italic text-text-muted/70">— {s.reason}</span>
+                <span className="ml-2 not-italic text-text-muted/70 ui2:text-text-subtle">— {s.reason}</span>
               </li>
             ))}
           </ul>
@@ -294,7 +295,7 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
       {error && (
         <div className="flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-danger/40">
           <XCircle size={14} className="text-danger flex-shrink-0 mt-0.5" />
-          <p className="text-[12px] text-danger leading-relaxed">{error}</p>
+          <p className="text-[12px] text-danger leading-relaxed ui2:text-danger-text">{error}</p>
         </div>
       )}
 

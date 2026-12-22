@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen } from "lucide-react";
+import { UI2_QUIET_BUTTON } from "../lib/ui2Classes";
 
 /** Library item kinds the backend `reveal_library_item` command accepts. */
 export type RevealableKind = "skill" | "subagent" | "command";
@@ -41,7 +42,7 @@ export function ShowOnDiskButton({ kind, name, onError }: ShowOnDiskButtonProps)
     <button
       type="button"
       onClick={() => void reveal()}
-      className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
+      className={`flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors ${UI2_QUIET_BUTTON}`}
       title={`${label}: open the file manager at this item`}
     >
       <FolderOpen size={12} /> {label}

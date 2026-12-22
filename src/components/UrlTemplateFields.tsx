@@ -66,7 +66,7 @@ export function UrlTemplateFields({
         {"url" in filled ? filled.url : template}
       </p>
       {"problem" in filled && (anyTyped || showMissing) && (
-        <p className="text-[11px] text-danger">{filled.problem}</p>
+        <p className="text-[11px] text-danger ui2:text-danger-text">{filled.problem}</p>
       )}
     </div>
   );

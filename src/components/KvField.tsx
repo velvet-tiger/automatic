@@ -16,22 +16,23 @@
 
 import { Eye, EyeOff, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { UI2_BUTTON, UI2_FIELD } from "../lib/ui2Classes";
 
 // ── CSS class helpers ──────────────────────────────────────────────────────
 
 export const inputClass =
-  "w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none font-mono transition-colors";
+  `w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none font-mono transition-colors ${UI2_FIELD}`;
 
 export const smallInputClass =
-  "flex-1 bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-1.5 text-[13px] text-text-base placeholder-text-muted/40 outline-none font-mono transition-colors";
+  `flex-1 bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-1.5 text-[13px] text-text-base placeholder-text-muted/40 outline-none font-mono transition-colors ${UI2_FIELD}`;
 
 // Dropdowns show names and labels, so they keep the app font. The input classes
 // above use font-mono for keys, commands and values (VEL-476, VEL-455).
 export const smallSelectClass =
-  "flex-1 bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-1.5 text-[13px] text-text-base outline-none transition-colors";
+  `flex-1 bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-1.5 text-[13px] text-text-base outline-none transition-colors ${UI2_FIELD}`;
 
 export const addBtnClass =
-  "px-3 py-1.5 bg-bg-sidebar hover:bg-surface text-text-base text-[12px] font-medium rounded border border-surface-hover transition-colors disabled:opacity-30 disabled:cursor-not-allowed";
+  `px-3 py-1.5 bg-bg-sidebar hover:bg-surface text-text-base text-[12px] font-medium rounded border border-surface-hover transition-colors disabled:opacity-30 disabled:cursor-not-allowed ${UI2_BUTTON}`;
 
 // ── KvEditor ───────────────────────────────────────────────────────────────
 
@@ -99,10 +100,10 @@ export function KvEditor({
   const rowClass = "flex items-center gap-2";
 
   const keyInputClass =
-    "w-36 flex-shrink-0 bg-bg-input border border-border-strong/40 rounded-md px-3 py-1.5 text-[13px] font-mono outline-none transition-colors";
+    `w-36 flex-shrink-0 bg-bg-input border border-border-strong/40 rounded-md px-3 py-1.5 text-[13px] font-mono outline-none transition-colors ${UI2_FIELD}`;
 
   const valInputClass =
-    "flex-1 min-w-0 bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-1.5 text-[13px] text-text-base placeholder-text-muted/40 outline-none font-mono transition-colors";
+    `flex-1 min-w-0 bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-1.5 text-[13px] text-text-base placeholder-text-muted/40 outline-none font-mono transition-colors ${UI2_FIELD}`;
 
   const iconBtnClass =
     "flex-shrink-0 p-1.5 text-text-muted hover:text-text-base transition-colors rounded";
@@ -142,7 +143,7 @@ export function KvEditor({
               type="text"
               value={key}
               readOnly
-              className={`${keyInputClass} ${colorKey ? "text-brand" : "text-text-base"} opacity-70 cursor-default`}
+              className={`${keyInputClass} ${colorKey ? "text-brand ui2:text-text-base" : "text-text-base"} opacity-70 ui2:opacity-100 cursor-default`}
               tabIndex={-1}
             />
             <input

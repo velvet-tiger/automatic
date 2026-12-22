@@ -37,6 +37,7 @@ import { TokenPill } from "../../components/TokenPill";
 import SkillImportDialog from "../../components/SkillImportDialog";
 import { AssetTable } from "../../components/AssetTable";
 import { AssetDrawer } from "../../components/AssetDrawer";
+import { ChoiceSelect } from "../../components/ChoiceSelect";
 import { DrawerSidePanes } from "../../components/DrawerSidePanes";
 import { BuiltInBadge, ReadOnlyBadge, LockCell } from "../../components/ProtectionBadge";
 import { useBulkSelection } from "../../lib/useBulkSelection";
@@ -64,12 +65,18 @@ import { ShowOnDiskButton } from "../../components/ShowOnDiskButton";
 import { buildFrontmatter, parseFrontmatter } from "../../lib/frontmatter";
 import {
   UI2_BUTTON,
+  UI2_DRAWER_HEADER,
+  UI2_DRAWER_TITLE,
+  UI2_FIELD,
+  UI2_HEADING,
   UI2_NEW_MARK,
   UI2_PAGE_TITLE,
   UI2_PLAIN_PILL,
   UI2_PRIMARY_BUTTON,
   UI2_QUIET,
+  UI2_QUIET_BUTTON,
   UI2_ROW,
+  UI2_ROW_BUTTON,
   UI2_ROW_OFF,
   UI2_ROW_ON,
   UI2_SEARCH,
@@ -170,11 +177,11 @@ function SkillUpdateBadge({ status }: { status: SkillUpdateStatus }) {
 
   if (status.status === "up_to_date") {
     return (
-      <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-muted">
+      <div className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-muted ${UI2_PLAIN_PILL}`}>
         <Check size={11} className="text-emerald-500" />
         <span>Up to date with source</span>
         {installedAt && (
-          <span className="text-text-muted/70">· installed {installedAt}</span>
+          <span className="text-text-muted/70 ui2:text-text-subtle">· installed {installedAt}</span>
         )}
       </div>
     );
@@ -182,7 +189,7 @@ function SkillUpdateBadge({ status }: { status: SkillUpdateStatus }) {
 
   if (status.status === "update_available") {
     return (
-      <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-warning/10 border border-warning/30 text-warning">
+      <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-warning/10 border border-warning/30 text-warning ui2:text-warning-text">
         <Download size={11} />
         <span>Update available{versionPair ? ` (${versionPair})` : ""}</span>
       </div>
@@ -191,7 +198,7 @@ function SkillUpdateBadge({ status }: { status: SkillUpdateStatus }) {
 
   if (status.status === "local_modified") {
     return (
-      <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-muted">
+      <div className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-muted ${UI2_PLAIN_PILL}`}>
         <Edit2 size={11} />
         <span>Locally modified — diverged from source</span>
       </div>
@@ -351,7 +358,7 @@ function SkillPreview({ content, source, sources, resources, license, onUpdated 
           {source && (
             <div className="mt-2 flex flex-wrap items-center gap-2">
               {canCheckUpdate && updateStatus === "loading" && (
-                <span className="text-[11px] text-text-muted/70">Checking for updates…</span>
+                <span className="text-[11px] text-text-muted/70 ui2:text-text-subtle">Checking for updates…</span>
               )}
               {canCheckUpdate && updateStatus && updateStatus !== "loading" && (
                 <SkillUpdateBadge status={updateStatus} />
@@ -366,7 +373,7 @@ function SkillPreview({ content, source, sources, resources, license, onUpdated 
                     ? "This skill has no remote source to update from."
                     : "Re-fetch this skill from its source. Safe to run even when up to date."
                 }
-                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-base hover:bg-bg-input/60 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-base hover:bg-bg-input/60 disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${UI2_ROW_BUTTON}`}
               >
                 <Download size={11} className={updating ? "animate-pulse" : ""} />
                 {updating ? "Updating…" : "Update now"}
@@ -375,7 +382,7 @@ function SkillPreview({ content, source, sources, resources, license, onUpdated 
           )}
 
           {updateError && (
-            <p className="mt-1.5 text-[11px] text-red-400 whitespace-pre-wrap">
+            <p className="mt-1.5 text-[11px] text-red-400 whitespace-pre-wrap ui2:text-danger-text">
               Update failed: {updateError}
             </p>
           )}
@@ -392,8 +399,8 @@ function SkillPreview({ content, source, sources, resources, license, onUpdated 
         {/* License badge */}
         {displayLicense && (
           <div className="mb-4">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-muted">
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor" className="shrink-0 text-text-muted/70">
+            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-muted ${UI2_PLAIN_PILL}`}>
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor" className="shrink-0 text-text-muted/70 ui2:text-text-subtle">
                 <path d="M8.75.75V2h.985c.304 0 .603.08.867.231l1.29.736c.038.022.08.033.124.033h2.234a.75.75 0 0 1 0 1.5h-.427l2.111 4.692a.75.75 0 0 1-.154.838l-.53-.53.529.531-.001.002-.002.002-.006.006-.006.005-.01.01-.045.04c-.21.176-.441.327-.686.45C14.556 10.78 13.88 11 13 11a4.498 4.498 0 0 1-2.023-.454 3.544 3.544 0 0 1-.686-.45l-.045-.04-.016-.015-.006-.006-.004-.004v-.001a.75.75 0 0 1-.154-.838L12.178 4.5h-.162c-.305 0-.604-.079-.868-.231l-1.29-.736a.245.245 0 0 0-.124-.033H8.75V13h2.5a.75.75 0 0 1 0 1.5h-6.5a.75.75 0 0 1 0-1.5h2.5V3.5h-.984a.245.245 0 0 0-.124.033l-1.29.736c-.264.152-.563.231-.868.231h-.162l2.112 4.692a.75.75 0 0 1-.154.838l-.53-.53.529.531-.001.002-.002.002-.006.006-.016.015-.045.04c-.21.176-.441.327-.686.45C4.556 10.78 3.88 11 3 11a4.498 4.498 0 0 1-2.023-.454 3.544 3.544 0 0 1-.686-.45l-.045-.04-.016-.015-.006-.006-.004-.004v-.001a.75.75 0 0 1-.154-.838L2.178 4.5H1.75a.75.75 0 0 1 0-1.5h2.234a.249.249 0 0 0 .125-.033l1.29-.736c.263-.152.562-.231.866-.231H7.25V.75a.75.75 0 0 1 1.5 0Z"/>
               </svg>
               {displayLicense}
@@ -403,9 +410,9 @@ function SkillPreview({ content, source, sources, resources, license, onUpdated 
 
         {/* Companion resources */}
         {hasResources && (
-          <div className="mb-5 rounded-lg border border-border-strong/40 overflow-hidden">
-            <div className="px-3 py-2 bg-bg-sidebar/40 border-b border-border-strong/40">
-              <p className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+          <div className="mb-5 rounded-lg border border-border-strong/40 overflow-hidden ui2:border-line">
+            <div className="px-3 py-2 bg-bg-sidebar/40 border-b border-border-strong/40 ui2:border-line">
+              <p className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
                 Additional Resources
               </p>
             </div>
@@ -418,7 +425,7 @@ function SkillPreview({ content, source, sources, resources, license, onUpdated 
                   <div key={dir.name}>
                     <button
                       onClick={() => toggleDir(dir.name)}
-                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-bg-sidebar/60 transition-colors text-left"
+                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-bg-sidebar/60 transition-colors text-left ui2:hover:bg-hovered"
                     >
                       {/* Chevron */}
                       <svg
@@ -436,7 +443,7 @@ function SkillPreview({ content, source, sources, resources, license, onUpdated 
                     </button>
 
                     {isOpen && (
-                      <div className="bg-bg-input/40 border-t border-border-strong/50">
+                      <div className="bg-bg-input/40 border-t border-border-strong/50 ui2:border-line">
                         {dir.files.map(f => (
                           <div key={f.path} className="flex items-center gap-2 pl-9 pr-3 py-1.5">
                             <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor" className="shrink-0 text-text-muted">
@@ -464,7 +471,7 @@ function SkillPreview({ content, source, sources, resources, license, onUpdated 
           </div>
         )}
 
-        <div className="border-b border-border-strong/40 mb-0" />
+        <div className="border-b border-border-strong/40 mb-0 ui2:border-line" />
       </div>
 
       <MarkdownPreview content={body} />
@@ -556,14 +563,14 @@ function CollectionTagBar({ skill, collection, collections, onChanged }: Collect
   const collectionNames = collections.map(c => c.name);
 
   return (
-    <div className="h-9 px-5 border-b border-border-strong/40 flex items-center gap-2 shrink-0 bg-bg-input/30">
+    <div className="h-9 px-5 border-b border-border-strong/40 flex items-center gap-2 shrink-0 bg-bg-input/30 ui2:border-line ui2:bg-transparent ui2:px-6">
       <Tag size={11} className="text-text-muted shrink-0" />
-      <span className="text-[10px] font-semibold text-text-muted tracking-wider uppercase shrink-0">
+      <span className={`text-[10px] font-semibold text-text-muted tracking-wider uppercase shrink-0 ${UI2_HEADING}`}>
         Collection
       </span>
 
       {collection ? (
-        <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-icon-file-template/10 border border-icon-file-template/20 text-[11px] font-medium text-icon-file-template">
+        <span className={`flex items-center gap-1 px-2 py-0.5 rounded-full bg-icon-file-template/10 border border-icon-file-template/20 text-[11px] font-medium text-icon-file-template ${UI2_PLAIN_PILL}`}>
           {collection}
           <button
             onClick={handleRemove}
@@ -590,7 +597,7 @@ function CollectionTagBar({ skill, collection, collections, onChanged }: Collect
               else { setIsAdding(false); setInputValue(""); }
             }}
             placeholder="Collection name…"
-            className="w-40 px-2 py-0.5 rounded bg-bg-sidebar border border-border-strong/40 focus:border-brand outline-none text-[11px] text-text-base placeholder-text-muted/60"
+            className={`w-40 px-2 py-0.5 rounded bg-bg-sidebar border border-border-strong/40 focus:border-brand outline-none text-[11px] text-text-base placeholder-text-muted/60 ${UI2_FIELD}`}
           />
           <datalist id="collection-suggestions">
             {collectionNames.map(name => (
@@ -601,7 +608,7 @@ function CollectionTagBar({ skill, collection, collections, onChanged }: Collect
       ) : (
         <button
           onClick={() => setIsAdding(true)}
-          className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] text-text-muted hover:text-text-base hover:bg-bg-sidebar border border-dashed border-border-strong/40 transition-colors"
+          className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] text-text-muted hover:text-text-base hover:bg-bg-sidebar border border-dashed border-border-strong/40 transition-colors ${UI2_ROW_BUTTON}`}
         >
           <Plus size={10} />
           Add to collection
@@ -1198,21 +1205,19 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
 
             {collections.length > 0 && (
               <div className="relative">
-                <Tag size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
-                <select
+                <Tag size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none ui2:hidden" />
+                <ChoiceSelect
                   value={collectionFilter ?? ""}
-                  onChange={e => setCollectionFilter(e.target.value || null)}
-                  aria-label="Filter by collection"
-                  className={`h-7 min-w-[170px] appearance-none rounded-md border border-border-strong/50 bg-bg-input pl-7 pr-7 text-[12px] text-text-base focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors ${UI2_SEARCH}`}
-                >
-                  <option value="">All collections</option>
-                  {collections.map(c => (
-                    <option key={c.name} value={c.name}>
-                      {c.name} ({c.skills.length})
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown size={11} className="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
+                  onChange={(next) => setCollectionFilter(next || null)}
+                  label="Filter by collection"
+                  options={[
+                    { value: "", label: "All collections" },
+                    ...collections.map((c) => ({ value: c.name, label: `${c.name} (${c.skills.length})` })),
+                  ]}
+                  className="min-w-[170px]"
+                  selectClassName="h-7 min-w-[170px] appearance-none rounded-md border border-border-strong/50 bg-bg-input pl-7 pr-7 text-[12px] text-text-base focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors"
+                  adornment={<ChevronDown size={11} className="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />}
+                />
               </div>
             )}
 
@@ -1358,10 +1363,10 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
           <div className="flex-1 flex flex-col h-full min-h-0">
 
             {/* Header */}
-            <div className="h-11 pl-5 pr-10 border-b border-border-strong/40 flex items-center justify-between shrink-0">
+            <div className={`h-11 pl-5 pr-10 border-b border-border-strong/40 flex items-center justify-between shrink-0 ${UI2_DRAWER_HEADER}`}>
               <div className="flex items-center gap-2 min-w-0">
-                <Plus size={13} className={`${ICONS.skill.iconColor} shrink-0`} />
-                <span className="text-[14px] font-medium text-text-base">New Skill</span>
+                <Plus size={13} className={`${ICONS.skill.iconColor} shrink-0 ui2:hidden`} />
+                <span className={`text-[14px] font-medium text-text-base ${UI2_DRAWER_TITLE}`}>New Skill</span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
@@ -1374,13 +1379,13 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                     setNewSkillDescription("");
                     setFieldErrors({ name: null, description: null });
                   }}
-                  className="px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
+                  className={`px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors ${UI2_QUIET_BUTTON}`}
                 >
                   Cancel
                 </button>
                 <button
                   onClick={handleSave}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors"
+                  className={`flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors ${UI2_PRIMARY_BUTTON}`}
                 >
                   <Check size={12} /> Create Skill
                 </button>
@@ -1388,15 +1393,15 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
             </div>
 
             {/* Frontmatter fields */}
-            <div className="px-6 pt-5 pb-4 border-b border-border-strong/40 shrink-0 space-y-4">
+            <div className="px-6 pt-5 pb-4 border-b border-border-strong/40 shrink-0 space-y-4 ui2:border-line">
 
               {/* name */}
               <div>
                 <div className="flex items-baseline justify-between mb-1.5">
-                  <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                    Name <span className="text-red-400 ml-0.5">*</span>
+                  <label className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
+                    Name <span className="text-red-400 ml-0.5 ui2:text-danger-text">*</span>
                   </label>
-                  <span className={`text-[11px] tabular-nums ${newSkillName.length > 58 ? (newSkillName.length > 64 ? "text-red-400" : "text-warning") : "text-text-muted"}`}>
+                  <span className={`text-[11px] tabular-nums ${newSkillName.length > 58 ? (newSkillName.length > 64 ? "text-red-400 ui2:text-danger-text" : "text-warning ui2:text-warning-text") : "text-text-muted"}`}>
                     {newSkillName.length}/64
                   </span>
                 </div>
@@ -1412,13 +1417,13 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                   }}
                   autoFocus
                   maxLength={64}
-                  className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border outline-none text-[13px] text-text-base placeholder-text-muted/40 font-mono transition-colors ${
-                    fieldErrors.name ? "border-red-500/60 focus:border-red-500" : "border-border-strong/40 hover:border-border-strong focus:border-brand"
+                  className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border outline-none ui2:rounded-lg ui2:bg-transparent text-[13px] text-text-base placeholder-text-muted/40 font-mono transition-colors ${
+                    fieldErrors.name ? "border-red-500/60 focus:border-red-500" : "border-border-strong/40 hover:border-border-strong focus:border-brand ui2:border-line"
                   }`}
                   spellCheck={false}
                 />
                 {fieldErrors.name ? (
-                  <p className="mt-1.5 text-[11px] text-red-400">{fieldErrors.name}</p>
+                  <p className="mt-1.5 text-[11px] text-red-400 ui2:text-danger-text">{fieldErrors.name}</p>
                 ) : (
                   <p className="mt-1.5 text-[11px] text-text-muted">
                     Lowercase letters, digits, and hyphens only. Becomes the directory name in Automatic's managed library at <code className="font-mono">~/.automatic/library/skills/</code>.
@@ -1429,10 +1434,10 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
               {/* description */}
               <div>
                 <div className="flex items-baseline justify-between mb-1.5">
-                  <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                    Description <span className="text-red-400 ml-0.5">*</span>
+                  <label className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
+                    Description <span className="text-red-400 ml-0.5 ui2:text-danger-text">*</span>
                   </label>
-                  <span className={`text-[11px] tabular-nums ${newSkillDescription.length > 900 ? (newSkillDescription.length > 1024 ? "text-red-400" : "text-warning") : "text-text-muted"}`}>
+                  <span className={`text-[11px] tabular-nums ${newSkillDescription.length > 900 ? (newSkillDescription.length > 1024 ? "text-red-400 ui2:text-danger-text" : "text-warning ui2:text-warning-text") : "text-text-muted"}`}>
                     {newSkillDescription.length}/1024
                   </span>
                 </div>
@@ -1445,13 +1450,13 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                   }}
                   rows={3}
                   maxLength={1024}
-                  className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border outline-none text-[13px] text-text-base placeholder-text-muted/40 resize-none transition-colors leading-relaxed ${
-                    fieldErrors.description ? "border-red-500/60 focus:border-red-500" : "border-border-strong/40 hover:border-border-strong focus:border-brand"
+                  className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border outline-none ui2:rounded-lg ui2:bg-transparent text-[13px] text-text-base placeholder-text-muted/40 resize-none transition-colors leading-relaxed ${
+                    fieldErrors.description ? "border-red-500/60 focus:border-red-500" : "border-border-strong/40 hover:border-border-strong focus:border-brand ui2:border-line"
                   }`}
                   spellCheck={false}
                 />
                 {fieldErrors.description && (
-                  <p className="mt-1 text-[11px] text-red-400">{fieldErrors.description}</p>
+                  <p className="mt-1 text-[11px] text-red-400 ui2:text-danger-text">{fieldErrors.description}</p>
                 )}
               </div>
             </div>
@@ -1459,7 +1464,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
             {/* Body editor */}
             <div className="flex-1 min-h-0 flex flex-col">
               <div className="px-6 pt-3 pb-2 shrink-0">
-                <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                <label className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
                   Body
                 </label>
               </div>
@@ -1476,11 +1481,11 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
           <div className="flex-1 flex flex-col h-full min-h-0">
 
             {/* Header */}
-            <div className="h-11 pl-5 pr-10 border-b border-border-strong/40 flex items-center justify-between shrink-0">
+            <div className={`h-11 pl-5 pr-10 border-b border-border-strong/40 flex items-center justify-between shrink-0 ${UI2_DRAWER_HEADER}`}>
               <div className="flex items-center gap-2.5 min-w-0">
-                <FileText size={13} className={`${ICONS.skill.iconColor} shrink-0`} />
+                <FileText size={13} className={`${ICONS.skill.iconColor} shrink-0 ui2:hidden`} />
                 <>
-                  <h3 className="text-[14px] font-medium text-text-base truncate">{selectedSkill}</h3>
+                  <h3 className={`text-[14px] font-medium text-text-base truncate ${UI2_DRAWER_TITLE}`}>{selectedSkill}</h3>
                   {selectedEntry?.source && (
                     <>
                       <span className="text-surface">/</span>
@@ -1505,7 +1510,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 {selectedSkill === "automatic" && <BuiltInBadge />}
                 {/* External badge — skill lives outside the managed library */}
                 {selectedEntry && selectedEntry.sources.length > 0 && !selectedEntry.sources.includes("library") && !isEditing && (
-                  <span className="flex items-center gap-1 px-2 py-1 rounded text-[11px] text-warning bg-warning/10 border border-warning/20" title="This skill lives in ~/.agents/skills or a similar external location. Import it to Automatic's library to sync it into projects.">
+                  <span className="flex items-center gap-1 px-2 py-1 rounded text-[11px] text-warning bg-warning/10 border border-warning/20 ui2:text-warning-text" title="This skill lives in ~/.agents/skills or a similar external location. Import it to Automatic's library to sync it into projects.">
                     <span>External</span>
                   </span>
                 )}
@@ -1517,7 +1522,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 {!isEditing && selectedEntry && selectedEntry.sources.length > 0 && !selectedEntry.sources.includes("library") && (
                   <button
                     onClick={() => handleImportToLibrary(selectedSkill!)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors"
+                    className={`flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors ${UI2_PRIMARY_BUTTON} ui2:order-last`}
                     title="Copy this skill into Automatic's managed library so it can be synced to projects"
                   >
                     <Download size={12} /> Import to library
@@ -1529,7 +1534,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 {!isEditing && (
                   <button
                     onClick={() => handleDuplicate(selectedSkill!)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
+                    className={`flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors ${UI2_QUIET_BUTTON}`}
                     title="Duplicate as a local, editable copy"
                   >
                     <Copy size={12} /> Duplicate
@@ -1538,7 +1543,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 {!isEditing && !selectedEntry?.source && (
                   <button
                     onClick={() => setIsEditing(true)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
+                    className={`flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors ${UI2_BUTTON} ui2:border ui2:text-text-base`}
                   >
                     <Edit2 size={12} /> Edit
                   </button>
@@ -1547,13 +1552,13 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                   <>
                     <button
                       onClick={() => { setIsEditing(false); loadSkillContent(selectedSkill!); }}
-                      className="px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
+                      className={`px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors ${UI2_QUIET_BUTTON}`}
                     >
                       Cancel
                     </button>
                     <button
                       onClick={handleSave}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors"
+                      className={`flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors ${UI2_PRIMARY_BUTTON}`}
                     >
                       <Check size={12} /> Save
                     </button>
@@ -1579,7 +1584,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 onRescan={() => loadSkillContent(selectedSkill)}
                 scopeNote="Covers SKILL.md only. Companion files are checked when the skill is imported, and an import with blocked content is refused."
                 emptyLabel="No recorded scan yet"
-                paddingClass="px-5"
+                paddingClass="px-5 ui2:px-6"
               />
             )}
 
@@ -1588,15 +1593,15 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
               {isEditing ? (
                 <>
                   {/* Frontmatter fields */}
-                  <div className="px-6 pt-5 pb-4 border-b border-border-strong/40 shrink-0 space-y-4">
+                  <div className="px-6 pt-5 pb-4 border-b border-border-strong/40 shrink-0 space-y-4 ui2:border-line">
 
                     {/* name */}
                     <div>
                       <div className="flex items-baseline justify-between mb-1.5">
-                        <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                          Name <span className="text-red-400 ml-0.5">*</span>
+                        <label className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
+                          Name <span className="text-red-400 ml-0.5 ui2:text-danger-text">*</span>
                         </label>
-                        <span className={`text-[11px] tabular-nums ${editName.length > 58 ? (editName.length > 64 ? "text-red-400" : "text-warning") : "text-text-muted"}`}>
+                        <span className={`text-[11px] tabular-nums ${editName.length > 58 ? (editName.length > 64 ? "text-red-400 ui2:text-danger-text" : "text-warning ui2:text-warning-text") : "text-text-muted"}`}>
                           {editName.length}/64
                         </span>
                       </div>
@@ -1610,23 +1615,23 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                           setFieldErrors(prev => ({ ...prev, name: validateSkillName(raw) }));
                         }}
                         maxLength={64}
-                        className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border outline-none text-[13px] text-text-base placeholder-text-muted/40 font-mono transition-colors ${
-                          fieldErrors.name ? "border-red-500/60 focus:border-red-500" : "border-border-strong/40 hover:border-border-strong focus:border-brand"
+                        className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border outline-none ui2:rounded-lg ui2:bg-transparent text-[13px] text-text-base placeholder-text-muted/40 font-mono transition-colors ${
+                          fieldErrors.name ? "border-red-500/60 focus:border-red-500" : "border-border-strong/40 hover:border-border-strong focus:border-brand ui2:border-line"
                         }`}
                         spellCheck={false}
                       />
                       {fieldErrors.name && (
-                        <p className="mt-1.5 text-[11px] text-red-400">{fieldErrors.name}</p>
+                        <p className="mt-1.5 text-[11px] text-red-400 ui2:text-danger-text">{fieldErrors.name}</p>
                       )}
                     </div>
 
                     {/* description */}
                     <div>
                       <div className="flex items-baseline justify-between mb-1.5">
-                        <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                          Description <span className="text-red-400 ml-0.5">*</span>
+                        <label className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
+                          Description <span className="text-red-400 ml-0.5 ui2:text-danger-text">*</span>
                         </label>
-                        <span className={`text-[11px] tabular-nums ${editDescription.length > 900 ? (editDescription.length > 1024 ? "text-red-400" : "text-warning") : "text-text-muted"}`}>
+                        <span className={`text-[11px] tabular-nums ${editDescription.length > 900 ? (editDescription.length > 1024 ? "text-red-400 ui2:text-danger-text" : "text-warning ui2:text-warning-text") : "text-text-muted"}`}>
                           {editDescription.length}/1024
                         </span>
                       </div>
@@ -1639,13 +1644,13 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                         }}
                         rows={3}
                         maxLength={1024}
-                        className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border outline-none text-[13px] text-text-base placeholder-text-muted/40 resize-none transition-colors leading-relaxed ${
-                          fieldErrors.description ? "border-red-500/60 focus:border-red-500" : "border-border-strong/40 hover:border-border-strong focus:border-brand"
+                        className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border outline-none ui2:rounded-lg ui2:bg-transparent text-[13px] text-text-base placeholder-text-muted/40 resize-none transition-colors leading-relaxed ${
+                          fieldErrors.description ? "border-red-500/60 focus:border-red-500" : "border-border-strong/40 hover:border-border-strong focus:border-brand ui2:border-line"
                         }`}
                         spellCheck={false}
                       />
                       {fieldErrors.description && (
-                        <p className="mt-1 text-[11px] text-red-400">{fieldErrors.description}</p>
+                        <p className="mt-1 text-[11px] text-red-400 ui2:text-danger-text">{fieldErrors.description}</p>
                       )}
                     </div>
                   </div>
@@ -1653,7 +1658,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                   {/* Body textarea */}
                   <div className="flex-1 min-h-0 flex flex-col">
                     <div className="px-6 pt-3 pb-2 shrink-0">
-                      <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                      <label className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
                         Body
                       </label>
                     </div>
@@ -1670,25 +1675,25 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                   panes={
                     skillUsedBy && (skillUsedBy.projects.length > 0 || skillUsedBy.templates.length > 0) ? (
                       <div>
-                        <div className="px-3 py-2.5 border-b border-border-strong/40 shrink-0">
-                          <p className="text-[10px] font-semibold text-text-muted tracking-wider uppercase">Used By</p>
+                        <div className="px-3 py-2.5 border-b border-border-strong/40 shrink-0 ui2:border-line">
+                          <p className={`text-[10px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>Used By</p>
                         </div>
 
                         <div className="py-1">
                           {/* Projects section */}
                           {skillUsedBy.projects.length > 0 && (
                             <div>
-                              <p className="px-3 pt-2 pb-1 text-[10px] font-semibold text-text-muted/70 tracking-wider uppercase">
+                              <p className={`px-3 pt-2 pb-1 text-[10px] font-semibold text-text-muted/70 tracking-wider uppercase ${UI2_HEADING} ui2:text-text-subtle`}>
                                 Projects
                               </p>
                               {skillUsedBy.projects.map(({ key, label }) => (
                                 <button
                                   key={`project-${key}`}
                                   onClick={() => onNavigateToProject?.(key)}
-                                  className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-bg-sidebar/60 transition-colors group"
+                                  className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-bg-sidebar/60 transition-colors group ui2:hover:bg-hovered"
                                   title={`Open project: ${projectLabelText(label)}`}
                                 >
-                                  <FolderOpen size={12} className="shrink-0 text-brand" />
+                                  <FolderOpen size={12} className="shrink-0 text-brand ui2:text-text-subtle" />
                                   <ProjectNameLabel
                                     label={label}
                                     className="flex-1 text-[12px] text-text-base truncate group-hover:text-brand transition-colors"
@@ -1701,17 +1706,17 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                           {/* Templates section */}
                           {skillUsedBy.templates.length > 0 && (
                             <div className={skillUsedBy.projects.length > 0 ? "mt-1" : ""}>
-                              <p className="px-3 pt-2 pb-1 text-[10px] font-semibold text-text-muted/70 tracking-wider uppercase">
+                              <p className={`px-3 pt-2 pb-1 text-[10px] font-semibold text-text-muted/70 tracking-wider uppercase ${UI2_HEADING} ui2:text-text-subtle`}>
                                 Templates
                               </p>
                               {skillUsedBy.templates.map(name => (
                                 <button
                                   key={`template-${name}`}
                                   onClick={() => onNavigateToTemplate?.(name)}
-                                  className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-bg-sidebar/60 transition-colors group"
+                                  className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-bg-sidebar/60 transition-colors group ui2:hover:bg-hovered"
                                   title={`Open template: ${name}`}
                                 >
-                                  <LayoutTemplate size={12} className="shrink-0 text-accent" />
+                                  <LayoutTemplate size={12} className="shrink-0 text-accent ui2:text-text-subtle" />
                                   <span className="flex-1 text-[12px] text-text-base truncate group-hover:text-accent transition-colors">{name}</span>
                                 </button>
                               ))}

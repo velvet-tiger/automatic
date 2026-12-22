@@ -12,9 +12,16 @@ import { loadProjectSummaries, projectLabelFor, projectLabels } from "../../lib/
 import { ProjectNameLabel } from "../../components/ProjectNameLabel";
 import type { ProjectSummary } from "./projects/types";
 import {
+  UI2_BOX,
+  UI2_BUTTON,
+  UI2_DRAWER_HEADER,
+  UI2_DRAWER_TITLE,
+  UI2_HEADING,
+  UI2_LIST_ROW,
   UI2_PAGE_TITLE,
   UI2_QUIET,
   UI2_ROW,
+  UI2_ROW_ICON,
   UI2_ROW_OFF,
   UI2_ROW_ON,
   UI2_TOOLBAR,
@@ -103,7 +110,7 @@ function formatBytes(bytes: number): string {
 function CapabilityRow({ label, description, unsupportedDescription, supported }: CapabilityRowProps) {
   const shownDescription = !supported && unsupportedDescription ? unsupportedDescription : description;
   return (
-    <div className="flex items-center gap-3 px-3 py-2.5 bg-bg-input rounded-md border border-border-strong/40">
+    <div className={`flex items-center gap-3 px-3 py-2.5 bg-bg-input rounded-md border border-border-strong/40 ${UI2_LIST_ROW}`}>
       {supported ? (
         <CheckCircle2 size={14} className="text-green-500 flex-shrink-0" />
       ) : (
@@ -335,15 +342,15 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
         {selected && (
           <div className="flex-1 flex flex-col h-full min-h-0">
             {/* Header */}
-            <div className="h-11 px-6 border-b border-border-strong/40 flex items-center gap-3 shrink-0">
+            <div className={`h-11 px-6 border-b border-border-strong/40 flex items-center gap-3 shrink-0 ${UI2_DRAWER_HEADER} ui2:gap-3`}>
               <AgentIcon agentId={selected.id} size={16} />
-              <h3 className="text-[14px] font-medium text-text-base">
+              <h3 className={`text-[14px] font-medium text-text-base ${UI2_DRAWER_TITLE}`}>
                 {selected.label}
               </h3>
             </div>
 
             {/* Tab Bar */}
-            <div className="h-10 px-6 border-b border-border-strong/40 flex items-center gap-6 shrink-0">
+            <div className="h-10 px-6 border-b border-border-strong/40 flex items-center gap-6 shrink-0 ui2:border-line">
               {DETAIL_TABS.map((tab) => {
                 const isActive = detailTab === tab.id;
                 return (
@@ -352,7 +359,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                     onClick={() => setDetailTab(tab.id)}
                     className={`text-[12px] font-medium transition-colors pb-2 -mb-[10px] border-b-2 ${
                       isActive
-                        ? "text-brand border-brand"
+                        ? "text-brand border-brand ui2:border-text-base ui2:text-text-base"
                         : "text-text-muted border-transparent hover:text-text-base"
                     }`}
                   >
@@ -370,16 +377,16 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                   <>
                     {/* Agent Info */}
                     <section>
-                      <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
+                      <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 ${UI2_HEADING}`}>
                         Details
                       </label>
-                      <div className="space-y-3">
-                        <div className="flex items-start gap-3 px-3 py-2.5 bg-bg-input rounded-md border border-border-strong/40">
-                          <span className="text-[11px] text-text-muted w-24 flex-shrink-0 pt-0.5">Config File</span>
+                      <div className="space-y-3 ui2:space-y-0">
+                        <div className={`flex items-start gap-3 px-3 py-2.5 bg-bg-input rounded-md border border-border-strong/40 ${UI2_LIST_ROW}`}>
+                          <span className="text-[11px] text-text-muted w-24 flex-shrink-0 pt-0.5 ui2:w-36">Config File</span>
                           <span className="text-[13px] text-text-base font-mono">{selected.description}</span>
                         </div>
-                        <div className="flex items-start gap-3 px-3 py-2.5 bg-bg-input rounded-md border border-border-strong/40">
-                          <span className="text-[11px] text-text-muted w-24 flex-shrink-0 pt-0.5">Project Instructions</span>
+                        <div className={`flex items-start gap-3 px-3 py-2.5 bg-bg-input rounded-md border border-border-strong/40 ${UI2_LIST_ROW}`}>
+                          <span className="text-[11px] text-text-muted w-24 flex-shrink-0 pt-0.5 ui2:w-36">Project Instructions</span>
                           <span className="text-[13px] text-text-base font-mono">{selected.project_file}</span>
                         </div>
                       </div>
@@ -387,10 +394,10 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
 
                     {/* Capabilities */}
                     <section>
-                      <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
+                      <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 ${UI2_HEADING}`}>
                         Capabilities
                       </label>
-                      <div className="space-y-2">
+                      <div className="space-y-2 ui2:space-y-0">
                         <CapabilityRow
                           label="Skills"
                           description="Automatic can sync skills to this agent"
@@ -427,7 +434,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                         />
                       </div>
                       {selected.mcp_note && (
-                        <div className="flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-border-strong mt-3">
+                        <div className={`flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-border-strong mt-3 ${UI2_BOX}`}>
                           <AlertCircle size={14} className="text-text-muted flex-shrink-0 mt-0.5" />
                           <p className="text-[12px] text-text-muted leading-relaxed">{selected.mcp_note}</p>
                         </div>
@@ -442,10 +449,10 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                     {/* Default options */}
                     {(AGENT_OPTION_DEFS[selected.id]?.length ?? 0) > 0 && (
                       <section>
-                        <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 flex items-center gap-1.5">
+                        <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 flex items-center gap-1.5 ${UI2_HEADING}`}>
                           <Settings2 size={12} className="text-text-muted" /> Default Options
                         </label>
-                        <div className="divide-y divide-border-strong/20 border border-border-strong/40 rounded-lg overflow-hidden">
+                        <div className="divide-y divide-border-strong/20 border border-border-strong/40 rounded-lg overflow-hidden ui2:border-line ui2:divide-line">
                           {AGENT_OPTION_DEFS[selected.id]!.map((opt) => {
                             const agentDefaults = defaultOptions[selected.id];
                             const value: boolean = agentDefaults
@@ -488,7 +495,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                     {/* OpenCode maintenance */}
                     {selected.id === "opencode" && (
                       <section>
-                        <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
+                        <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 ${UI2_HEADING}`}>
                           Maintenance
                         </label>
 
@@ -498,26 +505,26 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                             Delete archived sessions and their messages from the OpenCode database to reclaim disk space.
                           </p>
                           {clearCacheStatus === "done" && clearCacheResult && clearCacheResult.sessions_deleted > 0 && (
-                            <div className="mb-2 p-2.5 rounded-lg border border-success bg-success/10 text-[12px] text-success">
+                            <div className="mb-2 p-2.5 rounded-lg border border-success bg-success/10 text-[12px] text-success ui2:text-success-text">
                               Cleared {clearCacheResult.sessions_deleted} archived {clearCacheResult.sessions_deleted === 1 ? "session" : "sessions"}
                               {clearCacheResult.storage_entries_removed > 0 && `, ${clearCacheResult.storage_entries_removed} storage ${clearCacheResult.storage_entries_removed === 1 ? "entry" : "entries"} removed`}
                               {clearCacheResult.bytes_reclaimed > 0 && ` — ${formatBytes(clearCacheResult.bytes_reclaimed)} reclaimed`}.
                             </div>
                           )}
                           {clearCacheStatus === "done" && clearCacheResult?.sessions_deleted === 0 && (
-                            <div className="mb-2 p-2.5 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[12px] text-text-muted">
+                            <div className={`mb-2 p-2.5 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[12px] text-text-muted ${UI2_BOX}`}>
                               No archived sessions found.
                             </div>
                           )}
                           {clearCacheStatus === "error" && clearCacheError && (
-                            <div className="mb-2 p-2.5 rounded-lg border border-danger bg-danger/10 text-[12px] text-danger">
+                            <div className="mb-2 p-2.5 rounded-lg border border-danger bg-danger/10 text-[12px] text-danger ui2:text-danger-text">
                               {clearCacheError}
                             </div>
                           )}
                           <button
                             onClick={clearOpenCodeCache}
                             disabled={clearCacheStatus === "running"}
-                            className="px-3 py-1.5 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[12px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                            className={`px-3 py-1.5 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[12px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed ${UI2_BUTTON}`}
                           >
                             {clearCacheStatus === "running" ? "Clearing…" : "Clear Archived Sessions"}
                           </button>
@@ -529,7 +536,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                             Run <span className="font-mono">git gc</span> on each project snapshot repo, remove orphaned repos for deleted projects, and delete stale <span className="font-mono">tmp_pack_*</span> files.
                           </p>
                           {cleanSnapshotsStatus === "done" && cleanSnapshotsResult && (
-                            <div className="mb-2 p-2.5 rounded-lg border border-success bg-success/10 text-[12px] text-success">
+                            <div className="mb-2 p-2.5 rounded-lg border border-success bg-success/10 text-[12px] text-success ui2:text-success-text">
                               {cleanSnapshotsResult.repos_gced > 0
                                 ? `Compacted ${cleanSnapshotsResult.repos_gced} snapshot ${cleanSnapshotsResult.repos_gced === 1 ? "repo" : "repos"}`
                                 : "No snapshot repos to compact"}
@@ -539,14 +546,14 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                             </div>
                           )}
                           {cleanSnapshotsStatus === "error" && cleanSnapshotsError && (
-                            <div className="mb-2 p-2.5 rounded-lg border border-danger bg-danger/10 text-[12px] text-danger">
+                            <div className="mb-2 p-2.5 rounded-lg border border-danger bg-danger/10 text-[12px] text-danger ui2:text-danger-text">
                               {cleanSnapshotsError}
                             </div>
                           )}
                           <button
                             onClick={cleanOpenCodeSnapshots}
                             disabled={cleanSnapshotsStatus === "running"}
-                            className="px-3 py-1.5 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[12px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                            className={`px-3 py-1.5 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[12px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed ${UI2_BUTTON}`}
                           >
                             {cleanSnapshotsStatus === "running" ? "Cleaning…" : "Clean Snapshot Storage"}
                           </button>
@@ -562,22 +569,22 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                 {/* Projects Tab */}
                 {detailTab === "projects" && (
                   <section>
-                    <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase flex items-center gap-1.5 mb-3">
-                      <FolderOpen size={12} className={ICONS.project.iconColor} /> Projects Using This Agent
+                    <label className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase flex items-center gap-1.5 mb-3 ${UI2_HEADING}`}>
+                      <FolderOpen size={12} className={`${ICONS.project.iconColor} ui2:hidden`} /> Projects Using This Agent
                     </label>
                     {selected.projects.length === 0 ? (
                       <p className="text-[13px] text-text-muted italic">
                         No projects are using {selected.label} yet. Add it to a project in Workspace.
                       </p>
                     ) : (
-                      <ul className="space-y-2">
+                      <ul className="space-y-2 ui2:space-y-0">
                         {selected.projects.map((p) => (
                           <li key={p.local_key || p.name}>
                             <button
                               onClick={() => onNavigateToProject?.(p.local_key || p.name)}
-                              className={`w-full flex items-center gap-3 px-3 py-3 bg-bg-input rounded-lg border border-border-strong/40 text-left transition-colors ${onNavigateToProject ? "hover:bg-bg-sidebar hover:border-brand/40 group cursor-pointer" : "cursor-default"}`}
+                              className={`w-full flex items-center gap-3 px-3 py-3 bg-bg-input rounded-lg border border-border-strong/40 text-left transition-colors ui2:-mx-3 ui2:w-[calc(100%+1.5rem)] ui2:border-transparent ui2:bg-transparent ui2:py-2 ${onNavigateToProject ? "hover:bg-bg-sidebar hover:border-brand/40 group cursor-pointer ui2:hover:border-transparent ui2:hover:bg-hovered" : "cursor-default"}`}
                             >
-                              <div className={ICONS.project.iconBox}>
+                              <div className={`${ICONS.project.iconBox} ${UI2_ROW_ICON}`}>
                                 <FolderOpen size={15} className={ICONS.project.iconColor} />
                               </div>
                               <div className="flex-1 min-w-0">

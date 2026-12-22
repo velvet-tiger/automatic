@@ -22,10 +22,16 @@ import {
 import SecurityScanBar from "../../components/SecurityScanBar";
 import { ShowOnDiskButton } from "../../components/ShowOnDiskButton";
 import {
+  UI2_BARE,
+  UI2_BUTTON,
+  UI2_DRAWER_HEADER,
+  UI2_DRAWER_TITLE,
+  UI2_HEADING,
   UI2_NEW_MARK,
   UI2_PAGE_TITLE,
   UI2_PRIMARY_BUTTON,
   UI2_QUIET,
+  UI2_QUIET_BUTTON,
   UI2_ROW,
   UI2_ROW_ICON,
   UI2_ROW_OFF,
@@ -481,9 +487,9 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
       {/* ── Drawer ───────────────────────────────────────────────────────── */}
       <AssetDrawer open={drawerOpen} onClose={closeDrawer} isEditing={isEditing} closeButtonTopClassName="top-4">
         <div className="flex-1 flex flex-col h-full min-h-0">
-          <div className="min-h-[44px] pl-5 pr-10 py-2 border-b border-border-strong/40 flex items-center justify-between shrink-0">
+          <div className={`min-h-[44px] pl-5 pr-10 py-2 border-b border-border-strong/40 flex items-center justify-between shrink-0 ${UI2_DRAWER_HEADER}`}>
             <div className="flex items-center gap-3 min-w-0">
-              <div className={ICONS.command.iconBox}>
+              <div className={`${ICONS.command.iconBox} ui2:hidden`}>
                 <Terminal size={15} className={ICONS.command.iconColor} />
               </div>
               <div className="min-w-0">
@@ -494,7 +500,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
                     onChange={(e) => setNewMachineName(toCommandName(e.target.value))}
                     placeholder="command-name"
                     autoFocus
-                    className="bg-transparent outline-none text-[15px] font-semibold text-text-base placeholder-text-muted/50"
+                    className={`bg-transparent outline-none text-[15px] font-semibold text-text-base placeholder-text-muted/50 ${UI2_DRAWER_TITLE}`}
                   />
                 ) : isRenaming ? (
                   <input
@@ -507,11 +513,11 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
                     }}
                     onBlur={() => void handleRename()}
                     autoFocus
-                    className="bg-transparent outline-none text-[15px] font-semibold text-text-base placeholder-text-muted/50"
+                    className={`bg-transparent outline-none text-[15px] font-semibold text-text-base placeholder-text-muted/50 ${UI2_DRAWER_TITLE}`}
                   />
                 ) : (
                   <div
-                    className="text-[15px] font-semibold text-text-base truncate cursor-text"
+                    className={`text-[15px] font-semibold text-text-base truncate cursor-text ${UI2_DRAWER_TITLE}`}
                     onDoubleClick={startRename}
                     title="Double-click to rename"
                   >
@@ -528,7 +534,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
               {!isEditing ? (
                 <button
                   onClick={() => setIsEditing(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong/50 text-[12px] text-text-base hover:bg-bg-sidebar transition-colors"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong/50 text-[12px] text-text-base hover:bg-bg-sidebar transition-colors ${UI2_BUTTON}`}
                 >
                   <Edit2 size={12} /> Edit
                 </button>
@@ -541,14 +547,14 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
                         setDescriptionError(null);
                         if (selectedId) void loadCommand(selectedId);
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong/50 text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors"
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong/50 text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors ${UI2_QUIET_BUTTON}`}
                     >
                       <X size={12} /> Cancel
                     </button>
                   )}
                   <button
                     onClick={() => void handleSave()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-brand text-white text-[12px] hover:bg-brand-hover transition-colors"
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-brand text-white text-[12px] hover:bg-brand-hover transition-colors ${UI2_PRIMARY_BUTTON}`}
                   >
                     <Check size={12} /> Save
                   </button>
@@ -562,7 +568,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
               scan={currentScan}
               assetName={selectedId}
               onRescan={() => loadCommand(selectedId)}
-              paddingClass="px-5"
+              paddingClass="px-5 ui2:px-6"
             />
           )}
 
@@ -570,13 +576,13 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
             {isEditing ? (
               <>
                 {/* Description field */}
-                <div className="px-6 pt-5 pb-4 border-b border-border-strong/40 shrink-0 space-y-4">
+                <div className="px-6 pt-5 pb-4 border-b border-border-strong/40 shrink-0 space-y-4 ui2:border-line">
                   <div>
                     <div className="flex items-baseline justify-between mb-1.5">
-                      <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                        Description <span className="text-red-400 ml-0.5">*</span>
+                      <label className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
+                        Description <span className="text-red-400 ml-0.5 ui2:text-danger-text">*</span>
                       </label>
-                      <span className={`text-[11px] tabular-nums ${editDescription.length > 220 ? (editDescription.length > 256 ? "text-red-400" : "text-warning") : "text-text-muted"}`}>
+                      <span className={`text-[11px] tabular-nums ${editDescription.length > 220 ? (editDescription.length > 256 ? "text-red-400 ui2:text-danger-text" : "text-warning ui2:text-warning-text") : "text-text-muted"}`}>
                         {editDescription.length}/256
                       </span>
                     </div>
@@ -589,13 +595,13 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
                       }}
                       rows={2}
                       maxLength={256}
-                      className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border outline-none text-[13px] text-text-base placeholder-text-muted/40 resize-none transition-colors leading-relaxed ${
-                        descriptionError ? "border-red-500/60 focus:border-red-500" : "border-border-strong/40 hover:border-border-strong focus:border-brand"
+                      className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border outline-none text-[13px] text-text-base placeholder-text-muted/40 resize-none ui2:rounded-lg ui2:bg-transparent transition-colors leading-relaxed ${
+                        descriptionError ? "border-red-500/60 focus:border-red-500" : "border-border-strong/40 hover:border-border-strong focus:border-brand ui2:border-line"
                       }`}
                       spellCheck={false}
                     />
                     {descriptionError && (
-                      <p className="mt-1 text-[11px] text-red-400">{descriptionError}</p>
+                      <p className="mt-1 text-[11px] text-red-400 ui2:text-danger-text">{descriptionError}</p>
                     )}
                   </div>
                 </div>
@@ -603,7 +609,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
                 {/* Body textarea */}
                 <div className="flex-1 min-h-0 flex flex-col">
                   <div className="px-6 pt-3 pb-2 shrink-0 flex items-center justify-between">
-                    <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                    <label className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
                       Prompt
                     </label>
                     <TokenPill text={buildCommandContent(editDescription, editBody)} />
@@ -616,23 +622,23 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
                 </div>
               </>
             ) : (
-              <div className="flex-1 overflow-y-auto custom-scrollbar p-5 space-y-4">
+              <div className="flex-1 overflow-y-auto custom-scrollbar p-5 space-y-4 ui2:space-y-6 ui2:p-6">
                 <div className="flex items-center gap-3 text-[12px] text-text-muted">
                   <TokenPill text={buildCommandContent(editDescription, editBody)} />
                   <span>Stored as Markdown and synced into provider-specific command formats.</span>
                 </div>
 
                 {/* Read-only description */}
-                <div className="bg-bg-input border border-border-strong/40 rounded-lg px-4 py-3">
-                  <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1.5">Description</div>
+                <div className={`bg-bg-input border border-border-strong/40 rounded-lg px-4 py-3 ${UI2_BARE}`}>
+                  <div className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1.5 ${UI2_HEADING}`}>Description</div>
                   <div className="text-[13px] text-text-base leading-relaxed">
                     {editDescription || <span className="text-text-muted italic">No description</span>}
                   </div>
                 </div>
 
                 {/* Read-only body */}
-                <div className="bg-bg-input border border-border-strong/40 rounded-lg px-4 py-3">
-                  <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1.5">Prompt</div>
+                <div className={`bg-bg-input border border-border-strong/40 rounded-lg px-4 py-3 ${UI2_BARE}`}>
+                  <div className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1.5 ${UI2_HEADING}`}>Prompt</div>
                   <pre className="text-[12px] font-mono text-text-base leading-relaxed whitespace-pre-wrap">
                     {editBody || <span className="text-text-muted italic">No content</span>}
                   </pre>

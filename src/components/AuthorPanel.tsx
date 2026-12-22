@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ExternalLink, HardDrive, User } from "lucide-react";
 import { handleExternalLinkClick } from "../lib/externalLinks";
 import graphLogo from "../../logos/graph_5.svg";
+import { UI2_HEADING } from "../lib/ui2Classes";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -240,7 +241,7 @@ export function AuthorPanel({ descriptor }: AuthorPanelProps) {
       {/* Avatar */}
       {isLocal ? (
         <div
-          className="w-10 h-10 rounded-full bg-surface border border-border-strong/40 flex items-center justify-center flex-shrink-0"
+          className={`w-10 h-10 rounded-full bg-surface border border-border-strong/40 flex items-center justify-center flex-shrink-0`}
         >
           <HardDrive size={16} className="text-text-muted" />
         </div>
@@ -292,7 +293,7 @@ export function AuthorPanel({ descriptor }: AuthorPanelProps) {
 export function AuthorSection({ descriptor }: AuthorPanelProps) {
   return (
     <div>
-      <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase block mb-2">
+      <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase block mb-2 ${UI2_HEADING}`}>
         Author
       </span>
       <AuthorPanel descriptor={descriptor} />

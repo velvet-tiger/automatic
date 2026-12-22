@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Bot, ChevronDown, Plus, Search, Trash2, X } from "lucide-react";
 import { AgentIcon } from "./AgentIcon";
 import { InheritedBadge, LockedRemoveButton } from "./ProtectionBadge";
+import { UI2_PANEL_BOX, UI2_PANEL_HEADING, UI2_PANEL_TEXT_ACTION } from "../lib/ui2Classes";
 
 export interface AgentCapabilities {
   skills: boolean;
@@ -177,14 +178,14 @@ export function AgentSelector({
       {/* Header */}
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
-          <Bot size={13} className="text-icon-agent" />
-          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+          <Bot size={13} className="text-icon-agent ui2-panel:text-text-subtle" />
+          <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_PANEL_HEADING}`}>
             {label}
           </span>
         </div>
         <button
           onClick={(e) => { e.stopPropagation(); setAdding(true); }}
-          className="text-[11px] text-brand hover:text-text-base flex items-center gap-1 px-2 py-1 rounded border border-brand/50 hover:border-brand hover:bg-brand/15 transition-all"
+          className={`text-[11px] text-brand hover:text-text-base flex items-center gap-1 px-2 py-1 rounded border border-brand/50 hover:border-brand hover:bg-brand/15 transition-all ${UI2_PANEL_TEXT_ACTION} ui2-panel:border-transparent ui2-panel:hover:border-transparent ui2-panel:hover:bg-hovered`}
         >
           <Plus size={11} /> Add
         </button>
@@ -212,7 +213,7 @@ export function AgentSelector({
           return (
             <div
               key={id}
-              className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden"
+              className={`bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden ${UI2_PANEL_BOX}`}
             >
               {/* Main agent row — clicking anywhere toggles settings if available */}
               <div
@@ -234,7 +235,7 @@ export function AgentSelector({
                   <ChevronDown
                     size={13}
                     className={`flex-shrink-0 transition-transform duration-150 ${
-                      isExpanded ? "rotate-0 text-brand" : "-rotate-90 text-text-muted"
+                      isExpanded ? "rotate-0 text-brand ui2-panel:text-text-subtle" : "-rotate-90 text-text-muted"
                     }`}
                   />
                 )}
@@ -252,7 +253,7 @@ export function AgentSelector({
 
               {/* Collapsed settings panel */}
               {hasOptions && isExpanded && (
-                <div className="border-t border-border-strong/30 divide-y divide-border-strong/20">
+                <div className="border-t border-border-strong/30 divide-y divide-border-strong/20 ui2-panel:border-line ui2-panel:divide-line">
                   {optionDefs.map((opt) => (
                     <label
                       key={opt.key}
@@ -287,9 +288,9 @@ export function AgentSelector({
 
       {/* Searchable add dropdown */}
       {adding && (
-        <div className="mt-2 bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden">
+        <div className={`mt-2 bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden ${UI2_PANEL_BOX}`}>
           {/* Search input */}
-          <div className="flex items-center gap-2 px-3 py-2 border-b border-border-strong/40">
+          <div className="flex items-center gap-2 px-3 py-2 border-b border-border-strong/40 ui2-panel:border-line">
             <Search size={12} className="text-text-muted shrink-0" />
             <input
               type="text"
@@ -320,7 +321,7 @@ export function AgentSelector({
                 <button
                   key={a.id}
                   onClick={() => handleAdd(a.id)}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-bg-sidebar text-left transition-colors"
+                  className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-bg-sidebar text-left transition-colors ui2-panel:hover:bg-hovered"
                 >
                   <AgentIcon agentId={a.id} size={14} />
                   <div className="flex-1 min-w-0">
@@ -339,7 +340,7 @@ export function AgentSelector({
           </div>
 
           {/* Footer */}
-          <div className="border-t border-border-strong/40 px-3 py-2 flex items-center justify-between">
+          <div className="border-t border-border-strong/40 px-3 py-2 flex items-center justify-between ui2-panel:border-line">
             <span className="text-[11px] text-text-muted">
               {filteredAgents.length} of {unaddedAgents.length} agent{unaddedAgents.length !== 1 ? "s" : ""}
             </span>

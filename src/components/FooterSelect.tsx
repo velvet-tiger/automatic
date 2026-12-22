@@ -21,6 +21,10 @@ import { DropdownMenu } from "./DropdownMenu";
  * previous option's section differs, so a value can be listed in more than
  * one section.
  *
+ * `size="field"` draws a bordered form field as wide as its container. Its
+ * list is at least as wide as the field, and typing a letter moves to the next
+ * choice that starts with it, as in a native select.
+ *
  * Enter, Space or Arrow Down opens the list with the current choice focused.
  * Arrow keys, Home and End move between choices. Enter or Space picks one.
  * Escape closes the list and returns focus to the picker.
@@ -35,6 +39,8 @@ export interface FooterSelectOption<T extends string> {
   indent?: boolean;
   /** The title of the section this option is listed under. */
   section?: string;
+  /** Listed, but cannot be picked. */
+  disabled?: boolean;
 }
 
 export function FooterSelect<T extends string>({
@@ -49,6 +55,7 @@ export function FooterSelect<T extends string>({
   className = "",
   align = "start",
   size = "default",
+  id,
 }: {
   /** Accessible name, such as "Project". Also the tooltip when `iconOnly`. */
   label: string;
@@ -66,15 +73,19 @@ export function FooterSelect<T extends string>({
   className?: string;
   /** The edge of the picker the list lines up with. */
   align?: "start" | "end";
-  /** "heading" fits the picker into a line of heading text. */
-  size?: "default" | "heading";
+  /** "heading" fits the picker into a line of heading text. "field" draws a form field. */
+  size?: "default" | "heading" | "field";
+  /** Id of the button, so a `<label htmlFor>` can point at it. */
+  id?: string;
 }) {
   const heading = size === "heading";
+  const field = size === "field";
   const [open, setOpen] = useState(false);
   const isOpen = open && !disabled;
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const typed = useRef({ text: "", at: 0 });
   const valueId = useId();
   const current = display ?? options.find((o) => o.value === value)?.label ?? value;
 
@@ -93,7 +104,7 @@ export function FooterSelect<T extends string>({
   useEffect(() => {
     if (!isOpen || !listRef.current) return;
     const selected = listRef.current.querySelector<HTMLElement>('[aria-selected="true"]');
-    (selected ?? listRef.current.querySelector<HTMLElement>('[role="option"]'))?.focus();
+    (selected ?? listRef.current.querySelector<HTMLElement>('[role="option"]:not(:disabled)'))?.focus();
   }, [isOpen]);
 
   const close = (returnFocus: boolean) => {
@@ -125,8 +136,14 @@ export function FooterSelect<T extends string>({
       close(false);
       return;
     }
-    const items = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? []);
-    const next = nextOptionIndex(e.key, items.findIndex((item) => item === e.target), items.length);
+    const items = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="option"]:not(:disabled)') ?? []);
+    const current = items.findIndex((item) => item === e.target);
+    let next = nextOptionIndex(e.key, current, items.length);
+    if (field && next === null && isTypedCharacter(e)) {
+      const continued = e.timeStamp - typed.current.at < TYPE_AHEAD_MS;
+      typed.current = { text: (continued ? typed.current.text : "") + e.key, at: e.timeStamp };
+      next = typedOptionIndex(typed.current.text, current, items.map((item) => item.textContent ?? ""));
+    }
     if (next === null) return;
     e.preventDefault();
     items[next]?.focus();
@@ -136,6 +153,7 @@ export function FooterSelect<T extends string>({
     <div ref={rootRef} className={`relative min-w-0 ${className}`}>
       <button
         ref={triggerRef}
+        id={id}
         type="button"
         aria-label={label}
         aria-haspopup="listbox"
@@ -145,7 +163,7 @@ export function FooterSelect<T extends string>({
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={onTriggerKeyDown}
-        className={`flex max-w-full min-w-0 items-center ${heading ? "gap-1 px-1 rounded-lg" : "gap-1.5 px-1.5 py-1 rounded-md"} cursor-pointer transition-colors hover:bg-surface-hover hover:text-text-base focus-visible:bg-surface-hover focus-visible:text-text-base disabled:cursor-default ${
+        className={`flex max-w-full min-w-0 items-center ${TRIGGER_SIZE[size]} cursor-pointer transition-colors hover:bg-surface-hover hover:text-text-base focus-visible:bg-surface-hover focus-visible:text-text-base disabled:cursor-default ${
           isOpen ? "bg-surface-hover text-text-base" : ""
         }`}
       >
@@ -154,7 +172,7 @@ export function FooterSelect<T extends string>({
           <>
             <span
               id={valueId}
-              className={`truncate ${heading ? "underline decoration-dotted decoration-2 decoration-text-muted/50 underline-offset-[6px]" : ""}`}
+              className={`truncate ${field ? "min-w-0 flex-1" : ""} ${heading ? "underline decoration-dotted decoration-2 decoration-text-muted/50 underline-offset-[6px]" : ""}`}
             >
               {current}
             </span>
@@ -168,7 +186,7 @@ export function FooterSelect<T extends string>({
       </button>
       {isOpen && (
         <DropdownMenu
-          className={`absolute ${align === "end" ? "right-0" : "left-0"} z-50 min-w-44 max-w-72 max-h-72 overflow-y-auto py-1 rounded-md font-normal tracking-normal leading-normal bg-bg-input border border-border-strong/40 shadow-lg custom-scrollbar`}
+          className={`absolute ${align === "end" ? "right-0" : "left-0"} z-50 ${field ? "min-w-full w-max" : "min-w-44"} max-w-72 max-h-72 overflow-y-auto py-1 rounded-md font-normal tracking-normal leading-normal bg-bg-input border border-border-strong/40 shadow-lg custom-scrollbar`}
         >
           <div ref={listRef} role="listbox" aria-label={label} onKeyDown={onListKeyDown} className="flex flex-col">
             {sectionRuns(options).map((run, runIndex) => (
@@ -195,9 +213,10 @@ export function FooterSelect<T extends string>({
                       role="option"
                       aria-selected={selected}
                       tabIndex={-1}
+                      disabled={o.disabled}
                       title={o.label}
                       onClick={() => pick(o.value)}
-                      className={`flex w-full items-center gap-2 ${o.indent ? "pl-6 pr-3" : "px-3"} py-1.5 text-left text-[12px] transition-colors focus:outline-none ${
+                      className={`flex w-full items-center gap-2 ${o.indent ? "pl-6 pr-3" : "px-3"} py-1.5 text-left text-[12px] transition-colors focus:outline-none disabled:cursor-default disabled:opacity-50 ${
                         o.group ? "font-semibold" : ""
                       } ${
                         selected
@@ -221,6 +240,36 @@ export function FooterSelect<T extends string>({
       )}
     </div>
   );
+}
+
+const TRIGGER_SIZE: Record<"default" | "heading" | "field", string> = {
+  default: "gap-1.5 px-1.5 py-1 rounded-md",
+  heading: "gap-1 px-1 rounded-lg",
+  field:
+    "h-[30px] w-full gap-1.5 rounded-lg border border-line px-2.5 text-left text-[12px] text-text-base disabled:opacity-50",
+};
+
+/** How long after a key the next one still adds to the typed text. */
+const TYPE_AHEAD_MS = 700;
+
+/** Whether a key press types a character. Space is left out, because it picks the focused choice. */
+function isTypedCharacter(e: KeyboardEvent): boolean {
+  return e.key.length === 1 && e.key !== " " && !e.metaKey && !e.ctrlKey && !e.altKey;
+}
+
+/**
+ * The index of the next label that starts with `typed`, or null when none
+ * does. One letter moves past `current`, so repeating it steps through the
+ * matches. Longer text may keep the current choice.
+ */
+export function typedOptionIndex(typed: string, current: number, labels: readonly string[]): number | null {
+  const text = typed.toLowerCase();
+  const start = text.length === 1 ? current + 1 : Math.max(current, 0);
+  for (let step = 0; step < labels.length; step++) {
+    const index = (start + step) % labels.length;
+    if (labels[index]!.trim().toLowerCase().startsWith(text)) return index;
+  }
+  return null;
 }
 
 /**

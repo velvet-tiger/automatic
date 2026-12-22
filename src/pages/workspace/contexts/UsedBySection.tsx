@@ -14,6 +14,7 @@ import {
   type ProjectLabel,
 } from "../../../lib/projectIdentity";
 import { ProjectNameLabel } from "../../../components/ProjectNameLabel";
+import { UI2_BOX, UI2_BUTTON } from "../../../lib/ui2Classes";
 
 /** The referenced projects, each with the key that addresses it: its local_key, else its name. */
 function referencedProjects(refs: ContextReferences): { key: string; ref: ContextProjectRef }[] {
@@ -78,15 +79,15 @@ export function UsedBySection({ contextSlug, onNavigateToProject, onNavigateToGr
     <section>
       <div className="flex items-center justify-between">
         <h3 className="text-[14px] font-medium text-text-base">Used by</h3>
-        <button onClick={() => setPicking(true)} className={SECONDARY_BUTTON_CLASS}>
+        <button onClick={() => setPicking(true)} className={`${SECONDARY_BUTTON_CLASS} ${UI2_BUTTON}`}>
           <Plus size={12} /> Attach to a project or group
         </button>
       </div>
-      {error && <p className="mt-2 text-[12px] text-danger">{error}</p>}
+      {error && <p className="mt-2 text-[12px] text-danger ui2:text-danger-text">{error}</p>}
       {empty ? (
         <p className="text-[12px] text-text-muted mt-1">Not attached yet. Agents in attached projects can read this context.</p>
       ) : (
-        <ul className="mt-2 border border-border-strong/40 rounded-lg bg-bg-input divide-y divide-border-strong/30">
+        <ul className={`mt-2 border border-border-strong/40 rounded-lg bg-bg-input divide-y divide-border-strong/30 ${UI2_BOX} ui2:divide-line`}>
           {refs.groups.map((name) => (
             <Row
               key={`g:${name}`}

@@ -67,16 +67,27 @@ import {
 } from "lucide-react";
 import { ICONS } from "../../lib/icons";
 import {
+  UI2_BOX,
   UI2_BUTTON,
+  UI2_DRAWER_HEADER,
+  UI2_DRAWER_TITLE,
+  UI2_FIELD,
+  UI2_HEADING,
+  UI2_LINK,
   UI2_NEW_MARK,
   UI2_PAGE_TITLE,
   UI2_PLAIN_PILL,
   UI2_PRIMARY_BUTTON,
+  UI2_QUIET_BUTTON,
   UI2_ROW,
+  UI2_ROW_BUTTON,
   UI2_ROW_ICON,
   UI2_ROW_OFF,
   UI2_ROW_ON,
   UI2_SEARCH,
+  UI2_TABS,
+  UI2_TAB_OFF,
+  UI2_TAB_ON,
   UI2_TOOLBAR,
   UI2_TOOLBAR_ROW,
 } from "../../lib/ui2Classes";
@@ -312,7 +323,7 @@ function CommandDependencyWarning({ command }: { command: string }) {
   if (!trimmed || !status || status.available) return null;
 
   return (
-    <p className="mt-2 flex items-start gap-1.5 text-[11px] text-warning leading-relaxed">
+    <p className="mt-2 flex items-start gap-1.5 text-[11px] text-warning leading-relaxed ui2:text-warning-text">
       <AlertTriangle size={12} className="mt-0.5 flex-shrink-0" />
       <span>
         <code className="font-mono">{trimmed}</code>{" "}
@@ -492,13 +503,13 @@ function OAuthSection({
   if (presenceError) {
     return (
       <section>
-        <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+        <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`}>
           OAuth Authentication
         </label>
         <div className="flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/8 px-4 py-3">
           <AlertTriangle size={12} className="text-danger mt-0.5 shrink-0" />
           <div className="flex-1 min-w-0 space-y-2">
-            <p className="text-[11px] text-danger">
+            <p className="text-[11px] text-danger ui2:text-danger-text">
               Could not check whether this server is signed in. {presenceError}
             </p>
             {/* Signing in again files a new token under this server and URL,
@@ -509,14 +520,14 @@ function OAuthSection({
                 <button
                   onClick={handleAuthorize}
                   disabled={!url || loading || dirty}
-                  className="px-3 py-1.5 text-[11px] font-medium text-text-base border border-border-strong/40 hover:border-brand/50 rounded transition-colors disabled:opacity-50 whitespace-nowrap"
+                  className={`px-3 py-1.5 text-[11px] font-medium text-text-base border border-border-strong/40 hover:border-brand/50 rounded transition-colors disabled:opacity-50 whitespace-nowrap ${UI2_BUTTON}`}
                 >
                   {action === "authorize" ? "Waiting..." : "Sign in again"}
                 </button>
                 {action === "authorize" && (
                   <button
                     onClick={handleCancel}
-                    className="px-3 py-1.5 text-[11px] font-medium text-text-muted hover:text-danger border border-border-strong/40 hover:border-danger/30 rounded transition-colors whitespace-nowrap"
+                    className={`px-3 py-1.5 text-[11px] font-medium text-text-muted hover:text-danger border border-border-strong/40 hover:border-danger/30 rounded transition-colors whitespace-nowrap ${UI2_BUTTON}`}
                   >
                     Cancel
                   </button>
@@ -524,7 +535,7 @@ function OAuthSection({
                 {dirty && <span className="text-[11px] text-text-muted">Save your changes first.</span>}
               </div>
             )}
-            {error && <p className="text-[11px] text-danger">{error}</p>}
+            {error && <p className="text-[11px] text-danger ui2:text-danger-text">{error}</p>}
           </div>
         </div>
       </section>
@@ -537,7 +548,7 @@ function OAuthSection({
 
   return (
     <section>
-      <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+      <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`}>
         OAuth Authentication
       </label>
 
@@ -578,7 +589,7 @@ function OAuthSection({
                       </span>
                       <button
                         onClick={handleCancel}
-                        className="px-3 py-1.5 text-[11px] font-medium text-text-muted hover:text-danger border border-border-strong/40 hover:border-danger/30 rounded transition-colors whitespace-nowrap"
+                        className={`px-3 py-1.5 text-[11px] font-medium text-text-muted hover:text-danger border border-border-strong/40 hover:border-danger/30 rounded transition-colors whitespace-nowrap ${UI2_BUTTON}`}
                       >
                         Cancel
                       </button>
@@ -589,7 +600,7 @@ function OAuthSection({
                         <button
                           onClick={handleAuthorize}
                           disabled={!url || loading || dirty}
-                          className="px-3 py-1.5 text-[11px] font-medium bg-brand hover:bg-brand-hover text-white rounded transition-colors disabled:opacity-50 whitespace-nowrap"
+                          className={`px-3 py-1.5 text-[11px] font-medium bg-brand hover:bg-brand-hover text-white rounded transition-colors disabled:opacity-50 whitespace-nowrap ${UI2_PRIMARY_BUTTON}`}
                         >
                           Re-authenticate
                         </button>
@@ -597,7 +608,7 @@ function OAuthSection({
                       <button
                         onClick={handleRevoke}
                         disabled={loading}
-                        className="px-3 py-1.5 text-[11px] font-medium text-text-muted hover:text-danger border border-border-strong/40 hover:border-danger/30 rounded transition-colors disabled:opacity-50"
+                        className={`px-3 py-1.5 text-[11px] font-medium text-text-muted hover:text-danger border border-border-strong/40 hover:border-danger/30 rounded transition-colors disabled:opacity-50 ${UI2_BUTTON}`}
                       >
                         {action === "revoke" ? <Loader2 size={12} className="animate-spin" /> : "Revoke"}
                       </button>
@@ -620,7 +631,7 @@ function OAuthSection({
               )}
 
               {checkingStatus && (
-                <div className="flex items-center gap-2 rounded-lg border border-border-strong/30 bg-bg-tertiary/60 px-4 py-3 text-[11px] text-text-muted">
+                <div className="flex items-center gap-2 rounded-lg border border-border-strong/30 bg-bg-tertiary/60 px-4 py-3 text-[11px] text-text-muted ui2:border-line">
                   <Loader2 size={12} className="animate-spin shrink-0" />
                   Checking whether the stored token is still accepted by the MCP server...
                 </div>
@@ -629,7 +640,7 @@ function OAuthSection({
               {error && (
                 <div className="flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/8 px-4 py-3">
                   <AlertTriangle size={12} className="text-danger mt-0.5 shrink-0" />
-                  <p className="text-[11px] text-danger">{error}</p>
+                  <p className="text-[11px] text-danger ui2:text-danger-text">{error}</p>
                 </div>
               )}
             </div>
@@ -638,7 +649,7 @@ function OAuthSection({
       ) : (
         <div className="space-y-3">
           <div className="flex items-center gap-3 rounded-lg border border-brand/25 bg-brand/8 px-4 py-3">
-            <Shield size={14} className="text-brand shrink-0" />
+            <Shield size={14} className="text-brand shrink-0 ui2:text-text-subtle" />
             <div className="flex-1">
               <p className="text-[12px] font-medium text-text-base">OAuth authentication</p>
               <p className="text-[11px] text-text-muted">
@@ -653,7 +664,7 @@ function OAuthSection({
                 </span>
                 <button
                   onClick={handleCancel}
-                  className="px-3 py-1.5 text-[11px] font-medium text-text-muted hover:text-danger border border-border-strong/40 hover:border-danger/30 rounded transition-colors whitespace-nowrap"
+                  className={`px-3 py-1.5 text-[11px] font-medium text-text-muted hover:text-danger border border-border-strong/40 hover:border-danger/30 rounded transition-colors whitespace-nowrap ${UI2_BUTTON}`}
                 >
                   Cancel
                 </button>
@@ -662,7 +673,7 @@ function OAuthSection({
               <button
                 onClick={handleAuthorize}
                 disabled={!url || dirty}
-                className="px-4 py-1.5 text-[12px] font-medium bg-brand hover:bg-brand-hover text-white rounded shadow-sm transition-colors disabled:opacity-50 whitespace-nowrap"
+                className={`px-4 py-1.5 text-[12px] font-medium bg-brand hover:bg-brand-hover text-white rounded shadow-sm transition-colors disabled:opacity-50 whitespace-nowrap ${UI2_PRIMARY_BUTTON}`}
               >
                 Authenticate
               </button>
@@ -676,7 +687,7 @@ function OAuthSection({
           {error && (
             <div className="flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/8 px-4 py-3">
               <AlertTriangle size={12} className="text-danger mt-0.5 shrink-0" />
-              <p className="text-[11px] text-danger">{error}</p>
+              <p className="text-[11px] text-danger ui2:text-danger-text">{error}</p>
             </div>
           )}
         </div>
@@ -1585,12 +1596,12 @@ export default function McpServers({
         {config && (
           <div className="flex-1 flex flex-col h-full min-h-0">
             {/* Header */}
-            <div className="h-11 pl-6 pr-10 border-b border-surface flex justify-between items-center shrink-0">
+            <div className={`h-11 pl-6 pr-10 border-b border-surface flex justify-between items-center shrink-0 ${UI2_DRAWER_HEADER}`}>
               <div className="flex items-center gap-3">
                 {catalogueEntry ? (
                   <McpServerIcon icon={catalogueEntry.icon} title={catalogueEntry.title} size={18} />
                 ) : (
-                  <Server size={14} className={ICONS.mcp.iconColor} />
+                  <Server size={14} className={`${ICONS.mcp.iconColor} ui2:hidden`} />
                 )}
                 {isCreating ? (
                   <input
@@ -1602,10 +1613,10 @@ export default function McpServers({
                     autoCorrect="off"
                     spellCheck={false}
                     autoFocus
-                    className="bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64"
+                    className={`bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64 ${UI2_DRAWER_TITLE}`}
                   />
                 ) : isBuiltin ? (
-                  <h3 className="text-[14px] font-medium text-text-base">{selectedName}</h3>
+                  <h3 className={`text-[14px] font-medium text-text-base ${UI2_DRAWER_TITLE}`}>{selectedName}</h3>
                 ) : (
                   <input
                     type="text"
@@ -1618,7 +1629,7 @@ export default function McpServers({
                     autoCorrect="off"
                     spellCheck={false}
                     aria-label="MCP server name"
-                    className="bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64"
+                    className={`bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64 ${UI2_DRAWER_TITLE}`}
                   />
                 )}
               </div>
@@ -1628,7 +1639,7 @@ export default function McpServers({
                 {!isCreating && !isBuiltin && !dirty && selectedName && (
                   <button
                     onClick={handleDuplicate}
-                    className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
+                    className={`flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors ${UI2_QUIET_BUTTON}`}
                     title="Save a copy under a new name. The copy has no OAuth token, so it can be authorised against a different account."
                   >
                     <Copy size={12} /> Duplicate
@@ -1649,7 +1660,7 @@ export default function McpServers({
                       urlTemplateProblem ??
                       (saveBlockedByErrors ? "Fix the errors under Arguments, or tick \"Save anyway\"." : undefined)
                     }
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
+                    className={`flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm ${UI2_PRIMARY_BUTTON}`}
                   >
                     <Check size={12} /> Save
                   </button>
@@ -1666,14 +1677,14 @@ export default function McpServers({
                   <div className="flex items-start gap-3 px-4 py-3 rounded-lg bg-warning/10 border border-warning/20">
                     <Info size={15} className="flex-shrink-0 mt-0.5 text-warning" />
                     <p className="text-[12px] leading-relaxed text-warning/80">
-                      <span className="font-semibold text-warning">MCP configuration and authorisation is in beta.</span>{" "}
+                      <span className="font-semibold text-warning ui2:text-warning-text">MCP configuration and authorisation is in beta.</span>{" "}
                       Some settings may change and certain authentication flows are not yet fully supported.
                     </p>
                   </div>
                 )}
 
                 {/* Catalogue entry, or the author for other servers */}
-                <section className="pb-2 border-b border-border-strong/40">
+                <section className="pb-2 border-b border-border-strong/40 ui2:border-line">
                   {catalogueEntry && !isBuiltin ? (
                     <McpCatalogueCard entry={catalogueEntry} onViewInDiscover={onNavigateToDiscoverMcp} />
                   ) : (
@@ -1691,7 +1702,7 @@ export default function McpServers({
                 </section>
 
                 {showTabs && (
-                  <div role="tablist" aria-label="Server details" className="flex gap-1 border-b border-border-strong/40">
+                  <div role="tablist" aria-label="Server details" className="flex gap-1 border-b border-border-strong/40 ui2:border-line">
                     {([
                       { id: "projects", label: "Projects" },
                       { id: "connection", label: "Connection details" },
@@ -1732,13 +1743,13 @@ export default function McpServers({
                 {/* Transport Type + Enabled */}
                 <section>
                   <div className="flex items-center justify-between mb-2">
-                    <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                    <label className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
                       Type
                     </label>
                     <div className="flex items-center gap-2">
                       <span
                         className={`text-[12px] font-medium transition-colors ${
-                          config.enabled !== false ? "text-success" : "text-text-muted"
+                          config.enabled !== false ? "text-success ui2:text-success-text" : "text-text-muted"
                         } ${isBuiltin ? "opacity-60" : ""}`}
                       >
                         {config.enabled !== false ? "Enabled" : "Disabled"}
@@ -1761,7 +1772,7 @@ export default function McpServers({
                       </button>
                     </div>
                   </div>
-                  <div role="tablist" aria-label="Transport type" className="inline-flex gap-1 p-1 bg-bg-sidebar rounded-lg">
+                  <div role="tablist" aria-label="Transport type" className={`inline-flex gap-1 p-1 bg-bg-sidebar rounded-lg ${UI2_TABS}`}>
                     <button
                       role="tab"
                       aria-selected={isStdio}
@@ -1769,8 +1780,8 @@ export default function McpServers({
                       disabled={isManaged}
                       className={`px-3 py-1.5 rounded-md text-[12px] font-medium transition-colors ${
                         isStdio
-                          ? "bg-bg-base text-text-base shadow-sm"
-                          : "text-text-muted hover:text-text-base"
+                          ? `bg-bg-base text-text-base shadow-sm ${UI2_TAB_ON} ui2:shadow-none`
+                          : `text-text-muted hover:text-text-base ${UI2_TAB_OFF}`
                       } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && !isStdio ? "opacity-60" : ""}`}
                     >
                       Local
@@ -1782,8 +1793,8 @@ export default function McpServers({
                       disabled={isManaged}
                       className={`px-3 py-1.5 rounded-md text-[12px] font-medium transition-colors ${
                         !isStdio
-                          ? "bg-bg-base text-text-base shadow-sm"
-                          : "text-text-muted hover:text-text-base"
+                          ? `bg-bg-base text-text-base shadow-sm ${UI2_TAB_ON} ui2:shadow-none`
+                          : `text-text-muted hover:text-text-base ${UI2_TAB_OFF}`
                       } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && isStdio ? "opacity-60" : ""}`}
                     >
                       Remote
@@ -1799,10 +1810,10 @@ export default function McpServers({
                 {/* HTTP vs SSE sub-option for remote */}
                 {!isStdio && (
                   <section>
-                    <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+                    <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`}>
                       Transport Protocol
                     </label>
-                    <div role="tablist" aria-label="Transport protocol" className="inline-flex gap-1 p-1 bg-bg-sidebar rounded-lg">
+                    <div role="tablist" aria-label="Transport protocol" className={`inline-flex gap-1 p-1 bg-bg-sidebar rounded-lg ${UI2_TABS}`}>
                       <button
                         role="tab"
                         aria-selected={config.type === "http"}
@@ -1810,8 +1821,8 @@ export default function McpServers({
                         disabled={isManaged}
                         className={`px-3 py-1.5 rounded-md text-[12px] font-medium transition-colors ${
                           config.type === "http"
-                            ? "bg-bg-base text-text-base shadow-sm"
-                            : "text-text-muted hover:text-text-base"
+                            ? `bg-bg-base text-text-base shadow-sm ${UI2_TAB_ON} ui2:shadow-none`
+                            : `text-text-muted hover:text-text-base ${UI2_TAB_OFF}`
                         } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && config.type !== "http" ? "opacity-60" : ""}`}
                       >
                         Streamable HTTP
@@ -1823,8 +1834,8 @@ export default function McpServers({
                         disabled={isManaged}
                         className={`px-3 py-1.5 rounded-md text-[12px] font-medium transition-colors ${
                           config.type === "sse"
-                            ? "bg-bg-base text-text-base shadow-sm"
-                            : "text-text-muted hover:text-text-base"
+                            ? `bg-bg-base text-text-base shadow-sm ${UI2_TAB_ON} ui2:shadow-none`
+                            : `text-text-muted hover:text-text-base ${UI2_TAB_OFF}`
                         } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && config.type !== "sse" ? "opacity-60" : ""}`}
                       >
                         SSE (legacy)
@@ -1837,7 +1848,7 @@ export default function McpServers({
                 {isStdio && (
                   <>
                     <section>
-                      <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+                      <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`}>
                         <span className="flex items-center gap-1.5">
                           <Terminal size={12} /> Command
                         </span>
@@ -1857,7 +1868,7 @@ export default function McpServers({
                     </section>
 
                     <section>
-                      <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+                      <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`}>
                         Arguments
                       </label>
                       {(config.args || []).length > 0 && (
@@ -1865,7 +1876,7 @@ export default function McpServers({
                         {(config.args || []).map((arg, i) => (
                           <li
                             key={i}
-                            className={`group flex items-center justify-between px-3 py-1.5 bg-bg-input rounded-md border border-border-strong/40 text-[13px] text-text-base font-mono ${isManaged ? "opacity-60" : ""}`}
+                            className={`group flex items-center justify-between px-3 py-1.5 bg-bg-input rounded-md border border-border-strong/40 text-[13px] text-text-base font-mono ${UI2_BOX} ${isManaged ? "opacity-60" : ""}`}
                           >
                             <span className="truncate">{arg}</span>
                             {!isManaged && (
@@ -1906,13 +1917,13 @@ export default function McpServers({
                           {validation.can_fix && (
                             <button
                               onClick={applyDockerFix}
-                              className="mt-2 text-[11px] font-medium text-brand hover:text-brand-hover border border-brand/40 rounded px-2 py-1 transition-colors"
+                              className={`mt-2 text-[11px] font-medium text-brand hover:text-brand-hover border border-brand/40 rounded px-2 py-1 transition-colors ${UI2_ROW_BUTTON} ui2:text-text-base`}
                             >
                               Add <code className="font-mono">-i</code> and <code className="font-mono">--rm</code>
                             </button>
                           )}
                           {validation.remote_equivalent && (
-                            <div className="mt-3 px-3 py-2 rounded-md bg-bg-input border border-border-strong/40 text-[11px] text-text-muted leading-relaxed">
+                            <div className={`mt-3 px-3 py-2 rounded-md bg-bg-input border border-border-strong/40 text-[11px] text-text-muted leading-relaxed ${UI2_BOX}`}>
                               <p>
                                 {validation.remote_equivalent.title} runs an official remote server at{" "}
                                 <code className="font-mono text-text-base">{validation.remote_equivalent.url}</code>.
@@ -1922,7 +1933,7 @@ export default function McpServers({
                               </p>
                               <button
                                 onClick={switchToRemoteEquivalent}
-                                className="mt-2 text-[11px] font-medium text-brand hover:text-brand-hover border border-brand/40 rounded px-2 py-1 transition-colors"
+                                className={`mt-2 text-[11px] font-medium text-brand hover:text-brand-hover border border-brand/40 rounded px-2 py-1 transition-colors ${UI2_ROW_BUTTON} ui2:text-text-base`}
                               >
                                 Switch to Remote
                               </button>
@@ -1945,7 +1956,7 @@ export default function McpServers({
 
                     {(!isManaged || config.cwd) && (
                     <section>
-                      <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+                      <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`}>
                         Working Directory
                       </label>
                       <input
@@ -1965,7 +1976,7 @@ export default function McpServers({
                 {/* ── Environment Variables — stdio always; remote when env keys exist ── */}
                 {(isStdio || Object.keys(config.env || {}).length > 0) && (
                   <section>
-                    <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+                    <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`}>
                       <span className="flex items-center gap-1.5">
                         <Variable size={12} /> Environment Variables
                       </span>
@@ -1979,7 +1990,7 @@ export default function McpServers({
                       maskValue
                     />
                     {envPrefixError && (
-                      <p className="mt-2 text-[11px] text-danger">{envPrefixError}</p>
+                      <p className="mt-2 text-[11px] text-danger ui2:text-danger-text">{envPrefixError}</p>
                     )}
                     <p className="mt-2 text-[11px] text-text-muted leading-relaxed">
                       Values are encrypted at rest but{" "}
@@ -2000,7 +2011,7 @@ export default function McpServers({
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={handleExternalLinkClick(l.url)}
-                              className="inline-flex items-center gap-1 text-[11px] text-brand hover:text-brand-hover w-fit"
+                              className={`inline-flex items-center gap-1 text-[11px] text-brand hover:text-brand-hover w-fit ${UI2_LINK}`}
                             >
                               {l.label} for <code className="font-mono">{l.name}</code>
                               <ExternalLink size={10} />
@@ -2016,7 +2027,7 @@ export default function McpServers({
                 {!isStdio && (
                   <>
                     <section>
-                      <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+                      <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`}>
                         <span className="flex items-center gap-1.5">
                           <Globe size={12} /> URL
                         </span>
@@ -2044,7 +2055,7 @@ export default function McpServers({
                         />
                       )}
                       {urlTemplateMismatch && config.url && config.url !== urlTemplate && (
-                        <p className="mt-2 text-[11px] text-warning break-all">
+                        <p className="mt-2 text-[11px] text-warning break-all ui2:text-warning-text">
                           The saved address <code className="font-mono">{config.url}</code> does not match
                           this server's catalogue address. Enter your account name to replace it.
                         </p>
@@ -2053,7 +2064,7 @@ export default function McpServers({
 
                     {(!isManaged || Object.keys(config.headers || {}).length > 0) && (
                     <section>
-                      <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+                      <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`}>
                         HTTP Headers
                       </label>
                       <KvEditor
@@ -2098,7 +2109,7 @@ export default function McpServers({
                 {/* ── Timeout (common) ────────────────────────────────────── */}
                 {(!isManaged || config.timeout) && (
                 <section>
-                  <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+                  <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`}>
                     Timeout (ms)
                   </label>
                   <input
@@ -2111,7 +2122,7 @@ export default function McpServers({
                     }
                     readOnly={isManaged}
                     placeholder="Optional — e.g. 5000"
-                    className={`w-48 bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none font-mono transition-colors ${isManaged ? "opacity-60 cursor-not-allowed" : ""}`}
+                    className={`w-48 bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none font-mono transition-colors ${UI2_FIELD} ${isManaged ? "opacity-60 cursor-not-allowed" : ""}`}
                   />
                 </section>
                 )}

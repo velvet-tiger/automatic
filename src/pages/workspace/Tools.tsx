@@ -19,7 +19,14 @@ import {
 import { AssetTable } from "../../components/AssetTable";
 import { AssetDrawer } from "../../components/AssetDrawer";
 import {
+  UI2_BUTTON,
+  UI2_DRAWER_TITLE,
+  UI2_FIELD,
+  UI2_HEADING,
+  UI2_LINK,
+  UI2_LIST_ROW,
   UI2_PAGE_TITLE,
+  UI2_PLAIN_PILL,
   UI2_QUIET,
   UI2_ROW,
   UI2_ROW_OFF,
@@ -114,7 +121,7 @@ function DetectionBadge({ detected }: { detected: boolean | null }) {
   if (detected === null) return null;
   if (detected) {
     return (
-      <span className="flex items-center gap-1 text-[11px] text-green-400">
+      <span className="flex items-center gap-1 text-[11px] text-green-400 ui2:text-success-text">
         <CheckCircle2 size={11} />
         Installed
       </span>
@@ -313,19 +320,19 @@ function ToolDetail({ entry, onReload }: { entry: ToolEntry; onReload: () => Pro
   return (
     <div className="flex-1 overflow-y-auto p-6 custom-scrollbar">
       {/* Header */}
-      <div className="flex items-start gap-3 mb-5">
+      <div className="flex items-start gap-3 mb-5 ui2:-mx-6 ui2:-mt-6 ui2:h-14 ui2:items-center ui2:border-b ui2:border-line ui2:pl-6 ui2:pr-14">
         <ToolAvatar tool={entry} size={40} />
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <h2 className="text-[15px] font-semibold text-text-base truncate">
+            <h2 className={`text-[15px] font-semibold text-text-base truncate ${UI2_DRAWER_TITLE}`}>
               {entry.display_name}
             </h2>
-            <span className="flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-bg-input border border-border-strong/40 text-text-muted">
+            <span className={`flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-bg-input border border-border-strong/40 text-text-muted ${UI2_PLAIN_PILL}`}>
               {kindIcon(entry.kind, 10)}
               {kindLabel(entry.kind)}
             </span>
           </div>
-          <div className="flex items-center gap-3 mt-1">
+          <div className="flex items-center gap-3 mt-1 ui2:mt-0">
             <code className="text-[11px] text-text-muted font-mono">{entry.name}</code>
             <DetectionBadge detected={entry.detected} />
           </div>
@@ -340,7 +347,7 @@ function ToolDetail({ entry, onReload }: { entry: ToolEntry; onReload: () => Pro
       )}
 
       {/* Metadata rows */}
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-2 ui2:gap-0 ui2:border-t ui2:border-line">
         <MetaRow
           label="URL"
           icon={<Globe size={13} className="text-text-muted flex-shrink-0" />}
@@ -350,7 +357,7 @@ function ToolDetail({ entry, onReload }: { entry: ToolEntry; onReload: () => Pro
             target="_blank"
             rel="noreferrer"
             onClick={handleExternalLinkClick(entry.url)}
-            className="flex items-center gap-1 text-[13px] text-brand hover:underline truncate max-w-xs"
+            className={`flex items-center gap-1 text-[13px] text-brand hover:underline truncate max-w-xs ${UI2_LINK}`}
           >
             {entry.url}
             <ExternalLink size={11} className="flex-shrink-0" />
@@ -367,7 +374,7 @@ function ToolDetail({ entry, onReload }: { entry: ToolEntry; onReload: () => Pro
               target="_blank"
               rel="noreferrer"
               onClick={handleExternalLinkClick(`https://github.com/${entry.github_repo}`)}
-              className="flex items-center gap-1 text-[13px] text-brand hover:underline"
+              className={`flex items-center gap-1 text-[13px] text-brand hover:underline ${UI2_LINK}`}
             >
               {entry.github_repo}
               <ExternalLink size={11} className="flex-shrink-0" />
@@ -402,26 +409,26 @@ function ToolDetail({ entry, onReload }: { entry: ToolEntry; onReload: () => Pro
                 value={binaryPath}
                 onChange={(e) => setBinaryPath(e.target.value)}
                 placeholder="Use detected PATH by default"
-                className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 text-[12px] text-text-base placeholder-text-muted focus:outline-none focus:ring-1 focus:ring-brand/60"
+                className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 text-[12px] text-text-base placeholder-text-muted focus:outline-none focus:ring-1 focus:ring-brand/60 ${UI2_FIELD}`}
               />
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   onClick={handleBrowseBinaryPath}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-md border border-border-strong/40 text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors"
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-md border border-border-strong/40 text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors ${UI2_BUTTON}`}
                 >
                   <FolderOpen size={12} /> Browse
                 </button>
                 <button
                   onClick={() => persistBinaryPath(binaryPath.trim() || null)}
                   disabled={saving || !hasBinaryOverrideChanges}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-md border border-brand/40 text-brand hover:bg-brand/10 transition-colors disabled:opacity-40"
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-md border border-brand/40 text-brand hover:bg-brand/10 transition-colors disabled:opacity-40 ${UI2_BUTTON} ui2:border ui2:text-text-base`}
                 >
                   <Save size={12} /> {saving ? "Saving…" : "Save"}
                 </button>
                 <button
                   onClick={() => persistBinaryPath(null)}
                   disabled={saving || !entry.binary_path}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-md border border-border-strong/40 text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors disabled:opacity-40"
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-md border border-border-strong/40 text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors disabled:opacity-40 ${UI2_BUTTON}`}
                 >
                   <X size={12} /> Clear
                 </button>
@@ -461,10 +468,10 @@ function MetaRow({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex items-start gap-3 px-3 py-2.5 rounded-md bg-bg-input border border-border-strong/30">
+    <div className={`flex items-start gap-3 px-3 py-2.5 rounded-md bg-bg-input border border-border-strong/30 ${UI2_LIST_ROW} ui2:py-3`}>
       {icon}
       <div className="flex-1 min-w-0">
-        <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-0.5">
+        <div className={`text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-0.5 ${UI2_HEADING}`}>
           {label}
         </div>
         {children}

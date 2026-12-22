@@ -41,18 +41,29 @@ import {
   Compass,
 } from "lucide-react";
 import {
+  UI2_BOX,
+  UI2_BUTTON,
+  UI2_DRAWER_HEADER,
+  UI2_DRAWER_TITLE,
+  UI2_FIELD,
+  UI2_HEADING,
   UI2_NEW_MARK,
   UI2_PAGE_TITLE,
+  UI2_PLAIN_PILL,
   UI2_PRIMARY_BUTTON,
   UI2_QUIET,
+  UI2_QUIET_BUTTON,
   UI2_ROW,
+  UI2_ROW_BUTTON,
   UI2_ROW_ICON,
   UI2_ROW_OFF,
   UI2_ROW_ON,
   UI2_SEARCH,
+  UI2_TEXT_ACTION,
   UI2_TOOLBAR,
   UI2_TOOLBAR_ROW,
 } from "../../lib/ui2Classes";
+import { useUi2 } from "../../lib/ui2";
 
 interface TemplateProjectFile {
   filename: string;
@@ -140,6 +151,7 @@ export default function Templates({
   /** Opens Discover Templates. Shown in the empty state so new users find ready-made templates. */
   onBrowseDiscover?: () => void;
 }) {
+  const ui2 = useUi2();
   const [templates, setTemplates] = useState<string[]>([]);
   const [recentRefresh, setRecentRefresh] = useState(0);
   const recentIds = useRecentlyAdded("project_templates", recentRefresh);
@@ -817,7 +829,7 @@ export default function Templates({
         {template && (
           <div className="flex-1 flex flex-col h-full">
             {/* Header */}
-            <div className="h-11 pl-6 pr-10 border-b border-border-strong/40 flex justify-between items-center">
+            <div className={`h-11 pl-6 pr-10 border-b border-border-strong/40 flex justify-between items-center ${UI2_DRAWER_HEADER}`}>
               <div className="flex items-center gap-3">
                 {isCreating ? (
                   <input
@@ -826,7 +838,7 @@ export default function Templates({
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
                     autoFocus
-                    className="bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64"
+                    className={`bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64 ${UI2_DRAWER_TITLE}`}
                   />
                 ) : isRenaming ? (
                   <input
@@ -839,11 +851,11 @@ export default function Templates({
                     }}
                     onBlur={handleRename}
                     autoFocus
-                    className="bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64"
+                    className={`bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64 ${UI2_DRAWER_TITLE}`}
                   />
                 ) : (
                   <h3
-                    className="text-[14px] font-medium text-text-base cursor-text"
+                    className={`text-[14px] font-medium text-text-base cursor-text ${UI2_DRAWER_TITLE}`}
                     onDoubleClick={startRename}
                     title="Double-click to rename"
                   >
@@ -854,18 +866,18 @@ export default function Templates({
 
               <div className="flex items-center gap-2">
                 {saveStatus && (
-                  <span className={`text-[12px] ${saveStatus === "saving" ? "text-text-muted" : "text-icon-skill"}`}>
+                  <span className={`text-[12px] ${saveStatus === "saving" ? "text-text-muted" : "text-icon-skill ui2:text-success-text"}`}>
                     {saveStatus === "saving" ? "Saving..." : saveStatus}
                   </span>
                 )}
                 {applyStatus && (
-                  <span className="text-[12px] text-icon-skill">{applyStatus}</span>
+                  <span className="text-[12px] text-icon-skill ui2:text-success-text">{applyStatus}</span>
                 )}
                 {!isCreating && selectedName && (
                   <>
                     <button
                       onClick={handleDuplicate}
-                      className="flex h-[26px] items-center gap-1.5 px-2.5 bg-bg-input hover:bg-surface-hover text-text-base rounded text-[11px] font-medium border border-border-strong transition-colors shadow-sm"
+                      className={`flex h-[26px] items-center gap-1.5 px-2.5 bg-bg-input hover:bg-surface-hover text-text-base rounded text-[11px] font-medium border border-border-strong transition-colors shadow-sm ${UI2_QUIET_BUTTON} ui2:text-[12px] ui2:text-text-muted ui2:shadow-none ui2:hover:text-text-base`}
                     >
                       <Copy size={12} /> Duplicate
                     </button>
@@ -873,7 +885,7 @@ export default function Templates({
                     {onCreateProjectFromTemplate && (
                       <button
                         onClick={() => onCreateProjectFromTemplate(selectedName)}
-                        className="flex h-[26px] items-center gap-1.5 px-2.5 bg-bg-input hover:bg-surface-hover text-text-base rounded text-[11px] font-medium border border-border-strong transition-colors shadow-sm"
+                        className={`flex h-[26px] items-center gap-1.5 px-2.5 bg-bg-input hover:bg-surface-hover text-text-base rounded text-[11px] font-medium border border-border-strong transition-colors shadow-sm ${UI2_BUTTON}`}
                         title="Create a new project using this template"
                       >
                         <FolderPlus size={12} /> New project...
@@ -885,7 +897,11 @@ export default function Templates({
                         setApplyTargetProject(null);
                         setShowApplyPicker(true);
                       }}
-                      className="flex h-[26px] items-center gap-1.5 px-2.5 bg-brand hover:bg-brand-hover text-white rounded text-[11px] font-medium transition-colors shadow-sm"
+                      className={
+                        ui2 && dirty
+                          ? "flex h-[30px] items-center rounded-lg border border-line px-2.5 text-[12px] font-medium text-text-base transition-colors hover:bg-hovered"
+                          : `flex h-[26px] items-center gap-1.5 px-2.5 bg-brand hover:bg-brand-hover text-white rounded text-[11px] font-medium transition-colors shadow-sm ${UI2_PRIMARY_BUTTON} ui2:text-[12px]`
+                      }
                     >
                       Apply to project...
                     </button>
@@ -895,7 +911,7 @@ export default function Templates({
                     <button
                       onClick={handleSave}
                       disabled={isCreating && !newName.trim()}
-                      className="flex h-[26px] items-center gap-1.5 px-2.5 bg-brand hover:bg-brand-hover text-white rounded text-[11px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm border border-transparent"
+                      className={`flex h-[26px] items-center gap-1.5 px-2.5 bg-brand hover:bg-brand-hover text-white rounded text-[11px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm border border-transparent ${UI2_PRIMARY_BUTTON} ui2:text-[12px]`}
                     >
                     <Check size={12} /> Save
                   </button>
@@ -908,14 +924,14 @@ export default function Templates({
               <div className="max-w-2xl space-y-8">
 
                 {/* Author */}
-                <section className="pb-2 border-b border-border-strong/40">
+                <section className="pb-2 border-b border-border-strong/40 ui2:border-line">
                   <AuthorSection descriptor={template._author ?? { type: "local" }} />
                 </section>
 
                 {/* Description */}
                 {(template.description || isCreating || dirty) && (
                   <div>
-                    <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+                    <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`}>
                       Description
                     </label>
                     <textarea
@@ -923,7 +939,7 @@ export default function Templates({
                       onChange={(e) => updateField("description", e.target.value)}
                       placeholder="What is this template for? What kind of projects should use it?"
                       rows={2}
-                      className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none resize-none transition-colors"
+                      className={`w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none resize-none transition-colors ${UI2_FIELD}`}
                     />
                   </div>
                 )}
@@ -964,12 +980,12 @@ export default function Templates({
                 <div>
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-2">
-                      <Files size={13} className="text-brand" />
-                      <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                      <Files size={13} className="text-brand ui2:text-text-subtle" />
+                      <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
                         Unified Project Instruction
                       </span>
                       {template.unified_instruction && template.unified_instruction.trim() && (
-                        <span className="text-[10px] text-brand bg-brand/10 px-1.5 py-0.5 rounded">Active</span>
+                        <span className={`text-[10px] text-brand bg-brand/10 px-1.5 py-0.5 rounded ${UI2_PLAIN_PILL}`}>Active</span>
                       )}
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -985,7 +1001,7 @@ export default function Templates({
                       {!unifiedEditing ? (
                         <button
                           onClick={() => setUnifiedEditing(true)}
-                          className="text-[11px] text-brand hover:text-brand-hover flex items-center gap-1 transition-colors"
+                          className={`text-[11px] text-brand hover:text-brand-hover flex items-center gap-1 transition-colors ${UI2_TEXT_ACTION}`}
                         >
                           <Edit2 size={11} /> Edit
                         </button>
@@ -1002,7 +1018,7 @@ export default function Templates({
 
                   {/* Template picker dropdown */}
                   {showUnifiedTemplatePicker && (
-                    <div className="mb-2 p-2 bg-bg-input border border-border-strong/40 rounded-lg" onClick={(e) => e.stopPropagation()}>
+                    <div className={`mb-2 p-2 bg-bg-input border border-border-strong/40 rounded-lg ${UI2_BOX}`} onClick={(e) => e.stopPropagation()}>
                       <p className="text-[10px] text-text-muted mb-1.5 px-1">Load from file template:</p>
                       <div className="space-y-0.5 max-h-32 overflow-y-auto custom-scrollbar">
                         {availableFileTemplates.map((ft) => (
@@ -1016,9 +1032,9 @@ export default function Templates({
                               } catch { /* ignore */ }
                               setShowUnifiedTemplatePicker(false);
                             }}
-                            className="w-full flex items-center gap-2 px-2 py-1.5 hover:bg-bg-sidebar rounded text-left transition-colors"
+                            className="w-full flex items-center gap-2 px-2 py-1.5 hover:bg-bg-sidebar rounded text-left transition-colors ui2:hover:bg-hovered"
                           >
-                            <LayoutTemplate size={11} className="text-accent shrink-0" />
+                            <LayoutTemplate size={11} className="text-accent shrink-0 ui2:text-text-subtle" />
                             <span className="text-[12px] text-text-base">{ft}</span>
                           </button>
                         ))}
@@ -1038,12 +1054,12 @@ export default function Templates({
                       onChange={(e) => updateField("unified_instruction", e.target.value)}
                       placeholder="Write project instructions here. This becomes the single unified instruction file (CLAUDE.md / AGENTS.md etc.) when applied to a project."
                       rows={10}
-                      className="w-full bg-bg-input-dark border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[12px] text-text-base placeholder-text-muted/40 outline-none resize-y transition-colors font-mono leading-relaxed"
+                      className={`w-full bg-bg-input-dark border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[12px] text-text-base placeholder-text-muted/40 outline-none resize-y transition-colors font-mono leading-relaxed ${UI2_FIELD}`}
                       onClick={(e) => e.stopPropagation()}
                     />
                   ) : (
                     <div
-                      className="min-h-[48px] bg-bg-input border border-border-strong/40 rounded-md px-3 py-2 cursor-pointer hover:border-border-strong transition-colors"
+                      className={`min-h-[48px] bg-bg-input border border-border-strong/40 rounded-md px-3 py-2 cursor-pointer hover:border-border-strong transition-colors ${UI2_BOX}`}
                       onClick={() => setUnifiedEditing(true)}
                     >
                       {template.unified_instruction && template.unified_instruction.trim() ? (
@@ -1059,12 +1075,12 @@ export default function Templates({
                   )}
 
                   {/* Rules selection */}
-                  <div className="mt-3 pt-3 border-t border-border-strong/40">
+                  <div className="mt-3 pt-3 border-t border-border-strong/40 ui2:border-line">
                     <div className="flex items-center gap-2 mb-2">
-                      <ScrollText size={12} className="text-accent-hover" />
-                      <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Rules</span>
+                      <ScrollText size={12} className="text-accent-hover ui2:text-text-subtle" />
+                      <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>Rules</span>
                       {(template.unified_rules || []).length > 0 && (
-                        <span className="text-[10px] text-accent-hover bg-accent-hover/10 px-1.5 py-0.5 rounded">
+                        <span className={`text-[10px] text-accent-hover bg-accent-hover/10 px-1.5 py-0.5 rounded ${UI2_PLAIN_PILL}`}>
                           {(template.unified_rules || []).length}
                         </span>
                       )}
@@ -1085,13 +1101,13 @@ export default function Templates({
                               }}
                               className={`px-2.5 py-1 text-[12px] rounded border transition-colors flex items-center gap-1.5 ${
                                 isSelected
-                                ? "bg-bg-sidebar border-brand/40 font-medium text-text-base"
-                                : "bg-bg-sidebar border-border-strong/40 text-text-muted hover:text-text-base hover:border-border-strong"
+                                ? "bg-bg-sidebar border-brand/40 font-medium text-text-base ui2:rounded-md ui2:bg-selected"
+                                : `bg-bg-sidebar border-border-strong/40 text-text-muted hover:text-text-base hover:border-border-strong ${UI2_ROW_BUTTON}`
                               }`}
                             >
-                              <ScrollText size={10} className={isSelected ? "text-brand" : ""} />
+                              <ScrollText size={10} className={isSelected ? "text-brand ui2:text-text-subtle" : ""} />
                               {rule.name}
-                              {isSelected && <Check size={10} className="text-brand" />}
+                              {isSelected && <Check size={10} className="text-brand ui2:text-text-subtle" />}
                             </button>
                           );
                         })}
@@ -1113,7 +1129,7 @@ export default function Templates({
                             >
                               <AlertTriangle size={10} />
                               {ruleId}
-                              <span className="text-[10px] uppercase tracking-wide">Missing</span>
+                              <span className={`text-[10px] uppercase tracking-wide ${UI2_HEADING}`}>Missing</span>
                               <X size={10} />
                             </button>
                           ))}
@@ -1147,7 +1163,7 @@ export default function Templates({
                 {/* Applied to */}
                 {!isCreating && appliedProjects.length > 0 && (
                   <div>
-                    <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
+                    <div className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 ${UI2_HEADING}`}>
                       Applied to
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -1155,7 +1171,7 @@ export default function Templates({
                         <button
                           key={templateProjectKey(p)}
                           onClick={() => onNavigateToProject?.(templateProjectKey(p))}
-                          className="px-2.5 py-1 bg-bg-sidebar border border-border-strong/40 rounded-md text-[12px] text-text-base font-medium hover:border-border-strong hover:text-text-base hover:bg-bg-hover transition-colors cursor-pointer"
+                          className={`px-2.5 py-1 bg-bg-sidebar border border-border-strong/40 rounded-md text-[12px] text-text-base font-medium hover:border-border-strong hover:text-text-base hover:bg-bg-hover transition-colors cursor-pointer ${UI2_ROW_BUTTON}`}
                         >
                           <ProjectNameLabel label={projectLabelFor(labels, templateProjectKey(p), p.name)} />
                         </button>
@@ -1166,7 +1182,7 @@ export default function Templates({
 
                 {/* Delete */}
                 {!isCreating && selectedName && !dirty && (
-                  <div className="pt-2 border-t border-border-strong/40 flex items-center justify-between">
+                  <div className="pt-2 border-t border-border-strong/40 flex items-center justify-between ui2:border-line">
                     <p className="text-[11px] text-text-muted">
                       Deleting this template will not affect projects that used it.
                     </p>

@@ -12,6 +12,7 @@
  */
 
 import { useMemo } from "react";
+import { UI2_PANEL_COUNT } from "../lib/ui2Classes";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -54,7 +55,7 @@ export function TokenPill({ text, className }: TokenPillProps) {
 
   return (
     <span
-      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono text-text-muted bg-bg-sidebar border border-border-strong/25 select-none tabular-nums ${className ?? ""}`}
+      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono text-text-muted bg-bg-sidebar border border-border-strong/25 select-none tabular-nums ${UI2_PANEL_COUNT} ${className ?? ""}`}
       title={`~${tokens.toLocaleString()} tokens (Claude approximation, 3.8 chars/token)`}
     >
       ~{formatTokens(tokens)}
