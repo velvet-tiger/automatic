@@ -215,9 +215,62 @@ pub fn session_merge_preview(
 ) -> Result<(PathBuf, IntegratePreview), String> {
     let (target, main_repo) = resolve_merge(checkout, hints)?;
     let scan = main_repo.trust_scan()?;
-    let trusted = scan.untrustable.is_none() && store.is_git_trusted(&target.folder, &scan.fingerprint)?;
-    let preview = merge_preview(&main_repo, &target, trusted)?;
+    let trust = main_checkout_trust(store, &target.folder, &scan)?;
+    let preview = merge_preview(&main_repo, &target, &trust)?;
     Ok((target.folder, preview))
+}
+
+/// Whether the main checkout may take a merge, and if not, why: the same
+/// reasons the project's Git area gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MainCheckoutTrust {
+    Trusted,
+    /// Never trusted for git actions.
+    NotTrusted,
+    /// Trusted, but its git settings or hooks changed since.
+    Changed,
+    /// Trusted, but Automatic's check changed since.
+    CheckChanged,
+    /// The scan found something Automatic cannot check, with the reason.
+    Untrustable(String),
+}
+
+/// The git trust of the main checkout `folder`, whose scan is `scan`.
+pub fn main_checkout_trust(store: &TrustStore, folder: &Path, scan: &GitTrustScan) -> Result<MainCheckoutTrust, String> {
+    if let Some(reason) = &scan.untrustable {
+        return Ok(MainCheckoutTrust::Untrustable(reason.clone()));
+    }
+    if store.is_git_trusted(folder, &scan.fingerprint)? {
+        return Ok(MainCheckoutTrust::Trusted);
+    }
+    if store.git_record_outdated(folder)? {
+        return Ok(MainCheckoutTrust::CheckChanged);
+    }
+    if store.git_recorded(folder)? {
+        return Ok(MainCheckoutTrust::Changed);
+    }
+    Ok(MainCheckoutTrust::NotTrusted)
+}
+
+/// Why `trust` keeps the main checkout `folder` from taking a merge, or
+/// `None` when it does not.
+fn untrusted_reason(folder: &Path, trust: &MainCheckoutTrust) -> Option<String> {
+    let folder = folder.display();
+    match trust {
+        MainCheckoutTrust::Trusted => None,
+        MainCheckoutTrust::NotTrusted => Some(format!(
+            "{folder} is not trusted for git actions. Trust it in the project's Git area first, or ask the agent instead."
+        )),
+        MainCheckoutTrust::Changed => Some(format!(
+            "The git settings or hooks of {folder} changed since you trusted it, so it is not trusted for git actions. \
+             Review and trust it in the project's Git area, or ask the agent instead."
+        )),
+        MainCheckoutTrust::CheckChanged => Some(format!(
+            "Automatic changed how it checks git settings, so {folder} is not trusted for git actions until you trust it again. \
+             Review and trust it in the project's Git area, or ask the agent instead."
+        )),
+        MainCheckoutTrust::Untrustable(reason) => Some(reason.clone()),
+    }
 }
 
 /// What "Merge to main" did, and what the session's chat records of it.
@@ -347,18 +400,15 @@ fn main_checkout_blocked(main_repo: &GitRepo, target: &MergeTarget) -> Result<Op
 }
 
 /// What merging `target` would do, read in the main checkout `main_repo`.
-/// `trusted` says whether that folder is trusted for git actions. A
-/// reason it cannot run goes into the preview's `blocked`.
-pub fn merge_preview(main_repo: &GitRepo, target: &MergeTarget, trusted: bool) -> Result<IntegratePreview, String> {
+/// `trust` is that folder's git trust. A reason it cannot run goes into
+/// the preview's `blocked`.
+pub fn merge_preview(main_repo: &GitRepo, target: &MergeTarget, trust: &MainCheckoutTrust) -> Result<IntegratePreview, String> {
     let blocked = main_checkout_blocked(main_repo, target)?;
     let mut preview = main_repo.integrate_preview(IntegrateAction::Merge, &target.branch)?;
     if blocked.is_some() {
         preview.blocked = blocked;
-    } else if !trusted && preview.blocked.is_none() {
-        preview.blocked = Some(format!(
-            "{} is not trusted for git actions. Trust it in the project's Git area first, or ask the agent instead.",
-            target.folder.display()
-        ));
+    } else if preview.blocked.is_none() {
+        preview.blocked = untrusted_reason(&target.folder, trust);
     }
     Ok(preview)
 }
@@ -698,8 +748,10 @@ mod tests {
         assert_eq!(std::fs::canonicalize(&target.folder).unwrap(), f.project);
 
         let main_repo = open(&target.folder);
-        let trusted = f.store.is_git_trusted(&target.folder, &fingerprint(&target.folder)).unwrap();
-        let preview = merge_preview(&main_repo, &target, trusted).unwrap();
+        let scan = main_repo.trust_scan().unwrap();
+        let trust = main_checkout_trust(&f.store, &target.folder, &scan).unwrap();
+        assert_eq!(trust, MainCheckoutTrust::Trusted);
+        let preview = merge_preview(&main_repo, &target, &trust).unwrap();
         assert_eq!(preview.blocked, None);
         assert_eq!(preview.total, 1);
         assert_eq!(preview.conflicts, Some(Vec::new()));
@@ -724,7 +776,7 @@ mod tests {
         std::fs::write(f.project.join("a.txt"), "changed\n").unwrap();
         let target = merge_target(&open(&f.worktree), MergeHints::default()).unwrap();
         let main_repo = open(&target.folder);
-        let preview = merge_preview(&main_repo, &target, true).unwrap();
+        let preview = merge_preview(&main_repo, &target, &MainCheckoutTrust::Trusted).unwrap();
         let reason = preview.blocked.clone().expect("blocked");
         assert!(reason.contains("has changes that are not committed"), "{reason}");
 
@@ -744,8 +796,45 @@ mod tests {
         let f = fixture();
         commit_in_worktree(&f);
         let target = merge_target(&open(&f.worktree), MergeHints::default()).unwrap();
-        let preview = merge_preview(&open(&target.folder), &target, false).unwrap();
+        let main_repo = open(&target.folder);
+        let scan = main_repo.trust_scan().unwrap();
+        let trust = main_checkout_trust(&f.store, &target.folder, &scan).unwrap();
+        assert_eq!(trust, MainCheckoutTrust::NotTrusted);
+        let preview = merge_preview(&main_repo, &target, &trust).unwrap();
         assert!(preview.blocked.unwrap().contains("is not trusted for git actions"));
+    }
+
+    #[test]
+    fn merge_to_main_says_when_the_main_checkouts_git_settings_changed() {
+        if !git_available() {
+            return;
+        }
+        let f = fixture();
+        trust(&f.store, &f.project);
+        commit_in_worktree(&f);
+        git(&f.project, &["config", "core.sshCommand", "ssh -v"]);
+        let target = merge_target(&open(&f.worktree), MergeHints::default()).unwrap();
+        let main_repo = open(&target.folder);
+        let scan = main_repo.trust_scan().unwrap();
+        let trust = main_checkout_trust(&f.store, &target.folder, &scan).unwrap();
+        assert_eq!(trust, MainCheckoutTrust::Changed);
+        let reason = merge_preview(&main_repo, &target, &trust).unwrap().blocked.expect("blocked");
+        assert!(reason.contains("changed since you trusted it"), "{reason}");
+    }
+
+    #[test]
+    fn a_new_session_branch_keeps_the_main_checkouts_trust() {
+        if !git_available() {
+            return;
+        }
+        let f = fixture();
+        trust(&f.store, &f.project);
+        commit_in_worktree(&f);
+        // Starting another session records its start branch in main's config.
+        git(&f.project, &["config", "--local", "branch.session/two.automaticBase", "main"]);
+        let target = merge_target(&open(&f.worktree), MergeHints::default()).unwrap();
+        let scan = open(&target.folder).trust_scan().unwrap();
+        assert_eq!(main_checkout_trust(&f.store, &target.folder, &scan).unwrap(), MainCheckoutTrust::Trusted);
     }
 
     #[test]

@@ -192,7 +192,7 @@ export interface GitTrustState {
   trusted: boolean;
   /** Trusted once, but its git settings or hooks changed since. */
   changed: boolean;
-  /** Trusted once, but Automatic now checks more git settings than it did then. */
+  /** Trusted once, but Automatic changed how it checks git settings since then. */
   checkChanged: boolean;
   folder: FolderTrust;
   git: GitTrustScan;

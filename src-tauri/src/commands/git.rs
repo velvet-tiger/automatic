@@ -222,8 +222,8 @@ pub struct GitTrustState {
     /// The folder was trusted for git actions, but its git settings or
     /// hooks changed since.
     pub changed: bool,
-    /// The folder was trusted for git actions, but Automatic's check now
-    /// covers more settings than when it was, so it needs trust again.
+    /// The folder was trusted for git actions, but Automatic's check
+    /// changed since it was, so it needs trust again.
     /// When set, `changed` is false: the repository may not have changed.
     pub check_changed: bool,
     /// The folder's agent trust. Trusting for git actions trusts the folder

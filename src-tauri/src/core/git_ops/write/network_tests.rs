@@ -971,6 +971,42 @@ fn every_setting_outside_the_short_safe_list_is_fingerprinted() {
 }
 
 #[test]
+fn branch_settings_git_does_not_read_leave_the_fingerprint_alone() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root, _bare) = with_origin();
+    let repo = open(&root);
+    let before = repo.trust_scan().unwrap();
+    // Automatic's start branch for a session, and other tools' notes.
+    let start = format!("branch.session/one.{}", crate::core::git_ops::branches::START_BRANCH_KEY);
+    for (key, value) in [
+        (start.as_str(), "main"),
+        ("branch.main.gh-merge-base", "main"),
+        ("branch.main.vscode-merge-base", "origin/main"),
+    ] {
+        git(&root, &["config", key, value]);
+    }
+    let after = repo.trust_scan().unwrap();
+    assert_eq!(after.fingerprint, before.fingerprint);
+    assert!(after.items.iter().all(|i| !i.name.starts_with("branch.")), "{:?}", after.items);
+    // Removing them, as archiving a session does, keeps it too.
+    git(&root, &["config", "--remove-section", "branch.session/one"]);
+    assert_eq!(repo.trust_scan().unwrap().fingerprint, before.fingerprint);
+    // Branch variables git reads still count.
+    for (key, value) in [
+        ("branch.main.pushRemote", "../elsewhere"),
+        ("branch.main.mergeOptions", "--no-verify"),
+        ("branch.main.description", "notes"),
+    ] {
+        git(&root, &["config", key, value]);
+        assert_ne!(repo.trust_scan().unwrap().fingerprint, before.fingerprint, "{key}");
+        git(&root, &["config", "--unset", key]);
+    }
+    assert_eq!(repo.trust_scan().unwrap().fingerprint, before.fingerprint);
+}
+
+#[test]
 fn a_fresh_clone_is_trusted_once_and_the_apps_own_branch_and_push_keep_it() {
     if !git_available() {
         return;
