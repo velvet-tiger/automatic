@@ -210,7 +210,6 @@ pub fn agent_session_set_cli_enabled(agent: String, enabled: bool) -> Result<(),
     setup::save_cli_enabled(AgentKind::parse(&agent)?, enabled)
 }
 
-/// The project's folder. Errors when the project has none.
 /// Save the model that names new sessions. Nothing else changes. Refuses a
 /// value Automatic does not accept rather than save it as off.
 #[tauri::command]
@@ -233,6 +232,7 @@ pub async fn agent_session_naming_problem(agent: String, plan: Option<String>) -
     .await
 }
 
+/// The project's folder. Errors when the project has none.
 pub(crate) fn project_folder(project: &str) -> Result<PathBuf, String> {
     crate::core::project_directory(project)?
         .map(PathBuf::from)
