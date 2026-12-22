@@ -70,7 +70,7 @@ const CLAUDE_UPDATE = cliUpdate("claude", { installed: "2.1.340", latest: "2.1.3
 const CODEX_UPDATE = cliUpdate("codex", { installed: "0.172.0", latest: "0.173.0", updateAvailable: true });
 
 function mockAgents(agents: AgentSetup[], extra: Record<string, unknown> = {}) {
-  mockInvoke({ agent_session_list_agents: () => agents, get_cli_updates: () => cliUpdates(), read_settings: {}, agent_session_models: [], ...extra });
+  mockInvoke({ agent_session_list_agents: () => agents, get_cli_updates: () => cliUpdates(), read_settings: {}, agent_session_models: [], agent_session_naming_problem: null, ...extra });
 }
 
 function calls(command: string): InvokeArgs[] {

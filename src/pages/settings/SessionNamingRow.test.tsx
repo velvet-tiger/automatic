@@ -27,18 +27,19 @@ function store(settings: Record<string, unknown> = {}, fail: () => boolean = () 
   const box = { stored: { sync_mode: "copy", ...settings } as Record<string, unknown> };
   mockInvoke({
     read_settings: () => box.stored,
-    write_settings: (args: InvokeArgs) => {
+    agent_session_set_naming: (args: InvokeArgs) => {
       if (fail()) throw new Error("disk full");
-      box.stored = (args as { settings: Record<string, unknown> }).settings;
+      box.stored = { ...box.stored, agent_session_naming: args?.naming };
       return null;
     },
+    agent_session_naming_problem: null,
     agent_session_models: (args: InvokeArgs) =>
       args?.agent === "codex" ? [model("gpt-5.5", "GPT-5.5")] : [model("haiku", "Haiku 4.5"), model("opus", "Opus 5.5")],
   });
   return box;
 }
 
-const writes = () => invokeMock.mock.calls.filter(([name]) => name === "write_settings").length;
+const writes = () => invokeMock.mock.calls.filter(([name]) => name === "agent_session_set_naming").length;
 const toggle = () => screen.getByRole("switch", { name: "Name new sessions" });
 const row = () => screen.getByRole("region", { name: "Name new sessions" });
 
@@ -111,6 +112,32 @@ describe("Name new sessions", () => {
     expect(row()).toHaveTextContent("Sessions keep their first line as the name.");
     fireEvent.click(toggle());
     await waitFor(() => expect(row()).not.toHaveTextContent("Sessions keep"));
+  });
+
+  it("names the plan that is not ready when the Default plan is", async () => {
+    store({ agent_session_naming: { enabled: true, agent: "claude", plan: WORK, model: "haiku", effort: null } });
+    await show([claude(), claude({ plan: WORK, planLabel: "Work", state: "signedOut" })]);
+    expect(row()).toHaveTextContent("Claude Code · Work is not ready. Sessions keep");
+  });
+
+  it("shows a Codex config that sets another provider as not ready", async () => {
+    store({ agent_session_naming: { enabled: true, agent: "codex", plan: null, model: null, effort: null } });
+    const problem = "Codex's config.toml sets model_provider, which naming cannot use";
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((name: string, args: InvokeArgs) => (name === "agent_session_naming_problem" ? Promise.resolve(problem) : base(name, args)));
+    await show([claude(), codex()]);
+    await waitFor(() => expect(row()).toHaveTextContent(`Codex is not ready: ${problem}. Sessions keep`));
+  });
+
+  it("says Codex's Default is its built-in one, and that AGENTS.md is sent", async () => {
+    store({ agent_session_naming: { enabled: true, agent: "codex", plan: null, model: null, effort: null } });
+    await show([claude(), codex()]);
+    expect(row()).toHaveTextContent("Codex also sends your global AGENTS.md.");
+    await openModelPicker();
+    expect(screen.getByRole("option", { name: /^Default/ })).toHaveTextContent("Codex's built-in default, not your Codex settings");
+    expect(screen.queryByText("Set in Codex settings")).toBeNull();
+    fireEvent.click(await agentInPicker("Claude Code"));
+    await waitFor(() => expect(row()).not.toHaveTextContent("AGENTS.md"));
   });
 
   it("shows a failed save and goes back to the saved value", async () => {

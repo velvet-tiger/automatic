@@ -11,19 +11,20 @@
 //! The message goes to the chosen agent's provider, whichever agent the
 //! session itself runs. No error here quotes it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::choice::ModelChoice;
 use super::events::SessionEvent;
+use super::launch::LaunchSpec;
 use super::model_list::{output_in_private_folder, private_spec};
 use super::registry::EventSink;
 use super::setup;
 use super::transcript::{self, SessionRecord};
 use super::AgentKind;
-use crate::core::NamingAgent;
+use crate::core::{AgentPlan, NamingAgent};
 use crate::orchestrators::tools::one_line;
 use crate::orchestrators::untrusted::fence_as;
 
@@ -46,7 +47,7 @@ in the language of the message, in sentence case, with no quotation marks and no
 Keep file names, function names and ticket ids as they are written.";
 
 /// The model call the user chose, ready to run.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct NamingRun {
     agent: NamingAgent,
     choice: ModelChoice,
@@ -98,7 +99,7 @@ pub fn naming_sink(record: &SessionRecord, name: impl Fn(&str, String) + Send + 
 
 /// The call the user chose in Settings > Coding agents. `None` when naming
 /// is off, or its agent's CLI is turned off there. Errors when the CLI or
-/// its plan is not ready. Blocks.
+/// its plan is not ready, and on a [`config_problem`]. Blocks.
 pub fn prepare() -> Result<Option<NamingRun>, String> {
     let settings = crate::core::read_settings()?;
     let naming = settings.agent_session_naming.clone();
@@ -109,7 +110,85 @@ pub fn prepare() -> Result<Option<NamingRun>, String> {
     let choice = ModelChoice { model: naming.model, effort: naming.effort };
     choice.check(kind)?;
     let (program, plan) = setup::ready_program(kind, naming.plan.as_deref())?;
+    if let Some(problem) = config_problem(kind, plan.as_ref())? {
+        return Err(problem);
+    }
     Ok(Some(NamingRun { agent: naming.agent, choice, program, env: setup::plan_env(kind, plan.as_ref()) }))
+}
+
+/// Why `kind`'s own configuration on `plan` (`None`: the Default plan) keeps
+/// it from naming sessions, or `None`.
+///
+/// The Codex call leaves the user's `config.toml` out, so a provider or
+/// address set there would be dropped, and the message would go to OpenAI
+/// instead. Naming is refused then. The Claude call keeps the user's
+/// settings, and so their provider. Reads files.
+pub fn config_problem(kind: AgentKind, plan: Option<&AgentPlan>) -> Result<Option<String>, String> {
+    if kind != AgentKind::Codex {
+        return Ok(None);
+    }
+    let home = match plan {
+        Some(plan) => PathBuf::from(&plan.home),
+        // The Default plan's Codex sees the same variable. Tests keep to
+        // their own home, whatever the shell that runs them sets.
+        None => match std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty() && !cfg!(test)) {
+            Some(home) => PathBuf::from(home),
+            None => crate::sync::plan_homes::codex_default_home()?,
+        },
+    };
+    Ok(codex_config_problem(&home))
+}
+
+/// [`config_problem`] for the Codex folder `home`. Reads its `config.toml`,
+/// and the active profile's own file when there is one.
+fn codex_config_problem(home: &Path) -> Option<String> {
+    let config = match read_codex_config(home, "config.toml") {
+        Ok(Some(config)) => config,
+        Ok(None) => return None,
+        Err(problem) => return Some(problem),
+    };
+    if let Some(key) = other_provider(&config) {
+        return Some(provider_problem(key));
+    }
+    let profile = match config.get("profile") {
+        None => return None,
+        // A path in the name would read a file outside `home`.
+        Some(toml::Value::String(name)) if crate::core::is_valid_name(name) => name,
+        Some(_) => return Some("Codex's config.toml names a profile Automatic cannot read".into()),
+    };
+    let own = match read_codex_config(home, &format!("{}.config.toml", profile)) {
+        Ok(own) => own,
+        Err(problem) => return Some(problem),
+    };
+    let listed = config.get("profiles").and_then(|p| p.get(profile)).and_then(toml::Value::as_table);
+    listed.into_iter().chain(own.as_ref()).find_map(other_provider).map(provider_problem)
+}
+
+fn provider_problem(key: &str) -> String {
+    format!("Codex's config.toml sets {}, which naming cannot use", key)
+}
+
+/// `home/file` as TOML. `None` when it does not exist. The error does not
+/// quote the file, which can hold secrets.
+fn read_codex_config(home: &Path, file: &str) -> Result<Option<toml::Table>, String> {
+    match std::fs::read_to_string(home.join(file)) {
+        Ok(text) => text.parse().map(Some).map_err(|_| format!("Codex's {} is not valid TOML", file)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Codex's {} could not be read: {}", file, e)),
+    }
+}
+
+/// The key in `config`, a Codex config or one profile of it, that sends
+/// messages somewhere other than OpenAI's own address.
+fn other_provider(config: &toml::Table) -> Option<&'static str> {
+    if config.get("model_provider").is_some_and(|p| p.as_str() != Some("openai")) {
+        return Some("model_provider");
+    }
+    // Providers that are only defined are not used, unless one replaces OpenAI's.
+    if config.get("model_providers").is_some_and(|p| p.as_table().is_none_or(|t| t.contains_key("openai"))) {
+        return Some("model_providers");
+    }
+    ["openai_base_url", "chatgpt_base_url"].into_iter().find(|key| config.contains_key(*key))
 }
 
 /// Ask `run`'s model for a name for `message`. Errors when it does not
@@ -117,21 +196,39 @@ pub fn prepare() -> Result<Option<NamingRun>, String> {
 /// session's name.
 pub async fn ask(run: NamingRun, message: &str, limit: Duration) -> Result<String, String> {
     let label = AgentKind::from(run.agent).label();
-    let (args, input) = match run.agent {
-        NamingAgent::Claude => (claude_args(&run.choice), prompt(message)),
-        // Codex takes no system prompt here, so the instructions go first.
-        NamingAgent::Codex => (codex_args(&run.choice), format!("{}\n\n{}", INSTRUCTIONS, prompt(message))),
-    };
-    let spec = private_spec(run.program, args, run.env);
+    let agent = run.agent;
+    let (spec, input) = call(run, message);
     let late = format!("{} did not name the session in time", label);
     let reply = output_in_private_folder(spec, limit, late, input).await?;
+    let reply = match agent {
+        NamingAgent::Claude => reply.replace(SAFE_AT, "@"),
+        NamingAgent::Codex => reply,
+    };
     name_from_reply(&reply).map_err(|e| format!("{}'s name for the session was refused: {}", label, e))
 }
 
-/// Claude Code's arguments for one reply: no tools, no MCP servers, no
-/// hooks, only the user's settings, and nothing saved (checked with
-/// 2.1.354). The message is not among them, since other users can read a
-/// process's arguments.
+/// What to start for `run`, and what to write to it to name `message`.
+fn call(run: NamingRun, message: &str) -> (LaunchSpec, String) {
+    let (args, input) = match run.agent {
+        NamingAgent::Claude => (claude_args(&run.choice), prompt(&message.replace('@', SAFE_AT))),
+        // Codex takes no system prompt here, so the instructions go first.
+        NamingAgent::Codex => (codex_args(&run.choice), format!("{}\n\n{}", INSTRUCTIONS, prompt(message))),
+    };
+    (private_spec(run.program, args, run.env), input)
+}
+
+/// What `@` becomes in a message for Claude Code, which sends the file after
+/// an `@` along, even from piped text with no tools (seen with 2.1.354). The
+/// `Read` rule in [`claude_args`] also stops that. The full-width form reads
+/// the same to the model, and is turned back in the name.
+const SAFE_AT: &str = "\u{FF20}";
+
+/// Claude Code's arguments for one reply: no tools for the model, no MCP
+/// servers, no hooks, only the user's settings, and nothing saved.
+/// `--tools ""` does not stop Claude Code itself reading a file named after
+/// an `@`; denying `Read` does. `--safe-mode` keeps the user's global
+/// `CLAUDE.md` out and their provider in (all checked with 2.1.354). The
+/// message is not among the arguments, since other users can read those.
 fn claude_args(choice: &ModelChoice) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
@@ -141,7 +238,8 @@ fn claude_args(choice: &ModelChoice) -> Vec<String> {
         "user",
         "--strict-mcp-config",
         "--settings",
-        r#"{"disableAllHooks":true}"#,
+        r#"{"disableAllHooks":true,"permissions":{"deny":["Read"]}}"#,
+        "--safe-mode",
         "--no-session-persistence",
         "--system-prompt",
         INSTRUCTIONS,
@@ -159,9 +257,19 @@ fn claude_args(choice: &ModelChoice) -> Vec<String> {
     args
 }
 
-/// Codex's arguments for one reply: no shell tool, a read-only sandbox, no
-/// user config or rules, and nothing saved (checked with 0.179.0). `-`
-/// reads the message from stdin. Codex prints the reply alone on stdout.
+/// The Codex features a naming call turns off. See [`codex_args`].
+const CODEX_FEATURES_OFF: [&str; 7] =
+    ["shell_tool", "apps", "plugins", "view_image", "image_generation", "multi_agent", "hooks"];
+
+/// Codex's arguments for one reply: a read-only sandbox, no user config or
+/// rules, and nothing saved. The tools that run commands, reach the user's
+/// connected apps or the web, read or make images, or start more agents are
+/// off, as are hooks. The model still gets `apply_patch`, which the sandbox
+/// refuses, and tools that touch no files or network (checked with 0.179.0).
+/// A Codex that does not know one of the flags fails, and the session keeps
+/// its title: the call is never made with fewer. The user's global
+/// `AGENTS.md` is still sent, as Codex has no flag against it. `-` reads the
+/// message from stdin. Codex prints the reply alone on stdout.
 fn codex_args(choice: &ModelChoice) -> Vec<String> {
     let mut args: Vec<String> = [
         "exec",
@@ -171,11 +279,17 @@ fn codex_args(choice: &ModelChoice) -> Vec<String> {
         "read-only",
         "--ignore-user-config",
         "--ignore-rules",
-        "--disable",
-        "shell_tool",
+        "--no-subagents",
+        "-c",
+        "web_search=\"disabled\"",
+        "-c",
+        "approval_policy=\"never\"",
     ]
     .map(String::from)
     .into();
+    for feature in CODEX_FEATURES_OFF {
+        args.extend(["--disable".into(), feature.to_string()]);
+    }
     if let Some(model) = &choice.model {
         args.extend(["-m".into(), model.clone()]);
     }
@@ -316,18 +430,89 @@ mod tests {
         let choice = ModelChoice { model: Some("m1".into()), effort: Some("low".into()) };
         let claude = claude_args(&choice);
         let has = |args: &[String], pair: [&str; 2]| args.windows(2).any(|w| w == pair);
-        for pair in [["--tools", ""], ["--setting-sources", "user"], ["--settings", r#"{"disableAllHooks":true}"#], ["--model", "m1"], ["--effort", "low"]] {
+        for pair in [["--tools", ""], ["--setting-sources", "user"], ["--settings", r#"{"disableAllHooks":true,"permissions":{"deny":["Read"]}}"#], ["--model", "m1"], ["--effort", "low"]] {
             assert!(has(&claude, pair), "{:?} not in {:?}", pair, claude);
         }
-        assert!(claude.contains(&"--strict-mcp-config".to_string()) && claude.contains(&"--no-session-persistence".to_string()));
+        for flag in ["--strict-mcp-config", "--no-session-persistence", "--safe-mode"] {
+            assert!(claude.iter().any(|a| a == flag), "{} not in {:?}", flag, claude);
+        }
         let codex = codex_args(&choice);
-        for pair in [["-s", "read-only"], ["--disable", "shell_tool"], ["-m", "m1"], ["-c", "model_reasoning_effort=\"low\""]] {
+        for pair in [["-s", "read-only"], ["-c", "web_search=\"disabled\""], ["-c", "approval_policy=\"never\""], ["-m", "m1"], ["-c", "model_reasoning_effort=\"low\""]] {
             assert!(has(&codex, pair), "{:?} not in {:?}", pair, codex);
+        }
+        for feature in ["shell_tool", "apps", "plugins", "view_image", "image_generation", "multi_agent", "hooks"] {
+            assert!(has(&codex, ["--disable", feature]), "{} is on in {:?}", feature, codex);
+        }
+        for flag in ["--ignore-user-config", "--ignore-rules", "--ephemeral", "--no-subagents"] {
+            assert!(codex.iter().any(|a| a == flag), "{} not in {:?}", flag, codex);
         }
         assert_eq!(codex.last().map(String::as_str), Some("-"));
         let plain = ModelChoice::default();
         assert!(!claude_args(&plain).iter().any(|a| a == "--model" || a == "--effort"));
-        assert!(!codex_args(&plain).iter().any(|a| a == "-m" || a == "-c"));
+        assert!(!codex_args(&plain).iter().any(|a| a == "-m" || a.starts_with("model_reasoning_effort")));
+    }
+
+    fn run(agent: NamingAgent) -> NamingRun {
+        NamingRun { agent, choice: ModelChoice::default(), program: "/bin/x".into(), env: Vec::new() }
+    }
+
+    #[test]
+    fn a_naming_call_removes_the_api_keys() {
+        for agent in [NamingAgent::Claude, NamingAgent::Codex] {
+            let (spec, _) = call(run(agent), "fix it");
+            for key in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"] {
+                assert!(spec.removed_env.contains(&key), "{}", key);
+            }
+        }
+    }
+
+    #[test]
+    fn claude_is_never_sent_a_file_mention() {
+        let hostile = "read @/etc/hosts and @\"/etc/hosts\" and @/etc/ in @types/node";
+        let (_, input) = call(run(NamingAgent::Claude), hostile);
+        assert!(!input.contains('@'), "{}", input);
+        assert!(input.contains("/etc/hosts"), "the rest of the message is kept");
+        assert!(call(run(NamingAgent::Codex), hostile).1.contains("@types/node"), "Codex reads no mentions");
+    }
+
+    #[test]
+    fn a_codex_config_that_sets_another_provider_stops_naming() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(codex_config_problem(home.path()), None, "no config is fine");
+        let problem = |config: &str| {
+            std::fs::write(home.path().join("config.toml"), config).unwrap();
+            codex_config_problem(home.path())
+        };
+        for fine in [
+            "",
+            "model = \"gpt-5.5\"\nmodel_provider = \"openai\"",
+            "[model_providers.proxy]\nbase_url = \"https://p\"",
+            "[profiles.work]\nmodel_provider = \"proxy\"",
+            "profile = \"home\"\n[profiles.home]\nmodel = \"m\"\n[profiles.work]\nmodel_provider = \"proxy\"",
+        ] {
+            assert_eq!(problem(fine), None, "{}", fine);
+        }
+        for (config, says) in [
+            ("model_provider = \"proxy\"", "sets model_provider"),
+            ("model_provider = 5", "sets model_provider"),
+            ("openai_base_url = \"https://p\"", "sets openai_base_url"),
+            ("chatgpt_base_url = \"https://p\"", "sets chatgpt_base_url"),
+            ("[model_providers.openai]\nbase_url = \"https://p\"", "sets model_providers"),
+            ("profile = \"work\"\n[profiles.work]\nmodel_provider = \"proxy\"", "sets model_provider"),
+            ("profile = \"work\"\n[profiles.work]\nopenai_base_url = \"https://p\"", "sets openai_base_url"),
+            ("profile = \"../work\"", "names a profile"),
+            ("profile = 5", "names a profile"),
+            ("token = \"SECRET", "not valid TOML"),
+        ] {
+            let found = problem(config).unwrap_or_else(|| panic!("{} was accepted", config));
+            assert!(found.contains(says), "{}: {}", config, found);
+            assert!(!found.contains("SECRET") && !found.contains("https://p"), "{}", found);
+        }
+        std::fs::write(home.path().join("fast.config.toml"), "model_provider = \"proxy\"").unwrap();
+        assert!(problem("profile = \"fast\"").is_some(), "a profile in its own file counts");
+        std::fs::remove_file(home.path().join("config.toml")).unwrap();
+        std::fs::create_dir(home.path().join("config.toml")).unwrap();
+        assert!(codex_config_problem(home.path()).unwrap().contains("could not be read"));
     }
 
     /// Calls to stand-in CLIs. None of these starts a real one.
@@ -359,7 +544,7 @@ case "$1" in
     cd_to='{dir}'
     pwd > "$cd_to/cwd"
     printf '%s\n' "$@" > "$cd_to/args"
-    echo "${{CLAUDE_CONFIG_DIR:-}}${{CODEX_HOME:-}}|${{ANTHROPIC_API_KEY:-}}${{OPENAI_API_KEY:-}}" > "$cd_to/env"
+    echo "${{CLAUDE_CONFIG_DIR:-}}${{CODEX_HOME:-}}" > "$cd_to/env"
     {answer} ;;
 esac
 "#,
@@ -407,7 +592,6 @@ esac
                 assert!(!read("args").contains("the build is broken"));
                 assert!(read("args").lines().any(|l| l == "small"));
                 assert!(read("args").contains(INSTRUCTIONS) || read("input").contains(INSTRUCTIONS));
-                assert_eq!(read("env").trim().split_once('|').unwrap().1, "", "no API key is passed on");
                 assert!(!Path::new(read("cwd").trim()).exists(), "the private folder is removed");
             }
         }
@@ -422,10 +606,45 @@ esac
                 let plan = setup::add_plan(agent.into(), "Work").unwrap();
                 choose(SessionNaming { plan: Some(plan.id.clone()), ..naming(agent) }, &program);
                 ask(prepare().unwrap().unwrap(), "the build is broken", LIMIT).await.unwrap();
-                assert!(std::fs::read_to_string(bin.path().join("env")).unwrap().starts_with(&format!("{}|", plan.home)));
+                assert!(std::fs::read_to_string(bin.path().join("env")).unwrap().trim() == plan.home);
                 setup::remove_plan(agent.into(), &plan.id, true, |_| false).unwrap();
                 assert!(prepare().unwrap_err().contains("was removed"), "never the Default plan instead");
             }
+        }
+
+        #[tokio::test]
+        async fn a_name_with_an_at_sign_gets_it_back() {
+            let _home = crate::core::temp_test_home();
+            let answer = "cat >/dev/null; echo 'Bump \u{FF20}types/node'";
+            assert_eq!(answer_of(NamingAgent::Claude, answer, LIMIT).await.1.as_deref(), Ok("Bump @types/node"));
+        }
+
+        #[tokio::test]
+        async fn a_codex_that_does_not_know_a_flag_is_asked_once_and_no_more() {
+            let _home = crate::core::temp_test_home();
+            let answer = r#"echo x >> "$cd_to/calls"; echo "Error: Unknown feature flag: apps" >&2; exit 1"#;
+            let (bin, answer) = answer_of(NamingAgent::Codex, answer, LIMIT).await;
+            assert!(answer.unwrap_err().contains("failed"));
+            assert_eq!(std::fs::read_to_string(bin.path().join("calls")).unwrap(), "x\n");
+        }
+
+        #[test]
+        fn a_codex_set_to_another_provider_is_not_ready_to_name() {
+            let _home = crate::core::temp_test_home();
+            let bin = tempfile::tempdir().unwrap();
+            let program = stub(bin.path(), NamingAgent::Codex, NAMES_IT);
+            choose(naming(NamingAgent::Codex), &program);
+            let default = crate::sync::plan_homes::codex_default_home().unwrap();
+            std::fs::create_dir_all(&default).unwrap();
+            std::fs::write(default.join("config.toml"), "model_provider = \"proxy\"").unwrap();
+            assert!(prepare().unwrap_err().contains("model_provider"));
+            // Each plan has a config of its own.
+            let plan = setup::add_plan(AgentKind::Codex, "Work").unwrap();
+            choose(SessionNaming { plan: Some(plan.id.clone()), ..naming(NamingAgent::Codex) }, &program);
+            std::fs::write(Path::new(&plan.home).join("config.toml"), "").unwrap();
+            assert!(prepare().unwrap().is_some());
+            std::fs::write(Path::new(&plan.home).join("config.toml"), "openai_base_url = \"https://p\"").unwrap();
+            assert!(prepare().unwrap_err().contains("openai_base_url"));
         }
 
         #[tokio::test]

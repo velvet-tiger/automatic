@@ -211,6 +211,28 @@ pub fn agent_session_set_cli_enabled(agent: String, enabled: bool) -> Result<(),
 }
 
 /// The project's folder. Errors when the project has none.
+/// Save the model that names new sessions. Nothing else changes. Refuses a
+/// value Automatic does not accept rather than save it as off.
+#[tauri::command]
+pub fn agent_session_set_naming(naming: serde_json::Value) -> Result<(), String> {
+    let naming = crate::core::SessionNaming::checked(&naming).map_err(|problem| format!("The setting{}", problem))?;
+    crate::core::update_settings(crate::core::SettingsRead::Strict, |s| crate::core::Settings { agent_session_naming: naming.clone(), ..s })
+}
+
+/// Why `agent`'s own configuration on `plan` (`None`: the Default plan)
+/// keeps it from naming sessions, or `None`. Does not say whether the CLI is
+/// ready; see [`agent_session_list_agents`].
+#[tauri::command]
+pub async fn agent_session_naming_problem(agent: String, plan: Option<String>) -> Result<Option<String>, String> {
+    let kind = AgentKind::parse(&agent)?;
+    blocking(move || {
+        let settings = crate::core::read_settings()?;
+        let plan = setup::find_plan(kind, setup::cli_settings(&settings, kind), plan.as_deref())?;
+        naming::config_problem(kind, plan)
+    })
+    .await
+}
+
 pub(crate) fn project_folder(project: &str) -> Result<PathBuf, String> {
     crate::core::project_directory(project)?
         .map(PathBuf::from)
@@ -1283,7 +1305,9 @@ async fn launch_with(
         }
     });
     let recorded = registry::recording_sink(Arc::new(recorder), emit);
-    let named = naming::naming_sink(&saved, session_namer(app.clone()), Arc::clone(&recorded));
+    let announcer = app.clone();
+    let announce = move || announce_sessions_changed(&announcer);
+    let named = named_sink(&saved, sessions.clone(), naming::prepare, announce, Arc::clone(&recorded));
     let sink = holding(tools, observed_sink(app.clone(), &saved, named));
     if let Err(e) = sessions.start(kind, &spec, &id, Arc::clone(&sink), on_attention) {
         // Another start of this session won the race. It is running, so
@@ -1520,39 +1544,52 @@ fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSi
     })
 }
 
-/// Names a session from its first message, in a task of its own, so the chat
-/// never waits for it. A failure is logged without the message, and the
-/// session keeps its title.
-fn session_namer(app: AppHandle) -> impl Fn(&str, String) + Send + Sync + 'static {
-    move |session_id: &str, message: String| {
-        let app = app.clone();
+/// `sink`, also naming the session launched as `record` after its first
+/// message when it needs a name. The naming runs in a task of its own, so
+/// the chat never waits for it. A failure is logged without the message, and
+/// the session keeps its title. `prepare` is [`naming::prepare`], run off
+/// the async runtime. `announce` tells the windows a saved record changed
+/// with no event to say so.
+fn named_sink(
+    record: &SessionRecord,
+    sessions: SessionRegistry,
+    prepare: impl Fn() -> Result<Option<naming::NamingRun>, String> + Clone + Send + Sync + 'static,
+    announce: impl Fn() + Clone + Send + Sync + 'static,
+    sink: registry::EventSink,
+) -> registry::EventSink {
+    let name = move |session_id: &str, message: String| {
+        let (sessions, prepare, announce) = (sessions.clone(), prepare.clone(), announce.clone());
         let session_id = session_id.to_string();
         tauri::async_runtime::spawn(async move {
-            if let Err(e) = name_session(&app, &session_id, &message).await {
-                eprintln!("[automatic] could not name agent session {}: {}", session_id, e);
+            match name_session(&sessions, prepare, &session_id, &message).await {
+                Ok(true) => announce(),
+                Ok(false) => {}
+                Err(e) => eprintln!("[automatic] could not name agent session {}: {}", session_id, e),
             }
         });
-    }
+    };
+    naming::naming_sink(record, name, sink)
 }
 
-/// Ask the model chosen in Settings > Coding agents to name session
-/// `session_id` after `message`, its first, and give it that name. Does
-/// nothing when naming is off.
-async fn name_session(app: &AppHandle, session_id: &str, message: &str) -> Result<(), String> {
-    let Some(replaces) = transcript::title_from(message) else { return Ok(()) };
-    let Some(run) = blocking(naming::prepare).await? else { return Ok(()) };
+/// Ask the model `prepare` gives to name session `session_id` after
+/// `message`, its first, and give it that name. Does nothing when `prepare`
+/// says naming is off. Returns what [`take_name`] does.
+async fn name_session(
+    sessions: &SessionRegistry,
+    prepare: impl FnOnce() -> Result<Option<naming::NamingRun>, String> + Send + 'static,
+    session_id: &str,
+    message: &str,
+) -> Result<bool, String> {
+    let Some(replaces) = transcript::title_from(message) else { return Ok(false) };
+    let Some(run) = blocking(prepare).await? else { return Ok(false) };
     let title = naming::ask(run, message, naming::NAMING_TIMEOUT).await?;
-    if take_name(&app.state::<SessionRegistry>(), session_id, title, replaces).await? {
-        announce_sessions_changed(app);
-    }
-    Ok(())
+    take_name(sessions, session_id, title, replaces).await
 }
 
-/// Give a session the name `title` in place of `replaces`. Its record is
-/// left alone when it no longer holds `replaces`, because the user named it
-/// meanwhile. A running session records the name itself and sends the
-/// event, as a rename does. Returns whether a saved record was changed
-/// here, which no event says.
+/// Give a session the name `title` in place of `replaces`. Its record is left
+/// alone when the user renamed it meanwhile. A running session records the
+/// name itself and sends the event, as a rename does. Returns whether a saved
+/// record was changed here, which no event says.
 async fn take_name(sessions: &SessionRegistry, session_id: &str, title: String, replaces: String) -> Result<bool, String> {
     let event = SessionEvent::AutoNamed { title, replaces };
     if sessions.record_event(session_id, event.clone(), RECORD_LIMIT).await? {
@@ -2212,7 +2249,7 @@ pub async fn agent_session_rename(
     if sessions.rename(&session_id, &title, RENAME_LIMIT).await? {
         return Ok(());
     }
-    change_saved_record(&session_id, move |record| SessionRecord { title: Some(title), ..record }).await
+    change_saved_record(&session_id, move |record| record.renamed(&title)).await
 }
 
 /// How long recording a work state or a complete mark waits for a running
@@ -2840,36 +2877,96 @@ mod tests {
         stop_before_change(&registry, "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d").await.unwrap();
     }
 
+    fn cat_spec(dir: &Path) -> crate::agent_sessions::launch::LaunchSpec {
+        crate::agent_sessions::launch::LaunchSpec {
+            program: "/bin/cat".into(),
+            args: Vec::new(),
+            cwd: dir.to_path_buf(),
+            removed_env: &[],
+            resume: None,
+            choice: ModelChoice::default(),
+            mode: PermissionMode::Ask,
+            extra_env: Vec::new(),
+            plan: None,
+            instructions: String::new(),
+            acp_mcp_servers: Default::default(),
+            auto_allow_servers: Vec::new(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_first_message_through_a_launched_sessions_sink_ends_with_its_new_title() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::core::temp_test_home();
+        let store = TranscriptStore::default_location().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let program = bin.path().join("claude");
+        let script = r#"#!/bin/sh
+case "$1" in
+  --version) echo "9.9.9 (Claude Code)" ;;
+  auth) echo '{"loggedIn":true,"authMethod":"claude.ai"}' ;;
+  *) cat >/dev/null; echo "Fix the build" ;;
+esac
+"#;
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        setup::save_cli_location(AgentKind::Claude, Some(program.to_string_lossy().into_owned())).unwrap();
+        // Read here: the test home belongs to this thread.
+        let run = naming::prepare().unwrap().expect("naming is on by default");
+
+        let record = SessionRecord { title: None, ..claude_record() };
+        store.save_record(&record).unwrap();
+        let recorded = registry::recording_sink(Arc::new(Recorder::new(store.clone(), record.clone(), 0)), Arc::new(|_: &str, _, _| {}));
+        let sessions = SessionRegistry::default();
+        let sink = named_sink(&record, sessions.clone(), move || Ok(Some(run.clone())), || {}, recorded);
+        sessions.start(AgentKind::Claude, &cat_spec(bin.path()), ID, Arc::clone(&sink), Arc::new(|_: &str, _| {})).unwrap();
+        sink(ID, SessionEvent::UserPrompt { text: "the build is broken\nsee CI".into(), attachments: vec![], origin: None });
+        assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("the build is broken"));
+        for _ in 0..400 {
+            if store.load_record(ID).unwrap().title.as_deref() == Some("Fix the build") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("Fix the build"));
+        stop_before_change(&sessions, ID).await.unwrap();
+    }
+
+    #[test]
+    fn the_naming_choice_saves_alone_and_a_bad_one_is_refused() {
+        let _home = crate::core::temp_test_home();
+        setup::save_cli_enabled(AgentKind::Codex, false).unwrap();
+        agent_session_set_naming(serde_json::json!({ "enabled": true, "agent": "codex", "plan": null, "model": null, "effort": null })).unwrap();
+        let saved = crate::core::read_settings().unwrap();
+        assert_eq!(saved.agent_session_naming.agent, crate::core::NamingAgent::Codex);
+        assert!(!saved.agent_clis.codex.enabled);
+        let err = agent_session_set_naming(serde_json::json!({ "enabled": true, "agent": "cursor" })).unwrap_err();
+        assert_eq!(err, "The setting.agent is not an agent that can name sessions");
+        assert_eq!(crate::core::read_settings().unwrap().agent_session_naming, saved.agent_session_naming);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_running_session_records_its_name_and_a_name_typed_first_wins() {
         let _home = crate::core::temp_test_home();
         let store = TranscriptStore::default_location().unwrap();
-        for (typed, expected) in [(None, "Fix the build"), (Some("Mine"), "Mine")] {
+        for (typed, expected) in [
+            (vec![], "Fix the build"),
+            (vec!["Mine"], "Mine"),
+            (vec!["Mine", "the build is broken"], "the build is broken"),
+        ] {
             let id = uuid::Uuid::new_v4().to_string();
-            let record = SessionRecord { title: Some("the build is broken".into()), ..claude_record() };
+            let record = SessionRecord { title: Some("the build is broken".into()), title_from_message: true, ..claude_record() };
             let record = SessionRecord { id: id.clone(), ..record };
             store.save_record(&record).unwrap();
             let sink = registry::recording_sink(Arc::new(Recorder::new(store.clone(), record, 0)), Arc::new(|_: &str, _, _| {}));
             let dir = tempfile::tempdir().unwrap();
             // `cat` stays alive until its input closes, like an idle CLI.
-            let spec = crate::agent_sessions::launch::LaunchSpec {
-                program: "/bin/cat".into(),
-                args: Vec::new(),
-                cwd: dir.path().to_path_buf(),
-                removed_env: &[],
-                resume: None,
-                choice: ModelChoice::default(),
-                mode: PermissionMode::Ask,
-                extra_env: Vec::new(),
-                plan: None,
-                instructions: String::new(),
-                acp_mcp_servers: Default::default(),
-                auto_allow_servers: Vec::new(),
-            };
+            let spec = cat_spec(dir.path());
             let registry = SessionRegistry::default();
             registry.start(AgentKind::Claude, &spec, &id, sink, Arc::new(|_: &str, _| {})).unwrap();
-            if let Some(typed) = typed {
+            for typed in typed {
                 assert!(registry.rename(&id, typed, RENAME_LIMIT).await.unwrap());
             }
             let saved_here = take_name(&registry, &id, "Fix the build".into(), "the build is broken".into()).await.unwrap();
@@ -2885,11 +2982,18 @@ mod tests {
         let store = TranscriptStore::default_location().unwrap();
         let registry = SessionRegistry::default();
         let take = |id: String| take_name(&registry, ID, id, "the build is broken".into());
-        let ended = SessionRecord { id: ID.into(), title: Some("the build is broken".into()), ..claude_record() };
+        let ended = SessionRecord { id: ID.into(), title: Some("the build is broken".into()), title_from_message: true, ..claude_record() };
         store.save_record(&ended).unwrap();
         assert!(take("Fix the build".into()).await.unwrap(), "the list is told to read again");
         let named = store.load_record(ID).unwrap();
-        assert_eq!(named, SessionRecord { title: Some("Fix the build".into()), ..ended.clone() }, "only the title changes");
+        assert_eq!(named, SessionRecord { title: Some("Fix the build".into()), title_from_message: false, ..ended.clone() }, "only the title changes");
+
+        // The user renames it twice, back to the first line.
+        store.save_record(&ended).unwrap();
+        for typed in ["Mine", "the build is broken"] {
+            change_saved_record(ID, move |record| record.renamed(typed)).await.unwrap();
+        }
+        assert!(!take("Fix the build".into()).await.unwrap());
 
         store.save_record(&SessionRecord { title: Some("Mine".into()), ..ended }).unwrap();
         assert!(!take("Fix the build".into()).await.unwrap());

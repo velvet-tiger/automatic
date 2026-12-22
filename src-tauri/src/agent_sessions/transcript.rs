@@ -50,6 +50,11 @@ pub struct SessionRecord {
     pub folder: String,
     /// The start of the first message, once there is one.
     pub title: Option<String>,
+    /// `title` was made from the first message, and the user has not renamed
+    /// the session since. Only such a title gives way to a model's name.
+    /// Records saved before it existed load as false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_from_message: bool,
     /// The CLI's own session (Claude) or thread (Codex) id, used to resume.
     pub agent_session_id: Option<String>,
     /// RFC 3339.
@@ -384,6 +389,7 @@ impl SessionRecord {
             project: project.to_string(),
             folder: folder.to_string(),
             title: None,
+            title_from_message: false,
             agent_session_id: None,
             started_at: now.to_string(),
             updated_at: now.to_string(),
@@ -419,6 +425,12 @@ impl SessionRecord {
     pub fn is_complete(&self) -> bool {
         self.complete_override
             .unwrap_or(matches!(self.work_state, Some(NextStepState::Merged | NextStepState::Finished)))
+    }
+
+    /// The record with the title `title`, in place of any made from its
+    /// first message. A model's name no longer replaces it.
+    pub fn renamed(&self, title: &str) -> SessionRecord {
+        SessionRecord { title: Some(title.to_string()), title_from_message: false, ..self.clone() }
     }
 
     /// The record taken off hold: no longer held, by no one, for no
@@ -480,31 +492,40 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
         }
         // A message the agent took has carried any pending handover. Sending
         // a message is also how the user picks a held session up again.
-        SessionEvent::UserPrompt { text, .. } => Some(SessionRecord {
-            title: record.title.clone().filter(|t| !t.trim().is_empty()).or_else(|| title_from(text)),
-            updated_at: now.to_string(),
-            handover_pending: false,
-            moved_from: None,
-            on_hold: false,
-            held_by: None,
-            hold_reason: None,
-            held_with: None,
-            ..record.clone()
-        }),
+        SessionEvent::UserPrompt { text, .. } => {
+            let (title, title_from_message) = match &record.title {
+                Some(title) if !title.trim().is_empty() => (record.title.clone(), record.title_from_message),
+                _ => {
+                    let title = title_from(text);
+                    let made = title.is_some();
+                    (title, made)
+                }
+            };
+            Some(SessionRecord {
+                title,
+                title_from_message,
+                updated_at: now.to_string(),
+                handover_pending: false,
+                moved_from: None,
+                on_hold: false,
+                held_by: None,
+                hold_reason: None,
+                held_with: None,
+                ..record.clone()
+            })
+        }
         // Resume is the other way the user picks a held session up. What
         // the hold cut off stays until the agent is told.
         SessionEvent::Resumed if record.on_hold => Some(record.released()),
-        SessionEvent::Renamed { title } if record.title.as_deref() != Some(title) => Some(SessionRecord {
-            title: Some(title.clone()),
-            ..record.clone()
-        }),
+        SessionEvent::Renamed { title } if record.title.as_deref() != Some(title) || record.title_from_message => {
+            Some(record.renamed(title))
+        }
         // Checked and changed in one step, so a name the user typed while
         // the model was asked is never replaced.
-        SessionEvent::AutoNamed { title, replaces } if title != replaces && record.title.as_deref() == Some(replaces) => {
-            Some(SessionRecord {
-                title: Some(title.clone()),
-                ..record.clone()
-            })
+        SessionEvent::AutoNamed { title, replaces }
+            if record.title_from_message && record.title.as_deref() == Some(replaces) =>
+        {
+            Some(record.renamed(title))
         }
         SessionEvent::WorkStateChanged { state } if record.work_state != Some(*state) => Some(SessionRecord {
             work_state: Some(*state),
@@ -638,6 +659,7 @@ mod tests {
             project: "proj".into(),
             folder: "/work/proj".into(),
             title: None,
+            title_from_message: false,
             agent_session_id: None,
             started_at: "2026-12-07T00:00:00Z".into(),
             updated_at: "2026-12-07T00:00:00Z".into(),
@@ -1186,6 +1208,11 @@ mod tests {
         assert_eq!(updated_record(&mine, &named, "t3"), None);
         assert_eq!(updated_record(&record(), &named, "t3"), None, "a session with no title has nothing to replace");
         assert_eq!(updated_record(&after, &named, "t3"), None, "a second time changes nothing");
+        // The user renamed it, then typed the first line back.
+        let back = updated_record(&mine, &SessionEvent::Renamed { title: "the build is broken".into() }, "t3").unwrap();
+        assert_eq!(updated_record(&back, &named, "t4"), None, "any rename ends the wait for a name");
+        let same = updated_record(&prompted, &SessionEvent::Renamed { title: "the build is broken".into() }, "t2").unwrap();
+        assert_eq!(updated_record(&same, &named, "t3"), None, "also one to the title it has");
     }
 
     #[test]

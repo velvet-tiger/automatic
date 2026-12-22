@@ -68,10 +68,17 @@ export async function loadSessionNaming(): Promise<SessionNaming> {
 }
 
 /**
- * Save `next`. Reads the current settings first, so every other setting is
- * written back unchanged. Throws when the read or the save fails.
+ * Save `next`. The backend changes nothing else, and refuses a value it does
+ * not accept. Throws when the save fails.
  */
-export async function saveSessionNaming(next: SessionNaming): Promise<void> {
-  const current = await invoke<Record<string, unknown>>("read_settings");
-  await invoke("write_settings", { settings: { ...current, [FIELD]: next } });
+export function saveSessionNaming(next: SessionNaming): Promise<void> {
+  return invoke<void>("agent_session_set_naming", { naming: next });
+}
+
+/**
+ * Why `agent`'s own configuration on `plan` keeps it from naming sessions,
+ * such as a Codex config that sets another provider, or null.
+ */
+export function sessionNamingProblem(agent: NamingAgentId, plan: string | null): Promise<string | null> {
+  return invoke<string | null>("agent_session_naming_problem", { agent, plan });
 }

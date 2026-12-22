@@ -412,7 +412,7 @@ pub enum SessionEvent {
     Renamed { title: String },
     /// A model named the session from its first message. The record takes
     /// `title` only while it still holds `replaces`, the title it got from
-    /// that message, so a name the user typed meanwhile stays. Automatic
+    /// that message, and the user has not renamed it since. Automatic
     /// makes this event itself; the CLI never sees it, and the chat shows
     /// nothing for it.
     AutoNamed { title: String, replaces: String },

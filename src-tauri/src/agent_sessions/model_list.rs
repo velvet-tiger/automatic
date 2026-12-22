@@ -476,6 +476,21 @@ done
         assert!(err.contains("closed its output"), "{}", err);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_that_closes_its_input_and_fails_reports_its_exit_at_once() {
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let program = stub(bin.path(), "claude", "#!/bin/sh\nexec 0<&-\nexit 3\n".to_string());
+        // More than a pipe holds, so the write fails when the input closes.
+        let input = "x".repeat(4 * 1024 * 1024);
+        let started = std::time::Instant::now();
+        let spec = private_spec(program, Vec::new(), Vec::new());
+        let err = output_in_private_folder(spec, Duration::from_secs(60), "late".into(), input).await.unwrap_err();
+        assert!(err.contains("failed (exit status: 3)"), "{}", err);
+        assert!(started.elapsed() < Duration::from_secs(30), "it does not wait for the limit");
+    }
+
     #[test]
     fn the_claude_model_read_loads_no_hooks_mcp_servers_or_project_settings() {
         let args = claude_list_args();

@@ -166,7 +166,8 @@ pub struct Settings {
     #[serde(default)]
     pub agent_session_defaults: SessionDefaults,
     /// The model that names a new session after its first message. On with
-    /// Claude Haiku when missing. Set in Settings > Coding agents.
+    /// Claude Haiku when missing. Set in Settings > Coding agents. Only
+    /// [`update_settings`] changes it, as with `agent_clis`.
     #[serde(default)]
     pub agent_session_naming: SessionNaming,
     /// Where each agent CLI is, and whether new sessions offer it. Set in
@@ -553,8 +554,9 @@ impl SessionNaming {
         })
     }
 
-    /// The setting in `value`, or which part of it is not accepted.
-    fn checked(value: &serde_json::Value) -> Result<Self, &'static str> {
+    /// The setting in `value`, or which part of it is not accepted, as in
+    /// ".agent is not an agent that can name sessions".
+    pub fn checked(value: &serde_json::Value) -> Result<Self, &'static str> {
         use serde_json::Value;
         let map = value.as_object().ok_or(" is not an object")?;
         let set = |field: &str| map.get(field).filter(|v| !v.is_null());
@@ -706,12 +708,14 @@ fn parse_error(path: &Path, e: &serde_json::Error) -> String {
 /// the values on disk: only [`update_settings`] with an explicit edit changes
 /// them (see `core::claude_dirs`). A caller holding settings it read earlier
 /// therefore cannot bring back an agreement the user has since withdrawn.
-/// The agent CLI settings are kept the same way, so an old read cannot bring
-/// back a location the user has since changed.
+/// The agent CLI settings and the session naming are kept the same way, so an
+/// old read cannot bring back a location, or a provider that gets the user's
+/// messages, that the user has since changed.
 pub fn write_settings(settings: &Settings) -> Result<(), String> {
     update_settings(SettingsRead::Strict, |stored| Settings {
         writable_folders_target: stored.writable_folders_target,
         writable_folders_user_consent: stored.writable_folders_user_consent,
+        agent_session_naming: stored.agent_session_naming,
         agent_clis: stored.agent_clis,
         auto_update_agent_clis: stored.auto_update_agent_clis,
         ..settings.clone()
@@ -1785,6 +1789,18 @@ mod tests {
         let stored = read_settings().expect("read");
         assert_eq!(stored.sync_mode, "copy");
         assert_eq!(stored.agent_clis, clis);
+    }
+
+    #[test]
+    fn write_settings_keeps_the_stored_session_naming() {
+        let _home = crate::core::temp_test_home();
+        let off = SessionNaming { enabled: false, agent: NamingAgent::Codex, ..SessionNaming::default() };
+        update_settings(SettingsRead::Strict, |s| Settings { agent_session_naming: off.clone(), ..s }).expect("update");
+        // A page that read settings before the change writes them back.
+        write_settings(&Settings { sync_mode: "copy".into(), ..Settings::default() }).expect("write");
+        let stored = read_settings().expect("read");
+        assert_eq!(stored.sync_mode, "copy");
+        assert_eq!(stored.agent_session_naming, off);
     }
 
     #[test]
