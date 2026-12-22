@@ -2,6 +2,50 @@
 
 All notable changes to Automatic are documented here.
 
+## [1.54.0] - 2026-12-22
+
+### Added
+
+- A Git area in each project shows Changes, History, Branches, Stashes and Tags. You can commit, push, pull, fetch, merge, rebase, cherry-pick, revert and resolve conflicts there. Branches group by prefix. Turn it on with the Git plugin. Git writes run only in repositories you trust, and Automatic asks again when a repository's settings or hooks change.
+- With the Git plugin on, agent sessions have Commit, Merge to main and Push buttons. Git steps show as cards in the chat. Commit can also ask the agent to commit, or commit and then merge or open a pull request. The Next Step bar's Merge button can squash and merge.
+- Cursor runs in agent sessions over `cursor-agent acp`, with its models and per-model efforts.
+- The model picker lists Claude and Cursor models in groups, with pins, an All models list and a default bar.
+- Sign in to more than one plan per agent. Each extra plan gets the Default plan's user-level config.
+- Move a session to another project from its right-click menu.
+- Open selected reply text in a new session.
+- The new-session project picker is searchable, and lists favourites, open sessions, project groups and other projects.
+- A session shows its start-up steps while it starts.
+- The session sidebar lists finished subagents and shows subagent token use.
+- A session shows in its project from the All, group and Other Projects views.
+- Diffs have unified, side-by-side and changes-only layouts.
+- Pull requests link to the session that opened them, and the pull request page lists agent review sessions. Merge turns off on conflicts and offers Fix with agent. Pull request pages load from a cache, and the list opens with Review requested and Mine on.
+- The terminal's Send to chat puts a tab's output in the open session's message box. Command tabs show their command at the top.
+- Orchestrators can wake hourly, daily, weekly or monthly, with an optional wake time. A run can end itself with `orch_end_run`.
+- Archive a project on this machine. Automatic then stops writing to it.
+- Automatic imports Agent Plugins 1.1.0 packages (VEL-753).
+
+### Changed
+
+- Outbound HTTPS uses rustls with aws-lc-rs (VEL-730).
+- App updates install from Automatic's backend and check an ML-DSA-65 signature as well as the existing one. Update signatures must name the signed version (VEL-745, VEL-747).
+- Library refresh checks ML-DSA-65 signature bundles (VEL-743).
+- Each orchestrator shows on one line in the sidebar.
+
+### Fixed
+
+- The MCP proxy sends the negotiated MCP protocol version (VEL-740).
+- Automatic tells you that Cline needs a trusted folder (VEL-754).
+- Extra Claude plans load your Claude instructions and rules (VEL-752).
+- Session git and archive results stay in the chat's saved history. Session merges stay inside the project's repository, and a session start branch no longer revokes git trust.
+- The worktree is kept after commit and merge when files are left uncommitted.
+- Accidental session archives are harder, and Automatic records what archived a session.
+- A starting session no longer pulls you back after you switch away.
+- The trust review no longer loops when a worktree's settings change.
+- Merged and closed pull requests leave the list at once. Fix with agent sessions are capped at Accept edits.
+- orch_merge archives merged work and removes its worktree. A full slot limit is now a wait, not a Waiting on you item.
+- The main window fits a smaller screen after a move or at launch.
+- The Workspace top bar no longer overlaps in narrow windows.
+
 ## [1.53.1] - 2026-12-17
 
 Version 1.53.0 was tagged but never published, because its build failed. Its changes ship in this release.
