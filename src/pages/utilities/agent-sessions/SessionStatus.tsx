@@ -30,8 +30,14 @@ import SessionDot from "./SessionDot";
  *
  * UI 2.0 puts the time at the right edge, and joins `children` to the words
  * before it only when there are any, since a row can have nothing to add.
+ * There, `dot={false}` leaves the dot to a caller that draws it beside the
+ * title, and the line is not drawn at all when nothing is left to show on it.
  */
-export default function SessionStatus({ session, children }: { session: SessionSummary; children: ReactNode }) {
+export default function SessionStatus({ session, dot = true, children }: {
+  session: SessionSummary;
+  dot?: boolean;
+  children: ReactNode;
+}) {
   const ui2 = useUi2();
   const held = session.onHold === true;
   const paused = isPaused(session) ? pauseLabel(session) : null;
@@ -47,9 +53,14 @@ export default function SessionStatus({ session, children }: { session: SessionS
     const hasDetails = Children.toArray(children).length > 0;
     const pausing = paused === "Pausing" ? paused : null;
     const words = [pausing, attention, background].filter((part) => part !== null);
+    const showDot = dot && state !== null;
+    if (!showDot && words.length === 0 && !hasDetails && !when) {
+      const setAside = held ? "On hold" : paused;
+      return setAside !== null ? <span className="sr-only">{setAside}</span> : null;
+    }
     return (
       <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px] leading-4 text-text-subtle">
-        {state !== null && (
+        {showDot && (
           <span className="flex shrink-0">
             <SessionDot state={state} />
           </span>

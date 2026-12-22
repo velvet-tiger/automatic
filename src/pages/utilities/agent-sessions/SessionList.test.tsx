@@ -735,6 +735,38 @@ describe("SessionList in UI 2.0", () => {
     expect(screen.getByText("Earlier", { selector: "p > span" }).parentElement).toHaveTextContent(/^Earlier1$/);
   });
 
+  it.each([
+    ["a project's list", "key-app"],
+    ["the View all list", null],
+  ])("puts the dot on the title line in %s", async (_name, project) => {
+    renderList([session({ running: true, activity: "working" })], {}, project);
+    const title = await screen.findByText("Fix the build");
+    const dots = row(FIX).querySelectorAll("[data-session-state]");
+    expect(dots).toHaveLength(1);
+    expect(dots[0].parentElement?.parentElement).toContainElement(title);
+    expect(dots[0].compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("draws no second line for a row with nothing to say there", async () => {
+    renderList([session({ running: true, activity: "working" })], {}, "key-app");
+    await screen.findByText("Fix the build");
+    expect(row(FIX).querySelector("button")?.children).toHaveLength(1);
+  });
+
+  it("still says On hold to screen readers when a held row has no second line", async () => {
+    renderList([session({ onHold: true, running: true, activity: "working" })], {}, "key-app");
+    await screen.findByText("Fix the build");
+    expect(screen.getByText("On hold", { selector: "li *" })).toHaveClass("sr-only");
+    expect(row(FIX).querySelector('[data-session-state="onHold"]')).toBeInTheDocument();
+  });
+
+  it("still says Paused to screen readers when a paused row has no second line", async () => {
+    renderList([session({ paused: true, running: true, activity: "waiting" })], {}, "key-app");
+    await screen.findByText("Fix the build");
+    expect(screen.getByText("Paused", { selector: "li *" })).toHaveClass("sr-only");
+    expect(row(FIX).querySelector('[data-session-state="paused"]')).toBeInTheDocument();
+  });
+
   it("shows a session as Pausing until its turn ends", async () => {
     renderList([
       session({ running: true, activity: "working", paused: true }),
