@@ -60,6 +60,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::agent_sessions::events::is_format_or_separator;
+use crate::agent_sessions::session_requests::draws_blank;
 use crate::core::git_guard::{self, GitInstall, RepoConfig};
 use crate::core::git_ops::branches::{pick_merge_branch, single_config_value, MergeBranch, MergeHints, START_BRANCH_KEY};
 use crate::core::{self, Project, ProjectMode, ProjectSummary};
@@ -1583,7 +1584,7 @@ const MAX_NAMED_FILES: usize = 3;
 /// draw as nothing are replaced, so a file name cannot change how the
 /// message reads or pass for another name.
 fn shown_path(path: &str) -> String {
-    path.replace(|c: char| c.is_control() || is_format_or_separator(c), "\u{FFFD}")
+    path.replace(|c: char| c.is_control() || is_format_or_separator(c) || draws_blank(c), "\u{FFFD}")
 }
 
 impl SessionWorktreeRemoval {
@@ -6805,7 +6806,7 @@ mod tests {
     #[test]
     fn a_named_file_cannot_change_how_the_message_reads() {
         assert_eq!(shown_path("docs/new \u{e9}.txt"), "docs/new \u{e9}.txt");
-        for hidden in ['\n', '\u{202E}', '\u{2028}', '\u{200B}'] {
+        for hidden in ['\n', '\u{202E}', '\u{2028}', '\u{200B}', '\u{3164}', '\u{2800}'] {
             assert_eq!(shown_path(&format!("a{hidden}txt.exe")), "a\u{FFFD}txt.exe", "{hidden:?}");
         }
     }
