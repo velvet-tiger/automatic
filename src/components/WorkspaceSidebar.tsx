@@ -81,8 +81,8 @@ function NavItem({ id, icon: Icon, label, isActive, onClick }: {
       onClick={() => onClick(id)}
       className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-md text-[13px] font-medium transition-colors ${
         isActive
-          ? "bg-bg-sidebar text-text-base"
-          : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+          ? "bg-bg-sidebar text-text-base ui2:bg-selected"
+          : "text-text-muted hover:bg-bg-sidebar hover:text-text-base ui2:hover:bg-hovered"
       }`}
     >
       <Icon size={14} className={`shrink-0 ${isActive ? "text-text-base" : "text-text-muted"}`} />
@@ -101,7 +101,7 @@ function StateMark({ state }: { state: SessionState | null }) {
   if (state === null) return null;
   const title = SESSION_GROUPS.find((group) => group.key === state)?.title ?? state;
   return (
-    <span className="relative shrink-0 text-[10px] leading-none">
+    <span className="relative shrink-0 text-[10px] leading-none ui2:flex">
       <SessionDot state={state} />
       <span className="sr-only">{title}</span>
     </span>
@@ -458,8 +458,8 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
       <div key={projectKey} className="group/project relative">
         <button
           onClick={() => onNavigateToProject(projectKey)}
-          className={`flex w-full items-center gap-2 rounded-md py-1.5 pl-[34px] pr-8 text-left text-[13px] font-normal transition-colors hover:bg-bg-sidebar hover:text-text-base ${
-            isActive ? "bg-bg-sidebar text-text-base" : "text-text-muted"
+          className={`flex w-full items-center gap-2 rounded-md py-1.5 pl-[34px] pr-8 text-left text-[13px] font-normal transition-colors hover:bg-bg-sidebar hover:text-text-base ui2:pr-3 ui2:group-focus-within/project:pr-8 ui2:group-hover/project:pr-8 ${
+            isActive ? "bg-bg-sidebar text-text-base ui2:bg-selected ui2:hover:bg-selected" : "text-text-muted ui2:hover:bg-hovered"
           }`}
           onPointerDown={(e) => {
             if (e.button !== 0) return;
@@ -504,7 +504,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
             event.stopPropagation();
             toggleFavourite(projectKey);
           }}
-          className={`absolute left-[7px] top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded transition-[background-color,color,opacity] hover:bg-bg-sidebar ${
+          className={`absolute left-[7px] top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded transition-[background-color,color,opacity] hover:bg-bg-sidebar ui2:hover:bg-hovered ${
             starred && !inFavourites
               ? "pointer-events-auto text-text-muted/60 opacity-100 hover:text-warning"
               : `pointer-events-none opacity-0 group-hover/project:pointer-events-auto group-hover/project:opacity-100 group-focus-within/project:pointer-events-auto group-focus-within/project:opacity-100 ${
@@ -550,13 +550,13 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
             onClick={() => openScope(null)}
             className="flex items-center gap-1 px-3 py-1 transition-colors hover:text-text-base"
           >
-            <span className="text-[11px] font-semibold tracking-wider text-text-muted/50 hover:text-text-muted/80">
+            <span className="text-[11px] font-semibold tracking-wider text-text-muted/50 hover:text-text-muted/80 ui2:font-medium ui2:tracking-normal ui2:text-text-subtle ui2:hover:text-text-base">
               Projects
             </span>
           </button>
           <button
             onClick={() => { setCreatingGroup(true); setNewGroupName(""); }}
-            className="mr-1 flex h-[22px] w-[22px] items-center justify-center rounded text-text-muted/50 transition-colors hover:bg-bg-sidebar hover:text-text-base"
+            className="mr-1 flex h-[22px] w-[22px] items-center justify-center rounded text-text-muted/50 transition-colors hover:bg-bg-sidebar hover:text-text-base ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
             title="New group"
           >
             <Plus size={12} />
@@ -588,16 +588,16 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
               type="button"
               onClick={toggleFavouritesCollapse}
               aria-expanded={!favouritesCollapsed}
-              className="flex w-full items-center gap-2 rounded-md py-1.5 pl-3 pr-3 text-[13px] font-medium text-text-muted transition-colors hover:bg-bg-sidebar hover:text-text-base"
+              className="flex w-full items-center gap-2 rounded-md py-1.5 pl-3 pr-3 text-[13px] font-medium text-text-muted transition-colors hover:bg-bg-sidebar hover:text-text-base ui2:hover:bg-hovered"
             >
               {favouritesCollapsed ? (
-                <ChevronRight size={14} className="shrink-0 text-text-muted/60" />
+                <ChevronRight size={14} className="shrink-0 text-text-muted/60 ui2:text-text-subtle" />
               ) : (
-                <ChevronDown size={14} className="shrink-0 text-text-muted/60" />
+                <ChevronDown size={14} className="shrink-0 text-text-muted/60 ui2:text-text-subtle" />
               )}
               <span className="min-w-0 flex-1 truncate text-left">Favourites</span>
               {favouritesCollapsed && <StateMark state={groupState(favouriteKeys)} />}
-              <span className="shrink-0 text-[11px] tabular-nums text-text-muted/40">
+              <span className="shrink-0 text-[11px] tabular-nums text-text-muted/40 ui2:text-text-subtle">
                 {favouriteKeys.length}
               </span>
             </button>
@@ -623,18 +623,18 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
                   }}
                   className={`flex w-full items-center gap-2 rounded-md py-1.5 pl-3 pr-3 text-[13px] font-medium transition-colors ${
                     isActiveFilter
-                      ? "bg-bg-sidebar text-text-base"
-                      : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+                      ? "bg-bg-sidebar text-text-base ui2:bg-selected"
+                      : "text-text-muted hover:bg-bg-sidebar hover:text-text-base ui2:hover:bg-hovered"
                   }`}
                 >
                   <Chevron
                     size={14}
-                    className={`shrink-0 ${isActiveFilter ? "text-text-base" : "text-text-muted/60"}`}
+                    className={`shrink-0 ${isActiveFilter ? "text-text-base" : "text-text-muted/60 ui2:text-text-subtle"}`}
                   />
                   <span className="min-w-0 flex-1 truncate text-left">{group.name}</span>
                   {/* An open group's projects show their own dots. */}
                   {isCollapsed && <StateMark state={groupState(visibleProjects)} />}
-                  <span className="shrink-0 text-[11px] tabular-nums text-text-muted/40">
+                  <span className="shrink-0 text-[11px] tabular-nums text-text-muted/40 ui2:text-text-subtle">
                     {visibleProjects.length}
                   </span>
                 </button>
@@ -642,7 +642,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
                   <div>
                     {visibleProjects.map((projectKey) => renderProjectRow(projectKey, group.name))}
                     {visibleProjects.length === 0 && (
-                      <div className="px-3 py-1.5 pl-[34px] text-[11px] italic text-text-muted/35">
+                      <div className="px-3 py-1.5 pl-[34px] text-[11px] italic text-text-muted/35 ui2:text-text-subtle">
                         Empty
                       </div>
                     )}
@@ -660,14 +660,14 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
               onClick={() => openScope("__ungrouped__")}
               className={`flex w-full items-center gap-2 rounded-md py-1.5 pl-3 pr-3 text-[13px] font-medium transition-colors ${
                 scopePageShown && activeGroupFilter === "__ungrouped__"
-                  ? "bg-bg-sidebar text-text-base"
-                  : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+                  ? "bg-bg-sidebar text-text-base ui2:bg-selected"
+                  : "text-text-muted hover:bg-bg-sidebar hover:text-text-base ui2:hover:bg-hovered"
               }`}
             >
               {/* Spacer matches group chevron width so labels align */}
               <span className="inline-block w-3.5 shrink-0" aria-hidden />
               <span className="min-w-0 flex-1 truncate text-left">Other Projects</span>
-              <span className="shrink-0 text-[11px] tabular-nums text-text-muted/40">
+              <span className="shrink-0 text-[11px] tabular-nums text-text-muted/40 ui2:text-text-subtle">
                 {ungroupedProjects.length}
               </span>
             </button>
@@ -677,7 +677,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
       </div>
 
       {/* Groups management — pinned to bottom when space allows */}
-      <div className="mt-auto border-t border-border-strong/30 pt-2">
+      <div className="mt-auto border-t border-border-strong/30 pt-2 ui2:border-t-0">
         <NavItem
           id="project-groups"
           icon={Layers}

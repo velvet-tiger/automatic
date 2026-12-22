@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { applyTheme, getStoredTheme, retireOutOfSeasonTheme } from "./lib/theme";
 import { applyStoredFonts } from "./lib/typography";
+import { applyStoredUi2, useUi2 } from "./lib/ui2";
 import { groupRenamedIn } from "./lib/groupEvents";
 import { SidebarThemeSwitcher } from "./components/SidebarThemeSwitcher";
 import { Snowfall, SnowButton } from "./components/Snowfall";
@@ -106,13 +107,24 @@ function TaskLogToggleButton() {
   return (
     <button
       onClick={isVisible ? dismiss : show}
-      className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base transition-colors"
+      className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base transition-colors"
       aria-label={isVisible ? "Close task log" : "Open task log"}
       title={isVisible ? "Close task log" : "Open task log"}
     >
       <List size={14} />
     </button>
   );
+}
+
+/**
+ * The class of the top bar's links from a Library page to its Discover page.
+ * UI 2.0 draws them quiet. It leaves out `bg-brand` rather than cover it,
+ * because some themes recolour the text of every `.bg-brand` element.
+ */
+function discoverButtonClass(ui2: boolean): string {
+  return ui2
+    ? "flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium text-text-base hover:bg-hovered transition-colors border border-line"
+    : "flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white shadow-sm transition-colors border border-transparent";
 }
 
 /**
@@ -188,6 +200,7 @@ function RightPanelShortcut() {
 }
 
 function App() {
+  const ui2 = useUi2();
   const devServersEnabled = usePlugin("dev-servers");
   // null until settings.json is read.
   const agentSessionsEnabled = useAgentSessionsEnabled();
@@ -407,6 +420,7 @@ function App() {
     retireOutOfSeasonTheme(new Date());
     applyTheme(getStoredTheme());
     applyStoredFonts();
+    applyStoredUi2();
   }, []);
 
   // A seasonal theme ends while the app may be open, so check again on focus and every hour.
@@ -703,8 +717,8 @@ function App() {
         onClick={() => handleTabClick(id)}
         className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-md text-[13px] font-medium transition-colors ${
           isActive
-            ? "bg-bg-sidebar text-text-base"
-            : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+            ? "bg-bg-sidebar text-text-base ui2:bg-selected"
+            : "text-text-muted hover:bg-bg-sidebar hover:text-text-base ui2:font-normal ui2:hover:bg-hovered"
         }`}
       >
         <Icon size={14} className={`shrink-0 ${isActive ? "text-text-base" : "text-text-muted"}`} />
@@ -734,7 +748,16 @@ function App() {
   );
 
   // Theme switcher and app version, at the foot of the sidebar.
-  const sidebarFooter = (
+  const sidebarFooter = ui2 ? (
+    // The theme list opens over this row, so the row is its positioning box.
+    <div className="relative flex items-center gap-2 px-4 pt-2 pb-3 text-[13px] font-semibold text-text-base">
+      {/* The logo file is white. Used as a mask, it takes the text colour and shows on light themes too. */}
+      <span aria-hidden="true" className="h-4 w-4 shrink-0 bg-text-base" style={{ mask: `url("${graphLogo}") center / contain no-repeat` }} />
+      <span className="min-w-0 truncate">Automatic</span>
+      {appVersion && <span className="shrink-0 text-[11px] font-normal text-text-subtle">v{appVersion}</span>}
+      <SidebarThemeSwitcher />
+    </div>
+  ) : (
     <>
       <SidebarThemeSwitcher />
       <div className="px-3 py-3 border-t border-border-strong/60">
@@ -784,20 +807,20 @@ function App() {
       onInstalled={() => setDeepLinkInstall(null)}
     />
     <div
-      className="relative flex flex-col h-screen w-screen overflow-hidden bg-bg-base text-[#fafafa] selection:bg-brand/30"
+      className="relative flex flex-col h-screen w-screen overflow-hidden bg-bg-base text-[#fafafa] selection:bg-brand/30 ui2:bg-bg-sidebar"
       aria-hidden={showWizard === true}
     >
       {/* ── Top bar — drag region with section toggle and actions ───── */}
       <div
         data-tauri-drag-region
-        className="h-11 flex-shrink-0 flex items-center border-b border-border-strong/40 bg-bg-base select-none relative"
+        className="h-11 flex-shrink-0 flex items-center border-b border-border-strong/40 bg-bg-base select-none relative ui2:border-b-0 ui2:bg-transparent"
       >
         {/* Left: sidebar toggle (after traffic-light clearance) */}
         <div className="pl-24 relative z-10">
           {activeTab !== "settings" && activeTab !== "sync" && (
             <button
               onClick={() => setSidebarCollapsed((c) => !c)}
-              className="flex items-center justify-center w-[26px] h-[26px] rounded-md transition-colors text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+              className="flex items-center justify-center w-[26px] h-[26px] rounded-md transition-colors text-text-muted hover:bg-bg-sidebar hover:text-text-base ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
               aria-label={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
               title={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
             >
@@ -808,7 +831,7 @@ function App() {
 
         {/* Center: section toggle pill */}
         <div className="absolute left-0 right-0 flex items-center justify-center pointer-events-none z-0">
-          <div className="flex items-center bg-bg-input border border-border-strong/40 rounded-lg p-0.5 pointer-events-auto">
+          <div className="flex items-center bg-bg-input border border-border-strong/40 rounded-lg p-0.5 pointer-events-auto ui2:gap-0.5 ui2:border-transparent ui2:bg-transparent">
             {SECTIONS.map((section) => {
               const isActive = activeSection === section && activeTab !== "settings" && activeTab !== "sync";
               return (
@@ -817,8 +840,8 @@ function App() {
                   onClick={() => handleSectionClick(section)}
                   className={`px-3 py-1 rounded-md text-[12px] font-medium transition-all ${
                     isActive
-                      ? "text-text-base bg-bg-sidebar shadow-sm"
-                      : "text-text-muted hover:text-text-base"
+                      ? "text-text-base bg-bg-sidebar shadow-sm ui2:bg-selected ui2:shadow-none"
+                      : "text-text-muted hover:text-text-base ui2:text-text-subtle ui2:hover:text-text-base"
                   }`}
                 >
                   {SECTION_LABELS[section]}
@@ -833,7 +856,7 @@ function App() {
           {activeTab === "skills" && (
             <button
               onClick={() => setActiveTabWithSection("skill-store")}
-              className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white shadow-sm transition-colors border border-transparent"
+              className={discoverButtonClass(ui2)}
             >
               <Store size={13} />
               Skill Store
@@ -842,7 +865,7 @@ function App() {
           {activeTab === "templates" && (
             <button
               onClick={() => setActiveTabWithSection("discover-templates")}
-              className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white shadow-sm transition-colors border border-transparent"
+              className={discoverButtonClass(ui2)}
             >
               <Store size={13} />
               Discover Templates
@@ -851,7 +874,7 @@ function App() {
           {activeTab === "mcp" && (
             <button
               onClick={() => setActiveTabWithSection("discover-mcp")}
-              className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white shadow-sm transition-colors border border-transparent"
+              className={discoverButtonClass(ui2)}
             >
               <Store size={13} />
               Discover MCP Servers
@@ -866,8 +889,8 @@ function App() {
               onClick={() => setActiveTab("sync")}
               className={`flex items-center justify-center w-[26px] h-[26px] rounded-md transition-colors ${
                 activeTab === "sync"
-                  ? "bg-bg-sidebar text-text-base"
-                  : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+                  ? "bg-bg-sidebar text-text-base ui2:bg-selected"
+                  : "text-text-muted hover:bg-bg-sidebar hover:text-text-base ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
               }`}
               aria-label="Cloud Sync"
               title="Cloud Sync"
@@ -879,8 +902,8 @@ function App() {
             onClick={() => setActiveTab("settings")}
             className={`flex items-center justify-center w-[26px] h-[26px] rounded-md transition-colors ${
               activeTab === "settings"
-                ? "bg-bg-sidebar text-text-base"
-                : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+                ? "bg-bg-sidebar text-text-base ui2:bg-selected"
+                : "text-text-muted hover:bg-bg-sidebar hover:text-text-base ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
             }`}
             aria-label="Settings"
             title="Settings"
@@ -894,17 +917,17 @@ function App() {
       <div className="flex flex-1 min-h-0 overflow-hidden">
       {/* ── Sidebar ─────────────────────────────────────────────────────── */}
       <aside
-        className={`flex-shrink-0 bg-bg-input border-r border-border-strong/40 flex flex-col overflow-hidden ${columnDragging ? "" : "transition-all duration-200"} ${sidebarHidden ? "w-0 border-r-0" : treeSidebarShown ? "" : "w-[270px]"}`}
+        className={`flex-shrink-0 bg-bg-input border-r border-border-strong/40 flex flex-col overflow-hidden ui2:border-r-0 ui2:bg-transparent ${columnDragging ? "" : "transition-all duration-200"} ${sidebarHidden ? "w-0 border-r-0" : treeSidebarShown ? "" : "w-[270px]"}`}
         style={treeSidebarShown ? { width: columnWidths.projects } : undefined}
       >
 
         {/* Section-specific navigation */}
-        <nav className={`flex-1 min-h-0 flex flex-col ${activeSection === "projects" ? "" : "overflow-y-auto py-3 px-3 custom-scrollbar"}`}>
+        <nav className={`flex-1 min-h-0 flex flex-col ${activeSection === "projects" ? "" : "overflow-y-auto py-3 px-3 custom-scrollbar ui2:px-2 ui2:pt-1"}`}>
 
           {/* ── Workspace sidebar: the project tree. It keeps one place in
                 the tree of elements, so switching areas does not remount it. ── */}
           {activeSection === "projects" && (
-            <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar py-3 px-3">
+            <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar py-3 px-3 ui2:px-2 ui2:pt-1">
               {projectTree}
             </div>
           )}
@@ -986,7 +1009,10 @@ function App() {
       )}
 
       {/* ── Main Content ────────────────────────────────────────────────── */}
-      <main ref={mainRef} className="flex-1 flex flex-col min-w-0">
+      <main
+        ref={mainRef}
+        className={`flex-1 flex flex-col min-w-0 ui2:mr-2 ui2:mb-2 ui2:overflow-hidden ui2:rounded-xl ui2:border ui2:border-line ui2:bg-bg-base ${sidebarHidden ? "ui2:ml-2" : ""}`}
+      >
 
         <SettingsFileBanner onReset={checkWizard} />
 

@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+/* UI 2.0, the preview look turned on in Settings > Appearance (src/lib/ui2.ts).
+   `:where` adds no specificity, so a base `hover:` class still beats a plain
+   `ui2:` one. Pair it with `ui2:hover:`. */
+@custom-variant ui2 (&:where([data-ui="2"], [data-ui="2"] *));
+
 /* Font stacks. Settings > Appearance overrides both on the root element
    (src/lib/typography.ts). Keep these in step with the default entries there. */
 @theme {
@@ -39,6 +44,11 @@
 
   --color-text-base: var(--text-base);
   --color-text-muted: var(--text-muted);
+  --color-text-subtle: var(--text-subtle);
+
+  --color-selected: var(--selected);
+  --color-hovered: var(--hovered);
+  --color-line: var(--line);
 
   --color-icon-agent: var(--icon-agent);
   --color-icon-skill: var(--icon-skill);
@@ -52,6 +62,8 @@
   --color-success-active: var(--success-active);
   --color-warning: var(--warning);
   --color-warning-hover: var(--warning-hover);
+  --color-warning-text: var(--warning-text);
+  --color-success-text: var(--success-text);
   --color-on-hold: var(--on-hold);
   --color-danger: var(--danger);
   --color-danger-hover: var(--danger-hover);
@@ -123,7 +135,21 @@
 
   --text-base: #fafafa;
   --text-muted: #d4d4d8;
+  /* Counts, times, captions and inactive tabs. Each theme's value keeps 4.5:1
+     or better on --bg-sidebar, --bg-base and --bg-input, and on --selected
+     over the first two. */
+  --text-subtle: #a1a1aa;
+
+  /* UI 2.0 fills and lines. Mixed from the text colour, so a selected row is
+     lifted from its column in every theme. */
+  --selected: color-mix(in srgb, var(--text-base) 8%, transparent);
+  --hovered: color-mix(in srgb, var(--text-base) 4%, transparent);
+  --line: color-mix(in srgb, var(--text-base) 9%, transparent);
   --text-placeholder: #a1a1aa; /* Zinc-400 — 5.2:1 on bg-input #2e2e34, meets WCAG AA */
+
+  /* Status words. Light themes darken them where the dot colour is too pale to read. */
+  --warning-text: var(--warning);
+  --success-text: var(--success);
 
   --success: #22c55e;
   --success-light: #4ade80;
@@ -196,6 +222,7 @@
 
   --text-base: #ffffff;
   --text-muted: #c8c8c8;
+  --text-subtle: #a3a3a3;
   --text-placeholder: #a8a8a8; /* Mid-grey — ~5.5:1 on bg-input #2e2e34 in monochrome theme */
 
   --success: #a3a3a3;
@@ -248,6 +275,7 @@
 
   --text-base: #fafafa;
   --text-muted: #d4d4d8;
+  --text-subtle: #8b8b95;
   --text-placeholder: #a1a1aa; /* Zinc-400 — high contrast on cyberpunk bg-input #18181b */
 
   --success: #00ff9d;
@@ -312,6 +340,7 @@
 
   --text-base: #fff1f2;
   --text-muted: #d8b4fe;
+  --text-subtle: #c29dee;
   --text-placeholder: #c8c8d0; /* Neutral lavender — ~6.4:1 on synthwave bg-input #4c1d95 */
 
   --success: #34d399;
@@ -366,6 +395,7 @@
 
   --text-base: #fdf8f6;
   --text-muted: #b8a9a4;
+  --text-subtle: #a39690;
   --text-placeholder: #a89a95; /* Warm-tinted grey — meets WCAG AA on coral bg-input #2a2320 */
 
   --success: #22c55e;
@@ -420,8 +450,11 @@
 
   --text-base: #0f172a;
   --text-muted: #475569;
+  --text-subtle: #566375;
   --text-placeholder: #64748b; /* Slate-500 — 4.85:1 on white bg-input, meets WCAG AA */
 
+  --warning-text: #b45309;
+  --success-text: #15803d;
   --success: #10b981;
   --success-light: #34d399;
   --success-active: #059669;
@@ -475,6 +508,7 @@
 
   --text-base: #f8fafc; /* Snow — 14.7:1 on bg-base */
   --text-muted: #a7c4b5; /* Frosted sage — 5.2:1 on bg-input */
+  --text-subtle: #9dbbac;
   --text-placeholder: #c8d6ce; /* 6.4:1 on bg-input */
 
   --success: #4ade80;
@@ -535,6 +569,7 @@
 
   --text-base: #14532d; /* Pine — 9.0:1 on bg-base */
   --text-muted: #4b6358; /* Sage — 5.7:1 on bg-sidebar */
+  --text-subtle: #4f665b;
   --text-placeholder: #5f7066; /* 5.1:1 on white bg-input */
 
   --success: #15803d;
@@ -602,6 +637,7 @@
 
   --text-base: #0a0a0a;
   --text-muted: #5a5a5a;
+  --text-subtle: #5c5c5c;
   --text-placeholder: #6b7280; /* Gray-500 — 4.83:1 on white bg-input, meets WCAG AA */
 
   --success: #5a5a5a;
@@ -653,10 +689,12 @@
   --surface-hover: #f3f4f6;
   --surface-active: #e5e7eb;
 
+  --line: color-mix(in srgb, var(--border-strong) 45%, transparent);
   --border-strong: #374151; /* Gray-700 — 10:1 on white, well above WCAG 3:1 for UI components */
 
   --text-base: #111827;    /* Gray-900 — 16:1 on white */
   --text-muted: #374151;   /* Gray-700 — 10:1 on white */
+  --text-subtle: #57606d;
   --text-placeholder: #6b7280; /* Gray-500 — 4.6:1 on white, meets WCAG SC 1.4.3 */
 
   /* Semantic: dark enough to read as text; distinguishable in full grayscale */
@@ -730,8 +768,11 @@
 
   --text-base: #09090b;
   --text-muted: #52525b;
+  --text-subtle: #5f5f68;
   --text-placeholder: #71717a; /* Zinc-500 — 4.83:1 on white bg-input, meets WCAG AA */
 
+  --warning-text: #b45309;
+  --success-text: #15803d;
   --success: #22c55e;
   --success-light: #4ade80;
   --success-active: #16a34a;

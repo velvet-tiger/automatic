@@ -85,7 +85,7 @@ export default function AllAgentMap({ scope, onShowScopeSessions, onOpenScopeSet
   ];
   return (
     <div className="flex h-full flex-col bg-bg-base">
-      <div className="h-11 px-4 border-b border-border-strong/40 flex items-center flex-shrink-0">
+      <div className="h-11 px-4 border-b border-border-strong/40 flex items-center flex-shrink-0 ui2:border-line ui2:px-2">
         <AreaSwitcher
           label={groupScope ? "Group area" : "Workspace area"}
           area="map"

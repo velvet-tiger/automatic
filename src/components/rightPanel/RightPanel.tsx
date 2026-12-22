@@ -31,7 +31,7 @@ export function RightPanelToggleButton() {
     <button
       onClick={toggle}
       className={`flex items-center justify-center w-[26px] h-[26px] rounded-md transition-colors ${
-        isOpen ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+        isOpen ? "bg-bg-sidebar text-text-base ui2:bg-selected" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
       }`}
       aria-label={label}
       aria-pressed={isOpen}
@@ -90,11 +90,11 @@ function Picker({ onPick, focusNonce }: { onPick: (surface: RightPanelSurface) =
                 ref={index === 0 ? first : undefined}
                 onClick={() => onPick(surface)}
                 aria-keyshortcuts={surface.letter.toUpperCase()}
-                className="flex w-full items-center gap-2 h-8 px-2.5 rounded-md text-[12px] text-text-muted hover:bg-bg-sidebar hover:text-text-base focus-visible:bg-bg-sidebar focus-visible:text-text-base outline-none"
+                className="flex w-full items-center gap-2 h-8 px-2.5 rounded-md text-[12px] text-text-muted hover:bg-bg-sidebar hover:text-text-base focus-visible:bg-bg-sidebar focus-visible:text-text-base outline-none ui2:hover:bg-hovered ui2:focus-visible:bg-selected"
               >
                 <Icon size={14} className="shrink-0" />
                 <span className="flex-1 text-left">{surface.label}</span>
-                <kbd aria-hidden="true" className="shrink-0 rounded bg-bg-sidebar px-1.5 py-0.5 font-sans text-[10px] text-text-muted">
+                <kbd aria-hidden="true" className="shrink-0 rounded bg-bg-sidebar px-1.5 py-0.5 font-sans text-[10px] text-text-muted ui2:bg-transparent ui2:text-text-subtle">
                   {surface.letter.toUpperCase()}
                 </kbd>
               </button>
@@ -216,17 +216,17 @@ export default function RightPanel({ besideRef }: { besideRef?: RefObject<HTMLEl
         // A closed panel's buttons must leave the tab order too.
         inert={!isOpen}
         className={`relative flex-shrink-0 flex flex-col bg-bg-input overflow-hidden ${
-          isOpen ? "border-l border-border-strong/40" : ""
+          isOpen ? "border-l border-border-strong/40 ui2:mr-2 ui2:mb-2 ui2:rounded-xl ui2:border ui2:border-line ui2:bg-bg-base" : ""
         } ${dragging ? "" : "transition-[width] duration-200 ease-out"}`}
         ref={asideRef}
         style={{ width: isOpen ? shownWidth : 0 }}
       >
         {/* A fixed width keeps the content from reflowing while the panel slides. */}
         <div className="flex flex-1 min-h-0 flex-col" style={{ width: shownWidth }}>
-          <div className="flex items-center gap-1 h-9 px-2 border-b border-border-strong/40 select-none">
+          <div className="flex items-center gap-1 h-9 px-2 border-b border-border-strong/40 select-none ui2:border-line">
             <button
               onClick={backToPicker}
-              className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0"
+              className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0 ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
               aria-label="Open a surface"
               title="Open a surface"
             >
@@ -235,7 +235,7 @@ export default function RightPanel({ besideRef }: { besideRef?: RefObject<HTMLEl
             {current && <span className="truncate text-[12px] text-text-base">{current.label}</span>}
             <button
               onClick={hide}
-              className="ml-auto flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0"
+              className="ml-auto flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0 ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
               aria-label="Hide right panel"
               title={`Hide right panel (${RIGHT_PANEL_SHORTCUT_LABEL})`}
             >

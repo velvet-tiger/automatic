@@ -1,3 +1,4 @@
+import { Children, type ReactNode } from "react";
 import {
   attentionLabel,
   backgroundTasksLabel,
@@ -5,6 +6,7 @@ import {
   whenLabel,
   type SessionSummary,
 } from "../../../lib/agentSessions";
+import { useUi2 } from "../../../lib/ui2";
 import SessionDot from "./SessionDot";
 
 /**
@@ -21,8 +23,12 @@ import SessionDot from "./SessionDot";
  *   task still running, "Waiting on background task" first, since the agent
  *   goes on by itself when the task ends.
  * - Not running: when it was last used.
+ *
+ * UI 2.0 puts the time at the right edge, and joins `children` to the words
+ * before it only when there are any, since a row can have nothing to add.
  */
-export default function SessionStatus({ session, children }: { session: SessionSummary; children: React.ReactNode }) {
+export default function SessionStatus({ session, children }: { session: SessionSummary; children: ReactNode }) {
+  const ui2 = useUi2();
   const held = session.onHold === true;
   const attention = session.running && !held ? attentionLabel(session.activity) : null;
   const background = held ? null : backgroundTasksLabel(session);
@@ -32,6 +38,28 @@ export default function SessionStatus({ session, children }: { session: SessionS
     : session.activity === "waiting" && session.activitySince
       ? whenLabel(session.activitySince)
       : null;
+  if (ui2) {
+    const hasDetails = Children.toArray(children).length > 0;
+    const words = [attention, background].filter((part) => part !== null).length;
+    return (
+      <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px] leading-4 text-text-subtle">
+        {state !== null && (
+          <span className="flex shrink-0">
+            <SessionDot state={state} />
+          </span>
+        )}
+        <span className="min-w-0 truncate">
+          {held && <span className="sr-only">On hold: </span>}
+          {attention && <span className="font-medium text-warning-text">{attention}</span>}
+          {words === 2 && " · "}
+          {background && <span>{background}</span>}
+          {words > 0 && hasDetails && " · "}
+          {children}
+        </span>
+        {when && <span className="ml-auto shrink-0 tabular-nums">{when}</span>}
+      </div>
+    );
+  }
   return (
     <div className="text-[11px] text-text-muted truncate">
       {state !== null && (

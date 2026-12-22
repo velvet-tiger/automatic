@@ -301,7 +301,7 @@ export default function OrchestratorView({
 
   return (
     <div className="flex-1 flex flex-col min-h-0 min-w-0">
-      <header className="flex items-center gap-3 px-5 py-2.5 border-b border-border-strong/40">
+      <header className="flex items-center gap-3 px-5 py-2.5 border-b border-border-strong/40 ui2:border-line">
         <Workflow size={16} className={orchestrator.paused ? "text-text-muted" : "text-brand"} aria-hidden="true" />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -374,14 +374,14 @@ export default function OrchestratorView({
         )}
       </header>
       {error && (
-        <div role="alert" className="flex items-start gap-2 px-5 py-2 text-[12px] text-danger border-b border-border-strong/40">
+        <div role="alert" className="flex items-start gap-2 px-5 py-2 text-[12px] text-danger border-b border-border-strong/40 ui2:border-line">
           <AlertCircle size={14} className="mt-0.5 shrink-0" />
           <span className="break-words">{error}</span>
         </div>
       )}
-      {notice && <div className="px-5 py-2 text-[12px] text-text-muted border-b border-border-strong/40">{notice}</div>}
+      {notice && <div className="px-5 py-2 text-[12px] text-text-muted border-b border-border-strong/40 ui2:border-line">{notice}</div>}
       {trustOpen ? (
-        <div className="px-5 py-3 border-b border-border-strong/40">
+        <div className="px-5 py-3 border-b border-border-strong/40 ui2:border-line">
           <ScopeTrustPanel
             projects={untrusted}
             busy={trusting || ignoring}
@@ -393,7 +393,7 @@ export default function OrchestratorView({
         </div>
       ) : (
         active.length > 0 && (
-          <div className="flex items-center gap-2 px-5 py-2 text-[12px] text-text-base border-b border-border-strong/40 bg-warning/5">
+          <div className="flex items-center gap-2 px-5 py-2 text-[12px] text-text-base border-b border-border-strong/40 ui2:border-line bg-warning/5">
             <ShieldAlert size={14} className="shrink-0 text-warning" aria-hidden="true" />
             <span className="flex-1 min-w-0">{untrustedNotice(active.length)}</span>
             <button type="button" onClick={() => void openTrust()} className="shrink-0 text-[12px] text-brand hover:underline">
@@ -490,7 +490,7 @@ export function OrchestratorTabs({
     activity: ledger && ledger.decisions.filter((d) => activityKind(d) !== "routine").length,
   };
   return (
-    <div role="tablist" aria-label="Orchestrator views" className="flex gap-5 px-5 border-b border-border-strong/40">
+    <div role="tablist" aria-label="Orchestrator views" className="flex gap-5 px-5 border-b border-border-strong/40 ui2:border-line">
       {TABS.map((t) => {
         const selected = t.id === tab;
         const count = counts[t.id];
@@ -569,7 +569,7 @@ function HeaderButton({ label, danger = false, disabled = false, onClick, childr
       disabled={disabled}
       aria-label={label}
       title={label}
-      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-text-muted hover:bg-bg-sidebar transition-colors disabled:opacity-60 disabled:cursor-default disabled:hover:bg-transparent ${
+      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-text-muted hover:bg-bg-sidebar ui2:hover:bg-hovered transition-colors disabled:opacity-60 disabled:cursor-default disabled:hover:bg-transparent ${
         danger ? "hover:text-danger" : "hover:text-text-base"
       }`}
     >

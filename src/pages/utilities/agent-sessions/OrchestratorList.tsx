@@ -29,14 +29,14 @@ export default function OrchestratorList() {
   return (
     <section aria-label="Orchestrators">
       <div className="flex items-center px-3 mb-1">
-        <h2 className="flex-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">Orchestrators</h2>
+        <h2 className="flex-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted ui2:text-[11px] ui2:font-medium ui2:normal-case ui2:tracking-normal ui2:text-text-subtle">Orchestrators</h2>
         <button
           type="button"
           onClick={showNewOrchestrator}
           aria-label="New orchestrator"
           title="New orchestrator"
           className={`p-0.5 rounded transition-colors ${
-            creatingOrchestrator ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+            creatingOrchestrator ? "bg-bg-sidebar text-text-base ui2:bg-selected" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
           }`}
         >
           <Plus size={13} />
@@ -53,21 +53,21 @@ export default function OrchestratorList() {
                 onClick={() => openOrchestrator(o.id)}
                 title={`${o.name}: ${orchestratorSummaryLine(o)}`}
                 className={`w-full flex items-center gap-2 text-left px-3 py-1 rounded-md transition-colors ${
-                  o.id === orchestratorId ? "bg-bg-sidebar" : "hover:bg-bg-sidebar"
+                  o.id === orchestratorId ? "bg-bg-sidebar ui2:bg-selected" : "hover:bg-bg-sidebar ui2:hover:bg-hovered"
                 }`}
               >
                 <Workflow size={14} aria-hidden="true" className={`shrink-0 ${o.paused ? "text-text-muted" : "text-brand"}`} />
                 <span className="flex-1 min-w-0 flex items-center gap-1.5">
-                  <span className="min-w-0 truncate text-[13px] font-medium text-text-base">{o.name}</span>
+                  <span className="min-w-0 truncate text-[13px] font-medium text-text-base ui2:font-normal">{o.name}</span>
                   <ScheduleIndicator schedule={o} paused={o.paused} />
                 </span>
-                <span className="max-w-[55%] truncate text-[11px] text-text-muted">{orchestratorSummaryLine(o)}</span>
+                <span className="max-w-[55%] truncate text-[11px] text-text-muted ui2:max-w-[42%] ui2:text-text-subtle">{orchestratorSummaryLine(o)}</span>
                 {o.needsYou > 0 && (
                   <span
                     aria-label={`${o.needsYou} need you`}
                     title={o.paused ? "Waiting on you. Resume the orchestrator to answer." : "Waiting on you"}
                     className={`shrink-0 min-w-[18px] px-1 rounded-full text-[10px] font-semibold leading-[18px] text-center ${
-                      o.paused ? "bg-bg-sidebar text-text-muted" : "bg-warning/15 text-warning"
+                      o.paused ? "bg-bg-sidebar text-text-muted ui2:bg-selected" : "bg-warning/15 text-warning ui2:text-warning-text"
                     }`}
                   >
                     {o.needsYou}
