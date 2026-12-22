@@ -16,16 +16,22 @@ const BODY_MESSAGE: Record<Exclude<DiffBody["type"], "text">, string> = {
 };
 
 const numberCell = "w-px px-1.5 text-right text-text-muted/70 tabular-nums select-none align-top";
-const headerCell = "px-2 py-0.5 text-text-muted bg-bg-sidebar whitespace-pre";
+const headerCell = "px-2 py-0.5 text-text-muted bg-bg-sidebar";
+
+/** How a cell of file text treats a line longer than it: runs on, or wraps with its spaces kept. */
+function textFlow(wrap: boolean): string {
+  return wrap ? "whitespace-pre-wrap wrap-anywhere" : "whitespace-pre";
+}
 
 /**
  * One file's diff: its hunks in the chosen layout (unified, side by side or
  * changes only), with a switch above them, or a line saying why none show.
  * Shared by the session Changes view, the Git area and pull requests.
  * `className` sets the outer box's size, such as a maximum height. The
- * layout is one choice for every diff, stored per machine.
+ * layout is one choice for every diff, stored per machine. `wrap` wraps long
+ * lines; otherwise the diff scrolls sideways.
  */
-export default function DiffBodyView({ path, body, className = "my-1 max-h-[60vh]" }: { path: string; body: DiffBody; className?: string }) {
+export default function DiffBodyView({ path, body, className = "my-1 max-h-[60vh]", wrap = false }: { path: string; body: DiffBody; className?: string; wrap?: boolean }) {
   const layout = useDiffLayout();
   if (body.type !== "text") return <p className="px-1.5 py-1 text-[11px] text-text-muted">{BODY_MESSAGE[body.type]}</p>;
   return (
@@ -36,10 +42,10 @@ export default function DiffBodyView({ path, body, className = "my-1 max-h-[60vh
         aria-label={`Diff of ${path}`}
         className="flex-1 min-h-0 overflow-auto custom-scrollbar rounded-md border border-border-strong/40 bg-bg-base font-mono text-[11px] leading-[16px] select-text"
       >
-        <table className="min-w-full border-collapse">
+        <table className={`${wrap ? "w-full" : "min-w-full"} border-collapse`}>
           <tbody>
             {body.hunks.map((hunk, h) =>
-              layout === "split" ? <SplitHunkRows key={h} hunk={hunk} /> : <UnifiedHunkRows key={h} hunk={hunk} changesOnly={layout === "changes"} />,
+              layout === "split" ? <SplitHunkRows key={h} hunk={hunk} wrap={wrap} /> : <UnifiedHunkRows key={h} hunk={hunk} changesOnly={layout === "changes"} wrap={wrap} />,
             )}
           </tbody>
         </table>
@@ -69,12 +75,12 @@ function LayoutSwitch({ layout }: { layout: DiffLayout }) {
   );
 }
 
-function UnifiedHunkRows({ hunk, changesOnly }: { hunk: Hunk; changesOnly: boolean }) {
+function UnifiedHunkRows({ hunk, changesOnly, wrap }: { hunk: Hunk; changesOnly: boolean; wrap: boolean }) {
   const lines = changesOnly ? changedLines(hunk.lines) : hunk.lines;
   return (
     <>
       <tr>
-        <td colSpan={3} className={headerCell}>
+        <td colSpan={3} className={`${headerCell} ${textFlow(wrap)}`}>
           {hunk.header}
         </td>
       </tr>
@@ -82,7 +88,7 @@ function UnifiedHunkRows({ hunk, changesOnly }: { hunk: Hunk; changesOnly: boole
         <tr key={i} className={LINE_CLASS[line.kind]}>
           <td className={`${numberCell} pl-2`}>{line.oldLine}</td>
           <td className={numberCell}>{line.newLine}</td>
-          <td className="pr-2 whitespace-pre">
+          <td className={`pr-2 ${textFlow(wrap)}`}>
             <span className="select-none">{LINE_SIGN[line.kind]}</span>
             {line.text}
           </td>
@@ -92,18 +98,18 @@ function UnifiedHunkRows({ hunk, changesOnly }: { hunk: Hunk; changesOnly: boole
   );
 }
 
-function SplitHunkRows({ hunk }: { hunk: Hunk }) {
+function SplitHunkRows({ hunk, wrap }: { hunk: Hunk; wrap: boolean }) {
   return (
     <>
       <tr>
-        <td colSpan={4} className={headerCell}>
+        <td colSpan={4} className={`${headerCell} ${textFlow(wrap)}`}>
           {hunk.header}
         </td>
       </tr>
       {splitRows(hunk.lines).map((row, i) => (
         <tr key={i}>
-          <SplitSide line={row.left} number={row.left?.oldLine ?? null} />
-          <SplitSide line={row.right} number={row.right?.newLine ?? null} divider />
+          <SplitSide line={row.left} number={row.left?.oldLine ?? null} wrap={wrap} />
+          <SplitSide line={row.right} number={row.right?.newLine ?? null} wrap={wrap} divider />
         </tr>
       ))}
     </>
@@ -111,13 +117,13 @@ function SplitHunkRows({ hunk }: { hunk: Hunk }) {
 }
 
 /** One half of a side-by-side row. A null line is filler beside the other side's extra lines. */
-function SplitSide({ line, number, divider = false }: { line: DiffLine | null; number: number | null; divider?: boolean }) {
+function SplitSide({ line, number, wrap, divider = false }: { line: DiffLine | null; number: number | null; wrap: boolean; divider?: boolean }) {
   const tone = line ? LINE_CLASS[line.kind] : "bg-bg-sidebar/60";
   const edge = divider ? "border-l border-border-strong/40" : "";
   return (
     <>
       <td className={`${numberCell} pl-2 ${tone} ${edge}`}>{number}</td>
-      <td className={`w-1/2 pr-2 whitespace-pre ${tone}`}>
+      <td className={`w-1/2 pr-2 ${textFlow(wrap)} ${tone}`}>
         {line && (
           <>
             <span className="select-none">{LINE_SIGN[line.kind]}</span>

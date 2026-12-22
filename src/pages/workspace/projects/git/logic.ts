@@ -8,7 +8,7 @@ import type { Branches, EntryKind, GitStatus, LocalBranch, Operation, RefKind, R
 
 /** Characters of a commit hash the area shows. */
 export const SHORT_HASH = 7;
-/** Height of one History row, in pixels. Fixed, so only rows on screen draw. */
+/** Height of a one-line History row, in pixels. Every row has it unless text wraps, when it is the least a row takes. */
 export const HISTORY_ROW_HEIGHT = 28;
 /** Commits each History page asks for. */
 export const HISTORY_PAGE = 200;
@@ -276,6 +276,114 @@ export function visibleRange(scrollTop: number, viewport: number, rowHeight: num
 /** Whether the rows on screen come within `margin` rows of the end, so the next page should load. */
 export function nearEnd(end: number, count: number, margin = 20): boolean {
   return count > 0 && end >= count - margin;
+}
+
+/** The top edge of each row and, last, the bottom of the list. A row not measured yet counts as one line. */
+export function rowOffsets(rows: readonly { hash: string }[], heights: ReadonlyMap<string, number>): number[] {
+  const offsets = [0];
+  for (const [i, row] of rows.entries()) offsets.push(offsets[i]! + (heights.get(row.hash) ?? HISTORY_ROW_HEIGHT));
+  return offsets;
+}
+
+/**
+ * The index of the row that covers `y` pixels down the list, found by binary
+ * search in `offsets`. Outside the list it is the first or last row, and -1
+ * when the list is empty.
+ */
+export function rowAt(offsets: readonly number[], y: number): number {
+  let low = 0;
+  let high = offsets.length - 2;
+  if (high < 0) return -1;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (offsets[middle]! <= y) low = middle;
+    else high = middle - 1;
+  }
+  return low;
+}
+
+/** As `visibleRange`, for rows of mixed heights whose edges are `offsets`. */
+export function visibleRows(scrollTop: number, viewport: number, offsets: readonly number[], overscan = 8): { start: number; end: number } {
+  const count = offsets.length - 1;
+  if (count <= 0) return { start: 0, end: 0 };
+  const start = Math.max(0, rowAt(offsets, scrollTop) - overscan);
+  const end = Math.min(count, rowAt(offsets, scrollTop + Math.max(0, viewport)) + 1 + overscan);
+  return { start, end };
+}
+
+/** One drawn row's natural sizes in pixels. 0 means the size is not known. */
+export interface RowReading {
+  hash: string;
+  height: number;
+  width: number;
+  metaWidth: number;
+}
+
+/** What the drawn rows have measured so far. */
+export interface MeasuredRows {
+  /** What `width` and `metaWidth` were measured under. */
+  widthsKey: string;
+  /** What `heights` were measured under, including the list's width. */
+  heightsKey: string;
+  heights: ReadonlyMap<string, number>;
+  /** The widest row so far, without the tree. */
+  width: number;
+  /** The widest author, time and hash so far. */
+  metaWidth: number;
+}
+
+export const NOTHING_MEASURED: MeasuredRows = { widthsKey: "", heightsKey: "", heights: new Map(), width: 0, metaWidth: 0 };
+
+/**
+ * Adds readings to what is measured. Widths only grow, until `widthsKey`
+ * changes; heights are dropped when `heightsKey` changes. Returns
+ * `measured` itself when nothing changed, so measuring again settles.
+ */
+export function addReadings(measured: MeasuredRows, widthsKey: string, heightsKey: string, readings: readonly RowReading[]): MeasuredRows {
+  const sameWidths = measured.widthsKey === widthsKey;
+  const sameHeights = measured.heightsKey === heightsKey;
+  const width = Math.max(sameWidths ? measured.width : 0, ...readings.map((r) => r.width));
+  const metaWidth = Math.max(sameWidths ? measured.metaWidth : 0, ...readings.map((r) => r.metaWidth));
+  const known = sameHeights ? measured.heights : NOTHING_MEASURED.heights;
+  const changed = readings
+    .filter((r) => r.height > 0)
+    .map((r) => [r.hash, Math.max(HISTORY_ROW_HEIGHT, r.height)] as const)
+    .filter(([hash, height]) => known.get(hash) !== height);
+  if (sameWidths && sameHeights && width === measured.width && metaWidth === measured.metaWidth && changed.length === 0) return measured;
+  return { widthsKey, heightsKey, heights: changed.length === 0 ? known : new Map([...known, ...changed]), width, metaWidth };
+}
+
+/** The least room, in pixels, that a History row keeps for its message between the tree and the author. */
+const MIN_TEXT_WIDTH = 120;
+
+/**
+ * Whether the author, time and hash can stay at the right of a list
+ * `boxWidth` pixels wide and leave room for the message. True while the
+ * list is not measured.
+ */
+export function hasRoomForMeta(boxWidth: number, tree: number, metaWidth: number): boolean {
+  return boxWidth <= 0 || boxWidth - tree - metaWidth >= MIN_TEXT_WIDTH;
+}
+
+/** Pixels between the tree's lanes, and from its edge to the first lane. */
+export const LANE_GAP = 14;
+export const LANE_PAD = 10;
+/** The most of the list's width the tree may take. */
+const TREE_MAX_SHARE = 0.4;
+
+/** The width of a tree of `lanes` lanes. */
+export function treeWidth(lanes: number, gap: number): number {
+  return LANE_PAD * 2 + Math.max(0, lanes - 1) * gap;
+}
+
+/**
+ * Pixels between lanes in a list `boxWidth` pixels wide. The tree stays in
+ * view at the left, so a history with many lanes would cover the messages.
+ * Its lanes move closer together instead, so every lane still shows.
+ */
+export function laneGap(lanes: number, boxWidth: number): number {
+  if (lanes <= 1 || boxWidth <= 0) return LANE_GAP;
+  return Math.min(LANE_GAP, Math.max(1, (boxWidth * TREE_MAX_SHARE - LANE_PAD * 2) / (lanes - 1)));
 }
 
 // ── Ref labels ────────────────────────────────────────────────────────────────

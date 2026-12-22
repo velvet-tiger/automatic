@@ -2,11 +2,11 @@
  * Diff layouts: the patch parser, side-by-side pairing, the changes-only
  * filter, the stored layout, and the switch in the shared diff view.
  */
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import DiffBodyView from "./DiffBodyView";
 import type { DiffLine } from "./changes";
-import { changedLines, DIFF_LAYOUT_STORAGE_KEY, parseDiffLayout, parsePatch, resetDiffLayoutForTests, splitRows } from "./diffLayout";
+import { changedLines, DIFF_LAYOUT_STORAGE_KEY, parseDiffLayout, parsePatch, resetDiffLayoutForTests, setDiffLayout, splitRows } from "./diffLayout";
 
 const ctx = (text: string, oldLine: number, newLine: number): DiffLine => ({ kind: "context", text, oldLine, newLine });
 const del = (text: string, oldLine: number): DiffLine => ({ kind: "removed", text, oldLine, newLine: null });
@@ -116,5 +116,21 @@ describe("DiffBodyView layouts", () => {
     localStorage.setItem(DIFF_LAYOUT_STORAGE_KEY, "split");
     render(<DiffBodyView path="a.ts" body={body} />);
     expect(screen.getByRole("button", { name: "Side by side" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("wraps long lines only when asked, in every layout", () => {
+    for (const layout of ["unified", "split", "changes"] as const) {
+      act(() => setDiffLayout(layout));
+      const { rerender, unmount } = render(<DiffBodyView path="a.ts" body={body} />);
+      const region = screen.getByRole("region", { name: "Diff of a.ts" });
+      expect(region.querySelector("table")).toHaveClass("min-w-full");
+      expect(region.querySelectorAll(".whitespace-pre")).not.toHaveLength(0);
+      expect(region.querySelectorAll(".whitespace-pre-wrap")).toHaveLength(0);
+      rerender(<DiffBodyView path="a.ts" body={body} wrap />);
+      expect(region.querySelector("table")).toHaveClass("w-full");
+      expect(region.querySelectorAll(".whitespace-pre")).toHaveLength(0);
+      expect(region.querySelectorAll(".whitespace-pre-wrap.wrap-anywhere")).not.toHaveLength(0);
+      unmount();
+    }
   });
 });

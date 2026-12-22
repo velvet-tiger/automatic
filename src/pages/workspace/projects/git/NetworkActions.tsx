@@ -7,6 +7,7 @@ import { readValue, useGitRead } from "./useGitRead";
 import { useGitWrite, type GitWrite } from "./useGitWrite";
 import { ActionButton, RowMenu } from "./writeParts";
 import { commitsText, pullBlocked, pullNotice, pullWarns, pushBlockText, pushedNotice, pushingText, pushLabel, strandText } from "./writeLogic";
+import { CommitText } from "./CommitText";
 
 /** A push the user asked for: which branch, where, and whether it then tracks the remote branch. */
 export interface PushAsk {
@@ -169,7 +170,7 @@ export function PushPanel({ projectKey, session, className = "mx-4 mt-3" }: { pr
             {outcome.commits.map((c) => (
               <li key={c.hash} className="flex gap-2 px-2 py-1 border-b border-border-strong/40 last:border-b-0">
                 <span className="font-mono text-text-muted">{shortHash(c.hash)}</span>
-                <span className="min-w-0 flex-1 truncate">{c.subject}</span>
+                <CommitText text={c.subject} />
                 <span className="text-text-muted">{c.author}</span>
               </li>
             ))}

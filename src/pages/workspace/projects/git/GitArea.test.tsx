@@ -4,6 +4,7 @@ import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../
 import GitArea from "./GitArea";
 import { branchesReply, commitReply, detailReply, H1, logReply, statusReply, textDiff } from "./fixtures";
 import { useRefreshTick } from "./useRefreshTick";
+import { resetTextWrapForTests } from "./textWrap";
 
 function routes(over: Record<string, unknown> = {}) {
   mockInvoke({
@@ -371,6 +372,121 @@ describe("GitArea links and refresh", () => {
     });
     await waitFor(() => expect(calls("git_log")).toHaveLength(2));
     expect(lastCall("git_log")).toMatchObject({ skip: 0, limit: 200 });
+  });
+});
+
+describe("Wrap text", () => {
+  const hash = (i: number) => (i + 1).toString(16).padStart(40, "0");
+  const VIEWPORT = 280;
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetTextWrapForTests();
+    resetInvokeMock();
+    routes({
+      git_log: { commits: Array.from({ length: 200 }, (_, i) => commitReply(hash(i), [hash(i + 1)], `commit ${i}`)), hasMore: false, capped: false },
+      git_commit_detail: (args: InvokeArgs) => ({ ...detailReply(String(args?.hash)), parents: [hash(120)] }),
+    });
+    // Layout for a page without one: a box 280 pixels high, where every third commit takes three lines.
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(VIEWPORT);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      const n = /^commit (\d+)/.exec(this.textContent ?? "");
+      return this.dataset.cell === "text" && n !== null && Number(n[1]) % 3 === 0 ? 64 : 28;
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+    resetTextWrapForTests();
+  });
+
+  const toggle = () => screen.getByRole("button", { name: "Wrap text" });
+  const list = () => screen.getByRole("list", { name: "Commits" });
+  const row = (i: number) => within(list()).getByText(`commit ${i}`).closest("li")!;
+  const edges = (li: HTMLElement) => ({ top: parseFloat(li.style.top), bottom: parseFloat(li.style.top) + parseFloat(li.style.height) });
+  const openHistory = async () => {
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    return (await screen.findByRole("list", { name: "Commits" })).parentElement!;
+  };
+
+  it("is a button beside the tabs, not one of them, and keeps its choice", async () => {
+    const { unmount } = render(<GitArea projectKey="key-a" />);
+    const tabs = await screen.findByRole("tablist", { name: "Git" });
+    expect(toggle()).toHaveAttribute("aria-pressed", "false");
+    expect(tabs).not.toContainElement(toggle());
+    fireEvent.click(toggle());
+    expect(toggle()).toHaveAttribute("aria-pressed", "true");
+    unmount();
+    render(<GitArea projectKey="another-project" />);
+    await screen.findByRole("tablist", { name: "Git" });
+    expect(toggle()).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps rows one line high while off, and grows them to fit with no gaps while on", async () => {
+    const box = await openHistory();
+    expect(row(0).style.height).toBe("28px");
+    expect(box).toHaveClass("overflow-x-auto");
+    expect(within(list()).getByText("commit 0")).toHaveClass("whitespace-nowrap");
+
+    fireEvent.click(toggle());
+    expect(box).toHaveClass("overflow-x-hidden");
+    expect(within(list()).getByText("commit 0")).toHaveClass("wrap-anywhere");
+    expect(row(0).style.height).toBe("64px");
+    expect(row(0).querySelector("svg")).toHaveAttribute("height", "64");
+    expect(edges(row(1))).toEqual({ top: 64, bottom: 92 });
+    expect(edges(row(3)).top).toBe(120);
+    const drawn = [...list().querySelectorAll("li")];
+    drawn.slice(1).forEach((li, i) => expect(edges(li).top).toBe(edges(drawn[i]!).bottom));
+  });
+
+  it("is as wide as the widest row drawn, once rows have a size", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const width = this.dataset.cell === "meta" ? 100 : /^commit 5/.test(this.textContent ?? "") ? 900 : 200;
+      return new DOMRect(0, 0, width, 28);
+    });
+    await openHistory();
+    // One lane is 20 pixels wide.
+    expect(list().style.minWidth).toBe("1020px");
+    fireEvent.click(toggle());
+    expect(parseFloat(list().style.minWidth)).toBe(0);
+  });
+
+  it("jumps to a far commit while rows near it are not measured yet", async () => {
+    const box = await openHistory();
+    fireEvent.click(toggle());
+    fireEvent.click(row(0));
+    fireEvent.click(await screen.findByRole("button", { name: "0000000" }));
+    expect(row(120)).toBeInTheDocument();
+    expect(row(120).style.height).toBe("64px");
+    expect(edges(row(120)).top - box.scrollTop).toBe(VIEWPORT / 2);
+    // The scroll event the jump causes does not move it.
+    fireEvent.scroll(box);
+    expect(edges(row(120)).top - box.scrollTop).toBe(VIEWPORT / 2);
+  });
+
+  it("keeps the first visible commit in view when it is switched either way", async () => {
+    const box = await openHistory();
+    fireEvent.scroll(box, { target: { scrollTop: 90 * 28 + 10 } });
+    const inView = () => edges(row(90)).top <= box.scrollTop && edges(row(90)).bottom > box.scrollTop;
+    expect(inView()).toBe(true);
+    fireEvent.click(toggle());
+    expect(row(90).style.height).toBe("64px");
+    expect(inView()).toBe(true);
+    // Scroll on by hand to the last line of a tall row, then switch back.
+    fireEvent.scroll(box, { target: { scrollTop: edges(row(93)).bottom - 4 } });
+    fireEvent.click(toggle());
+    expect(row(93).style.height).toBe("28px");
+    expect(edges(row(93)).bottom - box.scrollTop).toBeGreaterThanOrEqual(14);
+    expect(edges(row(93)).top).toBeLessThanOrEqual(box.scrollTop);
+  });
+
+  it("wraps the area's diffs", async () => {
+    render(<GitArea projectKey="key-a" />);
+    const line = await screen.findByText("new line");
+    expect(line).toHaveClass("whitespace-pre");
+    fireEvent.click(toggle());
+    expect(line).toHaveClass("whitespace-pre-wrap", "wrap-anywhere");
   });
 });
 

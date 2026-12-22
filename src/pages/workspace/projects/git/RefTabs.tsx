@@ -28,6 +28,7 @@ import { useGitRead } from "./useGitRead";
 import { sessionForBranch, type GitLinks } from "./links";
 import { RemotePicker, usePushFlow } from "./NetworkActions";
 import { IntegratePanel } from "./OperationViews";
+import { CommitText } from "./CommitText";
 
 /** A remote's name, and why Automatic refuses to push to it (null when it may). */
 interface RemoteChoice {
@@ -482,7 +483,7 @@ function StashRow({ stash }: { stash: StashEntry }) {
   return (
     <li title={stash.hash} className="border-b border-border-strong/40 last:border-b-0">
       <div className="flex items-center gap-2 px-3 py-2 text-[12px]">
-        <span className="min-w-0 flex-1 truncate text-text-base">{stash.message}</span>
+        <CommitText text={stash.message} className="text-text-base" />
         <Sub>
           {stash.branch !== null ? `on ${stash.branch} · ` : ""}
           {isoAgo(stash.timestamp, now)} · {stash.files === 1 ? "1 file" : `${stash.files} files`}
@@ -637,7 +638,7 @@ function TagRow({ tag, remotes }: { tag: TagInfo; remotes: RemoteChoice[] }) {
     <li title={tag.subject} className="border-b border-border-strong/40 last:border-b-0">
       <div className="flex items-center gap-2 px-3 py-2 text-[12px]">
         <span className="font-mono text-text-base">{tag.name}</span>
-        <span className="min-w-0 flex-1 truncate text-[11px] text-text-muted">{tag.subject}</span>
+        <CommitText text={tag.subject} className="text-[11px] text-text-muted" />
         <Sub>
           {tag.annotated ? "annotated" : "lightweight"} · {isoAgo(tag.date, now)}
         </Sub>

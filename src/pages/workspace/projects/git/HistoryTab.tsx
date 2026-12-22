@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, Search } from "lucide-react";
 import DiffBodyView from "../../../utilities/agent-sessions/changes/DiffBodyView";
@@ -19,17 +19,17 @@ import {
   filterLabel,
   filterSections,
   HISTORY_PAGE,
-  HISTORY_ROW_HEIGHT,
   isoAgo,
   isSessionBranch,
   KIND_CLASS,
   KIND_LETTER,
+  LANE_GAP,
+  LANE_PAD,
   mergeableBranches,
   nearEnd,
   refsSignature,
   refText,
   shortHash,
-  visibleRange,
   type HistoryFilter,
 } from "./logic";
 import { Box, EmptyLine, ErrorLine, LoadingLine, Pill, SectionHead } from "./parts";
@@ -38,12 +38,11 @@ import { NewBranchForm, NewTagForm } from "./RefTabs";
 import { ActionButton } from "./writeParts";
 import { IntegratePanel, PickPanel } from "./OperationViews";
 import { BranchFilterSelect } from "./BranchFilterSelect";
+import { useTextWrap } from "./textWrap";
+import { useCommitRows } from "./useCommitRows";
 
 /** The most commits one read asks for, as the engine caps a page. */
 const MAX_READ = 500;
-/** Pixels between lanes, and from the edge to the first lane. */
-const LANE_GAP = 14;
-const LANE_PAD = 10;
 /** Lane colours, as theme colours, picked by a lane's colour index. */
 const LANE_COLORS = ["var(--brand)", "var(--success)", "var(--warning)", "var(--icon-skill)", "var(--icon-mcp)", "var(--icon-rule)", "var(--danger)", "var(--icon-agent)"];
 /** Wait after the last key press before the find text applies, in milliseconds. */
@@ -354,88 +353,110 @@ interface CommitRowsProps {
   scrollToRef: MutableRefObject<((index: number) => void) | null>;
 }
 
-/** The commit rows, drawn only where they are on screen. */
+/**
+ * The commit rows, drawn only where they are on screen. While text does not
+ * wrap, the whole list scrolls sideways under the tree at the left and the
+ * author, time and hash at the right. While it wraps, rows grow instead.
+ */
 function CommitRows({ commits, layout, laneWidth, head, branches, selected, onSelect, onJump, onNearEnd, scrollToRef }: CommitRowsProps) {
-  const box = useRef<HTMLDivElement>(null);
-  const [scrollTop, setScrollTop] = useState(0);
-  const [viewport, setViewport] = useState(0);
-
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (el === null) return;
-    const measure = () => setViewport(el.clientHeight);
-    measure();
-    window.addEventListener("resize", measure);
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(el);
-    return () => {
-      window.removeEventListener("resize", measure);
-      observer?.disconnect();
-    };
-  }, []);
-
-  useEffect(() => {
-    scrollToRef.current = (index: number) => {
-      const el = box.current;
-      if (el === null) return;
-      el.scrollTop = Math.max(0, index * HISTORY_ROW_HEIGHT - el.clientHeight / 2);
-      setScrollTop(el.scrollTop);
-    };
-    return () => {
-      scrollToRef.current = null;
-    };
-  }, [scrollToRef]);
-
-  const { start, end } = visibleRange(scrollTop, viewport, HISTORY_ROW_HEIGHT, commits.length);
+  const wrap = useTextWrap();
+  const rows = useCommitRows({ commits, lanes: layout === null ? null : laneWidth, wrap, scrollToRef });
+  const { start, end } = rows.range;
   useEffect(() => {
     if (nearEnd(end, commits.length)) onNearEnd();
   }, [end, commits.length, onNearEnd]);
 
-  const treeWidth = layout === null ? 0 : LANE_PAD * 2 + Math.max(0, laneWidth - 1) * LANE_GAP;
+  // In a list too narrow for the message and the author side by side, the
+  // author goes under the message when text wraps, and scrolls with it when not.
+  const metaPinned = !wrap && rows.roomForMeta;
+  const metaBelow = wrap && !rows.roomForMeta;
   const now = Date.now();
   return (
-    <div ref={box} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)} className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
-      <ul aria-label="Commits" className="relative" style={{ height: commits.length * HISTORY_ROW_HEIGHT }}>
+    <div
+      ref={rows.box}
+      onScroll={rows.onScroll}
+      // The list keeps its own place when rows change height, so the browser must not adjust it too.
+      className={`isolate flex-1 min-h-0 overflow-y-auto custom-scrollbar [&::-webkit-scrollbar-corner]:bg-transparent [overflow-anchor:none] ${wrap ? "overflow-x-hidden" : "overflow-x-auto"}`}
+      // Focus moved by the keyboard stops clear of the pinned cells.
+      style={wrap ? undefined : { scrollPaddingLeft: rows.tree, scrollPaddingRight: metaPinned ? rows.metaWidth : 0 }}
+    >
+      <ul aria-label="Commits" className="relative" style={{ height: rows.offsets[commits.length], minWidth: rows.contentWidth }}>
         {commits.slice(start, end).map((commit, offset) => {
           const index = start + offset;
+          const top = rows.offsets[index]!;
+          const height = rows.offsets[index + 1]! - top;
           const isSelected = commit.hash === selected;
+          const lane = layout?.[index];
+          const meta = (
+            <span
+              ref={rows.observe}
+              data-cell="meta"
+              className={`flex items-center gap-2 text-[11px] text-text-muted whitespace-nowrap ${
+                metaBelow ? "w-max max-w-full flex-wrap gap-y-0.5" : "shrink-0 self-stretch pl-2 pr-3"
+              } ${metaPinned ? "sticky right-0 z-10 bg-inherit" : ""}`}
+            >
+              <span className="flex min-w-0 max-w-full">
+                <span title={commit.author} className="max-w-40 truncate">
+                  {commit.author}
+                </span>
+                <span className="whitespace-pre"> · {isoAgo(commit.timestamp, now)}</span>
+              </span>
+              <span className="font-mono">{shortHash(commit.hash)}</span>
+            </span>
+          );
           return (
             <li
               key={commit.hash}
+              data-hash={commit.hash}
               onClick={() => onSelect(commit.hash)}
-              className={`absolute inset-x-0 flex items-center gap-2 pr-3 text-[12px] cursor-default ${layout === null ? "pl-3" : ""} ${
-                isSelected ? "bg-bg-sidebar" : "hover:bg-surface-hover"
-              }`}
-              style={{ top: index * HISTORY_ROW_HEIGHT, height: HISTORY_ROW_HEIGHT }}
+              // The pinned cells inherit this background to cover the text that scrolls under them, so it must be opaque.
+              className={`absolute inset-x-0 flex items-center text-[12px] cursor-default ${isSelected ? "bg-bg-sidebar" : "bg-bg-input hover:bg-surface-hover"}`}
+              style={{ top, height }}
             >
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelect(commit.hash);
-                }}
-                aria-current={isSelected ? "true" : undefined}
-                className="min-w-0 h-full flex items-center gap-2 text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-brand/50"
+              {lane !== undefined && (
+                <span className={`shrink-0 ${wrap ? "" : "sticky left-0 z-10 bg-inherit"}`}>
+                  <TreeCell row={lane} width={rows.tree} height={height} gap={rows.gap} head={commit.hash === head} />
+                </span>
+              )}
+              <span
+                ref={rows.observe}
+                data-cell="text"
+                className={`flex items-center gap-x-2 ${layout === null ? "pl-3" : "pl-2"} ${wrap ? "min-w-0 flex-1 flex-wrap gap-y-0.5 py-[5px]" : "h-full shrink-0"} ${metaBelow ? "pr-3" : ""}`}
               >
-                {layout !== null && layout[index] !== undefined && (
-                  <TreeCell row={layout[index]!} width={treeWidth} head={commit.hash === head} />
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelect(commit.hash);
+                  }}
+                  aria-current={isSelected ? "true" : undefined}
+                  className={`text-left text-text-base focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-brand/50 ${
+                    wrap ? "min-w-0 wrap-anywhere" : "h-full whitespace-nowrap"
+                  }`}
+                >
+                  {commit.subject}
+                </button>
+                {commit.refs.length > 0 && (
+                  <span className={`flex items-center gap-1.5 ${wrap ? "min-w-0 flex-wrap" : ""}`}>
+                    {commit.refs.map((ref) => (
+                      <RefChip
+                        key={ref.fullRef}
+                        ref_={ref}
+                        session={ref.kind === "branch" && isSessionBranch(ref.name, branches)}
+                        wrap={wrap}
+                        onJump={() => onJump(commit.hash)}
+                      />
+                    ))}
+                  </span>
                 )}
-                <span className="truncate text-text-base">{commit.subject}</span>
-              </button>
-              <span className="min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
-                {commit.refs.map((ref) => (
-                  <RefChip
-                    key={ref.fullRef}
-                    ref_={ref}
-                    session={ref.kind === "branch" && isSessionBranch(ref.name, branches)}
-                    onJump={() => onJump(commit.hash)}
-                  />
-                ))}
+                {metaBelow && meta}
               </span>
-              <span className="shrink-0 text-[11px] text-text-muted whitespace-nowrap">
-                {commit.author} · {isoAgo(commit.timestamp, now)}
-              </span>
-              <span className="shrink-0 font-mono text-[11px] text-text-muted">{shortHash(commit.hash)}</span>
+              {!metaBelow && (
+                <>
+                  {!wrap && <span className="flex-1" />}
+                  {meta}
+                </>
+              )}
             </li>
           );
         })}
@@ -452,8 +473,8 @@ const REF_CLASS: Record<RefLabel["kind"], string> = {
   other: "border border-border-strong/60 text-text-muted",
 };
 
-/** A ref label. Clicking it chooses its commit and scrolls the list to it. */
-function RefChip({ ref_, session, onJump }: { ref_: RefLabel; session: boolean; onJump: () => void }) {
+/** A ref label. Clicking it chooses its commit and scrolls the list to it. While text wraps it also stays inside a narrow row. */
+function RefChip({ ref_, session, wrap, onJump }: { ref_: RefLabel; session: boolean; wrap: boolean; onJump: () => void }) {
   return (
     <>
       <button
@@ -463,7 +484,7 @@ function RefChip({ ref_, session, onJump }: { ref_: RefLabel; session: boolean; 
           e.stopPropagation();
           onJump();
         }}
-        className={`shrink-0 max-w-[200px] truncate px-1.5 py-px rounded font-mono text-[10.5px] hover:underline ${ref_.head ? REF_CLASS.head : REF_CLASS[ref_.kind]}`}
+        className={`shrink-0 ${wrap ? "max-w-[min(200px,100%)]" : "max-w-[200px]"} truncate px-1.5 py-px rounded font-mono text-[10.5px] hover:underline ${ref_.head ? REF_CLASS.head : REF_CLASS[ref_.kind]}`}
       >
         {refText(ref_.kind, ref_.name, ref_.head)}
       </button>
@@ -472,31 +493,30 @@ function RefChip({ ref_, session, onJump }: { ref_: RefLabel; session: boolean; 
   );
 }
 
-function laneX(lane: number): number {
-  return LANE_PAD + lane * LANE_GAP;
+function laneX(lane: number, gap: number): number {
+  return LANE_PAD + lane * gap;
 }
 
 /** The path of one half-row line. `top` runs from the row's top edge to its middle. */
-export function segmentPath(segment: LaneSegment, half: "top" | "bottom", height: number): string {
-  const x1 = laneX(segment.from);
-  const x2 = laneX(segment.to);
+export function segmentPath(segment: LaneSegment, half: "top" | "bottom", height: number, gap: number = LANE_GAP): string {
+  const x1 = laneX(segment.from, gap);
+  const x2 = laneX(segment.to, gap);
   const [y1, y2] = half === "top" ? [0, height / 2] : [height / 2, height];
   if (x1 === x2) return `M ${x1} ${y1} L ${x2} ${y2}`;
   return `M ${x1} ${y1} C ${x1} ${y2}, ${x2} ${y1}, ${x2} ${y2}`;
 }
 
 /** One row of the tree: its lines and the commit's dot. A merge is a hollow dot; HEAD has a ring. */
-function TreeCell({ row, width, head }: { row: LaneRow; width: number; head: boolean }) {
-  const h = HISTORY_ROW_HEIGHT;
-  const cx = laneX(row.lane);
+function TreeCell({ row, width, height: h, gap, head }: { row: LaneRow; width: number; height: number; gap: number; head: boolean }) {
+  const cx = laneX(row.lane, gap);
   const color = laneColor(row.color);
   return (
-    <svg width={width} height={h} viewBox={`0 0 ${width} ${h}`} aria-hidden="true" className="shrink-0">
+    <svg width={width} height={h} viewBox={`0 0 ${width} ${h}`} aria-hidden="true" className="block">
       {row.top.map((s, i) => (
-        <path key={`t${i}`} d={segmentPath(s, "top", h)} stroke={laneColor(s.color)} strokeWidth={2} fill="none" />
+        <path key={`t${i}`} d={segmentPath(s, "top", h, gap)} stroke={laneColor(s.color)} strokeWidth={2} fill="none" />
       ))}
       {row.bottom.map((s, i) => (
-        <path key={`b${i}`} d={segmentPath(s, "bottom", h)} stroke={laneColor(s.color)} strokeWidth={2} fill="none" />
+        <path key={`b${i}`} d={segmentPath(s, "bottom", h, gap)} stroke={laneColor(s.color)} strokeWidth={2} fill="none" />
       ))}
       {row.merge ? (
         <circle cx={cx} cy={h / 2} r={4} fill="var(--bg-input)" stroke={color} strokeWidth={2} />
@@ -647,9 +667,10 @@ function DetailBody({
 }
 
 function CommitFileDiff({ projectKey, hash, path }: { projectKey: string; hash: string; path: string }) {
+  const wrap = useTextWrap();
   const read = useGitRead("git_file_diff", { project: projectKey, path, source: "commit", hash }, parseGitFileDiff, `${projectKey}\n${hash}\n${path}`);
   if (read.status === "loading") return <LoadingLine>Reading the diff</LoadingLine>;
   if (read.status === "failed") return <ErrorLine>Could not read the diff: {read.error}</ErrorLine>;
   if (read.value === null) return null;
-  return <DiffBodyView path={path} body={read.value.body} className="my-1 max-h-[50vh] font-mono" />;
+  return <DiffBodyView path={path} body={read.value.body} className="my-1 max-h-[50vh] font-mono" wrap={wrap} />;
 }

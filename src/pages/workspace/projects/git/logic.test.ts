@@ -20,6 +20,14 @@ import {
   refsSignature,
   trackText,
   visibleRange,
+  addReadings,
+  hasRoomForMeta,
+  laneGap,
+  NOTHING_MEASURED,
+  rowAt,
+  rowOffsets,
+  treeWidth,
+  visibleRows,
 } from "./logic";
 import { changeGroups } from "./ChangesTab";
 import { clampDetailWidth, countText, parentLabel, segmentPath } from "./HistoryTab";
@@ -255,6 +263,58 @@ describe("windowing", () => {
   it("draws straight lines in one lane and curves between lanes", () => {
     expect(segmentPath({ from: 0, to: 0, color: 0 }, "top", 28)).toBe("M 10 0 L 10 14");
     expect(segmentPath({ from: 1, to: 0, color: 0 }, "bottom", 28)).toBe("M 24 14 C 24 28, 10 14, 10 28");
+  });
+});
+
+describe("rows of mixed heights", () => {
+  const rows = ["a", "b", "c", "d"].map((hash) => ({ hash }));
+  const offsets = rowOffsets(rows, new Map([["b", 100], ["d", 64], ["gone", 500]]));
+
+  it("adds up measured heights, with one line for a row not measured", () => {
+    expect(offsets).toEqual([0, 28, 128, 156, 220]);
+    expect(rowOffsets([], new Map())).toEqual([0]);
+  });
+
+  it("finds the row at a position, held to the list", () => {
+    expect([-5, 0, 27, 28, 127, 128, 156, 219, 220, 9999].map((y) => rowAt(offsets, y))).toEqual([0, 0, 0, 1, 1, 2, 3, 3, 3, 3]);
+    expect(rowAt([0], 10)).toBe(-1);
+  });
+
+  it("draws the rows on screen, with some to spare", () => {
+    expect(visibleRows(30, 50, offsets, 0)).toEqual({ start: 1, end: 2 });
+    expect(visibleRows(30, 100, offsets, 1)).toEqual({ start: 0, end: 4 });
+    expect(visibleRows(9999, 100, offsets, 0)).toEqual({ start: 3, end: 4 });
+    expect(visibleRows(0, 100, [0])).toEqual({ start: 0, end: 0 });
+  });
+
+  it("keeps the widest row and each height, and starts again when what they were measured under changes", () => {
+    const reading = (hash: string, height: number, width: number, metaWidth = 50) => ({ hash, height, width, metaWidth });
+    const first = addReadings(NOTHING_MEASURED, "w", "h", [reading("a", 40, 300), reading("b", 10, 900)]);
+    expect(first).toMatchObject({ width: 900, metaWidth: 50 });
+    expect([...first.heights]).toEqual([["a", 40], ["b", 28]]);
+    // Measuring the same or narrower rows changes nothing, so drawing settles.
+    expect(addReadings(first, "w", "h", [reading("a", 40, 200)])).toBe(first);
+    expect(addReadings(first, "w", "h", [reading("c", 0, 0, 0)])).toBe(first);
+    const narrower = addReadings(first, "w", "h2", [reading("a", 80, 100)]);
+    expect(narrower.width).toBe(900);
+    expect([...narrower.heights]).toEqual([["a", 80]]);
+    expect(addReadings(first, "w2", "h2", [reading("a", 0, 100, 20)])).toMatchObject({ width: 100, metaWidth: 20 });
+  });
+});
+
+describe("room in a History row", () => {
+  it("moves lanes closer when a tree would take too much of the list", () => {
+    expect(laneGap(3, 800)).toBe(14);
+    expect(laneGap(1, 10)).toBe(14);
+    expect(laneGap(60, 0)).toBe(14);
+    expect(treeWidth(60, laneGap(60, 800))).toBeCloseTo(320);
+    expect(treeWidth(0, 14)).toBe(20);
+  });
+
+  it("keeps the author beside the message only while the message has room", () => {
+    expect(hasRoomForMeta(0, 100, 300)).toBe(true);
+    expect(hasRoomForMeta(600, 48, 250)).toBe(true);
+    expect(hasRoomForMeta(400, 48, 250)).toBe(false);
   });
 });
 

@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { AlertCircle, CheckCircle2, GitBranch, Loader2, SquareTerminal, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, GitBranch, Loader2, SquareTerminal, WrapText, X } from "lucide-react";
 import { useOptionalTerminal } from "../../../../components/terminal/TerminalContext";
 import ChangesTab from "./ChangesTab";
 import HistoryTab from "./HistoryTab";
@@ -16,6 +16,7 @@ import { readValue, useGitRead } from "./useGitRead";
 import { useRefreshTick } from "./useRefreshTick";
 import { GitWriteProvider, useGitWrite } from "./useGitWrite";
 import { TrustNotice } from "./TrustNotice";
+import { setTextWrap, useTextWrap } from "./textWrap";
 import { hasChanges, progressText } from "./writeLogic";
 
 /**
@@ -92,24 +93,28 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
             </div>
           )
         )}
-        <div role="tablist" aria-label="Git" className="flex gap-1 px-4 mt-3 border-b border-border-strong/40">
-          {orderedGitTabs(changes).map(({ id, label }) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              onClick={() => setPicked(id)}
-              className={`-mb-px flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium border-b-2 ${
-                tab === id ? "border-brand text-text-base" : "border-transparent text-text-muted hover:text-text-base"
-              }`}
-            >
-              {label}
-              {id === "changes" && changes > 0 && (
-                <span className="min-w-4 px-1 rounded-full bg-bg-input text-[10px] text-text-muted tabular-nums">{changes}</span>
-              )}
-            </button>
-          ))}
+        <div className="flex items-start gap-3 px-4 mt-3 border-b border-border-strong/40">
+          <div role="tablist" aria-label="Git" className="flex gap-1">
+            {orderedGitTabs(changes).map(({ id, label }) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
+                onClick={() => setPicked(id)}
+                className={`-mb-px flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium border-b-2 ${
+                  tab === id ? "border-brand text-text-base" : "border-transparent text-text-muted hover:text-text-base"
+                }`}
+              >
+                {label}
+                {id === "changes" && changes > 0 && (
+                  <span className="min-w-4 px-1 rounded-full bg-bg-input text-[10px] text-text-muted tabular-nums">{changes}</span>
+                )}
+              </button>
+            ))}
+          </div>
+          <span className="flex-1" />
+          <WrapTextButton />
         </div>
         <div role="tabpanel" aria-label={GIT_TABS.find((t) => t.id === tab)?.label} className="flex-1 min-h-0 p-4">
           {tab === "changes" && <ChangesTab projectKey={projectKey} status={status} tick={tick} operation={operation} />}
@@ -123,6 +128,25 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
       </div>
       </PushFlowProvider>
     </GitWriteProvider>
+  );
+}
+
+/** Turns wrapping of long commit text and diff lines on or off, for every project. */
+function WrapTextButton() {
+  const wrap = useTextWrap();
+  return (
+    <button
+      type="button"
+      aria-pressed={wrap}
+      onClick={() => setTextWrap(!wrap)}
+      title="Wrap long commit messages and diff lines, in every project"
+      className={`shrink-0 inline-flex items-center gap-1.5 h-6 px-2 rounded-md border text-[11px] ${
+        wrap ? "border-brand/50 bg-brand/15 text-text-base" : "border-border-strong/50 text-text-muted hover:text-text-base hover:bg-surface-hover"
+      }`}
+    >
+      <WrapText size={12} aria-hidden="true" />
+      Wrap text
+    </button>
   );
 }
 

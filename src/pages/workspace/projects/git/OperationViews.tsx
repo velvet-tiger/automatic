@@ -30,6 +30,7 @@ import {
   strandText,
 } from "./writeLogic";
 import type { GitLinks } from "./links";
+import { CommitText } from "./CommitText";
 
 const PLAIN_BUTTON = "shrink-0 h-6 px-2 rounded-md border border-border-strong/50 text-[11px] text-text-base hover:bg-surface-hover disabled:opacity-40";
 
@@ -246,7 +247,7 @@ export function IntegratePanel({ projectKey, action, branch, onDone }: { project
             {preview.commits.map((c) => (
               <li key={c.hash} className="flex items-center gap-2 px-2 py-1 border-b border-border-strong/40 last:border-b-0">
                 <span className="font-mono text-text-muted">{shortHash(c.hash)}</span>
-                <span className="min-w-0 flex-1 truncate text-text-base">{c.subject}</span>
+                <CommitText text={c.subject} className="text-text-base" />
                 <span className="text-text-muted">{c.author}</span>
               </li>
             ))}

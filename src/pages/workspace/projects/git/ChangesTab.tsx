@@ -10,6 +10,7 @@ import { useGitWrite } from "./useGitWrite";
 import { ActionButton, ConfirmPanel } from "./writeParts";
 import { CommitBox } from "./CommitBox";
 import { discardPreview } from "./writeLogic";
+import { useTextWrap } from "./textWrap";
 
 /** Which list a file sits in, and so which diff shows for it. */
 export type ChangeSource = "staged" | "unstaged" | "untracked";
@@ -93,7 +94,7 @@ export default function ChangesTab({ projectKey, status, tick, operation = null 
     );
   }
   return (
-    <div className="grid grid-cols-[minmax(240px,2fr)_3fr] gap-4 min-h-0 h-full">
+    <div className="grid grid-cols-[minmax(240px,2fr)_minmax(0,3fr)] gap-4 min-h-0 h-full">
       <div className="min-h-0 overflow-y-auto custom-scrollbar pr-1">
         {status.truncated && <p className="mb-2 text-[11px] text-text-muted">Only the first 2,000 files of each list show.</p>}
         {groups.map((group) => (
@@ -268,6 +269,7 @@ function DiscardLines({ preview, untracked }: { preview: ReturnType<typeof disca
 
 function DiffPane({ projectKey, row, tick }: { projectKey: string; row: ChangeRow; tick: number }) {
   const { path } = row.entry;
+  const wrap = useTextWrap();
   const diff = useGitRead("git_file_diff", { project: projectKey, path, source: row.source, hash: null }, parseGitFileDiff, `${projectKey}\n${row.source}\n${path}`, tick);
   const pill = SOURCE_PILL[row.source];
   return (
@@ -283,7 +285,7 @@ function DiffPane({ projectKey, row, tick }: { projectKey: string; row: ChangeRo
           (diff.value === null ? (
             <EmptyLine>This folder is not in a git repository.</EmptyLine>
           ) : (
-            <DiffBodyView path={path} body={diff.value.body} className="flex-1 min-h-0" />
+            <DiffBodyView path={path} body={diff.value.body} className="flex-1 min-h-0" wrap={wrap} />
           ))}
       </div>
     </Box>
