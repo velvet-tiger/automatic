@@ -421,7 +421,7 @@ fn check_visible(what: &str, text: &str) -> Result<(), String> {
 /// tab or line break: Unicode's Default_Ignorable_Code_Point, with the
 /// unassigned ones, and others that WebKit draws as a blank. Some of them are
 /// refused elsewhere too, as format characters.
-fn draws_blank(c: char) -> bool {
+pub(crate) fn draws_blank(c: char) -> bool {
     matches!(
         u32::from(c),
         // Default_Ignorable_Code_Point, as of Unicode 16.

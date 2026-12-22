@@ -1754,6 +1754,8 @@ impl ArchiveCleanup {
             worktree: self.removal.worktree,
             branch: self.removal.branch,
             problem: self.removal.problem.clone(),
+            kept_files: self.removal.kept_files.clone(),
+            kept_file_count: self.removal.kept_file_count,
         }
     }
 }
@@ -1858,11 +1860,10 @@ fn cleanup_archived(
         return Some(cleanup(crate::sync::SessionWorktreeRemoval::failed(problem)));
     }
     if folder_in_use_now(&record, sessions) {
-        return Some(cleanup(crate::sync::SessionWorktreeRemoval {
-            worktree: crate::sync::WorktreeRemoval::KeptInUse,
-            branch: crate::sync::BranchRemoval::KeptWithWorktree,
-            problem: None,
-        }));
+        return Some(cleanup(crate::sync::SessionWorktreeRemoval::new(
+            crate::sync::WorktreeRemoval::KeptInUse,
+            crate::sync::BranchRemoval::KeptWithWorktree,
+        )));
     }
     let removed = remove_worktree_of(&record, &branch, None, sessions);
     Some(cleanup(removed.unwrap_or_else(crate::sync::SessionWorktreeRemoval::failed)))
@@ -3330,6 +3331,8 @@ mod tests {
                 worktree: crate::sync::WorktreeRemoval::KeptChanges,
                 branch: crate::sync::BranchRemoval::KeptWithWorktree,
                 problem: None,
+                kept_files: vec!["a.txt".into(), "b.txt".into(), "c.txt".into()],
+                kept_file_count: 7,
             },
         };
         assert_eq!(
@@ -3340,7 +3343,20 @@ mod tests {
                 "worktree": "kept_changes",
                 "branch": "kept_with_worktree",
                 "problem": null,
+                "keptFiles": ["a.txt", "b.txt", "c.txt"],
+                "keptFileCount": 7,
             })
+        );
+        assert_eq!(
+            cleanup.event(),
+            SessionEvent::WorktreeCleanedUp {
+                branch_name: "session/x".into(),
+                worktree: crate::sync::WorktreeRemoval::KeptChanges,
+                branch: crate::sync::BranchRemoval::KeptWithWorktree,
+                problem: None,
+                kept_files: vec!["a.txt".into(), "b.txt".into(), "c.txt".into()],
+                kept_file_count: 7,
+            }
         );
     }
 
