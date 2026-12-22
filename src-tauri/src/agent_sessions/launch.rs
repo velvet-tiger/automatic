@@ -326,23 +326,32 @@ const PIPE_GRACE: Duration = Duration::from_secs(2);
 /// The most stdout a check keeps.
 const CHECK_OUTPUT_BYTES: u64 = 1024 * 1024;
 
-/// Run `command`, built by [`crate::spawn_safe::safe_command_captured`]
-/// (stdout piped, its own session), for at most `limit`, and return its
-/// exit status and stdout. Past the limit it is killed with everything it
-/// started, and the call fails. Blocks.
-pub(crate) fn output_within(mut command: std::process::Command, limit: Duration, what: &str) -> Result<std::process::Output, String> {
+/// Read at most [`CHECK_OUTPUT_BYTES`] of `pipe` on another thread, so a
+/// full pipe cannot stall the command. The receiver gets what was read.
+fn read_pipe_in_background(pipe: Option<impl std::io::Read + Send + 'static>) -> std::sync::mpsc::Receiver<Vec<u8>> {
     use std::io::Read;
-    let mut child = command.spawn().map_err(|e| format!("Could not run {}: {}", what, e))?;
-    let stdout = child.stdout.take();
     let (sent, received) = std::sync::mpsc::channel();
-    // Read on another thread, so a full pipe cannot stall the command.
     std::thread::spawn(move || {
         let mut out = Vec::new();
-        if let Some(stdout) = stdout {
-            let _ = stdout.take(CHECK_OUTPUT_BYTES).read_to_end(&mut out);
+        if let Some(pipe) = pipe {
+            // A read error keeps what was read before it: the output is
+            // only shown to the user, never parsed for a decision.
+            let _ = pipe.take(CHECK_OUTPUT_BYTES).read_to_end(&mut out);
         }
         let _ = sent.send(out);
     });
+    received
+}
+
+/// Run `command`, built by [`crate::spawn_safe::safe_command_captured`]
+/// (stdout piped, its own session), for at most `limit`, and return its
+/// exit status and stdout. Stderr is returned too when the caller piped
+/// it. Past the limit it is killed with everything it started, and the
+/// call fails. Blocks.
+pub(crate) fn output_within(mut command: std::process::Command, limit: Duration, what: &str) -> Result<std::process::Output, String> {
+    let mut child = command.spawn().map_err(|e| format!("Could not run {}: {}", what, e))?;
+    let received = read_pipe_in_background(child.stdout.take());
+    let received_err = read_pipe_in_background(child.stderr.take());
     let started = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| format!("Could not wait for {}: {}", what, e))? {
@@ -361,7 +370,8 @@ pub(crate) fn output_within(mut command: std::process::Command, limit: Duration,
         std::thread::sleep(Duration::from_millis(50));
     };
     let stdout = received.recv_timeout(PIPE_GRACE).unwrap_or_default();
-    Ok(std::process::Output { status, stdout, stderr: Vec::new() })
+    let stderr = received_err.recv_timeout(PIPE_GRACE).unwrap_or_default();
+    Ok(std::process::Output { status, stdout, stderr })
 }
 
 /// Run `program --version` and return what it printed. Blocks, for at most

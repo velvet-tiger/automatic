@@ -1421,6 +1421,63 @@ export function setAgentCliEnabled(agent: AgentId, enabled: boolean): Promise<vo
   return invoke<void>("agent_session_set_cli_enabled", { agent, enabled });
 }
 
+/** Where an update of one agent CLI is. Mirrors `cli_updates::UpdateStatus`. */
+export type CliUpdateStatus =
+  | { status: "idle" }
+  | { status: "updating" }
+  | { status: "updated"; version: string }
+  | { status: "failed"; message: string };
+
+/** One agent CLI's versions and update. Mirrors `cli_updates::CliUpdate`. */
+export interface CliUpdate {
+  agent: AgentId;
+  /** The installed version as `x.y.z`, or null when not installed or not read yet. */
+  installed: string | null;
+  /** The latest version on the registry, or null when not checked. Always null for Cursor. */
+  latest: string | null;
+  updateAvailable: boolean;
+  /** Why the last check could not read a version. */
+  checkError: string | null;
+  status: CliUpdateStatus;
+}
+
+/** Every agent CLI's versions and updates. Mirrors `cli_updates::CliUpdates`. */
+export interface CliUpdates {
+  /** Whether Automatic updates the CLIs by itself. */
+  autoUpdate: boolean;
+  /** When the registry was last checked, in Unix milliseconds. */
+  checkedAt: number | null;
+  agents: CliUpdate[];
+}
+
+/** The Tauri event that carries a new {@link CliUpdates} each time the update state changes. */
+export const CLI_UPDATES_CHANGED_EVENT = "agent-cli-updates-changed";
+
+/** The last versions read and each CLI's update state. Runs no check. */
+export function getCliUpdates(): Promise<CliUpdates> {
+  return invoke<CliUpdates>("get_cli_updates");
+}
+
+/** Read the installed and latest versions now. Takes a few seconds. */
+export function checkCliUpdates(): Promise<CliUpdates> {
+  return invoke<CliUpdates>("check_cli_updates");
+}
+
+/** Run `agent`'s own update command now. A failed update is in the returned state. */
+export function updateAgentCli(agent: AgentId): Promise<CliUpdates> {
+  return invoke<CliUpdates>("update_agent_cli", { agent });
+}
+
+/** Update every CLI with a newer version, one after another. */
+export function updateAllAgentClis(): Promise<CliUpdates> {
+  return invoke<CliUpdates>("update_all_agent_clis");
+}
+
+/** Save whether Automatic updates the agent CLIs by itself. */
+export function setAutoUpdateAgentClis(enabled: boolean): Promise<void> {
+  return invoke<void>("set_auto_update_agent_clis", { enabled });
+}
+
 /**
  * The window event Settings > Coding agents sends with the agents' setup
  * each time it checks them or saves a switch, so lists of agents elsewhere,

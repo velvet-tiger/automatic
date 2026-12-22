@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { homeDir } from "@tauri-apps/api/path";
+import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { Plus, RefreshCw } from "lucide-react";
 import { AgentIcon } from "../../components/AgentIcon";
@@ -8,6 +9,9 @@ import {
   addAgentPlan,
   agentAccount,
   announceAgentClis,
+  checkCliUpdates,
+  CLI_UPDATES_CHANGED_EVENT,
+  getCliUpdates,
   HAS_PLANS,
   listAgents,
   MAX_PLAN_LABEL,
@@ -16,10 +20,15 @@ import {
   renameAgentPlan,
   setAgentCliEnabled,
   setAgentCliLocation,
+  setAutoUpdateAgentClis,
+  updateAgentCli,
+  updateAllAgentClis,
   type AgentAccount,
   type AgentAction,
   type AgentId,
   type AgentSetup,
+  type CliUpdate,
+  type CliUpdates,
 } from "../../lib/agentSessions";
 
 /** The key of an agent on one plan: `claude:` for the Default plan, `claude:<id>` for another. */
@@ -61,6 +70,26 @@ function commandEnded(watch: WatchedCommand, command: string, tabs: TerminalTab[
   return tab === undefined || tab.exit !== null;
 }
 
+/** `updates` with each agent in `agents` marked as updating. */
+function markedUpdating(updates: CliUpdates, agents: AgentId[]): CliUpdates {
+  return {
+    ...updates,
+    agents: updates.agents.map((a) => (agents.includes(a.agent) ? { ...a, status: { status: "updating" } } : a)),
+  };
+}
+
+/** Whether an update that was running in `before` has ended in `after`. */
+function anUpdateEnded(before: CliUpdates | null, after: CliUpdates): boolean {
+  return after.agents.some(
+    (a) => a.status.status !== "updating" && before?.agents.find((b) => b.agent === a.agent)?.status.status === "updating",
+  );
+}
+
+/** The CLIs with a newer version that are not updating now. */
+function pendingUpdates(updates: CliUpdates | null): CliUpdate[] {
+  return (updates?.agents ?? []).filter((a) => a.updateAvailable && a.status.status !== "updating");
+}
+
 /** How often the "Checked …" text updates. */
 const CHECKED_TICK_MS = 30_000;
 
@@ -91,6 +120,12 @@ export default function SettingsCodingAgents() {
   const watched = useRef(new Map<string, WatchedCommand>());
   const [running, setRunning] = useState<Set<string>>(new Set());
   const [runError, setRunError] = useState<string | null>(null);
+  /** The CLIs' versions and update state, from the backend's cache. */
+  const [updates, setUpdates] = useState<CliUpdates | null>(null);
+  /** The state last shown, so an update that ends can be noticed. */
+  const updatesRef = useRef<CliUpdates | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updatesError, setUpdatesError] = useState<string | null>(null);
 
   const recheck = useCallback(async () => {
     setChecking(true);
@@ -114,6 +149,70 @@ export default function SettingsCodingAgents() {
   useEffect(() => {
     void recheck();
   }, [recheck]);
+
+  /** Show `next`, and check the CLIs again when an update in it has ended, so the setup shows the new version. */
+  const landUpdates = useCallback(
+    (next: CliUpdates) => {
+      const before = updatesRef.current;
+      updatesRef.current = next;
+      setUpdates(next);
+      if (anUpdateEnded(before, next)) void recheck();
+    },
+    [recheck],
+  );
+
+  useEffect(() => {
+    getCliUpdates()
+      .then(landUpdates)
+      .catch((e: unknown) => setUpdatesError(`Could not read the update state: ${String(e)}`));
+    // The background loop and other windows change the state too.
+    const unlisten = listen<CliUpdates>(CLI_UPDATES_CHANGED_EVENT, ({ payload }) => landUpdates(payload));
+    return () => {
+      void unlisten.then((stop) => stop());
+    };
+  }, [landUpdates]);
+
+  const checkForUpdates = async () => {
+    setCheckingUpdates(true);
+    setUpdatesError(null);
+    try {
+      landUpdates(await checkCliUpdates());
+    } catch (e: unknown) {
+      setUpdatesError(`Could not check for new versions: ${String(e)}`);
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  /** Run `agents`' updates through `start`, showing them as updating until it answers. */
+  const runUpdates = async (agents: AgentId[], start: () => Promise<CliUpdates>) => {
+    setUpdatesError(null);
+    if (updatesRef.current !== null) landUpdates(markedUpdating(updatesRef.current, agents));
+    try {
+      landUpdates(await start());
+    } catch (e: unknown) {
+      setUpdatesError(`Could not update: ${String(e)}`);
+      // The backend did not take the update, so read what it holds.
+      getCliUpdates()
+        .then(landUpdates)
+        .catch((read: unknown) => setUpdatesError(`Could not read the update state: ${String(read)}`));
+    }
+  };
+
+  const toggleAutoUpdate = async () => {
+    if (updates === null) return;
+    setToggleError(null);
+    const enabled = !updates.autoUpdate;
+    try {
+      await setAutoUpdateAgentClis(enabled);
+      if (updatesRef.current !== null) landUpdates({ ...updatesRef.current, autoUpdate: enabled });
+    } catch (e: unknown) {
+      setToggleError(`Could not save the setting: ${String(e)}`);
+    }
+  };
+
+  const updateFor = (agent: AgentId): CliUpdate | null => updates?.agents.find((a) => a.agent === agent) ?? null;
+  const pending = pendingUpdates(updates);
 
   const shown = agents?.find((a) => entryKey(a) === selected) ?? agents?.[0] ?? null;
   const shownKey = shown ? entryKey(shown) : null;
@@ -238,18 +337,39 @@ export default function SettingsCodingAgents() {
             ChatGPT plan.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void recheck()}
-          disabled={checking}
-          className="flex items-center gap-1.5 shrink-0 text-[12px] text-text-muted hover:text-text-base disabled:cursor-default"
-        >
-          <RefreshCw size={12} className={checking ? "animate-spin" : ""} />
-          {checking ? "Checking…" : <CheckedText at={checkedAt} />}
-        </button>
+        <div className="flex shrink-0 flex-col items-end gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              void recheck();
+              void checkForUpdates();
+            }}
+            disabled={checking || checkingUpdates}
+            className="flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base disabled:cursor-default"
+          >
+            <RefreshCw size={12} className={checking || checkingUpdates ? "animate-spin" : ""} />
+            {checking || checkingUpdates ? "Checking…" : <CheckedText at={updates?.checkedAt ?? checkedAt} />}
+          </button>
+          {updates !== null && (
+            <div className="flex items-center gap-2 text-[12px] text-text-base">
+              <span aria-hidden="true">Keep agent CLIs up to date</span>
+              <Switch on={updates.autoUpdate} label="Keep agent CLIs up to date" labelShown onToggle={() => void toggleAutoUpdate()} />
+            </div>
+          )}
+          {updates !== null && !updates.autoUpdate && pending.length >= 2 && (
+            <button
+              type="button"
+              onClick={() => void runUpdates(pending.map((a) => a.agent), updateAllAgentClis)}
+              className="px-3 py-1.5 rounded-md text-[12px] border bg-brand border-brand text-white hover:bg-brand-hover"
+            >
+              Update all
+            </button>
+          )}
+        </div>
       </div>
 
       {loadError && <p className="mb-3 text-[13px] text-danger">{loadError}</p>}
+      {updatesError && <p className="mb-3 text-[13px] text-danger">{updatesError}</p>}
       {toggleError && <p className="mb-3 text-[13px] text-danger">{toggleError}</p>}
       {planError && <p className="mb-3 text-[13px] text-danger">{planError}</p>}
 
@@ -268,6 +388,7 @@ export default function SettingsCodingAgents() {
                     setup={setup}
                     label={planChoiceLabel(setup, agents)}
                     account={account}
+                    update={updateFor(setup.agent)}
                     selected={shownKey === entryKey(setup)}
                     onSelect={() => setSelected(entryKey(setup))}
                     onToggle={() => void toggle(setup)}
@@ -296,6 +417,8 @@ export default function SettingsCodingAgents() {
               running={running}
               runError={runError}
               checking={checking}
+              update={updateFor(shown.agent)}
+              onUpdate={() => void runUpdates([shown.agent], () => updateAgentCli(shown.agent))}
               onRun={(action) => void run(action)}
               onRecheck={() => void recheck()}
               onSaved={() => void recheck()}
@@ -350,11 +473,29 @@ const DOT_CLASS = {
   idle: "bg-text-muted/50",
 } as const;
 
-/** One agent in the list, on its Default plan: its name, version, summary and on/off switch. */
+/** The list row's line about an update, or null when there is nothing to say. */
+function updateLine(update: CliUpdate | null): { text: string; className: string } | null {
+  if (update === null) return null;
+  switch (update.status.status) {
+    case "updating":
+      return { text: "Updating…", className: "text-text-muted" };
+    case "failed":
+      return { text: "Update failed", className: "text-danger" };
+    case "updated":
+      if (update.updateAvailable) break;
+      return { text: `Updated to ${update.status.version}`, className: "text-text-muted" };
+    case "idle":
+      break;
+  }
+  return update.updateAvailable ? { text: "Update available", className: "text-brand" } : null;
+}
+
+/** One agent in the list, on its Default plan: its name, version, summary, update line and on/off switch. */
 function AgentRow({
   setup,
   label,
   account,
+  update,
   selected,
   onSelect,
   onToggle,
@@ -363,11 +504,13 @@ function AgentRow({
   /** The agent's name, with " · Default" when it has other plans. */
   label: string;
   account: AgentAccount | null;
+  update: CliUpdate | null;
   selected: boolean;
   onSelect: () => void;
   onToggle: () => void;
 }) {
   const { tone, text } = summary(setup, account);
+  const line = updateLine(update);
   return (
     <li
       className={`flex items-start gap-2.5 px-3.5 py-3 border-b border-border-strong/30 ${
@@ -390,6 +533,7 @@ function AgentRow({
             <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${DOT_CLASS[tone]}`} />
             <span className="truncate">{text}</span>
           </span>
+          {line && <span className={`mt-0.5 block truncate text-[12px] ${line.className}`}>{line.text}</span>}
         </span>
       </button>
       <Switch on={setup.enabled} label={`Offer ${setup.label} for new sessions`} onToggle={onToggle} />
@@ -519,15 +663,25 @@ function AddPlanRow({
   );
 }
 
-/** A small on/off switch. */
-function Switch({ on, label, onToggle }: { on: boolean; label: string; onToggle: () => void }) {
+/** A small on/off switch. With `labelShown`, the label is written beside it, so it gets no hover title. */
+function Switch({
+  on,
+  label,
+  labelShown = false,
+  onToggle,
+}: {
+  on: boolean;
+  label: string;
+  labelShown?: boolean;
+  onToggle: () => void;
+}) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={on}
       aria-label={label}
-      title={label}
+      title={labelShown ? undefined : label}
       onClick={onToggle}
       className={`relative mt-0.5 h-[17px] w-[30px] shrink-0 rounded-full transition-colors ${on ? "bg-brand" : "bg-text-muted/40"}`}
     >
@@ -550,6 +704,8 @@ function AgentDetail({
   running,
   runError,
   checking,
+  update,
+  onUpdate,
   onRun,
   onRecheck,
   onSaved,
@@ -562,11 +718,20 @@ function AgentDetail({
   running: Set<string>;
   runError: string | null;
   checking: boolean;
+  update: CliUpdate | null;
+  onUpdate: () => void;
   onRun: (action: AgentAction) => void;
   onRecheck: () => void;
   onSaved: () => void;
   onRemove: () => void;
 }) {
+  const showsVersion = setup.plan === null && setup.state !== "notInstalled" && setup.state !== "locationInvalid";
+  // The Version panel has its own Update button when a newer version is out,
+  // so the terminal one is left out rather than shown twice.
+  const actions =
+    showsVersion && update?.updateAvailable === true && setup.state === "ready"
+      ? setup.actions.filter((a) => a.id !== "update")
+      : setup.actions;
   return (
     <section aria-label={title} className="min-w-0 px-5 py-4">
       <div className="flex items-center gap-2.5 mb-3">
@@ -575,12 +740,19 @@ function AgentDetail({
         {setup.version && <span className="ml-auto font-mono text-[12px] text-text-muted">v{setup.version}</span>}
       </div>
 
+      {showsVersion && (
+        <>
+          <SectionLabel>Version</SectionLabel>
+          <VersionPanel setup={setup} update={update} onUpdate={onUpdate} />
+        </>
+      )}
+
       <SectionLabel>Status</SectionLabel>
       <div className="rounded-lg border border-border-strong/40 bg-bg-base p-3.5 flex flex-col gap-2.5">
         <StatusLine setup={setup} />
         {(setup.state === "ready" || setup.state === "apiKey") && <AccountDetails read={account} />}
         <div className="flex flex-wrap items-center gap-2">
-          {setup.actions.map((action, index) => (
+          {actions.map((action, index) => (
             <button
               key={action.id}
               type="button"
@@ -608,7 +780,7 @@ function AgentDetail({
         </div>
         {setup.actionsProblem && <p className="text-[12px] text-warning">{setup.actionsProblem}</p>}
         {runError && <p className="text-[12px] text-danger">{runError}</p>}
-        {setup.actions.length > 0 && (
+        {actions.length > 0 && (
           <p className="text-[12px] text-text-muted leading-relaxed">
             Each button runs its command in a terminal tab. Finish any sign-in in the browser window the CLI opens.
             Automatic checks again when the command ends.
@@ -638,6 +810,52 @@ function AgentDetail({
         </>
       )}
     </section>
+  );
+}
+
+/**
+ * The installed version, the newer one when there is one with its Update
+ * button, how the last update went, and the command that updates the CLI
+ * by hand.
+ */
+function VersionPanel({ setup, update, onUpdate }: { setup: AgentSetup; update: CliUpdate | null; onUpdate: () => void }) {
+  const manual = setup.actions.find((a) => a.id === "update")?.command ?? null;
+  const updating = update?.status.status === "updating";
+  const installed = setup.version ?? update?.installed ?? null;
+  return (
+    <div className="rounded-lg border border-border-strong/40 bg-bg-base p-3.5 flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px]">
+        <span className="text-text-muted">Installed</span>
+        <span className="font-mono text-text-base">{installed ? `v${installed}` : "Unknown"}</span>
+        {update !== null && update.updateAvailable && update.latest && (
+          <>
+            <span className="text-brand">{update.latest} available</span>
+            <button
+              type="button"
+              onClick={onUpdate}
+              disabled={updating}
+              className="ml-auto px-3 py-1.5 rounded-md text-[12px] border bg-brand border-brand text-white hover:bg-brand-hover disabled:opacity-50 disabled:cursor-default"
+            >
+              {updating ? "Updating…" : "Update"}
+            </button>
+          </>
+        )}
+        {update !== null && updating && !update.updateAvailable && <span className="text-text-muted">Updating…</span>}
+      </div>
+      {update?.status.status === "updated" && !update.updateAvailable && (
+        <p className="text-[12px] text-text-muted">Updated to {update.status.version}.</p>
+      )}
+      {update?.status.status === "failed" && <p className="text-[12px] text-danger">Update failed: {update.status.message}</p>}
+      {update?.checkError && (
+        <p className="text-[12px] text-warning">Could not check for a newer version: {update.checkError}</p>
+      )}
+      {manual && (
+        <div className="text-[12px] text-text-muted">
+          <p>To update by hand, run this in a terminal:</p>
+          <code className="mt-1 block select-text break-all font-mono text-[11px] text-text-base">{manual}</code>
+        </div>
+      )}
+    </div>
   );
 }
 

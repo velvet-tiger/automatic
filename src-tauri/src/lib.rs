@@ -68,6 +68,7 @@ pub fn run() {
         .on_window_event(handle_window_event)
         .on_page_load(handle_page_load)
         .manage(agent_sessions::registry::SessionRegistry::default())
+        .manage(agent_sessions::cli_updates::CliUpdateCache::default())
         .manage(agent_sessions::attachments::OfferedFiles::default())
         .manage(orchestrators::Hub::default())
         .manage(terminal::TerminalRegistry::default())
@@ -127,6 +128,11 @@ pub fn run() {
                 Ok(_) => {}
                 Err(e) => eprintln!("[automatic] could not read settings to resume agent sessions: {}", e),
             }
+
+            // Check the agent CLIs for new versions at start and every few
+            // hours, and update them between session turns when the user
+            // leaves auto-update on. Idle while agent sessions are off.
+            commands::start_cli_update_loop(app.handle().clone());
 
             // Library saves queue their project updates on this worker, so
             // start it before the window can send one.
@@ -628,6 +634,11 @@ pub fn run() {
             agent_session_agent_account,
             agent_session_set_cli_location,
             agent_session_set_cli_enabled,
+            get_cli_updates,
+            check_cli_updates,
+            update_agent_cli,
+            update_all_agent_clis,
+            set_auto_update_agent_clis,
             agent_session_add_plan,
             agent_session_rename_plan,
             agent_session_remove_plan,
