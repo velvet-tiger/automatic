@@ -78,7 +78,7 @@ describe("Git area trust", () => {
     routes({ git_trust: trustReply({ checkChanged: true, folderTrusted: true }) });
     render(<GitArea projectKey="key-a" />);
     const notice = await screen.findByRole("region", { name: "Folder trust" });
-    expect(notice).toHaveTextContent("Automatic now checks more git settings. Review and trust this folder again.");
+    expect(notice).toHaveTextContent("Automatic changed how it checks git settings. Review and trust this folder again.");
     expect(notice).not.toHaveTextContent("changed since you trusted it");
   });
 

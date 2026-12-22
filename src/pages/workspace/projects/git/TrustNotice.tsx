@@ -60,7 +60,7 @@ export function TrustNotice({
         <p className="flex-1 min-w-[240px] leading-relaxed">
           <b>
             {trust.checkChanged
-              ? "Automatic now checks more git settings. Review and trust this folder again."
+              ? "Automatic changed how it checks git settings. Review and trust this folder again."
               : trust.changed
                 ? `This repository's git settings or hooks changed since you trusted it, so ${area} is read-only.`
                 : `This folder is not trusted, so ${area} is read-only.`}

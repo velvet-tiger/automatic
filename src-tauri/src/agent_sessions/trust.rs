@@ -1040,7 +1040,7 @@ impl TrustStore {
     }
 
     /// Whether `folder`'s git trust was recorded with an older fingerprint
-    /// form, so it needs trust again because Automatic now checks more,
+    /// form, so it needs trust again because Automatic changed its check,
     /// not because the repository changed.
     pub fn git_record_outdated(&self, folder: &Path) -> Result<bool, String> {
         let key = canonical(folder)?.to_string_lossy().into_owned();

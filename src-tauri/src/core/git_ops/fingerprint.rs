@@ -6,7 +6,8 @@
 //! The scan fails closed. It fingerprints every repository-scope setting
 //! (local, worktree, files those include, and each submodule's), except a
 //! short list git itself writes in normal use that cannot run a program,
-//! send traffic elsewhere or rewrite local refs ([`needs_no_trust`]). A
+//! send traffic elsewhere or rewrite local refs, and branch variables git
+//! never reads, such as a session's start branch ([`needs_no_trust`]). A
 //! list of known risky keys only decides the order the trust notice shows
 //! them in, so a key missing from it is still fingerprinted.
 //!
@@ -59,14 +60,26 @@ const PLAIN_KEYS: [&str; 12] = [
     "extensions.refstorage",
 ];
 
+/// The `branch.<name>.<variable>` variables git itself reads, as
+/// `git config` prints them (lower case). Any other variable under a
+/// branch belongs to another tool, such as Automatic's own start branch
+/// ([`super::branches::START_BRANCH_KEY`]), `gh`'s `gh-merge-base` or VS
+/// Code's `vscode-merge-base`, and git never acts on it. Add a variable
+/// here when git learns a new one.
+const GIT_BRANCH_VARIABLES: [&str; 6] = ["remote", "pushremote", "merge", "mergeoptions", "rebase", "description"];
+
 /// Whether a repository-scope setting needs no trust: one of
 /// [`PLAIN_KEYS`], a branch's upstream that names a remote this config
 /// defines (`branch.<b>.remote`, `branch.<b>.merge` to a branch,
 /// `branch.<b>.rebase` true, false or merges), or a remote's standard
 /// fetch refspec, `+refs/heads/*:refs/remotes/<name>/*`. git writes these
 /// itself on clone, branch creation and `push -u`, so the app's own
-/// actions never ask for trust again. `remotes` are the remotes this
-/// config defines. Every other setting is fingerprinted.
+/// actions never ask for trust again. A branch variable git does not read
+/// ([`GIT_BRANCH_VARIABLES`]) needs no trust either: Automatic writes one
+/// for every session branch and removes it with the branch, and other
+/// tools do the same, so counting them asked for trust after every
+/// session. `remotes` are the remotes this config defines. Every other
+/// setting is fingerprinted.
 pub(crate) fn needs_no_trust(key: &str, value: &str, remotes: &std::collections::BTreeSet<String>) -> bool {
     if PLAIN_KEYS.contains(&key) {
         return !value.chars().any(char::is_control);
@@ -79,7 +92,7 @@ pub(crate) fn needs_no_trust(key: &str, value: &str, remotes: &std::collections:
             "remote" => remotes.contains(value),
             "merge" => value.strip_prefix("refs/heads/").is_some_and(|b| super::validate::check_branch(b).is_ok()),
             "rebase" => matches!(value, "true" | "false" | "merges"),
-            _ => false,
+            other => !GIT_BRANCH_VARIABLES.contains(&other),
         };
     }
     if let Some((name, "fetch")) = key.strip_prefix("remote.").and_then(|r| r.rsplit_once('.')) {
@@ -179,12 +192,13 @@ pub const MAX_HOOK_FILES: usize = 200;
 pub const MAX_HOOK_BYTES: u64 = 4 * 1024 * 1024;
 /// Changes when the fingerprint's form changes, so an old record never
 /// matches a new form by chance.
-const FINGERPRINT_VERSION: &[u8] = b"automatic-git-trust-v2";
+const FINGERPRINT_VERSION: &[u8] = b"automatic-git-trust-v3";
 /// The fingerprint form as a number, kept in each trust record. A record
 /// of an older form means Automatic's check changed, not the repository.
 /// Version 1 covered only the known risky settings; version 2 covers every
-/// setting outside [`needs_no_trust`].
-pub const FINGERPRINT_FORM: u32 = 2;
+/// setting outside [`needs_no_trust`]; version 3 leaves out the branch
+/// variables git does not read ([`GIT_BRANCH_VARIABLES`]).
+pub const FINGERPRINT_FORM: u32 = 3;
 
 /// One thing the repository would run or redirect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
