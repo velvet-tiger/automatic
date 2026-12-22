@@ -215,7 +215,7 @@ pub trait SessionControl: Send + Sync {
     /// steering the worker if it is mid-turn.
     fn send(&self, session_id: String, text: String, from: String) -> Pending<'_, ()>;
     /// Answer an open question in a running worker.
-    fn answer(&self, session_id: &str, request_id: &str, answers: Answers) -> Result<(), String>;
+    fn answer(&self, session_id: &str, request_id: &str, answers: Answers, from: &str) -> Result<(), String>;
     /// Where worker `session_id`'s work is in git. Blocks on git.
     fn work_place(&self, session_id: &str) -> Result<WorkPlace, String>;
     /// Whether the user has `session_id` open in a focused window now. An

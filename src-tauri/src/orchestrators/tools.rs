@@ -1806,7 +1806,8 @@ impl Toolbox {
             check_user_session_answer(&events, &params.request_id, &questions, &params.answers)?;
         }
         self.control.notice(&worker.id, acted(&scope.orchestrator.name, OrchestratorAction::Answered, Some(params.request_id.clone())));
-        if let Err(e) = self.control.answer(&worker.id, &params.request_id, params.answers.clone()) {
+        if let Err(e) = self.control.answer(&worker.id, &params.request_id, params.answers.clone(), &scope.orchestrator.name) {
+            self.control.notice(&worker.id, SessionEvent::Error { message: format!("The orchestrator's answer did not arrive: {}", e) });
             self.decide(&scope.orchestrator.id, "orch_answer", Some(&target), &params.reason, &format!("failed: {}", e), |_| {})?;
             return Err(format!("Could not answer: {}", e));
         }
@@ -3339,7 +3340,7 @@ pub(crate) mod tests {
                 Ok(())
             })
         }
-        fn answer(&self, session_id: &str, request_id: &str, _answers: crate::agent_sessions::events::Answers) -> Result<(), String> {
+        fn answer(&self, session_id: &str, request_id: &str, _answers: crate::agent_sessions::events::Answers, _from: &str) -> Result<(), String> {
             self.answered.lock().unwrap().push((session_id.into(), request_id.into()));
             // The session records the answer as the real protocol does.
             let mut transcripts = self.transcripts.lock().unwrap();
@@ -3382,6 +3383,13 @@ pub(crate) mod tests {
                     // What the app records: the live activity and the
                     // transcript, before the CLI ends.
                     let activity = if w.running { w.activity } else { None };
+                    if w.paused {
+                        // The app ends the CLI before the record refuses.
+                        w.running = false;
+                        w.activity = None;
+                        w.background_tasks = 0;
+                        return Err("The session was paused meanwhile".into());
+                    }
                     w.held_with = Some(crate::agent_sessions::hold::held_with(activity, w.background_tasks, &events));
                     w.on_hold = true;
                     w.running = false;

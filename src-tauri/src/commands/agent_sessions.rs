@@ -2842,7 +2842,7 @@ pub fn agent_session_answer_question(
     request_id: String,
     answers: Option<Answers>,
 ) -> Result<(), String> {
-    sessions.send(&session_id, SessionCommand::AnswerQuestion { request_id, answers })
+    sessions.send(&session_id, SessionCommand::AnswerQuestion { request_id, answers, reply: None, origin: None })
 }
 
 /// Change a running session's permission mode. A `modeChanged` event

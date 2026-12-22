@@ -94,8 +94,15 @@ pub enum SessionCommand {
     },
     Cancel,
     RespondPermission { request_id: String, option_id: String },
-    /// `answers` is `None` when the user skipped the question.
-    AnswerQuestion { request_id: String, answers: Option<Answers> },
+    /// `answers` is `None` when the user skipped the question. `origin` and
+    /// `reply` are as for [`SessionCommand::Prompt`]: an answer that goes in
+    /// as a message is recorded with that origin.
+    AnswerQuestion {
+        request_id: String,
+        answers: Option<Answers>,
+        reply: Option<PromptReply>,
+        origin: Option<PromptOrigin>,
+    },
     /// A message sent with `context` ahead of it, such as the conversation
     /// so far after a switch of agent. The agent gets both; the transcript
     /// records `text` only.
@@ -180,19 +187,23 @@ enum Unsettled {
 }
 
 /// Answer a message a paused session does not send: a second pause counts
-/// as sent, and one from an orchestrator or the engine is refused. Any
+/// as sent, and one from an orchestrator or the engine is refused, as is an
+/// orchestrator's answer to a question. Any
 /// other command comes back as it was.
 fn settle_while_paused(command: Option<SessionCommand>) -> Unsettled {
     let verdict = match &command {
-        Some(SessionCommand::Prompt { origin, .. } | SessionCommand::PromptWithContext { origin, .. }) => {
-            while_paused(origin.as_ref())
-        }
+        Some(
+            SessionCommand::Prompt { origin, .. }
+            | SessionCommand::PromptWithContext { origin, .. }
+            | SessionCommand::AnswerQuestion { origin, .. },
+        ) => while_paused(origin.as_ref()),
         _ => WhilePaused::Send,
     };
     let (attachments, reply) = match command {
         Some(
             SessionCommand::Prompt { attachments, reply, .. } | SessionCommand::PromptWithContext { attachments, reply, .. },
         ) if verdict != WhilePaused::Send => (attachments, reply),
+        Some(SessionCommand::AnswerQuestion { reply, .. }) if verdict != WhilePaused::Send => (Vec::new(), reply),
         command => return Unsettled::Command(command),
     };
     attachments::remove_copies(&attachments);
@@ -220,6 +231,19 @@ fn confirm_prompt(reply: Option<PromptReply>, applied: &Result<(), SessionEnd>) 
     };
     // The caller may have stopped waiting; the message is sent anyway.
     let _ = reply.send(outcome);
+}
+
+/// Finish an answer the protocol took or refused, as [`finish_compact`]
+/// does. A protocol that sends the answer as a message records it as the
+/// user's, so the message gets the `origin` of who answered here.
+fn finish_answer(result: Result<Step, String>, reply: Option<PromptReply>, origin: Option<PromptOrigin>) -> Result<Step, String> {
+    let mut step = finish_compact(result, reply)?;
+    for event in &mut step.events {
+        if let SessionEvent::UserPrompt { origin: recorded, .. } = event {
+            recorded.clone_from(&origin);
+        }
+    }
+    Ok(step)
 }
 
 /// Finish a compaction the protocol took or refused, as [`finish_prompt`]
@@ -427,8 +451,8 @@ where
                     Some(SessionCommand::RespondPermission { request_id, option_id }) => {
                         protocol.respond_permission(&request_id, &option_id)
                     }
-                    Some(SessionCommand::AnswerQuestion { request_id, answers }) => {
-                        protocol.answer_question(&request_id, answers)
+                    Some(SessionCommand::AnswerQuestion { request_id, answers, reply, origin }) => {
+                        finish_answer(protocol.answer_question(&request_id, answers), reply, origin)
                     }
                     Some(SessionCommand::SetMode(mode)) => Ok(protocol.set_mode(mode)),
                     Some(SessionCommand::SetChoice(choice)) => protocol.set_choice(choice),
@@ -907,6 +931,46 @@ mod tests {
         assert!(sent.iter().all(|m| !m.contains("go on")), "{:?}", sent);
         let prompts = events.iter().filter(|e| matches!(e, SessionEvent::UserPrompt { .. })).count();
         assert_eq!(prompts, 2, "a refused message is not recorded: {:?}", events);
+    }
+
+    /// Answers a question Codex asked in a message, as `origin`, in a
+    /// session that starts `paused`. Returns the reply and the origin of
+    /// each recorded message.
+    async fn answer_codex_message(paused: bool, origin: Option<PromptOrigin>) -> (Result<(), String>, Vec<Option<PromptOrigin>>) {
+        use crate::agent_sessions::codex::tests::{asking_message, mid_turn};
+        let (ours, theirs) = duplex(64 * 1024);
+        let (read, write) = split(ours);
+        let (_cli_read, mut cli) = split(theirs);
+        let (commands, receiver) = mpsc::channel(4);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let (seen, gui) = (Arc::clone(&events), Arc::clone(&events));
+        let driver = tokio::spawn(async move {
+            write_json(&mut cli, &asking_message()).await.unwrap();
+            wait_until(&gui, |events| events.iter().any(|e| matches!(e, SessionEvent::QuestionAsked { .. }))).await;
+            let (reply, answer) = oneshot::channel();
+            let answers = Some([("0".to_string(), vec!["Blue".to_string()])].into_iter().collect());
+            let command = SessionCommand::AnswerQuestion { request_id: "call_1".into(), answers, reply: Some(reply), origin };
+            commands.send(command).await.unwrap();
+            let answer = answer.await.unwrap();
+            commands.send(SessionCommand::Stop).await.unwrap();
+            answer
+        });
+        super::run_session(mid_turn(), read, write, receiver, move |e| seen.lock().unwrap().push(e), paused).await;
+        let answer = driver.await.unwrap();
+        let events = events.lock().unwrap();
+        let origins = events.iter().filter_map(|e| match e {
+            SessionEvent::UserPrompt { origin, .. } => Some(origin.clone()),
+            _ => None,
+        });
+        (answer, origins.collect())
+    }
+
+    #[tokio::test]
+    async fn a_paused_session_refuses_an_orchestrators_answer_and_takes_the_users() {
+        let orchestrator = Some(PromptOrigin::Orchestrator { name: "Dispatcher".into() });
+        assert_eq!(answer_codex_message(true, orchestrator.clone()).await, (Err(PAUSED_TEXT.to_string()), vec![]));
+        assert_eq!(answer_codex_message(true, None).await, (Ok(()), vec![None]));
+        assert_eq!(answer_codex_message(false, orchestrator.clone()).await, (Ok(()), vec![orchestrator]), "recorded as the orchestrator's");
     }
 
     #[tokio::test]

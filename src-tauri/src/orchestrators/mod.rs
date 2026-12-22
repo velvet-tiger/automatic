@@ -812,7 +812,7 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
             }
         }
         if worker.paused {
-            if end_if_user_paused(running, &worker.id).await {
+            if end_if_user_paused(running, &worker.id, false).await {
                 ended.push(worker.id);
             }
             continue;
@@ -824,8 +824,8 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
             Err(e) => {
                 eprintln!("[automatic] could not hold worker {} while pausing: {}", worker.id, e);
                 // The user may have paused it since the list was read,
-                // which refuses the hold.
-                if end_if_user_paused(running, &worker.id).await {
+                // which refuses the hold after its CLI was ended.
+                if end_if_user_paused(running, &worker.id, true).await {
                     ended.push(worker.id);
                 }
             }
@@ -848,15 +848,17 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
 }
 
 /// End worker `id` if the user paused it and it still has work, read again
-/// now. Returns whether it was ended. A failure is logged, so a pause goes
+/// now. Returns whether it was ended. `hold_refused` says a hold was tried
+/// first: it ends the CLI before it is refused, so a worker that no longer
+/// runs then counts as ended. A failure is logged, so a pause goes
 /// on to the other workers.
-async fn end_if_user_paused(running: &Running, id: &str) -> bool {
+async fn end_if_user_paused(running: &Running, id: &str, hold_refused: bool) -> bool {
     let control = Arc::clone(&running.control);
     let result = match off_runtime(move || control.workers()).await.and_then(|r| r) {
         Ok(workers) if workers.iter().any(|w| w.id == id && w.running && w.paused && w.holds_slot()) => {
             running.control.end_paused_worker(id.to_string()).await.map(|()| true)
         }
-        Ok(_) => Ok(false),
+        Ok(workers) => Ok(hold_refused && workers.iter().any(|w| w.id == id && w.paused && !w.running)),
         Err(e) => Err(e),
     };
     result.unwrap_or_else(|e| {
@@ -1660,6 +1662,46 @@ mod tests {
         assert_eq!(*s.control.released.lock().unwrap(), vec!["other".to_string()]);
         let busy = worker_of(&s.control, "busy");
         assert!(busy.paused && !busy.running && !busy.on_hold, "only the user restarts it");
+    }
+
+    #[tokio::test]
+    async fn a_worker_the_user_pauses_while_its_hold_runs_counts_as_ended() {
+        const W: &str = "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d";
+        let control = FakeControl::with_projects(&["p"]);
+        control.workers.lock().unwrap().push(WorkerInfo { activity: Some(SessionActivity::Working), ..my_worker(W, "p") });
+        control.places.lock().unwrap().insert(W.into(), crate::orchestrators::control::WorkPlace {
+            worktree: "/w".into(),
+            branch: Some("work".into()),
+            main_checkout: "/m".into(),
+            target: Some("main".into()),
+            readiness: crate::orchestrators::work::Readiness::NotReady,
+        });
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *control.hold_gate.lock().unwrap() = Some(Arc::clone(&gate));
+        let s = started(control).await;
+        let item = ledger::WorkItem {
+            session_id: W.into(),
+            project: "p".into(),
+            external_ref: None,
+            title: "x".into(),
+            stage: ledger::Stage::Working,
+            started_at: "t".into(),
+            updated_at: "t".into(),
+        };
+        s.ledgers.update(ORCH, |l| Ok(l.upsert_work(item))).unwrap();
+        let pausing = {
+            let running = Arc::clone(&s.running);
+            tokio::spawn(async move { pause(&running, ORCH).await })
+        };
+        while s.control.notices.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        s.control.workers.lock().unwrap()[0].paused = true;
+        gate.add_permits(1);
+        pausing.await.unwrap().unwrap();
+        let ledger = s.ledgers.read(ORCH).unwrap();
+        assert_eq!(ledger.decisions.last().unwrap().outcome, "paused; held 0 worker(s); ended 1 worker(s) the user paused");
+        assert_eq!(ledger.work[0].stage, ledger::Stage::Waiting, "its stage was worked out again");
     }
 
     #[tokio::test]

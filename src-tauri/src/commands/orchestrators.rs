@@ -469,11 +469,18 @@ impl SessionControl for AppControl {
         Box::pin(async move { self.prompt(&session_id, text, Some(worker_origin(from))).await })
     }
 
-    fn answer(&self, session_id: &str, request_id: &str, answers: Answers) -> Result<(), String> {
-        self.sessions().send(
-            session_id,
-            SessionCommand::AnswerQuestion { request_id: request_id.to_string(), answers: Some(answers) },
-        )
+    fn answer(&self, session_id: &str, request_id: &str, answers: Answers, from: &str) -> Result<(), String> {
+        let (reply, taken) = tokio::sync::oneshot::channel();
+        let command = SessionCommand::AnswerQuestion {
+            request_id: request_id.to_string(),
+            answers: Some(answers),
+            reply: Some(reply),
+            origin: Some(PromptOrigin::Orchestrator { name: from.to_string() }),
+        };
+        self.sessions().send(session_id, command)?;
+        // Callers are off the async runtime. The session answers at once, or
+        // drops the reply when it ends.
+        taken.blocking_recv().map_err(|_| "The session ended before it took the answer".to_string())?
     }
 
     fn work_place(&self, session_id: &str) -> Result<WorkPlace, String> {
