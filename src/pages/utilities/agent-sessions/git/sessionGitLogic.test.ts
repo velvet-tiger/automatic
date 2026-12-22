@@ -7,6 +7,7 @@ import {
   commitFiles,
   gitTaskMarker,
   keepFirstGitTask,
+  liveGitCardReply,
   mergeAskNote,
   onMainBlock,
   parsePushCommand,
@@ -345,5 +346,32 @@ describe("pushMatchesSession", () => {
   it("does not match a detached HEAD or an upstream with another name", () => {
     expect(pushMatchesSession({ remote: null, branch: null }, status({ branch: null }))).toBe(false);
     expect(pushMatchesSession({ remote: null, branch: null }, status({ branch: "dev", upstream: "origin/main", upstreamSameName: false }))).toBe(false);
+  });
+});
+
+describe("liveGitCardReply", () => {
+  const reply = { kind: "assistant", text: "Merge it." } as const;
+  const notice = (topic: "git" | "gitStopped" | "ended" | "archive" | "worktree" | "resumed") =>
+    topic === "git"
+      ? ({ kind: "notice", topic, text: "Merged.", git: { action: "merge", branch: "b", into: "main", hash: null, note: null } } as const)
+      : topic === "gitStopped"
+        ? ({ kind: "notice", topic, text: "Stopped.", action: "merge" } as const)
+        : ({ kind: "notice", topic, text: "Note." } as const);
+
+  it("picks the last reply", () => {
+    expect(liveGitCardReply([{ kind: "user", text: "Go", attachments: [] }, reply])).toBe(1);
+    expect(liveGitCardReply([])).toBe(-1);
+  });
+
+  it("keeps the card through notices that leave the step open", () => {
+    expect(liveGitCardReply([reply, notice("resumed"), notice("gitStopped")])).toBe(0);
+  });
+
+  it.each(["git", "ended", "archive", "worktree"] as const)("drops the card after a %s notice", (topic) => {
+    expect(liveGitCardReply([reply, notice("resumed"), notice(topic)])).toBe(-1);
+  });
+
+  it("keeps a newer reply's card after an earlier step closed", () => {
+    expect(liveGitCardReply([reply, notice("git"), { kind: "user", text: "Push", attachments: [] }, reply])).toBe(3);
   });
 });

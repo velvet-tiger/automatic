@@ -88,7 +88,7 @@ import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { useNextStep } from "./NextStepBar";
 import { commitRequest, directGitApplies, mergeRequest, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
 import { renderPastSessionCodeBlock, renderSessionCodeBlock } from "./git/GitTaskCard";
-import { keepFirstGitTask, withNote } from "./git/sessionGitLogic";
+import { keepFirstGitTask, liveGitCardReply, withNote } from "./git/sessionGitLogic";
 import { SessionGitProvider } from "./git/SessionGit";
 import { usePlugin } from "../../../plugins/usePlugin";
 import { requestOpenPull } from "../../../plugins/github-prs/openPull";
@@ -960,13 +960,6 @@ function useLatestCallback<A extends unknown[], R>(fn: (...args: A) => R): (...a
   return useCallback((...args: A) => latest.current(...args), []);
 }
 
-/** The index of the last agent reply in `entries`, or -1 when there is none. */
-function lastReplyIndex(entries: TranscriptEntry[]): number {
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    if (entries[i].kind === "assistant") return i;
-  }
-  return -1;
-}
 
 /**
  * The entries of one transcript: the main one, or a subagent's own. When
@@ -1001,7 +994,7 @@ function EntryList({ entries, verbosity, engineLinks, onRunCommand, requests, li
     ),
     [verbosity, onRunCommand, requests, liveGitCard],
   );
-  const lastReply = liveGitCard ? lastReplyIndex(entries) : -1;
+  const lastReply = liveGitCard ? liveGitCardReply(entries) : -1;
   return (
     <>
       {groupSubagents(

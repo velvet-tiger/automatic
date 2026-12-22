@@ -3,6 +3,7 @@
  * commit box lists and stages, and why each rail button is off.
  */
 
+import type { NoticeTopic, TranscriptEntry } from "../../../../lib/agentSessions";
 import type { GitStatus } from "../../../workspace/projects/git/gitTypes";
 import { hasChanges, pushBlockText, UNTRUSTED_REASON } from "../../../workspace/projects/git/writeLogic";
 
@@ -253,4 +254,26 @@ export function mergeAskNote(preview: { current: string; conflicts: string[] | n
 /** `message` with `note` after it, when there is one. */
 export function withNote(message: string, note: string | null): string {
   return note === null ? message : `${message} ${note}`;
+}
+
+/**
+ * Notices that close the step a git card offers: a git result, the
+ * session ending, an archive, or the worktree going. A failed git action
+ * (`gitStopped`) is left out, so the card stays for a retry.
+ */
+const STEP_CLOSING_TOPICS: ReadonlySet<NoticeTopic> = new Set<NoticeTopic>(["git", "ended", "archive", "worktree"]);
+
+/**
+ * The index of the reply whose git card keeps its buttons: the last agent
+ * reply, unless a later notice closes the step. Then the card would act on
+ * git state that has gone, so every card shows as a note and the notices
+ * show what happened. -1 when no card keeps its buttons.
+ */
+export function liveGitCardReply(entries: readonly TranscriptEntry[]): number {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (entry.kind === "assistant") return i;
+    if (entry.kind === "notice" && STEP_CLOSING_TOPICS.has(entry.topic)) return -1;
+  }
+  return -1;
 }
