@@ -12,25 +12,37 @@ export interface ChipOverflowRefs {
   box: RefObject<HTMLDivElement | null>;
   /** An invisible row holding a copy of every chip, then a bare "⋯" and a "⋯ N more" button. */
   measure: RefObject<HTMLDivElement | null>;
+  /** The "more" button. */
+  more: RefObject<HTMLButtonElement | null>;
 }
 
 /**
  * How many chips fit in the rail, measured after every render and when the
  * rail changes size. The measuring row's last two children are the "more"
  * button at its bare and its wide width; the others are the chips.
+ *
+ * `sharesRow`: the rail shares its row with other content, so its chip box
+ * can shrink to nothing. The space is then counted with the "more" button
+ * included, which stays the same when the button changes width. Counting the
+ * box alone would flip between "no width" and "no room" on every render.
  */
-export function useChipOverflow(): [number, ChipOverflowRefs] {
+export function useChipOverflow(sharesRow: boolean): [number, ChipOverflowRefs] {
   const [fit, setFit] = useState<number>(Number.MAX_SAFE_INTEGER);
   const root = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const measure = useRef<HTMLDivElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
 
   const remeasure = () => {
     if (!box.current || !measure.current) return;
     const widths = Array.from(measure.current.children, (el) => (el as HTMLElement).offsetWidth);
     const wideMore = widths.pop() ?? 0;
     const bareMore = widths.pop() ?? 0;
-    const next = fitChipCountWithMore(widths, box.current.clientWidth, bareMore, wideMore, CHIP_GAP);
+    const boxWidth = box.current.clientWidth;
+    const moreWidth = more.current?.offsetWidth ?? 0;
+    // Neither has a width until the row is laid out. fitChipCount shows every chip then.
+    const available = sharesRow && boxWidth + moreWidth > 0 ? boxWidth + CHIP_GAP + moreWidth : boxWidth;
+    const next = fitChipCountWithMore(widths, available, bareMore, wideMore, CHIP_GAP);
     setFit((prev) => (prev === next ? prev : next));
   };
   const latest = useRef(remeasure);
@@ -46,5 +58,5 @@ export function useChipOverflow(): [number, ChipOverflowRefs] {
     return () => observer.disconnect();
   }, []);
 
-  return [fit, { root, box, measure }];
+  return [fit, { root, box, measure, more }];
 }

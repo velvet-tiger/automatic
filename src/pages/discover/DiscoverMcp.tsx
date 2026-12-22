@@ -1,5 +1,8 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useUi2 } from "../../lib/ui2";
+import { DISCOVER_GRID, DiscoverCard } from "./DiscoverCard";
+import { DiscoverFilter, DiscoverHeader } from "./DiscoverHeader";
 import { buildDiscoverMcpConfig, discoverUrlTokens, resolveLocalCommand } from "../../lib/discoverMcpConfig";
 import { fillUrlTemplate } from "../../lib/urlTemplate";
 import { UrlTemplateFields } from "../../components/UrlTemplateFields";
@@ -100,6 +103,13 @@ const CLASSIFICATION_COLORS: Record<string, string> = {
   official: "bg-brand/15 text-brand border-brand/20",
   reference: "bg-accent/15 text-accent border-accent/20",
   community: "bg-accent-hover/15 text-accent-hover border-accent-hover/20",
+};
+
+/** The transport filters as UI 2.0 names them. */
+const UI2_TRANSPORT_LABELS: Record<TransportFilter, string> = {
+  remote: "Remote",
+  local: "Local",
+  auth: "Needs sign-in",
 };
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -227,6 +237,15 @@ function exampleConfigJson(server: McpServer): string {
   );
 }
 
+/** How a server can be used, as UI 2.0 lists it on the card. Pure. */
+function serverFacts(server: McpServer): string[] {
+  const facts: string[] = [];
+  if (hasRemote(server)) facts.push(UI2_TRANSPORT_LABELS.remote);
+  if (hasLocal(server)) facts.push(UI2_TRANSPORT_LABELS.local);
+  if (hasAuth(server)) facts.push(authVarsAllOptional(server) ? "Optional sign-in" : UI2_TRANSPORT_LABELS.auth);
+  return facts;
+}
+
 export default function DiscoverMcp({
   resetKey,
   initialSlug,
@@ -242,6 +261,7 @@ export default function DiscoverMcp({
   onInitialQueryConsumed?: () => void;
   onNavigateToMcpServer?: (serverName: string) => void;
 }) {
+  const ui2 = useUi2();
   const [servers, setServers] = useState<McpServer[]>([]);
   const [serversLoading, setServersLoading] = useState(true);
   const [query, setQuery] = useState("");
@@ -1022,112 +1042,148 @@ export default function DiscoverMcp({
 
   return (
     <div className="flex h-full flex-col overflow-y-auto custom-scrollbar bg-bg-base">
-      <div className="flex flex-col px-6 pt-10 pb-10 w-full">
+      <div className="flex flex-col px-6 pt-10 pb-10 w-full ui2:px-5 ui2:pt-0 ui2:pb-5">
+        {ui2 && (
+          <>
+            <DiscoverHeader
+              title="MCP Servers"
+              total={serversLoading ? null : servers.length}
+              shown={filtered.length}
+              query={query}
+              onQuery={setQuery}
+              placeholder="Search servers"
+            />
+            <div className="mb-3.5 -ml-1.5 flex flex-wrap items-center gap-0.5">
+              {CLASSIFICATIONS.map((c) => (
+                <DiscoverFilter key={c} on={classification === c} onClick={() => setClassification(c)}>
+                  {CLASSIFICATION_LABELS[c]}
+                </DiscoverFilter>
+              ))}
+              <span aria-hidden="true" className="mx-2 h-4 w-px bg-line" />
+              {TRANSPORT_FILTERS.map((f) => (
+                <DiscoverFilter
+                  key={f}
+                  on={transportFilter === f}
+                  onClick={() => setTransportFilter(transportFilter === f ? null : f)}
+                >
+                  {UI2_TRANSPORT_LABELS[f]}
+                </DiscoverFilter>
+              ))}
+            </div>
+          </>
+        )}
+
         {/* Header — centered, constrained width */}
-        <div className="text-center mb-6 max-w-lg mx-auto">
-          <div
-            className={`w-12 h-12 mx-auto mb-4 rounded-2xl ${ACCENT_BG} ${ACCENT_BORDER} border flex items-center justify-center`}
-          >
-            <Server size={20} style={{ color: ACCENT }} strokeWidth={1.5} />
+        {!ui2 && (
+          <div className="text-center mb-6 max-w-lg mx-auto">
+            <div
+              className={`w-12 h-12 mx-auto mb-4 rounded-2xl ${ACCENT_BG} ${ACCENT_BORDER} border flex items-center justify-center`}
+            >
+              <Server size={20} style={{ color: ACCENT }} strokeWidth={1.5} />
+            </div>
+            <h2 className="text-[18px] font-semibold text-text-base mb-1.5">
+              MCP Server Directory
+            </h2>
+            <p className="text-[13px] text-text-muted leading-relaxed">
+              Browse popular MCP servers. View setup instructions, install
+              commands, and authentication requirements.
+            </p>
           </div>
-          <h2 className="text-[18px] font-semibold text-text-base mb-1.5">
-            MCP Server Directory
-          </h2>
-          <p className="text-[13px] text-text-muted leading-relaxed">
-            Browse popular MCP servers. View setup instructions, install
-            commands, and authentication requirements.
-          </p>
-        </div>
+        )}
 
         {/* Search + filters — constrained */}
-        <div className="max-w-2xl mx-auto w-full mb-6">
-          <div className="relative mb-3">
-            <Search
-              size={16}
-              className="absolute left-4 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none"
-            />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search servers..."
-              autoFocus
-              className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-icon-mcp rounded-xl pl-11 pr-4 py-3 text-[14px] text-text-base placeholder-text-muted/60 outline-none transition-colors shadow-sm"
-            />
-          </div>
+        {!ui2 && (
+          <div className="max-w-2xl mx-auto w-full mb-6">
+            <div className="relative mb-3">
+              <Search
+                size={16}
+                className="absolute left-4 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none"
+              />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search servers..."
+                autoFocus
+                className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-icon-mcp rounded-xl pl-11 pr-4 py-3 text-[14px] text-text-base placeholder-text-muted/60 outline-none transition-colors shadow-sm"
+              />
+            </div>
 
-          {/* Classification filters */}
-          <div className="flex gap-2 flex-wrap justify-center mb-2">
-            {CLASSIFICATIONS.map((c) => (
-              <button
-                key={c}
-                onClick={() => setClassification(c)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium border transition-colors ${
-                  classification === c
-                    ? "bg-icon-mcp/15 text-icon-mcp border-icon-mcp/30"
-                    : "bg-bg-sidebar border-border-strong/40 text-text-muted hover:text-text-base hover:border-border-strong"
-                }`}
-              >
-                {CLASSIFICATION_LABELS[c]}
-                <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
-                  classification === c
-                    ? "bg-icon-mcp/20 text-icon-mcp"
-                    : "bg-border-strong/20 text-text-muted"
-                }`}>
-                  {tagCounts[c] ?? 0}
-                </span>
-              </button>
-            ))}
-          </div>
-
-          {/* Transport / capability filters */}
-          <div className="flex gap-2 flex-wrap justify-center">
-            {TRANSPORT_FILTERS.map((f) => (
-              <button
-                key={f}
-                onClick={() => setTransportFilter(transportFilter === f ? null : f)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium border transition-colors ${
-                  transportFilter === f
-                    ? f === "remote"
+            {/* Classification filters */}
+            <div className="flex gap-2 flex-wrap justify-center mb-2">
+              {CLASSIFICATIONS.map((c) => (
+                <button
+                  key={c}
+                  onClick={() => setClassification(c)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium border transition-colors ${
+                    classification === c
                       ? "bg-icon-mcp/15 text-icon-mcp border-icon-mcp/30"
-                      : f === "local"
-                      ? "bg-success/15 text-success border-success/30"
-                      : "bg-danger/15 text-danger border-danger/30"
-                    : "bg-bg-sidebar border-border-strong/40 text-text-muted hover:text-text-base hover:border-border-strong"
-                }`}
-              >
-                {f === "remote" && <Cloud size={11} />}
-                {f === "local"  && <Monitor size={11} />}
-                {f === "auth"   && <Lock size={11} />}
-                {TRANSPORT_LABELS[f]}
-                <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
-                  transportFilter === f
-                    ? f === "remote"
+                      : "bg-bg-sidebar border-border-strong/40 text-text-muted hover:text-text-base hover:border-border-strong"
+                  }`}
+                >
+                  {CLASSIFICATION_LABELS[c]}
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
+                    classification === c
                       ? "bg-icon-mcp/20 text-icon-mcp"
-                      : f === "local"
-                      ? "bg-success/20 text-success"
-                      : "bg-danger/20 text-danger"
-                    : "bg-border-strong/20 text-text-muted"
-                }`}>
-                  {transportCounts[f]}
-                </span>
-              </button>
-            ))}
+                      : "bg-border-strong/20 text-text-muted"
+                  }`}>
+                    {tagCounts[c] ?? 0}
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            {/* Transport / capability filters */}
+            <div className="flex gap-2 flex-wrap justify-center">
+              {TRANSPORT_FILTERS.map((f) => (
+                <button
+                  key={f}
+                  onClick={() => setTransportFilter(transportFilter === f ? null : f)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium border transition-colors ${
+                    transportFilter === f
+                      ? f === "remote"
+                        ? "bg-icon-mcp/15 text-icon-mcp border-icon-mcp/30"
+                        : f === "local"
+                        ? "bg-success/15 text-success border-success/30"
+                        : "bg-danger/15 text-danger border-danger/30"
+                      : "bg-bg-sidebar border-border-strong/40 text-text-muted hover:text-text-base hover:border-border-strong"
+                  }`}
+                >
+                  {f === "remote" && <Cloud size={11} />}
+                  {f === "local"  && <Monitor size={11} />}
+                  {f === "auth"   && <Lock size={11} />}
+                  {TRANSPORT_LABELS[f]}
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
+                    transportFilter === f
+                      ? f === "remote"
+                        ? "bg-icon-mcp/20 text-icon-mcp"
+                        : f === "local"
+                        ? "bg-success/20 text-success"
+                        : "bg-danger/20 text-danger"
+                      : "bg-border-strong/20 text-text-muted"
+                  }`}>
+                    {transportCounts[f]}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Results count — full width */}
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-            {filtered.length !== servers.length
-              ? <>{filtered.length} <span className="text-text-muted/50 font-normal normal-case">of</span> {servers.length} servers</>
-              : <>{servers.length} server{servers.length !== 1 ? "s" : ""}</>
-            }
-          </h3>
-          {installedServers.size > 0 && (
-            <span className="text-[11px] text-success">{installedServers.size} added</span>
-          )}
-        </div>
+        {!ui2 && (
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+              {filtered.length !== servers.length
+                ? <>{filtered.length} <span className="text-text-muted/50 font-normal normal-case">of</span> {servers.length} servers</>
+                : <>{servers.length} server{servers.length !== 1 ? "s" : ""}</>
+              }
+            </h3>
+            {installedServers.size > 0 && (
+              <span className="text-[11px] text-success">{installedServers.size} added</span>
+            )}
+          </div>
+        )}
 
         {/* Server grid — full width */}
         {serversLoading ? (
@@ -1145,9 +1201,23 @@ export default function DiscoverMcp({
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-3 2xl:grid-cols-4 gap-4">
+          <div className={ui2 ? DISCOVER_GRID : "grid grid-cols-3 2xl:grid-cols-4 gap-4"}>
             {filtered.map((server) => {
               const isInstalled = installedServers.has(configName(server));
+              if (ui2) {
+                return (
+                  <DiscoverCard
+                    key={server.slug}
+                    icon={<McpServerIcon icon={server.icon} title={server.title} size={28} />}
+                    title={server.title}
+                    subtitle={server.provider}
+                    status={isInstalled ? "Added" : null}
+                    description={server.description}
+                    details={serverFacts(server)}
+                    onClick={() => handleSelect(server)}
+                  />
+                );
+              }
               return (
                 <button
                   key={server.slug}

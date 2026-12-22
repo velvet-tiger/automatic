@@ -97,6 +97,7 @@ import { usePlugin } from "../../../plugins/usePlugin";
 import { requestOpenPull } from "../../../plugins/github-prs/openPull";
 import { appendToMessage, quoteText, type ProjectEditorTab } from "../../../lib/contextRail";
 import ColumnResizeHandle from "../../../components/ColumnResizeHandle";
+import { useUi2 } from "../../../lib/ui2";
 import ContextRail from "./rail/ContextRail";
 import { RailProvider, useOptionalRail } from "./rail/RailContext";
 import { PinnedPanels } from "./rail/RailPanel";
@@ -207,6 +208,7 @@ export default function SessionPanel({
    * the item, as for a project that cannot take a new session. */
   onOpenInNewSession?: (text: string) => void;
 }) {
+  const ui2 = useUi2();
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const dropZone = useRef<HTMLDivElement>(null);
@@ -515,8 +517,11 @@ export default function SessionPanel({
     <div ref={layoutRef} className="flex-1 flex min-w-0">
       <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0">
         <DropOverlay active={dragOver} />
-        {/* ── Title line ── */}
-        <div className="px-5 py-2 flex items-center gap-2 shrink-0 text-[13px]">
+        {/* ── Title line. In UI 2.0 it also holds the rail, whose panels open under it. ── */}
+        <div
+          data-rail-row={ui2 ? true : undefined}
+          className="px-5 py-2 flex items-center gap-2 shrink-0 text-[13px] ui2:relative ui2:h-11 ui2:gap-1.5 ui2:border-b ui2:border-line ui2:py-0 ui2:pr-3"
+        >
           {running && dotState !== null && (
             <span className="text-[10px]">
               <SessionDot state={dotState} />
@@ -525,7 +530,7 @@ export default function SessionPanel({
           {renaming ? (
             <SessionTitleInput
               title={session.title}
-              className="max-w-md"
+              className="max-w-md ui2:min-w-24 ui2:max-w-[50%]"
               onSave={onRename}
               onDone={() => setRenaming(false)}
             />
@@ -533,12 +538,14 @@ export default function SessionPanel({
             <span
               onDoubleClick={() => setRenaming(true)}
               title="Double-click to rename"
-              className="truncate font-medium text-text-base cursor-text"
+              // The title takes up to half the row and keeps at least 96px. The branch gives up its space first. The rail gets the rest, and always has room for its menu button.
+              className="truncate font-medium text-text-base cursor-text ui2:min-w-24 ui2:max-w-[50%]"
             >
               {session.title ?? "New session"}
             </span>
           )}
           {session.worktreeBranch && <WorktreeLabel branch={session.worktreeBranch} folder={session.folder} />}
+          {ui2 && hasRail && <ContextRail />}
           <div className="ml-auto shrink-0 flex items-center gap-1">
             {!running && canResume && (
               <button
@@ -559,7 +566,7 @@ export default function SessionPanel({
                 onClick={onShowInProject}
                 aria-label={`Show in ${projectName}`}
                 title={`Show in ${projectName}`}
-                className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted transition-colors hover:bg-surface-hover hover:text-text-base"
+                className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted transition-colors hover:bg-surface-hover hover:text-text-base ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
               >
                 <FolderOpen size={14} />
               </button>
@@ -571,14 +578,14 @@ export default function SessionPanel({
               aria-label={sidebarOpen ? "Hide session details" : "Show session details"}
               title={sidebarOpen ? "Hide session details" : "Show session details"}
               className={`flex items-center justify-center w-[26px] h-[26px] rounded-md transition-colors hover:bg-surface-hover hover:text-text-base ${
-                sidebarOpen ? "text-text-base" : "text-text-muted"
+                sidebarOpen ? "text-text-base ui2:bg-selected" : "text-text-muted ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
               }`}
             >
               <PanelRight size={14} />
             </button>
           </div>
         </div>
-        {hasRail && <ContextRail />}
+        {!ui2 && hasRail && <ContextRail />}
 
         {/* ── Conversation ── */}
         {/* The app body is select-none, so the conversation opts back in. */}
@@ -888,14 +895,15 @@ export default function SessionPanel({
 
 /**
  * The worktree branch in the title line. Hidden while the rail's Git chip
- * shows it, and shown again when that chip is turned off or moved into the
- * rail's menu.
+ * shows it, and shown again when that chip is turned off, when the rail
+ * cannot read the project, or when the chip moved into the rail's menu. In
+ * UI 2.0 the menu is enough, because this line has no room for both.
  */
 function WorktreeLabel({ branch, folder }: { branch: string; folder: string }) {
   const rail = useOptionalRail();
   if (rail?.gitInRail) return null;
   return (
-    <span className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono" title={`Worktree: ${folder}`}>
+    <span className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono ui2:min-w-3 ui2:max-w-[30%] ui2:shrink-[3] ui2:overflow-hidden" title={`Worktree: ${folder}`}>
       <GitBranch size={11} className="shrink-0" />
       <span className="truncate">{branch}</span>
     </span>

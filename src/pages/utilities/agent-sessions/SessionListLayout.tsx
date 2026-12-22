@@ -26,7 +26,7 @@ export default function SessionListLayout({ children }: { children: ReactNode })
     <div className="flex h-full min-h-0">
       <div
         data-testid="session-list-column"
-        className="shrink-0 overflow-y-auto custom-scrollbar border-r border-border-strong/40 bg-bg-input py-3 px-3"
+        className="shrink-0 overflow-y-auto custom-scrollbar border-r border-border-strong/40 bg-bg-input py-3 px-3 ui2:border-line ui2:bg-transparent ui2:px-2 ui2:pt-2.5"
         style={{ width: listWidth }}
       >
         <SessionList />

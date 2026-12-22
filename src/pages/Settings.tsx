@@ -27,6 +27,7 @@ import { useAgentSessionsEnabled } from "../lib/agentSessionsSetting";
 import { ClaudeFoldersSettings } from "./settings/ClaudeFoldersSettings";
 import OpenSourceLicences from "./settings/OpenSourceLicences";
 import SettingsTypography from "./settings/Typography";
+import Ui2Setting from "./settings/Ui2Setting";
 import { AutoCommitDefaultToggle } from "../components/AutoCommitSetting";
 import { RulesFolderDefaultToggle } from "../components/RulesFolderSetting";
 
@@ -951,6 +952,8 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
               <p className="text-[13px] text-text-muted mb-6">
                 Choose the color scheme, layout and fonts for the application interface.
               </p>
+
+              <Ui2Setting />
 
               {/* Follow system toggle */}
               <button

@@ -122,7 +122,11 @@ export interface RailValue {
   unpin: (id: RailChipId) => void;
   /** The agent is working on a turn. Panels that read the session again when a turn ends use it. */
   turnActive: boolean;
-  /** Whether the Git chip is in the rail row now, not turned off or moved into the menu. */
+  /**
+   * Whether the rail names the worktree's branch, so the title line leaves it
+   * out. The Git chip does when it is in the row. In UI 2.0 the rail shares the
+   * title line, so the chip also counts when it moved into the menu for space.
+   */
   gitInRail: boolean;
   setGitInRail: (shown: boolean) => void;
 }

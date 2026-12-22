@@ -22,6 +22,7 @@ import {
 } from "../../../lib/agentSessions";
 import type { NextStepState } from "./nextStep";
 import { useAgentSessions } from "./AgentSessionsProvider";
+import { useUi2 } from "../../../lib/ui2";
 import { FooterSelect } from "../../../components/FooterSelect";
 import OrchestratorList from "./OrchestratorList";
 import ContextMenu from "../../../components/ContextMenu";
@@ -192,8 +193,13 @@ function confirmNote(session: SessionSummary, action: SessionAction): string {
  * highlights the rows linked to it. While orchestrators are on, Group by
  * offers Orchestrator: one heading per orchestrator, then "Started by you".
  * Rows under an orchestrator heading drop "via".
+ *
+ * UI 2.0 puts New session first, gives each heading a count, and shows the
+ * project as plain text. A row names its agent only when the rows on screen
+ * use more than one.
  */
 export default function SessionList() {
+  const ui2 = useUi2();
   const {
     sessions,
     feed,
@@ -244,6 +250,7 @@ export default function SessionList() {
   const archived = nestReviewers(visible.filter(isArchivedSession));
   const archivedCount = archived.top.length + [...archived.reviewersOf.values()].reduce((n, r) => n + r.length, 0);
   const groups = groupSessions(listed.top);
+  const agentsShown = new Set(visible.filter((s) => archivedShown || !isArchivedSession(s)).map((s) => s.agent));
   const hoveredSession = hovered === null ? undefined : visible.find((s) => s.id === hovered);
   const linked = hoveredSession ? linkedSessionIds(hoveredSession, visible) : new Set<string>();
   // A row linked to nothing has nothing to highlight.
@@ -283,6 +290,50 @@ export default function SessionList() {
         · via {name}
       </span>
     );
+  };
+
+  /**
+   * What a row says after its state. Until UI 2.0: the agent, "via", then the
+   * project pill. In UI 2.0: the parts that tell this row from the others,
+   * joined by dots, or nothing.
+   */
+  const details = (session: SessionSummary, { showProject, showVia, nested = false }: RowOptions) => {
+    if (!ui2) {
+      return (
+        <>
+          {agentLabel(session.agent)}
+          {showVia && via(session)}
+          {nested && <span data-reviewing> · {REVIEWING}</span>}
+          {showProject && (
+            <>
+              {" "}
+              <span
+                data-project-pill
+                className={`inline-block max-w-[60%] align-bottom truncate px-1.5 rounded text-[10px] font-medium leading-4 text-text-base ${projectPillClass(session.project)}`}
+              >
+                {projectName(session.project)}
+              </span>
+            </>
+          )}
+        </>
+      );
+    }
+    const orchestrator = showVia && session.orchestratorId ? orchestratorName(session.orchestratorId) : null;
+    const parts: { key: string; node: ReactNode }[] = [];
+    if (agentsShown.size > 1) parts.push({ key: "agent", node: agentLabel(session.agent) });
+    if (showProject) parts.push({ key: "project", node: <span data-project>{projectName(session.project)}</span> });
+    if (orchestrator !== null) parts.push({ key: "via", node: <span data-via-orchestrator>via {orchestrator}</span> });
+    if (nested) {
+      const words = parts.length === 0 ? REVIEWING.charAt(0).toUpperCase() + REVIEWING.slice(1) : REVIEWING;
+      parts.push({ key: "reviewing", node: <span data-reviewing>{words}</span> });
+    }
+    if (parts.length === 0) return null;
+    return parts.map(({ key, node }, i) => (
+      <Fragment key={key}>
+        {i > 0 && " · "}
+        {node}
+      </Fragment>
+    ));
   };
 
   /** The stage badge of an orchestrator's worker, or null when it has none. */
@@ -340,45 +391,30 @@ export default function SessionList() {
       }}
     >
       {renaming === session.id ? (
-        <div className="px-3 py-1.5 rounded-md bg-bg-sidebar">
+        <div className="px-3 py-1.5 rounded-md bg-bg-sidebar ui2:bg-selected ui2:px-2.5">
           <SessionTitleInput
             title={session.title}
             onSave={(title) => void rename(session.id, title)}
             onDone={() => setRenaming(null)}
           />
           <SessionStatus session={session}>
-            {agentLabel(session.agent)}
-            {showVia && via(session)}
-            {nested && <span data-reviewing> · {REVIEWING}</span>}
+            {details(session, { showProject: ui2 && showProject, showVia, nested })}
           </SessionStatus>
         </div>
       ) : (
         <button
           onClick={() => void open(session.id)}
-          className={`w-full text-left px-3 py-1.5 rounded-md transition-colors ${
+          className={`w-full text-left px-3 py-1.5 rounded-md transition-colors ui2:px-2.5 ui2:rounded-lg ${
             session.id === selectedId
-              ? "bg-bg-sidebar"
+              ? "bg-bg-sidebar ui2:bg-selected"
               : highlighted.has(session.id)
                 ? "bg-brand/10"
-                : "hover:bg-bg-sidebar"
+                : "hover:bg-bg-sidebar ui2:hover:bg-hovered"
           }`}
         >
           {titleLine(session)}
           <SessionStatus session={session}>
-            {agentLabel(session.agent)}
-            {showVia && via(session)}
-            {nested && <span data-reviewing> · {REVIEWING}</span>}
-            {showProject && (
-              <>
-                {" "}
-                <span
-                  data-project-pill
-                  className={`inline-block max-w-[60%] align-bottom truncate px-1.5 rounded text-[10px] font-medium leading-4 text-text-base ${projectPillClass(session.project)}`}
-                >
-                  {projectName(session.project)}
-                </span>
-              </>
-            )}
+            {details(session, { showProject, showVia, nested })}
             {stage(session)}
           </SessionStatus>
         </button>
@@ -420,7 +456,7 @@ export default function SessionList() {
           </button>
           <button
             onClick={() => setPending(null)}
-            className="px-2 py-0.5 text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors"
+            className="px-2 py-0.5 text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors ui2:bg-selected ui2:hover:bg-hovered"
           >
             Cancel
           </button>
@@ -452,33 +488,43 @@ export default function SessionList() {
 
   return (
     <div className="space-y-3">
-      {orchestratorsOn && <OrchestratorList />}
+      {orchestratorsOn && !ui2 && <OrchestratorList />}
       <ul className="space-y-0.5">
         <li>
           <button
             onClick={showNew}
             title={`New session (${NEW_SESSION_SHORTCUT_LABEL})`}
             className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-md text-[13px] font-medium transition-colors ${
-              newSelected ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
-            }`}
+              newSelected
+                ? "bg-bg-sidebar text-text-base ui2:bg-selected"
+                : "text-text-muted hover:bg-bg-sidebar hover:text-text-base ui2:text-text-base ui2:hover:bg-hovered"
+            } ui2:rounded-lg ui2:border ui2:border-line ui2:px-2.5`}
           >
             <Plus size={14} className="shrink-0" />
             <span className="flex-1 text-left">New session</span>
+            {ui2 && (
+              <span aria-hidden="true" className="shrink-0 text-[11px] font-normal text-text-subtle">
+                {NEW_SESSION_SHORTCUT_LABEL}
+              </span>
+            )}
           </button>
         </li>
       </ul>
+      {orchestratorsOn && ui2 && <OrchestratorList />}
       {allProjects && (
-        <div className="flex items-center gap-1 px-1.5 text-[11px] text-text-muted">
-          <span className="pl-1.5">Group by</span>
+        <div className="flex items-center gap-1 px-1.5 text-[11px] text-text-muted ui2:px-1">
+          <span className="pl-1.5 ui2:text-text-subtle">Group by</span>
           <FooterSelect label="Group by" value={shownGrouping} options={groupingOptions} onChange={chooseGrouping} />
         </div>
       )}
       {byProject
         ? groupSessionsByProject(listed.top, projectName).map((group) => (
             <div key={group.project}>
-              <p className="px-3 mb-1 truncate text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-                {group.name}
-              </p>
+              <GroupHeading
+                title={group.name}
+                count={rowCount(group.sessions, listed.reviewersOf)}
+                className="truncate text-text-muted"
+              />
               <ul className="space-y-0.5">
                 {rows(group.sessions, listed.reviewersOf, { showProject: false, showVia: true })}
               </ul>
@@ -490,17 +536,17 @@ export default function SessionList() {
                 key={group.kind === "orchestrator" ? group.orchestratorId : group.kind}
                 data-orchestrator-group={group.kind === "orchestrator" ? group.orchestratorId : group.kind}
               >
-                <p
-                  className={`px-3 mb-1 truncate text-[10px] font-semibold uppercase tracking-wider ${
-                    group.kind === "orchestrator" ? "text-brand" : "text-text-muted"
-                  }`}
-                >
-                  {group.kind === "orchestrator"
-                    ? group.name
-                    : group.kind === "removed"
-                      ? REMOVED_ORCHESTRATORS
-                      : STARTED_BY_YOU}
-                </p>
+                <GroupHeading
+                  title={
+                    group.kind === "orchestrator"
+                      ? group.name
+                      : group.kind === "removed"
+                        ? REMOVED_ORCHESTRATORS
+                        : STARTED_BY_YOU
+                  }
+                  count={rowCount(group.sessions, listed.reviewersOf)}
+                  className={`truncate ${group.kind === "orchestrator" ? "text-brand" : "text-text-muted"}`}
+                />
                 <ul className="space-y-0.5">
                   {rows(group.sessions, listed.reviewersOf, { showProject: true, showVia: false })}
                 </ul>
@@ -511,11 +557,11 @@ export default function SessionList() {
             return (
               members.length > 0 && (
                 <div key={key}>
-                  <p
-                    className={`px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider ${HEADING_TONE[key]}`}
-                  >
-                    {title}
-                  </p>
+                  <GroupHeading
+                    title={title}
+                    count={rowCount(members, listed.reviewersOf)}
+                    className={HEADING_TONE[key]}
+                  />
                   <ul className="space-y-0.5">
                     {rows(members, listed.reviewersOf, { showProject: allProjects, showVia: true })}
                   </ul>
@@ -529,10 +575,16 @@ export default function SessionList() {
             type="button"
             onClick={() => setArchivedShown((shown) => !shown)}
             aria-expanded={archivedShown}
-            className="w-full flex items-center gap-1 px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted hover:text-text-base transition-colors"
+            className="w-full flex items-center gap-1 px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted hover:text-text-base transition-colors ui2:gap-1.5 ui2:px-2.5 ui2:text-[11px] ui2:font-medium ui2:normal-case ui2:tracking-normal ui2:text-text-subtle ui2:hover:text-text-base"
           >
             {archivedShown ? <ChevronDown size={12} className="shrink-0" /> : <ChevronRight size={12} className="shrink-0" />}
-            Archived ({archivedCount})
+            {ui2 ? (
+              <>
+                Archived <span className="tabular-nums">{archivedCount}</span>
+              </>
+            ) : (
+              <>Archived ({archivedCount})</>
+            )}
           </button>
           {archivedShown && (
             <ul className="space-y-0.5">
@@ -615,6 +667,28 @@ export default function SessionList() {
   );
 }
 
+/** How many rows a group draws: its sessions and the reviews nested under them. Pure. */
+function rowCount(list: readonly SessionSummary[], reviewersOf: ReadonlyMap<string, SessionSummary[]>): number {
+  return list.reduce((n, session) => n + 1 + (reviewersOf.get(session.id)?.length ?? 0), 0);
+}
+
+/**
+ * The heading over a group of rows. `className` holds the colour it has until
+ * UI 2.0, where every heading is neutral and shows the group's count.
+ */
+function GroupHeading({ title, count, className }: { title: string; count: number; className: string }) {
+  const ui2 = useUi2();
+  if (ui2) {
+    return (
+      <p className="flex items-baseline gap-2 px-2.5 pt-1 mb-1 text-[11px] font-medium text-text-subtle">
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        <span className="shrink-0 font-normal tabular-nums">{count}</span>
+      </p>
+    );
+  }
+  return <p className={`px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider ${className}`}>{title}</p>;
+}
+
 /** A small icon button on a session row. Shown on hover, or when focused. */
 function RowAction({ label, danger = false, onClick, children }: {
   label: string;
@@ -628,7 +702,7 @@ function RowAction({ label, danger = false, onClick, children }: {
       onClick={onClick}
       aria-label={label}
       title={label}
-      className={`p-1 rounded bg-bg-sidebar text-text-muted hover:bg-surface transition-colors ${
+      className={`p-1 rounded bg-bg-sidebar text-text-muted hover:bg-surface transition-colors ui2:bg-transparent ui2:hover:bg-selected ${
         danger ? "hover:text-danger" : "hover:text-text-base"
       }`}
     >

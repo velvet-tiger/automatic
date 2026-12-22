@@ -71,7 +71,7 @@ export default function SessionSidebar({
       // The cap keeps the conversation readable when the window narrows
       // after the sidebar was widened.
       style={{ width, maxWidth: `calc(100% - ${SESSION_CONVERSATION_MIN}px)` }}
-      className="shrink-0 border-l border-border-strong/40 bg-bg-input overflow-y-auto custom-scrollbar [&>section:first-child]:border-t-0"
+      className="shrink-0 border-l border-border-strong/40 bg-bg-input ui2:border-line ui2:bg-transparent overflow-y-auto custom-scrollbar [&>section:first-child]:border-t-0"
     >
       {sidebarShows("usage") && (
         <section aria-label="Usage" className="px-2.5 py-3 text-[12px] border-t border-border-strong/30">

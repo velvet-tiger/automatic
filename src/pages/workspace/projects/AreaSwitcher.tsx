@@ -42,7 +42,7 @@ export default function AreaSwitcher<A extends SwitcherArea = ProjectArea>({ are
     <div
       role="group"
       aria-label={label}
-      className="flex h-7 flex-shrink-0 items-stretch rounded-md border border-border-strong/50 bg-bg-input p-0.5"
+      className="flex h-7 flex-shrink-0 items-stretch rounded-md border border-border-strong/50 bg-bg-input p-0.5 ui2:gap-0.5 ui2:border-0 ui2:bg-transparent ui2:p-0"
     >
       {areas.map((id) => {
         const active = id === area;
@@ -52,13 +52,13 @@ export default function AreaSwitcher<A extends SwitcherArea = ProjectArea>({ are
             type="button"
             onClick={() => onChange(id)}
             aria-pressed={active}
-            className={`flex items-center gap-1.5 rounded px-3 text-[12px] font-medium transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-brand/50 ${
-              active ? "bg-bg-sidebar text-text-base shadow-sm" : "text-text-muted hover:text-text-base"
+            className={`flex items-center gap-1.5 rounded px-3 text-[12px] font-medium transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-brand/50 ui2:rounded-md ${
+              active ? "bg-bg-sidebar text-text-base shadow-sm ui2:bg-selected ui2:shadow-none" : "text-text-muted hover:text-text-base ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
             }`}
           >
             {LABELS[id]}
             {id === "sessions" && sessionState !== null && (
-              <span className="relative text-[10px] leading-none">
+              <span className="relative text-[10px] leading-none ui2:flex">
                 <SessionDot state={sessionState} />
                 <span className="sr-only">{stateTitle}</span>
               </span>

@@ -18,6 +18,16 @@ import {
 } from "lucide-react";
 import { AssetTable } from "../../components/AssetTable";
 import { AssetDrawer } from "../../components/AssetDrawer";
+import {
+  UI2_PAGE_TITLE,
+  UI2_QUIET,
+  UI2_ROW,
+  UI2_ROW_OFF,
+  UI2_ROW_ON,
+  UI2_SEARCH,
+  UI2_TOOLBAR,
+  UI2_TOOLBAR_ROW,
+} from "../../lib/ui2Classes";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -162,8 +172,8 @@ export default function Tools() {
     <tr
       key={entry.name}
       onClick={() => setSelected(entry.name)}
-      className={`group cursor-pointer border-b border-border-strong/20 last:border-b-0 transition-colors ${
-        selected === entry.name ? "bg-bg-sidebar/60" : "hover:bg-bg-input/70"
+      className={`group cursor-pointer border-b border-border-strong/20 last:border-b-0 transition-colors ${UI2_ROW} ${
+        selected === entry.name ? `bg-bg-sidebar/60 ${UI2_ROW_ON}` : `hover:bg-bg-input/70 ${UI2_ROW_OFF}`
       }`}
     >
       <td className="px-3 py-2 w-11">
@@ -173,7 +183,7 @@ export default function Tools() {
         <div className="text-[13px] font-medium text-text-base truncate">{entry.display_name}</div>
         <div className="flex items-center gap-1.5 mt-0.5">
           {kindIcon(entry.kind, 10)}
-          <span className="text-[11px] text-text-muted truncate">{kindLabel(entry.kind)}</span>
+          <span className={`text-[11px] text-text-muted truncate ${UI2_QUIET}`}>{kindLabel(entry.kind)}</span>
         </div>
       </td>
       <td className="px-3 py-2 w-32">
@@ -186,9 +196,9 @@ export default function Tools() {
     <div className="flex h-full w-full flex-col bg-bg-base">
 
       {/* ── Top Toolbar ──────────────────────────────────────────────────── */}
-      <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
-        <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
-          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+      <div className={`shrink-0 border-b border-border-strong/40 bg-bg-input/40 ${UI2_TOOLBAR}`}>
+        <div className={`flex items-center justify-between px-4 pt-3 pb-2 gap-3 ${UI2_TOOLBAR_ROW}`}>
+          <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_PAGE_TITLE}`}>
             Tools
           </span>
 
@@ -199,7 +209,7 @@ export default function Tools() {
               placeholder="Search tools…"
               value={query}
               onChange={e => setQuery(e.target.value)}
-              className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
+              className={`w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors ${UI2_SEARCH}`}
             />
             {query && (
               <button

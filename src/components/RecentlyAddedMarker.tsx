@@ -3,7 +3,7 @@
 export function RecentlyAddedSectionLabel() {
   return (
     <li className="list-none px-3 pt-2 pb-1 select-none">
-      <span className="text-[10px] font-semibold uppercase tracking-wider text-text-muted/60 flex items-center gap-1.5">
+      <span className="text-[10px] font-semibold uppercase tracking-wider text-text-muted/60 flex items-center gap-1.5 ui2:text-[11px] ui2:font-medium ui2:normal-case ui2:tracking-normal ui2:text-text-subtle">
         <span className="w-1.5 h-1.5 rounded-full bg-success shrink-0" />
         Recently added
       </span>
@@ -16,7 +16,7 @@ export function RecentlyAddedSectionLabel() {
 export function RecentlyAddedDivider() {
   return (
     <li className="list-none px-3 mt-1 mb-0.5" aria-hidden>
-      <div className="border-t border-border-strong/20" />
+      <div className="border-t border-border-strong/20 ui2:border-line" />
     </li>
   );
 }

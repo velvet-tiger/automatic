@@ -117,7 +117,7 @@ export function SnowButton() {
   return (
     <button
       onClick={requestSnowfall}
-      className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base transition-colors"
+      className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base hover:bg-bg-sidebar hover:text-text-base transition-colors"
       aria-label="Let it snow"
       title="Let it snow"
     >
