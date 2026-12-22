@@ -683,6 +683,7 @@ pub async fn agent_session_start(
         worktree,
         title,
         external_ref,
+        requested_by: None,
     };
     launch(&app, &sessions, new.record().await?, None, Vec::new()).await?;
     Ok(id)
@@ -703,6 +704,8 @@ pub(crate) struct NewSession {
     pub worktree: Option<(String, Option<String>)>,
     pub title: Option<String>,
     pub external_ref: Option<String>,
+    /// The session whose request it was started for.
+    pub requested_by: Option<String>,
 }
 
 impl NewSession {
@@ -721,6 +724,7 @@ impl NewSession {
         record.plan = self.plan;
         record.title = self.title;
         record.external_ref = self.external_ref;
+        record.requested_by = self.requested_by;
         match self.worktree {
             Some((branch, start_branch)) => {
                 record.worktree_branch = Some(branch);

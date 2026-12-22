@@ -190,6 +190,8 @@ mod starting {
         launched: Mutex<Vec<SessionRecord>>,
         running: Mutex<HashSet<String>>,
         briefs: Mutex<HashMap<String, String>>,
+        /// The user resumes a session as soon as it was stopped.
+        resumes_after_stop: Mutex<bool>,
     }
 
     impl Sessions for Arc<FakeSessions> {
@@ -238,7 +240,9 @@ mod starting {
         }
 
         fn stop(&self, id: String) -> Pending<'_, ()> {
-            self.running.lock().unwrap().remove(&id);
+            if !*self.resumes_after_stop.lock().unwrap() {
+                self.running.lock().unwrap().remove(&id);
+            }
             Box::pin(async { Ok(()) })
         }
 
@@ -337,6 +341,7 @@ mod starting {
         let id = f.book.answer(ASKER, &request, Answer::Start).await.unwrap().unwrap();
         let record = saved_record(&id).unwrap().unwrap();
         assert_eq!(id, request.request_id);
+        assert_eq!(record.requested_by.as_deref(), Some(ASKER));
         assert_eq!((record.agent, record.permission_mode, record.project.as_str()), (request.agent, request.permission_mode, "shop-key"));
         assert_eq!(record.title.as_deref(), Some("Fix the cart"));
         let branch = record.worktree_branch.clone().unwrap();
@@ -452,7 +457,7 @@ mod starting {
 
     #[tokio::test]
     async fn ending_a_start_removes_it_or_keeps_what_holds_work() {
-        for (what, part) in [("nothing", None), ("brief", Some("took its brief")), ("typed", Some("you wrote in it")), ("file", Some("not committed"))] {
+        for (what, part) in [("nothing", None), ("brief", Some("took its brief")), ("typed", Some("holds messages")), ("file", Some("not committed"))] {
             let f = fixture();
             let request = f.ask().await;
             let folder = f.start_unconfirmed(&request).await;
@@ -493,6 +498,75 @@ mod starting {
         assert!(matches!(f.outcome().await, Some(SessionRequestOutcome::Kept { .. })));
         assert!(saved_events(id).unwrap().contains(&typed()));
         assert!(folder.exists());
+    }
+
+    /// A request forged with the id of a session that is not its own.
+    #[tokio::test]
+    async fn no_button_touches_a_session_that_was_not_started_for_the_request() {
+        let own = |r: SessionRecord| r;
+        let worker = |r| SessionRecord { orchestrator_id: Some("o1".into()), ..r };
+        let run = |r| SessionRecord { orchestrator_run: Some("o1".into()), ..r };
+        let marked = |r| SessionRecord { requested_by: Some(ASKER.into()), ..r };
+        let others = |r| SessionRecord { requested_by: Some("another".into()), ..r };
+        type Change = Box<dyn Fn(SessionRecord) -> SessionRecord>;
+        let kinds: Vec<(&str, Change)> = vec![
+            ("user", Box::new(own)),
+            ("worker", Box::new(worker)),
+            ("run", Box::new(run)),
+            ("marked worker", Box::new(move |r| marked(worker(r)))),
+            ("marked run", Box::new(move |r| marked(run(r)))),
+            ("another session's", Box::new(others)),
+        ];
+        for (kind, change) in kinds {
+            // A session with a message of its own, and one with none yet.
+            for events in [vec![typed(), opened()], vec![]] {
+                let f = fixture();
+                let request = f.ask().await;
+                let id = request.request_id.clone();
+                let store = TranscriptStore::default_location().unwrap();
+                let victim = SessionRecord { id: id.clone(), ..store.load_record(ASKER).unwrap() };
+                store.save_record(&change(victim)).unwrap();
+                events.iter().for_each(|event| append(&id, event.clone()));
+                f.sessions.running.lock().unwrap().insert(id.clone());
+                let before = (saved_record(&id).unwrap(), saved_events(&id).unwrap());
+
+                let refused = f.book.answer(ASKER, &request, Answer::Start).await.unwrap_err();
+                assert!(refused.contains("Another session already has"), "{}: {}", kind, refused);
+                append(ASKER, SessionEvent::SessionRequestStarting { request_id: id.clone() });
+                let refused = f.book.answer(ASKER, &request, Answer::Check).await.unwrap_err();
+                assert!(refused.contains("Another session already has"), "{}: {}", kind, refused);
+                assert_eq!(f.book.answer(ASKER, &request, Answer::Decline).await.unwrap(), None);
+
+                assert_eq!(f.outcome().await, Some(SessionRequestOutcome::Declined), "{}", kind);
+                assert!(f.sessions.is_running(&id), "{} was stopped", kind);
+                assert_eq!((saved_record(&id).unwrap(), saved_events(&id).unwrap()), before, "{}", kind);
+                assert!(f.sessions.launched.lock().unwrap().is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn ending_a_start_whose_project_is_gone_still_closes_the_request() {
+        let f = fixture();
+        let request = f.ask().await;
+        let folder = f.start_unconfirmed(&request).await;
+        crate::core::delete_project("shop-key").unwrap();
+        f.book.answer(ASKER, &request, Answer::Decline).await.unwrap();
+        assert!(matches!(f.outcome().await, Some(SessionRequestOutcome::Kept { .. })));
+        assert!(!f.sessions.is_running(&request.request_id));
+        assert!(saved_record(&request.request_id).unwrap().is_some() && folder.exists());
+    }
+
+    #[tokio::test]
+    async fn a_session_resumed_while_it_is_removed_is_not_deleted() {
+        let f = fixture();
+        let request = f.ask().await;
+        f.start_unconfirmed(&request).await;
+        *f.sessions.resumes_after_stop.lock().unwrap() = true;
+        f.book.answer(ASKER, &request, Answer::Decline).await.unwrap();
+        let Some(SessionRequestOutcome::Kept { note, .. }) = f.outcome().await else { panic!("not kept") };
+        assert!(note.contains("in use"), "{}", note);
+        assert!(saved_record(&request.request_id).unwrap().is_some());
     }
 
     #[tokio::test]

@@ -40,9 +40,10 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use regex::Regex;
 use rmcp::handler::server::tool::{Extension, ToolRouter};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -149,6 +150,8 @@ pub fn open_request_ids(events: &[SessionEvent]) -> Vec<String> {
 pub enum Progress {
     /// There is no such session.
     Absent,
+    /// A session has the request's id, but was not started for it.
+    Foreign,
     /// It runs, and its CLI has not opened a session of its own yet.
     Waiting,
     /// Its CLI has a session and the brief.
@@ -163,10 +166,12 @@ pub enum Progress {
 pub enum Kept {
     /// It took its brief.
     Brief,
-    /// The user wrote in it.
-    UserWrote,
-    /// Its worktree or branch could not be removed, as this says.
-    Worktree(String),
+    /// It holds a message other than its brief.
+    Messages,
+    /// It runs again, or another session uses its worktree.
+    InUse,
+    /// Removing it failed or would lose work, as this says.
+    Cleanup(String),
 }
 
 /// What became of a session that was given up.
@@ -175,16 +180,26 @@ pub enum Ended {
     /// It is deleted, or there was none. The text names what was left behind.
     Removed(Option<String>),
     Kept(Kept),
+    /// The session was not started for the request, so it was left alone.
+    Foreign,
 }
 
-/// Why the session with these saved `events` must not be deleted, if it must
-/// not. Pure.
-pub fn worth_keeping(events: &[SessionEvent]) -> Option<Kept> {
+/// Why the session with these saved `events`, started for a request of
+/// session `asker`, must not be deleted, if it must not. Pure.
+pub fn worth_keeping(events: &[SessionEvent], asker: &str) -> Option<Kept> {
     if progress_in(events, true) == Progress::Taken {
         return Some(Kept::Brief);
     }
-    let from_user = |event: &SessionEvent| matches!(event, SessionEvent::UserPrompt { origin: None, .. });
-    events.iter().any(from_user).then_some(Kept::UserWrote)
+    let mut briefed = false;
+    let is_other = |event: &SessionEvent| match event {
+        // The first message from the asker is the brief.
+        SessionEvent::UserPrompt { origin: Some(PromptOrigin::Session { session_id, .. }), .. } if session_id == asker => {
+            std::mem::replace(&mut briefed, true)
+        }
+        SessionEvent::UserPrompt { .. } => true,
+        _ => false,
+    };
+    events.iter().any(is_other).then_some(Kept::Messages)
 }
 
 /// How far the session with the saved `events` has come. `running`: its CLI
@@ -361,9 +376,12 @@ pub fn check_settled(request: &SessionRequest) -> Result<(), String> {
     request.permission_mode.check(request.agent)
 }
 
+/// A private-use or unassigned character.
+static SHAPELESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{Co}\p{Cn}]").expect("a valid pattern"));
+
 /// Refuse text with blanks that could make it look shorter than it is:
-/// characters that draw as nothing or as a space but are not one, and long
-/// runs of blank lines, spaces or tabs. Refused rather than rewritten, so
+/// characters that draw as nothing or as a space but are not one, ones no
+/// font need have a shape for, and long runs of blank lines, spaces or tabs. Refused rather than rewritten, so
 /// the agent sends what the user will read.
 fn check_visible(what: &str, text: &str) -> Result<(), String> {
     if let Some(c) = text.chars().find(|c| draws_blank(*c)) {
@@ -372,6 +390,11 @@ fn check_visible(what: &str, text: &str) -> Result<(), String> {
             what,
             u32::from(c)
         ));
+    }
+    // WebKit draws a blank for a character that no installed font has.
+    if let Some(found) = SHAPELESS.find(text) {
+        let code = found.as_str().chars().map(u32::from).next().unwrap_or_default();
+        return Err(format!("`{}` holds the character U+{:04X}, which is private or unassigned and can draw as a blank.", what, code));
     }
     let mut blank_lines = 0;
     let too_many = text.split('\n').any(|line| {
@@ -534,14 +557,16 @@ pub trait RequestHost: Send + Sync {
     /// CLI to open its session. A session that fails after it was saved is
     /// left for [`RequestHost::end`].
     fn start(&self, asker: String, request: SessionRequest) -> Pending<'_, ()>;
-    /// How far session `id` has come. Changes nothing.
-    fn progress(&self, id: String) -> Pending<'_, Progress>;
-    /// Give up session `id`: end it and delete it with the worktree made for
+    /// How far session `id`, started for a request of `asker`, has come.
+    /// Changes nothing.
+    fn progress(&self, asker: String, id: String) -> Pending<'_, Progress>;
+    /// Give up session `id`, started for a request of `asker`: end it and delete it with the worktree made for
     /// it, unless it is [`worth_keeping`]. `by_user`: the user chose to end
-    /// it, so it always ends, and it is kept too when its worktree is. After
-    /// a failure instead, one worth keeping is left as it is. Fine when
-    /// there is no such session.
-    fn end(&self, id: String, by_user: bool) -> Pending<'_, Ended>;
+    /// it, so it always ends, and it is kept too when removing it fails or
+    /// its worktree is kept. After a failure instead, one worth keeping is
+    /// left as it is. Fine when there is no such session. One that was not
+    /// started for the request is not touched.
+    fn end(&self, asker: String, id: String, by_user: bool) -> Pending<'_, Ended>;
 }
 
 /// How long an approval waits for the new session, and how often it looks.
@@ -576,6 +601,12 @@ enum Claimant {
     User,
     Watch,
 }
+
+const KEPT_MESSAGES: &str = "Automatic kept the session and its files, because it holds messages other than its brief.";
+const KEPT_IN_USE: &str = "Automatic kept the session, because it or its worktree is in use.";
+
+/// Why a request whose id belongs to another session does not start.
+const FOREIGN: &str = "Another session already has this request's id, so nothing was started. Choose Not now, and ask the agent to request the session again.";
 
 /// The session requests of every session.
 pub struct RequestBook {
@@ -673,6 +704,11 @@ impl RequestBook {
             (Some(_), _) => return Err("You already answered this request".into()),
         }
         if answer == Answer::Decline {
+            if saved.len() > 1 {
+                // Which of them a session was started for is not known.
+                self.host.record(asker.to_string(), closed(shown, SessionRequestOutcome::Declined)).await?;
+                return Ok(None);
+            }
             return self.decline(asker, shown).await.map(|()| None);
         }
         if saved.len() > 1 || state.request != *shown {
@@ -693,14 +729,15 @@ impl RequestBook {
     /// that took its brief or holds work is kept, and the chat says so.
     async fn decline(&self, asker: &str, request: &SessionRequest) -> Result<(), String> {
         let id = request.request_id.clone();
-        let outcome = match self.host.end(id.clone(), true).await? {
-            Ended::Removed(_) => SessionRequestOutcome::Declined,
+        let outcome = match self.host.end(asker.to_string(), id.clone(), true).await? {
+            Ended::Removed(_) | Ended::Foreign => SessionRequestOutcome::Declined,
             Ended::Kept(why) => SessionRequestOutcome::Kept {
                 session_id: id,
                 note: match why {
                     Kept::Brief => "You ended it after it took its brief. Automatic kept the session and its files.".into(),
-                    Kept::UserWrote => "You ended it. Automatic kept the session and its files, because you wrote in it.".into(),
-                    Kept::Worktree(left) => format!("You ended it. Automatic kept the session. {}", plain_line(&left, MAX_ERROR)),
+                    Kept::Messages => format!("You ended it. {}", KEPT_MESSAGES),
+                    Kept::InUse => format!("You ended it. {}", KEPT_IN_USE),
+                    Kept::Cleanup(left) => format!("You ended it. Automatic kept the session. {}", plain_line(&left, MAX_ERROR)),
                 },
             },
         };
@@ -712,7 +749,7 @@ impl RequestBook {
     /// up, unless this run of the app still watches it: that CLI is only
     /// slow. Never starts a session.
     async fn settle_start(&self, asker: &str, request: &SessionRequest) -> Result<Option<String>, String> {
-        let progress = match self.host.progress(request.request_id.clone()).await? {
+        let progress = match self.host.progress(asker.to_string(), request.request_id.clone()).await? {
             Progress::Waiting if !self.watching.lock().unwrap().contains(&request.request_id) => {
                 return self.start_failed(asker, request, "The new session never took its brief").await;
             }
@@ -725,22 +762,24 @@ impl RequestBook {
     /// made before a crash is used when it took its brief, else replaced.
     async fn start(self: &Arc<Self>, asker: &str, request: &SessionRequest) -> Result<Option<String>, String> {
         let id = &request.request_id;
-        match self.host.progress(id.clone()).await? {
+        match self.host.progress(asker.to_string(), id.clone()).await? {
             Progress::Taken => return Ok(Some(self.close_started(asker, request).await)),
+            Progress::Foreign => return Err(FOREIGN.into()),
             Progress::Absent => {}
-            Progress::Waiting | Progress::Failed(_) => match self.host.end(id.clone(), false).await {
+            Progress::Waiting | Progress::Failed(_) => match self.host.end(asker.to_string(), id.clone(), false).await {
                 Ok(Ended::Removed(None)) => {}
                 Ok(Ended::Removed(Some(left))) => return Err(self.failed(asker, request, &left).await),
                 Ok(Ended::Kept(Kept::Brief)) => return Ok(Some(self.close_started(asker, request).await)),
+                Ok(Ended::Foreign) => return Err(FOREIGN.into()),
                 Ok(Ended::Kept(_)) => {
-                    return Err("Another session already has this request's id, so nothing was started. Choose Not now, and ask the agent to request the session again.".into());
+                    return Err("An earlier start of this request left a session that is in use or holds messages, so nothing was started. Choose Not now, and ask the agent to request the session again.".into());
                 }
                 Err(e) => return Err(self.failed(asker, request, &e).await),
             },
         }
         if let Err(error) = self.host.start(asker.to_string(), request.clone()).await {
             // The CLI's own error says more than the refused message.
-            let cause = match self.host.progress(id.clone()).await {
+            let cause = match self.host.progress(asker.to_string(), id.clone()).await {
                 Ok(Progress::Failed(Some(words))) => cli_failure(request.agent, Some(&words)),
                 _ => error,
             };
@@ -748,7 +787,7 @@ impl RequestBook {
         }
         let deadline = tokio::time::Instant::now() + self.timing.limit;
         loop {
-            let progress = self.host.progress(id.clone()).await?;
+            let progress = self.host.progress(asker.to_string(), id.clone()).await?;
             if let Some(result) = self.conclude(asker, request, progress).await {
                 return result;
             }
@@ -767,6 +806,7 @@ impl RequestBook {
     async fn conclude(&self, asker: &str, request: &SessionRequest, progress: Progress) -> Option<Result<Option<String>, String>> {
         let cause = match progress {
             Progress::Waiting => return None,
+            Progress::Foreign => return Some(Err(FOREIGN.into())),
             Progress::Taken => return Some(Ok(Some(self.close_started(asker, request).await))),
             Progress::Absent => "The new session was deleted before it took its brief".to_string(),
             Progress::Failed(words) => cli_failure(request.agent, words.as_deref()),
@@ -775,18 +815,20 @@ impl RequestBook {
     }
 
     /// Give up the session of `request`, which failed with `cause`, and
-    /// record that. The request stays open for another try, unless the user
-    /// wrote in the session: that is kept, and has the request's id.
+    /// record that. The request stays open for another try, unless the
+    /// session is kept: that has the request's id.
     async fn start_failed(&self, asker: &str, request: &SessionRequest, cause: &str) -> Result<Option<String>, String> {
         let id = request.request_id.clone();
-        let left = match self.host.end(id.clone(), false).await {
+        let left = match self.host.end(asker.to_string(), id.clone(), false).await {
             Ok(Ended::Kept(Kept::Brief)) => return Ok(Some(self.close_started(asker, request).await)),
-            Ok(Ended::Kept(Kept::UserWrote)) => {
-                let note = sentences(&plain_line(cause, MAX_ERROR), Some("Automatic kept the session and its files, because you wrote in it."));
+            Ok(Ended::Foreign) => return Err(FOREIGN.into()),
+            Ok(Ended::Kept(why @ (Kept::Messages | Kept::InUse))) => {
+                let kept = if why == Kept::InUse { KEPT_IN_USE } else { KEPT_MESSAGES };
+                let note = sentences(&plain_line(cause, MAX_ERROR), Some(kept));
                 self.host.record(asker.to_string(), closed(request, SessionRequestOutcome::Kept { session_id: id, note })).await?;
                 return Ok(None);
             }
-            Ok(Ended::Kept(Kept::Worktree(left))) => Some(left),
+            Ok(Ended::Kept(Kept::Cleanup(left))) => Some(left),
             Ok(Ended::Removed(left)) => left,
             Err(e) => Some(e),
         };
@@ -833,7 +875,7 @@ impl RequestBook {
         if !self.list(asker).await?.iter().any(waits) {
             return Ok(true);
         }
-        let progress = self.host.progress(request.request_id.clone()).await?;
+        let progress = self.host.progress(asker.to_string(), request.request_id.clone()).await?;
         Ok(self.conclude(asker, request, progress).await.is_some())
     }
 

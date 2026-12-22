@@ -82,14 +82,14 @@ impl RequestHost for FakeHost {
         })
     }
 
-    fn progress(&self, id: String) -> Pending<'_, Progress> {
+    fn progress(&self, _asker: String, id: String) -> Pending<'_, Progress> {
         Box::pin(async move {
             tokio::task::yield_now().await;
             Ok(self.sessions.lock().unwrap().get(&id).cloned().unwrap_or(Progress::Absent))
         })
     }
 
-    fn end(&self, id: String, by_user: bool) -> Pending<'_, Ended> {
+    fn end(&self, _asker: String, id: String, by_user: bool) -> Pending<'_, Ended> {
         Box::pin(async move {
             // Lets a click arrive while the watch is at work.
             let takes = *self.end_takes.lock().unwrap();
@@ -182,6 +182,13 @@ fn hidden_text_and_bad_values_are_refused() {
     for hidden in [0x034F, 0x115F, 0x17B4, 0x180F, 0x2065, 0x206A, 0xFE0F, 0xFFA0, 0xFFF0, 0xFFFC, 0x16FE4, 0x1D159, 0xE0002, 0xE0080, 0xE01F0, 0xE0FFF] {
         let c = char::from_u32(hidden).unwrap();
         refused(StartSessionParams { prompt: format!("a{}b", c), ..params("T") });
+        refused(StartSessionParams { title: format!("a{}b", c), ..params("T") });
+    }
+    // Private use and unassigned: no font need have a shape for them.
+    for shapeless in [0xE000, 0x0378, 0x0530, 0xF0000, 0x10FFFD, 0xFFFE] {
+        let c = char::from_u32(shapeless).unwrap();
+        let err = refused(StartSessionParams { prompt: format!("a{}b", c), ..params("T") });
+        assert!(err.contains("private or unassigned"), "U+{:04X}: {}", shapeless, err);
         refused(StartSessionParams { title: format!("a{}b", c), ..params("T") });
     }
     // Ordinary text in other scripts, and plain emoji.
@@ -373,9 +380,12 @@ async fn only_the_request_that_was_shown_starts() {
     assert!(book.answer(ASKER, &shown, Answer::Start).await.is_err());
     assert!(book.answer(ASKER, &twin, Answer::Start).await.is_err());
     assert!(host.started.lock().unwrap().is_empty());
-    // It can still be declined, which closes both.
+    // It can still be declined, which closes both and touches no session.
+    host.sessions.lock().unwrap().insert(shown.request_id.clone(), Progress::Taken);
     book.answer(ASKER, &shown, Answer::Decline).await.unwrap();
     assert!(open_request_ids(&host.events.lock().unwrap()[ASKER]).is_empty());
+    assert!(host.sessions.lock().unwrap().contains_key(&shown.request_id));
+    assert_eq!(outcome(&book).await, Some(SessionRequestOutcome::Declined));
 }
 
 #[tokio::test]
@@ -467,8 +477,8 @@ async fn ending_a_start_closes_the_request_in_one_press_and_says_what_was_kept()
     for (keeps, note) in [
         (None, None),
         (Some(Kept::Brief), Some("took its brief")),
-        (Some(Kept::UserWrote), Some("you wrote in it")),
-        (Some(Kept::Worktree("The new worktree /w was kept.".into())), Some("/w")),
+        (Some(Kept::Messages), Some("holds messages")),
+        (Some(Kept::Cleanup("The new worktree /w was kept.".into())), Some("/w")),
     ] {
         let (host, book) = book();
         let request = book.ask(ASKER, params("Fix the cart")).await.unwrap();
@@ -562,10 +572,10 @@ async fn a_failed_start_the_user_wrote_in_is_kept_and_closes_with_the_reason() {
     let (host, book) = book();
     let request = book.ask(ASKER, params("Fix the cart")).await.unwrap();
     *host.after_start.lock().unwrap() = Some(Progress::Failed(Some("Not signed in".into())));
-    *host.keeps.lock().unwrap() = Some(Kept::UserWrote);
+    *host.keeps.lock().unwrap() = Some(Kept::Messages);
     assert_eq!(book.answer(ASKER, &request, Answer::Start).await.unwrap(), None);
     let Some(SessionRequestOutcome::Kept { note, .. }) = outcome(&book).await else { panic!("not kept") };
-    assert_eq!(note, "Claude Code reported: \"Not signed in\". Automatic kept the session and its files, because you wrote in it.");
+    assert_eq!(note, "Claude Code reported: \"Not signed in\". Automatic kept the session and its files, because it holds messages other than its brief.");
     assert!(host.sessions.lock().unwrap().contains_key(&request.request_id));
     assert!(states_text(&book.list(ASKER).await.unwrap()).contains("kept for the user"));
 }
@@ -600,11 +610,18 @@ fn a_session_with_its_brief_or_a_users_message_is_worth_keeping() {
     let prompt = |origin| SessionEvent::UserPrompt { text: "x".into(), attachments: vec![], origin };
     let brief = || prompt(Some(PromptOrigin::Session { session_id: "s0".into(), title: None }));
     let opened = || SessionEvent::Started { agent_session_id: "a".into(), model: None };
-    assert_eq!(worth_keeping(&[opened(), brief()]), Some(Kept::Brief));
-    assert_eq!(worth_keeping(&[brief(), prompt(None)]), Some(Kept::UserWrote));
-    assert_eq!(worth_keeping(&[prompt(None)]), Some(Kept::UserWrote));
-    assert_eq!(worth_keeping(&[brief()]), None);
-    assert_eq!(worth_keeping(&[opened()]), None);
+    assert_eq!(worth_keeping(&[opened(), brief()], "s0"), Some(Kept::Brief));
+    assert_eq!(worth_keeping(&[brief(), prompt(None)], "s0"), Some(Kept::Messages));
+    assert_eq!(worth_keeping(&[prompt(None)], "s0"), Some(Kept::Messages));
+    // Only the first message from the session that asked is the brief.
+    let from = |id: &str| prompt(Some(PromptOrigin::Session { session_id: id.into(), title: None }));
+    let engine = prompt(Some(PromptOrigin::Engine { message: None }));
+    for other in [brief(), from("s1"), engine] {
+        assert_eq!(worth_keeping(&[brief(), other], "s0"), Some(Kept::Messages));
+    }
+    assert_eq!(worth_keeping(&[from("s1")], "s0"), Some(Kept::Messages));
+    assert_eq!(worth_keeping(&[brief()], "s0"), None);
+    assert_eq!(worth_keeping(&[opened()], "s0"), None);
 }
 
 #[test]

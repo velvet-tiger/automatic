@@ -60,6 +60,8 @@ describe("SessionRequestCard", () => {
     }
     expect(screen.getByText(/Fix the flaky cart test/)).toHaveTextContent("Fix the flaky cart test. Run npm test.");
     expect(screen.getByText("The agent says:").parentElement).toHaveTextContent("It is unrelated to this work");
+    // Menlo draws a box for a character no font has, where others draw nothing.
+    expect(screen.getByText(/Fix the flaky cart test/).style.fontFamily).toMatch(/^Menlo/);
     expect(screen.queryByText(/was not checked/)).not.toBeInTheDocument();
     expect(screen.queryByText(/out of view/)).not.toBeInTheDocument();
   });

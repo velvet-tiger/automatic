@@ -22,7 +22,7 @@ use crate::agent_sessions::session_requests::{
 use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::TrustStore;
 use crate::agent_sessions::{attachments, setup, AgentKind};
-use crate::sync::UntrackedFiles;
+use crate::sync::{UntrackedFiles, WorktreeRemoval};
 
 /// How long a running session gets to record a session request event.
 const RECORD_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -198,17 +198,18 @@ impl<S: Sessions> RequestHost for SessionHost<S> {
         Box::pin(async move { self.start_requested(asker, request).await })
     }
 
-    fn progress(&self, id: String) -> Pending<'_, Progress> {
+    fn progress(&self, asker: String, id: String) -> Pending<'_, Progress> {
         // Read before the events, so a session that ends in between shows
         // as one that still waits, and the next look sees its end.
         let running = self.sessions.is_running(&id);
         Box::pin(async move {
             let looked = id.clone();
             let progress = blocking(move || {
-                if saved_record(&looked)?.is_none() {
-                    return Ok(Progress::Absent);
+                match saved_record(&looked)? {
+                    None => Ok(Progress::Absent),
+                    Some(record) if !started_for(&record, &asker) => Ok(Progress::Foreign),
+                    Some(_) => Ok(progress_in(&saved_events(&looked)?, running)),
                 }
-                Ok(progress_in(&saved_events(&looked)?, running))
             })
             .await?;
             if progress == Progress::Taken {
@@ -218,8 +219,8 @@ impl<S: Sessions> RequestHost for SessionHost<S> {
         })
     }
 
-    fn end(&self, id: String, by_user: bool) -> Pending<'_, Ended> {
-        Box::pin(async move { self.end_session(id, by_user).await })
+    fn end(&self, asker: String, id: String, by_user: bool) -> Pending<'_, Ended> {
+        Box::pin(async move { self.end_session(asker, id, by_user).await })
     }
 }
 
@@ -232,6 +233,7 @@ impl<S: Sessions> SessionHost<S> {
     /// fails before its record is saved, its worktree is removed here.
     async fn start_requested(&self, asker: String, request: SessionRequest) -> Result<(), String> {
         let approved = request.clone();
+        let requested_by = Some(asker.clone());
         let (origin, folder, made) = blocking(move || {
             let record = TranscriptStore::default_location()?.load_record(&asker)?;
             let (folder, made) = requested_folder(&record, &approved)?;
@@ -250,6 +252,7 @@ impl<S: Sessions> SessionHost<S> {
             worktree: made.as_ref().map(|(branch, made)| (branch.clone(), made.start_branch.clone())),
             title: Some(request.title.clone()),
             external_ref: None,
+            requested_by,
         };
         let launched = match new.record().await {
             Ok(record) => self.sessions.launch(record).await,
@@ -287,45 +290,91 @@ impl<S: Sessions> SessionHost<S> {
     }
 
     /// [`RequestHost::end`].
-    async fn end_session(&self, id: String, by_user: bool) -> Result<Ended, String> {
-        let look = |id: String| {
-            blocking(move || match saved_record(&id)? {
-                Some(record) => Ok(Some((record, worth_keeping(&saved_events(&id)?)))),
-                None => Ok(None),
-            })
-        };
-        match look(id.clone()).await? {
-            None => return Ok(Ended::Removed(None)),
-            Some((_, Some(why))) if !by_user => return Ok(Ended::Kept(why)),
-            Some(_) => {}
+    async fn end_session(&self, asker: String, id: String, by_user: bool) -> Result<Ended, String> {
+        match look(&asker, &id).await? {
+            Found::Absent => return Ok(Ended::Removed(None)),
+            Found::Foreign => return Ok(Ended::Foreign),
+            Found::Own(_, Some(why)) if !by_user => return Ok(Ended::Kept(why)),
+            Found::Own(..) => {}
         }
         self.sessions.stop(id.clone()).await?;
+        match self.remove_ended(&asker, id, by_user).await {
+            // The session has ended, so the request must still close.
+            Err(e) if by_user => Ok(Ended::Kept(Kept::Cleanup(e))),
+            ended => ended,
+        }
+    }
+
+    /// Delete session `id`, which was stopped, with its worktree, unless
+    /// there is a reason to keep it.
+    async fn remove_ended(&self, asker: &str, id: String, by_user: bool) -> Result<Ended, String> {
         // It could take its brief, or a message, until it ended.
-        let record = match look(id.clone()).await? {
-            None => return Ok(Ended::Removed(None)),
-            Some((_, Some(why))) => return Ok(Ended::Kept(why)),
-            Some((record, None)) => record,
+        let record = match look(asker, &id).await? {
+            Found::Absent => return Ok(Ended::Removed(None)),
+            Found::Foreign => return Ok(Ended::Foreign),
+            Found::Own(_, Some(why)) => return Ok(Ended::Kept(why)),
+            Found::Own(record, None) => record,
         };
         let registry = self.sessions.registry();
         let untracked = self.untracked.lock().unwrap().remove(&id);
-        let ended = blocking(move || {
-            let left = match &record.worktree_branch {
-                // Removes only a worktree without changes, and only a branch with nothing new on it.
-                Some(branch) => sessions_cmd::remove_worktree_of(&record, branch, untracked.as_ref(), &registry)?
-                    .left_behind(Path::new(&record.folder), branch),
-                None => None,
-            };
-            if let Some(left) = left.clone().filter(|_| by_user) {
-                return Ok(Ended::Kept(Kept::Worktree(left)));
-            }
+        let left = blocking(move || {
+            let Some(branch) = &record.worktree_branch else { return Ok(None) };
+            // Removes only a worktree without changes, and only a branch with nothing new on it.
+            let removal = sessions_cmd::remove_worktree_of(&record, branch, untracked.as_ref(), &registry)?;
+            let in_use = removal.worktree == WorktreeRemoval::KeptInUse;
+            Ok(removal.left_behind(Path::new(&record.folder), branch).map(|left| (left, in_use)))
+        })
+        .await?;
+        let left = match left {
+            Some((_, true)) => return Ok(Ended::Kept(Kept::InUse)),
+            Some((left, false)) if by_user => return Ok(Ended::Kept(Kept::Cleanup(left))),
+            left => left.map(|(left, _)| left),
+        };
+        // The user can resume it while git works. A message needs it to run,
+        // so whether it runs is asked last.
+        match look(asker, &id).await? {
+            Found::Absent => return Ok(Ended::Removed(left)),
+            Found::Foreign => return Ok(Ended::Foreign),
+            Found::Own(_, Some(why)) => return Ok(Ended::Kept(why)),
+            Found::Own(_, None) => {}
+        }
+        if self.sessions.is_running(&id) {
+            return Ok(Ended::Kept(Kept::InUse));
+        }
+        blocking(move || {
             attachments::remove_session(&attachments::default_root()?, &id)?;
-            TranscriptStore::default_location()?.delete(&id)?;
-            Ok(Ended::Removed(left))
+            TranscriptStore::default_location()?.delete(&id)
         })
         .await?;
         self.sessions.removed();
-        Ok(ended)
+        Ok(Ended::Removed(left))
     }
+}
+
+/// A saved session, seen from a request with its id.
+enum Found {
+    Absent,
+    /// It was not started for the request.
+    Foreign,
+    /// It was, and why it must not be deleted, if it must not.
+    Own(Box<SessionRecord>, Option<Kept>),
+}
+
+/// The session `id` that a request of session `asker` names.
+async fn look(asker: &str, id: &str) -> Result<Found, String> {
+    let (asker, id) = (asker.to_string(), id.to_string());
+    blocking(move || match saved_record(&id)? {
+        None => Ok(Found::Absent),
+        Some(record) if !started_for(&record, &asker) => Ok(Found::Foreign),
+        Some(record) => Ok(Found::Own(Box::new(record), worth_keeping(&saved_events(&id)?, &asker))),
+    })
+    .await
+}
+
+/// Whether `record` is a session started for a request of session `asker`,
+/// and so may be ended or deleted with that request.
+fn started_for(record: &SessionRecord, asker: &str) -> bool {
+    record.requested_by.as_deref() == Some(asker) && record.orchestrator_id.is_none() && record.orchestrator_run.is_none()
 }
 
 /// The saved record of session `id`, or `None` when there is none.

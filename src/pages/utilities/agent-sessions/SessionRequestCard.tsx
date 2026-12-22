@@ -15,6 +15,10 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
   );
 }
 
+/** Menlo first, because it draws a box for a character that no font has. The
+ * other monospace fonts leave a blank, which could hide text. */
+const BRIEF_FONT = "Menlo, var(--font-mono)";
+
 /**
  * The new session's first message. A long one starts folded, and then says
  * that part of it is out of view, so it never looks shorter than it is.
@@ -41,6 +45,7 @@ function Brief({ text }: { text: string }) {
       <p className="text-text-muted">First message, written by the agent</p>
       <pre
         ref={box}
+        style={{ fontFamily: BRIEF_FONT }}
         className={`font-mono text-[11px] text-text-base whitespace-pre-wrap break-words rounded-md bg-bg-base px-3 py-2 ${
           open ? "" : "max-h-64 overflow-y-auto custom-scrollbar"
         }`}

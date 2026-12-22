@@ -49,12 +49,12 @@
 //! which blanks every git filter and turns off the other settings that run a
 //! program. See `core::git_guard`.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -327,8 +327,17 @@ pub fn create_session_worktree(
     copy_session_worktree_config(project, checked_out)
 }
 
-/// Held while [`check_out_session_worktree`] adds a worktree.
-static ADDING: Mutex<()> = Mutex::new(());
+/// The worktree folders [`check_out_session_worktree`] is adding, each with
+/// the lock held meanwhile. A checkout can run slow hooks, so calls wait
+/// only for one that makes the same folder.
+static ADDING: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
+
+/// The lock for adding the worktree `folder`. Drops the ones no call uses.
+fn adding_lock(folder: &Path) -> Arc<Mutex<()>> {
+    let mut adding = ADDING.lock().unwrap_or_else(PoisonError::into_inner);
+    adding.retain(|_, lock| Arc::strong_count(lock) > 1);
+    Arc::clone(adding.entry(folder.to_path_buf()).or_default())
+}
 
 /// The first step of [`create_session_worktree`]: its checks, then `git
 /// worktree add`, with no agent config copied yet. Placement and refusals
@@ -360,14 +369,30 @@ pub fn check_out_session_worktree(
     let (start, start_branch) = session_start_point(&git, project)?;
     let mut warnings = Vec::new();
     hide_session_worktrees(&root, &main, &mut warnings);
-    // Held so that a second call for the same branch cannot take the first
+    // Held so that a second call for the same folder cannot take the first
     // one's worktree for its own and remove it below.
-    let adding = ADDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let was_free = fs::symlink_metadata(&folder).is_err() && !has_local_branch(&git, &branch)?;
+    let lock = adding_lock(&folder);
+    let adding = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let branch_was_free = !has_local_branch(&git, &branch)?;
+    // git also keeps a record of a worktree whose folder was moved by hand,
+    // and that worktree needs it.
+    let folder_was_free = fs::symlink_metadata(&folder).is_err() && worktree_records(&main, &folder)?.is_empty();
     if let Err(error) = run_worktree_add(&git, &main, &folder, &["-b", &branch], &start) {
         // git keeps the worktree and branch when only a hook failed.
-        if !was_free {
+        if !branch_was_free {
             return Err(error);
+        }
+        if !folder_was_free {
+            let removed = match local_branch_commit(&git, &branch) {
+                Ok(Some(commit)) => delete_session_branch(&git, &branch, &commit),
+                Ok(None) => Ok(true),
+                Err(e) => Err(e),
+            };
+            return Err(match removed {
+                Ok(true) => error,
+                Ok(false) => format!("{}. The new branch {} was kept.", error.trim_end_matches('.'), branch),
+                Err(e) => format!("{}. The new branch {} was kept. {}", error.trim_end_matches('.'), branch, e),
+            });
         }
         let removal = remove_session_worktree(project, &folder, &branch, start_branch.as_deref(), &|| false);
         return Err(match removal.left_behind(&folder, &branch) {
@@ -1723,6 +1748,31 @@ fn delete_session_branch(git: &WorktreeGit, branch: &str, commit: &str) -> Resul
     Ok(true)
 }
 
+/// git's records of the linked worktree `folder` of the main checkout
+/// `main`: those whose `gitdir` names it, whether or not it exists.
+fn worktree_records(main: &Path, folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let common = core::git_common_dir(main)
+        .ok_or_else(|| format!("Cannot find the git folder of {}", main.display()))?;
+    let entries = match fs::read_dir(common.join("worktrees")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Cannot list the worktrees of {}: {}", main.display(), e)),
+    };
+    let mut records = Vec::new();
+    for record in entries {
+        let record = record.map_err(|e| format!("Cannot list the worktrees of {}: {}", main.display(), e))?.path();
+        let is_dir = fs::symlink_metadata(&record).is_ok_and(|meta| meta.file_type().is_dir());
+        let Some(raw) = fs::read_to_string(record.join("gitdir")).ok().filter(|_| is_dir) else {
+            continue;
+        };
+        // Newer git can write the path relative to the record.
+        if lexically_normal(&record.join(raw.trim())).parent() == Some(folder) {
+            records.push(record);
+        }
+    }
+    Ok(records)
+}
+
 /// Remove git's record of the linked worktree `folder` of the main checkout
 /// `main`, after its folder was deleted by hand. Only the record whose
 /// `gitdir` names `folder` goes: other stale records are the user's to
@@ -1730,24 +1780,7 @@ fn delete_session_branch(git: &WorktreeGit, branch: &str, commit: &str) -> Resul
 /// A record holding a submodule repository with commits that are not
 /// pushed is kept: returns false. No record is fine.
 fn forget_missing_worktree(install: &GitInstall, main: &Path, folder: &Path) -> Result<bool, String> {
-    let common = core::git_common_dir(main)
-        .ok_or_else(|| format!("Cannot find the git folder of {}", main.display()))?;
-    let records = match fs::read_dir(common.join("worktrees")) {
-        Ok(records) => records,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
-        Err(e) => return Err(format!("Cannot list the worktrees of {}: {}", main.display(), e)),
-    };
-    for record in records {
-        let record = record.map_err(|e| format!("Cannot list the worktrees of {}: {}", main.display(), e))?.path();
-        let is_dir = fs::symlink_metadata(&record).is_ok_and(|meta| meta.file_type().is_dir());
-        let Some(raw) = fs::read_to_string(record.join("gitdir")).ok().filter(|_| is_dir) else {
-            continue;
-        };
-        // Newer git can write the path relative to the record.
-        let dot_git = lexically_normal(&record.join(raw.trim()));
-        if dot_git.parent() != Some(folder) {
-            continue;
-        }
+    for record in worktree_records(main, folder)? {
         if record.join("locked").exists() {
             return Err(format!(
                 "git keeps a lock on the record of the removed worktree {}, so Automatic left it and the branch alone",
@@ -6223,6 +6256,60 @@ mod tests {
         assert!(folder.join("notes.txt").is_file());
         check_out_session_worktree(&project, None, "session/x").unwrap_err();
         assert!(folder.join("notes.txt").is_file());
+    }
+
+    #[test]
+    fn a_failed_checkout_leaves_the_record_of_a_worktree_moved_by_hand() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-moved");
+        let project = load_project("wt-moved");
+        let folder = PathBuf::from(check_out_session_worktree(&project, None, "fix/cart").unwrap().folder);
+        let moved = f.main.with_file_name("moved-cart");
+        fs::rename(&folder, &moved).unwrap();
+        let works = || Command::new("git").arg("status").current_dir(&moved).output().unwrap().status.success();
+        assert!(works());
+
+        // Another branch with the same folder name.
+        let err = check_out_session_worktree(&project, None, "fix-cart").unwrap_err();
+        assert!(err.contains("already registered"), "{err}");
+        assert!(works(), "git's record of the moved worktree was deleted");
+        let branches = Command::new("git").args(["branch", "--list", "fix*"]).current_dir(&f.main).output().unwrap();
+        let branches = String::from_utf8_lossy(&branches.stdout).into_owned();
+        assert!(branches.contains("fix/cart") && !branches.contains("fix-cart"), "{branches}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_checkout_hook_does_not_hold_up_another_project() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = core::temp_test_home();
+        let slow = fixture("wt-slow-hook");
+        let _other = fixture("wt-other");
+        let gate = tempfile::tempdir().unwrap();
+        let (started, release) = (gate.path().join("started"), gate.path().join("release"));
+        let hook = core::git_common_dir(&slow.main).unwrap().join("hooks/post-checkout");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        // Waits for the test, but never for good.
+        let script = format!(
+            "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done\n",
+            started.display(),
+            release.display()
+        );
+        fs::write(&hook, script).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let home = core::test_home_override().unwrap();
+        let project = load_project("wt-slow-hook");
+        let checkout =
+            std::thread::spawn(move || core::with_test_home(home, || check_out_session_worktree(&project, None, "session/x")));
+        while !started.exists() {
+            assert!(!checkout.is_finished(), "the hook never ran");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        check_out_session_worktree(&load_project("wt-other"), None, "session/x").expect("the other project");
+        assert!(!checkout.is_finished(), "the other project waited for the hook");
+        fs::write(&release, "").unwrap();
+        checkout.join().unwrap().expect("the slow project");
     }
 
     /// A session worktree of project `name` whose library rule `house-style`
