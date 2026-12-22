@@ -39,7 +39,11 @@ export interface OrchestratorPolicy {
   answerQuestion: { allow: boolean };
   /** Send messages to the sessions it started. */
   sendMessage: { allow: boolean };
-  /** Answer the open question of sessions it did not start. Nothing else. */
+  /**
+   * Hear the events of sessions it did not start and was not handed, raise
+   * them with the user, and answer their open question. Nothing else. Off,
+   * it can still list and read them.
+   */
   actOnUserSessions: { allow: boolean };
   /** The mode its sessions start in. Never "allowAll". */
   workerPermissionMode: PermissionMode;

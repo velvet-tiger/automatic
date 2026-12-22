@@ -1121,8 +1121,9 @@ impl Toolbox {
         Ok(())
     }
 
-    /// Log a policy refusal and put it in the user's Needs you list. Returns
-    /// the text the tool gives back.
+    /// Log a policy refusal and put it in the user's Needs you list, unless
+    /// it is one the user is not asked about. Returns the text the tool
+    /// gives back.
     ///
     /// Callers bound a target the model gave before they get here; the
     /// target is still cut to one short line, so no caller can put a long
@@ -1140,9 +1141,12 @@ impl Toolbox {
         // A full slot limit is a wait, not a question: it is logged, but
         // the user is not asked, and an item an older build left is
         // cleared. The router wakes the orchestrator when a slot frees.
+        // A session that is not the orchestrator's is not asked about
+        // either: the user's setting already decided it.
         let waits = refusal.waits_for_slot();
+        let not_asked = waits || refusal.leaves_session_alone();
         let logged = self.decide(&scope.orchestrator.id, tool, target, reason, &outcome, |l| {
-            if waits {
+            if not_asked {
                 l.resolve_approval(&key);
             } else {
                 l.upsert_approval(&key, &summary, Some(reason), None, &[], &now);
@@ -1900,14 +1904,19 @@ impl Toolbox {
     }
 
     /// `orch_escalate`: put an item in the user's Needs you list, keyed by
-    /// subject.
+    /// subject. Refused about a session that is not the orchestrator's
+    /// concern (see [`policy::check_concern`]).
     pub fn escalate(&self, grant: &Grant, params: EscalateParams) -> Result<String, String> {
         let scope = self.acting_scope(grant, &params.reason)?;
         let subject = own_subject(&params.subject)?;
         let summary = one_line("summary", &params.summary)?.to_string();
         let options = escalation_options(&params.options)?;
         if let Some(session) = &params.session_id {
-            self.worker(&scope, session)?;
+            let worker = self.worker(&scope, session)?;
+            let owner = self.engine.owner(&scope.orchestrator.id, &worker);
+            if let Err(refusal) = policy::check_concern(&scope.orchestrator.policy, owner) {
+                return Err(self.refuse(&scope, "orch_escalate", Some(&subject), &params.reason, refusal));
+            }
         }
         let now = self.now();
         let detail = params.detail.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(|d| message_text("detail", d)).transpose()?;
@@ -2698,7 +2707,7 @@ pub struct EscalateParams {
     pub summary: String,
     #[serde(default)]
     pub detail: Option<String>,
-    /// The worker it concerns, if any.
+    /// The session it concerns, if any. Always give it when there is one.
     #[serde(default)]
     pub session_id: Option<String>,
     /// The choices the user picks from, if the question has a fixed set.
@@ -3056,7 +3065,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_note", off_thread(&self.toolbox, move |t| t.note(&call, params.0))).await
     }
 
-    #[tool(name = "orch_escalate", description = "Put an item in the user's Waiting on you list, for anything the user must decide. Write the summary as the question the user must answer, and pass the choices as options when there is a fixed set. Keyed by subject: a repeat updates the item. A pick of one of the options removes the item. Call orch_resolve once you have acted on an answer the user sent as a message.")]
+    #[tool(name = "orch_escalate", description = "Put an item in the user's Waiting on you list, for anything the user must decide. Write the summary as the question the user must answer, and pass the choices as options when there is a fixed set. Give session_id when the item is about a session. Refused for a session this orchestrator did not start and was not handed, unless the user lets it act on such sessions. Keyed by subject: a repeat updates the item. A pick of one of the options removes the item. Call orch_resolve once you have acted on an answer the user sent as a message.")]
     async fn orch_escalate(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -4107,6 +4116,65 @@ pub(crate) mod tests {
         assert_eq!(f.ledgers.read(ORCH).unwrap().approvals[0].options, vec!["Ship", "Wait"]);
         f.toolbox.escalate(&f.grant, escalate_with(&["Ship tomorrow"])).unwrap();
         assert_eq!(f.ledgers.read(ORCH).unwrap().approvals[0].options, vec!["Ship tomorrow"]);
+    }
+
+    #[test]
+    fn a_session_it_did_not_start_is_escalated_only_with_the_rule() {
+        let about = |session: &str| EscalateParams { session_id: Some(session.into()), ..escalate_with(&[]) };
+        let f = fixture(Preset::Custom);
+        f.control.workers.lock().unwrap().extend([worker("users", "p"), my_worker("mine", "p")]);
+        let err = f.toolbox.escalate(&f.grant, about("users")).unwrap_err();
+        assert!(err.contains("act_on_user_sessions.allow") && !err.contains("orch_escalate"), "{}", err);
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        assert!(ledger.approvals.is_empty(), "the user is not asked");
+        let decision = ledger.decisions.last().unwrap();
+        assert_eq!(decision.tool, "orch_escalate");
+        assert!(decision.outcome.starts_with("refused by act_on_user_sessions.allow"), "{}", decision.outcome);
+
+        f.toolbox.escalate(&f.grant, about("mine")).unwrap();
+        assert_eq!(f.ledgers.read(ORCH).unwrap().approvals.len(), 1);
+        f.records.update(ORCH, |o| o.policy.act_on_user_sessions.allow = true).unwrap();
+        f.toolbox.escalate(&f.grant, about("users")).unwrap();
+        assert_eq!(f.ledgers.read(ORCH).unwrap().approvals[0].session_id.as_deref(), Some("users"));
+    }
+
+    #[test]
+    fn a_handed_off_session_is_escalated_without_the_rule() {
+        const STARTER: &str = "0b6f6f0e-0000-4000-8000-00000000000a";
+        let f = fixture(Preset::Custom);
+        let mut starter = f.records.load(ORCH).unwrap();
+        starter.id = STARTER.into();
+        f.records.insert(&starter).unwrap();
+        f.control.workers.lock().unwrap().push(WorkerInfo { orchestrator_id: Some(STARTER.into()), ..worker("theirs", "p") });
+        let about = || EscalateParams { session_id: Some("theirs".into()), ..escalate_with(&[]) };
+        assert!(f.toolbox.escalate(&f.grant, about()).unwrap_err().contains("act_on_user_sessions.allow"));
+        f.records.update(STARTER, |o| o.policy.hand_off_to = vec![ORCH.into()]).unwrap();
+        f.toolbox.escalate(&f.grant, about()).unwrap();
+        assert_eq!(f.ledgers.read(ORCH).unwrap().approvals.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn refusals_about_a_users_session_are_logged_but_do_not_ask_the_user() {
+        let f = fixture(Preset::Custom);
+        f.control.workers.lock().unwrap().push(worker("users", "p"));
+        f.control.transcripts.lock().unwrap().insert("users".into(), vec![asked("r1", false)]);
+        // Items an older build left.
+        f.ledgers
+            .update(ORCH, |l| {
+                for key in ["policy: act_on_user_sessions.allow", "policy: act_on_user_sessions"] {
+                    l.upsert_approval(key, "The orchestrator could not act", None, None, &[], "t0");
+                }
+                Ok(())
+            })
+            .unwrap();
+        let answer = AnswerParams { session_id: "users".into(), request_id: "r1".into(), answers: answers(), reason: "r".into() };
+        assert!(!f.toolbox.answer(&f.grant, answer).unwrap_err().contains("orch_escalate"));
+        assert!(!f.toolbox.set_state(&f.grant, state_params("users"), StateChange::Hold).await.unwrap_err().contains("orch_escalate"));
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        assert!(ledger.approvals.is_empty(), "{:?}", ledger.approvals);
+        let tools: Vec<&str> = ledger.decisions.iter().filter(|d| d.outcome.starts_with("refused by")).map(|d| d.tool.as_str()).collect();
+        assert_eq!(tools, ["orch_answer", "orch_hold"]);
+        assert!(f.slot_waits.lock().unwrap().is_empty());
     }
 
     #[test]

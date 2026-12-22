@@ -168,8 +168,10 @@ pub struct Policy {
     /// Send messages to the workers it started.
     #[serde(default)]
     pub send_message: Rule,
-    /// Act on sessions it did not start. Even then it may only answer
-    /// their open question; it never messages or holds them.
+    /// Concern itself with sessions it did not start and was not handed:
+    /// hear their events, raise them with the user and answer their open
+    /// question. Even then it never messages or holds them. Off, it can
+    /// still list and read them.
     #[serde(default)]
     pub act_on_user_sessions: Rule,
     /// The permission mode its workers start in. Never Allow all.

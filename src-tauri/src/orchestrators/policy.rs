@@ -20,6 +20,13 @@ pub struct Refusal {
 /// user.
 pub const LIVE_WORKERS_RULE: &str = "limits.max_live_workers";
 
+/// The user's setting for sessions the orchestrator did not start.
+const OTHER_SESSIONS_RULE: &str = "act_on_user_sessions.allow";
+
+/// The fixed rule that an orchestrator never changes or messages a session
+/// it did not start, whatever [`OTHER_SESSIONS_RULE`] says.
+const OTHER_SESSIONS_FIXED_RULE: &str = "act_on_user_sessions";
+
 impl Refusal {
     fn new(rule: &'static str, message: impl Into<String>) -> Self {
         Self { rule, message: message.into() }
@@ -33,12 +40,25 @@ impl Refusal {
         self.rule == LIVE_WORKERS_RULE
     }
 
+    /// Whether this refusal is about a session that is not the
+    /// orchestrator's to act on. The user's setting already decides that,
+    /// so the user is not asked again.
+    pub fn leaves_session_alone(&self) -> bool {
+        self.rule == OTHER_SESSIONS_RULE || self.rule == OTHER_SESSIONS_FIXED_RULE
+    }
+
     /// The text a tool returns: the rule, the reason and what to do instead.
     pub fn tool_text(&self) -> String {
         if self.waits_for_slot() {
             return format!(
                 "Refused by policy rule `{}`: {} This is a wait, not a question for the user, so do not escalate it. \
                  Automatic wakes you when one of your sessions ends a turn or ends. Try again then.",
+                self.rule, self.message
+            );
+        }
+        if self.leaves_session_alone() {
+            return format!(
+                "Refused by policy rule `{}`: {} Leave that session to the user, and do not escalate this.",
                 self.rule, self.message
             );
         }
@@ -101,6 +121,20 @@ pub fn owner(caller: &str, worker_orchestrator: Option<&str>, hand_off_to: &[Str
     }
 }
 
+/// Whether an orchestrator may hear a session's events and raise it with
+/// the user: a session it started or was handed, or any session when the
+/// user lets it act on sessions it did not start.
+pub fn check_concern(policy: &Policy, owner: Owner) -> Result<(), Refusal> {
+    match owner {
+        Owner::Me | Owner::HandedOff => Ok(()),
+        Owner::Other | Owner::User if policy.act_on_user_sessions.allow => Ok(()),
+        Owner::Other | Owner::User => Err(Refusal::new(
+            OTHER_SESSIONS_RULE,
+            "This orchestrator did not start that session, and the user has not let it act on such sessions.",
+        )),
+    }
+}
+
 /// Whether the caller may review, check, merge, hold, resume or archive a
 /// worker it does not own outright: only one handed off to it.
 pub fn check_owner(owner: Owner) -> Result<(), Refusal> {
@@ -110,7 +144,7 @@ pub fn check_owner(owner: Owner) -> Result<(), Refusal> {
             "hand_off_to",
             "Another orchestrator started that session and has not handed its work to this one.",
         )),
-        Owner::User => Err(Refusal::new("act_on_user_sessions", "An orchestrator never changes a session the user started.")),
+        Owner::User => Err(Refusal::new(OTHER_SESSIONS_FIXED_RULE, "An orchestrator never changes a session the user started.")),
     }
 }
 
@@ -269,7 +303,7 @@ pub fn check_answer(policy: &Policy, target: Target) -> Result<(), Refusal> {
     }
     if !target.started_by_me && !policy.act_on_user_sessions.allow {
         return Err(Refusal::new(
-            "act_on_user_sessions.allow",
+            OTHER_SESSIONS_RULE,
             "This orchestrator may act only on sessions it started.",
         ));
     }
@@ -315,7 +349,7 @@ pub fn check_send_from(policy: &Policy, target: Target, origin: MessageOrigin) -
 fn check_send_target(target: Target) -> Result<(), Refusal> {
     if !target.started_by_me {
         return Err(Refusal::new(
-            "act_on_user_sessions",
+            OTHER_SESSIONS_FIXED_RULE,
             "An orchestrator may send messages only to sessions it started.",
         ));
     }
@@ -371,7 +405,7 @@ pub fn check_message(policy: &Policy, to: &str, recipient: Recipient, sent_last_
 pub fn check_control(target: Target) -> Result<(), Refusal> {
     if !target.started_by_me {
         return Err(Refusal::new(
-            "act_on_user_sessions",
+            OTHER_SESSIONS_FIXED_RULE,
             "An orchestrator may change only sessions it started.",
         ));
     }
@@ -389,6 +423,33 @@ mod tests {
 
     fn preset(p: Preset) -> Policy {
         Policy::for_preset(p, PermissionMode::Ask)
+    }
+
+    #[test]
+    fn sessions_it_did_not_start_concern_it_only_with_the_rule() {
+        let mut policy = preset(Preset::Custom);
+        for owner in [Owner::Me, Owner::HandedOff] {
+            assert!(check_concern(&policy, owner).is_ok(), "{:?}", owner);
+        }
+        for owner in [Owner::Other, Owner::User] {
+            assert_eq!(check_concern(&policy, owner).unwrap_err().rule, "act_on_user_sessions.allow", "{:?}", owner);
+        }
+        policy.act_on_user_sessions.allow = true;
+        for owner in [Owner::Me, Owner::HandedOff, Owner::Other, Owner::User] {
+            assert!(check_concern(&policy, owner).is_ok(), "{:?}", owner);
+        }
+    }
+
+    #[test]
+    fn a_refusal_about_another_session_never_suggests_escalating() {
+        let policy = preset(Preset::Custom);
+        for refusal in [check_answer(&policy, USERS), check_send(&policy, USERS), check_control(USERS), check_owner(Owner::User), check_concern(&policy, Owner::User)] {
+            let refusal = refusal.unwrap_err();
+            assert!(refusal.leaves_session_alone() && !refusal.waits_for_slot(), "{}", refusal.rule);
+            assert!(!refusal.tool_text().contains("orch_escalate"), "{}", refusal.tool_text());
+        }
+        // Work another orchestrator did not hand off is still the user's to decide.
+        assert!(check_owner(Owner::Other).unwrap_err().tool_text().contains("orch_escalate"));
     }
 
     #[test]
