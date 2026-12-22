@@ -316,53 +316,78 @@ export interface RowReading {
   hash: string;
   height: number;
   width: number;
-  metaWidth: number;
+  /** The width of the time and hash. They never shrink, so it does not depend on the layout chosen from it. */
+  detailsWidth: number;
+}
+
+/** What each part of `MeasuredRows` was measured under. A part starts again when its key changes. */
+export interface MeasureKeys {
+  details: string;
+  width: string;
+  heights: string;
 }
 
 /** What the drawn rows have measured so far. */
 export interface MeasuredRows {
-  /** What `width` and `metaWidth` were measured under. */
-  widthsKey: string;
-  /** What `heights` were measured under, including the list's width. */
-  heightsKey: string;
+  keys: MeasureKeys;
   heights: ReadonlyMap<string, number>;
   /** The widest row so far, without the tree. */
   width: number;
-  /** The widest author, time and hash so far. */
-  metaWidth: number;
+  /** The widest time and hash so far. */
+  detailsWidth: number;
 }
 
-export const NOTHING_MEASURED: MeasuredRows = { widthsKey: "", heightsKey: "", heights: new Map(), width: 0, metaWidth: 0 };
+export const NOTHING_MEASURED: MeasuredRows = { keys: { details: "", width: "", heights: "" }, heights: new Map(), width: 0, detailsWidth: 0 };
 
 /**
- * Adds readings to what is measured. Widths only grow, until `widthsKey`
- * changes; heights are dropped when `heightsKey` changes. Returns
- * `measured` itself when nothing changed, so measuring again settles.
+ * Adds readings to what is measured. Widths only grow and heights are kept
+ * until their key changes. Returns `measured` itself when nothing changed,
+ * so measuring again settles.
  */
-export function addReadings(measured: MeasuredRows, widthsKey: string, heightsKey: string, readings: readonly RowReading[]): MeasuredRows {
-  const sameWidths = measured.widthsKey === widthsKey;
-  const sameHeights = measured.heightsKey === heightsKey;
-  const width = Math.max(sameWidths ? measured.width : 0, ...readings.map((r) => r.width));
-  const metaWidth = Math.max(sameWidths ? measured.metaWidth : 0, ...readings.map((r) => r.metaWidth));
-  const known = sameHeights ? measured.heights : NOTHING_MEASURED.heights;
+export function addReadings(measured: MeasuredRows, keys: MeasureKeys, readings: readonly RowReading[]): MeasuredRows {
+  const width = Math.max(measured.keys.width === keys.width ? measured.width : 0, ...readings.map((r) => r.width));
+  const detailsWidth = Math.max(measured.keys.details === keys.details ? measured.detailsWidth : 0, ...readings.map((r) => r.detailsWidth));
+  const known = measured.keys.heights === keys.heights ? measured.heights : NOTHING_MEASURED.heights;
   const changed = readings
     .filter((r) => r.height > 0)
     .map((r) => [r.hash, Math.max(HISTORY_ROW_HEIGHT, r.height)] as const)
     .filter(([hash, height]) => known.get(hash) !== height);
-  if (sameWidths && sameHeights && width === measured.width && metaWidth === measured.metaWidth && changed.length === 0) return measured;
-  return { widthsKey, heightsKey, heights: changed.length === 0 ? known : new Map([...known, ...changed]), width, metaWidth };
+  const sameKeys = measured.keys.details === keys.details && measured.keys.width === keys.width && measured.keys.heights === keys.heights;
+  if (sameKeys && width === measured.width && detailsWidth === measured.detailsWidth && changed.length === 0) return measured;
+  return { keys, heights: changed.length === 0 ? known : new Map([...known, ...changed]), width, detailsWidth };
 }
 
-/** The least room, in pixels, that a History row keeps for its message between the tree and the author. */
-const MIN_TEXT_WIDTH = 120;
+/** The widest the author may be in a History row, in pixels, with the dot after the name. */
+const AUTHOR_MAX = 170;
+/** An author narrower than this reads as a few letters, so it is hidden instead. */
+const AUTHOR_MIN = 40;
+/** Room kept for the message before the author starts to shrink. */
+const MESSAGE_BESIDE_AUTHOR = 120;
+/** The least room for the message that is still of use. */
+const MESSAGE_MIN = 80;
+
+/** Where a History row puts its author, time and hash. */
+export interface MetaLayout {
+  /** Whether they stay at the right of the row, beside the message. */
+  beside: boolean;
+  /** The widest the author may be. 0 hides it. */
+  authorMax: number;
+}
 
 /**
- * Whether the author, time and hash can stay at the right of a list
- * `boxWidth` pixels wide and leave room for the message. True while the
- * list is not measured.
+ * Fits the author, time and hash in a list `boxWidth` pixels wide beside a
+ * tree `tree` pixels wide. The author shrinks first and then hides, so the
+ * time and hash, `detailsWidth` pixels with their padding, stay at the
+ * right. They leave it only when even they would leave the message under
+ * `MESSAGE_MIN` pixels. With three lanes and "2 weeks ago" that is a list
+ * under about 270 pixels wide. An unmeasured list counts as wide.
  */
-export function hasRoomForMeta(boxWidth: number, tree: number, metaWidth: number): boolean {
-  return boxWidth <= 0 || boxWidth - tree - metaWidth >= MIN_TEXT_WIDTH;
+export function metaLayout(boxWidth: number, tree: number, detailsWidth: number): MetaLayout {
+  const room = boxWidth - tree - detailsWidth;
+  if (boxWidth <= 0) return { beside: true, authorMax: AUTHOR_MAX };
+  if (room < MESSAGE_MIN) return { beside: false, authorMax: AUTHOR_MAX };
+  const author = Math.min(AUTHOR_MAX, Math.floor(room - MESSAGE_BESIDE_AUTHOR));
+  return { beside: true, authorMax: author < AUTHOR_MIN ? 0 : author };
 }
 
 /** Pixels between the tree's lanes, and from its edge to the first lane. */

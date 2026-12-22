@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../../../test/tauriMock";
 import GitArea from "./GitArea";
-import { branchesReply, commitReply, detailReply, H1, logReply, statusReply, textDiff } from "./fixtures";
+import { branchesReply, commitReply, detailReply, H1, logReply, statusReply, textDiff, trustReply } from "./fixtures";
 import { useRefreshTick } from "./useRefreshTick";
 import { resetTextWrapForTests } from "./textWrap";
 
@@ -481,12 +481,249 @@ describe("Wrap text", () => {
     expect(edges(row(93)).top).toBeLessThanOrEqual(box.scrollTop);
   });
 
-  it("wraps the area's diffs", async () => {
+  it("wraps the Changes diff", async () => {
     render(<GitArea projectKey="key-a" />);
     const line = await screen.findByText("new line");
     expect(line).toHaveClass("whitespace-pre");
     fireEvent.click(toggle());
     expect(line).toHaveClass("whitespace-pre-wrap", "wrap-anywhere");
+  });
+
+  it("wraps a commit's file diff in History", async () => {
+    await openHistory();
+    fireEvent.click(row(0));
+    fireEvent.click(await screen.findByRole("button", { name: /src\/x\.rs/ }));
+    const line = await screen.findByText("new line");
+    expect(line).toHaveClass("whitespace-pre");
+    fireEvent.click(toggle());
+    expect(line).toHaveClass("whitespace-pre-wrap", "wrap-anywhere");
+  });
+
+  /** Makes `box` stop at the ends of its content when it is scrolled, as a browser does. */
+  const clampScroll = (box: HTMLElement) => {
+    let top = 0;
+    Object.defineProperty(box, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        top = Math.max(0, Math.min(value, parseFloat(list().style.height) - VIEWPORT));
+      },
+    });
+  };
+  const page = (from: number, count: number, hasMore = false) => ({
+    commits: Array.from({ length: count }, (_, k) => commitReply(hash(from + k), [hash(from + k + 1)], `commit ${from + k}`)),
+    hasMore,
+    capped: false,
+  });
+  /** Reads the history again, as a branch moving does. */
+  const moveBranch = (log: unknown) => {
+    const moved = branchesReply();
+    (moved.local as { head: string }[])[0]!.head = "9".repeat(40);
+    routes({ git_branches: moved, git_log: log });
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+  };
+
+  it("settles when a scrollbar that comes and goes would change the layout", async () => {
+    routes({ git_log: page(0, 6) });
+    // Beside the message, the time and hash make rows tall enough for a scrollbar. The scrollbar takes the
+    // width they need there, and under the message the rows are short again.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      const content = this.querySelector<HTMLElement>("ul[aria-label=Commits]");
+      const scrollbar = this.classList.contains("overflow-y-scroll") || parseFloat(content?.style.height ?? "0") > VIEWPORT;
+      return scrollbar ? 441 : 451;
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, 0, this.dataset.cell === "details" ? 325 : 0, 0);
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.querySelector("[data-cell=meta]") === null ? 64 : 28;
+    });
+    await openHistory();
+    fireEvent.click(toggle());
+    expect(row(5)).toBeInTheDocument();
+    expect(list().style.height).toBe(`${6 * 28}px`);
+  });
+
+  it.each(["while the user scrolls", "before the first scroll event arrives"])("keeps the user's scrolling when rows grow %s", async (when) => {
+    const scrolling = when === "while the user scrolls";
+    const box = await openHistory();
+    fireEvent.click(toggle());
+    fireEvent.scroll(box, { target: { scrollTop: 90 * 28 } });
+    const idle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
+    if (!scrolling) await idle();
+    // The box moves up, and a row above the view grows before a scroll event says so.
+    box.scrollTop -= 100;
+    const live = box.scrollTop;
+    const items = [...list().querySelectorAll("li")];
+    const top = items.findIndex((li) => edges(li).bottom > live);
+    const held = items[top]!.dataset.hash;
+    const grown = items[top - 1]!.querySelector("[data-cell=text]")!.textContent;
+    const shown = () => edges(list().querySelector<HTMLElement>(`li[data-hash="${held}"]`)!).top - box.scrollTop;
+    const before = shown();
+    const height = list().style.height;
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      const text = this.textContent ?? "";
+      return text === grown ? 200 : Number(text.replace("commit ", "")) % 3 === 0 ? 64 : 28;
+    });
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(list().style.height).not.toBe(height);
+    expect(shown()).toBe(before);
+    // Writing the scroll position mid-scroll would drop part of the scroll in WebKit, so the rows move until it stops.
+    if (scrolling) expect(box.scrollTop).toBe(live);
+    await idle();
+    expect(box.scrollTop).toBeGreaterThan(live);
+    expect(shown()).toBe(before);
+  });
+
+  it("stays where a jump near the end stopped when the next page arrives", async () => {
+    let arrive: (reply: unknown) => void = () => {};
+    routes({
+      git_log: (args: InvokeArgs) => (args?.skip === 0 ? page(0, 200, true) : new Promise((resolve) => (arrive = resolve))),
+      git_commit_detail: (args: InvokeArgs) => ({ ...detailReply(String(args?.hash)), parents: [hash(197)] }),
+    });
+    const box = await openHistory();
+    clampScroll(box);
+    fireEvent.click(toggle());
+    fireEvent.click(row(0));
+    fireEvent.click(await screen.findByRole("button", { name: "0000000" }));
+    await waitFor(() => expect(lastCall("git_log")).toMatchObject({ skip: 200 }));
+    expect(box.scrollTop).toBe(parseFloat(list().style.height) - VIEWPORT);
+    const reached = edges(row(197)).top - box.scrollTop;
+    await act(async () => arrive(page(200, 100)));
+    expect(row(200)).toBeInTheDocument();
+    expect(edges(row(197)).top - box.scrollTop).toBe(reached);
+  });
+
+  it("shows new commits at the very top, also after a jump to the first one", async () => {
+    const first = commitReply(hash(0), [hash(1)], "commit 0", [{ kind: "branch", name: "main", fullRef: "refs/heads/main", head: true }]);
+    const log = page(0, 200);
+    routes({ git_log: { ...log, commits: [first, ...log.commits.slice(1)] } });
+    const box = await openHistory();
+    fireEvent.click(toggle());
+    fireEvent.click(screen.getByRole("button", { name: "HEAD → main" }));
+    moveBranch({ ...log, commits: [commitReply("a".repeat(40), [hash(0)], "brand new"), ...log.commits] });
+    expect(await screen.findByText("brand new")).toBeInTheDocument();
+    expect(box.scrollTop).toBe(0);
+  });
+
+  it("holds the commits on screen when new ones arrive above", async () => {
+    const box = await openHistory();
+    fireEvent.click(toggle());
+    fireEvent.scroll(box, { target: { scrollTop: 90 * 28 } });
+    const shown = edges(row(92)).top - box.scrollTop;
+    const count = parseFloat(list().style.height);
+    const log = page(0, 200);
+    moveBranch({ ...log, commits: [commitReply("a".repeat(40), [hash(0)], "brand new"), ...log.commits] });
+    await waitFor(() => expect(parseFloat(list().style.height)).toBe(count + 28));
+    expect(edges(row(92)).top - box.scrollTop).toBe(shown);
+  });
+
+  it("draws the rows on screen, and loads the next page, by the rows' real heights", async () => {
+    routes({ git_log: (args: InvokeArgs) => (args?.skip === 0 ? page(0, 100, true) : page(100, 10)) });
+    const box = await openHistory();
+    fireEvent.click(toggle());
+    const scrollOn = () => fireEvent.scroll(box, { target: { scrollTop: box.scrollTop + 100 } });
+    while (box.scrollTop < 1800) scrollOn();
+    const drawn = [...list().querySelectorAll("li")];
+    expect(edges(drawn[0]!).top).toBeLessThanOrEqual(box.scrollTop);
+    expect(edges(drawn[drawn.length - 1]!).bottom).toBeGreaterThanOrEqual(box.scrollTop + VIEWPORT);
+    // Row 45 is at the top here. With one-line rows it would be row 64, close enough to the end to load more.
+    expect(row(45)).toBeInTheDocument();
+    expect(screen.queryByText("commit 70")).toBeNull();
+    expect(calls("git_log")).toHaveLength(1);
+    while (box.scrollTop < 3000) scrollOn();
+    await waitFor(() => expect(lastCall("git_log")).toMatchObject({ skip: 100 }));
+  });
+
+  it("pins the tree and the author over an opaque row, and starts the width again in another view", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const width = this.dataset.cell === "meta" ? 100 : /^commit 5\d/.test(this.textContent ?? "") ? 900 : 200;
+      return new DOMRect(0, 0, width, 28);
+    });
+    const box = await openHistory();
+    fireEvent.click(row(1));
+    expect(row(0)).toHaveClass("bg-bg-input");
+    expect(row(1)).toHaveClass("bg-bg-sidebar");
+    for (const li of [row(0), row(1)]) {
+      expect(li.querySelector("svg")!.parentElement).toHaveClass("sticky", "left-0", "bg-inherit");
+      expect(li.querySelector("[data-cell=meta]")).toHaveClass("sticky", "right-0", "bg-inherit");
+    }
+
+    fireEvent.scroll(box, { target: { scrollTop: 50 * 28 } });
+    fireEvent.scroll(box, { target: { scrollTop: 0 } });
+    expect(list().style.minWidth).toBe("1020px");
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
+    expect(list().style.minWidth).toBe("300px");
+  });
+
+  it("keeps the time and hash pinned in a narrow list, without the author", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, 0, this.dataset.cell === "details" ? 150 : 200, 28);
+    });
+    await openHistory();
+    const meta = row(0).querySelector<HTMLElement>("[data-cell=meta]")!;
+    expect(meta).toHaveClass("sticky", "right-0");
+    expect(meta).toHaveTextContent("0000000");
+    expect(meta).not.toHaveTextContent("Sam");
+    expect(meta.title).toContain("Sam");
+  });
+});
+
+describe("Wrap text in the other commit lists", () => {
+  const commits = [{ hash: H1, subject: "a long incoming subject", author: "Sam" }];
+  beforeEach(() => {
+    localStorage.clear();
+    resetTextWrapForTests();
+    resetInvokeMock();
+    routes({
+      git_trust: trustReply({ trusted: true, folderTrusted: true }),
+      git_integrate_preview: { action: "merge", branch: "session/1", branchHead: H1, current: "main", currentHead: H1, commits, total: 1, replayed: 0, fastForward: false, conflicts: [], blocked: null, stranded: [], strandedTotal: 0 },
+      git_push: { kind: "rejected", remote: "origin", target: "main", expected: H1, commits, total: 1 },
+    });
+  });
+  afterEach(() => {
+    localStorage.clear();
+    resetTextWrapForTests();
+  });
+
+  const openers: [string, string, () => Promise<void>][] = [
+    ["Stashes", "WIP before rebase", async () => void fireEvent.click(await screen.findByRole("tab", { name: "Stashes" }))],
+    ["Tags", "Release one", async () => void fireEvent.click(await screen.findByRole("tab", { name: "Tags" }))],
+    [
+      "Commits that come in",
+      "a long incoming subject",
+      async () => {
+        fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));
+        fireEvent.click(await screen.findByRole("button", { name: "More for session/1" }));
+        fireEvent.click(await screen.findByRole("menuitem", { name: "Merge into main" }));
+      },
+    ],
+    [
+      "Commits that would be removed",
+      "a long incoming subject",
+      async () => {
+        await screen.findByRole("tablist", { name: "Git" });
+        await waitFor(() => expect(screen.getByRole("button", { name: "Push 2" })).toBeEnabled());
+        fireEvent.click(screen.getByRole("button", { name: "Push 2" }));
+        fireEvent.click(await screen.findByRole("button", { name: "Push anyway…" }));
+      },
+    ],
+  ];
+
+  it.each(openers)("scrolls or wraps the text in %s", async (name, text, open) => {
+    render(<GitArea projectKey="key-a" />);
+    await open();
+    const line = within(await screen.findByRole("list", { name })).getByText(text);
+    expect(line).toHaveClass("overflow-x-auto", "whitespace-nowrap");
+    expect(line).not.toHaveClass("truncate");
+    fireEvent.click(screen.getByRole("button", { name: "Wrap text" }));
+    expect(line).toHaveClass("wrap-anywhere");
+    expect(line).not.toHaveClass("whitespace-nowrap");
   });
 });
 

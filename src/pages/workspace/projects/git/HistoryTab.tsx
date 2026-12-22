@@ -366,17 +366,19 @@ function CommitRows({ commits, layout, laneWidth, head, branches, selected, onSe
     if (nearEnd(end, commits.length)) onNearEnd();
   }, [end, commits.length, onNearEnd]);
 
-  // In a list too narrow for the message and the author side by side, the
-  // author goes under the message when text wraps, and scrolls with it when not.
-  const metaPinned = !wrap && rows.roomForMeta;
-  const metaBelow = wrap && !rows.roomForMeta;
+  // In a list too narrow to keep even the time and hash beside the message,
+  // they go under it when text wraps, and scroll with it when not.
+  const metaPinned = !wrap && rows.metaBeside;
+  const metaBelow = wrap && !rows.metaBeside;
   const now = Date.now();
   return (
     <div
       ref={rows.box}
       onScroll={rows.onScroll}
       // The list keeps its own place when rows change height, so the browser must not adjust it too.
-      className={`isolate flex-1 min-h-0 overflow-y-auto custom-scrollbar [&::-webkit-scrollbar-corner]:bg-transparent [overflow-anchor:none] ${wrap ? "overflow-x-hidden" : "overflow-x-auto"}`}
+      // The scrollbar always keeps its room. If it came and went with the rows' heights, it would change the
+      // width those heights depend on.
+      className={`isolate flex-1 min-h-0 overflow-y-scroll custom-scrollbar [&::-webkit-scrollbar-corner]:bg-transparent [overflow-anchor:none] ${wrap ? "overflow-x-hidden" : "overflow-x-auto"}`}
       // Focus moved by the keyboard stops clear of the pinned cells.
       style={wrap ? undefined : { scrollPaddingLeft: rows.tree, scrollPaddingRight: metaPinned ? rows.metaWidth : 0 }}
     >
@@ -391,17 +393,21 @@ function CommitRows({ commits, layout, laneWidth, head, branches, selected, onSe
             <span
               ref={rows.observe}
               data-cell="meta"
-              className={`flex items-center gap-2 text-[11px] text-text-muted whitespace-nowrap ${
+              title={`${commit.author}, ${new Date(commit.timestamp).toLocaleString()}`}
+              className={`flex items-center text-[11px] text-text-muted whitespace-nowrap ${
                 metaBelow ? "w-max max-w-full flex-wrap gap-y-0.5" : "shrink-0 self-stretch pl-2 pr-3"
               } ${metaPinned ? "sticky right-0 z-10 bg-inherit" : ""}`}
             >
-              <span className="flex min-w-0 max-w-full">
-                <span title={commit.author} className="max-w-40 truncate">
-                  {commit.author}
+              {rows.authorMax > 0 && (
+                <span className="flex min-w-0" style={{ maxWidth: rows.authorMax }}>
+                  <span className="truncate">{commit.author}</span>
+                  <span className="whitespace-pre"> · </span>
                 </span>
-                <span className="whitespace-pre"> · {isoAgo(commit.timestamp, now)}</span>
+              )}
+              <span data-cell="details" className="flex shrink-0 items-center gap-2">
+                <span>{isoAgo(commit.timestamp, now)}</span>
+                <span className="font-mono">{shortHash(commit.hash)}</span>
               </span>
-              <span className="font-mono">{shortHash(commit.hash)}</span>
             </span>
           );
           return (
@@ -411,7 +417,7 @@ function CommitRows({ commits, layout, laneWidth, head, branches, selected, onSe
               onClick={() => onSelect(commit.hash)}
               // The pinned cells inherit this background to cover the text that scrolls under them, so it must be opaque.
               className={`absolute inset-x-0 flex items-center text-[12px] cursor-default ${isSelected ? "bg-bg-sidebar" : "bg-bg-input hover:bg-surface-hover"}`}
-              style={{ top, height }}
+              style={{ top: top + rows.shift, height }}
             >
               {lane !== undefined && (
                 <span className={`shrink-0 ${wrap ? "" : "sticky left-0 z-10 bg-inherit"}`}>
@@ -548,7 +554,8 @@ function CommitDetailPane({
   if (read.status === "loading") return <LoadingLine>Reading the commit</LoadingLine>;
   if (read.status === "failed") return <ErrorLine>Could not read the commit: {read.error}</ErrorLine>;
   if (read.value === null) return <EmptyLine>This folder is not in a git repository.</EmptyLine>;
-  return <DetailBody projectKey={projectKey} detail={read.value} commits={commits} status={status} file={file} onFile={setFile} onSelect={onSelect} />;
+  // Keyed by commit, so another commit starts with no form open.
+  return <DetailBody key={read.value.hash} projectKey={projectKey} detail={read.value} commits={commits} status={status} file={file} onFile={setFile} onSelect={onSelect} />;
 }
 
 /** A parent's name for the detail pane: its short hash, with a branch that points at it when one does. */
@@ -581,7 +588,6 @@ function DetailBody({
   // A second click on the button that opened a form closes it.
   const toggle = (next: Exclude<DetailForm, null>) => setForm(sameForm(form, next) ? null : next);
   const merges = mergeableBranches(commits.find((c) => c.hash === detail.hash)?.refs ?? [], status.branch);
-  useEffect(() => setForm(null), [detail.hash]);
   const copy = () => {
     void navigator.clipboard?.writeText(detail.hash).then(() => setCopied(true));
   };

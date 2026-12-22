@@ -21,8 +21,8 @@ import {
   trackText,
   visibleRange,
   addReadings,
-  hasRoomForMeta,
   laneGap,
+  metaLayout,
   NOTHING_MEASURED,
   rowAt,
   rowOffsets,
@@ -31,6 +31,7 @@ import {
 } from "./logic";
 import { changeGroups } from "./ChangesTab";
 import { clampDetailWidth, countText, parentLabel, segmentPath } from "./HistoryTab";
+import { heldTop } from "./useCommitRows";
 
 describe("git reply parsers", () => {
   it("reads a status and refuses a malformed one", () => {
@@ -288,17 +289,48 @@ describe("rows of mixed heights", () => {
   });
 
   it("keeps the widest row and each height, and starts again when what they were measured under changes", () => {
-    const reading = (hash: string, height: number, width: number, metaWidth = 50) => ({ hash, height, width, metaWidth });
-    const first = addReadings(NOTHING_MEASURED, "w", "h", [reading("a", 40, 300), reading("b", 10, 900)]);
-    expect(first).toMatchObject({ width: 900, metaWidth: 50 });
+    const keys = { details: "d", width: "w", heights: "h" };
+    const reading = (hash: string, height: number, width: number, detailsWidth = 50) => ({ hash, height, width, detailsWidth });
+    const first = addReadings(NOTHING_MEASURED, keys, [reading("a", 40, 300), reading("b", 10, 900)]);
+    expect(first).toMatchObject({ width: 900, detailsWidth: 50 });
     expect([...first.heights]).toEqual([["a", 40], ["b", 28]]);
     // Measuring the same or narrower rows changes nothing, so drawing settles.
-    expect(addReadings(first, "w", "h", [reading("a", 40, 200)])).toBe(first);
-    expect(addReadings(first, "w", "h", [reading("c", 0, 0, 0)])).toBe(first);
-    const narrower = addReadings(first, "w", "h2", [reading("a", 80, 100)]);
+    expect(addReadings(first, { ...keys }, [reading("a", 40, 200)])).toBe(first);
+    expect(addReadings(first, keys, [reading("c", 0, 0, 0)])).toBe(first);
+    const narrower = addReadings(first, { ...keys, heights: "h2" }, [reading("a", 80, 100)]);
     expect(narrower.width).toBe(900);
     expect([...narrower.heights]).toEqual([["a", 80]]);
-    expect(addReadings(first, "w2", "h2", [reading("a", 0, 100, 20)])).toMatchObject({ width: 100, metaWidth: 20 });
+    expect(addReadings(first, { ...keys, width: "w2" }, [reading("a", 40, 100, 20)])).toMatchObject({ width: 100, detailsWidth: 50 });
+    expect(addReadings(first, { ...keys, details: "d2" }, [reading("a", 40, 100, 20)])).toMatchObject({ width: 900, detailsWidth: 20 });
+  });
+});
+
+describe("heldTop", () => {
+  const rows = (...hashes: string[]) => hashes.map((hash) => ({ ...parseLogPage(logReply())!.commits[0]!, hash }));
+  const before = (heights: [string, number][]) => {
+    const commits = rows("a", "b", "c", "d");
+    return { commits, heights: new Map(heights), offsets: rowOffsets(commits, new Map(heights)) };
+  };
+
+  it("holds the first row on screen when rows above it grow or arrive", () => {
+    const from = before([["c", 28]]);
+    expect(heldTop(from, from.commits, [0, 100, 128, 156, 184], 60, 100)).toBe(132);
+    expect(heldTop(from, rows("new", "a", "b", "c", "d"), [0, 28, 56, 84, 112, 140], 60, 100)).toBe(88);
+  });
+
+  it("holds the first measured row when the one at the top may still grow", () => {
+    const from = before([["c", 28]]);
+    // "b" crosses the top edge and grows by 72. "c" stays where it was.
+    expect(heldTop(from, from.commits, [0, 28, 128, 156, 184], 30, 100)).toBe(102);
+    // Nothing on screen is measured, so the row at the top is held.
+    expect(heldTop(from, from.commits, [0, 28, 128, 156, 184], 30, 20)).toBe(30);
+  });
+
+  it("keeps half of a row that got shorter, and holds nothing at the very top or when the row is gone", () => {
+    const tall = before([["b", 100]]);
+    expect(heldTop(tall, tall.commits, [0, 28, 56, 84, 112], 120, 100)).toBe(42);
+    expect(heldTop(tall, rows("new", "a"), [0, 28, 56], 0, 100)).toBeNull();
+    expect(heldTop(tall, rows("x"), [0, 28], 120, 100)).toBeNull();
   });
 });
 
@@ -311,10 +343,13 @@ describe("room in a History row", () => {
     expect(treeWidth(0, 14)).toBe(20);
   });
 
-  it("keeps the author beside the message only while the message has room", () => {
-    expect(hasRoomForMeta(0, 100, 300)).toBe(true);
-    expect(hasRoomForMeta(600, 48, 250)).toBe(true);
-    expect(hasRoomForMeta(400, 48, 250)).toBe(false);
+  it("shrinks the author, then hides it, and moves the time and hash only when nothing else is left to give", () => {
+    expect(metaLayout(0, 48, 170)).toEqual({ beside: true, authorMax: 170 });
+    expect(metaLayout(800, 48, 170)).toEqual({ beside: true, authorMax: 170 });
+    expect(metaLayout(451, 48, 170)).toEqual({ beside: true, authorMax: 113 });
+    expect(metaLayout(370, 48, 170)).toEqual({ beside: true, authorMax: 0 });
+    expect(metaLayout(298, 48, 170)).toEqual({ beside: true, authorMax: 0 });
+    expect(metaLayout(297, 48, 170)).toEqual({ beside: false, authorMax: 170 });
   });
 });
 
