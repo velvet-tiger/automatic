@@ -1528,8 +1528,8 @@ pub enum WorktreeRemoval {
     /// linked worktree's submodule repositories inside the worktree's own
     /// git folder, so removing the worktree deletes them.
     KeptUnpushedSubmodule,
-    /// Kept: a folder git ignores in it is a git repository or worktree of
-    /// its own, whose work no branch of this repository holds.
+    /// Kept: a git repository in a folder git ignores has work that only it
+    /// holds. See [`nested_repository_has_own_work`].
     KeptNestedRepository,
     /// The folder was already gone, but git's record of it was kept: a
     /// submodule repository inside that record has commits that are not
@@ -1613,7 +1613,7 @@ impl SessionWorktreeRemoval {
                 WorktreeRemoval::KeptUnpushedSubmodule | WorktreeRemoval::GoneKeptUnpushedSubmodule => {
                     "a submodule in it has commits that are not pushed"
                 }
-                WorktreeRemoval::KeptNestedRepository => "it holds another git repository",
+                WorktreeRemoval::KeptNestedRepository => "a git repository inside it has work that is not pushed or committed",
                 WorktreeRemoval::KeptInUse => "a session uses it",
                 _ => "removing it failed",
             };
@@ -1641,8 +1641,8 @@ struct SessionWorktreeFacts {
     /// untracked files Automatic's sync did not write. Ignored files do not
     /// count.
     has_changes: bool,
-    /// An ignored path is or holds a git repository or linked worktree.
-    nested_repository: bool,
+    /// A git repository in an ignored path has work that only it holds.
+    nested_repository_work: bool,
     /// A submodule repository, at any depth, has commits no remote-tracking
     /// ref holds. For a folder already gone, one in git's record of it.
     unpushed_submodule: bool,
@@ -1664,7 +1664,7 @@ fn plan_session_worktree_removal(facts: SessionWorktreeFacts) -> (WorktreeRemova
         WorktreeRemoval::AlreadyGone
     } else if facts.has_changes {
         WorktreeRemoval::KeptChanges
-    } else if facts.nested_repository {
+    } else if facts.nested_repository_work {
         WorktreeRemoval::KeptNestedRepository
     } else if facts.unpushed_submodule {
         WorktreeRemoval::KeptUnpushedSubmodule
@@ -1825,7 +1825,7 @@ fn try_remove_session_worktree(
     let (worktree, branch_plan) = plan_session_worktree_removal(SessionWorktreeFacts {
         folder_exists,
         has_changes: !state.changes.is_empty(),
-        nested_repository: state.nested_repository,
+        nested_repository_work: state.nested_repository_work,
         unpushed_submodule: state.unpushed_submodule,
         on_branch: state.on_branch,
         branch_exists: branch_commit.is_some(),
@@ -1950,7 +1950,7 @@ fn lexically_normal(path: &Path) -> PathBuf {
 struct CheckoutState {
     /// The user's changes. See [`own_changes`].
     changes: Vec<String>,
-    nested_repository: bool,
+    nested_repository_work: bool,
     unpushed_submodule: bool,
     on_branch: bool,
 }
@@ -1974,7 +1974,7 @@ fn worktree_state(
     let own = WorktreeGit::open(&canonical, Some(git.install))?;
     let ignored = ignored_paths(&own)?;
     let changes = own_changes(&own, &canonical, project, &ignored, at_start)?;
-    let nested_repository = ignored.iter().any(|path| is_repository_entry(path));
+    let nested_repository_work = has_nested_repository_work(&own, &ignored)?;
     let admin = worktree_git_dir(&canonical)
         .ok_or_else(|| format!("{} has no git folder of its own", canonical.display()))?;
     // The index finds submodules with a `.git` of their own in the folder;
@@ -1997,15 +1997,78 @@ fn worktree_state(
             ))
         }
     };
-    Ok(CheckoutState { changes, nested_repository, unpushed_submodule, on_branch })
+    Ok(CheckoutState { changes, nested_repository_work, unpushed_submodule, on_branch })
 }
 
 /// Whether an entry [`ignored_paths`] lists is a git repository or linked
-/// worktree, or a stray `.git`. `git worktree remove --force` deletes
-/// ignored files, and work in such a repository is on none of this
-/// repository's branches.
+/// worktree, or a stray `.git`.
 fn is_repository_entry(path: &str) -> bool {
     path.ends_with('/') || path == ".git" || path.ends_with("/.git")
+}
+
+/// Whether a git repository among the `ignored` paths of the checkout `git`
+/// runs in has work that only it holds. `git worktree remove --force`
+/// deletes ignored files, and that work is on none of this repository's
+/// branches. Package managers clone dependencies into ignored folders, so a
+/// repository there with nothing of its own does not count.
+fn has_nested_repository_work(git: &WorktreeGit, ignored: &[String]) -> Result<bool, String> {
+    for path in ignored.iter().filter(|path| is_repository_entry(path)) {
+        if nested_repository_has_own_work(git.install, &git.worktree.join(path))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the git repository `folder` has work that deleting it would lose:
+/// a changed or untracked file, a commit no remote-tracking ref holds (on
+/// its HEAD, a branch, a tag or the stash), the same in a submodule, or a
+/// repository with such work in one of its own ignored folders.
+///
+/// Anything but a plain checkout that owns its git folder counts as work: a
+/// linked worktree, a stray `.git`, a repository other worktrees are linked
+/// to, or one whose files git looks for elsewhere.
+fn nested_repository_has_own_work(install: &GitInstall, folder: &Path) -> Result<bool, String> {
+    let git_dir = folder.join(".git");
+    if !fs::symlink_metadata(&git_dir).is_ok_and(|meta| meta.file_type().is_dir()) || has_linked_worktrees(&git_dir)? {
+        return Ok(true);
+    }
+    let folder = fs::canonicalize(folder).map_err(|e| format!("Cannot resolve {}: {}", folder.display(), e))?;
+    let git = WorktreeGit::open(&folder, Some(install))?;
+    // With a broken `.git`, git would answer for the repository around it.
+    let top = run_ok(git.command()?.args(["rev-parse", "--show-toplevel"]), "find a nested repository's folder")?;
+    let top = String::from_utf8_lossy(&top.stdout);
+    if fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok().as_deref() != Some(folder.as_path()) {
+        return Ok(true);
+    }
+    let changes = run_ok(
+        git.command()?.args(["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"]),
+        "check a nested repository for changes",
+    )?;
+    Ok(!changes.stdout.is_empty()
+        || has_unpushed_commit(&git, "check a nested repository for commits that are not pushed")?
+        || has_unpushed_submodule(&git)?
+        || has_unpushed_module(install, &git_dir.join("modules"))?
+        || has_nested_repository_work(&git, &ignored_paths(&git)?)?)
+}
+
+/// Whether the git folder `git_dir` has records of linked worktrees, which
+/// stop working when it is deleted.
+fn has_linked_worktrees(git_dir: &Path) -> Result<bool, String> {
+    let records = git_dir.join("worktrees");
+    match fs::read_dir(&records) {
+        Ok(mut entries) => Ok(entries.next().is_some()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("Cannot read {}: {}", records.display(), e)),
+    }
+}
+
+/// Whether the checkout `git` runs in has a commit that no remote-tracking
+/// ref holds: on its HEAD, a branch, a tag or the stash. `what` ends "git
+/// could not ...".
+fn has_unpushed_commit(git: &WorktreeGit, what: &str) -> Result<bool, String> {
+    let unpushed = run_ok(git.command()?.args(["rev-list", "--max-count=1", "--all", "--not", "--remotes"]), what)?;
+    Ok(!unpushed.stdout.is_empty())
 }
 
 /// Whether an initialized submodule of the checkout `git` runs in, at any
@@ -2019,11 +2082,7 @@ fn has_unpushed_submodule(git: &WorktreeGit) -> Result<bool, String> {
             continue;
         }
         let own = WorktreeGit::open(&submodule, Some(git.install))?;
-        let unpushed = run_ok(
-            own.command()?.args(["rev-list", "--max-count=1", "--all", "--not", "--remotes"]),
-            "check a submodule for commits that are not pushed",
-        )?;
-        if !unpushed.stdout.is_empty() || has_unpushed_submodule(&own)? {
+        if has_unpushed_commit(&own, "check a submodule for commits that are not pushed")? || has_unpushed_submodule(&own)? {
             return Ok(true);
         }
     }
@@ -5546,7 +5605,7 @@ mod tests {
         SessionWorktreeFacts {
             folder_exists: true,
             has_changes: false,
-            nested_repository: false,
+            nested_repository_work: false,
             unpushed_submodule: false,
             on_branch: true,
             branch_exists: true,
@@ -5563,7 +5622,7 @@ mod tests {
         assert_eq!(plan(SessionWorktreeFacts { branch_merged: false, ..facts() }), (W::Removed, B::KeptUnmerged));
         assert_eq!(plan(SessionWorktreeFacts { has_changes: true, ..facts() }), (W::KeptChanges, B::KeptWithWorktree));
         assert_eq!(plan(SessionWorktreeFacts { on_branch: false, ..facts() }), (W::KeptOffBranch, B::KeptWithWorktree));
-        let nested = SessionWorktreeFacts { nested_repository: true, ..facts() };
+        let nested = SessionWorktreeFacts { nested_repository_work: true, ..facts() };
         assert_eq!(plan(nested), (W::KeptNestedRepository, B::KeptWithWorktree));
         let unpushed = SessionWorktreeFacts { unpushed_submodule: true, ..facts() };
         assert_eq!(plan(unpushed), (W::KeptUnpushedSubmodule, B::KeptWithWorktree));
@@ -6034,7 +6093,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_holding_a_repository_in_an_ignored_folder_is_kept() {
+    fn a_worktree_holding_unsaved_work_in_an_ignored_repository_is_kept() {
         let _home = core::temp_test_home();
         let (_f, project, folder) = removal_fixture("wt-remove-nested");
         // `target/` is ignored by the branch's `.gitignore`.
@@ -6054,6 +6113,83 @@ mod tests {
         let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
         assert_eq!(removal.worktree, WorktreeRemoval::KeptNestedRepository, "{:?}", removal.problem);
         assert!(folder.join("target/inner").is_dir());
+    }
+
+    /// [`removal_fixture`], with a clone of a pushed repository in an ignored
+    /// folder, as a package manager makes one. Returns the clone too.
+    fn vendored_clone_fixture(name: &str) -> (tempfile::TempDir, Fixture, Project, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let package = tmp.path().join("package");
+        fs::create_dir_all(&package).unwrap();
+        git(&package, &["init", "-q"]);
+        fs::write(package.join(".gitignore"), "vendor/\n").unwrap();
+        git(&package, &["add", ".gitignore"]);
+        commit_file(&package, "README.md", "package\n");
+        git(&package, &["tag", "1.0"]);
+        let (f, project, folder) = removal_fixture(name);
+        let clone = folder.join("target/package");
+        fs::create_dir_all(folder.join("target")).unwrap();
+        git(&folder, &["clone", "-q", package.to_str().unwrap(), "target/package"]);
+        git(&clone, &["checkout", "-q", "1.0"]);
+        (tmp, f, project, folder, clone)
+    }
+
+    #[test]
+    fn a_pushed_clone_in_an_ignored_folder_does_not_keep_the_worktree() {
+        let _home = core::temp_test_home();
+        let (tmp, _f, project, folder, clone) = vendored_clone_fixture("wt-remove-vendored");
+        // Its own dependencies are clones too.
+        let package = tmp.path().join("package");
+        git(&clone, &["clone", "-q", package.to_str().unwrap(), "vendor/inner"]);
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
+
+        assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::Removed, BranchRemoval::Deleted), "{:?}", removal.problem);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_clone_in_an_ignored_folder_with_work_of_its_own_keeps_the_worktree() {
+        let _home = core::temp_test_home();
+        let (tmp, _f, project, folder, clone) = vendored_clone_fixture("wt-remove-vendored-work");
+        let assert_kept = |case: &str| {
+            let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
+            assert_eq!(removal.worktree, WorktreeRemoval::KeptNestedRepository, "{case}: {:?}", removal.problem);
+            assert_eq!(removal.branch, BranchRemoval::KeptWithWorktree, "{case}");
+            assert!(clone.is_dir(), "{case}");
+        };
+
+        fs::write(clone.join("README.md"), "edited\n").unwrap();
+        assert_kept("changed file");
+
+        git(&clone, &["stash", "-q"]);
+        assert_kept("stash");
+        git(&clone, &["stash", "drop", "-q"]);
+
+        fs::write(clone.join("new.txt"), "new\n").unwrap();
+        assert_kept("untracked file");
+        fs::remove_file(clone.join("new.txt")).unwrap();
+
+        commit_file(&clone, "work.txt", "work\n");
+        assert_kept("detached commit");
+        git(&clone, &["branch", "work"]);
+        git(&clone, &["checkout", "-q", "1.0"]);
+        assert_kept("branch commit");
+        git(&clone, &["branch", "-q", "-D", "work"]);
+
+        git(&clone, &["worktree", "add", "-q", "--detach", tmp.path().join("linked").to_str().unwrap()]);
+        assert_kept("linked worktree elsewhere");
+        git(&clone, &["worktree", "remove", "--force", tmp.path().join("linked").to_str().unwrap()]);
+
+        let package = tmp.path().join("package");
+        git(&clone, &["clone", "-q", package.to_str().unwrap(), "vendor/inner"]);
+        commit_file(&clone.join("vendor/inner"), "deep.txt", "deep\n");
+        assert_kept("deeper clone");
+        fs::remove_dir_all(clone.join("vendor")).unwrap();
+
+        // Every case above was undone, so each one kept it by itself.
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{:?}", removal.problem);
     }
 
     #[test]

@@ -2898,7 +2898,7 @@ function worktreeSentence(cleanup: Pick<ArchiveCleanup, "worktree" | "keptFiles"
     case "kept_unpushed_submodule":
       return "Kept the worktree because a submodule in it has commits that are not pushed.";
     case "kept_nested_repository":
-      return "Kept the worktree because it holds another git repository in a folder git ignores.";
+      return "Kept the worktree because a git repository inside it has work that is not pushed or committed.";
     case "gone_kept_unpushed_submodule":
       return "The worktree folder was already gone. Kept git's record of it because a submodule in it has commits that are not pushed.";
     case "kept_in_use":
