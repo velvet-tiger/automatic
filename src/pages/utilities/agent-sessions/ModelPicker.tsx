@@ -432,8 +432,8 @@ export default function ModelPicker({
     options[target]?.focus();
   };
 
-  const optionClass = (selected: boolean) =>
-    `flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 rounded-md text-left text-[12px] transition-colors focus:outline-none hover:bg-surface-hover focus:bg-surface-hover ${
+  const optionClass = (selected: boolean, grow = true) =>
+    `flex min-w-0 ${grow ? "flex-1" : "shrink-0"} items-center gap-2 px-2 py-1.5 rounded-md text-left text-[12px] transition-colors focus:outline-none hover:bg-surface-hover focus:bg-surface-hover ${
       selected ? "text-text-base" : "text-text-muted hover:text-text-base focus:text-text-base"
     }`;
 
@@ -700,7 +700,7 @@ export default function ModelPicker({
                           aria-selected={selected}
                           tabIndex={-1}
                           onClick={() => pickEffort(effort)}
-                          className={optionClass(selected)}
+                          className={optionClass(selected, false)}
                         >
                           <span className="flex-1 truncate">{effortRowLabel(effort, modelDefaultEffort)}</span>
                           {selected && <Check size={12} className="shrink-0 text-brand" aria-hidden="true" />}
