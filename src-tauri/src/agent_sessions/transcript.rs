@@ -114,6 +114,12 @@ pub struct SessionRecord {
     /// shows it as "via <name>".
     #[serde(default)]
     pub orchestrator_id: Option<String>,
+    /// Set when this session was started for a session request: the session
+    /// that asked. Its own id is the request's id. Only a session with this
+    /// mark is the request's to end or delete. `None` for any other, and in
+    /// records saved before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<String>,
     /// The opaque reference the orchestrator gave the work, such as a task
     /// id. An orchestrator uses it so it does not start the same work twice.
     #[serde(default)]
@@ -184,6 +190,13 @@ struct SavedSeq {
     seq: u64,
 }
 
+/// Whether `id` is a session id: a UUID written as Automatic writes it, in
+/// lower case with hyphens. macOS ignores letter case in file names, so
+/// another spelling would name the files of an existing session.
+pub fn is_session_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.hyphenated().to_string() == id)
+}
+
 /// Reads and writes saved conversations in one folder.
 #[derive(Debug, Clone)]
 pub struct TranscriptStore {
@@ -201,10 +214,12 @@ impl TranscriptStore {
         Ok(Self::at(dir.join("agent-sessions").join("transcripts")))
     }
 
-    /// A session id is a UUID Automatic made. Checking it keeps an id from
-    /// the GUI from naming a file outside the folder.
+    /// The file of session `id`. Checking the id keeps one from the GUI from
+    /// naming a file outside the folder, or another session's file.
     fn file(&self, id: &str, extension: &str) -> Result<PathBuf, String> {
-        uuid::Uuid::parse_str(id).map_err(|_| format!("'{}' is not a session id", id))?;
+        if !is_session_id(id) {
+            return Err(format!("'{}' is not a session id", id));
+        }
         Ok(self.dir.join(format!("{}.{}", id, extension)))
     }
 
@@ -384,6 +399,7 @@ impl SessionRecord {
             worktree_start_branch: None,
             worktrees_at_start: None,
             orchestrator_id: None,
+            requested_by: None,
             external_ref: None,
             orchestrator_run: None,
             reviews: None,
@@ -629,6 +645,7 @@ mod tests {
             worktree_start_branch: None,
             worktrees_at_start: None,
             orchestrator_id: None,
+            requested_by: None,
             external_ref: None,
             orchestrator_run: None,
             reviews: None,
@@ -640,6 +657,16 @@ mod tests {
             work_state: None,
             complete_override: None,
         }
+    }
+
+    #[test]
+    fn who_asked_for_a_session_round_trips_and_old_records_load_without_it() {
+        let asked = SessionRecord { requested_by: Some("s0".into()), ..record() };
+        let saved = serde_json::to_value(&asked).unwrap();
+        assert_eq!(serde_json::from_value::<SessionRecord>(saved).unwrap(), asked);
+        let old = serde_json::to_value(record()).unwrap();
+        assert!(old.get("requestedBy").is_none());
+        assert_eq!(serde_json::from_value::<SessionRecord>(old).unwrap().requested_by, None);
     }
 
     #[test]
@@ -841,6 +868,21 @@ mod tests {
         let store = TranscriptStore::at(dir.path().to_path_buf());
         assert!(store.read_events("../../etc/passwd").is_err());
         assert!(store.load_record("x").is_err());
+    }
+
+    #[test]
+    fn another_spelling_of_an_id_cannot_reach_the_sessions_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let id = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+        let saved = SessionRecord { id: id.into(), ..record() };
+        store.save_record(&saved).unwrap();
+        for other in [id.to_uppercase(), id.replace('-', ""), format!("{{{}}}", id)] {
+            assert!(!is_session_id(&other));
+            assert!(store.save_record(&SessionRecord { id: other.clone(), ..record() }).is_err());
+            assert!(store.delete(&other).is_err());
+        }
+        assert_eq!(store.load_record(id).unwrap(), saved);
     }
 
     #[test]

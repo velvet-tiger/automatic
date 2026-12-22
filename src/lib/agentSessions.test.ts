@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { agentSetup } from "../test/agentSetup";
+import modeFallback from "./modeFallback.fixture.json";
 import {
   cursorBareModel,
   cursorBracketEffort,
@@ -120,6 +121,8 @@ import {
   archiveCleanupMessage,
   parseArchiveCleanup,
   type ArchiveCleanup,
+  type AgentId,
+  type PermissionMode,
 } from "./agentSessions";
 
 function replay(events: SessionEvent[], start: SessionView = EMPTY_SESSION): SessionView {
@@ -2128,6 +2131,10 @@ describe("Cursor", () => {
       expect(defaultModeFor(agent)).toBe("ask");
     }
     expect(defaultModeFor("cursor")).toBe("acceptEdits");
+    // The backend's `PermissionMode::for_new_session` is tested against the same file.
+    const rows = modeFallback as { agent: AgentId; wanted: PermissionMode; mode: PermissionMode }[];
+    expect(rows).toHaveLength(3 * PERMISSION_MODES.length);
+    for (const row of rows) expect([row, modeFor(row.agent, row.wanted)]).toEqual([row, row.mode]);
     expect(modeFor("cursor", "ask")).toBe("readOnly");
     expect(modeFor("cursor", "auto")).toBe("readOnly");
     expect(modeFor("cursor", "plan")).toBe("plan");
@@ -2166,6 +2173,6 @@ describe("Cursor", () => {
 
   it("notes each action Allow all allowed in the transcript", () => {
     const view = applyEvent(EMPTY_SESSION, { type: "permissionAutoAllowed", title: "ls -a", detail: "ls -a" });
-    expect(view.entries).toEqual([{ kind: "notice", topic: "permission", text: "Allowed without asking (Allow all): ls -a" }]);
+    expect(view.entries).toEqual([{ kind: "notice", topic: "permission", text: "Allowed without asking: ls -a" }]);
   });
 });

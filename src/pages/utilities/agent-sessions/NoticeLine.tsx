@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import {
   AlertCircle,
   Archive,
+  CirclePlus,
+  CircleSlash,
   ArrowLeftRight,
   Cpu,
   FolderGit2,
@@ -19,6 +21,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { noticeLayout, type GitNoticeDetail, type NoticeEntry, type NoticeTopic, type SessionGitAction } from "../../../lib/agentSessions";
+import type { EngineLinks } from "./EngineMessageCard";
 
 const TOPIC_ICON: Record<NoticeTopic, LucideIcon> = {
   git: GitCommitHorizontal,
@@ -36,6 +39,9 @@ const TOPIC_ICON: Record<NoticeTopic, LucideIcon> = {
   retry: RefreshCw,
   orchestrator: Workflow,
   archive: Archive,
+  sessionStarted: CirclePlus,
+  sessionDeclined: CircleSlash,
+  sessionKept: CircleSlash,
 };
 
 /** A branch, commit or other git name, drawn as a small mono chip. */
@@ -109,6 +115,10 @@ function cardLabel(entry: NoticeEntry): string {
       return GIT_STOPPED_LABEL[entry.action];
     case "problem":
       return "Error";
+    case "sessionStarted":
+      return "Session started";
+    case "sessionKept":
+      return "Session kept";
     default:
       return "Worktree";
   }
@@ -120,8 +130,10 @@ function cardTone(entry: NoticeEntry): { edge: string; label: string } {
     case "problem":
       return { edge: "border-l-danger bg-danger/5", label: "text-danger" };
     case "gitStopped":
+    case "sessionKept":
       return { edge: "border-l-warning bg-warning/5", label: "text-warning" };
     case "git":
+    case "sessionStarted":
       return { edge: "border-l-brand bg-bg-input", label: "text-brand" };
     default:
       return { edge: "border-l-border-strong bg-bg-input", label: "text-text-muted" };
@@ -132,8 +144,9 @@ function cardTone(entry: NoticeEntry): { edge: string; label: string } {
  * A card for a notice about the work or a problem: a coloured left edge,
  * an uppercase label and the details. Git notices show their branches,
  * hash and note as chips and text; the others show their text as written.
+ * A started or kept session has a button that opens it, until it is deleted.
  */
-function NoticeCard({ entry }: { entry: NoticeEntry }) {
+function NoticeCard({ entry, links }: { entry: NoticeEntry; links?: EngineLinks }) {
   const Icon = entry.topic === "git" ? GIT_ICON[entry.git.action] : TOPIC_ICON[entry.topic];
   const problem = entry.topic === "problem";
   const tone = cardTone(entry);
@@ -155,6 +168,11 @@ function NoticeCard({ entry }: { entry: NoticeEntry }) {
         </span>
       ) : (
         <span className={`min-w-0 flex-1 whitespace-pre-wrap break-words ${problem ? "text-danger" : "text-text-base"}`}>{entry.text}</span>
+      )}
+      {(entry.topic === "sessionStarted" || entry.topic === "sessionKept") && links?.exists(entry.sessionId) && (
+        <button type="button" onClick={() => links.open(entry.sessionId)} className="shrink-0 text-[11px] text-brand hover:underline">
+          Open session
+        </button>
       )}
     </div>
   );
@@ -178,7 +196,8 @@ function NoticeDivider({ entry }: { entry: NoticeEntry }) {
 /**
  * A line Automatic adds to the chat. Results of the work and problems are
  * cards; changes to the session are dividers. See `noticeLayout`.
+ * `links` opens a session a notice is about; without it there is no button.
  */
-export default function NoticeLine({ entry }: { entry: NoticeEntry }) {
-  return noticeLayout(entry.topic) === "card" ? <NoticeCard entry={entry} /> : <NoticeDivider entry={entry} />;
+export default function NoticeLine({ entry, links }: { entry: NoticeEntry; links?: EngineLinks }) {
+  return noticeLayout(entry.topic) === "card" ? <NoticeCard entry={entry} links={links} /> : <NoticeDivider entry={entry} />;
 }

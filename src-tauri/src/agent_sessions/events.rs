@@ -42,6 +42,68 @@ pub enum PromptOrigin {
     /// Automatic wrote it to a session the user resumed after a hold, to
     /// tell the agent what the hold cut off.
     Automatic,
+    /// Another session's agent wrote it as the brief for this session, and
+    /// the user approved it. `title` is that session's title then.
+    #[serde(rename_all = "camelCase")]
+    Session { session_id: String, title: Option<String> },
+}
+
+/// A new session an agent asked the user to start. It holds every value the
+/// session would start with, worked out when the agent asked, so the card
+/// shows what will run and a later change of settings changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRequest {
+    /// Also the id the new session gets, so one request can never start
+    /// two sessions, even across a crash.
+    pub request_id: String,
+    /// The project's key.
+    pub project: String,
+    pub project_name: String,
+    /// The project folder when the agent asked. The start is refused when
+    /// the project has moved since.
+    pub folder: String,
+    pub agent: AgentKind,
+    /// The plan's id and label. `None`: the Default plan.
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub plan_label: Option<String>,
+    /// `None`: the CLI's own default.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// The agent named the model or effort, and Automatic could not read
+    /// the CLI's list to check that it exists.
+    #[serde(default)]
+    pub model_unchecked: bool,
+    pub permission_mode: PermissionMode,
+    /// Start in a new worktree rather than in the project folder.
+    pub worktree: bool,
+    /// The repository inside the project folder the worktree is made from,
+    /// when the folder is not a repository itself.
+    #[serde(default)]
+    pub repository: Option<String>,
+    pub title: String,
+    /// The new session's first message.
+    pub prompt: String,
+    /// Why, in the asking agent's words. Shown as theirs.
+    pub reason: String,
+}
+
+/// How the user answered a [`SessionRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SessionRequestOutcome {
+    /// The user approved it, and this session started.
+    #[serde(rename_all = "camelCase")]
+    Started { session_id: String },
+    Declined,
+    /// The user approved it, and then ended it, or it failed. Its session
+    /// was kept because it may hold work. `note` says why, for the user.
+    #[serde(rename_all = "camelCase")]
+    Kept { session_id: String, note: String },
 }
 
 /// What a message from the orchestrator engine to a run holds.
@@ -295,7 +357,8 @@ pub enum SessionEvent {
     #[serde(rename_all = "camelCase")]
     PermissionResolved { request_id: String },
     /// Automatic allowed an action itself, without asking the user,
-    /// because the session runs in Allow all and the agent still asked.
+    /// because the session runs in Allow all, or the tool is one of
+    /// Automatic's own, and the agent still asked.
     /// Cursor asks in every mode, so Automatic answers for it. Kept in the
     /// transcript so the user can see what ran without a question.
     /// `detail` is the action, as for [`SessionEvent::PermissionRequested`].
@@ -437,6 +500,24 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
     },
+    /// The agent asked the user to start a new session. Nothing starts
+    /// until the user presses Start session. It stays open past the turn's
+    /// end, the CLI's exit and a restart of Automatic, until a
+    /// [`SessionEvent::SessionRequestClosed`].
+    SessionRequested { request: SessionRequest },
+    /// The user approved a session request, and the session could not
+    /// start. The request stays open, so the user can try again.
+    #[serde(rename_all = "camelCase")]
+    SessionRequestFailed { request_id: String, error: String },
+    /// The user approved a session request and its session runs, but the
+    /// agent CLI had not opened a session of its own when Automatic stopped
+    /// waiting. Not a start and not a failure: the request stays open until
+    /// the CLI answers or fails.
+    #[serde(rename_all = "camelCase")]
+    SessionRequestStarting { request_id: String },
+    /// The user answered a session request.
+    #[serde(rename_all = "camelCase")]
+    SessionRequestClosed { request_id: String, title: String, outcome: SessionRequestOutcome },
     /// The user ran a git action on the session's work from Automatic's
     /// own git panels, not through the agent. Automatic records it so the
     /// chat shows that it happened; the CLI never sees it.
@@ -905,6 +986,70 @@ mod tests {
             let loaded: SessionEvent = serde_json::from_value(saved).unwrap();
             assert_eq!(loaded, SessionEvent::OrchestratorActed { orchestrator: "D".into(), action, request_id: None });
         }
+    }
+
+    /// `src/lib/agentSessions.ts` mirrors these by hand, and transcripts
+    /// keep an open request across restarts, so they must load again.
+    #[test]
+    fn session_requests_keep_their_shape() {
+        let request = SessionRequest {
+            request_id: "r1".into(),
+            project: "shop-key".into(),
+            project_name: "Shop".into(),
+            folder: "/work/shop".into(),
+            agent: AgentKind::Claude,
+            plan: None,
+            plan_label: None,
+            model: Some("opus".into()),
+            effort: None,
+            model_unchecked: false,
+            permission_mode: PermissionMode::AcceptEdits,
+            worktree: true,
+            repository: None,
+            title: "T".into(),
+            prompt: "P".into(),
+            reason: "R".into(),
+        };
+        let closed = |outcome| SessionEvent::SessionRequestClosed { request_id: "r1".into(), title: "T".into(), outcome };
+        let cases = [
+            (
+                SessionEvent::SessionRequested { request },
+                json!({ "type": "sessionRequested", "request": {
+                    "requestId": "r1", "project": "shop-key", "projectName": "Shop", "folder": "/work/shop",
+                    "agent": "claude", "plan": null, "planLabel": null, "model": "opus", "effort": null, "modelUnchecked": false,
+                    "permissionMode": "acceptEdits", "worktree": true, "repository": null,
+                    "title": "T", "prompt": "P", "reason": "R",
+                } }),
+            ),
+            (
+                SessionEvent::SessionRequestFailed { request_id: "r1".into(), error: "E".into() },
+                json!({ "type": "sessionRequestFailed", "requestId": "r1", "error": "E" }),
+            ),
+            (
+                SessionEvent::SessionRequestStarting { request_id: "r1".into() },
+                json!({ "type": "sessionRequestStarting", "requestId": "r1" }),
+            ),
+            (
+                closed(SessionRequestOutcome::Started { session_id: "r1".into() }),
+                json!({ "type": "sessionRequestClosed", "requestId": "r1", "title": "T", "outcome": { "kind": "started", "sessionId": "r1" } }),
+            ),
+            (
+                closed(SessionRequestOutcome::Kept { session_id: "r1".into(), note: "N".into() }),
+                json!({ "type": "sessionRequestClosed", "requestId": "r1", "title": "T", "outcome": { "kind": "kept", "sessionId": "r1", "note": "N" } }),
+            ),
+            (
+                closed(SessionRequestOutcome::Declined),
+                json!({ "type": "sessionRequestClosed", "requestId": "r1", "title": "T", "outcome": { "kind": "declined" } }),
+            ),
+        ];
+        for (event, shape) in cases {
+            assert_eq!(serde_json::to_value(&event).unwrap(), shape);
+            assert_eq!(serde_json::from_value::<SessionEvent>(shape).unwrap(), event);
+        }
+        let origin = PromptOrigin::Session { session_id: "s0".into(), title: Some("Checkout".into()) };
+        let saved = serde_json::to_value(&origin).unwrap();
+        assert_eq!(saved, json!({ "kind": "session", "sessionId": "s0", "title": "Checkout" }));
+        assert_eq!(serde_json::from_value::<PromptOrigin>(saved).unwrap(), origin);
     }
 
     /// `src/lib/agentSessions.ts` mirrors this shape by hand.

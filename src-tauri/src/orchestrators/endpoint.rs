@@ -1,5 +1,10 @@
 //! The local MCP endpoint that serves orchestrator tools to runs.
 //!
+//! The same code serves the tools ordinary sessions get
+//! ([`crate::agent_sessions::session_requests`]), on a listener, a port and a
+//! token list of its own: [`Grants`] and [`Endpoint`] are generic over what a
+//! token allows, so a session's token never opens the orchestrator tools.
+//!
 //! The app process serves it, because `automatic mcp-serve` runs in another
 //! process and cannot reach the session registry. It listens on
 //! `127.0.0.1` on a random port. Each run gets its own bearer token, tied to
@@ -19,6 +24,7 @@ use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
+use rmcp::ServerHandler;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use sha2::{Digest, Sha256};
@@ -39,28 +45,40 @@ pub struct Grant {
 
 /// The live run tokens. Only a hash of each token is kept, and lookups go by
 /// hash, so a token is never compared byte by byte.
-#[derive(Default)]
-pub struct Grants {
-    by_hash: Mutex<HashMap<String, Grant>>,
+pub struct Grants<G = Grant> {
+    by_hash: Mutex<HashMap<String, G>>,
+}
+
+impl<G> Default for Grants<G> {
+    fn default() -> Self {
+        Self { by_hash: Mutex::default() }
+    }
 }
 
 fn token_hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
-impl Grants {
+impl<G: Clone> Grants<G> {
     /// A new random token for `grant`.
-    pub fn issue(&self, grant: Grant) -> String {
+    pub fn issue(&self, grant: G) -> String {
         let token = hex::encode(rand::random::<[u8; 32]>());
         self.by_hash.lock().unwrap().insert(token_hash(&token), grant);
         token
     }
 
     /// The grant `token` carries, if it is live.
-    pub fn lookup(&self, token: &str) -> Option<Grant> {
+    pub fn lookup(&self, token: &str) -> Option<G> {
         self.by_hash.lock().unwrap().get(&token_hash(token)).cloned()
     }
 
+    /// Drop `token`. One that is not live is fine.
+    pub fn revoke(&self, token: &str) {
+        self.by_hash.lock().unwrap().remove(&token_hash(token));
+    }
+}
+
+impl Grants {
     /// Drop the token of run `run_id`. A run that has none is fine.
     pub fn revoke_run(&self, run_id: &str) {
         self.by_hash.lock().unwrap().retain(|_, g| g.run_id != run_id);
@@ -82,13 +100,13 @@ pub struct Rejection {
 /// Check one request before it reaches the MCP service: a loopback `Host`
 /// for this port, the MCP path, and a live bearer token. Returns the token's
 /// grant.
-pub fn admit(
+pub fn admit<G: Clone>(
     host: Option<&str>,
     path: &str,
     authorization: Option<&str>,
     port: u16,
-    grants: &Grants,
-) -> Result<Grant, Rejection> {
+    grants: &Grants<G>,
+) -> Result<G, Rejection> {
     if !host.is_some_and(|h| is_loopback_host(h, port)) {
         return Err(Rejection { status: StatusCode::FORBIDDEN, message: "Forbidden: the Host header is not this endpoint" });
     }
@@ -101,7 +119,7 @@ pub fn admit(
         .filter(|t| !t.is_empty());
     token.and_then(|t| grants.lookup(t)).ok_or(Rejection {
         status: StatusCode::UNAUTHORIZED,
-        message: "Unauthorized: a live orchestrator token is required",
+        message: "Unauthorized: a live token is required",
     })
 }
 
@@ -119,9 +137,9 @@ fn is_loopback_host(host: &str, port: u16) -> bool {
 }
 
 /// The running endpoint. Dropping it stops the listener.
-pub struct Endpoint {
+pub struct Endpoint<G = Grant> {
     addr: SocketAddr,
-    grants: Arc<Grants>,
+    grants: Arc<Grants<G>>,
     cancel: CancellationToken,
 }
 
@@ -129,43 +147,59 @@ impl Endpoint {
     /// Listen on `127.0.0.1` on a random port and serve `toolbox`'s tools.
     /// Must run inside a tokio runtime.
     pub async fn start(toolbox: Arc<Toolbox>, grants: Arc<Grants>) -> Result<Self, String> {
+        Self::serving(move || OrchestratorMcp::new(Arc::clone(&toolbox)), grants).await
+    }
+}
+
+impl<G: Clone + Send + Sync + 'static> Endpoint<G> {
+    /// Listen on `127.0.0.1` on a random port and serve the handler
+    /// `handler` makes to callers with a token in `grants`. The handler
+    /// finds the token's grant in the request's extensions. Must run inside
+    /// a tokio runtime.
+    pub async fn serving<S: ServerHandler>(
+        handler: impl Fn() -> S + Send + Sync + 'static,
+        grants: Arc<Grants<G>>,
+    ) -> Result<Self, String> {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
-            .map_err(|e| format!("Could not open the orchestrator endpoint: {}", e))?;
+            .map_err(|e| format!("Could not open the local tools endpoint: {}", e))?;
         let addr = listener.local_addr().map_err(|e| format!("Could not read the endpoint's address: {}", e))?;
         let cancel = CancellationToken::new();
         let config = StreamableHttpServerConfig::default()
             .with_allowed_hosts([format!("127.0.0.1:{}", addr.port()), format!("localhost:{}", addr.port())])
             .with_cancellation_token(cancel.child_token());
-        let service = StreamableHttpService::new(
-            move || Ok(OrchestratorMcp::new(Arc::clone(&toolbox))),
-            Arc::new(LocalSessionManager::default()),
-            config,
-        );
+        let service =
+            StreamableHttpService::new(move || Ok(handler()), Arc::new(LocalSessionManager::default()), config);
         let serving = (Arc::clone(&grants), cancel.clone(), addr.port());
         tokio::spawn(serve(listener, service, serving));
         Ok(Self { addr, grants, cancel })
     }
+}
 
-    /// The URL runs are given.
+impl<G> Endpoint<G> {
+    /// The URL agents are given.
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}{}", self.addr.port(), MCP_PATH)
     }
 
-    pub fn grants(&self) -> Arc<Grants> {
+    pub fn grants(&self) -> Arc<Grants<G>> {
         Arc::clone(&self.grants)
     }
 }
 
-impl Drop for Endpoint {
+impl<G> Drop for Endpoint<G> {
     fn drop(&mut self) {
         self.cancel.cancel();
     }
 }
 
-type Mcp = StreamableHttpService<OrchestratorMcp, LocalSessionManager>;
+type Mcp<S> = StreamableHttpService<S, LocalSessionManager>;
 
-async fn serve(listener: tokio::net::TcpListener, service: Mcp, (grants, cancel, port): (Arc<Grants>, CancellationToken, u16)) {
+async fn serve<S: ServerHandler, G: Clone + Send + Sync + 'static>(
+    listener: tokio::net::TcpListener,
+    service: Mcp<S>,
+    (grants, cancel, port): (Arc<Grants<G>>, CancellationToken, u16),
+) {
     loop {
         let accepted = tokio::select! {
             _ = cancel.cancelled() => return,
@@ -174,7 +208,7 @@ async fn serve(listener: tokio::net::TcpListener, service: Mcp, (grants, cancel,
         let stream = match accepted {
             Ok((stream, _)) => stream,
             Err(e) => {
-                eprintln!("[automatic] the orchestrator endpoint could not accept a connection: {}", e);
+                eprintln!("[automatic] a local tools endpoint could not accept a connection: {}", e);
                 continue;
             }
         };
@@ -192,7 +226,7 @@ async fn serve(listener: tokio::net::TcpListener, service: Mcp, (grants, cancel,
                 _ = cancel.cancelled() => {}
                 result = connection => {
                     if let Err(e) = result {
-                        eprintln!("[automatic] an orchestrator endpoint connection failed: {}", e);
+                        eprintln!("[automatic] a local tools endpoint connection failed: {}", e);
                     }
                 }
             }
@@ -200,7 +234,12 @@ async fn serve(listener: tokio::net::TcpListener, service: Mcp, (grants, cancel,
     }
 }
 
-async fn handle(mut request: Request<Incoming>, service: &Mcp, grants: &Grants, port: u16) -> Response<BoxBody<Bytes, Infallible>> {
+async fn handle<S: ServerHandler, G: Clone + Send + Sync + 'static>(
+    mut request: Request<Incoming>,
+    service: &Mcp<S>,
+    grants: &Grants<G>,
+    port: u16,
+) -> Response<BoxBody<Bytes, Infallible>> {
     let header = |name: http::header::HeaderName| request.headers().get(name).and_then(|v| v.to_str().ok());
     let admitted = admit(
         header(http::header::HOST),
@@ -239,7 +278,7 @@ mod tests {
 
     #[test]
     fn admit_checks_host_path_and_token() {
-        let grants = Grants::default();
+        let grants: Grants = Grants::default();
         let token = grants.issue(grant());
         let bearer = format!("Bearer {}", token);
         let ok = |host: &str| admit(Some(host), "/mcp", Some(&bearer), 4100, &grants);
@@ -258,7 +297,7 @@ mod tests {
 
     #[test]
     fn a_token_dies_with_its_run() {
-        let grants = Grants::default();
+        let grants: Grants = Grants::default();
         let token = grants.issue(grant());
         let other = grants.issue(Grant { orchestrator_id: ORCH.into(), run_id: "run-2".into() });
         grants.revoke_run("run-1");

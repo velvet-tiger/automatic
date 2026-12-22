@@ -87,6 +87,7 @@ function renderPanel(onAnswer: (requestId: string, optionId: string) => void, on
       onCompact={noop}
       onAnswer={onAnswer}
       onAnswerQuestion={onAnswerQuestion}
+      onAnswerSessionRequest={() => Promise.resolve()}
       onSetMode={noop}
       onSetChoice={noop}
       onSwitchAgent={noop}

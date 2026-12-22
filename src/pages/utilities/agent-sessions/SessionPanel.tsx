@@ -59,6 +59,8 @@ import {
   type PermissionMode,
   sessionDotState,
   backgroundTasksLabel,
+  type SessionRequest,
+  type SessionRequestAnswerKind,
   type SessionSummary,
   type SessionView,
   type SubagentEntry,
@@ -72,6 +74,7 @@ import SessionDot from "./SessionDot";
 import EngineMessageCard, { OrchestratorMessageCard, SubagentMessageCard, type EngineLinks } from "./EngineMessageCard";
 import UserBubble from "./UserBubble";
 import NoticeLine from "./NoticeLine";
+import SessionRequestCard from "./SessionRequestCard";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay, FooterLabel } from "./Composer";
@@ -116,8 +119,8 @@ import { useOptionalTerminal } from "../../../components/terminal/TerminalContex
  * Double-clicking the title renames the session.
  *
  * An orchestrator's run passes `aboveComposer`, which shows right above the
- * message box, and `engineLinks`, which name and open the workers that
- * Automatic's messages to the run are about.
+ * message box. `engineLinks` name and open the sessions that messages and
+ * notices in the chat are about.
  */
 export default function SessionPanel({
   session,
@@ -134,6 +137,7 @@ export default function SessionPanel({
   onCompact,
   onAnswer,
   onAnswerQuestion,
+  onAnswerSessionRequest,
   onSetMode,
   onSetChoice,
   onSwitchAgent,
@@ -177,6 +181,9 @@ export default function SessionPanel({
   onAnswer: (requestId: string, optionId: string) => void;
   /** The user answered a question. `answers` null: they skipped it. */
   onAnswerQuestion: (requestId: string, answers: Answers | null) => void;
+  /** The user approved or declined a session the agent asked to start.
+   * Rejects with why it could not start. */
+  onAnswerSessionRequest: (shown: SessionRequest, answer: SessionRequestAnswerKind) => Promise<void>;
   /** The user picked a mode. The view changes once the agent confirms it. */
   onSetMode: (mode: PermissionMode) => void;
   /** The user picked a model or effort. The view changes once the agent
@@ -194,7 +201,7 @@ export default function SessionPanel({
   onRename: (title: string) => void;
   /** Shown right above the message box, such as what an orchestrator waits on the user for. */
   aboveComposer?: ReactNode;
-  /** Names and opens the worker sessions that Automatic's messages to a run are about. */
+  /** Names and opens the sessions that messages and notices in the chat are about. */
   engineLinks?: EngineLinks;
   /** Open the new-session form with `text` as its message. Undefined hides
    * the item, as for a project that cannot take a new session. */
@@ -460,7 +467,7 @@ export default function SessionPanel({
   // settles after the turn's end has scrolled, so it would land out of view.
   useEffect(() => {
     follow();
-  }, [follow, view.entries, view.permissions, view.questions, view.turnActive, nextStep]);
+  }, [follow, view.entries, view.permissions, view.questions, view.sessionRequests, view.turnActive, nextStep]);
   // The bar's commit box and merge preview load after they open, and a git
   // result shows after its action ends. None of that changes the transcript,
   // so the bar's own size changes keep the view at the bottom. Only the bar
@@ -622,6 +629,14 @@ export default function SessionPanel({
                   asker={requestAskerLabel(view.entries, pending)}
                   summary={planSummaryFor(view.entries, pending)}
                   onAnswer={(answers) => onAnswerQuestion(pending.requestId, answers)}
+                />
+              ))}
+              {view.sessionRequests.map((pending) => (
+                <SessionRequestCard
+                  key={pending.request.requestId}
+                  pending={pending}
+                  links={engineLinks}
+                  onAnswer={(answer) => onAnswerSessionRequest(pending.request, answer)}
                 />
               ))}
               {working && (
@@ -1094,7 +1109,8 @@ interface EntryProps {
 /**
  * Whether an entry would draw the same. The reducer keeps an unchanged
  * entry's object, so identity says it did not change. `engineLinks` is a
- * new object on each render of the page, and only engine cards read it.
+ * new object on each render of the page, and only engine cards and the
+ * notice of a started session read it.
  */
 function sameEntryProps(before: EntryProps, after: EntryProps): boolean {
   return (
@@ -1103,8 +1119,13 @@ function sameEntryProps(before: EntryProps, after: EntryProps): boolean {
     before.renderDetail === after.renderDetail &&
     before.waiting === after.waiting &&
     before.liveGitCard === after.liveGitCard &&
-    (after.entry.kind !== "engine" || before.engineLinks === after.engineLinks)
+    (!usesLinks(after.entry) || before.engineLinks === after.engineLinks)
   );
+}
+
+/** Whether `entry` has a link to another session. */
+function usesLinks(entry: TranscriptEntry): boolean {
+  return entry.kind === "engine" || (entry.kind === "notice" && (entry.topic === "sessionStarted" || entry.topic === "sessionKept"));
 }
 
 const Entry = memo(EntryView, sameEntryProps);
@@ -1165,7 +1186,7 @@ function EntryView({ entry, engineLinks, onRunCommand, renderDetail, waiting, li
     case "subagent":
       return <SubagentGroup subagents={[entry]} renderDetail={renderDetail} waiting={waiting} />;
     case "notice":
-      return <NoticeLine entry={entry} />;
+      return <NoticeLine entry={entry} links={engineLinks} />;
   }
 }
 

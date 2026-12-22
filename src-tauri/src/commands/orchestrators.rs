@@ -271,14 +271,14 @@ impl AppControl {
         let parsed: crate::core::Project =
             serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
         let branch = worktree_branch();
-        let (folder, start_branch) = worker_worktree(&parsed, &project_dir, repository, &trust, &branch)?;
-        Ok((folder, Some(WorkerBranch { branch, start_branch }), None))
+        let made = worker_worktree(&parsed, &project_dir, repository, &trust, &branch)?;
+        Ok((made.folder, Some(WorkerBranch { branch, start_branch: made.start_branch }), None))
     }
 }
 
 /// Refuse unless `trust` trusts the project folder `project_dir`. Checked
 /// before any worktree is made, so an untrusted project gets none.
-fn check_project_trusted(trust: &TrustStore, project_dir: &std::path::Path) -> Result<(), String> {
+pub(crate) fn check_project_trusted(trust: &TrustStore, project_dir: &std::path::Path) -> Result<(), String> {
     if !trust.is_trusted(project_dir)? {
         return Err(format!(
             "The project folder {} is not trusted for agent sessions. Only the user can trust it.",
@@ -292,26 +292,82 @@ fn check_project_trusted(trust: &TrustStore, project_dir: &std::path::Path) -> R
 /// on `branch`, from `repository` when the folder holds repositories but is
 /// not one. Refused unless `trust` trusts the project folder. The worktree
 /// is trusted only when its agent settings add nothing to the project
-/// folder's. Returns the worktree folder and the branch it started from.
-/// Blocks.
-fn worker_worktree(
+/// folder's. When a step after the checkout fails, the worktree and branch are removed
+/// again, unless they hold work. Blocks.
+pub(crate) fn worker_worktree(
     project: &crate::core::Project,
     project_dir: &std::path::Path,
     repository: Option<&str>,
     trust: &TrustStore,
     branch: &str,
-) -> Result<(PathBuf, Option<String>), String> {
+) -> Result<WorkerWorktree, String> {
     check_project_trusted(trust, project_dir)?;
-    let created = crate::sync::create_session_worktree(project, repository, branch)?;
-    let folder = PathBuf::from(&created.folder);
-    if !trust.trust_matching_worktree(project_dir, &folder)? {
+    let made = crate::sync::check_out_session_worktree(project, repository, branch)?;
+    let (folder, start_branch) = (PathBuf::from(&made.folder), made.start_branch.clone());
+    let mut undo = WorkerWorktree { folder, start_branch, untracked: None };
+    let configured = crate::sync::copy_session_worktree_config(project, made).and_then(|created| {
+        undo.untracked = crate::sync::UntrackedFiles::read(&undo.folder)
+            .map_err(|e| eprintln!("[automatic] a failed start may keep the worktree {}: {}", undo.folder.display(), e))
+            .ok();
+        trusted_worktree(project, project_dir, trust, &PathBuf::from(created.folder))
+    });
+    match configured {
+        Ok(folder) => Ok(WorkerWorktree { folder, ..undo }),
+        Err(error) => Err(undo_worktree(project, trust, &undo, branch, error)),
+    }
+}
+
+/// A worktree [`worker_worktree`] made.
+#[derive(Debug)]
+pub(crate) struct WorkerWorktree {
+    pub(crate) folder: PathBuf,
+    /// The branch it started from.
+    pub(crate) start_branch: Option<String>,
+    /// The untracked files it held before anything ran in it, for undoing a
+    /// start that fails. `None` when they could not be read.
+    pub(crate) untracked: Option<crate::sync::UntrackedFiles>,
+}
+
+/// Trust the new worktree `folder` when its agent settings add nothing to
+/// the project folder's, else refuse. Returns the folder.
+fn trusted_worktree(
+    project: &crate::core::Project,
+    project_dir: &std::path::Path,
+    trust: &TrustStore,
+    folder: &std::path::Path,
+) -> Result<PathBuf, String> {
+    if !trust.trust_matching_worktree(project_dir, folder)? {
         return Err(format!(
-            "The new worktree {} has agent settings the project folder does not, so it is not trusted. \
-             The user must review it, or start the session without a worktree.",
-            folder.display()
+            "A new worktree of {} has agent settings the project folder does not, so the user must review them \
+             first. The user can do that by starting the session with New session and New worktree in this project.",
+            project.name
         ));
     }
-    Ok((sessions_cmd::worktree_of(project_dir, &folder)?, created.start_branch))
+    sessions_cmd::worktree_of(project_dir, folder)
+}
+
+/// `error`, after removing the worktree `made` and its `branch`, which were
+/// just made for a session that failed with it. Nothing that holds work is
+/// removed. What is left is added to the message. Blocks.
+pub(crate) fn undo_worktree(
+    project: &crate::core::Project,
+    trust: &TrustStore,
+    made: &WorkerWorktree,
+    branch: &str,
+    error: String,
+) -> String {
+    let folder = &made.folder;
+    let removal =
+        crate::sync::undo_session_worktree(project, folder, branch, made.start_branch.as_deref(), made.untracked.as_ref(), &|| false);
+    let mut left: Vec<String> = removal.left_behind(folder, branch).into_iter().collect();
+    // A stale entry would trust a later worktree made at this path.
+    if let Err(e) = trust.forget(folder) {
+        left.push(format!("Automatic could not forget that this folder is trusted: {}", e));
+    }
+    if left.is_empty() {
+        return error;
+    }
+    format!("{}. {}", error.trim_end_matches('.'), left.join(" "))
 }
 
 /// Where a new worker runs: its folder, the branch of the worktree made for
@@ -329,7 +385,7 @@ struct WorkerBranch {
 
 /// A branch name for a worker's worktree: `session/<date>-<4 hex>`, as the
 /// GUI names one.
-fn worktree_branch() -> String {
+pub(crate) fn worktree_branch() -> String {
     let date = chrono::Utc::now().format("%Y%m%d");
     format!("session/{}-{:04x}", date, rand::random::<u16>())
 }
@@ -856,20 +912,8 @@ pub fn orchestrator_preset(preset: Preset) -> Result<PresetDefaults, String> {
             Preset::Reviewer => REVIEWER_PLAYBOOK,
             Preset::MergeQueue => MERGE_QUEUE_PLAYBOOK,
         },
-        policy: Policy::for_preset(preset, worker_mode(saved)),
+        policy: Policy::for_preset(preset, PermissionMode::from(saved)),
     })
-}
-
-/// The session mode for the user's saved default. The saved default can
-/// never be Allow all.
-fn worker_mode(saved: crate::core::DefaultPermissionMode) -> PermissionMode {
-    use crate::core::DefaultPermissionMode as Saved;
-    match saved {
-        Saved::Ask => PermissionMode::Ask,
-        Saved::AcceptEdits => PermissionMode::AcceptEdits,
-        Saved::Auto => PermissionMode::Auto,
-        Saved::Plan => PermissionMode::Plan,
-    }
 }
 
 /// The MCP servers a new orchestrator for `scope` starts with: the selected
@@ -1566,10 +1610,17 @@ mod tests {
         trust.trust(&folder, &trust.folder_trust(&folder).unwrap().fingerprint).unwrap();
         // The worktree gets the project's agent config, which this unsynced
         // project folder does not have, so it adds settings.
-        let err = worker_worktree(&project, &folder, Some("crm"), &trust, "session/a").unwrap_err();
-        assert!(err.contains("has agent settings the project folder does not"), "{}", err);
+        // It is removed again with its branch, however often it is tried.
         let first = folder.join(crate::core::SESSION_WORKTREE_DIR).join("crm/session-a");
-        assert!(!trust.is_trusted(&first).unwrap());
+        for _ in 0..2 {
+            let err = worker_worktree(&project, &folder, Some("crm"), &trust, "session/a").unwrap_err();
+            assert!(err.contains("has agent settings the project folder does not"), "{}", err);
+            assert!(err.contains("New session"), "{}", err);
+            assert!(!err.contains("was kept"), "{}", err);
+            assert!(!first.exists());
+        }
+        crate::sync::create_session_worktree(&project, Some("crm"), "session/a").unwrap();
+        assert!(!trust.is_trusted(&first).unwrap(), "a removed worktree left trust behind for its path");
 
         // Synced like the worktree, the project folder's settings match.
         for file in [".mcp.json", ".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml"] {
@@ -1579,7 +1630,7 @@ mod tests {
             }
         }
         trust.trust(&folder, &trust.folder_trust(&folder).unwrap().fingerprint).unwrap();
-        let (wt, start_branch) = worker_worktree(&project, &folder, Some("crm"), &trust, "session/b").unwrap();
+        let WorkerWorktree { folder: wt, start_branch, .. } = worker_worktree(&project, &folder, Some("crm"), &trust, "session/b").unwrap();
         assert!(start_branch.is_some(), "the branch the crm checkout was on");
         assert_eq!(wt, folder.join(crate::core::SESSION_WORKTREE_DIR).join("crm/session-b"));
         assert_eq!(verified_main_checkout(&folder, &wt).unwrap(), folder.join("crm"));
@@ -1677,8 +1728,8 @@ mod tests {
     #[test]
     fn workers_start_in_the_saved_default_mode() {
         use crate::core::DefaultPermissionMode as Saved;
-        assert_eq!(worker_mode(Saved::Plan), PermissionMode::Plan);
-        assert_eq!(worker_mode(Saved::Ask), PermissionMode::Ask);
+        assert_eq!(PermissionMode::from(Saved::Plan), PermissionMode::Plan);
+        assert_eq!(PermissionMode::from(Saved::Ask), PermissionMode::Ask);
     }
 
     #[test]

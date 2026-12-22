@@ -12,7 +12,7 @@ function lastNotice(event: Parameters<typeof applyEvent>[1]): NoticeEntry {
 
 describe("noticeLayout", () => {
   it("draws results of the work and problems as cards, and changes to the session as dividers", () => {
-    const cards: NoticeTopic[] = ["git", "gitStopped", "worktree", "problem"];
+    const cards: NoticeTopic[] = ["git", "gitStopped", "worktree", "problem", "sessionStarted"];
     const dividers: NoticeTopic[] = [
       "permission",
       "model",
@@ -24,6 +24,7 @@ describe("noticeLayout", () => {
       "compacted",
       "retry",
       "orchestrator",
+      "sessionDeclined",
     ];
     expect(cards.map(noticeLayout)).toEqual(cards.map(() => "card"));
     expect(dividers.map(noticeLayout)).toEqual(dividers.map(() => "divider"));

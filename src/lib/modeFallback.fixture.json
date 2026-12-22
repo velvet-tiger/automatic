@@ -1,0 +1,20 @@
+[
+  {"agent": "claude", "wanted": "ask", "mode": "ask"},
+  {"agent": "claude", "wanted": "acceptEdits", "mode": "acceptEdits"},
+  {"agent": "claude", "wanted": "auto", "mode": "auto"},
+  {"agent": "claude", "wanted": "plan", "mode": "plan"},
+  {"agent": "claude", "wanted": "readOnly", "mode": "ask"},
+  {"agent": "claude", "wanted": "allowAll", "mode": "allowAll"},
+  {"agent": "codex", "wanted": "ask", "mode": "ask"},
+  {"agent": "codex", "wanted": "acceptEdits", "mode": "acceptEdits"},
+  {"agent": "codex", "wanted": "auto", "mode": "auto"},
+  {"agent": "codex", "wanted": "plan", "mode": "plan"},
+  {"agent": "codex", "wanted": "readOnly", "mode": "ask"},
+  {"agent": "codex", "wanted": "allowAll", "mode": "allowAll"},
+  {"agent": "cursor", "wanted": "ask", "mode": "readOnly"},
+  {"agent": "cursor", "wanted": "acceptEdits", "mode": "acceptEdits"},
+  {"agent": "cursor", "wanted": "auto", "mode": "readOnly"},
+  {"agent": "cursor", "wanted": "plan", "mode": "plan"},
+  {"agent": "cursor", "wanted": "readOnly", "mode": "readOnly"},
+  {"agent": "cursor", "wanted": "allowAll", "mode": "allowAll"}
+]

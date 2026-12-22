@@ -2490,6 +2490,7 @@ pub fn recent_blocks(events: &[SessionEvent], limit: usize) -> Vec<String> {
                     Some(crate::agent_sessions::events::PromptOrigin::Engine { .. } | crate::agent_sessions::events::PromptOrigin::Automatic) => {
                         "Automatic".to_string()
                     }
+                    Some(crate::agent_sessions::events::PromptOrigin::Session { .. }) => "Another session".to_string(),
                     None => "User".to_string(),
                 };
                 Some(format!("{}: {}", who, clip(text.trim(), BLOCK_CHARS)))

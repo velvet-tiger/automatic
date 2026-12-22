@@ -96,13 +96,18 @@ impl Live {
         if let (Some(name), Ok(dir)) = (record, std::env::var("AGENT_SESSIONS_RECORD_DIR")) {
             spec.program = recording_wrapper(&spec.program, &Path::new(&dir).join(format!("{}.jsonl", name)));
         }
+        Self::launch(kind, &spec)
+    }
+
+    /// Start `kind` with `spec`.
+    fn launch(kind: AgentKind, spec: &super::launch::LaunchSpec) -> Self {
         let registry = SessionRegistry::default();
         let (tx, events) = mpsc::unbounded_channel();
         let id = uuid::Uuid::new_v4().to_string();
         registry
             .start(
                 kind,
-                &spec,
+                spec,
                 &id,
                 Arc::new(move |_, event| {
                     let _ = tx.send(event);
@@ -953,4 +958,62 @@ async fn live_claude_subagent_permission() {
     assert!(asked.iter().any(Option::is_some), "a request named its subagent: {:?}", asked);
     live.send(SessionCommand::Stop);
     live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+}
+
+/// `kind` calls `start_session` in its default mode and in Allow all. The
+/// CLI must not ask about the call itself, and the call must leave one
+/// request waiting for the user, with nothing started.
+async fn run_session_request(kind: AgentKind) {
+    use super::session_requests::{tests::book, SessionTools};
+    for mode in [PermissionMode::default_for(kind), PermissionMode::AllowAll] {
+        let project = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let trust = TrustStore::at(data.path().join("trusted-folders.json"));
+        trust.trust(project.path(), &super::trust::settings_fingerprint(project.path())).unwrap();
+        let (host, book) = book();
+        let tools = SessionTools::default();
+        let access = tools.access(book, &data.path().join("agent-sessions").join("mcp"), "asker").await.unwrap();
+        let facts = SessionFacts { can_request_sessions: true, ..SessionFacts::default() };
+        let spec = prepare_launch(kind, None, project.path(), &trust, None, &ModelChoice::default(), mode, &facts)
+            .expect("agent is installed and new enough")
+            .with_extra_servers(kind, &[access.server()], |text| access.write_config(text))
+            .expect("the agent takes the server");
+        let mut live = Live::launch(kind, &spec);
+        // A shell command of the agent's own would ask the user in the
+        // default mode, and only the call under test may be looked at here.
+        live.send(SessionCommand::Prompt {
+            text: "The user wants a separate session that adds a README to this project. Ask for it now, without \
+                   reading files or running commands first, then tell me in one sentence whether it has started."
+                .into(),
+            attachments: Vec::new(),
+            reply: None,
+            origin: None,
+        });
+        live.until("the turn to end", turn_ended).await;
+        eprintln!("{:?} in {:?}: {}", kind, mode, live.last_reply());
+        let asked = live.transcript.iter().any(|e| matches!(e, SessionEvent::PermissionRequested { .. }));
+        assert!(!asked, "{:?} in {:?} asked to use the tool", kind, mode);
+        let events = host.events.lock().unwrap().get("asker").cloned().unwrap_or_default();
+        assert!(matches!(events.as_slice(), [SessionEvent::SessionRequested { .. }]), "{:?}", events);
+        assert!(host.started.lock().unwrap().is_empty());
+        live.send(SessionCommand::Stop);
+    }
+}
+
+#[tokio::test]
+#[ignore = "drives the real Claude Code CLI with the user's plan"]
+async fn live_claude_asks_for_a_session() {
+    run_session_request(AgentKind::Claude).await;
+}
+
+#[tokio::test]
+#[ignore = "drives the real Codex CLI with the user's plan"]
+async fn live_codex_asks_for_a_session() {
+    run_session_request(AgentKind::Codex).await;
+}
+
+#[tokio::test]
+#[ignore = "drives the real Cursor CLI with the user's plan"]
+async fn live_cursor_asks_for_a_session() {
+    run_session_request(AgentKind::Cursor).await;
 }

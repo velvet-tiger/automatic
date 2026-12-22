@@ -44,8 +44,14 @@ pub enum Attention {
 /// Whether `event`, which moved a session from `before` to `after`, calls
 /// for the user. Only a change of state counts, so a second request while
 /// one is open, or a session that resumes in Waiting, stays quiet. A turn
-/// the user cancelled stays quiet too: the user is already there.
+/// the user cancelled stays quiet too: the user is already there. Both
+/// states are the agent's own ([`Activity::agent_state`]), so an open
+/// session request hides none of this. Each session request calls for the
+/// user by itself, whatever the agent is doing.
 pub fn attention_for(before: SessionActivity, after: SessionActivity, event: &SessionEvent) -> Option<Attention> {
+    if matches!(event, SessionEvent::SessionRequested { .. }) {
+        return Some(Attention::NeedsApproval);
+    }
     if before == after {
         return None;
     }
@@ -80,6 +86,9 @@ pub struct Activity {
     /// that asked. `None`: the main agent asked.
     approvals: HashMap<String, Option<String>>,
     questions: HashMap<String, Option<String>>,
+    /// New sessions the agent asked the user to start, by request id. They
+    /// wait for the user past the end of the turn.
+    session_requests: HashSet<String>,
     /// When [`Activity::state`] last changed, as RFC 3339.
     since: String,
 }
@@ -93,12 +102,31 @@ impl Activity {
             background_tasks: 0,
             approvals: HashMap::new(),
             questions: HashMap::new(),
+            session_requests: HashSet::new(),
             since: now.to_string(),
         }
     }
 
+    /// This activity with `open`, the session requests the transcript
+    /// still holds open. For a session that resumes.
+    pub fn with_session_requests(self, open: impl IntoIterator<Item = String>) -> Self {
+        let session_requests = self.session_requests.iter().cloned().chain(open).collect();
+        Self { session_requests, ..self }
+    }
+
     /// The most urgent thing the session is doing.
     pub fn state(&self) -> SessionActivity {
+        match self.agent_state() {
+            SessionActivity::Working | SessionActivity::Waiting if !self.session_requests.is_empty() => {
+                SessionActivity::NeedsApproval
+            }
+            state => state,
+        }
+    }
+
+    /// [`Activity::state`] without the session requests, which hold up
+    /// nothing the agent does. For asking whether the CLI can be stopped.
+    pub fn agent_state(&self) -> SessionActivity {
         if !self.questions.is_empty() {
             SessionActivity::Question
         } else if !self.approvals.is_empty() {
@@ -134,6 +162,7 @@ impl Activity {
     /// should hear about, if the event left the session waiting for them.
     pub fn apply(&mut self, event: &SessionEvent, now: &str) -> Option<Attention> {
         let before = self.state();
+        let agent_before = self.agent_state();
         match event {
             SessionEvent::TurnStarted => self.turn_active = true,
             SessionEvent::SubagentUpdated { subagent_id, status, .. } => {
@@ -154,6 +183,12 @@ impl Activity {
             }
             SessionEvent::QuestionAsked { request_id, subagent_id, .. } => {
                 self.questions.insert(request_id.clone(), subagent_id.clone());
+            }
+            SessionEvent::SessionRequested { request } => {
+                self.session_requests.insert(request.request_id.clone());
+            }
+            SessionEvent::SessionRequestClosed { request_id, .. } => {
+                self.session_requests.remove(request_id);
             }
             SessionEvent::PermissionResolved { request_id } => {
                 self.approvals.remove(request_id);
@@ -185,7 +220,7 @@ impl Activity {
         if after != before {
             self.since = now.to_string();
         }
-        attention_for(before, after, event)
+        attention_for(agent_before, self.agent_state(), event)
     }
 }
 
@@ -211,6 +246,60 @@ mod tests {
 
     fn resolved(id: &str) -> SessionEvent {
         SessionEvent::PermissionResolved { request_id: id.into() }
+    }
+
+    fn session_request(id: &str) -> SessionEvent {
+        let request = serde_json::json!({
+            "requestId": id, "project": "shop", "projectName": "Shop", "folder": "/work/shop", "agent": "claude",
+            "plan": null, "planLabel": null, "model": null, "effort": null, "permissionMode": "ask",
+            "worktree": true, "repository": null, "title": "T", "prompt": "P", "reason": "R",
+        });
+        SessionEvent::SessionRequested { request: serde_json::from_value(request).unwrap() }
+    }
+
+    fn session_request_closed(id: &str) -> SessionEvent {
+        let outcome = crate::agent_sessions::events::SessionRequestOutcome::Declined;
+        SessionEvent::SessionRequestClosed { request_id: id.into(), title: "T".into(), outcome }
+    }
+
+    #[test]
+    fn a_session_request_waits_for_the_user_past_the_turn() {
+        let mut activity = Activity::new("t0");
+        activity.apply(&SessionEvent::TurnStarted, "t1");
+        assert_eq!(activity.apply(&session_request("r1"), "t2"), Some(Attention::NeedsApproval));
+        assert_eq!(activity.apply(&session_request("r2"), "t2"), Some(Attention::NeedsApproval), "each one is news");
+        activity.apply(&session_request_closed("r2"), "t2");
+        activity.apply(&SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None }, "t3");
+        assert_eq!(activity.state(), SessionActivity::NeedsApproval);
+        assert_eq!(activity.agent_state(), SessionActivity::Waiting, "the agent itself is idle");
+        activity.apply(&SessionEvent::SessionRequestFailed { request_id: "r1".into(), error: "e".into() }, "t4");
+        assert_eq!(activity.state(), SessionActivity::NeedsApproval, "a failed start is still open");
+        activity.apply(&session_request_closed("r1"), "t5");
+        assert_eq!(activity.state(), SessionActivity::Waiting);
+    }
+
+    #[test]
+    fn an_open_session_request_hides_no_other_call_for_the_user() {
+        let ended = |stop| SessionEvent::TurnEnded { stop, message: None };
+        let mut activity = Activity::new("t0");
+        activity.apply(&SessionEvent::TurnStarted, "t1");
+        activity.apply(&session_request("r1"), "t2");
+        assert_eq!(activity.apply(&permission("p1"), "t3"), Some(Attention::NeedsApproval));
+        activity.apply(&resolved("p1"), "t4");
+        assert_eq!(activity.apply(&ended(TurnStop::Completed), "t5"), Some(Attention::TurnFinished));
+        activity.apply(&SessionEvent::TurnStarted, "t6");
+        assert_eq!(activity.apply(&ended(TurnStop::Failed), "t7"), Some(Attention::TurnFailed));
+        activity.apply(&SessionEvent::TurnStarted, "t8");
+        assert_eq!(activity.apply(&ended(TurnStop::Cancelled), "t9"), None);
+        assert_eq!(activity.state(), SessionActivity::NeedsApproval);
+    }
+
+    #[test]
+    fn a_resumed_session_waits_on_the_requests_still_open() {
+        let mut activity = Activity::new("t0").with_session_requests(["r1".to_string()]);
+        assert_eq!(activity.state(), SessionActivity::NeedsApproval);
+        activity.apply(&session_request_closed("r1"), "t1");
+        assert_eq!(activity.state(), SessionActivity::Waiting);
     }
 
     #[test]

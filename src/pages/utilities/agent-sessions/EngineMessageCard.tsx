@@ -8,6 +8,8 @@ export interface EngineLinks {
   /** A worker's title, or null when the session list does not have it. */
   title: (sessionId: string) => string | null;
   open: (sessionId: string) => void;
+  /** Whether the session list has it. A deleted session cannot be opened. */
+  exists: (sessionId: string) => boolean;
 }
 
 /** A worker's short id, when nothing better names it. */

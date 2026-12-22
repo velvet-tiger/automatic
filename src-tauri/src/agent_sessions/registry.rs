@@ -402,6 +402,22 @@ impl SessionRegistry {
             .await
     }
 
+    /// Record `event`, which Automatic made, through a running session, so
+    /// its activity and the user's notification follow from it. Same return
+    /// values as [`SessionRegistry::rename`].
+    pub async fn record_event(&self, session_id: &str, event: SessionEvent, limit: Duration) -> Result<bool, String> {
+        self.record_in_session(session_id, move |reply| SessionCommand::Record { event, reply }, limit)
+            .await
+    }
+
+    /// Tell a session that just resumed which session requests its
+    /// transcript still holds open, so it shows as waiting for the user.
+    pub fn restore_session_requests(&self, session_id: &str, open: Vec<String>) {
+        if let Some(handle) = self.sessions.lock().unwrap().get_mut(session_id) {
+            handle.activity = handle.activity.clone().with_session_requests(open);
+        }
+    }
+
     /// Send a command that changes what a running session records, and wait
     /// until the session has recorded it. `command` builds the command from
     /// the reply channel. Returns `Ok(false)` when no session is running.
@@ -451,6 +467,13 @@ impl SessionRegistry {
     /// The state of one running session, or `None` when it is not running.
     pub fn activity(&self, session_id: &str) -> Option<SessionActivity> {
         self.sessions.lock().unwrap().get(session_id).map(|h| h.activity.state())
+    }
+
+    /// What one running session's agent is doing, leaving out the session
+    /// requests that wait for the user, or `None` when it is not running.
+    /// Those requests are Automatic's, so the CLI can stop while they wait.
+    pub fn agent_activity(&self, session_id: &str) -> Option<SessionActivity> {
+        self.sessions.lock().unwrap().get(session_id).map(|h| h.activity.agent_state())
     }
 
     /// Signal every session's process group. For app exit, where there is

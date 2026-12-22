@@ -69,6 +69,19 @@ pub struct CodexMode {
     pub reviewer: &'static str,
 }
 
+/// The mode for the user's saved default, which can never be Allow all.
+impl From<crate::core::DefaultPermissionMode> for PermissionMode {
+    fn from(saved: crate::core::DefaultPermissionMode) -> Self {
+        use crate::core::DefaultPermissionMode as Saved;
+        match saved {
+            Saved::Ask => Self::Ask,
+            Saved::AcceptEdits => Self::AcceptEdits,
+            Saved::Auto => Self::Auto,
+            Saved::Plan => Self::Plan,
+        }
+    }
+}
+
 impl PermissionMode {
     /// The name the GUI shows, as in `modeLabel` in `src/lib/agentSessions.ts`.
     pub fn label(self) -> &'static str {
@@ -96,6 +109,23 @@ impl PermissionMode {
         match kind {
             AgentKind::Claude | AgentKind::Codex => PermissionMode::Ask,
             AgentKind::Cursor => PermissionMode::AcceptEdits,
+        }
+    }
+
+    /// The mode a new session of `kind` starts in when the user's default
+    /// is `wanted`: `wanted` when `kind` offers it. Else, when `wanted` asks
+    /// before acting (Ask or Auto) and the agent cannot (Cursor), its
+    /// strictest mode, Read only, so a user who asked to be asked never gets
+    /// a session that edits without asking. Else the agent's own default.
+    /// The same rule as `modeFor` in `src/lib/agentSessions.ts`; both are
+    /// tested against `src/lib/modeFallback.fixture.json`.
+    pub fn for_new_session(kind: AgentKind, wanted: Self) -> Self {
+        if Self::offered_by(kind).contains(&wanted) {
+            return wanted;
+        }
+        match (kind, wanted) {
+            (AgentKind::Cursor, PermissionMode::Ask | PermissionMode::Auto) => PermissionMode::ReadOnly,
+            _ => Self::default_for(kind),
         }
     }
 
@@ -193,6 +223,23 @@ mod tests {
         PermissionMode::Plan,
         PermissionMode::AllowAll,
     ];
+
+    /// The frontend's `modeFor` is tested against the same file.
+    #[test]
+    fn a_new_sessions_mode_follows_the_table_the_frontend_uses() {
+        #[derive(Deserialize)]
+        struct Row {
+            agent: String,
+            wanted: PermissionMode,
+            mode: PermissionMode,
+        }
+        let rows: Vec<Row> = serde_json::from_str(include_str!("../../../src/lib/modeFallback.fixture.json")).unwrap();
+        assert_eq!(rows.len(), AgentKind::ALL.len() * 6, "every agent with every mode");
+        for row in rows {
+            let kind = AgentKind::parse(&row.agent).unwrap();
+            assert_eq!(PermissionMode::for_new_session(kind, row.wanted), row.mode, "{} {:?}", row.agent, row.wanted);
+        }
+    }
 
     #[test]
     fn every_mode_round_trips_through_claude_names() {
