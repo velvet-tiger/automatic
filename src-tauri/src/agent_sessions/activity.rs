@@ -44,17 +44,20 @@ pub enum Attention {
 /// Whether `event`, which moved a session from `before` to `after`, calls
 /// for the user. Only a change of state counts, so a second request while
 /// one is open, or a session that resumes in Waiting, stays quiet. A turn
-/// the user cancelled stays quiet too: the user is already there.
+/// the user cancelled stays quiet too: the user is already there. Both
+/// states are the agent's own ([`Activity::agent_state`]), so an open
+/// session request hides none of this. Each session request calls for the
+/// user by itself, whatever the agent is doing.
 pub fn attention_for(before: SessionActivity, after: SessionActivity, event: &SessionEvent) -> Option<Attention> {
+    if matches!(event, SessionEvent::SessionRequested { .. }) {
+        return Some(Attention::NeedsApproval);
+    }
     if before == after {
         return None;
     }
     match (event, after) {
         (SessionEvent::QuestionAsked { .. }, SessionActivity::Question) => Some(Attention::Question),
-        (
-            SessionEvent::PermissionRequested { .. } | SessionEvent::SessionRequested { .. },
-            SessionActivity::NeedsApproval,
-        ) => Some(Attention::NeedsApproval),
+        (SessionEvent::PermissionRequested { .. }, SessionActivity::NeedsApproval) => Some(Attention::NeedsApproval),
         (SessionEvent::TurnEnded { stop, .. }, SessionActivity::Waiting) if before == SessionActivity::Working => {
             match stop {
                 TurnStop::Completed => Some(Attention::TurnFinished),
@@ -159,6 +162,7 @@ impl Activity {
     /// should hear about, if the event left the session waiting for them.
     pub fn apply(&mut self, event: &SessionEvent, now: &str) -> Option<Attention> {
         let before = self.state();
+        let agent_before = self.agent_state();
         match event {
             SessionEvent::TurnStarted => self.turn_active = true,
             SessionEvent::SubagentUpdated { subagent_id, status, .. } => {
@@ -216,7 +220,7 @@ impl Activity {
         if after != before {
             self.since = now.to_string();
         }
-        attention_for(before, after, event)
+        attention_for(agent_before, self.agent_state(), event)
     }
 }
 
@@ -262,9 +266,9 @@ mod tests {
     fn a_session_request_waits_for_the_user_past_the_turn() {
         let mut activity = Activity::new("t0");
         activity.apply(&SessionEvent::TurnStarted, "t1");
-        let before = activity.state();
-        activity.apply(&session_request("r1"), "t2");
-        assert_eq!(attention_for(before, activity.state(), &session_request("r1")), Some(Attention::NeedsApproval));
+        assert_eq!(activity.apply(&session_request("r1"), "t2"), Some(Attention::NeedsApproval));
+        assert_eq!(activity.apply(&session_request("r2"), "t2"), Some(Attention::NeedsApproval), "each one is news");
+        activity.apply(&session_request_closed("r2"), "t2");
         activity.apply(&SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None }, "t3");
         assert_eq!(activity.state(), SessionActivity::NeedsApproval);
         assert_eq!(activity.agent_state(), SessionActivity::Waiting, "the agent itself is idle");
@@ -272,6 +276,22 @@ mod tests {
         assert_eq!(activity.state(), SessionActivity::NeedsApproval, "a failed start is still open");
         activity.apply(&session_request_closed("r1"), "t5");
         assert_eq!(activity.state(), SessionActivity::Waiting);
+    }
+
+    #[test]
+    fn an_open_session_request_hides_no_other_call_for_the_user() {
+        let ended = |stop| SessionEvent::TurnEnded { stop, message: None };
+        let mut activity = Activity::new("t0");
+        activity.apply(&SessionEvent::TurnStarted, "t1");
+        activity.apply(&session_request("r1"), "t2");
+        assert_eq!(activity.apply(&permission("p1"), "t3"), Some(Attention::NeedsApproval));
+        activity.apply(&resolved("p1"), "t4");
+        assert_eq!(activity.apply(&ended(TurnStop::Completed), "t5"), Some(Attention::TurnFinished));
+        activity.apply(&SessionEvent::TurnStarted, "t6");
+        assert_eq!(activity.apply(&ended(TurnStop::Failed), "t7"), Some(Attention::TurnFailed));
+        activity.apply(&SessionEvent::TurnStarted, "t8");
+        assert_eq!(activity.apply(&ended(TurnStop::Cancelled), "t9"), None);
+        assert_eq!(activity.state(), SessionActivity::NeedsApproval);
     }
 
     #[test]

@@ -6,8 +6,9 @@ import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import NoticeLine from "./NoticeLine";
+import type { EngineLinks } from "./EngineMessageCard";
 import SessionRequestCard from "./SessionRequestCard";
-import { applyEvent, EMPTY_SESSION, type PendingSessionRequest, type SessionEvent, type SessionRequest } from "../../../lib/agentSessions";
+import { answerSessionRequest, applyEvent, EMPTY_SESSION, type PendingSessionRequest, type SessionEvent, type SessionRequest } from "../../../lib/agentSessions";
 
 const request: SessionRequest = {
   requestId: "r1",
@@ -19,6 +20,7 @@ const request: SessionRequest = {
   planLabel: "Work",
   model: "opus",
   effort: "high",
+  modelUnchecked: false,
   permissionMode: "acceptEdits",
   worktree: true,
   repository: null,
@@ -27,24 +29,45 @@ const request: SessionRequest = {
   reason: "It is unrelated to this work",
 };
 
-function showCard(changes: Partial<PendingSessionRequest> = {}, onAnswer = vi.fn(() => Promise.resolve())) {
-  render(<SessionRequestCard request={{ ...request, error: null, ...changes }} onAnswer={onAnswer} />);
-  return onAnswer;
+let nextId = 0;
+
+/** Shows a card for a request of its own, since answers are kept by request id. */
+function showCard(
+  changes: Partial<SessionRequest> = {},
+  state: Partial<Omit<PendingSessionRequest, "request">> = {},
+  onAnswer = vi.fn(() => Promise.resolve()),
+  links?: EngineLinks,
+) {
+  nextId += 1;
+  const pending = { request: { ...request, requestId: `card-${nextId}`, ...changes }, starting: false, error: null, ...state };
+  const card = <SessionRequestCard pending={pending} links={links} onAnswer={onAnswer} />;
+  return { onAnswer, card, ...render(card) };
 }
 
 const replay = (events: SessionEvent[]) => events.reduce(applyEvent, EMPTY_SESSION);
 
 beforeEach(() => mockInvoke({ agent_session_models: [] }));
-afterEach(() => resetInvokeMock());
+afterEach(() => {
+  resetInvokeMock();
+  vi.restoreAllMocks();
+});
 
 describe("SessionRequestCard", () => {
   it("shows every value the session will run with, and the whole brief", () => {
     showCard();
-    for (const text of ["Shop", "/work/shop", "Claude · Work", "opus", "High", "Accept edits", "A new worktree", "Fix the cart"]) {
+    for (const text of ["Shop", "/work/shop", "Claude · Work", "opus", "High", "Accept edits", "A new worktree"]) {
       expect(screen.getByText(text)).toBeInTheDocument();
     }
     expect(screen.getByText(/Fix the flaky cart test/)).toHaveTextContent("Fix the flaky cart test. Run npm test.");
     expect(screen.getByText("The agent says:").parentElement).toHaveTextContent("It is unrelated to this work");
+    expect(screen.queryByText(/was not checked/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/out of view/)).not.toBeInTheDocument();
+  });
+
+  it("marks the title as the agent's words", () => {
+    showCard({ title: "Security update" });
+    expect(screen.getByText("Title from the agent").nextElementSibling).toHaveTextContent('"Security update"');
+    expect(screen.queryByText("Security update")).not.toBeInTheDocument();
   });
 
   it("says so when it works in the project folder, or in one of its repositories", () => {
@@ -55,34 +78,65 @@ describe("SessionRequestCard", () => {
     expect(screen.getByText("A new worktree of api")).toBeInTheDocument();
   });
 
-  it("sends one answer, and takes no second one meanwhile", async () => {
+  it("says when the model was not checked", () => {
+    showCard({ modelUnchecked: true });
+    expect(screen.getByText(/The model was not checked/)).toBeInTheDocument();
+  });
+
+  it("says when part of the brief is out of view, and shows all of it", () => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(900);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(256);
+    showCard({ prompt: Array.from({ length: 80 }, (_, i) => `Step ${i}`).join("\n") });
+    expect(screen.getByText(/Part of this message is out of view \(80 lines/)).toBeInTheDocument();
+    expect(screen.getByText(/Step 79/).className).toContain("max-h-64");
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(screen.getByText(/Step 79/).className).not.toContain("max-h-64");
+    expect(screen.queryByText(/out of view/)).not.toBeInTheDocument();
+  });
+
+  it("sends one answer, and still shows it after the card mounts again", async () => {
     let finish = () => {};
-    const onAnswer = showCard({}, vi.fn(() => new Promise<void>((resolve) => (finish = resolve))));
+    const { onAnswer, card, unmount } = showCard({}, {}, vi.fn(() => new Promise<void>((resolve) => (finish = resolve))));
     expect(onAnswer).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Start session" }));
+    // The user opens another chat and comes back.
+    unmount();
+    render(card);
     expect(screen.getByRole("button", { name: "Starting" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Not now" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Starting" }));
     expect(onAnswer.mock.calls).toEqual([[true]]);
     await act(async () => finish());
+    expect(screen.getByRole("button", { name: "Start session" })).toBeEnabled();
   });
 
   it("declines", async () => {
-    const onAnswer = showCard();
+    const { onAnswer } = showCard();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Not now" })));
     expect(onAnswer).toHaveBeenCalledWith(false);
   });
 
   it("shows why a start failed and can be tried again", async () => {
-    showCard({}, vi.fn(() => Promise.reject("The folder is not trusted")));
+    showCard({}, {}, vi.fn(() => Promise.reject("The folder is not trusted")));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start session" })));
     expect(screen.getByRole("alert")).toHaveTextContent("The folder is not trusted");
     expect(screen.getByRole("button", { name: "Start session" })).toBeEnabled();
   });
 
   it("shows a failure the transcript holds, as after a restart", () => {
-    showCard({ error: "The CLI is turned off" });
+    showCard({}, { error: "The CLI is turned off" });
     expect(screen.getByRole("alert")).toHaveTextContent("The CLI is turned off");
+  });
+
+  it("does not claim a start the CLI has not confirmed", async () => {
+    const open = vi.fn();
+    const { onAnswer } = showCard({}, { starting: true }, undefined, { title: () => null, open, exists: () => true });
+    expect(screen.getByRole("status")).toHaveTextContent("Claude has not answered yet");
+    fireEvent.click(screen.getByRole("button", { name: "Open session" }));
+    expect(open).toHaveBeenCalledWith(`card-${nextId}`);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "End it" })));
+    expect(onAnswer.mock.calls).toEqual([[true], [false]]);
   });
 });
 
@@ -97,7 +151,9 @@ describe("session requests in a transcript", () => {
       { type: "resumedAfterRestart" },
       { type: "sessionRequestFailed", requestId: "r1", error: "No" },
     ]);
-    expect(view.sessionRequests).toEqual([{ ...request, error: "No" }]);
+    expect(view.sessionRequests).toEqual([{ request, starting: false, error: "No" }]);
+    const starting = applyEvent(view, { type: "sessionRequestStarting", requestId: "r1" });
+    expect(starting.sessionRequests).toEqual([{ request, starting: true, error: null }]);
   });
 
   it("close with a notice that opens the new session", () => {
@@ -106,16 +162,26 @@ describe("session requests in a transcript", () => {
     const notice = view.entries[0];
     if (notice?.kind !== "notice") throw new Error("expected a notice");
     const open = vi.fn();
-    render(<NoticeLine entry={notice} links={{ title: () => null, open }} />);
-    expect(screen.getByRole("note")).toHaveTextContent("Session startedFix the cart");
+    const { rerender } = render(<NoticeLine entry={notice} links={{ title: () => null, open, exists: () => true }} />);
+    expect(screen.getByRole("note")).toHaveTextContent('Session startedThe agent named it "Fix the cart".');
     fireEvent.click(screen.getByRole("button", { name: "Open session" }));
     expect(open).toHaveBeenCalledWith("r1");
+    // The user deleted the session.
+    rerender(<NoticeLine entry={notice} links={{ title: () => null, open, exists: () => false }} />);
+    expect(screen.queryByRole("button", { name: "Open session" })).not.toBeInTheDocument();
   });
 
   it("close with a line when declined", () => {
     const view = replay([asked, { type: "sessionRequestClosed", requestId: "r1", title: request.title, outcome: { kind: "declined" } }]);
     expect(view.sessionRequests).toEqual([]);
-    expect(view.entries).toEqual([{ kind: "notice", topic: "sessionDeclined", text: 'You declined to start the session "Fix the cart".' }]);
+    expect(view.entries).toEqual([{ kind: "notice", topic: "sessionDeclined", text: 'You declined to start the session the agent named "Fix the cart".' }]);
+  });
+
+  it("send back the request as the card showed it", async () => {
+    const calls: unknown[] = [];
+    mockInvoke({ agent_session_answer_request: (args: unknown) => (calls.push(args), "r1") });
+    await answerSessionRequest("s1", request, true);
+    expect(calls).toEqual([{ sessionId: "s1", shown: request, approve: true }]);
   });
 
   it("show the new session's first message as from the session that asked, not the user", () => {

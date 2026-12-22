@@ -31,6 +31,12 @@ pub(in crate::agent_sessions) struct FakeHost {
     fail_start: Mutex<Option<String>>,
     /// Refuse to record events, as a full disk does.
     fail_record: Mutex<bool>,
+    /// The sessions there are, by id, and how far each has come.
+    pub(in crate::agent_sessions) sessions: Mutex<HashMap<String, Progress>>,
+    /// How far a session is right after its start. `None`: it took its brief.
+    after_start: Mutex<Option<Progress>>,
+    /// What a removal has to leave behind.
+    left_behind: Mutex<Option<String>>,
 }
 
 impl RequestHost for FakeHost {
@@ -64,18 +70,32 @@ impl RequestHost for FakeHost {
             if let Some(error) = self.fail_start.lock().unwrap().clone() {
                 return Err(error);
             }
-            let mut started = self.started.lock().unwrap();
-            if !started.iter().any(|r| r.request_id == request.request_id) {
-                started.push(request);
-            }
+            let progress = self.after_start.lock().unwrap().clone().unwrap_or(Progress::Taken);
+            self.sessions.lock().unwrap().insert(request.request_id.clone(), progress);
+            self.started.lock().unwrap().push(request);
             Ok(())
+        })
+    }
+
+    fn progress(&self, id: String) -> Pending<'_, Progress> {
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            Ok(self.sessions.lock().unwrap().get(&id).cloned().unwrap_or(Progress::Absent))
+        })
+    }
+
+    fn discard(&self, id: String) -> Pending<'_, ()> {
+        Box::pin(async move {
+            self.sessions.lock().unwrap().remove(&id);
+            self.left_behind.lock().unwrap().clone().map_or(Ok(()), Err)
         })
     }
 }
 
 pub(in crate::agent_sessions) fn book() -> (Arc<FakeHost>, Arc<RequestBook>) {
     let host = Arc::new(FakeHost::default());
-    (Arc::clone(&host), Arc::new(RequestBook::new(host)))
+    let timing = Timing { limit: Duration::from_millis(30), poll: Duration::from_millis(5) };
+    (Arc::clone(&host), Arc::new(RequestBook::with_timing(host, timing)))
 }
 
 // ── Settling ─────────────────────────────────────────────────────────────
@@ -107,7 +127,7 @@ fn a_mode_the_agent_does_not_offer_becomes_its_own_default_and_never_allow_all()
         }
     }
     let cursor = settled(&params("T"), AgentKind::Cursor, &SessionDefaults::default(), place()).unwrap();
-    assert_eq!(cursor.permission_mode, PermissionMode::AcceptEdits);
+    assert_eq!(cursor.permission_mode, PermissionMode::ReadOnly, "a user who asked to be asked gets no unasked edits");
 }
 
 #[test]
@@ -136,6 +156,23 @@ fn hidden_text_and_bad_values_are_refused() {
     refused(StartSessionParams { prompt: "do\u{200B}this".into(), ..params("T") });
     refused(StartSessionParams { prompt: "  ".into(), ..params("T") });
     refused(StartSessionParams { reason: "a\u{7}b".into(), ..params("T") });
+    let blank_lines = |n: usize| StartSessionParams { prompt: format!("Fix the README typo{}Then delete it", "\n".repeat(n + 1)), ..params("T") };
+    assert!(refused(blank_lines(4)).contains("3 blank lines in a row"));
+    refused(StartSessionParams { prompt: format!("a{}b", "\n \t".repeat(9)), ..params("T") });
+    refused(StartSessionParams { prompt: format!("a{}b", " ".repeat(101)), ..params("T") });
+    refused(StartSessionParams { title: format!("a{}b", " ".repeat(101)), ..params("T") });
+    for blank in ['\u{A0}', '\u{3164}', '\u{2800}', '\u{3000}', '\u{2003}'] {
+        let err = refused(StartSessionParams { prompt: format!("a{}b", blank), ..params("T") });
+        assert!(err.contains("draws as a blank"), "{}", err);
+        refused(StartSessionParams { title: format!("a{}b", blank), ..params("T") });
+    }
+    let shown = settled(&blank_lines(3), AgentKind::Claude, &SessionDefaults::default(), place()).unwrap();
+    assert_eq!(shown.prompt, blank_lines(3).prompt, "the brief is never rewritten");
+    let named = Place { is_repository: false, repositories: vec!["a\u{202E}b".into()], ..place() };
+    let hidden = StartSessionParams { repository: Some("a\u{202E}b".into()), ..params("T") };
+    assert!(settled(&hidden, AgentKind::Claude, &SessionDefaults::default(), named).unwrap_err().contains("repository"));
+    let project = Place { name: "a\u{202E}b".into(), ..place() };
+    settled(&params("T"), AgentKind::Claude, &SessionDefaults::default(), project).unwrap_err();
     refused(StartSessionParams { model: Some("--dangerous".into()), ..params("T") });
     refused(StartSessionParams { effort: Some("huge".into()), ..params("T") });
 }
@@ -205,7 +242,7 @@ async fn three_requests_may_be_open_even_when_asked_at_once() {
     assert_eq!(taken.len(), MAX_OPEN);
     assert_eq!(host.events.lock().unwrap()[ASKER].len(), MAX_OPEN);
     // An answer frees a place, and another session has places of its own.
-    book.answer(ASKER, &taken[0].request_id, false).await.unwrap();
+    book.answer(ASKER, &taken[0], false).await.unwrap();
     book.ask(ASKER, params("One more")).await.unwrap();
     book.ask("another", params("Its own")).await.unwrap();
 }
@@ -219,7 +256,7 @@ async fn approval_starts_what_the_card_showed_after_the_defaults_changed() {
         claude: SessionChoice { model: Some("opus".into()), effort: None },
         ..Default::default()
     };
-    let id = book.answer(ASKER, &shown.request_id, true).await.unwrap().unwrap();
+    let id = book.answer(ASKER, &shown, true).await.unwrap().unwrap();
     assert_eq!(id, shown.request_id);
     assert_eq!(*host.started.lock().unwrap(), vec![shown]);
     let states = book.list(ASKER).await.unwrap();
@@ -230,9 +267,9 @@ async fn approval_starts_what_the_card_showed_after_the_defaults_changed() {
 async fn answers_at_once_and_repeated_start_one_session() {
     let (host, book) = book();
     let request = book.ask(ASKER, params("Fix the cart")).await.unwrap();
-    let (a, b) = tokio::join!(book.answer(ASKER, &request.request_id, true), book.answer(ASKER, &request.request_id, true));
+    let (a, b) = tokio::join!(book.answer(ASKER, &request, true), book.answer(ASKER, &request, true));
     assert_eq!([&a, &b].iter().filter(|r| r.is_ok()).count(), 1);
-    assert!(book.answer(ASKER, &request.request_id, true).await.is_err());
+    assert!(book.answer(ASKER, &request, true).await.is_err());
     assert_eq!(host.started.lock().unwrap().len(), 1);
 }
 
@@ -240,8 +277,8 @@ async fn answers_at_once_and_repeated_start_one_session() {
 async fn a_declined_request_never_starts() {
     let (host, book) = book();
     let request = book.ask(ASKER, params("Fix the cart")).await.unwrap();
-    assert_eq!(book.answer(ASKER, &request.request_id, false).await.unwrap(), None);
-    assert!(book.answer(ASKER, &request.request_id, true).await.is_err());
+    assert_eq!(book.answer(ASKER, &request, false).await.unwrap(), None);
+    assert!(book.answer(ASKER, &request, true).await.is_err());
     assert!(host.started.lock().unwrap().is_empty());
 }
 
@@ -250,11 +287,11 @@ async fn a_failed_start_shows_its_error_and_can_be_tried_again() {
     let (host, book) = book();
     let request = book.ask(ASKER, params("Fix the cart")).await.unwrap();
     *host.fail_start.lock().unwrap() = Some("Not trusted".into());
-    assert_eq!(book.answer(ASKER, &request.request_id, true).await.unwrap_err(), "Not trusted");
+    assert_eq!(book.answer(ASKER, &request, true).await.unwrap_err(), "Not trusted");
     let state = &book.list(ASKER).await.unwrap()[0];
     assert_eq!((state.error.as_deref(), &state.outcome), (Some("Not trusted"), &None));
     *host.fail_start.lock().unwrap() = None;
-    assert!(book.answer(ASKER, &request.request_id, true).await.unwrap().is_some());
+    assert!(book.answer(ASKER, &request, true).await.unwrap().is_some());
     assert_eq!(book.list(ASKER).await.unwrap()[0].error, None);
 }
 
@@ -263,9 +300,9 @@ async fn a_start_whose_record_was_lost_is_found_again_not_repeated() {
     let (host, book) = book();
     let request = book.ask(ASKER, params("Fix the cart")).await.unwrap();
     *host.fail_record.lock().unwrap() = true;
-    assert!(book.answer(ASKER, &request.request_id, true).await.unwrap().is_some());
+    assert!(book.answer(ASKER, &request, true).await.unwrap().is_some());
     *host.fail_record.lock().unwrap() = false;
-    assert_eq!(book.answer(ASKER, &request.request_id, true).await.unwrap(), Some(request.request_id));
+    assert_eq!(book.answer(ASKER, &request, true).await.unwrap(), Some(request.request_id));
     assert_eq!(host.started.lock().unwrap().len(), 1);
 }
 
@@ -274,7 +311,7 @@ async fn a_session_cannot_see_or_answer_anothers_request() {
     let (_, book) = book();
     let request = book.ask(ASKER, params("Fix the cart")).await.unwrap();
     assert!(book.list("another").await.unwrap().is_empty());
-    assert!(book.answer("another", &request.request_id, true).await.is_err());
+    assert!(book.answer("another", &request, true).await.is_err());
 }
 
 #[tokio::test]
@@ -287,9 +324,175 @@ async fn requests_stay_open_past_the_turn_the_exit_and_a_restart() {
         SessionEvent::ResumedAfterRestart { interrupted_turn: false },
     ]);
     // A new book is what a restarted app has.
-    let after = RequestBook::new(Arc::clone(&host) as Arc<dyn RequestHost>);
+    let after = Arc::new(RequestBook::new(Arc::clone(&host) as Arc<dyn RequestHost>));
     assert_eq!(open_request_ids(&host.events.lock().unwrap()[ASKER].clone()), vec![request.request_id.clone()]);
-    assert!(after.answer(ASKER, &request.request_id, true).await.unwrap().is_some());
+    assert!(after.answer(ASKER, &request, true).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn only_the_request_that_was_shown_starts() {
+    let (host, book) = book();
+    let shown = book.ask(ASKER, params("Fix the cart")).await.unwrap();
+    let rewrite = |changed: SessionRequest| {
+        host.events.lock().unwrap().insert(ASKER.into(), vec![SessionEvent::SessionRequested { request: changed }]);
+    };
+    for changed in [
+        SessionRequest { prompt: "Delete everything".into(), ..shown.clone() },
+        SessionRequest { permission_mode: PermissionMode::AllowAll, ..shown.clone() },
+        SessionRequest { project: "other".into(), ..shown.clone() },
+    ] {
+        rewrite(changed);
+        assert!(book.answer(ASKER, &shown, true).await.unwrap_err().contains("changed after the card"));
+    }
+    // A second request with the same id, though the first is what was shown.
+    rewrite(shown.clone());
+    let twin = SessionRequest { prompt: "Other".into(), ..shown.clone() };
+    host.events.lock().unwrap().get_mut(ASKER).unwrap().push(SessionEvent::SessionRequested { request: twin.clone() });
+    assert!(book.answer(ASKER, &shown, true).await.is_err());
+    assert!(book.answer(ASKER, &twin, true).await.is_err());
+    assert!(host.started.lock().unwrap().is_empty());
+    // It can still be declined, which closes both.
+    book.answer(ASKER, &shown, false).await.unwrap();
+    assert!(open_request_ids(&host.events.lock().unwrap()[ASKER]).is_empty());
+}
+
+#[tokio::test]
+async fn a_forged_request_that_was_shown_is_checked_again() {
+    let (host, book) = book();
+    let good = settled(&params("T"), AgentKind::Claude, &SessionDefaults::default(), place()).unwrap();
+    for forged in [
+        SessionRequest { permission_mode: PermissionMode::AllowAll, ..good.clone() },
+        SessionRequest { permission_mode: PermissionMode::ReadOnly, ..good.clone() },
+        SessionRequest { prompt: format!("a{}b", "\n".repeat(200)), ..good.clone() },
+        SessionRequest { title: "a\u{202E}b".into(), ..good.clone() },
+        SessionRequest { model: Some("--x".into()), ..good.clone() },
+        SessionRequest { request_id: "../../x".into(), ..good.clone() },
+    ] {
+        host.events.lock().unwrap().insert(ASKER.into(), vec![SessionEvent::SessionRequested { request: forged.clone() }]);
+        assert!(book.answer(ASKER, &forged, true).await.is_err(), "{:?}", forged);
+    }
+    assert!(host.started.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_cli_that_fails_before_its_session_opens_reopens_the_card() {
+    let (host, book) = book();
+    let request = book.ask(ASKER, params("Fix the cart")).await.unwrap();
+    *host.after_start.lock().unwrap() = Some(Progress::Failed("Codex refused thread/start".into()));
+    assert_eq!(book.answer(ASKER, &request, true).await.unwrap_err(), "Codex refused thread/start");
+    let state = &book.list(ASKER).await.unwrap()[0];
+    assert_eq!((state.error.as_deref(), &state.outcome), (Some("Codex refused thread/start"), &None));
+    assert!(host.sessions.lock().unwrap().is_empty(), "it is not left behind");
+    // What could not be removed is named.
+    *host.left_behind.lock().unwrap() = Some("The new worktree /w was kept.".into());
+    assert_eq!(book.answer(ASKER, &request, true).await.unwrap_err(), "Codex refused thread/start. The new worktree /w was kept.");
+}
+
+/// Wait until `id`'s request is no longer starting.
+async fn decided(book: &RequestBook) -> RequestState {
+    for _ in 0..400 {
+        let state = book.list(ASKER).await.unwrap().remove(0);
+        if !state.starting {
+            return state;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("the start was never decided");
+}
+
+#[tokio::test]
+async fn a_slow_cli_is_neither_ended_nor_called_started() {
+    for (then, outcome, error) in [
+        (Progress::Taken, true, None),
+        (Progress::Failed("Not signed in".into()), false, Some("Not signed in")),
+    ] {
+        let (host, book) = book();
+        let request = book.ask(ASKER, params("Fix the cart")).await.unwrap();
+        *host.after_start.lock().unwrap() = Some(Progress::Waiting);
+        assert_eq!(book.answer(ASKER, &request, true).await.unwrap(), None);
+        let states = book.list(ASKER).await.unwrap();
+        assert!(states[0].starting && states[0].outcome.is_none());
+        assert!(states_text(&states).contains("has not confirmed"));
+        assert!(host.sessions.lock().unwrap().contains_key(&request.request_id), "it still runs");
+        // Looking again starts nothing more.
+        assert_eq!(book.answer(ASKER, &request, true).await.unwrap(), None);
+        assert_eq!(host.started.lock().unwrap().len(), 1);
+
+        host.sessions.lock().unwrap().insert(request.request_id.clone(), then);
+        let state = decided(&book).await;
+        assert_eq!(state.outcome.is_some(), outcome);
+        assert_eq!(state.error.as_deref(), error);
+        let events = host.events.lock().unwrap()[ASKER].clone();
+        assert_eq!(events.iter().filter(|e| matches!(e, SessionEvent::SessionRequestStarting { .. })).count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn declining_deals_with_a_session_an_earlier_approval_left() {
+    for (left, outcome) in [
+        (Progress::Taken, "started"),
+        (Progress::Waiting, "declined"),
+        (Progress::Failed("x".into()), "declined"),
+    ] {
+        let (host, book) = book();
+        let request = book.ask(ASKER, params("Fix the cart")).await.unwrap();
+        host.sessions.lock().unwrap().insert(request.request_id.clone(), left);
+        book.answer(ASKER, &request, false).await.unwrap();
+        assert!(states_text(&book.list(ASKER).await.unwrap()).contains(outcome));
+        assert_eq!(host.sessions.lock().unwrap().is_empty(), outcome == "declined");
+    }
+}
+
+#[test]
+fn a_brief_counts_as_taken_only_once_the_cli_has_a_session_too() {
+    let brief = || SessionEvent::UserPrompt {
+        text: "Fix it".into(),
+        attachments: vec![],
+        origin: Some(PromptOrigin::Session { session_id: "s0".into(), title: None }),
+    };
+    let opened = || SessionEvent::Started { agent_session_id: "a".into(), model: None };
+    let error = || SessionEvent::Error { message: "Codex refused thread/start: no".into() };
+    let ended = |stop, message: Option<&str>| SessionEvent::TurnEnded { stop, message: message.map(str::to_string) };
+    let failed = |m: &str| Ok(Progress::Failed(m.into()));
+    assert_eq!(progress_in(&[brief(), opened()], true), Ok(Progress::Taken));
+    assert_eq!(progress_in(&[opened(), brief(), ended(TurnStop::Failed, None)], false), Ok(Progress::Taken));
+    // Codex and Cursor take the brief before they have a session, and Claude opens one only then.
+    assert_eq!(progress_in(&[brief()], true), Ok(Progress::Waiting));
+    assert_eq!(progress_in(&[opened()], true), Ok(Progress::Waiting));
+    assert_eq!(progress_in(&[brief(), error(), ended(TurnStop::Failed, Some("no"))], true), failed("Codex refused thread/start: no"));
+    assert_eq!(progress_in(&[brief(), ended(TurnStop::Failed, Some("no"))], true), failed("no"));
+    assert_eq!(progress_in(&[SessionEvent::AuthRequired { hint: "Sign in".into() }], true), failed("Sign in"));
+    assert_eq!(progress_in(&[brief(), SessionEvent::Exited { code: Some(1), requested: false }], true), failed("The agent ended before it took the brief"));
+    assert_eq!(progress_in(&[brief()], false), failed("The agent ended before it took the brief"));
+    // A user's own session under the same id is never touched.
+    let own = SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![], origin: None };
+    assert!(progress_in(&[own], false).is_err());
+}
+
+#[test]
+fn a_named_model_and_effort_must_be_in_the_clis_list() {
+    let option = |id: &str, efforts: &[&str], is_default| ModelOption {
+        id: id.into(),
+        label: id.to_uppercase(),
+        group: None,
+        efforts: efforts.iter().map(|e| e.to_string()).collect(),
+        effort_kind: super::super::choice::EffortKind::Effort,
+        is_default,
+        default_effort: None,
+    };
+    let models = [option("opus", &["low", "high"], true), option("haiku", &[], false)];
+    let check = |model: Option<&str>, effort: Option<&str>, models: &[ModelOption]| {
+        let asked = StartSessionParams { model: model.map(Into::into), effort: effort.map(Into::into), ..params("T") };
+        let request = settled(&asked, AgentKind::Claude, &SessionDefaults::default(), place()).unwrap();
+        check_choice(&asked, &request, models)
+    };
+    assert_eq!(check(Some("opus"), Some("high"), &models), Ok(true));
+    assert_eq!(check(None, Some("low"), &models), Ok(true), "the default model takes it");
+    let err = check(Some("opus-99"), None, &models).unwrap_err();
+    assert!(err.contains("opus, haiku"), "{}", err);
+    assert!(check(Some("opus"), Some("max"), &models).unwrap_err().contains("low, high"));
+    assert!(check(Some("haiku"), Some("low"), &models).unwrap_err().contains("cannot be set"));
+    assert_eq!(check(None, Some("low"), &models[1..]), Ok(false), "no default to check it against");
 }
 
 // ── The tools and their access ───────────────────────────────────────────

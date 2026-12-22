@@ -1,6 +1,8 @@
-import { useState, type ReactNode } from "react";
-import { CirclePlus, Loader2 } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { CirclePlus, Loader2, TriangleAlert } from "lucide-react";
 import { effortLabel, modeLabel, providerLabel, type PendingSessionRequest } from "../../../lib/agentSessions";
+import { sendSessionRequestAnswer, useSessionRequestAnswer } from "../../../lib/sessionRequestAnswers";
+import type { EngineLinks } from "./EngineMessageCard";
 import { useAgentModels } from "./ModelPicker";
 
 /** One value the new session will run with. */
@@ -14,57 +16,107 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
 }
 
 /**
+ * The new session's first message. A long one starts folded, and then says
+ * that part of it is out of view, so it never looks shorter than it is.
+ */
+function Brief({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const [cut, setCut] = useState(false);
+  const box = useRef<HTMLPreElement>(null);
+  // Measured, because how many lines the text takes depends on the width.
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el === null || open) return;
+    const measure = () => setCut(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [text, open]);
+  const lines = text.split("\n").length;
+
+  return (
+    <div className="space-y-1">
+      <p className="text-text-muted">First message, written by the agent</p>
+      <pre
+        ref={box}
+        className={`font-mono text-[11px] text-text-base whitespace-pre-wrap break-words rounded-md bg-bg-base px-3 py-2 ${
+          open ? "" : "max-h-64 overflow-y-auto custom-scrollbar"
+        }`}
+      >
+        {text}
+      </pre>
+      {cut && !open && (
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-warning">
+          <TriangleAlert size={12} className="shrink-0" />
+          Part of this message is out of view ({lines === 1 ? "1 line" : `${lines} lines`}, {text.length.toLocaleString()} characters).
+          <button type="button" onClick={() => setOpen(true)} className="text-brand hover:underline">
+            Show all
+          </button>
+        </p>
+      )}
+      {open && (
+        <button type="button" onClick={() => setOpen(false)} className="text-brand hover:underline">
+          Show less
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** What the start button says while its answer is on its way, and before. */
+function startLabel(sending: boolean, starting: boolean): string {
+  if (starting) return sending ? "Checking" : "Check again";
+  return sending ? "Starting" : "Start session";
+}
+
+/**
  * A session the agent asked the user to start. Shows everything it will run
  * with and its whole brief, since pressing Start session runs exactly that.
  * It is in Automatic's hands, not the agent CLI's, so it asks in every
  * permission mode. A failed start shows its reason and can be tried again.
+ * One whose CLI has not answered yet says so, and closes by itself when it
+ * does.
  *
  * `onAnswer` starts (true) or declines (false) the session. It rejects with
- * why it could not.
+ * why it could not. `links` opens a session that is starting.
  */
 export default function SessionRequestCard({
-  request,
+  pending,
+  links,
   onAnswer,
 }: {
-  request: PendingSessionRequest;
+  pending: PendingSessionRequest;
+  links?: EngineLinks;
   onAnswer: (approve: boolean) => Promise<void>;
 }) {
-  // The answer being sent. Null: none.
-  const [answering, setAnswering] = useState<"start" | "decline" | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  const { request, starting } = pending;
+  const answer = useSessionRequestAnswer(request.requestId);
   const models = useAgentModels(request.agent, request.plan);
   const modelName = models.find((m) => m.id === request.model)?.label ?? request.model;
-  const error = failure ?? request.error;
-
-  const answer = async (approve: boolean) => {
-    setAnswering(approve ? "start" : "decline");
-    setFailure(null);
-    try {
-      await onAnswer(approve);
-    } catch (e: unknown) {
-      setFailure(e instanceof Error ? e.message : String(e));
-    } finally {
-      setAnswering(null);
-    }
-  };
+  const agent = providerLabel(request.agent);
+  const error = answer.error ?? pending.error;
+  const busy = answer.sending !== null;
+  const send = (approve: boolean) => void sendSessionRequestAnswer(request.requestId, approve, () => onAnswer(approve));
 
   return (
     <section
-      aria-label={`Start a new session: ${request.title}`}
+      aria-label={`The agent asks to start a new session: ${request.title}`}
       className="rounded-xl border border-warning/40 bg-bg-input px-4 py-3 text-[12px] space-y-2.5 shadow-sm"
     >
-      <p className="flex items-center gap-1.5 text-text-muted">
-        <CirclePlus size={13} className="shrink-0 text-warning" />
+      <p className="flex items-center gap-1.5 text-[13px] font-medium text-text-base">
+        <CirclePlus size={14} className="shrink-0 text-warning" />
         The agent asks to start a new session
       </p>
-      <p className="text-[13px] font-medium text-text-base break-words">{request.title}</p>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+        <Fact name="Title from the agent">{`"${request.title}"`}</Fact>
         <Fact name="Project">
           {request.projectName}
           <span className="block font-mono text-[11px] text-text-muted">{request.folder}</span>
         </Fact>
         <Fact name="Agent">
-          {providerLabel(request.agent)}
+          {agent}
           {request.planLabel !== null && ` · ${request.planLabel}`}
         </Fact>
         <Fact name="Model">{modelName ?? "Default"}</Fact>
@@ -78,12 +130,13 @@ export default function SessionRequestCard({
               : `A new worktree of ${request.repository}`}
         </Fact>
       </dl>
-      <div className="space-y-1">
-        <p className="text-text-muted">First message</p>
-        <pre className="font-mono text-[11px] text-text-base whitespace-pre-wrap break-words max-h-64 overflow-y-auto custom-scrollbar rounded-md bg-bg-base px-3 py-2">
-          {request.prompt}
-        </pre>
-      </div>
+      {request.modelUnchecked && (
+        <p className="text-warning">
+          The model was not checked, because Automatic could not confirm it with {agent}. The session fails if {agent} does not
+          have this model and effort.
+        </p>
+      )}
+      <Brief text={request.prompt} />
       <p className="text-text-muted break-words">
         <span className="font-medium">The agent says:</span> {request.reason}
       </p>
@@ -92,23 +145,33 @@ export default function SessionRequestCard({
           {error}
         </p>
       )}
+      {starting && (
+        <p role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-text-base">
+          The new session is running, but {agent} has not answered yet. This card closes when it does.
+          {links?.exists(request.requestId) && (
+            <button type="button" onClick={() => links.open(request.requestId)} className="text-brand hover:underline">
+              Open session
+            </button>
+          )}
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          disabled={answering !== null}
-          onClick={() => void answer(true)}
+          disabled={busy}
+          onClick={() => send(true)}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50"
         >
-          {answering === "start" && <Loader2 size={12} className="animate-spin" />}
-          {answering === "start" ? "Starting" : "Start session"}
+          {answer.sending === "start" && <Loader2 size={12} className="animate-spin" />}
+          {startLabel(answer.sending === "start", starting)}
         </button>
         <button
           type="button"
-          disabled={answering !== null}
-          onClick={() => void answer(false)}
+          disabled={busy}
+          onClick={() => send(false)}
           className="px-3 py-1.5 rounded-md border border-border-strong/40 text-text-base hover:bg-surface-hover transition-colors disabled:opacity-50"
         >
-          Not now
+          {starting ? "End it" : "Not now"}
         </button>
       </div>
     </section>

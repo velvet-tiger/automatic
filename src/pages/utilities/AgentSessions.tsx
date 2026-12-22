@@ -118,6 +118,7 @@ export default function AgentSessions({
   const engineLinks: EngineLinks = {
     title: (id) => sessions.find((s) => s.id === id)?.title ?? null,
     open: (id) => void open(id),
+    exists: (id) => sessions.some((s) => s.id === id),
   };
 
   /** The chat pane for `openSession`, whose live feed is `feed`. `aboveComposer` shows right above its message box. */
@@ -180,11 +181,11 @@ export default function AgentSessions({
       }
       onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
       onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}
-      onAnswerSessionRequest={async (requestId, approve) => {
+      onAnswerSessionRequest={async (shown, approve) => {
         // The card shows a failure, so it is not put on the page as well.
-        await answerSessionRequest(openSession.id, requestId, approve);
+        await answerSessionRequest(openSession.id, shown, approve);
         // So that Open session finds the new one in the list.
-        if (approve) await refreshSessions();
+        await refreshSessions();
       }}
       onSetMode={(mode) =>
         act(async () => {

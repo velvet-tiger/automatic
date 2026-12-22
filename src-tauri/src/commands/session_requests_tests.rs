@@ -24,17 +24,6 @@ fn a_turned_off_agent_is_refused() {
     assert!(check_cli_enabled(&settings, AgentKind::Claude).is_ok());
 }
 
-#[test]
-fn a_brief_counts_as_taken_only_once_the_agent_has_it() {
-    assert!(!took_brief(&[SessionEvent::TurnStarted]));
-    let brief = SessionEvent::UserPrompt {
-        text: "Fix it".into(),
-        attachments: vec![],
-        origin: Some(PromptOrigin::Session { session_id: "s0".into(), title: None }),
-    };
-    assert!(took_brief(&[brief]));
-}
-
 /// Register project `name`, with a repository of its own in `home`, that
 /// joined `groups`. Returns its key and folder.
 fn registered(home: &Path, name: &str, groups: &[&str]) -> (String, PathBuf) {
@@ -83,21 +72,486 @@ fn a_project_outside_the_askers_groups_is_refused() {
     });
 }
 
-fn request(key: &str, folder: &Path) -> SessionRequest {
-    let place = Place { key: key.into(), name: "shop".into(), folder: folder.to_string_lossy().into_owned(), is_repository: true, repositories: vec![] };
-    let params = StartSessionParams { title: "T".into(), prompt: "P".into(), reason: "R".into(), ..Default::default() };
+/// The request project `key` in `folder` gets with a new worktree or none.
+fn request(key: &str, folder: &Path, worktree: bool) -> SessionRequest {
+    let name = key.trim_end_matches("-key").to_string();
+    let place = Place { key: key.into(), name, folder: folder.to_string_lossy().into_owned(), is_repository: true, repositories: vec![] };
+    let params = StartSessionParams { title: "T".into(), prompt: "P".into(), reason: "R".into(), worktree: Some(worktree), ..Default::default() };
     settle(&params, AgentKind::Claude, None, &Default::default(), place, uuid::Uuid::new_v4().to_string()).unwrap()
 }
 
+fn asker_in(key: &str, folder: &Path) -> SessionRecord {
+    SessionRecord { project: key.into(), folder: folder.to_string_lossy().into_owned(), ..record() }
+}
+
 #[test]
-fn trust_and_the_folder_are_checked_again_at_the_start() {
-    let home = tempfile::tempdir().unwrap();
-    crate::core::with_test_home(home.path().to_path_buf(), || {
-        let (key, folder) = registered(home.path(), "shop", &[]);
-        let trust = TrustStore::at(home.path().join("trusted.json"));
-        let err = check_startable(&request(&key, &folder), &trust).unwrap_err();
-        assert!(err.contains("not trusted"), "{}", err);
-        let err = check_startable(&request(&key, Path::new("/elsewhere")), &trust).unwrap_err();
-        assert!(err.contains("has moved"), "{}", err);
-    });
+fn trust_scope_and_the_folder_are_checked_again_at_the_start() {
+    let _home = crate::core::temp_test_home();
+    let dir = tempfile::tempdir().unwrap();
+    let (key, folder) = registered(dir.path(), "shop", &["team"]);
+    let (peer, peer_folder) = registered(dir.path(), "site", &["team"]);
+    let group = serde_json::json!({ "name": "team", "projects": ["shop-id", "site-id"] });
+    crate::core::save_group_reconciling_contexts("team", &group.to_string()).unwrap();
+    let trust = TrustStore::at(dir.path().join("trusted.json"));
+    let asker = asker_in(&key, &folder);
+    let refusal = |request: &SessionRequest| check_startable(&asker, request, &trust).unwrap_err();
+
+    let own = request(&key, &folder, true);
+    assert!(refusal(&own).contains("not trusted"));
+    assert!(refusal(&request(&key, Path::new("/elsewhere"), true)).contains("moved or renamed"));
+    let run = SessionRecord { orchestrator_id: Some("o1".into()), ..asker.clone() };
+    assert!(check_startable(&run, &own, &trust).unwrap_err().contains("orchestrator"));
+
+    let grouped = request(&peer, &peer_folder, true);
+    assert!(refusal(&grouped).contains("not trusted"), "in reach");
+    let alone = serde_json::json!({ "name": "team", "projects": ["shop-id"] });
+    crate::core::save_group_reconciling_contexts("team", &alone.to_string()).unwrap();
+    assert!(refusal(&grouped).contains("only in this project"), "it left the group");
+}
+
+#[test]
+fn read_only_and_archived_projects_are_refused() {
+    let _home = crate::core::temp_test_home();
+    let dir = tempfile::tempdir().unwrap();
+    let (key, folder) = registered(dir.path(), "shop", &["team"]);
+    let (peer, _) = registered(dir.path(), "site", &["team"]);
+    let group = serde_json::json!({ "name": "team", "projects": ["shop-id", "site-id"] });
+    crate::core::save_group_reconciling_contexts("team", &group.to_string()).unwrap();
+    let trust = TrustStore::at(dir.path().join("trusted.json"));
+
+    crate::core::set_project_read_only(&peer, true).unwrap();
+    let err = requested_place(&key, Some("site")).unwrap_err();
+    assert!(err.contains("Choose one of: shop."), "{}", err);
+    crate::core::set_project_read_only(&peer, false).unwrap();
+    crate::core::set_project_read_only(&key, true).unwrap();
+    for worktree in [true, false] {
+        let err = check_startable(&asker_in(&key, &folder), &request(&key, &folder, worktree), &trust).unwrap_err();
+        assert!(err.contains("read-only"), "{}", err);
+    }
+    let err = requested_place(&key, Some("nowhere")).unwrap_err();
+    assert!(err.contains("Choose one of: site."), "{}", err);
+    crate::core::set_project_read_only(&key, false).unwrap();
+
+    crate::core::set_project_archived(&key, true).unwrap();
+    crate::core::set_project_archived(&peer, true).unwrap();
+    let err = check_startable(&asker_in(&key, &folder), &request(&key, &folder, true), &trust).unwrap_err();
+    assert!(err.contains("archived"), "{}", err);
+    assert!(requested_place(&key, Some("site")).unwrap_err().contains("There is none now"));
+}
+
+// ── Starting in a real repository ────────────────────────────────────────
+
+#[cfg(unix)]
+mod starting {
+    use super::*;
+    use crate::agent_sessions::session_requests::Timing;
+    use crate::agent_sessions::transcript::Recorder;
+    use sessions_cmd::PromptStatus;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    pub(super) const ASKER: &str = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+
+    /// Save `event` in session `id`'s transcript.
+    pub(super) fn append(id: &str, event: SessionEvent) {
+        let store = TranscriptStore::default_location().unwrap();
+        let record = store.load_record(id).unwrap();
+        let last = store.last_seq(id).unwrap();
+        Recorder::new(store, record, last).record(&event);
+    }
+
+    fn opened() -> SessionEvent {
+        SessionEvent::Started { agent_session_id: "cli-1".into(), model: None }
+    }
+
+    /// What the next session's CLI does with its brief.
+    #[derive(Clone, Copy, Default)]
+    enum Cli {
+        #[default]
+        Takes,
+        /// Refuses to launch, before or after the record is saved.
+        NoLaunch { saved: bool },
+        /// Ends before the brief arrives, after an error of its own.
+        Refuses,
+        /// Is too slow to say.
+        Pending,
+        /// Takes the brief and then cannot open a session, as Codex can.
+        FailsAfter,
+        /// Refuses the brief, after a hook wrote a file in its folder.
+        WritesThenRefuses,
+    }
+
+    /// Sessions that run no CLI. The transcripts are real.
+    #[derive(Default)]
+    struct FakeSessions {
+        cli: Mutex<Cli>,
+        launched: Mutex<Vec<SessionRecord>>,
+        running: Mutex<HashSet<String>>,
+        briefs: Mutex<HashMap<String, String>>,
+    }
+
+    impl Sessions for Arc<FakeSessions> {
+        fn launch(&self, record: SessionRecord) -> Pending<'_, ()> {
+            let cli = *self.cli.lock().unwrap();
+            self.launched.lock().unwrap().push(record.clone());
+            if !matches!(cli, Cli::NoLaunch { saved: false }) {
+                TranscriptStore::default_location().unwrap().save_record(&record).unwrap();
+            }
+            if matches!(cli, Cli::NoLaunch { .. }) {
+                return Box::pin(async { Err("The CLI could not start".into()) });
+            }
+            self.running.lock().unwrap().insert(record.id);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn send(&self, id: String, text: String, origin: PromptOrigin) -> Pending<'_, PromptStatus> {
+            let brief = SessionEvent::UserPrompt { text: text.clone(), attachments: vec![], origin: Some(origin) };
+            self.briefs.lock().unwrap().insert(id.clone(), text);
+            let refused = || {
+                append(&id, SessionEvent::Error { message: "Unknown option".into() });
+                append(&id, SessionEvent::Exited { code: Some(1), requested: false });
+                Err("The session ended before it took the message".to_string())
+            };
+            let result = match *self.cli.lock().unwrap() {
+                Cli::Takes => {
+                    append(&id, brief);
+                    append(&id, opened());
+                    Ok(PromptStatus::Sent)
+                }
+                Cli::Pending => Ok(PromptStatus::Pending),
+                Cli::FailsAfter => {
+                    append(&id, brief);
+                    append(&id, SessionEvent::Error { message: "Codex refused thread/start".into() });
+                    append(&id, SessionEvent::TurnEnded { stop: crate::agent_sessions::events::TurnStop::Failed, message: None });
+                    Ok(PromptStatus::Sent)
+                }
+                Cli::WritesThenRefuses => {
+                    let folder = self.launched.lock().unwrap().last().unwrap().folder.clone();
+                    std::fs::write(Path::new(&folder).join("notes.txt"), "from a hook").unwrap();
+                    refused()
+                }
+                Cli::Refuses | Cli::NoLaunch { .. } => refused(),
+            };
+            Box::pin(async { result })
+        }
+
+        fn stop(&self, id: String) -> Pending<'_, ()> {
+            self.running.lock().unwrap().remove(&id);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn is_running(&self, id: &str) -> bool {
+            self.running.lock().unwrap().contains(id)
+        }
+
+        fn record(&self, id: String, event: SessionEvent) -> Pending<'_, ()> {
+            append(&id, event);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn registry(&self) -> SessionRegistry {
+            SessionRegistry::default()
+        }
+
+        fn removed(&self) {}
+    }
+
+    /// A trusted project in a real repository, with a session that asks.
+    struct Fixture {
+        _home: crate::core::TempTestHome,
+        dir: tempfile::TempDir,
+        folder: PathBuf,
+        sessions: Arc<FakeSessions>,
+        book: Arc<RequestBook>,
+    }
+
+    fn git(folder: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(folder)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// The project's folder and asking session, under the test's home.
+    pub(super) fn trusted_project(dir: &Path, agent: AgentKind) -> PathBuf {
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let (key, folder) = registered(&dir, "shop", &[]);
+        git(&folder, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        let trust = TrustStore::default_location().unwrap();
+        trust.trust(&folder, &trust.folder_trust(&folder).unwrap().fingerprint).unwrap();
+        let mut asker = SessionRecord { id: ASKER.into(), agent, ..asker_in(&key, &folder) };
+        asker.title = Some("Checkout".into());
+        TranscriptStore::default_location().unwrap().save_record(&asker).unwrap();
+        folder
+    }
+
+    fn fixture() -> Fixture {
+        let home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = trusted_project(dir.path(), AgentKind::Claude);
+        let program = setup::test_cli::stub(dir.path(), AgentKind::Claude);
+        setup::save_cli_location(AgentKind::Claude, Some(program.to_string_lossy().into_owned())).unwrap();
+        let sessions = Arc::new(FakeSessions::default());
+        let host = Arc::new(SessionHost { sessions: Arc::clone(&sessions) });
+        let timing = Timing { limit: Duration::from_millis(50), poll: Duration::from_millis(10) };
+        Fixture { _home: home, dir, folder, sessions, book: Arc::new(RequestBook::with_timing(host, timing)) }
+    }
+
+    fn params() -> StartSessionParams {
+        StartSessionParams { title: "Fix the cart".into(), prompt: "Fix it".into(), reason: "Unrelated".into(), ..Default::default() }
+    }
+
+    impl Fixture {
+        async fn ask(&self) -> SessionRequest {
+            self.book.ask(ASKER, params()).await.unwrap()
+        }
+
+        fn cli(&self, cli: Cli) {
+            *self.sessions.cli.lock().unwrap() = cli;
+        }
+
+        fn session_branches(&self) -> String {
+            git(&self.folder, &["branch", "--list", "session/*"])
+        }
+
+        /// Nothing is left of a session: no record, worktree or branch.
+        fn assert_clean(&self, id: &str) {
+            assert!(saved_record(id).unwrap().is_none());
+            assert!(!self.sessions.is_running(id));
+            assert_eq!(git(&self.folder, &["worktree", "list"]).lines().count(), 1);
+            assert_eq!(self.session_branches(), "");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_approved_session_runs_what_the_card_showed_in_its_own_worktree() {
+        let f = fixture();
+        let request = f.ask().await;
+        assert_eq!(git(&f.folder, &["worktree", "list"]).lines().count(), 1, "asking makes nothing");
+        let id = f.book.answer(ASKER, &request, true).await.unwrap().unwrap();
+        let record = saved_record(&id).unwrap().unwrap();
+        assert_eq!(id, request.request_id);
+        assert_eq!((record.agent, record.permission_mode, record.project.as_str()), (request.agent, request.permission_mode, "shop-key"));
+        assert_eq!(record.title.as_deref(), Some("Fix the cart"));
+        let branch = record.worktree_branch.clone().unwrap();
+        assert!(record.worktree_start_branch.is_some());
+        assert_eq!(git(Path::new(&record.folder), &["branch", "--show-current"]).trim(), branch);
+        assert_ne!(Path::new(&record.folder), f.folder);
+        let origin = PromptOrigin::Session { session_id: ASKER.into(), title: Some("Checkout".into()) };
+        assert!(matches!(&saved_events(&id).unwrap()[0], SessionEvent::UserPrompt { text, origin: Some(o), .. } if text == "Fix it" && *o == origin));
+        assert!(f.book.list(ASKER).await.unwrap()[0].outcome.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_session_that_fails_to_start_leaves_nothing_and_can_be_tried_again() {
+        let f = fixture();
+        let request = f.ask().await;
+        for (cli, reason) in [
+            (Cli::NoLaunch { saved: false }, "The CLI could not start"),
+            (Cli::NoLaunch { saved: true }, "The CLI could not start"),
+            (Cli::Refuses, "The new session did not take its brief: Unknown option"),
+            (Cli::FailsAfter, "Codex refused thread/start"),
+        ] {
+            f.cli(cli);
+            assert_eq!(f.book.answer(ASKER, &request, true).await.unwrap_err(), reason);
+            f.assert_clean(&request.request_id);
+            assert_eq!(f.book.list(ASKER).await.unwrap()[0].error.as_deref(), Some(reason));
+        }
+        f.cli(Cli::Takes);
+        assert!(f.book.answer(ASKER, &request, true).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_worktree_that_holds_a_file_is_kept_and_named() {
+        let f = fixture();
+        let request = f.ask().await;
+        f.cli(Cli::WritesThenRefuses);
+        let err = f.book.answer(ASKER, &request, true).await.unwrap_err();
+        let folder = f.sessions.launched.lock().unwrap()[0].folder.clone();
+        assert!(err.contains(&folder) && err.contains("changes that are not committed"), "{}", err);
+        assert!(Path::new(&folder).join("notes.txt").exists());
+        assert!(saved_record(&request.request_id).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_slow_cli_keeps_running_and_the_card_closes_when_it_answers() {
+        let f = fixture();
+        let request = f.ask().await;
+        f.cli(Cli::Pending);
+        assert_eq!(f.book.answer(ASKER, &request, true).await.unwrap(), None);
+        assert!(f.sessions.is_running(&request.request_id));
+        assert!(f.book.list(ASKER).await.unwrap()[0].starting);
+        let origin = PromptOrigin::Session { session_id: ASKER.into(), title: None };
+        append(&request.request_id, SessionEvent::UserPrompt { text: "Fix it".into(), attachments: vec![], origin: Some(origin) });
+        append(&request.request_id, opened());
+        for _ in 0..200 {
+            if f.book.list(ASKER).await.unwrap()[0].outcome.is_some() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the card never closed");
+    }
+
+    #[tokio::test]
+    async fn a_start_a_crash_cut_off_is_done_again_and_a_finished_one_is_not() {
+        let f = fixture();
+        let request = f.ask().await;
+        f.cli(Cli::Pending);
+        // The crash: launched, with a worktree, but no brief and no CLI.
+        SessionHost { sessions: Arc::clone(&f.sessions) }.start_requested(ASKER.into(), request.clone()).await.unwrap();
+        f.sessions.running.lock().unwrap().clear();
+        let old = saved_record(&request.request_id).unwrap().unwrap().folder;
+        f.cli(Cli::Takes);
+        f.book.answer(ASKER, &request, true).await.unwrap().unwrap();
+        assert!(!Path::new(&old).exists());
+        assert_eq!(f.session_branches().lines().count(), 1);
+
+        // The crash: the session took its brief, but the answer was not saved.
+        let second = f.book.ask(ASKER, StartSessionParams { title: "Second".into(), ..params() }).await.unwrap();
+        SessionHost { sessions: Arc::clone(&f.sessions) }.start_requested(ASKER.into(), second.clone()).await.unwrap();
+        let launches = f.sessions.launched.lock().unwrap().len();
+        assert_eq!(f.book.answer(ASKER, &second, true).await.unwrap(), Some(second.request_id));
+        assert_eq!(f.sessions.launched.lock().unwrap().len(), launches);
+    }
+
+    #[tokio::test]
+    async fn a_model_that_cannot_be_checked_is_allowed_and_marked() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture();
+        // Signed in, but it answers no question about its models.
+        let program = f.dir.path().join("claude-silent");
+        let script = "#!/bin/sh\ncase \"$1\" in\n --version) echo '9.9.9 (Claude Code)' ;;\n auth) echo '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}' ;;\n *) exit 1 ;;\nesac\n";
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        setup::save_cli_location(AgentKind::Claude, Some(program.to_string_lossy().into_owned())).unwrap();
+        let asked = StartSessionParams { model: Some("opus-99".into()), ..params() };
+        assert!(f.book.ask(ASKER, asked).await.unwrap().model_unchecked);
+        let plain = StartSessionParams { title: "Plain".into(), ..params() };
+        assert!(!f.book.ask(ASKER, plain).await.unwrap().model_unchecked, "the user's own default is not in question");
+    }
+}
+
+// ── Live ─────────────────────────────────────────────────────────────────
+
+/// The approval path with the installed CLIs: everything but the window and
+/// the Tauri command, whose sessions [`LiveSessions`] stands in for. Run with
+/// `cargo test --lib live_approval -- --ignored --nocapture --test-threads=1`.
+#[cfg(unix)]
+mod live_approval {
+    use super::*;
+    use crate::agent_sessions::instructions::SessionFacts;
+    use crate::agent_sessions::registry::recording_sink;
+    use crate::agent_sessions::transcript::Recorder;
+    use std::time::Duration;
+
+    /// Real CLIs in a registry of their own, with real transcripts.
+    #[derive(Default)]
+    struct LiveSessions {
+        registry: SessionRegistry,
+    }
+
+    impl Sessions for LiveSessions {
+        fn launch(&self, record: SessionRecord) -> Pending<'_, ()> {
+            let start = || {
+                let store = TranscriptStore::default_location()?;
+                let trust = TrustStore::default_location()?;
+                let spec = sessions_cmd::session_launch_spec(&record, &trust, None, &SessionFacts::default())?;
+                store.save_record(&record)?;
+                let recorder = Arc::new(Recorder::new(store, record.clone(), 0));
+                let sink = recording_sink(recorder, Arc::new(|_, _, event| eprintln!("  {:?}", event)));
+                self.registry.start(record.agent, &spec, &record.id, sink, Arc::new(|_, _| {}))
+            };
+            let started = start();
+            Box::pin(async { started })
+        }
+
+        fn send(&self, id: String, text: String, origin: PromptOrigin) -> Pending<'_, sessions_cmd::PromptStatus> {
+            Box::pin(async move { send_brief(&self.registry, &id, text, origin).await })
+        }
+
+        fn stop(&self, id: String) -> Pending<'_, ()> {
+            Box::pin(async move { self.registry.stop_and_wait(&id, STOP_LIMIT).await })
+        }
+
+        fn is_running(&self, id: &str) -> bool {
+            self.registry.is_running(id)
+        }
+
+        fn record(&self, id: String, event: SessionEvent) -> Pending<'_, ()> {
+            super::starting::append(&id, event);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn registry(&self) -> SessionRegistry {
+            self.registry.clone()
+        }
+
+        fn removed(&self) {}
+    }
+
+    /// Ask, approve, and check that the new session runs in its own worktree
+    /// and answers its brief.
+    async fn run(agent: AgentKind) {
+        use super::starting::{trusted_project, ASKER};
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = trusted_project(dir.path(), agent);
+        let sessions = LiveSessions::default();
+        let registry = sessions.registry.clone();
+        let book = Arc::new(RequestBook::new(Arc::new(SessionHost { sessions })));
+        let params = StartSessionParams {
+            title: "Say the word".into(),
+            prompt: "Reply with only the word PELICAN. Do nothing else.".into(),
+            reason: "A test".into(),
+            ..Default::default()
+        };
+        let request = book.ask(ASKER, params).await.unwrap();
+        let id = book.answer(ASKER, &request, true).await.unwrap().expect("confirmed within the limit");
+        eprintln!("{:?} confirmed in {:?}", agent, request.permission_mode);
+        assert!(book.list(ASKER).await.unwrap()[0].outcome.is_some());
+        let record = saved_record(&id).unwrap().unwrap();
+        assert_ne!(Path::new(&record.folder), folder);
+        assert!(Path::new(&record.folder).is_dir() && record.worktree_branch.is_some());
+        let ended = |events: &[SessionEvent]| events.iter().any(|e| matches!(e, SessionEvent::TurnEnded { .. }));
+        for _ in 0..600 {
+            if ended(&saved_events(&id).unwrap()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let events = saved_events(&id).unwrap();
+        registry.stop_and_wait(&id, STOP_LIMIT).await.unwrap();
+        let reply: String = events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::MessageChunk { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(ended(&events) && reply.contains("PELICAN"), "{}", reply);
+    }
+
+    #[tokio::test]
+    #[ignore = "drives the real Claude Code CLI with the user's plan"]
+    async fn live_approval_claude() {
+        run(AgentKind::Claude).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "drives the real Codex CLI with the user's plan"]
+    async fn live_approval_codex() {
+        run(AgentKind::Codex).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "drives the real Cursor CLI with the user's plan"]
+    async fn live_approval_cursor() {
+        run(AgentKind::Cursor).await;
+    }
 }

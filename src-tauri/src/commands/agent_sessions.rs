@@ -527,40 +527,55 @@ static CURSOR_MODELS: std::sync::LazyLock<Mutex<Option<Vec<ModelOption>>>> = std
 /// Code cannot be asked, its fixed list of aliases answers.
 #[tauri::command]
 pub async fn agent_session_models(agent: String, plan: Option<String>) -> Result<Vec<ModelOption>, String> {
-    match AgentKind::parse(&agent)? {
+    let agent = AgentKind::parse(&agent)?;
+    match listed_models(agent, plan).await {
+        Err(e) if agent == AgentKind::Claude => {
+            eprintln!("[automatic] Claude Code's models could not be read, so the fixed list is offered: {}", e);
+            Ok(choice::claude_models())
+        }
+        listed => listed,
+    }
+}
+
+/// Run `work`, which blocks, off the async runtime.
+pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    // A test's home belongs to its thread, so it moves along.
+    #[cfg(test)]
+    let work = {
+        let home = crate::core::test_home_override();
+        move || match home {
+            Some(home) => crate::core::with_test_home(home, work),
+            None => work(),
+        }
+    };
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|e| format!("The work stopped before it finished: {}", e))?
+}
+
+/// The models `agent`'s CLI lists on `plan`, kept as
+/// [`agent_session_models`] says. Errors when the CLI could not be asked.
+pub(crate) async fn listed_models(agent: AgentKind, plan: Option<String>) -> Result<Vec<ModelOption>, String> {
+    match agent {
         AgentKind::Claude => {
             if let Some(models) = CLAUDE_MODELS.lock().unwrap().get(&plan).cloned() {
                 return Ok(models);
             }
             let wanted = plan.clone();
-            let found = tauri::async_runtime::spawn_blocking(move || setup::ready_program(AgentKind::Claude, wanted.as_deref()))
-                .await
-                .map_err(|e| format!("could not find Claude Code: {}", e))?;
-            match found {
-                Ok((program, found)) => Ok(read_claude_models_on(plan, program, found).await),
-                Err(e) => {
-                    eprintln!("[automatic] Claude Code's models could not be read, so the fixed list is offered: {}", e);
-                    Ok(choice::claude_models())
-                }
-            }
+            let (program, found) = blocking(move || setup::ready_program(AgentKind::Claude, wanted.as_deref())).await?;
+            read_claude_models_on(plan, program, found).await
         }
         AgentKind::Codex => {
             if let Some(models) = CODEX_MODELS.lock().unwrap().get(&plan).cloned() {
                 return Ok(models);
             }
             let wanted = plan.clone();
-            let (program, found) = tauri::async_runtime::spawn_blocking(move || setup::ready_program(AgentKind::Codex, wanted.as_deref()))
-                .await
-                .map_err(|e| format!("could not find Codex: {}", e))??;
+            let (program, found) = blocking(move || setup::ready_program(AgentKind::Codex, wanted.as_deref())).await?;
             read_codex_models_on(plan, program, found).await
         }
         AgentKind::Cursor => {
             if let Some(models) = CURSOR_MODELS.lock().unwrap().clone() {
                 return Ok(models);
             }
-            let (program, _) = tauri::async_runtime::spawn_blocking(move || setup::ready_program(AgentKind::Cursor, plan.as_deref()))
-                .await
-                .map_err(|e| format!("could not find Cursor: {}", e))??;
+            let (program, _) = blocking(move || setup::ready_program(AgentKind::Cursor, plan.as_deref())).await?;
             let models = model_list::read_cursor_models(program).await?;
             *CURSOR_MODELS.lock().unwrap() = Some(models.clone());
             Ok(models)
@@ -570,23 +585,14 @@ pub async fn agent_session_models(agent: String, plan: Option<String>) -> Result
 
 /// Ask Claude Code at `program` for the models of plan `found` (`None`: the
 /// Default plan), whose id is `plan`, and keep the list for that plan. A
-/// failed read, or an empty list, is logged and answered with the fixed
-/// list, which is not kept.
-async fn read_claude_models_on(plan: Option<String>, program: PathBuf, found: Option<crate::core::AgentPlan>) -> Vec<ModelOption> {
-    match model_list::read_claude_models(program, setup::plan_env(AgentKind::Claude, found.as_ref())).await {
-        Ok(models) if !models.is_empty() => {
-            CLAUDE_MODELS.lock().unwrap().insert(plan, models.clone());
-            models
-        }
-        Ok(_) => {
-            eprintln!("[automatic] Claude Code listed no models, so the fixed list is offered");
-            choice::claude_models()
-        }
-        Err(e) => {
-            eprintln!("[automatic] Claude Code's models could not be read, so the fixed list is offered: {}", e);
-            choice::claude_models()
-        }
+/// failed read, or an empty list, is an error.
+async fn read_claude_models_on(plan: Option<String>, program: PathBuf, found: Option<crate::core::AgentPlan>) -> Result<Vec<ModelOption>, String> {
+    let models = model_list::read_claude_models(program, setup::plan_env(AgentKind::Claude, found.as_ref())).await?;
+    if models.is_empty() {
+        return Err("Claude Code listed no models".into());
     }
+    CLAUDE_MODELS.lock().unwrap().insert(plan, models.clone());
+    Ok(models)
 }
 
 /// Ask Codex at `program` for the models of plan `found` (`None`: the
@@ -724,27 +730,18 @@ impl NewSession {
                 // The Next Step bar finds a worktree the agent makes by what
                 // is missing from this list.
                 let dir = self.folder.clone();
-                let at_start = tauri::async_runtime::spawn_blocking(move || crate::agent_sessions::next_step::worktrees_now(&dir))
-                    .await
-                    .map_err(|e| format!("could not list the project's worktrees: {}", e))?;
-                record.worktrees_at_start = Some(at_start);
+                record.worktrees_at_start = Some(blocking(move || Ok(crate::agent_sessions::next_step::worktrees_now(&dir))).await?);
             }
         }
         // Before the agent starts, so the Changes view's starting point holds
         // none of its work.
         let start_folder = self.folder.clone();
-        record.head_at_start =
-            tauri::async_runtime::spawn_blocking(move || crate::agent_sessions::changes::head_now(&start_folder))
-                .await
-                .map_err(|e| format!("could not read the session folder's commit: {}", e))?;
+        record.head_at_start = blocking(move || Ok(crate::agent_sessions::changes::head_now(&start_folder))).await?;
         // Also before the agent starts, so the user's own uncommitted edits are
         // not offered for commit as the session's work.
         let (dirty_folder, dirty_project) = (self.folder, self.project);
-        record.dirty_at_start = tauri::async_runtime::spawn_blocking(move || {
-            crate::agent_sessions::before_session::dirty_now(&dirty_folder, &dirty_project)
-        })
-        .await
-        .map_err(|e| format!("could not read the session folder's uncommitted files: {}", e))?;
+        record.dirty_at_start =
+            blocking(move || Ok(crate::agent_sessions::before_session::dirty_now(&dirty_folder, &dirty_project))).await?;
         Ok(record)
     }
 }
@@ -1372,7 +1369,7 @@ fn holding(tools: Option<Arc<SessionToolAccess>>, sink: registry::EventSink) -> 
 /// its plan, in its folder, with its choice and mode, continuing the CLI's
 /// session `resume` when given. A resume therefore runs on the plan the
 /// session started on, whose folder holds the CLI's own session. Blocks.
-fn session_launch_spec(
+pub(crate) fn session_launch_spec(
     record: &SessionRecord,
     trust: &TrustStore,
     resume: Option<&str>,
@@ -2588,7 +2585,7 @@ async fn read_step(record: SessionRecord) -> Result<NextStep, String> {
 /// Tell the windows the saved session list changed, so they read it again.
 /// A check archives a session after its running session has ended, and that
 /// end already refreshed the list before the archive was saved.
-fn announce_sessions_changed(app: &AppHandle) {
+pub(crate) fn announce_sessions_changed(app: &AppHandle) {
     if let Err(e) = app.emit(SESSIONS_CHANGED, ()) {
         eprintln!("[automatic] could not tell the windows the session list changed: {}", e);
     }
@@ -3024,10 +3021,10 @@ mod tests {
         CLAUDE_MODELS.lock().unwrap().clear();
 
         let failed = read_claude_models_on(Some(plan.clone()), fails, None).await;
-        assert_eq!(failed, choice::claude_models());
+        assert!(failed.is_err());
         assert!(CLAUDE_MODELS.lock().unwrap().is_empty(), "a failed read is not kept");
 
-        let read = read_claude_models_on(Some(plan.clone()), answers, None).await;
+        let read = read_claude_models_on(Some(plan.clone()), answers, None).await.unwrap();
         assert_eq!(read.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(), vec!["Opus 5.5"]);
         // The kept list answers without the CLI.
         assert_eq!(agent_session_models("claude".into(), Some(plan)).await.unwrap(), read);

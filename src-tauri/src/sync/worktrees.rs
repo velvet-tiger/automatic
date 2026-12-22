@@ -49,13 +49,14 @@
 //! which blanks every git filter and turns off the other settings that run a
 //! program. See `core::git_guard`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::core::git_guard::{self, GitInstall, RepoConfig};
 use crate::core::git_ops::branches::{pick_merge_branch, single_config_value, MergeBranch, MergeHints, START_BRANCH_KEY};
@@ -680,7 +681,8 @@ fn clear_earlier_review(
 /// Whether the worktree `folder` holds changes of the user's: any change to
 /// a tracked file, a submodule that moved or has changes of its own, an
 /// untracked file other than the files Automatic's sync recorded writing
-/// there (see [`record_written`]), or an ignored file in one of `project`'s
+/// there (see [`record_written`]) or made there and nobody changed since
+/// (see [`record_created`]), or an ignored file in one of `project`'s
 /// agent config folders that sync did not record. `ignored` is what
 /// [`ignored_paths`] lists for the worktree. Submodules are always checked,
 /// whatever the repository's config says to ignore.
@@ -694,7 +696,8 @@ fn has_own_changes(git: &WorktreeGit, folder: &Path, project: &Project, ignored:
     }
     // Only the files sync wrote, not whole agent folders: a user's or an
     // agent's own new file in `.claude/skills` is still theirs.
-    let ours = recorded_written(folder);
+    let mut ours = recorded_written(folder);
+    ours.extend(unchanged_created(folder));
     let excluded: Vec<String> = ours.iter().map(|rel| format!(":(exclude,literal){rel}")).collect();
     let untracked = run_ok(
         git.command()?
@@ -708,8 +711,8 @@ fn has_own_changes(git: &WorktreeGit, folder: &Path, project: &Project, ignored:
     // A managed `.gitignore` hides the agent config folders (skills,
     // sub-agents, commands), so a new file there is ignored, and
     // `git worktree remove --force` deletes it. Sync's fixed files, such as
-    // `CLAUDE.md`, are not checked: sync reports them only when it changes
-    // them, so the record cannot list them.
+    // `CLAUDE.md`, are not checked when git ignores them: one that was there
+    // before the first sync is in neither record.
     let agent_folders: Vec<String> = core::git_activity::agent_config_paths(folder, project)
         .into_iter()
         .filter(|rel| fs::symlink_metadata(folder.join(rel)).is_ok_and(|meta| meta.file_type().is_dir()))
@@ -1407,6 +1410,30 @@ pub struct SessionWorktreeRemoval {
 }
 
 impl SessionWorktreeRemoval {
+    /// What is still there of the worktree `folder` and its `branch`, as
+    /// sentences for the user, or `None` when both are gone.
+    pub fn left_behind(&self, folder: &Path, branch: &str) -> Option<String> {
+        let mut left = Vec::new();
+        if !matches!(self.worktree, WorktreeRemoval::Removed | WorktreeRemoval::AlreadyGone) {
+            let why = match self.worktree {
+                WorktreeRemoval::KeptChanges => "it has changes that are not committed",
+                WorktreeRemoval::KeptOffBranch => "it is not on its own branch",
+                WorktreeRemoval::KeptUnpushedSubmodule | WorktreeRemoval::GoneKeptUnpushedSubmodule => {
+                    "a submodule in it has commits that are not pushed"
+                }
+                WorktreeRemoval::KeptNestedRepository => "it holds another git repository",
+                WorktreeRemoval::KeptInUse => "a session uses it",
+                _ => "removing it failed",
+            };
+            left.push(format!("The new worktree {} was kept because {}.", folder.display(), why));
+        }
+        if !matches!(self.branch, BranchRemoval::Deleted | BranchRemoval::AlreadyGone) {
+            left.push(format!("The new branch {} was kept.", branch));
+        }
+        left.extend(self.problem.clone());
+        (!left.is_empty()).then(|| left.join(" "))
+    }
+
     /// Nothing was removed, because `problem` stopped it first.
     pub fn failed(problem: String) -> Self {
         Self {
@@ -2155,6 +2182,78 @@ fn recorded_written(folder: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The file, beside [`REVIEW_WRITTEN_FILE`], that lists the fixed files a
+/// sync made, each as `<SHA-256 in hex> <path>`.
+const CREATED_FILE: &str = "automatic-created-files";
+
+/// The paths among `targets` where nothing exists yet, so a file found there
+/// after a sync is one the sync made.
+fn absent_paths(targets: &[PathBuf]) -> Vec<PathBuf> {
+    targets
+        .iter()
+        .filter(|path| matches!(fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound))
+        .cloned()
+        .collect()
+}
+
+/// Record the files a sync made in the linked worktree `folder` at the paths
+/// in `absent`, which had nothing before it. Sync does not report making a
+/// fixed file such as `CLAUDE.md`. Users and agents edit those files, so
+/// each is kept with a digest of its content and stops being Automatic's
+/// when that changes.
+fn record_created(folder: &Path, absent: &[PathBuf]) -> Result<(), String> {
+    let mut created = recorded_created(folder);
+    for path in absent {
+        let Some(rel) = core::git_activity::relative_slash_path(folder, path) else { continue };
+        if let Some(digest) = file_digest(path)? {
+            created.insert(rel, digest);
+        }
+    }
+    if created.is_empty() {
+        return Ok(());
+    }
+    let dir = worktree_git_dir(folder).ok_or_else(|| format!("{} has no git folder of its own", folder.display()))?;
+    let lines: Vec<String> = created.iter().map(|(rel, digest)| format!("{digest} {rel}")).collect();
+    write_git_dir_file(&dir.join(CREATED_FILE), &lines.join("\n"))
+}
+
+/// What [`record_created`] kept for `folder`: each path with its digest.
+/// None recorded is empty.
+fn recorded_created(folder: &Path) -> BTreeMap<String, String> {
+    worktree_git_dir(folder)
+        .and_then(|dir| fs::read_to_string(dir.join(CREATED_FILE)).ok())
+        .map(|text| {
+            text.lines()
+                .filter_map(|line| line.split_once(' '))
+                .map(|(digest, rel)| (rel.to_string(), digest.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The files [`record_created`] kept for `folder` that still hold what the
+/// sync wrote. A file that cannot be read counts as changed.
+fn unchanged_created(folder: &Path) -> Vec<String> {
+    recorded_created(folder)
+        .into_iter()
+        .filter(|(rel, digest)| matches!(file_digest(&folder.join(rel)), Ok(Some(now)) if now == *digest))
+        .map(|(rel, _)| rel)
+        .collect()
+}
+
+/// The SHA-256 of the regular file at `path`, in hex. `None` when there is
+/// nothing there, or a folder, a link or a device.
+fn file_digest(path: &Path) -> Result<Option<String>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Cannot read {}: {}", path.display(), e)),
+    }
+    let content = fs::read(path).map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+    Ok(Some(hex::encode(Sha256::digest(&content))))
+}
+
 /// The main checkout a session worktree of the project folder `root`
 /// branches from, and the folder the worktree goes in. `repository` is
 /// matched against the names [`session_repositories`] lists, so it cannot
@@ -2631,6 +2730,7 @@ fn sync_worktree_for(
     let snapshot = TrackedSnapshot::take(&git, &pathspecs)?;
     let untracked_blocks = snapshot.untracked(&unreported);
     let modified_before = modified_tracked_files(&git, &pathspecs)?;
+    let absent = absent_paths(&targets);
 
     let synced = sync_to_directory(&mut copy);
     // Only what sync wrote is put back, so an edit someone else makes during
@@ -2657,7 +2757,8 @@ fn sync_worktree_for(
         .into_iter()
         .filter(|path| !kept.contains(Path::new(path)))
         .collect();
-    if let Err(e) = record_written(worktree, &result.written) {
+    let recorded = record_written(worktree, &result.written).and_then(|()| record_created(worktree, &absent));
+    if let Err(e) = recorded {
         result.warnings.push(format!(
             "Automatic could not record the files it wrote, so it may keep this worktree when its session is archived: {e}"
         ));
@@ -5980,6 +6081,30 @@ mod tests {
         assert!(folder.join("CLAUDE.md").is_file());
         let listed = Command::new("git").args(["worktree", "list", "--porcelain"]).current_dir(&f.main).output().unwrap();
         assert!(String::from_utf8_lossy(&listed.stdout).contains("branch refs/heads/feature"), "another record was pruned");
+    }
+
+    #[test]
+    fn a_file_sync_made_is_the_users_once_they_change_it() {
+        let _home = core::temp_test_home();
+        let f = fixture_with("wt-created", &[], |p| p.manage_gitignore = false);
+        // The branch tracks no CLAUDE.md, so sync makes one git shows as new.
+        for args in [&["rm", "-q", "--cached", "--ignore-unmatch", "CLAUDE.md"][..], &["commit", "-q", "--allow-empty", "-m", "untrack"]] {
+            assert!(Command::new("git").args(args).current_dir(&f.main).status().unwrap().success());
+        }
+        let project = load_project("wt-created");
+        let folder = PathBuf::from(create_session_worktree(&project, None, "session/x").expect("create").folder);
+        let changed = || {
+            let git = WorktreeGit::open(&folder, git_guard::git_install()).unwrap();
+            has_own_changes(&git, &folder, &project, &ignored_paths(&git).unwrap()).unwrap()
+        };
+        assert!(unchanged_created(&folder).contains(&"CLAUDE.md".to_string()));
+        assert!(!changed(), "a file only sync wrote counts as the user's");
+
+        let text = read(&folder.join("CLAUDE.md"));
+        fs::write(folder.join("CLAUDE.md"), format!("{text}\nMy own note.\n")).unwrap();
+        assert!(changed(), "the user's edit was missed");
+        sync_linked_worktree(&folder).expect("sync again");
+        assert!(changed(), "a later sync took the user's edit as its own");
     }
 
     /// A session worktree of project `name` whose library rule `house-style`

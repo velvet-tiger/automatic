@@ -293,7 +293,8 @@ pub(crate) fn check_project_trusted(trust: &TrustStore, project_dir: &std::path:
 /// not one. Refused unless `trust` trusts the project folder. The worktree
 /// is trusted only when its agent settings add nothing to the project
 /// folder's. Returns the worktree folder and the branch it started from.
-/// Blocks.
+/// When a step after the checkout fails, the worktree and branch are removed
+/// again, unless they hold work. Blocks.
 pub(crate) fn worker_worktree(
     project: &crate::core::Project,
     project_dir: &std::path::Path,
@@ -302,16 +303,54 @@ pub(crate) fn worker_worktree(
     branch: &str,
 ) -> Result<(PathBuf, Option<String>), String> {
     check_project_trusted(trust, project_dir)?;
-    let created = crate::sync::create_session_worktree(project, repository, branch)?;
+    let made = crate::sync::check_out_session_worktree(project, repository, branch)?;
+    let (folder, branch, start_branch) = (PathBuf::from(&made.folder), made.branch.clone(), made.start_branch.clone());
+    configured_worktree(project, project_dir, trust, made)
+        .map(|folder| (folder, start_branch.clone()))
+        .map_err(|error| undo_worktree(project, trust, &folder, &branch, start_branch.as_deref(), error))
+}
+
+/// The steps of [`worker_worktree`] after the checkout: copy the agent
+/// config in, and trust the folder. Returns the folder.
+fn configured_worktree(
+    project: &crate::core::Project,
+    project_dir: &std::path::Path,
+    trust: &TrustStore,
+    made: crate::sync::CreatedWorktree,
+) -> Result<PathBuf, String> {
+    let created = crate::sync::copy_session_worktree_config(project, made)?;
     let folder = PathBuf::from(&created.folder);
     if !trust.trust_matching_worktree(project_dir, &folder)? {
         return Err(format!(
-            "The new worktree {} has agent settings the project folder does not, so it is not trusted. \
-             The user must review it, or start the session without a worktree.",
-            folder.display()
+            "A new worktree of {} has agent settings the project folder does not, so the user must review them \
+             first. The user can do that by starting the session with New session and New worktree in this project.",
+            project.name
         ));
     }
-    Ok((sessions_cmd::worktree_of(project_dir, &folder)?, created.start_branch))
+    sessions_cmd::worktree_of(project_dir, &folder)
+}
+
+/// `error`, after removing the worktree `folder` and `branch` that were just
+/// made for a session that failed with it. Nothing that holds work is
+/// removed. What is left is added to the message. Blocks.
+pub(crate) fn undo_worktree(
+    project: &crate::core::Project,
+    trust: &TrustStore,
+    folder: &std::path::Path,
+    branch: &str,
+    start_branch: Option<&str>,
+    error: String,
+) -> String {
+    let removal = crate::sync::remove_session_worktree(project, folder, branch, start_branch, &|| false);
+    let mut left: Vec<String> = removal.left_behind(folder, branch).into_iter().collect();
+    // A stale entry would trust a later worktree made at this path.
+    if let Err(e) = trust.forget(folder) {
+        left.push(format!("Automatic could not forget that this folder is trusted: {}", e));
+    }
+    if left.is_empty() {
+        return error;
+    }
+    format!("{}. {}", error.trim_end_matches('.'), left.join(" "))
 }
 
 /// Where a new worker runs: its folder, the branch of the worktree made for
@@ -1554,10 +1593,17 @@ mod tests {
         trust.trust(&folder, &trust.folder_trust(&folder).unwrap().fingerprint).unwrap();
         // The worktree gets the project's agent config, which this unsynced
         // project folder does not have, so it adds settings.
-        let err = worker_worktree(&project, &folder, Some("crm"), &trust, "session/a").unwrap_err();
-        assert!(err.contains("has agent settings the project folder does not"), "{}", err);
+        // It is removed again with its branch, however often it is tried.
         let first = folder.join(crate::core::SESSION_WORKTREE_DIR).join("crm/session-a");
-        assert!(!trust.is_trusted(&first).unwrap());
+        for _ in 0..2 {
+            let err = worker_worktree(&project, &folder, Some("crm"), &trust, "session/a").unwrap_err();
+            assert!(err.contains("has agent settings the project folder does not"), "{}", err);
+            assert!(err.contains("New session"), "{}", err);
+            assert!(!err.contains("was kept"), "{}", err);
+            assert!(!first.exists());
+        }
+        crate::sync::create_session_worktree(&project, Some("crm"), "session/a").unwrap();
+        assert!(!trust.is_trusted(&first).unwrap(), "a removed worktree left trust behind for its path");
 
         // Synced like the worktree, the project folder's settings match.
         for file in [".mcp.json", ".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml"] {

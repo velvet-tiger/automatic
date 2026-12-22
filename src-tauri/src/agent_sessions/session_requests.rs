@@ -5,7 +5,8 @@
 //! the user answered. Neither starts anything. The request becomes a card
 //! in the chat, drawn by Automatic, and only the user's press of Start
 //! session, a Tauri command that calls [`RequestBook::answer`], starts the
-//! session. The agent CLI's own permission prompt is not the gate, because
+//! session. The window sends back the request it showed, and only that exact
+//! request starts. The agent CLI's own permission prompt is not the gate, because
 //! Allow all turns it off. So the CLI is told to allow the tools, and the
 //! user is asked exactly once, in every mode.
 //!
@@ -13,9 +14,16 @@
 //! be away for longer than a CLI lets a tool call run.
 //!
 //! Requests live in the asking session's transcript, as
-//! [`SessionEvent::SessionRequested`] and the two events that follow it.
+//! [`SessionEvent::SessionRequested`] and the events that follow it.
 //! Nothing else stores them, so they survive a restart. [`requests_in`]
 //! reads them back.
+//!
+//! A request counts as started only once the new agent CLI has opened a
+//! session of its own and holds the brief ([`Progress::Taken`]). A CLI that
+//! fails first reopens the card with its error. One that has not answered
+//! after [`CONFIRM_LIMIT`] is left running, since a CLI can be that slow:
+//! the card then says the start is not confirmed, and closes by itself when
+//! the CLI answers.
 //!
 //! Orchestrator runs have tools of their own and their workers are bound by
 //! their orchestrator's limits, so neither gets these tools.
@@ -28,6 +36,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rmcp::handler::server::tool::{Extension, ToolRouter};
 use rmcp::handler::server::wrapper::Parameters;
@@ -37,8 +46,8 @@ use rmcp::{tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler
 use serde::Deserialize;
 use serde_json::json;
 
-use super::choice::ModelChoice;
-use super::events::{SessionEvent, SessionRequest, SessionRequestOutcome};
+use super::choice::{ModelChoice, ModelOption};
+use super::events::{PromptOrigin, SessionEvent, SessionRequest, SessionRequestOutcome};
 use super::extra_mcp::{ExtraServer, SecretHeader};
 use super::mode::PermissionMode;
 use super::transcript::TITLE_CHARS;
@@ -54,6 +63,18 @@ pub const SERVER_NAME: &str = "automatic-sessions";
 /// loop cannot bury the chat in cards.
 pub const MAX_OPEN: usize = 3;
 
+/// How long an approval waits for the new agent CLI to open its session.
+/// Claude Code can take tens of seconds to start.
+pub const CONFIRM_LIMIT: Duration = Duration::from_secs(60);
+
+/// How often a start is looked at while it is not confirmed.
+const CONFIRM_POLL: Duration = Duration::from_millis(500);
+
+/// The most blank lines in a row the brief may hold, and the most spaces or
+/// tabs in a row in any text. More could push words out of the card's view.
+const MAX_BLANK_LINES: usize = 3;
+const MAX_SPACES: usize = 100;
+
 /// Work on the app's side of a [`RequestHost`].
 pub type Pending<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
@@ -65,6 +86,8 @@ pub struct RequestState {
     pub request: SessionRequest,
     /// Why the last approved start failed, while the request is open.
     pub error: Option<String>,
+    /// The user approved it, and its session runs but has not confirmed.
+    pub starting: bool,
     /// `None`: it still waits for the user.
     pub outcome: Option<SessionRequestOutcome>,
 }
@@ -75,16 +98,24 @@ pub fn requests_in(events: &[SessionEvent]) -> Vec<RequestState> {
     for event in events {
         match event {
             SessionEvent::SessionRequested { request } => {
-                requests.push(RequestState { request: request.clone(), error: None, outcome: None })
+                requests.push(RequestState { request: request.clone(), error: None, starting: false, outcome: None })
             }
             SessionEvent::SessionRequestFailed { request_id, error } => {
-                if let Some(state) = requests.iter_mut().find(|r| r.request.request_id == *request_id) {
+                for state in requests.iter_mut().filter(|r| r.request.request_id == *request_id) {
                     state.error = Some(error.clone());
+                    state.starting = false;
+                }
+            }
+            SessionEvent::SessionRequestStarting { request_id } => {
+                for state in requests.iter_mut().filter(|r| r.request.request_id == *request_id) {
+                    state.error = None;
+                    state.starting = true;
                 }
             }
             SessionEvent::SessionRequestClosed { request_id, outcome, .. } => {
-                if let Some(state) = requests.iter_mut().find(|r| r.request.request_id == *request_id) {
+                for state in requests.iter_mut().filter(|r| r.request.request_id == *request_id) {
                     state.error = None;
+                    state.starting = false;
                     state.outcome = Some(outcome.clone());
                 }
             }
@@ -97,6 +128,56 @@ pub fn requests_in(events: &[SessionEvent]) -> Vec<RequestState> {
 /// The ids of the requests in `events` that still wait for the user.
 pub fn open_request_ids(events: &[SessionEvent]) -> Vec<String> {
     requests_in(events).into_iter().filter(|r| r.outcome.is_none()).map(|r| r.request.request_id).collect()
+}
+
+/// How far the session of an approved request has come.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    /// There is no such session.
+    Absent,
+    /// It runs, and its CLI has not opened a session of its own yet.
+    Waiting,
+    /// Its CLI has a session and the brief.
+    Taken,
+    /// It ended or was blocked before that, with the CLI's error.
+    Failed(String),
+}
+
+/// How far the session with the saved `events` has come. `running`: its CLI
+/// still runs, read before the events were. Claude opens its session only
+/// once it has a message, and Codex and Cursor take a message before they
+/// have one, so neither the brief nor the CLI's session is enough alone.
+/// Errors when the session holds a message that did not come from a session
+/// request: it is another session with the same id. Pure.
+pub fn progress_in(events: &[SessionEvent], running: bool) -> Result<Progress, String> {
+    let mut briefed = false;
+    let mut opened = false;
+    let mut blocked = false;
+    let mut problem = None;
+    for event in events {
+        match event {
+            SessionEvent::UserPrompt { origin: Some(PromptOrigin::Session { .. }), .. } => briefed = true,
+            SessionEvent::UserPrompt { .. } if !briefed => {
+                return Err("Another session already has this request's id, so nothing was started".into());
+            }
+            SessionEvent::Started { .. } => opened = true,
+            SessionEvent::AuthRequired { hint } => (blocked, problem) = (true, Some(hint.clone())),
+            SessionEvent::Error { message } => problem = Some(message.clone()),
+            SessionEvent::TurnEnded { message, .. } => {
+                blocked = true;
+                problem = problem.or_else(|| message.clone());
+            }
+            SessionEvent::Exited { .. } => blocked = true,
+            _ => {}
+        }
+        if briefed && opened {
+            return Ok(Progress::Taken);
+        }
+    }
+    if blocked || !running {
+        return Ok(Progress::Failed(problem.unwrap_or_else(|| "The agent ended before it took the brief".into())));
+    }
+    Ok(Progress::Waiting)
 }
 
 // ── What the agent asks for ──────────────────────────────────────────────
@@ -176,9 +257,10 @@ pub fn agent_and_plan(
 
 /// The request `params` makes, with every value worked out from the user's
 /// `defaults` now. `plan` is the plan's id and label. The permission mode is
-/// the user's default, or the agent's own when it does not offer that one.
-/// It is never Allow all, and the agent has no say in it. Refuses text that
-/// could hide what it says. Pure.
+/// the user's default, or what the New session form uses when the agent does
+/// not offer that one ([`PermissionMode::for_new_session`]). It is never
+/// Allow all, and the agent has no say in it. Refuses what
+/// [`check_settled`] refuses. Pure.
 pub fn settle(
     params: &StartSessionParams,
     agent: AgentKind,
@@ -187,20 +269,12 @@ pub fn settle(
     place: Place,
     request_id: String,
 ) -> Result<SessionRequest, String> {
-    let title = one_line("title", &params.title)?;
-    if title.chars().count() > TITLE_CHARS {
-        return Err(format!("`title` can be at most {} characters", TITLE_CHARS));
-    }
-    let prompt = shown_text("prompt", &params.prompt)?;
-    let reason = one_line("reason", &params.reason)?;
     let choice = settled_choice(params, agent, defaults);
-    choice.check(agent)?;
-    let mode = PermissionMode::from(defaults.permission_mode);
-    let permission_mode = if mode.check(agent).is_ok() { mode } else { PermissionMode::default_for(agent) };
+    let permission_mode = PermissionMode::for_new_session(agent, PermissionMode::from(defaults.permission_mode));
     let worktree = params.worktree.unwrap_or(true);
     let repository = settled_repository(&place, given(params.repository.as_deref()), worktree)?;
     let (plan, plan_label) = plan.unzip();
-    Ok(SessionRequest {
+    let request = SessionRequest {
         request_id,
         project: place.key,
         project_name: place.name,
@@ -210,13 +284,109 @@ pub fn settle(
         plan_label,
         model: choice.model,
         effort: choice.effort,
+        model_unchecked: false,
         permission_mode,
         worktree,
         repository,
-        title: title.to_string(),
-        prompt: prompt.to_string(),
-        reason: reason.to_string(),
-    })
+        title: params.title.trim().to_string(),
+        prompt: params.prompt.trim().to_string(),
+        reason: params.reason.trim().to_string(),
+    };
+    check_settled(&request)?;
+    Ok(request)
+}
+
+/// Refuse a request that must never start, whoever wrote it: text that
+/// could hide what it says, a model or effort that is not a plain name, and
+/// Allow all or a mode the agent does not offer. Checked when the agent asks
+/// and again when the user approves, because an agent that can write files
+/// can edit the transcript in between. Pure.
+pub fn check_settled(request: &SessionRequest) -> Result<(), String> {
+    uuid::Uuid::parse_str(&request.request_id).map_err(|_| "The request has no valid id")?;
+    let line = |what: &str, text: &str| one_line(what, text).and_then(|text| check_visible(what, text));
+    line("title", &request.title)?;
+    if request.title.chars().count() > TITLE_CHARS {
+        return Err(format!("`title` can be at most {} characters", TITLE_CHARS));
+    }
+    check_visible("prompt", shown_text("prompt", &request.prompt)?)?;
+    line("reason", &request.reason)?;
+    line("project name", &request.project_name)?;
+    if let Some(repository) = &request.repository {
+        line("repository", repository)?;
+    }
+    ModelChoice { model: request.model.clone(), effort: request.effort.clone() }.check(request.agent)?;
+    if request.permission_mode == PermissionMode::AllowAll {
+        return Err("A session an agent asked for cannot start in Allow all".into());
+    }
+    request.permission_mode.check(request.agent)
+}
+
+/// Refuse text with blanks that could make it look shorter than it is:
+/// characters that draw as nothing or as a space but are not one, and long
+/// runs of blank lines, spaces or tabs. Refused rather than rewritten, so
+/// the agent sends what the user will read.
+fn check_visible(what: &str, text: &str) -> Result<(), String> {
+    if let Some(c) = text.chars().find(|c| draws_blank(*c)) {
+        return Err(format!(
+            "`{}` holds the character U+{:04X}, which draws as a blank. Use plain spaces.",
+            what,
+            u32::from(c)
+        ));
+    }
+    let mut blank_lines = 0;
+    let too_many = text.split('\n').any(|line| {
+        blank_lines = if line.trim().is_empty() { blank_lines + 1 } else { 0 };
+        blank_lines > MAX_BLANK_LINES
+    });
+    if too_many {
+        return Err(format!("`{}` can hold at most {} blank lines in a row", what, MAX_BLANK_LINES));
+    }
+    let spaces = text.split(|c| c != ' ' && c != '\t').map(str::len).max().unwrap_or(0);
+    if spaces > MAX_SPACES {
+        return Err(format!("`{}` can hold at most {} spaces or tabs in a row", what, MAX_SPACES));
+    }
+    Ok(())
+}
+
+/// Whether `c` draws as nothing or as a space, without being a plain space,
+/// tab or line break or one of the format characters refused elsewhere.
+fn draws_blank(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x00A0 | 0x034F | 0x115F | 0x1160 | 0x1680 | 0x17B4 | 0x17B5 | 0x2000..=0x200A | 0x202F | 0x205F | 0x2800 | 0x3000 | 0x3164 | 0xFFA0
+    )
+}
+
+/// Whether the agent named a model or effort, which must then be checked
+/// against the CLI's list. The user's own defaults are taken as they are.
+pub fn names_a_choice(params: &StartSessionParams) -> bool {
+    given(params.model.as_deref()).is_some() || given(params.effort.as_deref()).is_some()
+}
+
+/// Check the model and effort the agent named against `models`, the CLI's
+/// list for the plan. Refuses one the list does not have, with those it
+/// does. Returns false when an effort cannot be checked, because it goes
+/// with a default model the list does not name. Pure.
+pub fn check_choice(params: &StartSessionParams, request: &SessionRequest, models: &[ModelOption]) -> Result<bool, String> {
+    let found = match &request.model {
+        Some(id) => models.iter().find(|m| m.id == *id),
+        None => models.iter().find(|m| m.is_default),
+    };
+    if given(params.model.as_deref()).is_some() && found.is_none() {
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        return Err(format!("{} does not offer that model. Choose one of: {}.", request.agent.label(), ids.join(", ")));
+    }
+    if given(params.effort.as_deref()).is_none() {
+        return Ok(true);
+    }
+    match (found, &request.effort) {
+        (Some(model), Some(effort)) if !model.efforts.contains(effort) => Err(if model.efforts.is_empty() {
+            format!("The effort of {} cannot be set. Leave `effort` out.", model.label)
+        } else {
+            format!("{} does not offer that effort. Choose one of: {}.", model.label, model.efforts.join(", "))
+        }),
+        (found, _) => Ok(found.is_some()),
+    }
 }
 
 /// `value`, trimmed, or `None` when it is missing or blank.
@@ -280,9 +450,27 @@ pub trait RequestHost: Send + Sync {
     /// Save `event` in session `id`'s transcript, running or not.
     fn record(&self, id: String, event: SessionEvent) -> Pending<'_, ()>;
     /// Start the session `request` describes, as session
-    /// `request.request_id`, and give it its brief. Does nothing when that
-    /// session already has its brief. On failure nothing is left running.
+    /// `request.request_id`, and send it its brief, without waiting for the
+    /// CLI to open its session. On failure nothing is left running.
     fn start(&self, asker: String, request: SessionRequest) -> Pending<'_, ()>;
+    /// How far session `id` has come. Changes nothing.
+    fn progress(&self, id: String) -> Pending<'_, Progress>;
+    /// End and remove session `id`, which never took its brief, with the
+    /// worktree made for it. Errors with what had to be left behind.
+    fn discard(&self, id: String) -> Pending<'_, ()>;
+}
+
+/// How long an approval waits for the new session, and how often it looks.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    pub limit: Duration,
+    pub poll: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self { limit: CONFIRM_LIMIT, poll: CONFIRM_POLL }
+    }
 }
 
 /// The session requests of every session.
@@ -292,6 +480,9 @@ pub struct RequestBook {
     asking: tokio::sync::Mutex<()>,
     /// The requests being answered now, by id.
     answering: Mutex<HashSet<String>>,
+    /// The requests whose unconfirmed start is being watched, by id.
+    watching: Mutex<HashSet<String>>,
+    timing: Timing,
 }
 
 /// Marks a request as being answered until dropped.
@@ -308,7 +499,12 @@ impl Drop for Claim<'_> {
 
 impl RequestBook {
     pub fn new(host: Arc<dyn RequestHost>) -> Self {
-        Self { host, asking: tokio::sync::Mutex::new(()), answering: Mutex::default() }
+        Self::with_timing(host, Timing::default())
+    }
+
+    /// [`RequestBook::new`], with its own waits.
+    pub fn with_timing(host: Arc<dyn RequestHost>, timing: Timing) -> Self {
+        Self { host, asking: tokio::sync::Mutex::new(()), answering: Mutex::default(), watching: Mutex::default(), timing }
     }
 
     /// Record the request session `asker` makes, for the user to answer.
@@ -345,46 +541,163 @@ impl RequestBook {
         Ok(requests_in(&self.host.events(asker.to_string()).await?))
     }
 
-    /// The user's answer to `request_id` in session `asker`. `approve`
-    /// starts the session and returns its id. Only the user's click may
+    /// The user's answer to `shown`, the request as the card showed it, in
+    /// session `asker`. `approve` starts the session and returns its id, or
+    /// `None` while its start is not confirmed. Only the user's click may
     /// reach this: no tool calls it. A start that fails is recorded on the
     /// request, which stays open.
-    pub async fn answer(&self, asker: &str, request_id: &str, approve: bool) -> Result<Option<String>, String> {
-        let _claim = self.claim(request_id)?;
-        let state = self
+    ///
+    /// An approval is refused when the transcript no longer holds exactly
+    /// what was shown, or holds the id twice.
+    pub async fn answer(self: &Arc<Self>, asker: &str, shown: &SessionRequest, approve: bool) -> Result<Option<String>, String> {
+        let _claim = self.claim(&shown.request_id)?;
+        let saved: Vec<RequestState> = self
             .list(asker)
             .await?
             .into_iter()
-            .find(|state| state.request.request_id == request_id)
-            .ok_or("This session has no such request")?;
+            .filter(|state| state.request.request_id == shown.request_id)
+            .collect();
+        let state = saved.first().ok_or("This session has no such request")?;
         if state.outcome.is_some() {
             return Err("You already answered this request".into());
         }
-        let request = state.request;
-        let closed = |outcome| SessionEvent::SessionRequestClosed {
-            request_id: request.request_id.clone(),
-            title: request.title.clone(),
-            outcome,
-        };
         if !approve {
-            self.host.record(asker.to_string(), closed(SessionRequestOutcome::Declined)).await?;
-            return Ok(None);
+            return self.decline(asker, shown).await;
         }
-        if let Err(error) = self.host.start(asker.to_string(), request.clone()).await {
-            let failed = SessionEvent::SessionRequestFailed { request_id: request.request_id.clone(), error: error.clone() };
-            if let Err(e) = self.host.record(asker.to_string(), failed).await {
-                eprintln!("[automatic] could not record a failed session request in {}: {}", asker, e);
+        if saved.len() > 1 || state.request != *shown {
+            return Err("This request changed after the card was shown, so nothing was started. Choose Not now, and ask the agent to request the session again.".into());
+        }
+        check_settled(shown)?;
+        self.approve(asker, shown, state.starting).await
+    }
+
+    /// Decline `request`. A session an earlier approval made is not left
+    /// behind: one that took its brief counts as started after all, and any
+    /// other is removed.
+    async fn decline(&self, asker: &str, request: &SessionRequest) -> Result<Option<String>, String> {
+        match self.host.progress(request.request_id.clone()).await? {
+            Progress::Taken => return Ok(Some(self.close_started(asker, request).await)),
+            Progress::Absent => {}
+            Progress::Waiting | Progress::Failed(_) => {
+                if let Err(error) = self.host.discard(request.request_id.clone()).await {
+                    return Err(self.failed(asker, request, error).await);
+                }
             }
-            return Err(error);
         }
+        self.host.record(asker.to_string(), closed(request, SessionRequestOutcome::Declined)).await?;
+        Ok(None)
+    }
+
+    /// Start `request`'s session, or pick up the one an earlier approval
+    /// left, and wait for its CLI. `starting`: the transcript already says
+    /// that its start is not confirmed.
+    async fn approve(self: &Arc<Self>, asker: &str, request: &SessionRequest, starting: bool) -> Result<Option<String>, String> {
+        let id = &request.request_id;
+        let begun = match self.host.progress(id.clone()).await? {
+            Progress::Taken | Progress::Waiting => Ok(()),
+            Progress::Absent => self.host.start(asker.to_string(), request.clone()).await,
+            Progress::Failed(_) => match self.host.discard(id.clone()).await {
+                Ok(()) => self.host.start(asker.to_string(), request.clone()).await,
+                Err(e) => Err(e),
+            },
+        };
+        if let Err(error) = begun {
+            return Err(self.failed(asker, request, error).await);
+        }
+        let deadline = tokio::time::Instant::now() + self.timing.limit;
+        loop {
+            let progress = self.host.progress(id.clone()).await?;
+            if let Some(result) = self.conclude(asker, request, progress).await {
+                return result.map(Some);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(self.timing.poll).await;
+        }
+        if !starting {
+            self.host.record(asker.to_string(), SessionEvent::SessionRequestStarting { request_id: id.clone() }).await?;
+        }
+        self.watch(asker.to_string(), request.clone());
+        Ok(None)
+    }
+
+    /// Record how a start came out: the new session's id, or why it failed.
+    /// `None`: it is not decided yet.
+    async fn conclude(&self, asker: &str, request: &SessionRequest, progress: Progress) -> Option<Result<String, String>> {
+        let error = match progress {
+            Progress::Waiting => return None,
+            Progress::Taken => return Some(Ok(self.close_started(asker, request).await)),
+            Progress::Absent => "The new session was deleted before it took its brief".to_string(),
+            Progress::Failed(error) => match self.host.discard(request.request_id.clone()).await {
+                Ok(()) => error,
+                Err(left) => format!("{}. {}", error.trim_end_matches('.'), left),
+            },
+        };
+        Some(Err(self.failed(asker, request, error).await))
+    }
+
+    /// Keep looking at a start that was not confirmed in time, so the card
+    /// closes or shows the error by itself. Ends when the request is decided,
+    /// by this or by the user, which happens at the latest when the new
+    /// session ends. An app restart ends it too: the card can then be asked
+    /// to check again. Does nothing while the request is watched already.
+    fn watch(self: &Arc<Self>, asker: String, request: SessionRequest) {
+        if !self.watching.lock().unwrap().insert(request.request_id.clone()) {
+            return;
+        }
+        let book = Arc::clone(self);
+        tokio::spawn(async move {
+            book.watch_until_decided(&asker, &request).await;
+            book.watching.lock().unwrap().remove(&request.request_id);
+        });
+    }
+
+    async fn watch_until_decided(&self, asker: &str, request: &SessionRequest) {
+        loop {
+            tokio::time::sleep(self.timing.poll).await;
+            // The user is answering the card right now.
+            let Ok(_claim) = self.claim(&request.request_id) else { continue };
+            match self.look(asker, request).await {
+                Ok(false) => {}
+                Ok(true) => return,
+                Err(e) => {
+                    eprintln!("[automatic] stopped watching the start of session {}: {}", request.request_id, e);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// One look at a watched start. Returns whether it is decided.
+    async fn look(&self, asker: &str, request: &SessionRequest) -> Result<bool, String> {
+        let waits = |state: &RequestState| state.request.request_id == request.request_id && state.starting;
+        if !self.list(asker).await?.iter().any(waits) {
+            return Ok(true);
+        }
+        let progress = self.host.progress(request.request_id.clone()).await?;
+        Ok(self.conclude(asker, request, progress).await.is_some())
+    }
+
+    /// Close `request` as started. Returns the session's id.
+    async fn close_started(&self, asker: &str, request: &SessionRequest) -> String {
         let session_id = request.request_id.clone();
-        let started = closed(SessionRequestOutcome::Started { session_id: session_id.clone() });
+        let started = closed(request, SessionRequestOutcome::Started { session_id: session_id.clone() });
         if let Err(e) = self.host.record(asker.to_string(), started).await {
             // The session runs. The card stays, and pressing it again finds
             // the session by its id instead of starting another.
             eprintln!("[automatic] could not record an approved session request in {}: {}", asker, e);
         }
-        Ok(Some(session_id))
+        session_id
+    }
+
+    /// Record that `request` failed with `error`, and return it.
+    async fn failed(&self, asker: &str, request: &SessionRequest, error: String) -> String {
+        let failed = SessionEvent::SessionRequestFailed { request_id: request.request_id.clone(), error: error.clone() };
+        if let Err(e) = self.host.record(asker.to_string(), failed).await {
+            eprintln!("[automatic] could not record a failed session request in {}: {}", asker, e);
+        }
+        error
     }
 
     fn claim(&self, request_id: &str) -> Result<Claim<'_>, String> {
@@ -393,6 +706,11 @@ impl RequestBook {
         }
         Ok(Claim { book: self, request_id: request_id.to_string() })
     }
+}
+
+/// The event that closes `request` with `outcome`.
+fn closed(request: &SessionRequest, outcome: SessionRequestOutcome) -> SessionEvent {
+    SessionEvent::SessionRequestClosed { request_id: request.request_id.clone(), title: request.title.clone(), outcome }
 }
 
 // ── The tools ────────────────────────────────────────────────────────────
@@ -442,6 +760,7 @@ fn states_text(states: &[RequestState]) -> String {
         .iter()
         .map(|state| {
             let (status, session_id) = match &state.outcome {
+                None if state.starting => ("approved, but the new session has not confirmed that it started", None),
                 None => ("waiting for the user", None),
                 Some(SessionRequestOutcome::Started { session_id }) => ("started", Some(session_id)),
                 Some(SessionRequestOutcome::Declined) => ("declined", None),

@@ -74,6 +74,10 @@ pub struct SessionRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// The agent named the model or effort, and Automatic could not read
+    /// the CLI's list to check that it exists.
+    #[serde(default)]
+    pub model_unchecked: bool,
     pub permission_mode: PermissionMode,
     /// Start in a new worktree rather than in the project folder.
     pub worktree: bool,
@@ -501,6 +505,12 @@ pub enum SessionEvent {
     /// start. The request stays open, so the user can try again.
     #[serde(rename_all = "camelCase")]
     SessionRequestFailed { request_id: String, error: String },
+    /// The user approved a session request and its session runs, but the
+    /// agent CLI had not opened a session of its own when Automatic stopped
+    /// waiting. Not a start and not a failure: the request stays open until
+    /// the CLI answers or fails.
+    #[serde(rename_all = "camelCase")]
+    SessionRequestStarting { request_id: String },
     /// The user answered a session request.
     #[serde(rename_all = "camelCase")]
     SessionRequestClosed { request_id: String, title: String, outcome: SessionRequestOutcome },
@@ -988,6 +998,7 @@ mod tests {
             plan_label: None,
             model: Some("opus".into()),
             effort: None,
+            model_unchecked: false,
             permission_mode: PermissionMode::AcceptEdits,
             worktree: true,
             repository: None,
@@ -1001,7 +1012,7 @@ mod tests {
                 SessionEvent::SessionRequested { request },
                 json!({ "type": "sessionRequested", "request": {
                     "requestId": "r1", "project": "shop-key", "projectName": "Shop", "folder": "/work/shop",
-                    "agent": "claude", "plan": null, "planLabel": null, "model": "opus", "effort": null,
+                    "agent": "claude", "plan": null, "planLabel": null, "model": "opus", "effort": null, "modelUnchecked": false,
                     "permissionMode": "acceptEdits", "worktree": true, "repository": null,
                     "title": "T", "prompt": "P", "reason": "R",
                 } }),
@@ -1009,6 +1020,10 @@ mod tests {
             (
                 SessionEvent::SessionRequestFailed { request_id: "r1".into(), error: "E".into() },
                 json!({ "type": "sessionRequestFailed", "requestId": "r1", "error": "E" }),
+            ),
+            (
+                SessionEvent::SessionRequestStarting { request_id: "r1".into() },
+                json!({ "type": "sessionRequestStarting", "requestId": "r1" }),
             ),
             (
                 closed(SessionRequestOutcome::Started { session_id: "r1".into() }),

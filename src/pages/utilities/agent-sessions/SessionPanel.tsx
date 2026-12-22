@@ -59,6 +59,7 @@ import {
   type PermissionMode,
   sessionDotState,
   backgroundTasksLabel,
+  type SessionRequest,
   type SessionSummary,
   type SessionView,
   type SubagentEntry,
@@ -181,7 +182,7 @@ export default function SessionPanel({
   onAnswerQuestion: (requestId: string, answers: Answers | null) => void;
   /** The user approved or declined a session the agent asked to start.
    * Rejects with why it could not start. */
-  onAnswerSessionRequest: (requestId: string, approve: boolean) => Promise<void>;
+  onAnswerSessionRequest: (shown: SessionRequest, approve: boolean) => Promise<void>;
   /** The user picked a mode. The view changes once the agent confirms it. */
   onSetMode: (mode: PermissionMode) => void;
   /** The user picked a model or effort. The view changes once the agent
@@ -629,11 +630,12 @@ export default function SessionPanel({
                   onAnswer={(answers) => onAnswerQuestion(pending.requestId, answers)}
                 />
               ))}
-              {view.sessionRequests.map((request) => (
+              {view.sessionRequests.map((pending) => (
                 <SessionRequestCard
-                  key={request.requestId}
-                  request={request}
-                  onAnswer={(approve) => onAnswerSessionRequest(request.requestId, approve)}
+                  key={pending.request.requestId}
+                  pending={pending}
+                  links={engineLinks}
+                  onAnswer={(approve) => onAnswerSessionRequest(pending.request, approve)}
                 />
               ))}
               {working && (

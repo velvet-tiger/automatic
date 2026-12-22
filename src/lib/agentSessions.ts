@@ -642,6 +642,8 @@ export interface SessionRequest {
   /** Null: the CLI's default. */
   model: string | null;
   effort: string | null;
+  /** The agent named the model or effort, and Automatic could not check that the CLI has it. */
+  modelUnchecked: boolean;
   permissionMode: PermissionMode;
   /** It gets a new worktree. False: it works in `folder` itself. */
   worktree: boolean;
@@ -763,6 +765,9 @@ export type SessionEvent =
   | { type: "sessionRequested"; request: SessionRequest }
   /** The user approved a session request, but the session could not start. It stays open. */
   | { type: "sessionRequestFailed"; requestId: string; error: string }
+  /** The user approved a session request and its session runs, but its CLI
+   * has not answered yet. It stays open until the CLI answers or fails. */
+  | { type: "sessionRequestStarting"; requestId: string }
   /** The user answered a session request. */
   | { type: "sessionRequestClosed"; requestId: string; title: string; outcome: SessionRequestOutcome }
   /** Automatic allowed an action itself, because the session runs in Allow
@@ -2583,12 +2588,14 @@ export function answerQuestion(sessionId: string, requestId: string, answers: An
 }
 
 /**
- * Answer a session an agent asked to start. `approve` starts it and
- * resolves to its id; otherwise it is declined and resolves to null. Rejects
- * when it could not start, and the request then stays open.
+ * Answer a session an agent asked to start. `shown` is the request as the
+ * card showed it: the backend starts exactly that, and refuses when its own
+ * copy differs. `approve` starts it and resolves to its id, or to null while
+ * the start is not confirmed; otherwise it is declined. Rejects when it
+ * could not start, and the request then stays open.
  */
-export function answerSessionRequest(sessionId: string, requestId: string, approve: boolean): Promise<string | null> {
-  return invoke<string | null>("agent_session_answer_request", { sessionId, requestId, approve });
+export function answerSessionRequest(sessionId: string, shown: SessionRequest, approve: boolean): Promise<string | null> {
+  return invoke<string | null>("agent_session_answer_request", { sessionId, shown, approve });
 }
 
 /**
@@ -2986,7 +2993,11 @@ export interface PendingQuestion {
 }
 
 /** A session request that waits for the user. */
-export interface PendingSessionRequest extends SessionRequest {
+export interface PendingSessionRequest {
+  /** As the agent made it, and as it goes back to the backend. */
+  request: SessionRequest;
+  /** The user approved it, and its session runs but has not confirmed. */
+  starting: boolean;
   /** Why the last approved start failed. Null: none failed. */
   error: string | null;
 }
@@ -3172,19 +3183,28 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return {
         ...view,
         sessionRequests: [
-          ...view.sessionRequests.filter((r) => r.requestId !== event.request.requestId),
-          { ...event.request, error: null },
+          ...view.sessionRequests.filter((r) => r.request.requestId !== event.request.requestId),
+          { request: event.request, starting: false, error: null },
         ],
       };
     case "sessionRequestFailed":
       return {
         ...view,
-        sessionRequests: view.sessionRequests.map((r) => (r.requestId === event.requestId ? { ...r, error: event.error } : r)),
+        sessionRequests: view.sessionRequests.map((r) =>
+          r.request.requestId === event.requestId ? { ...r, starting: false, error: event.error } : r,
+        ),
+      };
+    case "sessionRequestStarting":
+      return {
+        ...view,
+        sessionRequests: view.sessionRequests.map((r) =>
+          r.request.requestId === event.requestId ? { ...r, starting: true, error: null } : r,
+        ),
       };
     case "sessionRequestClosed":
       return {
         ...view,
-        sessionRequests: view.sessionRequests.filter((r) => r.requestId !== event.requestId),
+        sessionRequests: view.sessionRequests.filter((r) => r.request.requestId !== event.requestId),
         entries: [...view.entries, sessionRequestNotice(event.title, event.outcome)],
       };
     case "modeChanged":
@@ -3338,8 +3358,8 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
 /** The chat line for how the user answered a session request. */
 function sessionRequestNotice(title: string, outcome: SessionRequestOutcome): NoticeEntry {
   return outcome.kind === "started"
-    ? { kind: "notice", topic: "sessionStarted", text: title, sessionId: outcome.sessionId }
-    : { kind: "notice", topic: "sessionDeclined", text: `You declined to start the session "${title}".` };
+    ? { kind: "notice", topic: "sessionStarted", text: `The agent named it "${title}".`, sessionId: outcome.sessionId }
+    : { kind: "notice", topic: "sessionDeclined", text: `You declined to start the session the agent named "${title}".` };
 }
 
 const ENDED_TEXT = "The session has ended.";

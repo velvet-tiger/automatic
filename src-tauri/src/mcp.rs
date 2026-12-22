@@ -946,8 +946,8 @@ pub(crate) struct RelatedPeer {
 }
 
 /// The project `ident` names, then the projects that share a group it
-/// joined on this machine, each once, with those that have no folder or are
-/// archived left out. These are the projects a session of `ident` may ask to
+/// joined on this machine, each once. Peers that cannot take a new session
+/// are left out: those with no folder, archived or read-only. These are the projects a session of `ident` may ask to
 /// start a session in.
 pub(crate) fn own_and_joined_projects(ident: &str) -> Result<Vec<RelatedPeer>, String> {
     let index = crate::core::ProjectKeyIndex::load()?;
@@ -959,8 +959,11 @@ pub(crate) fn own_and_joined_projects(ident: &str) -> Result<Vec<RelatedPeer>, S
     }];
     for group in joined_groups_or_refuse(&load_project(this)?)? {
         for peer in joined_peers(&index, &group, this) {
-            let archived = index.resolve(&peer.ident).map(load_project).transpose()?.is_none_or(|p| p.local_archived);
-            if !archived && !peer.directory.is_empty() && !found.iter().any(|p| p.ident == peer.ident) {
+            let open = match index.resolve(&peer.ident).map(load_project).transpose()? {
+                Some(project) => !crate::core::project_is_archived(&project)? && !crate::core::project_is_read_only(&project)?,
+                None => false,
+            };
+            if open && !peer.directory.is_empty() && !found.iter().any(|p| p.ident == peer.ident) {
                 found.push(peer);
             }
         }

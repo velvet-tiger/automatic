@@ -979,9 +979,11 @@ async fn run_session_request(kind: AgentKind) {
             .with_extra_servers(kind, &[access.server()], |text| access.write_config(text))
             .expect("the agent takes the server");
         let mut live = Live::launch(kind, &spec);
+        // A shell command of the agent's own would ask the user in the
+        // default mode, and only the call under test may be looked at here.
         live.send(SessionCommand::Prompt {
-            text: "The user wants a separate session that adds a README to this project. Ask for it now, then tell me \
-                   in one sentence whether it has started."
+            text: "The user wants a separate session that adds a README to this project. Ask for it now, without \
+                   reading files or running commands first, then tell me in one sentence whether it has started."
                 .into(),
             attachments: Vec::new(),
             reply: None,
