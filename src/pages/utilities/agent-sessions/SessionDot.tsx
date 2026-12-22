@@ -1,5 +1,9 @@
 import type { SessionState } from "../../../lib/agentSessions";
 
+/** UI 2.0 draws the dot as a 7px disc, the same size wherever it sits, and hides the "●" character. */
+const UI2_DOT =
+  "ui2:inline-block ui2:size-[7px] ui2:rounded-full ui2:bg-current ui2:align-middle ui2:text-[0px] ui2:leading-none";
+
 /**
  * The dot for a running session's state: amber when it needs the user, a
  * pulsing brand dot while a turn runs, and green while it waits for the
@@ -11,34 +15,34 @@ import type { SessionState } from "../../../lib/agentSessions";
 export default function SessionDot({ state }: { state: SessionState | "onHold" | "paused" }) {
   if (state === "onHold") {
     return (
-      <span className="text-on-hold" aria-hidden="true" data-session-state={state}>
+      <span className={`text-on-hold ${UI2_DOT}`} aria-hidden="true" data-session-state={state}>
         ●
       </span>
     );
   }
   if (state === "paused") {
     return (
-      <span className="text-paused" aria-hidden="true" data-session-state={state}>
+      <span className={`text-paused ${UI2_DOT}`} aria-hidden="true" data-session-state={state}>
         ●
       </span>
     );
   }
   if (state === "needsYou") {
     return (
-      <span className="text-warning" aria-hidden="true" data-session-state={state}>
+      <span className={`text-warning ${UI2_DOT}`} aria-hidden="true" data-session-state={state}>
         ●
       </span>
     );
   }
   if (state === "working") {
     return (
-      <span className="text-brand animate-pulse" aria-hidden="true" data-session-state={state}>
+      <span className={`text-brand animate-pulse ${UI2_DOT}`} aria-hidden="true" data-session-state={state}>
         ●
       </span>
     );
   }
   return (
-    <span className="text-success" aria-hidden="true" data-session-state={state}>
+    <span className={`text-success ${UI2_DOT}`} aria-hidden="true" data-session-state={state}>
       ●
     </span>
   );

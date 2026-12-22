@@ -51,6 +51,11 @@ pub struct SessionRecord {
     pub folder: String,
     /// The start of the first message, once there is one.
     pub title: Option<String>,
+    /// `title` was made from the first message, and the user has not renamed
+    /// the session since. Only such a title gives way to a model's name.
+    /// Records saved before it existed load as false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_from_message: bool,
     /// The CLI's own session (Claude) or thread (Codex) id, used to resume.
     pub agent_session_id: Option<String>,
     /// RFC 3339.
@@ -392,6 +397,7 @@ impl SessionRecord {
             project: project.to_string(),
             folder: folder.to_string(),
             title: None,
+            title_from_message: false,
             agent_session_id: None,
             started_at: now.to_string(),
             updated_at: now.to_string(),
@@ -428,6 +434,12 @@ impl SessionRecord {
     pub fn is_complete(&self) -> bool {
         self.complete_override
             .unwrap_or(matches!(self.work_state, Some(NextStepState::Merged | NextStepState::Finished)))
+    }
+
+    /// The record with the title `title`, in place of any made from its
+    /// first message. A model's name no longer replaces it.
+    pub fn renamed(&self, title: &str) -> SessionRecord {
+        SessionRecord { title: Some(title.to_string()), title_from_message: false, ..self.clone() }
     }
 
     /// The record taken off hold: no longer held, by no one, for no
@@ -477,6 +489,13 @@ impl SessionRecord {
     }
 }
 
+/// Whether a message from `origin` can title or name its session. The
+/// messages Automatic writes itself, such as a pause, say nothing about
+/// the work.
+pub(super) fn says_what_the_work_is(origin: Option<&PromptOrigin>) -> bool {
+    !matches!(origin, Some(PromptOrigin::Pause | PromptOrigin::Automatic))
+}
+
 /// The record after `event`, or `None` when the event does not change it.
 pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -> Option<SessionRecord> {
     match event {
@@ -490,29 +509,42 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
         }
         // A message the agent took has carried any pending handover. Sending
         // a message is also how the user picks a held session up again.
-        SessionEvent::UserPrompt { text, origin, .. } => Some(SessionRecord {
-            title: record.title.clone().filter(|t| !t.trim().is_empty()).or_else(|| match origin {
-                // Automatic's own words say nothing about the work.
-                Some(PromptOrigin::Pause | PromptOrigin::Automatic) => None,
-                _ => title_from(text),
-            }),
-            paused: paused_after(origin.as_ref()),
-            updated_at: now.to_string(),
-            handover_pending: false,
-            moved_from: None,
-            on_hold: false,
-            held_by: None,
-            hold_reason: None,
-            held_with: None,
-            ..record.clone()
-        }),
+        SessionEvent::UserPrompt { text, origin, .. } => {
+            let (title, title_from_message) = match &record.title {
+                Some(title) if !title.trim().is_empty() => (record.title.clone(), record.title_from_message),
+                _ => {
+                    let title = if says_what_the_work_is(origin.as_ref()) { title_from(text) } else { None };
+                    let made = title.is_some();
+                    (title, made)
+                }
+            };
+            Some(SessionRecord {
+                title,
+                title_from_message,
+                paused: paused_after(origin.as_ref()),
+                updated_at: now.to_string(),
+                handover_pending: false,
+                moved_from: None,
+                on_hold: false,
+                held_by: None,
+                hold_reason: None,
+                held_with: None,
+                ..record.clone()
+            })
+        }
         // Resume is the other way the user picks a held session up. What
         // the hold cut off stays until the agent is told.
         SessionEvent::Resumed if record.on_hold => Some(record.released()),
-        SessionEvent::Renamed { title } if record.title.as_deref() != Some(title) => Some(SessionRecord {
-            title: Some(title.clone()),
-            ..record.clone()
-        }),
+        SessionEvent::Renamed { title } if record.title.as_deref() != Some(title) || record.title_from_message => {
+            Some(record.renamed(title))
+        }
+        // Checked and changed in one step, so a name the user typed while
+        // the model was asked is never replaced.
+        SessionEvent::AutoNamed { title, replaces }
+            if record.title_from_message && record.title.as_deref() == Some(replaces) =>
+        {
+            Some(record.renamed(title))
+        }
         SessionEvent::WorkStateChanged { state } if record.work_state != Some(*state) => Some(SessionRecord {
             work_state: Some(*state),
             ..record.clone()
@@ -564,7 +596,7 @@ pub fn chosen_title(raw: &str) -> Result<String, String> {
 /// A one-line title from a message, or `None` when the message has no text,
 /// such as an image sent on its own. The session then shows as "New
 /// session" until a message with text names it.
-fn title_from(text: &str) -> Option<String> {
+pub(crate) fn title_from(text: &str) -> Option<String> {
     let line = text.lines().find(|l| !l.trim().is_empty())?.trim();
     Some(match line.char_indices().nth(TITLE_CHARS) {
         Some((cut, _)) => format!("{}…", &line[..cut]),
@@ -645,6 +677,7 @@ mod tests {
             project: "proj".into(),
             folder: "/work/proj".into(),
             title: None,
+            title_from_message: false,
             agent_session_id: None,
             started_at: "2026-12-07T00:00:00Z".into(),
             updated_at: "2026-12-07T00:00:00Z".into(),
@@ -1199,6 +1232,39 @@ mod tests {
             updated_record(&renamed, &SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: None }, "now").unwrap();
         assert_eq!(prompted.title.as_deref(), Some("Mine"));
         assert_eq!(updated_record(&renamed, &SessionEvent::Renamed { title: "Mine".into() }, "now"), None);
+    }
+
+    #[test]
+    fn a_models_name_replaces_only_the_title_it_was_made_for() {
+        let prompt = SessionEvent::UserPrompt { text: "the build is broken".into(), attachments: vec![], origin: None };
+        let prompted = updated_record(&record(), &prompt, "t1").unwrap();
+        let named = SessionEvent::AutoNamed { title: "Fix the build".into(), replaces: "the build is broken".into() };
+        let after = updated_record(&prompted, &named, "t2").unwrap();
+        assert_eq!(after.title.as_deref(), Some("Fix the build"));
+        assert_eq!(after.updated_at, "t1", "a name does not move the session up the list");
+        // The user typed a name while the model was asked.
+        let mine = updated_record(&prompted, &SessionEvent::Renamed { title: "Mine".into() }, "t2").unwrap();
+        assert_eq!(updated_record(&mine, &named, "t3"), None);
+        assert_eq!(updated_record(&record(), &named, "t3"), None, "a session with no title has nothing to replace");
+        assert_eq!(updated_record(&after, &named, "t3"), None, "a second time changes nothing");
+        // The user renamed it, then typed the first line back.
+        let back = updated_record(&mine, &SessionEvent::Renamed { title: "the build is broken".into() }, "t3").unwrap();
+        assert_eq!(updated_record(&back, &named, "t4"), None, "any rename ends the wait for a name");
+        let same = updated_record(&prompted, &SessionEvent::Renamed { title: "the build is broken".into() }, "t2").unwrap();
+        assert_eq!(updated_record(&same, &named, "t3"), None, "also one to the title it has");
+    }
+
+    #[test]
+    fn a_running_sessions_record_keeps_the_users_name_over_the_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let recorder = Recorder::new(store.clone(), record(), 0);
+        let named = SessionEvent::AutoNamed { title: "Fix the build".into(), replaces: "the build is broken".into() };
+        recorder.record(&SessionEvent::UserPrompt { text: "the build is broken".into(), attachments: vec![], origin: None });
+        recorder.record(&SessionEvent::Renamed { title: "Mine".into() });
+        recorder.record(&named);
+        assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("Mine"));
+        assert_eq!(store.read_events(ID).unwrap().last().unwrap().event, named, "the event loads back");
     }
 
     #[test]

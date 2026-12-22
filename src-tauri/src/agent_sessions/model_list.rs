@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, ChildStdout};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 
 use super::acp;
 use super::choice::{claude_initialize_models, codex_models, cursor_models, ModelChoice, ModelOption};
@@ -80,7 +80,7 @@ pub(crate) async fn app_server_call(
 /// variables sessions remove and with `env` set. [`in_private_folder`]
 /// sets the folder. Nothing in it starts a session: no mode, model,
 /// instructions or MCP servers.
-fn private_spec(program: PathBuf, args: Vec<String>, env: Vec<(String, String)>) -> LaunchSpec {
+pub(super) fn private_spec(program: PathBuf, args: Vec<String>, env: Vec<(String, String)>) -> LaunchSpec {
     LaunchSpec {
         program,
         args,
@@ -111,20 +111,79 @@ where
     F: FnOnce(ChildStdin, ChildStdout, PathBuf, PathBuf) -> Fut,
     Fut: Future<Output = Result<T, String>>,
 {
-    // Held until the process has ended, then removed.
-    let folder = launch::private_check_folder()?;
-    spec.cwd = folder.path().to_path_buf();
-    let mut child = launch::spawn_cli(&spec)?;
-    let pid = child.id();
-    let stdin = child.stdin.take().ok_or("The CLI's input was not piped")?;
-    let stdout = child.stdout.take().ok_or("The CLI's output was not piped")?;
+    let mut cli = PrivateCli::start(&mut spec)?;
+    let stdin = cli.child.stdin.take().ok_or("The CLI's input was not piped")?;
+    let stdout = cli.child.stdout.take().ok_or("The CLI's output was not piped")?;
     let result = tokio::time::timeout(limit, talk(stdin, stdout, spec.program.clone(), spec.cwd.clone())).await;
-    if let Some(pid) = pid {
-        launch::terminate_group(pid);
-    }
-    // `kill_on_drop` ends the CLI itself if the group signal missed it.
-    drop(child);
     result.unwrap_or(Err(late))
+}
+
+/// A CLI running in a private folder of its own. Dropping it ends the
+/// process and everything it started, then removes the folder.
+struct PrivateCli {
+    pid: Option<u32>,
+    // Dropped before the folder. `kill_on_drop` ends the CLI itself if the
+    // group signal missed it.
+    child: Child,
+    _folder: tempfile::TempDir,
+}
+
+impl PrivateCli {
+    /// Start `spec` in a new private folder, which becomes its `cwd`.
+    fn start(spec: &mut LaunchSpec) -> Result<Self, String> {
+        let folder = launch::private_check_folder()?;
+        spec.cwd = folder.path().to_path_buf();
+        let child = launch::spawn_cli(spec)?;
+        Ok(Self { pid: child.id(), child, _folder: folder })
+    }
+}
+
+impl Drop for PrivateCli {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid {
+            launch::terminate_group(pid);
+        }
+    }
+}
+
+/// The most output [`output_in_private_folder`] reads.
+const MAX_OUTPUT: u64 = 64 * 1024;
+
+/// Start `spec` as [`in_private_folder`] does, write `input` to it, close
+/// its input, and return what it printed once it has exited. Errors with
+/// `late` when that takes longer than `limit`, and when the CLI exits with
+/// a failure or prints more than [`MAX_OUTPUT`]. No error quotes what the
+/// CLI printed, since that can hold `input`.
+pub(super) async fn output_in_private_folder(mut spec: LaunchSpec, limit: Duration, late: String, input: String) -> Result<String, String> {
+    let mut cli = PrivateCli::start(&mut spec)?;
+    let mut stdin = cli.child.stdin.take().ok_or("The CLI's input was not piped")?;
+    let stdout = cli.child.stdout.take().ok_or("The CLI's output was not piped")?;
+    let mut stderr = cli.child.stderr.take().ok_or("The CLI's error output was not piped")?;
+    let program = spec.program.display();
+    let work = async {
+        // Each block owns its pipe, so the pipe closes when the block ends.
+        let write = async move { stdin.write_all(input.as_bytes()).await };
+        let read = async move {
+            let mut bytes = Vec::new();
+            stdout.take(MAX_OUTPUT + 1).read_to_end(&mut bytes).await.map(|_| bytes)
+        };
+        // Read and dropped, so a CLI that logs a lot is never held up.
+        let mut nowhere = tokio::io::sink();
+        let drain = tokio::io::copy(&mut stderr, &mut nowhere);
+        let (written, read, _) = tokio::join!(write, read, drain);
+        let status = cli.child.wait().await.map_err(|e| format!("Could not wait for {}: {}", program, e))?;
+        // First, since a CLI that fails early also breaks the write.
+        if !status.success() {
+            return Err(format!("{} failed ({})", program, status));
+        }
+        written.map_err(|e| format!("Could not write to {}: {}", program, e))?;
+        let bytes = read.map_err(|e| format!("Could not read from {}: {}", program, e))?;
+        if bytes.len() as u64 > MAX_OUTPUT {
+            return Err(format!("{} printed too much", program));
+        }
+        String::from_utf8(bytes).map_err(|_| format!("{} did not print text", program))
+    };
+    tokio::time::timeout(limit, work).await.unwrap_or(Err(late))
 }
 
 async fn exchange(mut stdin: ChildStdin, stdout: ChildStdout, program: &Path, method: &str, what: &str) -> Result<Value, String> {
@@ -416,6 +475,21 @@ done
         let program = stub(bin.path(), "claude", "#!/bin/sh\nexit 0\n".to_string());
         let err = read_claude_models(program, Vec::new()).await.unwrap_err();
         assert!(err.contains("closed its output"), "{}", err);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_that_closes_its_input_and_fails_reports_its_exit_at_once() {
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let program = stub(bin.path(), "claude", "#!/bin/sh\nexec 0<&-\nexit 3\n".to_string());
+        // More than a pipe holds, so the write fails when the input closes.
+        let input = "x".repeat(4 * 1024 * 1024);
+        let started = std::time::Instant::now();
+        let spec = private_spec(program, Vec::new(), Vec::new());
+        let err = output_in_private_folder(spec, Duration::from_secs(60), "late".into(), input).await.unwrap_err();
+        assert!(err.contains("failed (exit status: 3)"), "{}", err);
+        assert!(started.elapsed() < Duration::from_secs(30), "it does not wait for the limit");
     }
 
     #[test]

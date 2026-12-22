@@ -348,12 +348,45 @@ pub fn sync_rules_to_cursor_mdc_rules(
 
 const INDEX_START_MARKER: &str = "<!-- automatic:index:start -->";
 const INDEX_END_MARKER: &str = "<!-- automatic:index:end -->";
-const AUTOMATIC_INSTRUCTIONS_DIR: &str = ".automatic/instructions";
+pub(crate) const AUTOMATIC_INSTRUCTIONS_DIR: &str = ".automatic/instructions";
 
 /// Marker placed at the start of every rule file written by Automatic under
 /// `.automatic/instructions/`.
 const AUTOMATIC_INSTRUCTIONS_MANAGED_HEADER: &str =
     "<!-- managed by Automatic — do not edit by hand -->\n\n";
+
+/// A rule's file under `.automatic/instructions/`, as sync writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InstructionRuleFile {
+    /// The file name inside the folder.
+    pub name: String,
+    pub text: String,
+}
+
+impl InstructionRuleFile {
+    fn new(name: String, content: &str) -> Self {
+        Self {
+            name,
+            text: format!("{}{}\n", AUTOMATIC_INSTRUCTIONS_MANAGED_HEADER, content.trim_end()),
+        }
+    }
+
+    /// The file of custom rule `rule`, or `None` when it has no content or
+    /// a name sync refuses.
+    pub(crate) fn of_custom_rule(rule: &crate::core::CustomRule) -> Option<Self> {
+        if rule.content.trim().is_empty() || crate::core::ensure_valid_custom_rule_name(&rule.name).is_err() {
+            return None;
+        }
+        Some(Self::new(format!("custom-{}.md", custom_rule_slug(&rule.name)), &rule.content))
+    }
+
+    /// The file of library rule `machine_name`, or `None` when the rule
+    /// cannot be read or has no content.
+    pub(crate) fn of_library_rule(machine_name: &str) -> Option<Self> {
+        let content = read_rule_content(machine_name).ok().filter(|c| !c.trim().is_empty())?;
+        Some(Self::new(format!("{}.md", machine_name), &content))
+    }
+}
 
 /// Write rules as individual Markdown files under
 /// `<project_dir>/.automatic/instructions/`.
@@ -411,40 +444,25 @@ pub fn sync_rules_to_automatic_instructions(
 
     // Write global rule files.
     for machine_name in rule_names {
-        let content = match read_rule_content(machine_name) {
-            Ok(c) if !c.trim().is_empty() => c,
-            _ => continue,
+        let Some(file) = InstructionRuleFile::of_library_rule(machine_name) else {
+            continue;
         };
-
-        let file_path = instructions_dir.join(format!("{}.md", machine_name));
-        let file_content = format!(
-            "{}{}\n",
-            AUTOMATIC_INSTRUCTIONS_MANAGED_HEADER,
-            content.trim_end()
-        );
-
-        if write_managed_rule_file(root, &file_path, &file_content)? {
+        let file_path = instructions_dir.join(&file.name);
+        if write_managed_rule_file(root, &file_path, &file.text)? {
             touched.push(file_path.display().to_string());
         }
     }
 
     // Write custom rule files (skip conflicting — favour on-disk).
     for cr in custom_rules {
-        if cr.content.trim().is_empty() {
-            continue;
-        }
         if skip_custom_names.contains(&cr.name) {
             continue;
         }
-        let slug = custom_rule_slug(&cr.name);
-        let file_path = instructions_dir.join(format!("custom-{}.md", slug));
-        let file_content = format!(
-            "{}{}\n",
-            AUTOMATIC_INSTRUCTIONS_MANAGED_HEADER,
-            cr.content.trim_end()
-        );
-
-        if write_managed_rule_file(root, &file_path, &file_content)? {
+        let Some(file) = InstructionRuleFile::of_custom_rule(cr) else {
+            continue;
+        };
+        let file_path = instructions_dir.join(&file.name);
+        if write_managed_rule_file(root, &file_path, &file.text)? {
             touched.push(file_path.display().to_string());
         }
     }

@@ -4,6 +4,7 @@ import { mockInvoke, resetInvokeMock } from "../test/tauriMock";
 import { TaskLogProvider } from "../contexts/TaskLogContext";
 import { UpdateProvider } from "../contexts/UpdateContext";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../lib/agentSessionsSetting";
+import type { CliUpdates } from "../lib/agentSessions";
 import Settings from "./Settings";
 
 vi.mock("@tauri-apps/api/app", () => ({
@@ -16,6 +17,15 @@ vi.mock("../components/terminal/TerminalContext", () => ({
 
 /** What Settings reads before it shows a page. */
 const SETTINGS = { sync_mode: "symlink", analytics_enabled: true, default_agents: [] };
+
+const NO_UPDATES: CliUpdates = { autoUpdate: true, checkedAt: null, agents: [] };
+
+/** What the Coding agents page reads. Without the updates it crashes once they land. */
+const CODING_AGENTS = {
+  agent_session_list_agents: [],
+  get_cli_updates: NO_UPDATES,
+  check_cli_updates: NO_UPDATES,
+};
 
 function renderAt(page: string) {
   render(
@@ -42,7 +52,7 @@ describe("Settings > Coding agents", () => {
   });
 
   it("opens from a deep link", async () => {
-    mockInvoke({ read_settings: { ...SETTINGS, agent_sessions_enabled: true }, agent_session_list_agents: [] });
+    mockInvoke({ read_settings: { ...SETTINGS, agent_sessions_enabled: true }, ...CODING_AGENTS });
     await act(() => loadAgentSessionsEnabled());
     renderAt("coding-agents");
     expect(await screen.findByRole("button", { name: /Coding agents\s*Sign-in, version & path/ })).toBeTruthy();
@@ -57,7 +67,7 @@ describe("Settings > Coding agents", () => {
   });
 
   it("opens Sync instead when a link names Coding agents while agents are off", async () => {
-    mockInvoke({ read_settings: { ...SETTINGS, agent_sessions_enabled: false }, agent_session_list_agents: [] });
+    mockInvoke({ read_settings: { ...SETTINGS, agent_sessions_enabled: false }, ...CODING_AGENTS });
     await act(() => loadAgentSessionsEnabled());
     renderAt("coding-agents");
     expect(await screen.findByRole("heading", { name: "Sync" })).toBeTruthy();

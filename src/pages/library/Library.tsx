@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useUi2 } from "../../lib/ui2";
+import { LIBRARY_GROUPS, type LibraryTab } from "../../lib/libraryGroups";
 import {
   ArrowRight,
   BookMarked,
   Bot,
+  ChevronRight,
   ClipboardList,
   Code,
   Layers,
@@ -245,7 +248,60 @@ const ASSET_CARDS: AssetCard[] = [
   },
 ];
 
+/** Which count each section of the UI 2.0 overview shows. */
+const COUNT_KEYS: Record<LibraryTab, keyof Counts> = {
+  templates: "projectTemplates",
+  profiles: "profiles",
+  contexts: "contexts",
+  instructions: "templates",
+  rules: "rules",
+  subagents: "userAgents",
+  commands: "commands",
+  hooks: "hooks",
+  skills: "skills",
+  mcp: "mcp",
+  providers: "providers",
+  tools: "tools",
+};
+
+/** The UI 2.0 overview: every section as one row, in three groups. A count shows once it is known. */
+function LibraryOverview({ counts, onNavigate }: LibraryProps & { counts: Counts }) {
+  return (
+    <div className="flex-1 h-full overflow-y-auto custom-scrollbar bg-bg-base">
+      <div className="mx-auto max-w-[800px] px-5 py-7">
+        <h1 className="text-[19px] font-semibold tracking-tight text-text-base">Library</h1>
+        <p className="mt-1 text-[13px] text-text-subtle">Everything Automatic can sync into your projects.</p>
+        {LIBRARY_GROUPS.map((group) => (
+          <section key={group.title} className="mt-6">
+            <h2 className="mb-1.5 text-[11px] font-medium text-text-subtle">{group.title}</h2>
+            <ul className="overflow-hidden rounded-[10px] border border-line">
+              {group.sections.map(({ tab, title, description, icon: Icon }) => (
+                <li key={tab} className="border-t border-line first:border-t-0">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(tab)}
+                    className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left text-[13px] transition-colors hover:bg-hovered"
+                  >
+                    <Icon size={15} aria-hidden="true" className="shrink-0 text-text-subtle" />
+                    <span className="w-[104px] shrink-0 font-medium text-text-base">{title}</span>
+                    <span className="min-w-0 flex-1 truncate text-text-subtle">{description}</span>
+                    {counts[COUNT_KEYS[tab]] !== null && (
+                      <span className="shrink-0 text-[12px] tabular-nums text-text-subtle">{counts[COUNT_KEYS[tab]]}</span>
+                    )}
+                    <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-text-subtle" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function Library({ onNavigate }: LibraryProps) {
+  const ui2 = useUi2();
   const [counts, setCounts] = useState<Counts>({
     projectTemplates: null,
     profiles: null,
@@ -307,6 +363,8 @@ export default function Library({ onNavigate }: LibraryProps) {
     }
     loadCounts();
   }, []);
+
+  if (ui2) return <LibraryOverview counts={counts} onNavigate={onNavigate} />;
 
   return (
     <div className="flex-1 h-full overflow-y-auto p-8 custom-scrollbar bg-bg-base">

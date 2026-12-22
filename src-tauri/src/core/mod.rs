@@ -127,6 +127,7 @@ pub(crate) use library_writes::{hold_library_writes, holds_library_writes};
 pub use paths::*;
 pub use plugins::*;
 pub use profile::*;
+pub(crate) use claude_dirs::{local_settings_are_automatics, LOCAL_SETTINGS_FILE};
 pub use claude_dirs::{
     forget_writable_folders, mirror_user_directories_to_plan, mirror_user_directories_to_plans, release_writable_folders, PlanMissingFolders, set_group_agents_edit,
     set_project_writable_folders, shown_claude_files, user_settings_directories, RefusedFolder, set_writable_folders_target,

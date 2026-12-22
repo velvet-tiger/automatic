@@ -893,6 +893,8 @@ describe("AgentSessions", () => {
           worktree: "removed",
           branch: "kept_unmerged",
           problem: null,
+          keptFiles: [],
+          keptFileCount: 0,
         }),
       }),
     );
@@ -1572,6 +1574,8 @@ describe("AgentSessions attachments", () => {
           worktree: "removed",
           branch: "deleted",
           problem: null,
+          keptFiles: [],
+          keptFileCount: 0,
         }),
         agent_session_default_choice: { model: null, effort: null },
         orchestrator_list: [orchestrator],

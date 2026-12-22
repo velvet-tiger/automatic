@@ -26,6 +26,8 @@
 //!   the system notification when a session starts to wait for the user.
 //! - [`session_requests`] lets an agent ask the user to start a new
 //!   session.
+//! - [`naming`] asks a small model to name a new session after its first
+//!   message.
 //! - [`attachments`] copies the files the user attaches to a message.
 //! - [`next_step`] reads what a session's work needs next, for the Next
 //!   Step bar.
@@ -64,6 +66,7 @@ pub mod jsonl;
 pub mod launch;
 pub mod mode;
 pub mod model_list;
+pub mod naming;
 pub mod next_step;
 pub mod rail;
 pub mod notice;
@@ -98,6 +101,15 @@ impl From<crate::core::SessionAgent> for AgentKind {
             crate::core::SessionAgent::Claude => Self::Claude,
             crate::core::SessionAgent::Codex => Self::Codex,
             crate::core::SessionAgent::Cursor => Self::Cursor,
+        }
+    }
+}
+
+impl From<crate::core::NamingAgent> for AgentKind {
+    fn from(agent: crate::core::NamingAgent) -> Self {
+        match agent {
+            crate::core::NamingAgent::Claude => Self::Claude,
+            crate::core::NamingAgent::Codex => Self::Codex,
         }
     }
 }

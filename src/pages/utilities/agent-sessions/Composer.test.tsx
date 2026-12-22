@@ -2,11 +2,12 @@
  * The message box's send rules, and its footer pickers: the Automatic list
  * they open, and the keyboard behaviour that a native select used to provide.
  */
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { useState } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FooterSelect, nextOptionIndex } from "../../../components/FooterSelect";
+import { setUi2 } from "../../../lib/ui2";
 import Composer from "./Composer";
 
 type Mode = "ask" | "auto" | "plan";
@@ -273,5 +274,47 @@ describe("Composer", () => {
     expect(screen.getByRole("textbox", { name: "Message" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Close dictation message" }));
     expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Composer in UI 2.0", () => {
+  beforeEach(() => setUi2(true));
+  afterEach(() => act(() => setUi2(false)));
+
+  /** The row under the text that holds the pickers. */
+  const footer = () => screen.getByText("pickers").closest("div")!;
+
+  it("sends from the footer", () => {
+    const onSubmit = vi.fn();
+    render(<Composer value="hello" placeholder="Message" onChange={() => {}} onSubmit={onSubmit} canSend left={<span>pickers</span>} />);
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(footer().parentElement).toContainElement(send);
+    expect(screen.getByRole("textbox").parentElement).not.toContainElement(send);
+    fireEvent.click(send);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops a running turn from the footer", () => {
+    const onStop = vi.fn();
+    render(
+      <Composer value="" placeholder="Message" onChange={() => {}} onSubmit={() => {}} canSend onStop={onStop} left={<span>pickers</span>} />,
+    );
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    const stop = screen.getByRole("button", { name: "Stop this turn" });
+    expect(screen.getByRole("textbox").parentElement).not.toContainElement(stop);
+    fireEvent.click(stop);
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("pauses from the footer, beside Stop", () => {
+    const onPause = vi.fn();
+    render(
+      <Composer value="" placeholder="Message" onChange={() => {}} onSubmit={() => {}} canSend onStop={() => {}} onPause={onPause} left={<span>pickers</span>} />,
+    );
+    const pause = screen.getByRole("button", { name: "Pause this session" });
+    expect(pause.parentElement).toContainElement(screen.getByRole("button", { name: "Stop this turn" }));
+    expect(screen.getByRole("textbox").parentElement).not.toContainElement(pause);
+    fireEvent.click(pause);
+    expect(onPause).toHaveBeenCalledTimes(1);
   });
 });

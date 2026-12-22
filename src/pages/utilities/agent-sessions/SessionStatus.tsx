@@ -1,3 +1,4 @@
+import { Children, Fragment, type ReactNode } from "react";
 import {
   attentionLabel,
   backgroundTasksLabel,
@@ -7,6 +8,7 @@ import {
   whenLabel,
   type SessionSummary,
 } from "../../../lib/agentSessions";
+import { useUi2 } from "../../../lib/ui2";
 import SessionDot from "./SessionDot";
 
 /**
@@ -25,8 +27,12 @@ import SessionDot from "./SessionDot";
  *   task still running, "Waiting on background task" first, since the agent
  *   goes on by itself when the task ends.
  * - Not running: when it was last used.
+ *
+ * UI 2.0 puts the time at the right edge, and joins `children` to the words
+ * before it only when there are any, since a row can have nothing to add.
  */
-export default function SessionStatus({ session, children }: { session: SessionSummary; children: React.ReactNode }) {
+export default function SessionStatus({ session, children }: { session: SessionSummary; children: ReactNode }) {
+  const ui2 = useUi2();
   const held = session.onHold === true;
   const paused = isPaused(session) ? pauseLabel(session) : null;
   const attention = session.running && !held ? attentionLabel(session.activity) : null;
@@ -37,6 +43,33 @@ export default function SessionStatus({ session, children }: { session: SessionS
     : session.activity === "waiting" && session.activitySince
       ? whenLabel(session.activitySince)
       : null;
+  if (ui2) {
+    const hasDetails = Children.toArray(children).length > 0;
+    const pausing = paused === "Pausing" ? paused : null;
+    const words = [pausing, attention, background].filter((part) => part !== null);
+    return (
+      <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px] leading-4 text-text-subtle">
+        {state !== null && (
+          <span className="flex shrink-0">
+            <SessionDot state={state} />
+          </span>
+        )}
+        <span className="min-w-0 truncate">
+          {held && <span className="sr-only">On hold: </span>}
+          {paused === "Paused" && <span className="sr-only">Paused: </span>}
+          {words.map((word, i) => (
+            <Fragment key={word}>
+              {i > 0 && " · "}
+              <span className={word === attention ? "font-medium text-warning-text" : undefined}>{word}</span>
+            </Fragment>
+          ))}
+          {words.length > 0 && hasDetails && " · "}
+          {children}
+        </span>
+        {when && <span className="ml-auto shrink-0 tabular-nums">{when}</span>}
+      </div>
+    );
+  }
   return (
     <div className="text-[11px] text-text-muted truncate">
       {state !== null && (

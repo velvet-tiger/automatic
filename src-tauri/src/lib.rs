@@ -635,6 +635,8 @@ pub fn run() {
             agent_session_agent_account,
             agent_session_set_cli_location,
             agent_session_set_cli_enabled,
+            agent_session_set_naming,
+            agent_session_naming_problem,
             get_cli_updates,
             check_cli_updates,
             update_agent_cli,

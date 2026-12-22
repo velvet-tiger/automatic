@@ -30,6 +30,8 @@ import {
   type CliUpdate,
   type CliUpdates,
 } from "../../lib/agentSessions";
+import SessionNamingRow from "./SessionNamingRow";
+import Switch from "./Switch";
 
 /** The key of an agent on one plan: `claude:` for the Default plan, `claude:<id>` for another. */
 function entryKey(setup: { agent: AgentId; plan: string | null }): string {
@@ -96,7 +98,8 @@ const CHECKED_TICK_MS = 30_000;
 /**
  * Settings > Coding agents: each agent CLI that sessions run, with its
  * version, the account it is signed in to, the commands that fix or change
- * it, where it is, and whether new sessions offer it.
+ * it, where it is, and whether new sessions offer it. Above them, the model
+ * that names new sessions.
  *
  * Fix commands run in a terminal tab, so the CLI's own sign-in and update
  * flows stay in charge. The page checks the CLIs again when such a tab's
@@ -372,6 +375,8 @@ export default function SettingsCodingAgents() {
       {updatesError && <p className="mb-3 text-[13px] text-danger">{updatesError}</p>}
       {toggleError && <p className="mb-3 text-[13px] text-danger">{toggleError}</p>}
       {planError && <p className="mb-3 text-[13px] text-danger">{planError}</p>}
+
+      {agents !== null && <SessionNamingRow agents={agents} />}
 
       {agents === null ? (
         !loadError && <p className="text-[13px] text-text-muted">Checking the coding agents…</p>
@@ -660,35 +665,6 @@ function AddPlanRow({
         </button>
       )}
     </li>
-  );
-}
-
-/** A small on/off switch. With `labelShown`, the label is written beside it, so it gets no hover title. */
-function Switch({
-  on,
-  label,
-  labelShown = false,
-  onToggle,
-}: {
-  on: boolean;
-  label: string;
-  labelShown?: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      title={labelShown ? undefined : label}
-      onClick={onToggle}
-      className={`relative mt-0.5 h-[17px] w-[30px] shrink-0 rounded-full transition-colors ${on ? "bg-brand" : "bg-text-muted/40"}`}
-    >
-      <span
-        className={`absolute top-[2px] h-[13px] w-[13px] rounded-full bg-white transition-[left] ${on ? "left-[15px]" : "left-[2px]"}`}
-      />
-    </button>
   );
 }
 

@@ -187,7 +187,7 @@ function Link({ href, children }: React.ComponentPropsWithoutRef<"a"> & ExtraPro
 function InlineCode({ children }: React.ComponentPropsWithoutRef<"code"> & ExtraProps) {
   const fileRef = typeof children === "string" ? parseCodeSpanFileRef(children, isKnownFileName, isExactFileName) : null;
   if (fileRef !== null) return <FileRef fileRef={fileRef} />;
-  return <code className="px-1 py-0.5 rounded bg-bg-input text-text-muted font-mono text-[11px]">{children}</code>;
+  return <code className="px-1 py-0.5 rounded bg-bg-input text-text-muted font-mono text-[11px] ui2:bg-selected ui2:text-text-base">{children}</code>;
 }
 
 /**

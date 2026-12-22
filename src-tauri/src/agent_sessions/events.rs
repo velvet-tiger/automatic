@@ -413,6 +413,12 @@ pub enum SessionEvent {
     /// CLI never sees it. It goes through the session so the record the
     /// running session holds takes the new title.
     Renamed { title: String },
+    /// A model named the session from its first message. The record takes
+    /// `title` only while it still holds `replaces`, the title it got from
+    /// that message, and the user has not renamed it since. Automatic
+    /// makes this event itself; the CLI never sees it, and the chat shows
+    /// nothing for it.
+    AutoNamed { title: String, replaces: String },
     /// The CLI reported plan limits or context use. A `None` field did not
     /// change. Only true while the session runs: a saved one is history.
     #[serde(rename_all = "camelCase")]
@@ -577,6 +583,13 @@ pub enum SessionEvent {
         /// What went wrong, for the user. `None` when nothing did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         problem: Option<String>,
+        /// The first files that kept the worktree, for
+        /// [`WorktreeRemoval::KeptChanges`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kept_files: Vec<String>,
+        /// How many files kept it, those in `kept_files` included.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        kept_file_count: usize,
     },
 }
 
@@ -1181,6 +1194,10 @@ mod tests {
                 json!({ "type": "renamed", "title": "Fix the build" }),
             ),
             (
+                SessionEvent::AutoNamed { title: "Fix the build".into(), replaces: "the build is broken again".into() },
+                json!({ "type": "autoNamed", "title": "Fix the build", "replaces": "the build is broken again" }),
+            ),
+            (
                 SessionEvent::BackgroundTasksChanged { count: 2 },
                 json!({ "type": "backgroundTasksChanged", "count": 2 }),
             ),
@@ -1334,13 +1351,35 @@ mod tests {
                     worktree: WorktreeRemoval::Removed,
                     branch: BranchRemoval::KeptUnmerged,
                     problem: None,
+                    kept_files: Vec::new(),
+                    kept_file_count: 0,
                 },
                 json!({ "type": "worktreeCleanedUp", "branchName": "session/x", "worktree": "removed", "branch": "kept_unmerged" }),
+            ),
+            (
+                SessionEvent::WorktreeCleanedUp {
+                    branch_name: "session/x".into(),
+                    worktree: WorktreeRemoval::KeptChanges,
+                    branch: BranchRemoval::KeptWithWorktree,
+                    problem: None,
+                    kept_files: vec!["a.txt".into()],
+                    kept_file_count: 1,
+                },
+                json!({ "type": "worktreeCleanedUp", "branchName": "session/x", "worktree": "kept_changes", "branch": "kept_with_worktree",
+                        "keptFiles": ["a.txt"], "keptFileCount": 1 }),
             ),
         ];
         for (event, expected) in cases {
             assert_eq!(serde_json::to_value(&event).unwrap(), expected);
         }
+        // A cleanup saved before it named the files loads, and saves the same.
+        let old = json!({ "type": "worktreeCleanedUp", "branchName": "session/x", "worktree": "kept_changes", "branch": "kept_with_worktree" });
+        let loaded: SessionEvent = serde_json::from_value(old.clone()).unwrap();
+        assert!(
+            matches!(&loaded, SessionEvent::WorktreeCleanedUp { kept_files, kept_file_count: 0, .. } if kept_files.is_empty()),
+            "{loaded:?}"
+        );
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), old);
         // A git event saved before notes and pushes existed loads unchanged.
         let old = json!({ "type": "gitActed", "action": "merge", "branch": "session/x", "into": "main", "commit": "abc123" });
         let loaded: SessionEvent = serde_json::from_value(old.clone()).unwrap();

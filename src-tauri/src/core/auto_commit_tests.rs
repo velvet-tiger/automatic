@@ -755,6 +755,19 @@ fn a_sync_with_the_setting_on_commits_its_files() {
 }
 
 #[test]
+fn a_sync_commits_the_custom_rule_file_it_wrote() {
+    let _home = crate::core::temp_test_home();
+    let repo = repo();
+    let mut project = register_with(&repo.root, |p| {
+        p.custom_rules = vec![crate::core::CustomRule { name: "House rules".into(), content: "Use tabs.".into() }];
+    });
+    crate::core::set_project_auto_commit("app", Some(true)).unwrap();
+    crate::sync::sync_project_without_autodetect(&mut project).expect("sync");
+    let files = head_files(&repo.root);
+    assert!(files.contains(&".automatic/instructions/custom-house-rules.md".to_string()), "{files:?}");
+}
+
+#[test]
 fn a_sync_with_the_setting_off_commits_nothing() {
     let _home = crate::core::temp_test_home();
     let repo = repo();

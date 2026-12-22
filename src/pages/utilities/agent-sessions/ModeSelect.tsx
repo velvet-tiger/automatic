@@ -85,7 +85,7 @@ export default function ModeSelect({
       onChange={(mode) => void pick(mode)}
       disabled={disabled}
       // The mode is short and its colour carries meaning, so it never truncates.
-      className={`shrink-0 ${modeToneClass(value)}`}
+      className={`shrink-0 ${modeToneClass(value)} ${value === "auto" ? "ui2:text-warning-text" : ""}`}
     />
   );
 }

@@ -6,6 +6,19 @@ import { AssetDrawer } from "../../components/AssetDrawer";
 import { ContextEditor } from "./contexts/ContextEditor";
 import { NewContextDialog } from "./contexts/NewContextDialog";
 import { summariseContext, type Context } from "./contexts/types";
+import {
+  UI2_BUTTON,
+  UI2_PAGE_TITLE,
+  UI2_PRIMARY_BUTTON,
+  UI2_QUIET,
+  UI2_ROW,
+  UI2_ROW_ICON,
+  UI2_ROW_OFF,
+  UI2_ROW_ON,
+  UI2_SEARCH,
+  UI2_TOOLBAR,
+  UI2_TOOLBAR_ROW,
+} from "../../lib/ui2Classes";
 
 // ── Contexts ──────────────────────────────────────────────────────────────────
 //
@@ -70,12 +83,12 @@ export default function Contexts({
     <tr
       key={ctx.slug}
       onClick={() => setSelectedSlug(ctx.slug)}
-      className={`cursor-pointer border-b border-border-strong/20 last:border-b-0 transition-colors ${
-        selectedSlug === ctx.slug ? "bg-bg-sidebar/60" : "hover:bg-bg-input/70"
+      className={`cursor-pointer border-b border-border-strong/20 last:border-b-0 transition-colors ${UI2_ROW} ${
+        selectedSlug === ctx.slug ? `bg-bg-sidebar/60 ${UI2_ROW_ON}` : `hover:bg-bg-input/70 ${UI2_ROW_OFF}`
       }`}
     >
       <td className="px-3 py-2 w-11">
-        <div className="w-8 h-8 rounded-md bg-brand/15 flex items-center justify-center">
+        <div className={`w-8 h-8 rounded-md bg-brand/15 flex items-center justify-center ${UI2_ROW_ICON}`}>
           {ctx.location === "cloud" ? <Cloud size={15} className="text-brand" /> : <BookMarked size={15} className="text-brand" />}
         </div>
       </td>
@@ -83,20 +96,20 @@ export default function Contexts({
       <td className="px-3 py-2 w-full max-w-0">
         <div className="text-[13px] font-medium text-text-base truncate">{ctx.display_name || ctx.slug}</div>
         {ctx.description && (
-          <div className="text-[11px] text-text-muted truncate" title={ctx.description}>
+          <div className={`text-[11px] text-text-muted truncate ${UI2_QUIET}`} title={ctx.description}>
             {ctx.description}
           </div>
         )}
       </td>
-      <td className="px-3 py-2 text-[11px] text-text-muted whitespace-nowrap">{summariseContext(ctx)}</td>
+      <td className={`px-3 py-2 text-[11px] text-text-muted whitespace-nowrap ${UI2_QUIET}`}>{summariseContext(ctx)}</td>
     </tr>
   );
 
   return (
     <div className="flex h-full w-full flex-col bg-bg-base">
-      <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
-        <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
-          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Contexts</span>
+      <div className={`shrink-0 border-b border-border-strong/40 bg-bg-input/40 ${UI2_TOOLBAR}`}>
+        <div className={`flex items-center justify-between px-4 pt-3 pb-2 gap-3 ${UI2_TOOLBAR_ROW}`}>
+          <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_PAGE_TITLE}`}>Contexts</span>
           <div className="flex items-center gap-2 shrink-0">
             <div className="relative">
               <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
@@ -105,7 +118,7 @@ export default function Contexts({
                 placeholder="Search contexts…"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
+                className={`w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors ${UI2_SEARCH}`}
               />
               {search && (
                 <button onClick={() => setSearch("")} aria-label="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-base transition-colors">
@@ -115,13 +128,13 @@ export default function Contexts({
             </div>
             <button
               onClick={() => setCreating("cloud")}
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong text-text-base text-[12px] transition-colors"
+              className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong text-text-base text-[12px] transition-colors ${UI2_BUTTON}`}
             >
               <Link size={12} /> Link cloud context
             </button>
             <button
               onClick={() => setCreating("local")}
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors"
+              className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors ${UI2_PRIMARY_BUTTON}`}
             >
               <Plus size={12} /> New context
             </button>

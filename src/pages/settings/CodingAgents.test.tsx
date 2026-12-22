@@ -70,7 +70,7 @@ const CLAUDE_UPDATE = cliUpdate("claude", { installed: "2.1.340", latest: "2.1.3
 const CODEX_UPDATE = cliUpdate("codex", { installed: "0.172.0", latest: "0.173.0", updateAvailable: true });
 
 function mockAgents(agents: AgentSetup[], extra: Record<string, unknown> = {}) {
-  mockInvoke({ agent_session_list_agents: () => agents, get_cli_updates: () => cliUpdates(), ...extra });
+  mockInvoke({ agent_session_list_agents: () => agents, get_cli_updates: () => cliUpdates(), read_settings: {}, agent_session_models: [], agent_session_naming_problem: null, ...extra });
 }
 
 function calls(command: string): InvokeArgs[] {
@@ -91,6 +91,16 @@ describe("Settings > Coding agents", () => {
     resetInvokeMock();
     terminal.runCommand.mockReset().mockResolvedValue(null);
     terminal.tabs = [];
+  });
+
+  it("shows the switch that names new sessions, and what turning its agent off does", async () => {
+    mockAgents([claude(), codex()]);
+    render(<SettingsCodingAgents />);
+    const naming = await screen.findByRole("region", { name: "Name new sessions" });
+    await waitFor(() => expect(within(naming).getByRole("switch")).not.toBeDisabled());
+    expect(naming).not.toHaveTextContent("is turned off");
+    fireEvent.click(screen.getByRole("switch", { name: "Offer Claude Code for new sessions" }));
+    await waitFor(() => expect(naming).toHaveTextContent("Claude Code is turned off. Sessions keep their first line as the name."));
   });
 
   it("shows a ready agent with its account and actions", async () => {
@@ -229,9 +239,7 @@ describe("Settings > Coding agents", () => {
   });
 
   it("shows the backend's reason when a location is refused", async () => {
-    mockInvoke({
-      agent_session_list_agents: () => [claude()],
-      get_cli_updates: () => cliUpdates(),
+    mockAgents([claude()], {
       agent_session_set_cli_location: () => Promise.reject("'/opt/tools/claude' is not executable."),
     });
     render(<SettingsCodingAgents />);

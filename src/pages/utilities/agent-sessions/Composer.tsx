@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { AlertCircle, ArrowUp, FileText, Loader2, Mic, Paperclip, Pause, Sparkles, Square, X } from "lucide-react";
 import { pickAttachmentFiles } from "../../../lib/agentSessions";
+import { useUi2 } from "../../../lib/ui2";
 import type { ComposerAttachment } from "./attachments";
 
 /** Tallest the message box grows before it scrolls, in pixels. */
@@ -13,7 +14,8 @@ const MAX_INPUT_HEIGHT = 240;
  * text, and an Attach button opens a file picker when `onAttach` is set.
  * A Skills button after it calls `onSkills`, when that is set. A microphone
  * button after that calls `onDictate`, when that is set. While `dictating`,
- * Escape and sending also call it, to stop dictation.
+ * Escape and sending also call it, to stop dictation. UI 2.0 puts the send
+ * and stop buttons at the end of the footer.
  */
 export default function Composer({
   value,
@@ -73,6 +75,7 @@ export default function Composer({
   /** Called when the user closes the dictation notice. */
   onDismissDictationNotice?: () => void;
 }) {
+  const ui2 = useUi2();
   const input = useRef<HTMLTextAreaElement>(null);
   // Attached files alone make a message.
   const sendable = canSend && !busy && (value.trim() !== "" || attachments.length > 0);
@@ -106,8 +109,47 @@ export default function Composer({
     }
   };
 
+  const hasFooter = Boolean(left || right || onAttach || onSkills || onDictate);
+  const sendInFooter = ui2 && hasFooter;
+  const sendButtons = (
+    <>
+      {onPause && (
+        <button
+          type="button"
+          onClick={onPause}
+          title="Pause: the agent finishes its step, then waits"
+          aria-label="Pause this session"
+          className="flex items-center justify-center w-7 h-7 shrink-0 rounded-full border border-border-strong/60 text-text-base hover:bg-surface-hover transition-colors"
+        >
+          <Pause size={12} fill="currentColor" />
+        </button>
+      )}
+      {onStop && (
+        <button
+          onClick={onStop}
+          title="Stop this turn"
+          aria-label="Stop this turn"
+          className="flex items-center justify-center w-7 h-7 shrink-0 rounded-full bg-text-base text-bg-base hover:opacity-80 transition-opacity"
+        >
+          <Square size={11} fill="currentColor" />
+        </button>
+      )}
+      {(!onStop || sendable) && (
+        <button
+          onClick={submit}
+          disabled={!sendable}
+          title="Send"
+          aria-label="Send"
+          className="flex items-center justify-center w-7 h-7 shrink-0 rounded-full bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+        >
+          {busy ? <Loader2 size={14} className="animate-spin" /> : <ArrowUp size={15} />}
+        </button>
+      )}
+    </>
+  );
+
   return (
-    <div className="rounded-xl border border-border-strong/40 bg-bg-input shadow-sm focus-within:border-border-strong/80 transition-colors">
+    <div className="rounded-xl border border-border-strong/40 bg-bg-input shadow-sm focus-within:border-border-strong/80 transition-colors ui2:rounded-[14px] ui2:shadow-lg ui2:shadow-black/10">
       {attachments.length > 0 && (
         <ul aria-label="Attached files" className="flex flex-wrap gap-1.5 px-3 pt-2.5">
           {attachments.map((file) => (
@@ -154,38 +196,7 @@ export default function Composer({
           placeholder={placeholder}
           className="flex-1 min-h-[24px] bg-transparent text-[14px] leading-6 text-text-base resize-none focus:outline-none placeholder:text-text-muted/70 custom-scrollbar disabled:opacity-50"
         />
-        {onPause && (
-          <button
-            type="button"
-            onClick={onPause}
-            title="Pause: the agent finishes its step, then waits"
-            aria-label="Pause this session"
-            className="flex items-center justify-center w-7 h-7 shrink-0 rounded-full border border-border-strong/60 text-text-base hover:bg-surface-hover transition-colors"
-          >
-            <Pause size={12} fill="currentColor" />
-          </button>
-        )}
-        {onStop && (
-          <button
-            onClick={onStop}
-            title="Stop this turn"
-            aria-label="Stop this turn"
-            className="flex items-center justify-center w-7 h-7 shrink-0 rounded-full bg-text-base text-bg-base hover:opacity-80 transition-opacity"
-          >
-            <Square size={11} fill="currentColor" />
-          </button>
-        )}
-        {(!onStop || sendable) && (
-          <button
-            onClick={submit}
-            disabled={!sendable}
-            title="Send"
-            aria-label="Send"
-            className="flex items-center justify-center w-7 h-7 shrink-0 rounded-full bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
-          >
-            {busy ? <Loader2 size={14} className="animate-spin" /> : <ArrowUp size={15} />}
-          </button>
-        )}
+        {!sendInFooter && sendButtons}
       </div>
       {dictationNotice && (
         <div role="alert" className="flex items-start gap-1.5 mx-3.5 mb-1.5 text-[12px] text-danger">
@@ -204,7 +215,7 @@ export default function Composer({
           )}
         </div>
       )}
-      {(left || right || onAttach || onSkills || onDictate) && (
+      {hasFooter && (
         <div className="flex items-center gap-3 px-2.5 pb-2 text-[12px] text-text-muted">
           <div className="flex items-center gap-1 min-w-0">
             {onAttach && (
@@ -251,6 +262,7 @@ export default function Composer({
             {left}
           </div>
           <div className="ml-auto flex items-center gap-1 min-w-0">{right}</div>
+          {sendInFooter && <div className="-ml-1 flex shrink-0 items-center gap-1.5">{sendButtons}</div>}
         </div>
       )}
     </div>

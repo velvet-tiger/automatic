@@ -3559,7 +3559,7 @@ export function ProjectEditor({
         {project || areaShownWhileLoading ? (
           <div className="flex-1 flex flex-col h-full">
             {/* ── Top action bar: area switcher + buttons ────────── */}
-            <div className="h-11 px-4 border-b border-border-strong/40 flex justify-between items-center flex-shrink-0">
+            <div className="h-11 px-4 border-b border-border-strong/40 flex justify-between items-center flex-shrink-0 ui2:border-line ui2:px-2">
               {/* Empty while there is no switcher, which keeps the buttons on the right. */}
               <div className="flex items-center">{topBarAccessory}</div>
 

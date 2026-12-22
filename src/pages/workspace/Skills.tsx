@@ -62,6 +62,24 @@ import {
 import SecurityScanBar from "../../components/SecurityScanBar";
 import { ShowOnDiskButton } from "../../components/ShowOnDiskButton";
 import { buildFrontmatter, parseFrontmatter } from "../../lib/frontmatter";
+import {
+  UI2_BUTTON,
+  UI2_NEW_MARK,
+  UI2_PAGE_TITLE,
+  UI2_PLAIN_PILL,
+  UI2_PRIMARY_BUTTON,
+  UI2_QUIET,
+  UI2_ROW,
+  UI2_ROW_OFF,
+  UI2_ROW_ON,
+  UI2_SEARCH,
+  UI2_TAB,
+  UI2_TABS,
+  UI2_TAB_OFF,
+  UI2_TAB_ON,
+  UI2_TOOLBAR,
+  UI2_TOOLBAR_ROW,
+} from "../../lib/ui2Classes";
 
 interface SkillSource {
   source: string; // "owner/repo"
@@ -1006,8 +1024,8 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
       <tr
         key={skill.name}
         onClick={() => loadSkillContent(skill.name)}
-        className={`group cursor-pointer border-b border-border-strong/20 last:border-b-0 transition-colors ${
-          isFocused ? "bg-bg-sidebar/60" : "hover:bg-bg-input/70"
+        className={`group cursor-pointer border-b border-border-strong/20 last:border-b-0 transition-colors ${UI2_ROW} ${
+          isFocused ? `bg-bg-sidebar/60 ${UI2_ROW_ON}` : `hover:bg-bg-input/70 ${UI2_ROW_OFF}`
         }`}
       >
         <td className="px-3 py-2 w-9" onClick={(e) => e.stopPropagation()}>
@@ -1038,7 +1056,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[13px] font-medium text-text-base truncate">{skill.name}</span>
             {recentIds.has(skill.name) && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">New</span>
+              <span className={`shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider ${UI2_NEW_MARK}`}>New</span>
             )}
             {isExternalOnly && (
               <span
@@ -1049,7 +1067,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
               </span>
             )}
             {skill.has_resources && (
-              <span title="Has additional resources" className="shrink-0 text-text-muted">
+              <span title="Has additional resources" className={`shrink-0 text-text-muted ${UI2_QUIET}`}>
                 <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor">
                   <path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v10.5C0 14.216.784 15 1.75 15h12.5A1.75 1.75 0 0 0 16 13.25v-8.5A1.75 1.75 0 0 0 14.25 3H7.5a.25.25 0 0 1-.2-.1l-.9-1.2C6.07 1.26 5.55 1 5 1H1.75z"/>
                 </svg>
@@ -1059,7 +1077,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
         </td>
         <td className="px-3 py-2">
           <span
-            className={`inline-flex items-center gap-1 text-[11px] ${origin.className} truncate max-w-[200px]`}
+            className={`inline-flex items-center gap-1 text-[11px] ${origin.className} ${UI2_QUIET} truncate max-w-[200px]`}
             title={origin.title}
           >
             {isRemote && skill.source!.kind !== "bundled" && <Globe size={10} className="shrink-0" />}
@@ -1089,7 +1107,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                         setError(`Could not open the ${label} folder for '${skill.name}': ${String(err)}`);
                       }
                     }}
-                    className="px-1.5 py-0.5 rounded bg-bg-base/50 text-[10px] text-text-muted hover:bg-brand/20 hover:text-brand transition-colors"
+                    className={`px-1.5 py-0.5 rounded bg-bg-base/50 text-[10px] text-text-muted hover:bg-brand/20 hover:text-brand transition-colors ${UI2_PLAIN_PILL} ui2:hover:bg-transparent ui2:hover:text-text-base`}
                     title={`Open ${label} skill folder`}
                   >
                     {label}
@@ -1106,7 +1124,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 e.stopPropagation();
                 setCollectionFilter(collectionFilter === skill.collection ? null : skill.collection!);
               }}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-icon-file-template/10 text-[10px] text-icon-file-template hover:bg-icon-file-template/20 transition-colors"
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-icon-file-template/10 text-[10px] text-icon-file-template hover:bg-icon-file-template/20 transition-colors ${UI2_PLAIN_PILL} ui2:hover:bg-transparent ui2:hover:text-text-base`}
               title={`Filter by collection: ${skill.collection}`}
             >
               <Tag size={9} />
@@ -1135,21 +1153,21 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
     <div className="flex h-full w-full flex-col bg-bg-base">
 
       {/* ── Top Toolbar ──────────────────────────────────────────────────── */}
-      <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
-        <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
+      <div className={`shrink-0 border-b border-border-strong/40 bg-bg-input/40 ${UI2_TOOLBAR}`}>
+        <div className={`flex items-center justify-between px-4 pt-3 pb-2 gap-3 ${UI2_TOOLBAR_ROW}`}>
           <div className="flex items-center gap-3 min-w-0">
-            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+            <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_PAGE_TITLE}`}>
               Skills
             </span>
-            <div className="flex items-center gap-1 bg-bg-base rounded-md border border-border-strong/40 p-0.5">
+            <div className={`flex items-center gap-1 bg-bg-base rounded-md border border-border-strong/40 p-0.5 ${UI2_TABS}`}>
               {(["all", "remote", "local"] as const).map(f => (
                 <button
                   key={f}
                   onClick={() => setFilter(f)}
-                  className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
+                  className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${UI2_TAB} ${
                     filter === f
-                      ? "bg-bg-sidebar text-text-base"
-                      : "text-text-muted hover:text-text-base"
+                      ? `bg-bg-sidebar text-text-base ${UI2_TAB_ON}`
+                      : `text-text-muted hover:text-text-base ${UI2_TAB_OFF}`
                   }`}
                 >
                   {f === "all" ? `All ${skills.length}` : f === "remote" ? `Remote ${remoteCount}` : `Local ${localCount}`}
@@ -1166,7 +1184,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 placeholder="Search skills…"
                 value={search}
                 onChange={e => setSearch(e.target.value)}
-                className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
+                className={`w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors ${UI2_SEARCH}`}
               />
               {search && (
                 <button
@@ -1185,7 +1203,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                   value={collectionFilter ?? ""}
                   onChange={e => setCollectionFilter(e.target.value || null)}
                   aria-label="Filter by collection"
-                  className="h-7 min-w-[170px] appearance-none rounded-md border border-border-strong/50 bg-bg-input pl-7 pr-7 text-[12px] text-text-base focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors"
+                  className={`h-7 min-w-[170px] appearance-none rounded-md border border-border-strong/50 bg-bg-input pl-7 pr-7 text-[12px] text-text-base focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors ${UI2_SEARCH}`}
                 >
                   <option value="">All collections</option>
                   {collections.map(c => (
@@ -1200,7 +1218,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
 
             <button
               onClick={() => setShowImportDialog(true)}
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input hover:bg-bg-sidebar text-[12px] text-text-base transition-colors"
+              className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input hover:bg-bg-sidebar text-[12px] text-text-base transition-colors ${UI2_BUTTON}`}
               title="Import Skill"
             >
               <Download size={12} /> Import
@@ -1208,7 +1226,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
 
             <button
               onClick={startCreateNew}
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors"
+              className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors ${UI2_PRIMARY_BUTTON}`}
               title="New Skill"
             >
               <Plus size={12} /> New Skill
