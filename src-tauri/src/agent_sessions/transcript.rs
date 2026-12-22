@@ -190,6 +190,13 @@ struct SavedSeq {
     seq: u64,
 }
 
+/// Whether `id` is a session id: a UUID written as Automatic writes it, in
+/// lower case with hyphens. macOS ignores letter case in file names, so
+/// another spelling would name the files of an existing session.
+pub fn is_session_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.hyphenated().to_string() == id)
+}
+
 /// Reads and writes saved conversations in one folder.
 #[derive(Debug, Clone)]
 pub struct TranscriptStore {
@@ -207,10 +214,12 @@ impl TranscriptStore {
         Ok(Self::at(dir.join("agent-sessions").join("transcripts")))
     }
 
-    /// A session id is a UUID Automatic made. Checking it keeps an id from
-    /// the GUI from naming a file outside the folder.
+    /// The file of session `id`. Checking the id keeps one from the GUI from
+    /// naming a file outside the folder, or another session's file.
     fn file(&self, id: &str, extension: &str) -> Result<PathBuf, String> {
-        uuid::Uuid::parse_str(id).map_err(|_| format!("'{}' is not a session id", id))?;
+        if !is_session_id(id) {
+            return Err(format!("'{}' is not a session id", id));
+        }
         Ok(self.dir.join(format!("{}.{}", id, extension)))
     }
 
@@ -859,6 +868,21 @@ mod tests {
         let store = TranscriptStore::at(dir.path().to_path_buf());
         assert!(store.read_events("../../etc/passwd").is_err());
         assert!(store.load_record("x").is_err());
+    }
+
+    #[test]
+    fn another_spelling_of_an_id_cannot_reach_the_sessions_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let id = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+        let saved = SessionRecord { id: id.into(), ..record() };
+        store.save_record(&saved).unwrap();
+        for other in [id.to_uppercase(), id.replace('-', ""), format!("{{{}}}", id)] {
+            assert!(!is_session_id(&other));
+            assert!(store.save_record(&SessionRecord { id: other.clone(), ..record() }).is_err());
+            assert!(store.delete(&other).is_err());
+        }
+        assert_eq!(store.load_record(id).unwrap(), saved);
     }
 
     #[test]

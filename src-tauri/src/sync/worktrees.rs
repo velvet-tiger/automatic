@@ -330,13 +330,15 @@ pub fn create_session_worktree(
 /// The worktree folders [`check_out_session_worktree`] is adding, each with
 /// the lock held meanwhile. A checkout can run slow hooks, so calls wait
 /// only for one that makes the same folder.
-static ADDING: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
+static ADDING: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
 
 /// The lock for adding the worktree `folder`. Drops the ones no call uses.
+/// Letter case is ignored, because on many disks two spellings are one
+/// folder. On other disks such calls only wait for each other.
 fn adding_lock(folder: &Path) -> Arc<Mutex<()>> {
     let mut adding = ADDING.lock().unwrap_or_else(PoisonError::into_inner);
     adding.retain(|_, lock| Arc::strong_count(lock) > 1);
-    Arc::clone(adding.entry(folder.to_path_buf()).or_default())
+    Arc::clone(adding.entry(folder.to_string_lossy().to_lowercase()).or_default())
 }
 
 /// The first step of [`create_session_worktree`]: its checks, then `git
@@ -370,35 +372,13 @@ pub fn check_out_session_worktree(
     let mut warnings = Vec::new();
     hide_session_worktrees(&root, &main, &mut warnings);
     // Held so that a second call for the same folder cannot take the first
-    // one's worktree for its own and remove it below.
+    // one's worktree for its own and remove it again.
     let lock = adding_lock(&folder);
     let adding = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    let branch_was_free = !has_local_branch(&git, &branch)?;
-    // git also keeps a record of a worktree whose folder was moved by hand,
-    // and that worktree needs it.
-    let folder_was_free = fs::symlink_metadata(&folder).is_err() && worktree_records(&main, &folder)?.is_empty();
-    if let Err(error) = run_worktree_add(&git, &main, &folder, &["-b", &branch], &start) {
-        // git keeps the worktree and branch when only a hook failed.
-        if !branch_was_free {
-            return Err(error);
-        }
-        if !folder_was_free {
-            let removed = match local_branch_commit(&git, &branch) {
-                Ok(Some(commit)) => delete_session_branch(&git, &branch, &commit),
-                Ok(None) => Ok(true),
-                Err(e) => Err(e),
-            };
-            return Err(match removed {
-                Ok(true) => error,
-                Ok(false) => format!("{}. The new branch {} was kept.", error.trim_end_matches('.'), branch),
-                Err(e) => format!("{}. The new branch {} was kept. {}", error.trim_end_matches('.'), branch, e),
-            });
-        }
-        let removal = remove_session_worktree(project, &folder, &branch, start_branch.as_deref(), &|| false);
-        return Err(match removal.left_behind(&folder, &branch) {
-            Some(left) => format!("{}. {}", error.trim_end_matches('.'), left),
-            None => error,
-        });
+    let add = || add_or_undo(project, &git, &main, &folder, &branch, &start, start_branch.as_deref());
+    match add() {
+        Err(error) if hit_half_written_record(&error) => add()?,
+        added => added?,
     }
     drop(adding);
     save_start_branch(&git, &branch, start_branch.as_deref(), &mut warnings);
@@ -407,6 +387,53 @@ pub fn check_out_session_worktree(
         branch,
         warnings,
         start_branch,
+    })
+}
+
+/// Whether `git worktree add` failed because another call in the repository
+/// was still writing its own worktree record. Trying again then works.
+fn hit_half_written_record(error: &str) -> bool {
+    error.contains("/worktrees/") && error.contains("/commondir")
+}
+
+/// Add the worktree `folder` on the new `branch` at `start`. When git fails,
+/// remove what this call made, unless it holds changes, and name in the
+/// error what is kept. Call with the [`adding_lock`] of `folder` held.
+fn add_or_undo(
+    project: &Project,
+    git: &WorktreeGit,
+    main: &Path,
+    folder: &Path,
+    branch: &str,
+    start: &str,
+    start_branch: Option<&str>,
+) -> Result<(), String> {
+    let branch_was_free = !has_local_branch(git, branch)?;
+    // git also keeps a record of a worktree whose folder was moved by hand,
+    // and that worktree needs it.
+    let folder_was_free = fs::symlink_metadata(folder).is_err() && worktree_records(main, folder)?.is_empty();
+    let Err(error) = run_worktree_add(git, main, folder, &["-b", branch], start) else { return Ok(()) };
+    // git keeps the worktree and branch when only a hook failed.
+    if !branch_was_free {
+        return Err(error);
+    }
+    let left = if folder_was_free {
+        remove_session_worktree(project, folder, branch, start_branch, &|| false).left_behind(folder, branch)
+    } else {
+        let removed = match local_branch_commit(git, branch) {
+            Ok(Some(commit)) => delete_session_branch(git, branch, &commit),
+            Ok(None) => Ok(true),
+            Err(e) => Err(e),
+        };
+        match removed {
+            Ok(true) => None,
+            Ok(false) => Some(format!("The new branch {} was kept.", branch)),
+            Err(e) => Some(format!("The new branch {} was kept. {}", branch, e)),
+        }
+    };
+    Err(match left {
+        Some(left) => format!("{}. {}", error.trim_end_matches('.'), left),
+        None => error,
     })
 }
 
@@ -6276,6 +6303,43 @@ mod tests {
         let branches = Command::new("git").args(["branch", "--list", "fix*"]).current_dir(&f.main).output().unwrap();
         let branches = String::from_utf8_lossy(&branches.stdout).into_owned();
         assert!(branches.contains("fix/cart") && !branches.contains("fix-cart"), "{branches}");
+    }
+
+    #[test]
+    fn spellings_of_one_folder_share_a_lock_and_other_folders_do_not() {
+        let lock = adding_lock(Path::new("/p/.automatic/worktrees/Fix-cart"));
+        assert!(Arc::ptr_eq(&lock, &adding_lock(Path::new("/p/.automatic/worktrees/fix-cart"))));
+        assert!(!Arc::ptr_eq(&lock, &adding_lock(Path::new("/p/.automatic/worktrees/other"))));
+    }
+
+    /// The hook fails once, with the words git uses for that failure.
+    #[cfg(unix)]
+    #[test]
+    fn an_add_that_met_a_half_written_record_is_tried_once_more() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = core::temp_test_home();
+        let f = fixture("wt-retry");
+        let project = load_project("wt-retry");
+        let gate = tempfile::tempdir().unwrap();
+        let runs = gate.path().join("runs");
+        let hook = core::git_common_dir(&f.main).unwrap().join("hooks/post-checkout");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        let set_hook = |failures: usize| {
+            let script = format!(
+                "#!/bin/sh\necho x >> '{0}'\nif [ $(wc -l < '{0}') -le {1} ]; then\necho 'fatal: failed to read .git/worktrees/x/commondir' >&2\nexit 1\nfi\n",
+                runs.display(),
+                failures
+            );
+            let _ = fs::remove_file(&runs);
+            fs::write(&hook, script).unwrap();
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        set_hook(1);
+        let made = check_out_session_worktree(&project, None, "session/x").expect("the second try");
+        assert!(Path::new(&made.folder).is_dir());
+        set_hook(9);
+        assert!(check_out_session_worktree(&project, None, "session/y").unwrap_err().contains("commondir"));
+        assert_eq!(read(&runs).lines().count(), 2, "it is tried twice at most");
     }
 
     #[cfg(unix)]

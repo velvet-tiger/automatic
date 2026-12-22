@@ -56,7 +56,7 @@ use super::choice::{ModelChoice, ModelOption};
 use super::events::{is_format_or_separator, PromptOrigin, SessionEvent, SessionRequest, SessionRequestOutcome};
 use super::extra_mcp::{ExtraServer, SecretHeader};
 use super::mode::PermissionMode;
-use super::transcript::TITLE_CHARS;
+use super::transcript::{is_session_id, TITLE_CHARS};
 use super::AgentKind;
 use crate::core::{SessionChoice, SessionDefaults};
 use crate::orchestrators::endpoint::{Endpoint, Grants};
@@ -357,7 +357,9 @@ pub fn settle(
 /// and again when the user approves, because an agent that can write files
 /// can edit the transcript in between. Pure.
 pub fn check_settled(request: &SessionRequest) -> Result<(), String> {
-    uuid::Uuid::parse_str(&request.request_id).map_err(|_| "The request has no valid id")?;
+    if !is_session_id(&request.request_id) {
+        return Err("The request has no valid id".into());
+    }
     let line = |what: &str, text: &str| one_line(what, text).and_then(|text| check_visible(what, text));
     line("title", &request.title)?;
     if request.title.chars().count() > TITLE_CHARS {
@@ -376,8 +378,12 @@ pub fn check_settled(request: &SessionRequest) -> Result<(), String> {
     request.permission_mode.check(request.agent)
 }
 
-/// A private-use or unassigned character.
-static SHAPELESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{Co}\p{Cn}]").expect("a valid pattern"));
+/// A private-use or unassigned character. The regex tables are Unicode 16,
+/// so the currency sign and emoji that Unicode 17 added are let through. The
+/// card draws a box for one that no installed font has.
+static SHAPELESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[[\p{Co}\p{Cn}]--[\x{20C1}\x{1F6D8}\x{1FA8A}\x{1FA8E}\x{1FAC8}\x{1FACD}\x{1FAEA}\x{1FAEF}]]").expect("a valid pattern")
+});
 
 /// Refuse text with blanks that could make it look shorter than it is:
 /// characters that draw as nothing or as a space but are not one, ones no
@@ -701,14 +707,15 @@ impl RequestBook {
             (Some(SessionRequestOutcome::Started { .. }), Answer::Decline) if state.starting => {}
             (Some(SessionRequestOutcome::Started { session_id }), Answer::Check) => return Ok(Some(session_id.clone())),
             (Some(_), Answer::Check) => return Ok(None),
-            (Some(_), _) => return Err("You already answered this request".into()),
-        }
-        if answer == Answer::Decline {
-            if saved.len() > 1 {
-                // Which of them a session was started for is not known.
+            // A copy of an answered request was added to the transcript.
+            // Close the card and leave the session of the answer alone.
+            (Some(_), Answer::Decline) if saved.iter().any(|copy| copy.outcome.is_none()) => {
                 self.host.record(asker.to_string(), closed(shown, SessionRequestOutcome::Declined)).await?;
                 return Ok(None);
             }
+            (Some(_), _) => return Err("You already answered this request".into()),
+        }
+        if answer == Answer::Decline {
             return self.decline(asker, shown).await.map(|()| None);
         }
         if saved.len() > 1 || state.request != *shown {

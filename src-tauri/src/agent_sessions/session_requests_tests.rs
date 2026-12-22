@@ -185,6 +185,10 @@ fn hidden_text_and_bad_values_are_refused() {
         refused(StartSessionParams { title: format!("a{}b", c), ..params("T") });
     }
     // Private use and unassigned: no font need have a shape for them.
+    for newer in ['\u{20C1}', '\u{1FAC8}'] {
+        let asked = StartSessionParams { prompt: format!("Show prices in {}", newer), ..params("T") };
+        assert!(settled(&asked, AgentKind::Claude, &SessionDefaults::default(), place()).is_ok(), "{:?}", newer);
+    }
     for shapeless in [0xE000, 0x0378, 0x0530, 0xF0000, 0x10FFFD, 0xFFFE] {
         let c = char::from_u32(shapeless).unwrap();
         let err = refused(StartSessionParams { prompt: format!("a{}b", c), ..params("T") });
@@ -380,12 +384,26 @@ async fn only_the_request_that_was_shown_starts() {
     assert!(book.answer(ASKER, &shown, Answer::Start).await.is_err());
     assert!(book.answer(ASKER, &twin, Answer::Start).await.is_err());
     assert!(host.started.lock().unwrap().is_empty());
-    // It can still be declined, which closes both and touches no session.
-    host.sessions.lock().unwrap().insert(shown.request_id.clone(), Progress::Taken);
+    // It can still be declined, which closes both. A copied request must not
+    // keep the session an earlier approval started running.
+    host.sessions.lock().unwrap().insert(shown.request_id.clone(), Progress::Waiting);
+    book.answer(ASKER, &shown, Answer::Decline).await.unwrap();
+    assert!(open_request_ids(&host.events.lock().unwrap()[ASKER]).is_empty());
+    assert!(host.sessions.lock().unwrap().is_empty());
+    assert_eq!(outcome(&book).await, Some(SessionRequestOutcome::Declined));
+}
+
+#[tokio::test]
+async fn a_copy_of_an_answered_request_can_be_closed_and_leaves_its_session_alone() {
+    let (host, book) = book();
+    let shown = book.ask(ASKER, params("Fix the cart")).await.unwrap();
+    book.answer(ASKER, &shown, Answer::Start).await.unwrap();
+    host.events.lock().unwrap().get_mut(ASKER).unwrap().push(SessionEvent::SessionRequested { request: shown.clone() });
+    assert!(book.answer(ASKER, &shown, Answer::Start).await.is_err());
     book.answer(ASKER, &shown, Answer::Decline).await.unwrap();
     assert!(open_request_ids(&host.events.lock().unwrap()[ASKER]).is_empty());
     assert!(host.sessions.lock().unwrap().contains_key(&shown.request_id));
-    assert_eq!(outcome(&book).await, Some(SessionRequestOutcome::Declined));
+    assert_eq!(host.started.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -399,6 +417,7 @@ async fn a_forged_request_that_was_shown_is_checked_again() {
         SessionRequest { title: "a\u{202E}b".into(), ..good.clone() },
         SessionRequest { model: Some("--x".into()), ..good.clone() },
         SessionRequest { request_id: "../../x".into(), ..good.clone() },
+        SessionRequest { request_id: ASKER.to_uppercase(), ..good.clone() },
     ] {
         host.events.lock().unwrap().insert(ASKER.into(), vec![SessionEvent::SessionRequested { request: forged.clone() }]);
         assert!(book.answer(ASKER, &forged, Answer::Start).await.is_err(), "{:?}", forged);
