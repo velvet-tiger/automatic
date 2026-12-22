@@ -278,7 +278,7 @@ impl AppControl {
 
 /// Refuse unless `trust` trusts the project folder `project_dir`. Checked
 /// before any worktree is made, so an untrusted project gets none.
-fn check_project_trusted(trust: &TrustStore, project_dir: &std::path::Path) -> Result<(), String> {
+pub(crate) fn check_project_trusted(trust: &TrustStore, project_dir: &std::path::Path) -> Result<(), String> {
     if !trust.is_trusted(project_dir)? {
         return Err(format!(
             "The project folder {} is not trusted for agent sessions. Only the user can trust it.",
@@ -294,7 +294,7 @@ fn check_project_trusted(trust: &TrustStore, project_dir: &std::path::Path) -> R
 /// is trusted only when its agent settings add nothing to the project
 /// folder's. Returns the worktree folder and the branch it started from.
 /// Blocks.
-fn worker_worktree(
+pub(crate) fn worker_worktree(
     project: &crate::core::Project,
     project_dir: &std::path::Path,
     repository: Option<&str>,
@@ -329,7 +329,7 @@ struct WorkerBranch {
 
 /// A branch name for a worker's worktree: `session/<date>-<4 hex>`, as the
 /// GUI names one.
-fn worktree_branch() -> String {
+pub(crate) fn worktree_branch() -> String {
     let date = chrono::Utc::now().format("%Y%m%d");
     format!("session/{}-{:04x}", date, rand::random::<u16>())
 }
@@ -856,20 +856,8 @@ pub fn orchestrator_preset(preset: Preset) -> Result<PresetDefaults, String> {
             Preset::Reviewer => REVIEWER_PLAYBOOK,
             Preset::MergeQueue => MERGE_QUEUE_PLAYBOOK,
         },
-        policy: Policy::for_preset(preset, worker_mode(saved)),
+        policy: Policy::for_preset(preset, PermissionMode::from(saved)),
     })
-}
-
-/// The session mode for the user's saved default. The saved default can
-/// never be Allow all.
-fn worker_mode(saved: crate::core::DefaultPermissionMode) -> PermissionMode {
-    use crate::core::DefaultPermissionMode as Saved;
-    match saved {
-        Saved::Ask => PermissionMode::Ask,
-        Saved::AcceptEdits => PermissionMode::AcceptEdits,
-        Saved::Auto => PermissionMode::Auto,
-        Saved::Plan => PermissionMode::Plan,
-    }
 }
 
 /// The MCP servers a new orchestrator for `scope` starts with: the selected
@@ -1677,8 +1665,8 @@ mod tests {
     #[test]
     fn workers_start_in_the_saved_default_mode() {
         use crate::core::DefaultPermissionMode as Saved;
-        assert_eq!(worker_mode(Saved::Plan), PermissionMode::Plan);
-        assert_eq!(worker_mode(Saved::Ask), PermissionMode::Ask);
+        assert_eq!(PermissionMode::from(Saved::Plan), PermissionMode::Plan);
+        assert_eq!(PermissionMode::from(Saved::Ask), PermissionMode::Ask);
     }
 
     #[test]

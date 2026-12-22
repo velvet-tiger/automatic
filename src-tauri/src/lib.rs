@@ -69,6 +69,7 @@ pub fn run() {
         .on_page_load(handle_page_load)
         .manage(agent_sessions::registry::SessionRegistry::default())
         .manage(agent_sessions::attachments::OfferedFiles::default())
+        .manage(commands::SessionRequests::default())
         .manage(orchestrators::Hub::default())
         .manage(terminal::TerminalRegistry::default())
         .manage(window_fit::ScreenFit::default())
@@ -660,6 +661,7 @@ pub fn run() {
             agent_session_compact,
             agent_session_respond_permission,
             agent_session_answer_question,
+            agent_session_answer_request,
             agent_session_set_permission_mode,
             agent_session_set_choice,
             agent_session_switch_agent,

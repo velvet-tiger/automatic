@@ -41,6 +41,8 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "permissionRequested",
   "questionAsked",
   "permissionResolved",
+  "sessionRequested",
+  "sessionRequestClosed",
   // A Waiting session with open background tasks says so in the list.
   "backgroundTasksChanged",
 ]);
@@ -615,11 +617,43 @@ export function limitBarClass(limit: UsageLimit, now: Date = new Date()): string
  * wrote it to a run, with what it holds in `message` (missing when not
  * recorded). "orchestrator": an orchestrator wrote it to a worker.
  * "automatic": Automatic told a session the user resumed what a hold cut off.
+ * "session": the agent of another session wrote it, and the user approved it;
+ * `title` is that session's title then.
  */
 export type PromptOrigin =
   | { kind: "engine"; message?: EngineMessage }
   | { kind: "orchestrator"; name: string }
-  | { kind: "automatic" };
+  | { kind: "automatic" }
+  | { kind: "session"; sessionId: string; title?: string | null };
+
+/**
+ * A new session an agent asked the user to start, with every value it will
+ * run with. Mirrors `SessionRequest` in `agent_sessions/events.rs`. The
+ * title, prompt and reason are the agent's words; the rest is Automatic's.
+ */
+export interface SessionRequest {
+  requestId: string;
+  project: string;
+  projectName: string;
+  folder: string;
+  agent: AgentId;
+  plan: string | null;
+  planLabel: string | null;
+  /** Null: the CLI's default. */
+  model: string | null;
+  effort: string | null;
+  permissionMode: PermissionMode;
+  /** It gets a new worktree. False: it works in `folder` itself. */
+  worktree: boolean;
+  /** The repository inside `folder` the worktree is made from, when the folder is not one. */
+  repository: string | null;
+  title: string;
+  prompt: string;
+  reason: string;
+}
+
+/** How the user answered a session request. Mirrors `SessionRequestOutcome`. */
+export type SessionRequestOutcome = { kind: "started"; sessionId: string } | { kind: "declined" };
 
 /** What kind of event an orchestrator hears. Mirrors `EngineEventKind`. */
 export type EngineEventKind =
@@ -724,6 +758,13 @@ export type SessionEvent =
   | { type: "questionAnswered"; requestId: string; questions: AnsweredQuestion[]; skipped: boolean }
   /** A permission request or question was answered or withdrawn. */
   | { type: "permissionResolved"; requestId: string }
+  /** The agent asked the user to start another session. It waits for the
+   * user past the end of the turn, the session and the app's run. */
+  | { type: "sessionRequested"; request: SessionRequest }
+  /** The user approved a session request, but the session could not start. It stays open. */
+  | { type: "sessionRequestFailed"; requestId: string; error: string }
+  /** The user answered a session request. */
+  | { type: "sessionRequestClosed"; requestId: string; title: string; outcome: SessionRequestOutcome }
   /** Automatic allowed an action itself, because the session runs in Allow
    * all and the agent still asked. Shown in the transcript. */
   | { type: "permissionAutoAllowed"; title: string; detail: string }
@@ -2542,6 +2583,15 @@ export function answerQuestion(sessionId: string, requestId: string, answers: An
 }
 
 /**
+ * Answer a session an agent asked to start. `approve` starts it and
+ * resolves to its id; otherwise it is declined and resolves to null. Rejects
+ * when it could not start, and the request then stays open.
+ */
+export function answerSessionRequest(sessionId: string, requestId: string, approve: boolean): Promise<string | null> {
+  return invoke<string | null>("agent_session_answer_request", { sessionId, requestId, approve });
+}
+
+/**
  * Change a running session's model and effort. A null part returns to the
  * value the session started with. A `choiceChanged` event confirms it.
  */
@@ -2826,7 +2876,9 @@ export type NoticeTopic =
   | "compacted"
   | "retry"
   | "orchestrator"
-  | "archive";
+  | "archive"
+  | "sessionStarted"
+  | "sessionDeclined";
 
 /** The parts of a git notice the chat shows as chips. */
 export interface GitNoticeDetail {
@@ -2841,7 +2893,9 @@ export interface GitNoticeDetail {
 
 /** A line Automatic adds to the chat. `text` is the whole line as plain text. */
 export type NoticeEntry =
-  | { kind: "notice"; topic: Exclude<NoticeTopic, "git" | "gitStopped">; text: string }
+  | { kind: "notice"; topic: Exclude<NoticeTopic, "git" | "gitStopped" | "sessionStarted">; text: string }
+  /** The user approved a session the agent asked for. `sessionId` opens it. */
+  | { kind: "notice"; topic: "sessionStarted"; text: string; sessionId: string }
   | { kind: "notice"; topic: "git"; text: string; git: GitNoticeDetail }
   | { kind: "notice"; topic: "gitStopped"; text: string; action: SessionGitAction };
 
@@ -2864,6 +2918,8 @@ const NOTICE_LAYOUT: Record<NoticeTopic, NoticeLayout> = {
   retry: "divider",
   orchestrator: "divider",
   archive: "divider",
+  sessionStarted: "card",
+  sessionDeclined: "divider",
 };
 
 /**
@@ -2927,6 +2983,12 @@ export interface PendingQuestion {
   answerAsMessage: boolean;
   /** The subagent that asked. Missing when the main agent asked. */
   subagentId?: string;
+}
+
+/** A session request that waits for the user. */
+export interface PendingSessionRequest extends SessionRequest {
+  /** Why the last approved start failed. Null: none failed. */
+  error: string | null;
 }
 
 /** What the user has picked or typed for one question on a question card. */
@@ -2995,6 +3057,9 @@ export interface SessionView {
   entries: TranscriptEntry[];
   permissions: PendingPermission[];
   questions: PendingQuestion[];
+  /** Sessions the agent asked the user to start. They stay open when the
+   * turn or the session ends. */
+  sessionRequests: PendingSessionRequest[];
   /** Automatic quit while a turn ran, and the user has not restarted it or
    * sent anything since. Offers to restart the turn. */
   interruptedTurn: boolean;
@@ -3015,6 +3080,7 @@ export const EMPTY_SESSION: SessionView = {
   entries: [],
   permissions: [],
   questions: [],
+  sessionRequests: [],
   interruptedTurn: false,
   unplacedSubagentEntries: {},
 };
@@ -3101,6 +3167,25 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ...view,
         permissions: view.permissions.filter((p) => p.requestId !== event.requestId),
         questions: view.questions.filter((q) => q.requestId !== event.requestId),
+      };
+    case "sessionRequested":
+      return {
+        ...view,
+        sessionRequests: [
+          ...view.sessionRequests.filter((r) => r.requestId !== event.request.requestId),
+          { ...event.request, error: null },
+        ],
+      };
+    case "sessionRequestFailed":
+      return {
+        ...view,
+        sessionRequests: view.sessionRequests.map((r) => (r.requestId === event.requestId ? { ...r, error: event.error } : r)),
+      };
+    case "sessionRequestClosed":
+      return {
+        ...view,
+        sessionRequests: view.sessionRequests.filter((r) => r.requestId !== event.requestId),
+        entries: [...view.entries, sessionRequestNotice(event.title, event.outcome)],
       };
     case "modeChanged":
       return { ...view, mode: event.mode, entries: [...view.entries, modeNotice(event.mode, event.nextTurn)] };
@@ -3248,6 +3333,13 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         entries: [...stopSubagents(view.entries), { kind: "notice", topic: "ended", text: ENDED_TEXT }],
       };
   }
+}
+
+/** The chat line for how the user answered a session request. */
+function sessionRequestNotice(title: string, outcome: SessionRequestOutcome): NoticeEntry {
+  return outcome.kind === "started"
+    ? { kind: "notice", topic: "sessionStarted", text: title, sessionId: outcome.sessionId }
+    : { kind: "notice", topic: "sessionDeclined", text: `You declined to start the session "${title}".` };
 }
 
 const ENDED_TEXT = "The session has ended.";
@@ -3657,9 +3749,9 @@ function appendText(entries: TranscriptEntry[], kind: "assistant" | "thought", t
   return [...entries, { kind, text }];
 }
 
-/** The transcript line for an action Automatic allowed under Allow all. */
+/** The transcript line for an action Automatic allowed itself: under Allow all, or a call to a tool of its own. */
 export function autoAllowedNotice(title: string): TranscriptEntry {
-  return { kind: "notice", topic: "permission", text: `Allowed without asking (Allow all): ${title}` };
+  return { kind: "notice", topic: "permission", text: `Allowed without asking: ${title}` };
 }
 
 function modeNotice(mode: PermissionMode, nextTurn: boolean): TranscriptEntry {
@@ -3927,6 +4019,13 @@ function promptEntry(event: Extract<SessionEvent, { type: "userPrompt" }>): Tran
     // Shown as a card from Automatic, never as the user's own message.
     case "automatic":
       return { kind: "orchestrator", text: event.text, name: "Automatic" };
+    // The user approved it, but another session's agent wrote it.
+    case "session":
+      return {
+        kind: "orchestrator",
+        text: event.text,
+        name: event.origin.title ? `the session "${event.origin.title}"` : "another session",
+      };
     case undefined:
       return { kind: "user", text: event.text, attachments: (event.attachments ?? []).map((a) => a.name) };
   }

@@ -46,6 +46,7 @@ function panel(agent: AgentId, view: SessionView, onSend: (text: string, files: 
       onCompact={noop}
       onAnswer={noop}
       onAnswerQuestion={noop}
+      onAnswerSessionRequest={() => Promise.resolve()}
       onSetMode={noop}
       onSetChoice={noop}
       onSwitchAgent={noop}

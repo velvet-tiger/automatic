@@ -937,12 +937,35 @@ fn register_project_impl(params: &RegisterProjectParams) -> Result<String, Strin
 
 /// One peer in `automatic_get_related_projects`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct RelatedPeer {
-    name: String,
-    directory: String,
+pub(crate) struct RelatedPeer {
+    pub name: String,
+    pub directory: String,
     /// Identifier to read the peer by: its `local_key`, or the stored value
     /// for a member no registered project claims.
-    ident: String,
+    pub ident: String,
+}
+
+/// The project `ident` names, then the projects that share a group it
+/// joined on this machine, each once, with those that have no folder or are
+/// archived left out. These are the projects a session of `ident` may ask to
+/// start a session in.
+pub(crate) fn own_and_joined_projects(ident: &str) -> Result<Vec<RelatedPeer>, String> {
+    let index = crate::core::ProjectKeyIndex::load()?;
+    let this = index.resolve(ident).ok_or_else(|| format!("Project '{}' is not registered", ident))?;
+    let mut found = vec![RelatedPeer {
+        name: this.name.clone(),
+        directory: this.directory.clone(),
+        ident: crate::core::checkout_ident(this).to_string(),
+    }];
+    for group in joined_groups_or_refuse(&load_project(this)?)? {
+        for peer in joined_peers(&index, &group, this) {
+            let archived = index.resolve(&peer.ident).map(load_project).transpose()?.is_none_or(|p| p.local_archived);
+            if !archived && !peer.directory.is_empty() && !found.iter().any(|p| p.ident == peer.ident) {
+                found.push(peer);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// The peers a group's stored `members` name, leaving out `this` project

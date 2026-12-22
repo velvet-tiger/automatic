@@ -69,6 +69,19 @@ pub struct CodexMode {
     pub reviewer: &'static str,
 }
 
+/// The mode for the user's saved default, which can never be Allow all.
+impl From<crate::core::DefaultPermissionMode> for PermissionMode {
+    fn from(saved: crate::core::DefaultPermissionMode) -> Self {
+        use crate::core::DefaultPermissionMode as Saved;
+        match saved {
+            Saved::Ask => Self::Ask,
+            Saved::AcceptEdits => Self::AcceptEdits,
+            Saved::Auto => Self::Auto,
+            Saved::Plan => Self::Plan,
+        }
+    }
+}
+
 impl PermissionMode {
     /// The name the GUI shows, as in `modeLabel` in `src/lib/agentSessions.ts`.
     pub fn label(self) -> &'static str {

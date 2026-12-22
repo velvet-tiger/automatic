@@ -24,6 +24,8 @@
 //!   shape.
 //! - [`activity`] tracks what each session is doing, and [`notice`] words
 //!   the system notification when a session starts to wait for the user.
+//! - [`session_requests`] lets an agent ask the user to start a new
+//!   session.
 //! - [`attachments`] copies the files the user attaches to a message.
 //! - [`next_step`] reads what a session's work needs next, for the Next
 //!   Step bar.
@@ -71,6 +73,7 @@ pub mod restart;
 pub mod retry;
 pub mod session;
 pub mod session_git;
+pub mod session_requests;
 pub mod setup;
 pub mod transcript;
 pub mod trust;
@@ -85,6 +88,16 @@ pub enum AgentKind {
     Claude,
     Codex,
     Cursor,
+}
+
+impl From<crate::core::SessionAgent> for AgentKind {
+    fn from(agent: crate::core::SessionAgent) -> Self {
+        match agent {
+            crate::core::SessionAgent::Claude => Self::Claude,
+            crate::core::SessionAgent::Codex => Self::Codex,
+            crate::core::SessionAgent::Cursor => Self::Cursor,
+        }
+    }
 }
 
 impl AgentKind {

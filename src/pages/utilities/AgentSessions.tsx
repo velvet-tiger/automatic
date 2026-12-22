@@ -5,6 +5,7 @@ import {
   compactSession,
   respondPermission,
   answerQuestion,
+  answerSessionRequest,
   resumeSession,
   DEFAULT_CHOICE,
   listModels,
@@ -113,7 +114,7 @@ export default function AgentSessions({
   const { groups: projectGroups } = useProjectGroups();
   const terminal = useOptionalTerminal();
 
-  // Automatic's messages to an orchestrator run name workers by id; the chat names them by title.
+  // Messages and notices in a chat name other sessions by id; the chat names them by title.
   const engineLinks: EngineLinks = {
     title: (id) => sessions.find((s) => s.id === id)?.title ?? null,
     open: (id) => void open(id),
@@ -179,6 +180,12 @@ export default function AgentSessions({
       }
       onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
       onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}
+      onAnswerSessionRequest={async (requestId, approve) => {
+        // The card shows a failure, so it is not put on the page as well.
+        await answerSessionRequest(openSession.id, requestId, approve);
+        // So that Open session finds the new one in the list.
+        if (approve) await refreshSessions();
+      }}
       onSetMode={(mode) =>
         act(async () => {
           await setPermissionMode(openSession.id, mode);

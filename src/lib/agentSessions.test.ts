@@ -2166,6 +2166,6 @@ describe("Cursor", () => {
 
   it("notes each action Allow all allowed in the transcript", () => {
     const view = applyEvent(EMPTY_SESSION, { type: "permissionAutoAllowed", title: "ls -a", detail: "ls -a" });
-    expect(view.entries).toEqual([{ kind: "notice", topic: "permission", text: "Allowed without asking (Allow all): ls -a" }]);
+    expect(view.entries).toEqual([{ kind: "notice", topic: "permission", text: "Allowed without asking: ls -a" }]);
   });
 });

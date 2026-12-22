@@ -21,13 +21,14 @@ use crate::agent_sessions::before_session::{self, FileFingerprints};
 use crate::agent_sessions::guarded_git::GuardedGit;
 use crate::core::git_ops::branches::MergeHints;
 use crate::agent_sessions::hold::{self, HeldWith, HoldReason};
-use crate::agent_sessions::instructions::{SessionFacts, WorktreeFacts};
+use crate::agent_sessions::instructions::{session_instructions, SessionFacts, WorktreeFacts};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
 use crate::agent_sessions::next_step::{self, NextStep, NextStepState};
 use crate::agent_sessions::notice::{notice_for, Notice};
 use crate::agent_sessions::registry::{self, AttentionSink, Emit, SessionRegistry};
 use crate::agent_sessions::restart;
+use crate::agent_sessions::session_requests::{open_request_ids, SessionToolAccess};
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::account::AgentAccount;
 use crate::agent_sessions::setup::{self, AgentSetup, ProgramChoice};
@@ -654,57 +655,98 @@ pub async fn agent_session_start(
     let title = title.as_deref().map(transcript::chosen_title).transpose()?;
     let external_ref = external_ref.as_deref().map(start_external_ref).transpose()?;
     let project_dir = project_folder(&project)?;
-    let (folder, worktree_branch, start_branch, worktrees_at_start) = match worktree {
+    let (folder, worktree) = match worktree {
         Some(w) => {
             let path = PathBuf::from(&w.folder);
             let folder = tauri::async_runtime::spawn_blocking(move || worktree_of(&project_dir, &path))
                 .await
                 .map_err(|e| format!("could not check the worktree: {}", e))??;
-            (folder, Some(w.branch), w.start_branch, None)
+            (folder, Some((w.branch, w.start_branch)))
         }
-        None => {
-            // The Next Step bar finds a worktree the agent makes by what is
-            // missing from this list.
-            let dir = project_dir.clone();
-            let at_start = tauri::async_runtime::spawn_blocking(move || crate::agent_sessions::next_step::worktrees_now(&dir))
-                .await
-                .map_err(|e| format!("could not list the project's worktrees: {}", e))?;
-            (project_dir, None, None, Some(at_start))
-        }
+        None => (project_dir, None),
     };
     let id = uuid::Uuid::new_v4().to_string();
-    let mut record = SessionRecord::new(
-        &id,
-        kind,
-        &project,
-        &folder.to_string_lossy(),
-        &choice,
+    let new = NewSession {
+        id: id.clone(),
+        agent: kind,
+        plan,
+        choice,
         permission_mode,
-        &chrono::Utc::now().to_rfc3339(),
-    );
-    record.plan = plan;
-    record.worktree_start_branch = start_branch;
-    record.worktree_branch = worktree_branch;
-    record.worktrees_at_start = worktrees_at_start;
-    record.title = title;
-    record.external_ref = external_ref;
-    // Before the agent starts, so the Changes view's starting point holds
-    // none of its work.
-    let start_folder = folder.clone();
-    record.head_at_start =
-        tauri::async_runtime::spawn_blocking(move || crate::agent_sessions::changes::head_now(&start_folder))
-            .await
-            .map_err(|e| format!("could not read the session folder's commit: {}", e))?;
-    // Also before the agent starts, so the user's own uncommitted edits are
-    // not offered for commit as the session's work.
-    let (dirty_folder, dirty_project) = (folder.clone(), project.clone());
-    record.dirty_at_start = tauri::async_runtime::spawn_blocking(move || {
-        crate::agent_sessions::before_session::dirty_now(&dirty_folder, &dirty_project)
-    })
-    .await
-    .map_err(|e| format!("could not read the session folder's uncommitted files: {}", e))?;
-    launch(&app, &sessions, record, None, Vec::new()).await?;
+        project,
+        folder,
+        worktree,
+        title,
+        external_ref,
+    };
+    launch(&app, &sessions, new.record().await?, None, Vec::new()).await?;
     Ok(id)
+}
+
+/// A session about to start for the first time.
+pub(crate) struct NewSession {
+    pub id: String,
+    pub agent: AgentKind,
+    pub plan: Option<String>,
+    pub choice: ModelChoice,
+    pub permission_mode: PermissionMode,
+    pub project: String,
+    /// The folder it runs in: the project's, or its worktree.
+    pub folder: PathBuf,
+    /// The branch of the worktree `folder` is, and the branch that one
+    /// started from. `None`: it runs in the project folder.
+    pub worktree: Option<(String, Option<String>)>,
+    pub title: Option<String>,
+    pub external_ref: Option<String>,
+}
+
+impl NewSession {
+    /// Its record, with what the folder holds before the agent starts.
+    /// Reads git and the folder; saves nothing.
+    pub(crate) async fn record(self) -> Result<SessionRecord, String> {
+        let mut record = SessionRecord::new(
+            &self.id,
+            self.agent,
+            &self.project,
+            &self.folder.to_string_lossy(),
+            &self.choice,
+            self.permission_mode,
+            &chrono::Utc::now().to_rfc3339(),
+        );
+        record.plan = self.plan;
+        record.title = self.title;
+        record.external_ref = self.external_ref;
+        match self.worktree {
+            Some((branch, start_branch)) => {
+                record.worktree_branch = Some(branch);
+                record.worktree_start_branch = start_branch;
+            }
+            None => {
+                // The Next Step bar finds a worktree the agent makes by what
+                // is missing from this list.
+                let dir = self.folder.clone();
+                let at_start = tauri::async_runtime::spawn_blocking(move || crate::agent_sessions::next_step::worktrees_now(&dir))
+                    .await
+                    .map_err(|e| format!("could not list the project's worktrees: {}", e))?;
+                record.worktrees_at_start = Some(at_start);
+            }
+        }
+        // Before the agent starts, so the Changes view's starting point holds
+        // none of its work.
+        let start_folder = self.folder.clone();
+        record.head_at_start =
+            tauri::async_runtime::spawn_blocking(move || crate::agent_sessions::changes::head_now(&start_folder))
+                .await
+                .map_err(|e| format!("could not read the session folder's commit: {}", e))?;
+        // Also before the agent starts, so the user's own uncommitted edits are
+        // not offered for commit as the session's work.
+        let (dirty_folder, dirty_project) = (self.folder, self.project);
+        record.dirty_at_start = tauri::async_runtime::spawn_blocking(move || {
+            crate::agent_sessions::before_session::dirty_now(&dirty_folder, &dirty_project)
+        })
+        .await
+        .map_err(|e| format!("could not read the session folder's uncommitted files: {}", e))?;
+        Ok(record)
+    }
 }
 
 /// An `external_ref` for a session the user starts, trimmed: one line with
@@ -870,7 +912,7 @@ pub async fn agent_session_switch_agent(
     let kind = AgentKind::parse(&agent)?;
     let choice = ModelChoice { model, effort };
     choice.check(kind)?;
-    match sessions.activity(&session_id) {
+    match sessions.agent_activity(&session_id) {
         Some(SessionActivity::Waiting) => {}
         Some(_) => return Err("Wait for the agent to finish, or stop it, before switching".into()),
         None => return Err("Only a running session can switch agent".into()),
@@ -953,7 +995,7 @@ pub async fn agent_session_move_project(
 ) -> Result<(), String> {
     let old = load_saved_record(&session_id).await?;
     refuse_move(&old, &project)?;
-    let running = match sessions.activity(&session_id) {
+    let running = match sessions.agent_activity(&session_id) {
         None => false,
         Some(SessionActivity::Waiting) => true,
         Some(_) => return Err("Wait for the agent to finish, or stop it, before moving the session".into()),
@@ -1073,6 +1115,7 @@ pub async fn resume_live_sessions(app: AppHandle) {
         }
     };
     let sessions = app.state::<SessionRegistry>();
+    super::session_requests::start_session_tools(&app).await;
     // Instructions files a crash left behind. A session the user started
     // meanwhile keeps its own: its file is newer than the cutoff, or it is
     // running. The registry lock keeps a start from writing a file between
@@ -1209,17 +1252,24 @@ async fn launch_with(
     }
     let store = TranscriptStore::default_location()?;
     let trust = TrustStore::default_location()?;
+    // Dropped with the sink when the session ends, or here when the launch
+    // fails, which takes the token and its private file away.
+    let tools = super::session_requests::session_tool_access(app, &record).await.map(Arc::new);
+    let launch_tools = tools.clone();
     let kind = record.agent;
     let id = record.id.clone();
     // Checks the folder's trust and the CLI, then saves the record, so a
     // refused start leaves nothing behind.
     let saved = record.clone();
     let saved_store = store.clone();
-    let (spec, recorder) = tauri::async_runtime::spawn_blocking(move || {
-        let spec = launch_spec_for(&record, &trust, resume.as_deref(), run.as_ref())?;
+    let (spec, recorder, open_requests) = tauri::async_runtime::spawn_blocking(move || {
+        let spec = launch_spec_for(&record, &trust, resume.as_deref(), run.as_ref(), launch_tools.as_deref())?;
         let last_seq = store.last_seq(&record.id)?;
+        // Requests the agent made before still wait for the user.
+        let saved = store.read_events(&record.id)?.into_iter().map(|s| s.event).collect::<Vec<_>>();
+        let open_requests = open_request_ids(&saved);
         store.save_record(&record)?;
-        Ok::<_, String>((spec, Recorder::new(store, record, last_seq)))
+        Ok::<_, String>((spec, Recorder::new(store, record, last_seq), open_requests))
     })
     .await
     .map_err(|e| format!("could not prepare the agent: {}", e))??;
@@ -1231,7 +1281,7 @@ async fn launch_with(
         }
     });
     let recorded = registry::recording_sink(Arc::new(recorder), emit);
-    let sink = observed_sink(app.clone(), &saved, Arc::clone(&recorded));
+    let sink = holding(tools, observed_sink(app.clone(), &saved, Arc::clone(&recorded)));
     if let Err(e) = sessions.start(kind, &spec, &id, Arc::clone(&sink), on_attention) {
         // Another start of this session won the race. It is running, so
         // its record must stay live.
@@ -1250,6 +1300,7 @@ async fn launch_with(
         }
         return Err(e);
     }
+    sessions.restore_session_requests(&id, open_requests);
     app.state::<Hub>().register_sink(&id, recorded);
     for notice in notices {
         sink(&id, notice);
@@ -1265,6 +1316,7 @@ fn launch_spec_for(
     trust: &TrustStore,
     resume: Option<&str>,
     run: Option<&(RunAccess, Vec<String>)>,
+    tools: Option<&SessionToolAccess>,
 ) -> Result<crate::agent_sessions::launch::LaunchSpec, String> {
     match run {
         Some((access, servers)) => crate::orchestrators::run_launch_spec(
@@ -1277,8 +1329,43 @@ fn launch_spec_for(
             servers,
             &record.id,
         ),
-        None => session_launch_spec(record, trust, resume, &launch_facts(record)),
+        None => {
+            let facts = SessionFacts { can_request_sessions: tools.is_some(), ..launch_facts(record) };
+            let spec = session_launch_spec(record, trust, resume, &facts)?;
+            Ok(match tools {
+                Some(tools) => with_session_tools(spec, record, facts, tools),
+                None => spec,
+            })
+        }
     }
+}
+
+/// `spec` with the session tools on `tools`. When the agent cannot take
+/// them, for example because Cursor's settings already use the server's
+/// name, the session starts without them and is not told about them.
+fn with_session_tools(
+    spec: crate::agent_sessions::launch::LaunchSpec,
+    record: &SessionRecord,
+    facts: SessionFacts,
+    tools: &SessionToolAccess,
+) -> crate::agent_sessions::launch::LaunchSpec {
+    match spec.clone().with_extra_servers(record.agent, &[tools.server()], |text| tools.write_config(text)) {
+        Ok(with_tools) => with_tools,
+        Err(e) => {
+            eprintln!("[automatic] agent session {} starts without the session tools: {}", record.id, e);
+            let facts = SessionFacts { can_request_sessions: false, ..facts };
+            crate::agent_sessions::launch::LaunchSpec { instructions: session_instructions(&facts), ..spec }
+        }
+    }
+}
+
+/// `sink`, keeping `tools` until it is dropped, which is when the session's
+/// task ends.
+fn holding(tools: Option<Arc<SessionToolAccess>>, sink: registry::EventSink) -> registry::EventSink {
+    Arc::new(move |session_id: &str, event: SessionEvent| {
+        let _held = &tools;
+        sink(session_id, event);
+    })
 }
 
 /// The launch of session `record`, not an orchestrator run: its agent on
@@ -1386,6 +1473,8 @@ fn facts_from(record: &SessionRecord, reads: LaunchReads) -> SessionFacts {
         moved_from: record.moved_from.clone(),
         archive_removes_worktree: removable_worktree_branch(record, reads.archive_setting_on).is_some(),
         git_plugin: reads.git_plugin,
+        // Known only once the launch has the tools; see `launch_spec_for`.
+        can_request_sessions: false,
     }
 }
 
@@ -1780,7 +1869,7 @@ fn cleanup_archived(
 
 /// Remove `record`'s worktree on `branch` for [`archive_cleanup`], and
 /// forget the folder's trust when the worktree is gone.
-fn remove_worktree_of(
+pub(crate) fn remove_worktree_of(
     record: &SessionRecord,
     branch: &str,
     sessions: &SessionRegistry,
@@ -1876,14 +1965,19 @@ pub(crate) async fn record_in_session(app: &AppHandle, session_id: &str, event: 
     let Some(event) = app.state::<Hub>().record_if_live(session_id, event) else {
         return;
     };
-    match append_saved_event(session_id, event.clone()).await {
-        Ok(seq) => {
-            if let Err(e) = app.emit(SESSION_EVENT, SessionEventPayload { session_id, seq, event }) {
-                eprintln!("[automatic] could not send an agent session event: {}", e);
-            }
-        }
-        Err(e) => eprintln!("[automatic] could not record an event in agent session {}: {}", session_id, e),
+    if let Err(e) = record_saved_event(app, session_id, event).await {
+        eprintln!("[automatic] could not record an event in agent session {}: {}", session_id, e);
     }
+}
+
+/// Append `event` to stopped session `session_id`'s saved transcript and
+/// send it to the window. Fails only when it could not be saved.
+pub(crate) async fn record_saved_event(app: &AppHandle, session_id: &str, event: SessionEvent) -> Result<(), String> {
+    let seq = append_saved_event(session_id, event.clone()).await?;
+    if let Err(e) = app.emit(SESSION_EVENT, SessionEventPayload { session_id, seq, event }) {
+        eprintln!("[automatic] could not send an agent session event: {}", e);
+    }
+    Ok(())
 }
 
 /// Append `event` to stopped session `session_id`'s saved transcript, after
@@ -2874,13 +2968,13 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let trust = TrustStore::at(data.path().join("trusted-folders.json"));
         let run = (RunAccess { url: "http://127.0.0.1:1/mcp".into(), token: "t".into() }, Vec::new());
-        let spec = launch_spec_for(&record, &trust, None, Some(&run)).unwrap();
+        let spec = launch_spec_for(&record, &trust, None, Some(&run), None).unwrap();
         assert!(spec.extra_env.iter().any(|(name, value)| name == "CLAUDE_CONFIG_DIR" && value.0 == plan.home), "{:?}", spec.extra_env);
         assert_eq!(spec.plan.as_ref(), Some(&plan));
         assert!(spec.args.iter().any(|a| a == "--strict-mcp-config"), "it took the run branch");
 
         setup::remove_plan(AgentKind::Claude, &plan.id, false, |_| false).unwrap();
-        let err = launch_spec_for(&record, &trust, None, Some(&run)).unwrap_err();
+        let err = launch_spec_for(&record, &trust, None, Some(&run), None).unwrap_err();
         assert!(err.contains("was removed"), "{}", err);
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
     }
@@ -3125,6 +3219,7 @@ mod tests {
                 moved_from: None,
                 archive_removes_worktree: true,
                 git_plugin: true,
+                can_request_sessions: false,
             }
         );
         let kept = facts_from(&record, LaunchReads { archive_setting_on: false, ..launch_reads() });

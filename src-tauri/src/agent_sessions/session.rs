@@ -120,6 +120,9 @@ pub enum SessionCommand {
     /// Store the user's complete mark. Becomes a `CompleteMarked` event.
     /// `reply` hears once the event went out.
     Complete { complete: Option<bool>, reply: oneshot::Sender<()> },
+    /// Record an event Automatic made that changes what the session waits
+    /// for, such as a session request. `reply` hears once it went out.
+    Record { event: SessionEvent, reply: oneshot::Sender<()> },
     /// Close the CLI's input and end the session loop.
     Stop,
 }
@@ -381,6 +384,11 @@ where
                     }
                     Some(SessionCommand::Complete { complete, reply }) => {
                         emit(SessionEvent::CompleteMarked { complete });
+                        let _ = reply.send(());
+                        continue;
+                    }
+                    Some(SessionCommand::Record { event, reply }) => {
+                        emit(event);
                         let _ = reply.send(());
                         continue;
                     }
