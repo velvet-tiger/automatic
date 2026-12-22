@@ -6,9 +6,10 @@
 //! The scan fails closed. It fingerprints every repository-scope setting
 //! (local, worktree, files those include, and each submodule's), except a
 //! short list git itself writes in normal use that cannot run a program,
-//! send traffic elsewhere or rewrite local refs, and branch variables git
-//! never reads, such as a session's start branch ([`needs_no_trust`]). A
-//! list of known risky keys only decides the order the trust notice shows
+//! send traffic elsewhere or rewrite local refs, branch variables git
+//! never reads, such as a session's start branch ([`needs_no_trust`]), and
+//! a submodule's address when it repeats the one its git folder already has
+//! ([`without_repeated_submodule_addresses`]). A list of known risky keys only decides the order the trust notice shows
 //! them in, so a key missing from it is still fingerprinted.
 //!
 //! Submodules count too: a write such as `git add` or `git stash` runs git
@@ -78,7 +79,9 @@ const GIT_BRANCH_VARIABLES: [&str; 6] = ["remote", "pushremote", "merge", "merge
 /// ([`GIT_BRANCH_VARIABLES`]) needs no trust either: Automatic writes one
 /// for every session branch and removes it with the branch, and other
 /// tools do the same, so counting them asked for trust after every
-/// session. `remotes` are the remotes this config defines. Every other
+/// session. `submodule.<name>.active` set to true or false needs none: it
+/// only says whether git visits that submodule, and the scan reads every
+/// submodule's settings and hooks either way. `remotes` are the remotes this config defines. Every other
 /// setting is fingerprinted.
 pub(crate) fn needs_no_trust(key: &str, value: &str, remotes: &std::collections::BTreeSet<String>) -> bool {
     if PLAIN_KEYS.contains(&key) {
@@ -98,7 +101,42 @@ pub(crate) fn needs_no_trust(key: &str, value: &str, remotes: &std::collections:
     if let Some((name, "fetch")) = key.strip_prefix("remote.").and_then(|r| r.rsplit_once('.')) {
         return value == format!("+refs/heads/*:refs/remotes/{name}/*");
     }
+    if let Some((_, "active")) = key.strip_prefix("submodule.").and_then(|r| r.rsplit_once('.')) {
+        return matches!(value, "true" | "false");
+    }
     false
+}
+
+/// `settings`, the repository's own, without each `submodule.<name>.url`
+/// that repeats an address already in the fingerprint: the one
+/// `remote.origin.url` of the submodule's git folder. `modules` holds the
+/// submodule folders every worktree shares, by submodule name, with their
+/// settings.
+///
+/// Worktrees share one config file, so `git submodule deinit` in any of
+/// them removes this setting for all, and `git submodule update --init`
+/// writes it back. The submodule's git folder stays through both. An
+/// address that differs, or one for a submodule with no shared git folder,
+/// is kept: git would clone from it.
+fn without_repeated_submodule_addresses(
+    settings: Vec<ScopedSetting>,
+    modules: &std::collections::BTreeMap<String, &[ScopedSetting]>,
+) -> Vec<ScopedSetting> {
+    let repeats = |s: &ScopedSetting| {
+        let Some(name) = s.key.strip_prefix("submodule.").and_then(|r| r.strip_suffix(".url")) else {
+            return false;
+        };
+        let Some(module) = modules.get(name) else {
+            return false;
+        };
+        let origins: Vec<&str> = module
+            .iter()
+            .filter(|m| m.key == "remote.origin.url")
+            .map(|m| m.value.as_str())
+            .collect();
+        origins == [s.value.as_str()]
+    };
+    settings.into_iter().filter(|s| !repeats(s)).collect()
 }
 
 /// The remotes `settings` define with an address, by group: the
@@ -192,13 +230,16 @@ pub const MAX_HOOK_FILES: usize = 200;
 pub const MAX_HOOK_BYTES: u64 = 4 * 1024 * 1024;
 /// Changes when the fingerprint's form changes, so an old record never
 /// matches a new form by chance.
-const FINGERPRINT_VERSION: &[u8] = b"automatic-git-trust-v3";
+const FINGERPRINT_VERSION: &[u8] = b"automatic-git-trust-v4";
 /// The fingerprint form as a number, kept in each trust record. A record
 /// of an older form means Automatic's check changed, not the repository.
 /// Version 1 covered only the known risky settings; version 2 covers every
 /// setting outside [`needs_no_trust`]; version 3 leaves out the branch
-/// variables git does not read ([`GIT_BRANCH_VARIABLES`]).
-pub const FINGERPRINT_FORM: u32 = 3;
+/// variables git does not read ([`GIT_BRANCH_VARIABLES`]); version 4 leaves
+/// out `submodule.<name>.active`, and `submodule.<name>.url` when it
+/// repeats the submodule's own address
+/// ([`without_repeated_submodule_addresses`]).
+pub const FINGERPRINT_FORM: u32 = 4;
 
 /// One thing the repository would run or redirect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -725,6 +766,7 @@ impl GitRepo {
                 hooks: sub_hooks,
             });
         }
+        settings = without_repeated_submodule_addresses(settings, &shared_modules(&paths.common_dir, &scanned));
         let main_checkout_fingerprint = if untrustable.is_some() {
             None
         } else {
@@ -1005,6 +1047,30 @@ struct ScannedSubmodule {
     dir: SubmoduleDir,
     settings: Vec<ScopedSetting>,
     hooks: Vec<HookFile>,
+}
+
+/// The settings of each scanned submodule folder under `common_dir`'s
+/// `modules/`, by submodule name: git keeps the submodule `<name>` at
+/// `modules/<name>`, wherever it is checked out. A worktree's own submodule
+/// folders are left out, so the main checkout and its worktrees get the
+/// same answer.
+fn shared_modules<'a>(
+    common_dir: &Path,
+    submodules: &'a [ScannedSubmodule],
+) -> std::collections::BTreeMap<String, &'a [ScopedSetting]> {
+    // A folder that cannot be resolved matches nothing, so its address
+    // stays in the fingerprint.
+    let Ok(root) = std::fs::canonicalize(common_dir.join("modules")) else {
+        return Default::default();
+    };
+    submodules
+        .iter()
+        .filter_map(|sub| {
+            let dir = std::fs::canonicalize(&sub.dir.git_dir).ok()?;
+            let parts: Option<Vec<&str>> = dir.strip_prefix(&root).ok()?.iter().map(|part| part.to_str()).collect();
+            Some((parts?.join("/"), sub.settings.as_slice()))
+        })
+        .collect()
 }
 
 /// [`GitTrustScan::main_checkout_fingerprint`] for a scan at `paths`.
@@ -1337,6 +1403,49 @@ mod tests {
             &[],
         );
         assert_eq!(items[0].name, "url.https://me:tok@host/.insteadof");
+    }
+
+    #[test]
+    fn a_submodules_on_off_setting_needs_no_trust() {
+        let none = Default::default();
+        for value in ["true", "false"] {
+            assert!(needs_no_trust("submodule.a.b.active", value, &none), "{value}");
+        }
+        for (key, value) in [
+            ("submodule.lib.active", ""),
+            ("submodule.lib.active", "!touch /tmp/x"),
+            ("submodule.active", "true"),
+            ("submodule.lib.update", "!touch /tmp/x"),
+            ("submodule.lib.url", "https://example.com/lib"),
+            ("submodule.recurse", "true"),
+        ] {
+            assert!(!needs_no_trust(key, value, &none), "{key}={value}");
+        }
+    }
+
+    #[test]
+    fn only_a_submodule_address_that_repeats_its_git_folders_is_left_out() {
+        let origin = |url: &str| setting("submodule x", "remote.origin.url", url);
+        let same = [origin("https://h/a")];
+        let two = [origin("https://h/a"), origin("https://h/b")];
+        let other = [setting("submodule x", "remote.fork.url", "https://h/a")];
+        let modules: std::collections::BTreeMap<String, &[ScopedSetting]> = [
+            ("a.b/c".to_string(), &same[..]),
+            ("two".to_string(), &two[..]),
+            ("other".to_string(), &other[..]),
+        ]
+        .into();
+        let url = |name: &str, value: &str| setting("local", &format!("submodule.{name}.url"), value);
+        assert!(without_repeated_submodule_addresses(vec![url("a.b/c", "https://h/a")], &modules).is_empty());
+        let kept = vec![
+            url("a.b/c", "https://h/b"),
+            url("two", "https://h/a"),
+            url("other", "https://h/a"),
+            url("uncloned", "https://h/a"),
+            setting("local", "submodule.a.b/c.update", "https://h/a"),
+            setting("local", "remote.origin.url", "https://h/a"),
+        ];
+        assert_eq!(without_repeated_submodule_addresses(kept.clone(), &modules), kept);
     }
 
     #[test]

@@ -568,6 +568,81 @@ mod tests {
         f
     }
 
+    /// Whether the project folder and the session worktree both keep the
+    /// project folder's git trust, as they are now.
+    fn both_trusted(f: &Fixture) -> (bool, bool) {
+        let project = f.store.is_git_trusted(&f.project, &fingerprint(&f.project)).unwrap();
+        let scan = open(&f.worktree).trust_scan().unwrap();
+        (project, session_worktree(f).git_trusted(&f.store, &scan).unwrap())
+    }
+
+    /// Turn the submodule at `path` off and on again in the worktree, as
+    /// an agent's clean-up and set-up do, and check trust after each.
+    fn assert_trust_survives_submodule_commands(f: &Fixture, path: &str) {
+        let listed = |dir: &Path| git(dir, &["config", "--local", "--list"]).contains("submodule.");
+        assert!(listed(&f.project));
+        assert_eq!(both_trusted(f), (true, true), "before");
+        git(&f.worktree, &["submodule", "deinit", "-q", "-f", path]);
+        assert!(!listed(&f.project), "deinit in a worktree changes the shared config");
+        assert_eq!(both_trusted(f), (true, true), "after deinit");
+        git(&f.worktree, &["-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q", path]);
+        assert!(listed(&f.project));
+        assert_eq!(both_trusted(f), (true, true), "after update --init");
+    }
+
+    #[test]
+    fn turning_a_submodule_off_and_on_in_a_worktree_keeps_the_project_folders_trust() {
+        if !git_available() {
+            return;
+        }
+        assert_trust_survives_submodule_commands(&submodule_fixture(true), "lib");
+    }
+
+    #[test]
+    fn a_submodule_whose_name_is_not_its_path_keeps_the_project_folders_trust() {
+        if !git_available() {
+            return;
+        }
+        let f = submodule_fixture(false);
+        let source = f.project.parent().unwrap().join("lib-source");
+        git(
+            &f.project,
+            &["-c", "protocol.file.allow=always", "submodule", "add", "-q", "--name", "group/named.lib", source.to_str().unwrap(), "vendor"],
+        );
+        git(&f.project, &["commit", "-q", "--no-verify", "-m", "add vendor"]);
+        git(&f.worktree, &["merge", "-q", "--ff-only", "main"]);
+        git(&f.project, &["config", "--remove-section", "submodule.lib"]);
+        git(&f.worktree, &["-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q", "vendor"]);
+        trust(&f.store, &f.project);
+        assert_trust_survives_submodule_commands(&f, "vendor");
+    }
+
+    #[test]
+    fn a_submodule_setting_that_could_run_or_fetch_something_new_still_needs_trust() {
+        if !git_available() {
+            return;
+        }
+        let f = submodule_fixture(true);
+        let url = git(&f.project, &["config", "submodule.lib.url"]);
+        for (key, value) in [
+            ("submodule.lib.url", "https://example.com/other.git"),
+            ("submodule.lib.update", "!touch /tmp/x"),
+            // No git folder for it yet, so git would clone from here.
+            ("submodule.new.url", url.as_str()),
+        ] {
+            git(&f.worktree, &["config", "--local", key, value]);
+            assert_eq!(both_trusted(&f), (false, false), "{key}");
+            git(&f.worktree, &["config", "--local", "--unset", key]);
+            assert_eq!(both_trusted(&f), (true, true), "{key} removed");
+        }
+        // The submodule's own address is still checked, even when both
+        // change together.
+        let module = f.project.join(".git/modules/lib/config");
+        git(&f.project, &["config", "--local", "submodule.lib.url", "https://example.com/other.git"]);
+        git(&f.project, &["config", "--file", module.to_str().unwrap(), "remote.origin.url", "https://example.com/other.git"]);
+        assert_eq!(both_trusted(&f), (false, false));
+    }
+
     /// The git folder of the worktree's own copy of the submodule.
     fn worktree_submodule_git_dir(f: &Fixture) -> PathBuf {
         let dir = PathBuf::from(git(&f.worktree.join("lib"), &["rev-parse", "--absolute-git-dir"]));
