@@ -416,9 +416,10 @@ pub enum SessionEvent {
     /// CLI never sees it. It goes through the session so the record the
     /// running session holds takes the new title.
     Renamed { title: String },
-    /// A model named the session from its first message. The record takes
-    /// `title` only while it still holds `replaces`, the title it got from
-    /// that message, and the user has not renamed it since. Automatic
+    /// A model named the session from its first message and the start of the
+    /// agent's reply. The record takes `title` only while it still holds
+    /// `replaces`, the title it got from that first message, and the user has
+    /// not renamed it since. Automatic
     /// makes this event itself; the CLI never sees it, and the chat shows
     /// nothing for it.
     AutoNamed { title: String, replaces: String },

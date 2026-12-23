@@ -1572,6 +1572,16 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_reply_names_the_session_from_its_opening_words() {
+        let (_, recorded) = replay(include_str!("fixtures/claude_interrupt.jsonl"));
+        let mut events = vec![SessionEvent::UserPrompt { text: "Write a short story".into(), attachments: vec![], origin: None }];
+        events.extend(recorded);
+        let fresh = crate::agent_sessions::transcript::SessionRecord::new("s1", AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+        let asked = crate::agent_sessions::naming::asked_after(&fresh, &[], &events);
+        assert_eq!(asked, vec![crate::agent_sessions::naming::NamingInput { message: "Write a short story".into(), opening: "**The Keeper of".into() }]);
+    }
+
+    #[test]
     fn allowed_write_streams_tool_call_permission_and_reply() {
         let (protocol, events) = replay(include_str!("fixtures/claude_allow.jsonl"));
 

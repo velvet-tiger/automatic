@@ -129,6 +129,59 @@ fn permission(events: &[SessionEvent]) -> (String, String, Option<String>, Vec<S
 }
 
 #[test]
+fn a_recorded_reply_names_the_session_from_its_opening_words() {
+    let prompt = "Reply with exactly the word PONG.";
+    let mut run = Run::new(include_str!("fixtures/cursor_basic.jsonl"), start(PermissionMode::AcceptEdits));
+    run.prompt(prompt);
+    run.feed_rest();
+    let mut events = vec![SessionEvent::UserPrompt { text: prompt.into(), attachments: vec![], origin: None }];
+    events.extend(run.drain());
+    let fresh = crate::agent_sessions::transcript::SessionRecord::new(
+        "s1",
+        AgentKind::Cursor,
+        "proj",
+        "/work/proj",
+        &crate::agent_sessions::choice::ModelChoice::default(),
+        PermissionMode::Ask,
+        "t0",
+    );
+    let asked = crate::agent_sessions::naming::asked_after(&fresh, &[], &events);
+    assert_eq!(asked, vec![crate::agent_sessions::naming::NamingInput { message: prompt.into(), opening: "PONG".into() }]);
+}
+
+#[test]
+fn a_model_refused_before_the_first_reply_does_not_ask_for_the_name() {
+    let mut protocol = started(PermissionMode::AcceptEdits, "agent");
+    let step = protocol.set_choice(choice(Some("gpt-x"), Some("low"))).unwrap();
+    let refused = protocol.on_message(&json!({ "id": sent_id(&step), "error": { "code": -32602, "message": "Invalid model value" } }));
+    let prompt = protocol.prompt("fix it", &[]).unwrap();
+    let reply = protocol.on_message(&json!({ "method": "session/update", "params": { "sessionId": "s", "update": {
+        "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Looking at the build log" } } } }));
+    let done = protocol.on_message(&json!({ "id": sent_id(&prompt), "result": { "stopReason": "end_turn" } }));
+    let mut events = vec![SessionEvent::UserPrompt { text: "fix it".into(), attachments: vec![], origin: None }];
+    events.extend(refused.events);
+    events.extend(prompt.events);
+    events.extend(reply.events);
+    events.extend(done.events);
+    assert!(matches!(events.get(1), Some(SessionEvent::Error { message }) if message.contains("refused the model")), "{:?}", events);
+    let fresh = crate::agent_sessions::transcript::SessionRecord::new(
+        "s1",
+        AgentKind::Cursor,
+        "proj",
+        "/work/proj",
+        &crate::agent_sessions::choice::ModelChoice::default(),
+        PermissionMode::Ask,
+        "t0",
+    );
+    let asked = crate::agent_sessions::naming::asked_after(&fresh, &[], &events);
+    assert_eq!(
+        asked,
+        vec![crate::agent_sessions::naming::NamingInput { message: "fix it".into(), opening: "Looking at the build log".into() }],
+        "asked at the end of the turn, from the reply, not at the refusal"
+    );
+}
+
+#[test]
 fn a_basic_turn_sends_the_instructions_first_and_ends_completed() {
     let mut run = Run::new(include_str!("fixtures/cursor_basic.jsonl"), start(PermissionMode::AcceptEdits));
     // Sent before the session exists, so it waits for it.

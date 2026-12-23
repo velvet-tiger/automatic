@@ -1,10 +1,11 @@
 //! Name a new session after its first message and the start of the agent's
 //! reply to it, with one call to a small model.
 //!
-//! [`naming_sink`] holds the first message and reads the reply until it has
+//! [`NamingWatch`] holds the first message and reads the reply until it has
 //! enough to ask: a tool call after some text, the end of the turn, a stop
-//! or a request for the user, or [`OPENING_CHARS`] of text. It asks at most
-//! once. [`prepare`] reads which model the user chose in Settings > Coding
+//! or a request for the user, or [`OPENING_CHARS`] of text. A session
+//! relaunched after a stop starts from the events it saved. [`naming_sink`]
+//! asks at most once. [`prepare`] reads which model the user chose in Settings > Coding
 //! agents, and [`ask`] runs that agent's CLI for one reply, in a private
 //! folder and without the API keys sessions also remove. [`claude_args`]
 //! and [`codex_args`] say what each CLI is kept from doing. [`prompt`] and
@@ -79,8 +80,10 @@ pub struct NamingRun {
     env: Vec<(String, String)>,
 }
 
-/// Decides from one session's events when to name it.
-struct NamingTrigger {
+/// Watches one launched session's events for the moment to name it. It starts
+/// from the events the session saved before, so a session resumed mid-reply
+/// carries on from there.
+pub struct NamingWatch {
     phase: Mutex<Phase>,
 }
 
@@ -94,13 +97,39 @@ enum Phase {
     Done,
 }
 
-impl NamingTrigger {
-    /// The trigger for a session launched as `record`. `None` when it never
-    /// needs a name: it has a title already, or it is an orchestrator run,
-    /// which the session list does not show.
-    fn for_launch(record: &SessionRecord) -> Option<Self> {
+impl NamingWatch {
+    /// The watch for a session launched as `record`, whose transcript holds
+    /// `saved`. `None` when the session needs no name: it is an orchestrator
+    /// run, it has a title the user chose, or its saved events show that it
+    /// was already asked for or named. A title made from the first message
+    /// still counts as unnamed, since a session can stop before it is named.
+    pub fn for_launch(record: &SessionRecord, saved: &[SessionEvent]) -> Option<Self> {
+        if record.orchestrator_run.is_some() {
+            return None;
+        }
         let titled = record.title.as_deref().is_some_and(|t| !t.trim().is_empty());
-        (!titled && record.orchestrator_run.is_none()).then(|| Self { phase: Mutex::new(Phase::Waiting) })
+        if titled && !record.title_from_message {
+            return None;
+        }
+        let mut phase = Phase::Waiting;
+        for event in saved {
+            if matches!(event, SessionEvent::AutoNamed { .. }) {
+                return None;
+            }
+            let (next, asked) = advance(phase, event);
+            if asked.is_some() {
+                return None;
+            }
+            phase = next;
+        }
+        // A title from a message has its first message saved, so the watch
+        // must be collecting it. A session with no title has none yet.
+        let carries_on = match phase {
+            Phase::Waiting => true,
+            Phase::Collecting { .. } => titled,
+            Phase::Done => false,
+        };
+        carries_on.then(|| Self { phase: Mutex::new(phase) })
     }
 
     /// What to name the session after, when `event` is the moment to ask.
@@ -143,6 +172,11 @@ fn start(event: &SessionEvent) -> Phase {
 /// steering, and subagents' text and tool calls do not change the message or
 /// the reply. A subagent's question or permission request still asks, because
 /// the session waits for the user then.
+///
+/// `Error` does not ask. Drivers also send it for faults the turn survives,
+/// such as a refused model, and a fatal one is followed by `TurnEnded` or
+/// `Exited`. `ResumedAfterRestart` asks: the turn it was saying is gone, so
+/// the session has stopped.
 fn collect(message: String, mut opening: String, event: &SessionEvent) -> (Phase, Option<NamingInput>) {
     let asks = match event {
         SessionEvent::Renamed { .. } => return (Phase::Done, None),
@@ -154,7 +188,7 @@ fn collect(message: String, mut opening: String, event: &SessionEvent) -> (Phase
         SessionEvent::ToolCall { subagent_id: None, .. } => !opening.trim().is_empty(),
         SessionEvent::TurnEnded { .. }
         | SessionEvent::Exited { .. }
-        | SessionEvent::Error { .. }
+        | SessionEvent::ResumedAfterRestart { .. }
         | SessionEvent::AuthRequired { .. }
         | SessionEvent::QuestionAsked { .. }
         | SessionEvent::PermissionRequested { .. } => true,
@@ -175,13 +209,17 @@ fn push_capped(opening: &mut String, text: &str) {
 }
 
 /// `sink`, also calling `name` with the session's id and its [`NamingInput`]
-/// once the trigger asks, when the session launched as `record` needs a name.
-/// `sink` gets each event before `name` is called for it. `name` must not
-/// block: it runs on the session's own task.
-pub fn naming_sink(record: &SessionRecord, name: impl Fn(&str, NamingInput) + Send + Sync + 'static, sink: EventSink) -> EventSink {
-    let Some(trigger) = NamingTrigger::for_launch(record) else { return sink };
+/// once `watch` asks. With no `watch` the session needs no name and `sink` is
+/// returned as it is. `sink` gets each event before `name` is called for it.
+/// `name` must not block: it runs on the session's own task.
+pub fn naming_sink(
+    watch: Option<NamingWatch>,
+    name: impl Fn(&str, NamingInput) + Send + Sync + 'static,
+    sink: EventSink,
+) -> EventSink {
+    let Some(watch) = watch else { return sink };
     Arc::new(move |session_id: &str, event: SessionEvent| {
-        let input = trigger.take(&event);
+        let input = watch.take(&event);
         sink(session_id, event);
         if let Some(input) = input {
             name(session_id, input);
@@ -441,6 +479,52 @@ fn bare(line: &str) -> &str {
     }
 }
 
+/// One thing a naming sink did, in order: an event it passed on, or a name it asked for.
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+enum Step {
+    Event(SessionEvent),
+    Named(NamingInput),
+}
+
+/// The inputs a session launched as `record` is named from, when it saved
+/// `saved` and then sends `events`. Every event must go on to the sink, and
+/// each name must come right after the event that asked for it, so the sink
+/// saw that event first. Used by the driver tests too, with recorded events.
+#[cfg(test)]
+pub(crate) fn asked_after(record: &SessionRecord, saved: &[SessionEvent], events: &[SessionEvent]) -> Vec<NamingInput> {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (names, sent) = (Arc::clone(&log), Arc::clone(&log));
+    let sink = naming_sink(
+        NamingWatch::for_launch(record, saved),
+        move |id: &str, input: NamingInput| {
+            assert_eq!(id, "s1");
+            names.lock().unwrap().push(Step::Named(input));
+        },
+        Arc::new(move |_: &str, event: SessionEvent| sent.lock().unwrap().push(Step::Event(event))),
+    );
+    for event in events {
+        sink("s1", event.clone());
+    }
+    let log = log.lock().unwrap();
+    let passed: Vec<SessionEvent> = log
+        .iter()
+        .filter_map(|step| match step {
+            Step::Event(event) => Some(event.clone()),
+            Step::Named(_) => None,
+        })
+        .collect();
+    assert_eq!(passed, events, "every event still goes on");
+    let mut names = Vec::new();
+    for (at, step) in log.iter().enumerate() {
+        if let Step::Named(input) = step {
+            assert!(at > 0 && matches!(log[at - 1], Step::Event(_)), "a name comes after the event that asked for it");
+            names.push(input.clone());
+        }
+    }
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,48 +567,10 @@ mod tests {
         NamingInput { message: message.into(), opening: opening.into() }
     }
 
-    /// One thing a naming sink did, in order: an event it passed on, or a name it asked for.
-    #[derive(Debug, PartialEq)]
-    enum Step {
-        Event(SessionEvent),
-        Named(NamingInput),
-    }
-
     /// The inputs a session launched as `record` is named from, when it sends
-    /// `events`. Every event must go on to the sink, and each name must come
-    /// right after the event that asked for it, so the sink saw that event
-    /// first.
+    /// `events`.
     fn asked(record: &SessionRecord, events: Vec<SessionEvent>) -> Vec<NamingInput> {
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let (names, sent) = (Arc::clone(&log), Arc::clone(&log));
-        let sink = naming_sink(
-            record,
-            move |id: &str, input: NamingInput| {
-                assert_eq!(id, "s1");
-                names.lock().unwrap().push(Step::Named(input));
-            },
-            Arc::new(move |_: &str, event: SessionEvent| sent.lock().unwrap().push(Step::Event(event))),
-        );
-        for event in events.clone() {
-            sink("s1", event);
-        }
-        let log = log.lock().unwrap();
-        let passed: Vec<SessionEvent> = log
-            .iter()
-            .filter_map(|step| match step {
-                Step::Event(event) => Some(event.clone()),
-                Step::Named(_) => None,
-            })
-            .collect();
-        assert_eq!(passed, events, "every event still goes on");
-        let mut names = Vec::new();
-        for (at, step) in log.iter().enumerate() {
-            if let Step::Named(input) = step {
-                assert!(at > 0 && matches!(log[at - 1], Step::Event(_)), "a name comes after the event that asked for it");
-                names.push(input.clone());
-            }
-        }
-        names
+        asked_after(record, &[], &events)
     }
 
     #[test]
@@ -592,7 +638,7 @@ mod tests {
         let stops = vec![
             turn_ended(),
             SessionEvent::Exited { code: Some(0), requested: false },
-            SessionEvent::Error { message: "boom".into() },
+            SessionEvent::ResumedAfterRestart { interrupted_turn: true },
             SessionEvent::AuthRequired { hint: "sign in".into() },
             SessionEvent::QuestionAsked { request_id: "q1".into(), questions: vec![], answer_as_message: false, subagent_id: None },
             SessionEvent::PermissionRequested {
@@ -611,6 +657,43 @@ mod tests {
             let no_reply = vec![message("fix it"), stop.clone()];
             assert_eq!(asked(&record(), no_reply), vec![input("fix it", "")], "{:?}", stop);
         }
+    }
+
+    #[test]
+    fn an_error_the_turn_survives_does_not_ask_but_a_fatal_one_is_followed_by_the_turn_end() {
+        // A refused model is sent before the reply, and the turn goes on.
+        let refused = SessionEvent::Error { message: "Cursor refused the model: Invalid model value".into() };
+        let events = vec![message("fix it"), refused.clone(), reply("Looking"), tool(), reply(" more"), turn_ended()];
+        assert_eq!(asked(&record(), events), vec![input("fix it", "Looking")], "asked at the tool call, after the refusal");
+        assert!(asked(&record(), vec![message("fix it"), refused.clone()]).is_empty());
+        let fatal = vec![message("fix it"), refused, turn_ended()];
+        assert_eq!(asked(&record(), fatal), vec![input("fix it", "")]);
+    }
+
+    #[test]
+    fn a_relaunched_session_carries_on_from_the_events_it_saved() {
+        let titled = SessionRecord { title: Some("fix it".into()), title_from_message: true, ..record() };
+        let saved = vec![message("fix it"), reply("Looking at the log")];
+        let restarted = SessionEvent::ResumedAfterRestart { interrupted_turn: true };
+        assert_eq!(asked_after(&titled, &saved, &[restarted]), vec![input("fix it", "Looking at the log")]);
+        let more = [reply(" more"), turn_ended()];
+        assert_eq!(asked_after(&titled, &saved, &more), vec![input("fix it", "Looking at the log more")]);
+    }
+
+    #[test]
+    fn a_relaunched_session_that_was_asked_for_or_named_is_not_named_again() {
+        let titled = SessionRecord { title: Some("fix it".into()), title_from_message: true, ..record() };
+        let restarted = [SessionEvent::ResumedAfterRestart { interrupted_turn: false }];
+        let ended = vec![message("fix it"), reply("Looking"), turn_ended()];
+        assert!(asked_after(&titled, &ended, &restarted).is_empty(), "a turn that ended was asked for");
+        let at_tool = vec![message("fix it"), reply("Looking"), tool()];
+        assert!(asked_after(&titled, &at_tool, &restarted).is_empty(), "a tool call after text was asked for");
+        let named = vec![message("fix it"), reply("Looking"), SessionEvent::AutoNamed { title: "Fix".into(), replaces: "fix it".into() }];
+        assert!(NamingWatch::for_launch(&titled, &named).is_none());
+        let renamed = vec![message("fix it"), SessionEvent::Renamed { title: "Mine".into() }];
+        assert!(NamingWatch::for_launch(&titled, &renamed).is_none());
+        let chosen = SessionRecord { title: Some("Mine".into()), title_from_message: false, ..record() };
+        assert!(NamingWatch::for_launch(&chosen, &[message("fix it"), reply("Looking")]).is_none(), "a title the user chose stays");
     }
 
     #[test]

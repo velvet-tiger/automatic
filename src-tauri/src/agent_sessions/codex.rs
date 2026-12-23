@@ -1579,6 +1579,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_recorded_reply_names_the_session_from_its_opening_words() {
+        let (_, recorded, _) = replay(include_str!("fixtures/codex_accept.jsonl"), "go");
+        let mut events = vec![SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: None }];
+        events.extend(recorded);
+        let fresh = crate::agent_sessions::transcript::SessionRecord::new("s1", AgentKind::Codex, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+        let asked = crate::agent_sessions::naming::asked_after(&fresh, &[], &events);
+        assert_eq!(asked, vec![crate::agent_sessions::naming::NamingInput { message: "go".into(), opening: "Creating the file now.".into() }]);
+    }
+
+    #[test]
     fn accepted_command_runs_through_the_whole_session() {
         let (protocol, events, sent) = replay(include_str!("fixtures/codex_accept.jsonl"), "go");
         assert_eq!(

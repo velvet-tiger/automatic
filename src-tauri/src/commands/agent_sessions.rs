@@ -1430,17 +1430,20 @@ async fn launch_with(
     let id = record.id.clone();
     // Checks the folder's trust and the CLI, then saves the record, so a
     // refused start leaves nothing behind.
-    let saved = record.clone();
     let saved_store = store.clone();
-    let (spec, recorder, open_requests) = tauri::async_runtime::spawn_blocking(move || {
+    // One read of the transcript serves both the requests the agent made
+    // before, which still wait for the user, and the naming. The record
+    // comes back as saved, so a name saved while this was prepared is kept.
+    let (spec, recorder, open_requests, saved, watch) = tauri::async_runtime::spawn_blocking(move || {
         let spec = launch_spec_for(&record, &trust, resume.as_deref(), run.as_ref(), launch_tools.as_deref())?;
         let spec = LaunchSpec { paused: record.paused, ..spec };
         let last_seq = store.last_seq(&record.id)?;
-        // Requests the agent made before still wait for the user.
-        let saved = store.read_events(&record.id)?.into_iter().map(|s| s.event).collect::<Vec<_>>();
-        let open_requests = open_request_ids(&saved);
-        store.save_record(&record)?;
-        Ok::<_, String>((spec, Recorder::new(store, record, last_seq), open_requests))
+        let events = store.read_events(&record.id)?.into_iter().map(|s| s.event).collect::<Vec<_>>();
+        let open_requests = open_request_ids(&events);
+        let saved = store.save_launched(&record)?;
+        let watch = naming::NamingWatch::for_launch(&saved, &events);
+        let recorder = Recorder::new(store, saved.clone(), last_seq);
+        Ok::<_, String>((spec, recorder, open_requests, saved, watch))
     })
     .await
     .map_err(|e| format!("could not prepare the agent: {}", e))??;
@@ -1454,7 +1457,7 @@ async fn launch_with(
     let recorded = registry::recording_sink(Arc::new(recorder), emit);
     let announcer = app.clone();
     let announce = move || announce_sessions_changed(&announcer);
-    let named = named_sink(&saved, sessions.clone(), naming::prepare, announce, Arc::clone(&recorded));
+    let named = named_sink(watch, sessions.clone(), naming::prepare, announce, Arc::clone(&recorded));
     let sink = holding(tools, observed_sink(app.clone(), &saved, named));
     if let Err(e) = sessions.start(kind, &spec, &id, Arc::clone(&sink), on_attention) {
         // Another start of this session won the race. It is running, so
@@ -1693,15 +1696,15 @@ fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSi
     })
 }
 
-/// `sink`, also naming the session launched as `record` after its first
-/// message and the start of the agent's reply when it needs a name. The
-/// naming runs in a task of its own, so the chat never waits for it. A
-/// failure is logged without the message or the reply, and the session keeps
-/// its title. `prepare` is [`naming::prepare`], run off the async runtime.
-/// `announce` tells the windows a saved record changed with no event to say
-/// so.
+/// `sink`, also naming the session once `watch` asks, after its first
+/// message and the start of the agent's reply. With no `watch` the session
+/// needs no name. The naming runs in a task of its own, so the chat never
+/// waits for it. A failure is logged without the message or the reply, and
+/// the session keeps its title. `prepare` is [`naming::prepare`], run off the
+/// async runtime. `announce` tells the windows a saved record changed with no
+/// event to say so.
 fn named_sink(
-    record: &SessionRecord,
+    watch: Option<naming::NamingWatch>,
     sessions: SessionRegistry,
     prepare: impl Fn() -> Result<Option<naming::NamingRun>, String> + Clone + Send + Sync + 'static,
     announce: impl Fn() + Clone + Send + Sync + 'static,
@@ -1718,7 +1721,7 @@ fn named_sink(
             }
         });
     };
-    naming::naming_sink(record, name, sink)
+    naming::naming_sink(watch, name, sink)
 }
 
 /// Ask the model `prepare` gives to name session `session_id` after
@@ -3192,13 +3195,71 @@ esac
         store.save_record(&record).unwrap();
         let recorded = registry::recording_sink(Arc::new(Recorder::new(store.clone(), record.clone(), 0)), Arc::new(|_: &str, _, _| {}));
         let sessions = SessionRegistry::default();
-        let sink = named_sink(&record, sessions.clone(), move || Ok(Some(run.clone())), || {}, recorded);
+        let sink = named_sink(naming::NamingWatch::for_launch(&record, &[]), sessions.clone(), move || Ok(Some(run.clone())), || {}, recorded);
         sessions.start(AgentKind::Claude, &cat_spec(bin.path()), ID, Arc::clone(&sink), Arc::new(|_: &str, _| {})).unwrap();
         sink(ID, SessionEvent::UserPrompt { text: "the build is broken\nsee CI".into(), attachments: vec![], origin: None });
         assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("the build is broken"), "not named before the reply");
         // The reply's start goes to the model, and the turn's end asks for the name.
         sink(ID, SessionEvent::MessageChunk { text: "Looking at the build log".into(), subagent_id: None });
         sink(ID, SessionEvent::TurnEnded { stop: crate::agent_sessions::events::TurnStop::Completed, message: None });
+        for _ in 0..400 {
+            if store.load_record(ID).unwrap().title.as_deref() == Some("Fix the build") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("Fix the build"));
+        let sent = std::fs::read_to_string(bin.path().join("input")).unwrap();
+        assert!(sent.contains("the build is broken") && sent.contains("Looking at the build log"), "{}", sent);
+        stop_before_change(&sessions, ID).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_relaunched_session_names_itself_from_the_reply_it_saved() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::core::temp_test_home();
+        let store = TranscriptStore::default_location().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let program = bin.path().join("claude");
+        // Reads the naming call's input beside the program, then names the session.
+        let script = r#"#!/bin/sh
+case "$1" in
+  --version) echo "9.9.9 (Claude Code)" ;;
+  auth) echo '{"loggedIn":true,"authMethod":"claude.ai"}' ;;
+  *) cat > "$(dirname "$0")/input"; echo "Fix the build" ;;
+esac
+"#;
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        setup::save_cli_location(AgentKind::Claude, Some(program.to_string_lossy().into_owned())).unwrap();
+        let run = naming::prepare().unwrap().expect("naming is on by default");
+
+        // The session stopped mid-reply. Its transcript holds the message, the start of the reply and a subagent's tool call.
+        let titled = SessionRecord { title: Some("the build is broken".into()), title_from_message: true, ..claude_record() };
+        store.save_record(&titled).unwrap();
+        let saved = [
+            SessionEvent::UserPrompt { text: "the build is broken\nsee CI".into(), attachments: vec![], origin: None },
+            SessionEvent::MessageChunk { text: "Looking at the build log".into(), subagent_id: None },
+            SessionEvent::ToolCall { tool_call_id: "t1".into(), name: "Read".into(), title: "ci.log".into(), subagent_id: Some("a1".into()) },
+        ];
+        for (seq, event) in saved.iter().enumerate() {
+            store.append_event(ID, &SavedEvent { seq: seq as u64 + 1, event: event.clone() }).unwrap();
+        }
+        let read: Vec<SessionEvent> = store.read_events(ID).unwrap().into_iter().map(|s| s.event).collect();
+        assert_eq!(read, saved.to_vec(), "the saved events come back as they were sent");
+        let watch = naming::NamingWatch::for_launch(&titled, &read).expect("the relaunch carries on from the reply");
+        // A main tool call after the reply's text was already asked for, so the relaunch does not name again.
+        let mut asked = saved.to_vec();
+        asked.push(SessionEvent::ToolCall { tool_call_id: "t2".into(), name: "Read".into(), title: "a.rs".into(), subagent_id: None });
+        assert!(naming::NamingWatch::for_launch(&titled, &asked).is_none());
+
+        let recorded = registry::recording_sink(Arc::new(Recorder::new(store.clone(), titled.clone(), 3)), Arc::new(|_: &str, _, _| {}));
+        let sessions = SessionRegistry::default();
+        let sink = named_sink(Some(watch), sessions.clone(), move || Ok(Some(run.clone())), || {}, recorded);
+        sessions.start(AgentKind::Claude, &cat_spec(bin.path()), ID, Arc::clone(&sink), Arc::new(|_: &str, _| {})).unwrap();
+        // Automatic tells the resumed session that the last one stopped.
+        sink(ID, SessionEvent::ResumedAfterRestart { interrupted_turn: true });
         for _ in 0..400 {
             if store.load_record(ID).unwrap().title.as_deref() == Some("Fix the build") {
                 break;

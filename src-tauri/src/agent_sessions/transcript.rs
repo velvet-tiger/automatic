@@ -314,6 +314,29 @@ impl TranscriptStore {
         }
     }
 
+    /// Save `record` as a launch does. The saved record's `title` and
+    /// `title_from_message` win over `record`'s, since a model's name or a
+    /// rename made while the session was stopped is saved there, and the copy
+    /// the launch holds may be older. A session with no readable saved record
+    /// is saved as it is. The read and the save happen under the record lock.
+    /// Returns the record as saved.
+    pub fn save_launched(&self, record: &SessionRecord) -> Result<SessionRecord, String> {
+        let _guard = RECORD_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let saved = match self.find_record(&record.id) {
+            Ok(saved) => saved,
+            Err(e) => {
+                eprintln!("[automatic] could not read the saved record of agent session {}: {}", record.id, e);
+                None
+            }
+        };
+        let next = match saved {
+            Some(saved) => SessionRecord { title: saved.title, title_from_message: saved.title_from_message, ..record.clone() },
+            None => record.clone(),
+        };
+        self.save_record(&next)?;
+        Ok(next)
+    }
+
     /// Change a saved record: load it, apply `change`, and save the result
     /// when `change` returns one. The load and the save happen under a lock,
     /// so two changes to one record cannot overwrite each other. `change`
@@ -1147,6 +1170,30 @@ mod tests {
         let saved = store.update_record(ID, |r| Some(SessionRecord { title: Some("Mine".into()), ..r })).unwrap();
         assert_eq!(saved.unwrap().title.as_deref(), Some("Mine"));
         assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("Mine"));
+    }
+
+    #[test]
+    fn a_launch_keeps_the_name_saved_while_it_was_prepared() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let from_message = SessionRecord { title: Some("the build is broken".into()), title_from_message: true, ..record() };
+        store.save_record(&from_message).unwrap();
+        // The launch's copy is loaded, then a model names the session.
+        let launching = store.load_record(ID).unwrap();
+        store.update_record(ID, |r| Some(SessionRecord { title: Some("Fix the build".into()), title_from_message: false, ..r })).unwrap();
+        let saved = store.save_launched(&launching).unwrap();
+        assert_eq!(saved.title.as_deref(), Some("Fix the build"));
+        assert!(!saved.title_from_message);
+        assert_eq!(store.load_record(ID).unwrap(), saved, "the launch's other fields are saved");
+    }
+
+    #[test]
+    fn a_launch_with_no_saved_record_saves_its_own_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let new = SessionRecord { title: Some("Typed".into()), title_from_message: false, ..record() };
+        assert_eq!(store.save_launched(&new).unwrap(), new);
+        assert_eq!(store.load_record(ID).unwrap(), new);
     }
 
     #[test]
