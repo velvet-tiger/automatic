@@ -745,7 +745,7 @@ pub const SETTINGS_SCAN: u32 = 2;
 /// The first scan that showed Cursor's files.
 const CURSOR_SCAN: u32 = 2;
 
-use crate::core::git_ops::fingerprint::FINGERPRINT_FORM;
+use crate::core::git_ops::fingerprint::{GitTrustScan, CARRIED_FORMS, FINGERPRINT_FORM};
 
 fn first_form() -> u32 {
     1
@@ -940,6 +940,7 @@ impl TrustStore {
     /// so pass a path built from a canonical parent.
     pub fn forget(&self, folder: &Path) -> Result<(), String> {
         let key = canonical(folder).unwrap_or_else(|_| folder.to_path_buf());
+        let _changing = lock_changes();
         let current = self.load()?;
         if !current.contains(&key) && !current.git_recorded(&key) {
             return Ok(());
@@ -958,9 +959,12 @@ impl TrustStore {
     /// The user's accept then trusts it with [`Self::trust`].
     pub fn pull_request_worktree_trust(&self, worktree: &Path) -> Result<FolderTrust, String> {
         let folder = canonical(worktree)?;
-        let current = self.load()?;
-        if current.contains(&folder) || current.git_recorded(&folder) {
-            self.save(&current.without(&folder))?;
+        {
+            let _changing = lock_changes();
+            let current = self.load()?;
+            if current.contains(&folder) || current.git_recorded(&folder) {
+                self.save(&current.without(&folder))?;
+            }
         }
         Ok(FolderTrust {
             trusted: false,
@@ -1033,18 +1037,62 @@ impl TrustStore {
         Ok(true)
     }
 
+    /// Move `folder`'s git trust record to the current fingerprint form,
+    /// when it is of an older form and `scan`, the folder's as it is now,
+    /// gives exactly the recorded fingerprint by that form's rules. Nothing
+    /// the user trusted has changed then, so they are not asked again, and
+    /// the record keeps the time they trusted it. Returns whether the
+    /// record moved. Safe to repeat.
+    pub fn carry_git_trust(&self, folder: &Path, scan: &GitTrustScan) -> Result<bool, String> {
+        if scan.untrustable.is_some() {
+            return Ok(false);
+        }
+        let key = canonical(folder)?.to_string_lossy().into_owned();
+        let _changing = lock_changes();
+        let mut next = self.load()?;
+        let Some(record) = next.git.get_mut(&key) else {
+            return Ok(false);
+        };
+        if record.form >= FINGERPRINT_FORM || scan.older_fingerprints.get(&record.form) != Some(&record.fingerprint) {
+            return Ok(false);
+        }
+        record.fingerprint = scan.fingerprint.clone();
+        record.form = FINGERPRINT_FORM;
+        self.save(&next)?;
+        Ok(true)
+    }
+
     /// Whether `folder` is trusted for git actions with exactly
     /// `git_fingerprint`.
     pub fn is_git_trusted(&self, folder: &Path, git_fingerprint: &str) -> Result<bool, String> {
         Ok(self.load()?.git_trusted(&canonical(folder)?, git_fingerprint))
     }
 
-    /// Whether `folder`'s git trust was recorded with an older fingerprint
-    /// form, so it needs trust again because Automatic changed its check,
-    /// not because the repository changed.
+    /// Whether `folder`'s git trust was recorded with a fingerprint form too
+    /// old to compare with the folder as it is now, so it needs trust again
+    /// because Automatic changed its check. A record of one of
+    /// [`CARRIED_FORMS`] can be compared: when [`Self::carry_git_trust`]
+    /// does not carry it over, the folder itself changed.
     pub fn git_record_outdated(&self, folder: &Path) -> Result<bool, String> {
+        Ok(self
+            .git_record_form(folder)?
+            .is_some_and(|form| form < FINGERPRINT_FORM && !CARRIED_FORMS.contains(&form)))
+    }
+
+    /// Whether `folder`'s git trust record is of an older form that
+    /// [`Self::carry_git_trust`] can compare with a scan.
+    pub fn git_record_carriable(&self, folder: &Path) -> Result<bool, String> {
+        Ok(self.git_record_form(folder)?.is_some_and(|form| CARRIED_FORMS.contains(&form)))
+    }
+
+    /// Whether `folder`'s git trust record is of the current form.
+    pub fn git_record_current(&self, folder: &Path) -> Result<bool, String> {
+        Ok(self.git_record_form(folder)? == Some(FINGERPRINT_FORM))
+    }
+
+    fn git_record_form(&self, folder: &Path) -> Result<Option<u32>, String> {
         let key = canonical(folder)?.to_string_lossy().into_owned();
-        Ok(self.load()?.git.get(&key).is_some_and(|r| r.form < FINGERPRINT_FORM))
+        Ok(self.load()?.git.get(&key).map(|r| r.form))
     }
 
     /// Whether `folder` was trusted for git actions with some fingerprint,
@@ -1167,7 +1215,7 @@ mod tests {
     }
 
     #[test]
-    fn a_form_3_record_says_the_check_changed() {
+    fn a_form_3_record_can_be_compared_so_the_check_did_not_change() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().join("project");
         fs::create_dir_all(folder.join(".git")).unwrap();
@@ -1184,7 +1232,8 @@ mod tests {
         .unwrap();
         let store = TrustStore::at(tmp.path().join("trusted-folders.json"));
         assert!(!store.is_git_trusted(&folder, "fp").unwrap());
-        assert!(store.git_record_outdated(&folder).unwrap());
+        assert!(store.git_record_carriable(&folder).unwrap());
+        assert!(!store.git_record_outdated(&folder).unwrap());
     }
 
     #[test]
