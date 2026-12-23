@@ -539,7 +539,8 @@ fn render_events(events: &[OrchEvent]) -> String {
 /// run text, so every orchestrator gets it whatever its playbook says.
 pub const ESCALATE_RULE: &str = "\
 When the user must decide, call orch_escalate. Write the summary as the question the user must answer. \
-If the answer is one of a fixed set of choices, pass them as options. \
+If the answer is one of a fixed set of choices, pass them as options, each with a description of what picking it means. \
+Use detail for the background only, and do not repeat the options there. \
 The user's pick comes back as a message naming the item's subject, and the pick removes the item. \
 If the user answers in a message instead, call orch_resolve with the same subject once you have acted on it. \
 Never escalate again to mark something resolved. \

@@ -1598,10 +1598,13 @@ describe("AgentSessions attachments", () => {
     expect(callsTo("orchestrator_answer_item")[0][1]).toEqual({ id: "orch-1", key: "branch", option: "release" });
     expect(callsTo("orchestrator_send_message")).toHaveLength(0);
     // Approving reads the orchestrators again, which now have a live run.
+    fireEvent.click(screen.getByRole("button", { name: "Next item" }));
     fireEvent.click(screen.getByRole("button", { name: /^Approve to run/ }));
     const box = await screen.findByRole("textbox", { name: "Message" });
     const strip = screen.getByRole("region", { name: "Waiting on you" });
     expect(strip.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The live chat keeps the item the panel was on.
+    fireEvent.click(screen.getByRole("button", { name: "Previous item" }));
     expect(screen.getByText("Sent")).toBeTruthy();
     expect((screen.getByRole("button", { name: "main" }) as HTMLButtonElement).disabled).toBe(true);
   });
