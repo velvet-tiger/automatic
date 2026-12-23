@@ -45,6 +45,7 @@ import {
   UI2_BUTTON,
   UI2_DRAWER_HEADER,
   UI2_DRAWER_TITLE,
+  UI2_EMPTY_ICON,
   UI2_FIELD,
   UI2_HEADING,
   UI2_NEW_MARK,
@@ -762,7 +763,7 @@ export default function Templates({
 
       {/* Error banner */}
       {error && (
-        <div className="bg-red-500/10 text-red-400 p-3 text-[13px] border-b border-red-500/20 flex items-center justify-between shrink-0">
+        <div className="bg-red-500/10 text-red-400 p-3 text-[13px] border-b border-red-500/20 flex items-center justify-between shrink-0 ui2:text-danger-text">
           {error}
           <button onClick={() => setError(null)}><X size={14} /></button>
         </div>
@@ -775,7 +776,7 @@ export default function Templates({
         isEmpty={templates.length === 0}
         emptyState={
           <>
-            <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-agent/12 border border-icon-agent/20 flex items-center justify-center">
+            <div className={`w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-agent/12 border border-icon-agent/20 flex items-center justify-center ${UI2_EMPTY_ICON}`}>
               <LayoutTemplate size={22} className={ICONS.projectTemplate.iconColor} strokeWidth={1.5} />
             </div>
             <h2 className="text-[15px] font-medium text-text-base mb-2">No templates yet</h2>
@@ -1125,11 +1126,11 @@ export default function Templates({
                                 )
                               }
                               title="This rule is no longer in the library. Click to remove it from the template."
-                              className="px-2.5 py-1 text-[12px] rounded border transition-colors flex items-center gap-1.5 bg-warning/10 border-warning/40 text-warning hover:bg-warning/20"
+                              className="px-2.5 py-1 text-[12px] rounded border transition-colors flex items-center gap-1.5 bg-warning/10 border-warning/40 text-warning hover:bg-warning/20 ui2:text-warning-text"
                             >
                               <AlertTriangle size={10} />
                               {ruleId}
-                              <span className={`text-[10px] uppercase tracking-wide ${UI2_HEADING}`}>Missing</span>
+                              <span className="text-[10px] uppercase tracking-wide ui2:text-[11px] ui2:normal-case ui2:tracking-normal">Missing</span>
                               <X size={10} />
                             </button>
                           ))}

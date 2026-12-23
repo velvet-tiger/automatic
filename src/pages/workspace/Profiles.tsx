@@ -45,6 +45,7 @@ import type { Context } from "./contexts/types";
 import {
   UI2_DRAWER_HEADER,
   UI2_DRAWER_TITLE,
+  UI2_EMPTY_ICON,
   UI2_FIELD,
   UI2_HEADING,
   UI2_NEW_MARK,
@@ -673,7 +674,7 @@ export default function Profiles({
       </div>
 
       {error && (
-        <div className="bg-red-500/10 text-red-400 p-3 text-[13px] border-b border-red-500/20 flex items-center justify-between shrink-0">
+        <div className="bg-red-500/10 text-red-400 p-3 text-[13px] border-b border-red-500/20 flex items-center justify-between shrink-0 ui2:text-danger-text">
           {error}
           <button onClick={() => setError(null)}><X size={14} /></button>
         </div>
@@ -686,7 +687,7 @@ export default function Profiles({
         isEmpty={profiles.length === 0}
         emptyState={
           <>
-            <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-brand/12 border border-brand/20 flex items-center justify-center">
+            <div className={`w-14 h-14 mx-auto mb-5 rounded-2xl bg-brand/12 border border-brand/20 flex items-center justify-center ${UI2_EMPTY_ICON}`}>
               <Layers size={22} className="text-brand" strokeWidth={1.5} />
             </div>
             <h2 className="text-[15px] font-medium text-text-base mb-2">No profiles yet</h2>

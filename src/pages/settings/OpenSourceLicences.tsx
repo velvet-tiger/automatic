@@ -120,7 +120,7 @@ export default function OpenSourceLicences({ onClose }: OpenSourceLicencesProps)
         )}
 
         {state.kind === "error" && (
-          <p className="px-5 py-5 text-[13px] text-danger">Could not read the licence files: {state.message}</p>
+          <p className="px-5 py-5 text-[13px] text-danger ui2:text-danger-text">Could not read the licence files: {state.message}</p>
         )}
 
         {licences !== null && licences.files.length === 0 && (
@@ -166,7 +166,7 @@ export default function OpenSourceLicences({ onClose }: OpenSourceLicencesProps)
                 </button>
               )}
             </div>
-            {revealError !== null && <p className="px-5 pt-2 text-[12px] text-danger">{revealError}</p>}
+            {revealError !== null && <p className="px-5 pt-2 text-[12px] text-danger ui2:text-danger-text">{revealError}</p>}
             <div
               id="licence-tabpanel"
               role="tabpanel"

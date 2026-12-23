@@ -107,3 +107,30 @@ export function visibleHorizontalBoundsFor(element: HTMLElement): HorizontalSpan
     right: Math.min(window.innerWidth, clip?.right ?? window.innerWidth),
   };
 }
+
+/** Space kept between a floating menu and the window's edges. */
+const WINDOW_MARGIN_PX = 8;
+
+/**
+ * Where a menu drawn over the page goes, in viewport coordinates. It opens on
+ * the side {@link chooseDropdownSide} picks. `height` is the menu's own height
+ * or the room on that side, whichever is less. The menu lines up with `align`
+ * and moves sideways only as far as it must to stay in the window.
+ */
+export function floatingPlacement(
+  anchor: VerticalSpan & HorizontalSpan,
+  viewport: { width: number; height: number },
+  menu: { width: number; height: number },
+  align: DropdownAlign,
+): { left: number; top: number; height: number } {
+  const bounds = { top: WINDOW_MARGIN_PX, bottom: viewport.height - WINDOW_MARGIN_PX };
+  const side = chooseDropdownSide(anchor, bounds, menu.height);
+  const room = side === "below" ? bounds.bottom - anchor.bottom : anchor.top - bounds.top;
+  const height = Math.max(0, Math.min(menu.height, room - MENU_GAP_PX));
+  const left = align === "left" ? anchor.left : anchor.right - menu.width;
+  return {
+    left: Math.max(WINDOW_MARGIN_PX, Math.min(left, viewport.width - WINDOW_MARGIN_PX - menu.width)),
+    top: side === "below" ? anchor.bottom + MENU_GAP_PX : anchor.top - MENU_GAP_PX - height,
+    height,
+  };
+}

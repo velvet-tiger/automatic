@@ -358,16 +358,16 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
             </button>
           )}
           <button type="button" onClick={() => void copy()} className={buttonClass}>
-            {copied ? <Check size={12} className="text-success" /> : <Copy size={12} />}
+            {copied ? <Check size={12} className="text-success ui2:text-success-text" /> : <Copy size={12} />}
             {copied ? "Copied" : "Copy"}
           </button>
           <button type="button" onClick={() => void download()} className={buttonClass}>
-            {saved ? <Check size={12} className="text-success" /> : <Download size={12} />}
+            {saved ? <Check size={12} className="text-success ui2:text-success-text" /> : <Download size={12} />}
             {saved ? "Saved" : "Download"}
           </button>
         </div>
       </div>
-      {state.kind === "error" && <p className="px-4 pt-1 text-[11px] text-danger break-words">{state.message}</p>}
+      {state.kind === "error" && <p className="px-4 pt-1 text-[11px] text-danger break-words ui2:text-danger-text">{state.message}</p>}
       <pre className="px-4 pt-2 pb-3 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre">
         <HighlightedCode code={code} lang={lang} />
       </pre>

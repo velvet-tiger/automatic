@@ -123,7 +123,7 @@ function ActionableFileRef({ fileRef, actions, title, children }: {
       >
         {children}
       </button>
-      {error !== null && <span role="alert" className="ml-1.5 text-[11px] text-danger">{error}</span>}
+      {error !== null && <span role="alert" className="ml-1.5 text-[11px] text-danger ui2:text-danger-text">{error}</span>}
       {menu && <ContextMenu x={menu.x} y={menu.y} label="File actions" items={items} onClose={closeMenu} />}
     </>
   );

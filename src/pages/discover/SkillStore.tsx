@@ -816,7 +816,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
               />
             )}
           </div>
-          {searchError && <p className="mt-2 text-[11px] text-red-400">{searchError}</p>}
+          {searchError && <p className="mt-2 text-[11px] text-red-400 ui2:text-danger-text">{searchError}</p>}
         </div>
 
         {/* Results list */}

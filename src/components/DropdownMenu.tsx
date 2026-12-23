@@ -7,6 +7,7 @@ import {
   visibleHorizontalBoundsFor,
   type DropdownAlign,
   type DropdownSide,
+  floatingPlacement,
 } from "../lib/dropdownPlacement";
 
 interface DropdownMenuProps {
@@ -18,6 +19,20 @@ interface DropdownMenuProps {
    */
   className: string;
   children: ReactNode;
+  /**
+   * Draws the menu over the page instead of inside its nearest scroll or
+   * clipping box, and limits its height to the room on the side it opens on,
+   * so a menu that scrolls keeps every choice in reach. The menu stays where
+   * it is in the document, so presses and keys still reach its parents.
+   */
+  floating?: FloatingMenu;
+}
+
+interface FloatingMenu {
+  /** Makes the menu at least as wide as its parent. */
+  matchWidth: boolean;
+  /** Called when scrolling moves the parent out of view, so the caller can close the menu. */
+  onAnchorHidden: () => void;
 }
 
 // Matches Tailwind vertical placement utilities, with optional variant prefixes
@@ -73,7 +88,19 @@ interface Placement {
  * Mount it only while the menu is open. The placement is chosen once on mount,
  * so filtering a long list does not make the menu jump between sides.
  */
-export function DropdownMenu({ className, children }: DropdownMenuProps) {
+export function DropdownMenu({ className, children, floating }: DropdownMenuProps) {
+  if (floating) {
+    return (
+      <FloatingDropdownMenu className={className} floating={floating}>
+        {children}
+      </FloatingDropdownMenu>
+    );
+  }
+  return <AnchoredDropdownMenu className={className}>{children}</AnchoredDropdownMenu>;
+}
+
+/** The menu placed by its classes, inside whatever box holds it. */
+function AnchoredDropdownMenu({ className, children }: Omit<DropdownMenuProps, "floating">) {
   const ref = useRef<HTMLDivElement>(null);
   const preferred = preferredAlignOf(className);
   const [placement, setPlacement] = useState<Placement>(() => ({
@@ -110,4 +137,79 @@ export function DropdownMenu({ className, children }: DropdownMenuProps) {
       {children}
     </div>
   );
+}
+
+/**
+ * The menu placed by coordinates over the page. It follows its parent while
+ * the page scrolls or resizes.
+ */
+function FloatingDropdownMenu({
+  className,
+  children,
+  floating,
+}: {
+  className: string;
+  children: ReactNode;
+  floating: FloatingMenu;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const preferred = preferredAlignOf(className);
+  const { matchWidth, onAnchorHidden } = floating;
+  const hidden = useRef(onAnchorHidden);
+  hidden.current = onAnchorHidden;
+
+  useLayoutEffect(() => {
+    const menu = ref.current;
+    const anchor = menu?.parentElement;
+    if (!menu || !anchor) return;
+    const place = () => placeOverPage(menu, anchor, preferred, matchWidth);
+    const onScroll = (e: Event) => {
+      // The menu's own scrolling does not move its parent.
+      if (e.target instanceof Node && menu.contains(e.target)) return;
+      const rect = anchor.getBoundingClientRect();
+      const visible = visibleBoundsFor(anchor);
+      if (rect.bottom <= visible.top || rect.top >= visible.bottom) hidden.current();
+      else place();
+    };
+    place();
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", place);
+    return () => {
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [preferred, matchWidth]);
+
+  return (
+    <div ref={ref} className={stripHorizontalPlacement(stripVerticalPlacement(className))}>
+      {children}
+    </div>
+  );
+}
+
+/** Moves `menu` next to `anchor` in viewport coordinates and limits its height to the room there. */
+function placeOverPage(menu: HTMLElement, anchor: HTMLElement, align: DropdownAlign, matchWidth: boolean): void {
+  const rect = anchor.getBoundingClientRect();
+  const scrollTop = menu.scrollTop;
+  Object.assign(menu.style, {
+    position: "fixed",
+    left: "0px",
+    top: "0px",
+    maxHeight: "",
+    minWidth: matchWidth ? `${rect.width}px` : "",
+  });
+  // A transformed parent moves the origin of fixed coordinates, so measure where 0,0 is.
+  const origin = menu.getBoundingClientRect();
+  const placed = floatingPlacement(
+    rect,
+    { width: window.innerWidth, height: window.innerHeight },
+    { width: menu.offsetWidth, height: menu.offsetHeight },
+    align,
+  );
+  Object.assign(menu.style, {
+    left: `${placed.left - origin.left}px`,
+    top: `${placed.top - origin.top}px`,
+    maxHeight: `${placed.height}px`,
+  });
+  menu.scrollTop = scrollTop;
 }

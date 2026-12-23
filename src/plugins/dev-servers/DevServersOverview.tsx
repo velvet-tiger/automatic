@@ -176,7 +176,7 @@ export default function DevServersOverview({ onNavigateToProject }: DevServersOv
               <AlertCircle size={13} className="shrink-0" />
               <span>{error}</span>
             </div>
-            <button onClick={() => setError(null)} className="text-red-400/70 hover:text-red-400">
+            <button onClick={() => setError(null)} className="text-red-400/70 hover:text-red-400 ui2:text-danger-text ui2:hover:text-danger-text">
               <X size={13} />
             </button>
           </div>

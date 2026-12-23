@@ -71,6 +71,7 @@ import {
   UI2_BUTTON,
   UI2_DRAWER_HEADER,
   UI2_DRAWER_TITLE,
+  UI2_EMPTY_ICON,
   UI2_FIELD,
   UI2_HEADING,
   UI2_LINK,
@@ -507,7 +508,7 @@ function OAuthSection({
           OAuth Authentication
         </label>
         <div className="flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/8 px-4 py-3">
-          <AlertTriangle size={12} className="text-danger mt-0.5 shrink-0" />
+          <AlertTriangle size={12} className="text-danger mt-0.5 shrink-0 ui2:text-danger-text" />
           <div className="flex-1 min-w-0 space-y-2">
             <p className="text-[11px] text-danger ui2:text-danger-text">
               Could not check whether this server is signed in. {presenceError}
@@ -567,9 +568,9 @@ function OAuthSection({
                 }`}
               >
                 {tokenInvalid ? (
-                  <AlertTriangle size={14} className="text-warning shrink-0 mt-0.5" />
+                  <AlertTriangle size={14} className="text-warning shrink-0 mt-0.5 ui2:text-warning-text" />
                 ) : (
-                  <ShieldCheck size={14} className="text-green-500 shrink-0 mt-0.5" />
+                  <ShieldCheck size={14} className="text-green-500 shrink-0 mt-0.5 ui2:text-success-text" />
                 )}
                 <div className="flex-1 min-w-0">
                   <p className="text-[12px] font-medium text-text-base">
@@ -623,7 +624,7 @@ function OAuthSection({
 
               {statusCheckError && !checkingStatus && (
                 <div className="flex items-start gap-2 rounded-lg border border-warning/25 bg-warning/8 px-4 py-3">
-                  <AlertTriangle size={12} className="text-warning mt-0.5 shrink-0" />
+                  <AlertTriangle size={12} className="text-warning mt-0.5 shrink-0 ui2:text-warning-text" />
                   <p className="text-[11px] text-text-muted">
                     Could not check whether the stored token is still accepted. {statusCheckError}
                   </p>
@@ -639,7 +640,7 @@ function OAuthSection({
 
               {error && (
                 <div className="flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/8 px-4 py-3">
-                  <AlertTriangle size={12} className="text-danger mt-0.5 shrink-0" />
+                  <AlertTriangle size={12} className="text-danger mt-0.5 shrink-0 ui2:text-danger-text" />
                   <p className="text-[11px] text-danger ui2:text-danger-text">{error}</p>
                 </div>
               )}
@@ -686,7 +687,7 @@ function OAuthSection({
 
           {error && (
             <div className="flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/8 px-4 py-3">
-              <AlertTriangle size={12} className="text-danger mt-0.5 shrink-0" />
+              <AlertTriangle size={12} className="text-danger mt-0.5 shrink-0 ui2:text-danger-text" />
               <p className="text-[11px] text-danger ui2:text-danger-text">{error}</p>
             </div>
           )}
@@ -1368,7 +1369,7 @@ export default function McpServers({
             <span className="text-[13px] font-medium text-text-base truncate">{name}</span>
             {storedFindings[name] && storedFindings[name]!.findings.some((f) => f.severity !== "info") && (
               <span
-                className={`shrink-0 ${hasMcpConfigErrors(storedFindings[name]!) ? "text-danger" : "text-warning"}`}
+                className={`shrink-0 ${hasMcpConfigErrors(storedFindings[name]!) ? "text-danger ui2:text-danger-text" : "text-warning ui2:text-warning-text"}`}
                 title={storedFindings[name]!.findings
                   .filter((f) => f.severity !== "info")
                   .map((f) => f.message.replace(/`/g, ""))
@@ -1502,7 +1503,7 @@ export default function McpServers({
 
       {/* Error + OpenCode banners */}
       {error && (
-        <div className="bg-red-500/10 text-red-400 p-3 text-[13px] border-b border-red-500/20 flex items-center justify-between shrink-0">
+        <div className="bg-red-500/10 text-red-400 p-3 text-[13px] border-b border-red-500/20 flex items-center justify-between shrink-0 ui2:text-danger-text">
           {error}
           <button onClick={() => setError(null)}>
             <X size={14} />
@@ -1511,7 +1512,7 @@ export default function McpServers({
       )}
 
       {renameWarnings.length > 0 && (
-        <div className="bg-amber-500/10 text-amber-400 p-3 text-[13px] border-b border-amber-500/20 flex items-start gap-3 shrink-0">
+        <div className="bg-amber-500/10 text-amber-400 p-3 text-[13px] border-b border-amber-500/20 flex items-start gap-3 shrink-0 ui2:text-warning-text">
           <AlertTriangle size={16} className="flex-shrink-0 mt-0.5" />
           <div className="flex-1 whitespace-pre-wrap">{renameWarnings.join("\n")}</div>
           <button type="button" aria-label="Dismiss" onClick={() => setRenameWarnings([])}>
@@ -1521,16 +1522,16 @@ export default function McpServers({
       )}
 
       {opencodeWarning.length > 0 && (
-        <div className="bg-amber-500/10 text-amber-400 p-3 text-[13px] border-b border-amber-500/20 flex items-start gap-3 shrink-0">
+        <div className="bg-amber-500/10 text-amber-400 p-3 text-[13px] border-b border-amber-500/20 flex items-start gap-3 shrink-0 ui2:text-warning-text">
           <AlertTriangle size={16} className="flex-shrink-0 mt-0.5" />
           <div className="flex-1">
             <div className="font-medium mb-1">OpenCode Restart Required for New MCP Servers</div>
-            <div className="text-[12px] text-amber-300/90 leading-relaxed">
+            <div className="text-[12px] text-amber-300/90 leading-relaxed ui2:text-warning-text">
               The following project{opencodeWarning.length > 1 ? 's are' : ' is'} using OpenCode with MCP servers configured: <span className="font-medium">{opencodeWarning.join(", ")}</span>.
               OpenCode requires a restart to pick up new MCP servers. After syncing, restart OpenCode for any newly added servers to become available.
             </div>
           </div>
-          <button onClick={dismissOpencodeWarning} className="text-amber-300 hover:text-amber-200">
+          <button onClick={dismissOpencodeWarning} className="text-amber-300 hover:text-amber-200 ui2:text-warning-text ui2:hover:text-warning-text">
             <X size={14} />
           </button>
         </div>
@@ -1543,7 +1544,7 @@ export default function McpServers({
         isEmpty={servers.length === 0}
         emptyState={
           <>
-            <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-mcp/12 border border-icon-mcp/20 flex items-center justify-center">
+            <div className={`w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-mcp/12 border border-icon-mcp/20 flex items-center justify-center ${UI2_EMPTY_ICON}`}>
               <Server size={22} className={ICONS.mcp.iconColor} strokeWidth={1.5} />
             </div>
             <h2 className="text-[15px] font-medium text-text-base mb-2">No MCP servers yet</h2>
@@ -1675,8 +1676,8 @@ export default function McpServers({
                 {/* Beta notice — library servers only */}
                 {isManaged && (
                   <div className="flex items-start gap-3 px-4 py-3 rounded-lg bg-warning/10 border border-warning/20">
-                    <Info size={15} className="flex-shrink-0 mt-0.5 text-warning" />
-                    <p className="text-[12px] leading-relaxed text-warning/80">
+                    <Info size={15} className="flex-shrink-0 mt-0.5 text-warning ui2:text-warning-text" />
+                    <p className="text-[12px] leading-relaxed text-warning/80 ui2:text-warning-text">
                       <span className="font-semibold text-warning ui2:text-warning-text">MCP configuration and authorisation is in beta.</span>{" "}
                       Some settings may change and certain authentication flows are not yet fully supported.
                     </p>

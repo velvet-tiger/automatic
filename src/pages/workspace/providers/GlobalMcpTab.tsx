@@ -245,7 +245,7 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
 
       {status?.plans && status.plans.length > 0 && (
         <div className="flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-warning/40">
-          <AlertCircle size={14} className="text-warning flex-shrink-0 mt-0.5" />
+          <AlertCircle size={14} className="text-warning flex-shrink-0 mt-0.5 ui2:text-warning-text" />
           <div className="text-[12px] text-text-base leading-relaxed">
             <p className="font-medium">Some plans are out of sync.</p>
             <p className="text-text-muted mt-1">Re-apply to bring each plan in line with the Default plan.</p>
@@ -262,7 +262,7 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
 
       {view && view.skipped.length > 0 && (
         <div className="flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-warning/40">
-          <AlertCircle size={14} className="text-warning flex-shrink-0 mt-0.5" />
+          <AlertCircle size={14} className="text-warning flex-shrink-0 mt-0.5 ui2:text-warning-text" />
           <div className="text-[12px] text-text-base leading-relaxed">
             <p className="font-medium">Skipped — foreign entries with the same name.</p>
             <p className="text-text-muted mt-1">
@@ -294,7 +294,7 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
 
       {error && (
         <div className="flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-danger/40">
-          <XCircle size={14} className="text-danger flex-shrink-0 mt-0.5" />
+          <XCircle size={14} className="text-danger flex-shrink-0 mt-0.5 ui2:text-danger-text" />
           <p className="text-[12px] text-danger leading-relaxed ui2:text-danger-text">{error}</p>
         </div>
       )}

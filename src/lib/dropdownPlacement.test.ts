@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { chooseDropdownAlign, chooseDropdownSide, dropdownRoom } from "./dropdownPlacement";
+import { chooseDropdownAlign, chooseDropdownSide, dropdownRoom, floatingPlacement } from "./dropdownPlacement";
 
 const bounds = { top: 0, bottom: 800 };
 const wide = { left: 0, right: 1000 };
@@ -59,5 +59,24 @@ describe("dropdownRoom", () => {
     const bounds = { left: 159, right: 1000 };
     expect(dropdownRoom(anchor, bounds, "left")).toBe(816);
     expect(dropdownRoom(anchor, bounds, "right")).toBe(116);
+  });
+});
+
+describe("floatingPlacement", () => {
+  const viewport = { width: 1180, height: 640 };
+  const anchor = (top: number, left = 400) => ({ top, bottom: top + 30, left, right: left + 200 });
+
+  it("keeps the menu's own height where it fits", () => {
+    expect(floatingPlacement(anchor(100), viewport, { width: 200, height: 288 }, "left")).toEqual({ left: 400, top: 134, height: 288 });
+  });
+
+  it("opens above and limits the height to the room there when neither side fits", () => {
+    const placed = floatingPlacement(anchor(400), viewport, { width: 200, height: 600 }, "left");
+    expect(placed).toEqual({ left: 400, top: 8, height: 388 });
+  });
+
+  it("stays inside the window sideways", () => {
+    expect(floatingPlacement(anchor(100, 1100), viewport, { width: 288, height: 100 }, "left").left).toBe(884);
+    expect(floatingPlacement(anchor(100, 0), viewport, { width: 288, height: 100 }, "right").left).toBe(8);
   });
 });

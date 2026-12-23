@@ -23,6 +23,7 @@ import {
   UI2_BUTTON,
   UI2_DRAWER_HEADER,
   UI2_DRAWER_TITLE,
+  UI2_EMPTY_ICON,
   UI2_FIELD,
   UI2_HEADING,
   UI2_NEW_MARK,
@@ -570,7 +571,7 @@ export default function Hooks() {
         isEmpty={hooks.length === 0}
         emptyState={
           <>
-            <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-skill/12 border border-icon-skill/20 flex items-center justify-center">
+            <div className={`w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-skill/12 border border-icon-skill/20 flex items-center justify-center ${UI2_EMPTY_ICON}`}>
               <Webhook size={22} className="text-icon-skill" strokeWidth={1.5} />
             </div>
             <h2 className="text-[15px] font-medium text-text-base mb-2">No hooks yet</h2>

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ExternalLink, HardDrive, User } from "lucide-react";
 import { handleExternalLinkClick } from "../lib/externalLinks";
 import graphLogo from "../../logos/graph_5.svg";
+import { AutomaticLogo } from "./AutomaticLogo";
 import { UI2_HEADING } from "../lib/ui2Classes";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -105,6 +106,8 @@ function Avatar({ url, name, size = 40 }: { url: string; name: string; size?: nu
   useEffect(() => {
     setBroken(false);
   }, [url]);
+
+  if (url === graphLogo) return <AutomaticLogo size={size} className="rounded-full object-cover flex-shrink-0" />;
 
   if (url && !broken) {
     return (

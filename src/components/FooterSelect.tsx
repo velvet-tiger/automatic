@@ -3,6 +3,7 @@
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Check, ChevronDown } from "lucide-react";
+import { useUi2 } from "../lib/ui2";
 import { DropdownMenu } from "./DropdownMenu";
 
 /**
@@ -80,6 +81,8 @@ export function FooterSelect<T extends string>({
 }) {
   const heading = size === "heading";
   const field = size === "field";
+  // UI 2.0 draws the list over the page, so a card or pane around the picker cannot cut it off.
+  const floating = useUi2();
   const [open, setOpen] = useState(false);
   const isOpen = open && !disabled;
   const rootRef = useRef<HTMLDivElement>(null);
@@ -99,6 +102,22 @@ export function FooterSelect<T extends string>({
     document.addEventListener("mousedown", closeOnOutsidePress);
     return () => document.removeEventListener("mousedown", closeOnOutsidePress);
   }, [isOpen]);
+
+  // Focus can leave the list while it is open, such as after a press on a
+  // choice that is off. Escape must still close only the list, so catch it
+  // before the drawer or dialog around the picker does.
+  useEffect(() => {
+    if (!isOpen || !floating) return;
+    const closeOnEscape = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    window.addEventListener("keydown", closeOnEscape, true);
+    return () => window.removeEventListener("keydown", closeOnEscape, true);
+  }, [isOpen, floating]);
 
   // Focus the current choice when the list opens, so arrow keys work at once.
   useEffect(() => {
@@ -186,6 +205,7 @@ export function FooterSelect<T extends string>({
       </button>
       {isOpen && (
         <DropdownMenu
+          floating={floating ? { matchWidth: field, onAnchorHidden: () => setOpen(false) } : undefined}
           className={`absolute ${align === "end" ? "right-0" : "left-0"} z-50 ${field ? "min-w-full w-max" : "min-w-44"} max-w-72 max-h-72 overflow-y-auto py-1 rounded-md font-normal tracking-normal leading-normal bg-bg-input border border-border-strong/40 shadow-lg custom-scrollbar`}
         >
           <div ref={listRef} role="listbox" aria-label={label} onKeyDown={onListKeyDown} className="flex flex-col">
@@ -246,7 +266,7 @@ const TRIGGER_SIZE: Record<"default" | "heading" | "field", string> = {
   default: "gap-1.5 px-1.5 py-1 rounded-md",
   heading: "gap-1 px-1 rounded-lg",
   field:
-    "h-[30px] w-full gap-1.5 rounded-lg border border-line px-2.5 text-left text-[12px] text-text-base disabled:opacity-50",
+    "h-[30px] w-full gap-1.5 rounded-lg border border-line px-2.5 text-left text-[12px] text-text-base disabled:opacity-70",
 };
 
 /** How long after a key the next one still adds to the typed text. */

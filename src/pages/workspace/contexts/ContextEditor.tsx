@@ -195,7 +195,7 @@ export function ContextEditor({
                 >
                   Change ID…
                 </button>
-                <button onClick={() => void handleDelete()} className="w-full flex items-center gap-2 text-left px-3 py-2 text-[12px] text-danger hover:bg-bg-input transition-colors">
+                <button onClick={() => void handleDelete()} className="w-full flex items-center gap-2 text-left px-3 py-2 text-[12px] text-danger hover:bg-bg-input transition-colors ui2:text-danger-text">
                   <Trash2 size={12} /> Delete context
                 </button>
               </DropdownMenu>

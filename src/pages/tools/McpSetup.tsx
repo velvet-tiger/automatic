@@ -101,7 +101,7 @@ function CopyButton({ text }: { text: string }) {
       title="Copy to clipboard"
     >
       {copied ? (
-        <Check size={12} className="text-success" />
+        <Check size={12} className="text-success ui2:text-success-text" />
       ) : (
         <Copy size={12} className="text-text-muted" />
       )}

@@ -10,8 +10,8 @@ import { setUi2 } from "../lib/ui2";
 import SettingsAgents from "./settings/Agents";
 import Settings from "./Settings";
 
-const { flags } = vi.hoisted(() => ({ flags: new Set<string>() }));
-vi.mock("../lib/flags", () => ({ flag: (name: string) => flags.has(name) }));
+// On, so the menu has the Account page. The page list reads the flag once, on load.
+vi.mock("../lib/flags", () => ({ flag: (name: string) => name === "authentication" }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn().mockResolvedValue("0.0.0-test") }));
 vi.mock("../components/terminal/TerminalContext", () => ({
   useTerminal: () => ({ runCommand: vi.fn(), tabs: [] }),
@@ -40,7 +40,6 @@ beforeEach(() => {
   resetInvokeMock();
   resetAgentSessionsEnabledForTests();
   localStorage.clear();
-  flags.clear();
   setUi2(true);
 });
 afterEach(() => act(() => setUi2(false)));
@@ -52,7 +51,7 @@ describe("the Settings menu in UI 2.0", () => {
       .getAllByRole("region")
       .map((group) => [group.getAttribute("aria-label"), within(group).getAllByRole("button").map((b) => b.textContent)]);
     expect(groups).toEqual([
-      ["General", ["Appearance", "App", "Plugins"]],
+      ["General", ["Account", "Appearance", "App", "Plugins"]],
       ["Projects", ["Sync", "Providers"]],
       ["Agents", ["Agents", "Workspace", "Coding agents"]],
       ["Help and tools", ["Command Line", "Support"]],
@@ -81,6 +80,23 @@ describe("the Settings menu in UI 2.0", () => {
     expect(screen.getByRole("checkbox", { name: "UI 2.0" })).not.toBeChecked();
     // The old menu writes the description under each page.
     expect(screen.getByText("Theme & color scheme")).toBeInTheDocument();
+  });
+});
+
+describe("the page groups", () => {
+  const names = () => within(screen.getByRole("navigation")).getAllByRole("button").map((b) => b.textContent);
+
+  it("list every page the old menu lists, with every condition met", async () => {
+    await openWith(true);
+    const grouped = names();
+    expect(grouped[0]).toBe("Account");
+    expect(new Set(grouped).size).toBe(grouped.length);
+
+    act(() => setUi2(false));
+    const flat = names();
+    expect(flat).toHaveLength(grouped.length);
+    // The old entries hold the description after the name.
+    for (const name of grouped) expect(flat.some((entry) => entry!.startsWith(name!))).toBe(true);
   });
 });
 

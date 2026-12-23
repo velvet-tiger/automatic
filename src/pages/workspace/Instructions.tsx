@@ -24,6 +24,7 @@ import {
   UI2_BUTTON,
   UI2_DRAWER_HEADER,
   UI2_DRAWER_TITLE,
+  UI2_EMPTY_ICON,
   UI2_NEW_MARK,
   UI2_PAGE_TITLE,
   UI2_PRIMARY_BUTTON,
@@ -378,7 +379,7 @@ export default function Instructions() {
         isEmpty={instructions.length === 0}
         emptyState={
           <>
-            <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-file-template/12 border border-icon-file-template/20 flex items-center justify-center">
+            <div className={`w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-file-template/12 border border-icon-file-template/20 flex items-center justify-center ${UI2_EMPTY_ICON}`}>
               <ClipboardList size={22} className={ICONS.fileTemplate.iconColor} strokeWidth={1.5} />
             </div>
             <h2 className="text-[15px] font-medium text-text-base mb-2">No instructions yet</h2>

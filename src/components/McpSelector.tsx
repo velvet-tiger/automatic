@@ -498,7 +498,7 @@ export function McpSelector({
                     }}
                     className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full border leading-none transition-colors flex-shrink-0 ${
                       enabled
-                        ? "border-success/30 text-success bg-success/10 hover:bg-success/15"
+                        ? "border-success/30 text-success bg-success/10 hover:bg-success/15 ui2:text-success-text"
                         : `border-border-strong/40 text-text-muted bg-bg-sidebar hover:bg-surface ${UI2_PANEL_BOX}`
                     }`}
                     title={enabled ? "Disable syncing for this project" : "Enable syncing for this project"}

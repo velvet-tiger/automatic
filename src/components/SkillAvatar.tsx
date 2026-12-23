@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { Code } from "lucide-react";
-import graphLogo from "../../logos/graph_5.svg";
+import { AutomaticLogo } from "./AutomaticLogo";
 
 interface SkillAvatarProps {
   /**
@@ -71,12 +71,7 @@ export function SkillAvatar({ name, source, kind, size = 32, className = "" }: S
         className={`rounded-md flex items-center justify-center bg-icon-skill/15 flex-shrink-0 ${className}`}
         style={containerStyle}
       >
-        <img
-          src={graphLogo}
-          alt="Automatic"
-          width={Math.round(size * 0.55)}
-          height={Math.round(size * 0.55)}
-        />
+        <AutomaticLogo size={Math.round(size * 0.55)} />
       </div>
     );
   }

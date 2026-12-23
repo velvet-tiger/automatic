@@ -2,8 +2,8 @@ import { AlertCircle, AlertTriangle, Info } from "lucide-react";
 import type { McpConfigFinding, McpFindingSeverity } from "../lib/mcpConfigValidation";
 
 const SEVERITY_STYLE: Record<McpFindingSeverity, { icon: typeof Info; className: string }> = {
-  error: { icon: AlertCircle, className: "text-danger" },
-  warning: { icon: AlertTriangle, className: "text-warning" },
+  error: { icon: AlertCircle, className: "text-danger ui2:text-danger-text" },
+  warning: { icon: AlertTriangle, className: "text-warning ui2:text-warning-text" },
   info: { icon: Info, className: "text-text-muted" },
 };
 

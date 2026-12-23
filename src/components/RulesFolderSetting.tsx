@@ -13,7 +13,7 @@ import {
 /** The badge that marks a setting as experimental. */
 export function ExperimentalBadge() {
   return (
-    <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/30">
+    <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/30 ui2:text-warning-text">
       Experimental
     </span>
   );

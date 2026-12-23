@@ -16,6 +16,7 @@ import {
   UI2_BUTTON,
   UI2_DRAWER_HEADER,
   UI2_DRAWER_TITLE,
+  UI2_EMPTY_ICON,
   UI2_HEADING,
   UI2_LIST_ROW,
   UI2_PAGE_TITLE,
@@ -112,7 +113,7 @@ function CapabilityRow({ label, description, unsupportedDescription, supported }
   return (
     <div className={`flex items-center gap-3 px-3 py-2.5 bg-bg-input rounded-md border border-border-strong/40 ${UI2_LIST_ROW}`}>
       {supported ? (
-        <CheckCircle2 size={14} className="text-green-500 flex-shrink-0" />
+        <CheckCircle2 size={14} className="text-green-500 flex-shrink-0 ui2:text-success-text" />
       ) : (
         <XCircle size={14} className="text-text-muted flex-shrink-0" />
       )}
@@ -305,9 +306,9 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
 
       {/* Error banner */}
       {error && (
-        <div className="bg-red-500/10 text-red-400 p-3 text-[13px] border-b border-red-500/20 flex items-center justify-between shrink-0">
+        <div className="bg-red-500/10 text-red-400 p-3 text-[13px] border-b border-red-500/20 flex items-center justify-between shrink-0 ui2:text-danger-text">
           {error}
-          <button onClick={() => setError(null)} className="text-red-400 hover:text-red-300">
+          <button onClick={() => setError(null)} className="text-red-400 hover:text-red-300 ui2:text-danger-text ui2:hover:text-danger-text">
             &times;
           </button>
         </div>
@@ -320,7 +321,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
         isEmpty={agents.length === 0}
         emptyState={
           <>
-            <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-brand/10 border border-brand/20 flex items-center justify-center">
+            <div className={`w-14 h-14 mx-auto mb-5 rounded-2xl bg-brand/10 border border-brand/20 flex items-center justify-center ${UI2_EMPTY_ICON}`}>
               <Bot size={22} className={ICONS.agent.iconColor} strokeWidth={1.5} />
             </div>
             <h2 className="text-[15px] font-medium text-text-base mb-2">No agents registered</h2>

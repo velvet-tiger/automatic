@@ -30,6 +30,7 @@ import {
   UI2_BUTTON,
   UI2_DRAWER_HEADER,
   UI2_DRAWER_TITLE,
+  UI2_EMPTY_ICON,
   UI2_HEADING,
   UI2_NEW_MARK,
   UI2_PAGE_TITLE,
@@ -664,7 +665,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
         isEmpty={rules.length === 0}
         emptyState={
           <>
-            <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-rule/12 border border-icon-rule/20 flex items-center justify-center">
+            <div className={`w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-rule/12 border border-icon-rule/20 flex items-center justify-center ${UI2_EMPTY_ICON}`}>
               <ScrollText size={22} className={ICONS.rule.iconColor} strokeWidth={1.5} />
             </div>
             <h2 className="text-[15px] font-medium text-text-base mb-2">No rules yet</h2>
@@ -835,7 +836,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                             disabled={syncAllState === "syncing"}
                             className={`flex items-center gap-1.5 px-3 py-1 rounded text-[11px] font-medium transition-colors ${
                               syncAllState === "error"
-                                ? "text-danger bg-danger/10"
+                                ? "text-danger bg-danger/10 ui2:text-danger-text"
                                 : syncAllState === "needs-sync"
                                 ? "text-warning bg-warning/10 hover:bg-warning/20 ui2:text-warning-text"
                                 : "text-text-muted hover:text-text-base hover:bg-bg-sidebar"
@@ -875,7 +876,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                                   disabled={state === "syncing"}
                                   className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors flex-shrink-0 ${
                                     state === "error"
-                                      ? "text-danger bg-danger/10"
+                                      ? "text-danger bg-danger/10 ui2:text-danger-text"
                                       : state === "needs-sync"
                                       ? "text-warning bg-warning/10 hover:bg-warning/20 ui2:text-warning-text"
                                       : "text-text-muted hover:text-text-base hover:bg-bg-sidebar"

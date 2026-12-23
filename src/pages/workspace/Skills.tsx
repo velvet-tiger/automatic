@@ -67,6 +67,7 @@ import {
   UI2_BUTTON,
   UI2_DRAWER_HEADER,
   UI2_DRAWER_TITLE,
+  UI2_EMPTY_ICON,
   UI2_FIELD,
   UI2_HEADING,
   UI2_NEW_MARK,
@@ -178,7 +179,7 @@ function SkillUpdateBadge({ status }: { status: SkillUpdateStatus }) {
   if (status.status === "up_to_date") {
     return (
       <div className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-muted ${UI2_PLAIN_PILL}`}>
-        <Check size={11} className="text-emerald-500" />
+        <Check size={11} className="text-emerald-500 ui2:text-success-text" />
         <span>Up to date with source</span>
         {installedAt && (
           <span className="text-text-muted/70 ui2:text-text-subtle">· installed {installedAt}</span>
@@ -1067,7 +1068,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
             )}
             {isExternalOnly && (
               <span
-                className="shrink-0 px-1.5 py-0.5 rounded bg-warning/10 text-[9px] text-warning"
+                className="shrink-0 px-1.5 py-0.5 rounded bg-warning/10 text-[9px] text-warning ui2:text-warning-text"
                 title="Skill lives outside Automatic's managed library. Import to sync it into projects."
               >
                 External
@@ -1301,7 +1302,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
         isEmpty={skills.length === 0}
         emptyState={
           <>
-            <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-skill/12 border border-icon-skill/20 flex items-center justify-center">
+            <div className={`w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-skill/12 border border-icon-skill/20 flex items-center justify-center ${UI2_EMPTY_ICON}`}>
               <Code size={22} className={ICONS.skill.iconColor} strokeWidth={1.5} />
             </div>
             <h2 className="text-[15px] font-medium text-text-base mb-2">No skills yet</h2>

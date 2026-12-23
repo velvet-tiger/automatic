@@ -166,7 +166,7 @@ function SecurityChecksDialog({
             )}
           </div>
 
-          {loadError && <p className="text-[12px] text-red-400">{loadError}</p>}
+          {loadError && <p className="text-[12px] text-red-400 ui2:text-danger-text">{loadError}</p>}
           {!checks && !loadError && (
             <div className="flex items-center gap-2 text-[12px] text-text-muted">
               <Loader2 size={12} className="animate-spin" /> Loading checks

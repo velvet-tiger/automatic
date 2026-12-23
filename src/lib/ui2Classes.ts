@@ -107,3 +107,7 @@ export const UI2_OPTION_ON = "ui2:bg-selected";
 export const UI2_OPTION_OFF = "ui2:border-line ui2:bg-transparent ui2:hover:border-line ui2:hover:bg-hovered";
 /** The off track of a switch, dark enough to see on a bare page. */
 export const UI2_SWITCH_OFF = "ui2:bg-text-subtle/50";
+
+/** The icon above an empty list, as a plain quiet icon with no tile. */
+export const UI2_EMPTY_ICON =
+  "ui2:mb-3 ui2:h-auto ui2:w-auto ui2:border-0 ui2:bg-transparent ui2:[&>svg]:text-text-subtle";

@@ -88,6 +88,48 @@ describe("ChoiceSelect", () => {
   });
 });
 
+describe("ChoiceSelect inside a box that clips", () => {
+  beforeEach(() => act(() => setUi2(true)));
+  afterEach(() => {
+    vi.restoreAllMocks();
+    act(() => setUi2(false));
+  });
+
+  /** happy-dom has no layout, so the picker sits near the window's bottom edge and the list is 288px tall. */
+  function renderClipped(anchorTop: number) {
+    vi.spyOn(window, "innerHeight", "get").mockReturnValue(640);
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(1180);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(288);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(200);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.querySelector(":scope > button") ? new DOMRect(400, anchorTop, 200, 30) : new DOMRect(0, 0, 1180, 640);
+    });
+    renderSelect();
+    fireEvent.click(screen.getByLabelText("Model"));
+    return screen.getByRole("listbox").parentElement!.style;
+  }
+
+  it("draws the list over the page, below the picker", () => {
+    const style = renderClipped(100);
+    expect(style.position).toBe("fixed");
+    expect([style.left, style.top, style.maxHeight, style.minWidth]).toEqual(["400px", "134px", "288px", "200px"]);
+  });
+
+  it("closes only the list on Escape after a press on a choice that is off", () => {
+    const onKey = vi.fn();
+    window.addEventListener("keydown", onKey);
+    renderSelect();
+    const trigger = screen.getByLabelText("Model");
+    fireEvent.click(trigger);
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    window.removeEventListener("keydown", onKey);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(onKey).not.toHaveBeenCalled();
+    expect(trigger).toHaveFocus();
+  });
+});
+
 describe("typedOptionIndex", () => {
   const labels = ["Alpha", "Beta", "Apple"];
   it("steps through matches for one repeated letter", () => {

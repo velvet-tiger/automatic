@@ -79,10 +79,10 @@ const DOT_CLASS: Record<Tone, string> = {
 };
 
 const TEXT_CLASS: Record<Tone, string> = {
-  good: "text-success",
+  good: "text-success ui2:text-success-text",
   neutral: "text-text-muted",
-  warning: "text-warning",
-  danger: "text-danger",
+  warning: "text-warning ui2:text-warning-text",
+  danger: "text-danger ui2:text-danger-text",
 };
 
 /**

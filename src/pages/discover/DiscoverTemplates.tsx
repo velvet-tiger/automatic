@@ -5,6 +5,7 @@ import { ItemPageHeader, UI2_ITEM_PAGE } from "./ItemPageHeader";
 import { DISCOVER_GRID, DiscoverCard } from "./DiscoverCard";
 import { DiscoverHeader } from "./DiscoverHeader";
 import {
+  Bot,
   Search,
   Download,
   CheckCircle2,
@@ -190,7 +191,7 @@ function DependencyPanel({ report }: { report: TemplateDependencyReport }) {
 
         {report.missing_mcp_servers.map((s) => (
           <div key={s} className="flex items-center gap-2 text-[11px]">
-            <Server size={10} className="text-amber-400/70 flex-shrink-0" />
+            <Server size={10} className="text-amber-400/70 flex-shrink-0 ui2:text-warning-text" />
             <span className="font-mono text-text-base">{s}</span>
             <span className="text-[10px] text-text-muted ml-auto flex-shrink-0 italic">
               add manually
@@ -523,10 +524,10 @@ function TemplateDetail({
                           <Code size={10} className="text-brand flex-shrink-0 ui2:text-text-subtle" />
                           <span className="truncate flex-1">{s}</span>
                           {isInstalled === true && (
-                            <CheckCircle2 size={10} className="text-emerald-400 flex-shrink-0" />
+                            <CheckCircle2 size={10} className="text-emerald-400 flex-shrink-0 ui2:text-success-text" />
                           )}
                           {isInstalled === false && (
-                            <AlertTriangle size={10} className="text-amber-400 flex-shrink-0" />
+                            <AlertTriangle size={10} className="text-amber-400 flex-shrink-0 ui2:text-warning-text" />
                           )}
                         </div>
                       );
@@ -553,10 +554,10 @@ function TemplateDetail({
                           <Server size={10} className="text-warning flex-shrink-0 ui2:text-text-subtle" />
                           <span className="truncate flex-1">{s}</span>
                           {isMissing === false && (
-                            <CheckCircle2 size={10} className="text-emerald-400 flex-shrink-0" />
+                            <CheckCircle2 size={10} className="text-emerald-400 flex-shrink-0 ui2:text-success-text" />
                           )}
                           {isMissing === true && (
-                            <AlertTriangle size={10} className="text-amber-400 flex-shrink-0" />
+                            <AlertTriangle size={10} className="text-amber-400 flex-shrink-0 ui2:text-warning-text" />
                           )}
                         </div>
                       );
@@ -605,7 +606,11 @@ function TemplateDetail({
                     </li>
                   )}
                   <li className="flex items-start gap-1.5">
-                    <span className="text-brand flex-shrink-0 mt-0.5">·</span>
+                    {ui2 ? (
+                      <Bot size={10} className="flex-shrink-0 mt-0.5 text-text-subtle" />
+                    ) : (
+                      <span className="text-brand flex-shrink-0 mt-0.5">·</span>
+                    )}
                     You choose which agents to use
                   </li>
                 </ul>

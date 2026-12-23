@@ -1023,7 +1023,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
               </button>
 
               {/* Manual theme grid — disabled when following system */}
-              <div className={`grid grid-cols-2 gap-4 transition-opacity ${followSystem ? "opacity-40 pointer-events-none" : ""}`}>
+              <div className={`grid grid-cols-2 gap-4 transition-opacity ui2:mb-5 ${followSystem ? "opacity-40 pointer-events-none" : ""}`}>
                 {availableThemes(new Date()).map((theme) => {
                   const isActive = !followSystem && currentTheme === theme.id;
                   return (
@@ -1414,7 +1414,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
             />
 
             {eraseError && (
-              <p role="alert" className="text-[12px] text-danger leading-relaxed mt-3">{eraseError}</p>
+              <p role="alert" className="text-[12px] text-danger leading-relaxed mt-3 ui2:text-danger-text">{eraseError}</p>
             )}
             {eraseNotice && (
               <p className="text-[12px] text-text-muted leading-relaxed mt-3">{eraseNotice}</p>

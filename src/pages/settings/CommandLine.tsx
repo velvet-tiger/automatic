@@ -111,13 +111,13 @@ export default function CommandLineSettings() {
             )}
             {status?.path_hint && status.status !== "unsupported" && (
               <div className="mt-4 p-3 rounded border border-warning/30 bg-warning/5 text-[12px] text-text-base flex gap-2">
-                <AlertTriangle size={14} className="mt-0.5 text-warning shrink-0" />
+                <AlertTriangle size={14} className="mt-0.5 text-warning shrink-0 ui2:text-warning-text" />
                 <span className="leading-relaxed">{status.path_hint}</span>
               </div>
             )}
             {lastMessage && (
               <div className="mt-4 p-3 rounded border border-success/30 bg-success/5 text-[12px] text-text-base flex gap-2">
-                <Check size={14} className="mt-0.5 text-success shrink-0" />
+                <Check size={14} className="mt-0.5 text-success shrink-0 ui2:text-success-text" />
                 <span>{lastMessage}</span>
               </div>
             )}
