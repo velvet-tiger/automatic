@@ -3,7 +3,7 @@ import { invokeMock, mockInvoke, resetInvokeMock } from "../test/tauriMock";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import reactTsIconUrl from "material-icon-theme/icons/react_ts.svg?url";
-import { downloadFileName, MarkdownPreview, MULTILINE_RUN_REFUSAL } from "./MarkdownPreview";
+import { GitHubMarkdown, downloadFileName, MarkdownPreview, MULTILINE_RUN_REFUSAL } from "./MarkdownPreview";
 
 const reply = "Here is the prompt.\n\n```markdown\n# Continue\n\nWork here.\n```";
 
@@ -382,5 +382,158 @@ describe("MarkdownPreview file chips", () => {
 
     expect(container.querySelector("pre")?.textContent).toContain("src/App.tsx:42");
     expect(screen.queryByTitle("src/App.tsx:42")).toBeNull();
+  });
+});
+
+describe("GitHubMarkdown", () => {
+  const CURSOR_FOOTER =
+    '<!-- CURSOR_AGENT_PR_BODY_END -->\n\n<div><a href="https://cursor.com/agents/bc-1?a=b&c=d"><picture>' +
+    '<source media="(prefers-color-scheme: dark)" srcset="https://cursor.com/dark.png">' +
+    '<img alt="Open in Web" width="114" src="https://cursor.com/light.png"></picture></a>&nbsp;</div>';
+
+  it("hides comments and shows an image button as one text link", () => {
+    const { container } = render(<GitHubMarkdown content={`<!-- BEGIN -->\nUpgrade zlib.\n${CURSOR_FOOTER}`} />);
+    expect(container.textContent?.replace(/\s+/g, " ").trim()).toBe("Upgrade zlib. Open in Web");
+    const links = container.querySelectorAll("a");
+    expect(links).toHaveLength(1);
+    expect(links[0].getAttribute("href")).toBe("https://cursor.com/agents/bc-1?a=b&c=d");
+    expect(container.querySelector("img, picture, source")).toBeNull();
+    fireEvent.click(links[0]);
+    expect(openUrl).toHaveBeenCalledWith("https://cursor.com/agents/bc-1?a=b&c=d");
+  });
+
+  it("removes scripts, handlers, styles, embeds and unsafe links", () => {
+    const { container } = render(
+      <GitHubMarkdown
+        content={
+          '<script>alert(1)</script><style>p{display:none}</style><iframe src="https://evil.example"></iframe>' +
+          '<form action="https://evil.example"><button>Go</button></form><svg onload="x()"></svg>' +
+          '<p onclick="x()" style="position:fixed" class="fixed inset-0">text</p>' +
+          '<a href="javascript:x()">bad</a><a href="file:///etc/passwd">file</a>'
+        }
+      />,
+    );
+    expect(container.querySelector("script, style, iframe, form, button, svg, a, [onclick], [style], .fixed")).toBeNull();
+    expect(container.textContent).not.toContain("alert(1)");
+    expect(container.textContent).toContain("text");
+  });
+
+  it("keeps file paths whole", () => {
+    render(<GitHubMarkdown content="Both `Dockerfile` and `extractor/Dockerfile` changed." />);
+    expect(screen.getByText("extractor/Dockerfile").tagName).toBe("CODE");
+    expect(screen.getByText("Dockerfile").tagName).toBe("CODE");
+  });
+
+  it("keeps single line breaks", () => {
+    const { container } = render(<GitHubMarkdown content={"one\ntwo"} />);
+    expect(container.querySelectorAll("br")).toHaveLength(1);
+  });
+
+  it("renders a collapsible section with markdown inside", () => {
+    const { container } = render(
+      <GitHubMarkdown content={"<details>\n<summary>Release notes</summary>\n\n- **one**\n\n</details>"} />,
+    );
+    expect(container.querySelector("details > summary")?.textContent).toBe("Release notes");
+    expect(container.querySelector("details li strong")?.textContent).toBe("one");
+  });
+
+  it("keeps fenced code, HTML pre text, tables and task lists", () => {
+    const { container } = render(
+      <GitHubMarkdown content={"```html\n<!-- kept --><b>x</b>\n```\n\n<pre>a<br>b</pre>\n\n| A |\n|---|\n| 1 |\n\n- [x] done"} />,
+    );
+    const blocks = Array.from(container.querySelectorAll("pre"), (pre) => pre.textContent);
+    expect(blocks[0]).toContain("<!-- kept --><b>x</b>");
+    expect(blocks[1]).toBe("ab");
+    expect(container.querySelectorAll("pre br")).toHaveLength(1);
+    expect(container.querySelector("td")?.textContent).toBe("1");
+    expect(container.querySelector<HTMLInputElement>("input[type=checkbox]")?.checked).toBe(true);
+  });
+
+  it("does not repeat unclosed formatting tags in every later block", () => {
+    const names = ["b", "I", "code", "font", "strong"];
+    const open = Array.from({ length: 200 }, (_, i) => `<${names[i % names.length]} id=${i}>`).join("");
+    const { container } = render(<GitHubMarkdown content={`<p>${open}</p>${"<p>x".repeat(300)}`} />);
+    expect(container.querySelectorAll("*").length).toBeLessThan(1_000);
+  });
+
+  it("does not repeat an unclosed link in every later block, or nest links", () => {
+    const { container } = render(
+      <GitHubMarkdown content={`<p><a href="https://a.example">one <a href="https://b.example">two</a>${"<p>x".repeat(50)}`} />,
+    );
+    expect(container.querySelectorAll("a")).toHaveLength(1);
+    expect(container.textContent).toContain("one two");
+  });
+
+  it("renders formatting tags in HTML and in markdown", () => {
+    const { container } = render(<GitHubMarkdown content={"<B>one</B> <em>two</em> **three** <code>a</code> `b`"} />);
+    expect(container.querySelector("b")?.textContent).toBe("one");
+    expect(container.querySelector("em")?.textContent).toBe("two");
+    expect(container.querySelector("strong")?.textContent).toBe("three");
+    expect(container.querySelectorAll("code")).toHaveLength(2);
+  });
+
+  it("keeps everything in an HTML pre, with images as links", () => {
+    const { container } = render(
+      <GitHubMarkdown
+        content={'<pre>Run <code>npm ci</code> then <code>npm test</code> <img alt="shot" src="https://example.com/s.png"></pre>'}
+      />,
+    );
+    expect(container.querySelector("pre")?.textContent).toBe("Run npm ci then npm test shot");
+    expect(container.querySelector("pre a")?.getAttribute("href")).toBe("https://example.com/s.png");
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("turns font ligatures off, so >= is not drawn as one symbol", () => {
+    render(<GitHubMarkdown content="Needs `zlib>=1.4`." />);
+    expect(screen.getByText("zlib>=1.4").closest('[class*="font-variant-ligatures:none"]')).not.toBeNull();
+  });
+
+  it.each([
+    ["300 open divs", "<div>".repeat(300)],
+    ["13,000 open divs", "<div>".repeat(13_000)],
+    ["1,500 quote markers", "> ".repeat(1_500)],
+    ["32,000 quote markers", ">".repeat(32_000)],
+    ["quote markers after a footnote label", `[^1]: ${">".repeat(32_000)}`],
+    ["footnote labels between quote markers", `${">".repeat(150)}[^a\\]b]: `.repeat(200)],
+    ["4,000 emphasis markers", `${"*".repeat(4_000)}a${"*".repeat(4_000)}`],
+    ["6,000 emphasis pairs in one paragraph", `${"*a ".repeat(3_000)}${"a* ".repeat(3_000)}`],
+    ["6,000 strikethrough pairs in one paragraph", `${"~~a ".repeat(3_000)}${"a~ ".repeat(3_000)}`],
+    ["many runs of 199 emphasis markers", `${`${"*".repeat(199)}a `.repeat(20)}${`a${"*".repeat(199)} `.repeat(20)}`],
+    ["lists stepped across lines", Array.from({ length: 10 }, (_, i) => `${" ".repeat(398 * i)}${"- ".repeat(199)}x\n`).join("")],
+    ["1,500 list markers", "- ".repeat(1_500)],
+    ["a table padded to 160,000 cells", `${"|a".repeat(400)}\n${"|-".repeat(400)}\n${"|x\n".repeat(400)}\n`],
+    ["a table padded to 40 million cells", `${"|".repeat(5_001)}\n${"-|".repeat(5_000)}\n${"x\n".repeat(8_000)}\n`],
+  ])("shows the source for %s", (_name, markup) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { container } = render(<GitHubMarkdown content={`${markup}deep`} />);
+    expect(container.textContent).toBe(`${markup}deep`);
+    logged.mockRestore();
+  });
+
+  it("renders ordinary nesting", () => {
+    const { container } = render(<GitHubMarkdown content={`${"> ".repeat(20)}deep`} />);
+    expect(container.querySelectorAll("blockquote")).toHaveLength(20);
+  });
+});
+
+describe("an image inside a link", () => {
+  it("shows its label in the one outer link", () => {
+    const { container } = render(<MarkdownPreview content="[![build](https://ci.example/b.svg)](https://ci.example)" />);
+    expect(container.querySelectorAll("a")).toHaveLength(1);
+    expect(container.querySelector("a")?.getAttribute("href")).toBe("https://ci.example");
+    expect(container.textContent).toBe("build");
+  });
+
+  it("keeps one link when a handler opens the pull request", () => {
+    const onOpenPullRequest = vi.fn();
+    const { container } = render(
+      <MarkdownPreview
+        content="[![status](https://ci.example/b.svg)](https://github.com/acme/app/pull/7)"
+        onOpenPullRequest={onOpenPullRequest}
+      />,
+    );
+    expect(container.querySelectorAll("a")).toHaveLength(1);
+    fireEvent.click(container.querySelector("a")!);
+    expect(onOpenPullRequest).toHaveBeenCalledWith({ repo: "acme/app", number: 7 });
   });
 });

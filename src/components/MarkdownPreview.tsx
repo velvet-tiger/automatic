@@ -2,11 +2,16 @@ import React, { createContext, useContext, useEffect, useRef, useState } from "r
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, Download, Play } from "lucide-react";
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from "react-markdown";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
+import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import type { Element, ElementContent } from "hast";
 import type { Html } from "mdast";
 import { FileRef } from "./FileRef";
 import { HighlightedCode } from "./HighlightedCode";
+import { isCostlyMarkdown, rehypeNestingLimit, rehypeSizeLimit, remarkTableLimit } from "../lib/renderLimits";
+import { rehypeShieldFormatting, rehypeUnshieldFormatting } from "../lib/shieldFormatting";
 import { handleExternalLinkClick, isOpenableExternalUrl } from "../lib/externalLinks";
 import { isExactFileName, isKnownFileName } from "../lib/fileIcons";
 import { parseCodeSpanFileRef, parseFileLinkTarget } from "../lib/fileRefs";
@@ -70,6 +75,53 @@ export function MarkdownPreview({
 }
 
 /**
+ * Render text written for GitHub, such as a pull request description, the way
+ * GitHub shows it. Comments are hidden, safe HTML is rendered, single line
+ * breaks are kept, and file paths stay whole as code. The text comes from
+ * anyone who can open a pull request, so tags and attributes outside
+ * `GITHUB_SCHEMA` are removed. Images show as links and are never loaded.
+ */
+export function GitHubMarkdown({ content, className }: { content: string; className?: string }) {
+  return (
+    <div className={className ?? "px-6 py-5"}>
+      {/* Text directly inside an HTML block has no paragraph to size it. */}
+      <div className="text-[13px] text-text-base leading-relaxed break-words [font-variant-ligatures:none]">
+        <RenderLimit key={content} source={content}>
+          <Markdown
+            remarkPlugins={GITHUB_REMARK_PLUGINS}
+            rehypePlugins={GITHUB_REHYPE_PLUGINS}
+            components={GITHUB_COMPONENTS}
+          >
+            {content}
+          </Markdown>
+        </RenderLimit>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Shows `source` as plain text when its markup is too deep or too large to render.
+ * The parsers recurse, so thousands of open tags overflow the call stack.
+ * Without this, one hostile description would take down the whole window.
+ */
+class RenderLimit extends React.Component<{ source: string; children: React.ReactNode }, { error: unknown }> {
+  state: { error: unknown } = { error: null };
+
+  static getDerivedStateFromError(error: unknown) {
+    return { error };
+  }
+
+  render() {
+    const { error } = this.state;
+    // The limits and a parser's stack overflow are both a RangeError. Any other failure is a bug.
+    if (error !== null && !(error instanceof RangeError)) throw error;
+    if (error === null && !isCostlyMarkdown(this.props.source)) return this.props.children;
+    return <div className="whitespace-pre-wrap">{this.props.source}</div>;
+  }
+}
+
+/**
  * Draws one fenced block, given its language, its text, and the block
  * the preview would draw otherwise. Return `fallback` to keep that block.
  * It is called while rendering, so it should return an element and keep
@@ -90,7 +142,29 @@ const OpenPullContext = createContext<((pull: PullRef) => void) | null>(null);
 export const MULTILINE_RUN_REFUSAL =
   "This block has more than one line, and Run starts one single-line command only. Copy it and run the lines yourself.";
 
+/** True inside a rendered link, where an image must not add a second, nested link. */
+const InsideLinkContext = createContext(false);
+
 const REMARK_PLUGINS = [remarkGfm];
+
+const GITHUB_REMARK_PLUGINS = [remarkGfm, remarkTableLimit, remarkBreaks];
+
+// The library's default schema follows GitHub's allow-list. `picture` and
+// `source` only choose which image to load, and no image is loaded here.
+const GITHUB_SCHEMA: typeof defaultSchema = {
+  ...defaultSchema,
+  tagNames: defaultSchema.tagNames?.filter((tag) => tag !== "picture" && tag !== "source"),
+};
+
+// Order matters: the sanitizer must see the parsed HTML, with its real tag names.
+const GITHUB_REHYPE_PLUGINS: Options["rehypePlugins"] = [
+  rehypeSizeLimit,
+  rehypeShieldFormatting,
+  rehypeRaw,
+  rehypeUnshieldFormatting,
+  [rehypeSanitize, GITHUB_SCHEMA],
+  rehypeNestingLimit,
+];
 
 // Agents write placeholders such as `<path>` in prose, and skills carry tags
 // such as `<example>`. Raw HTML is never rendered, so show it as the text it
@@ -134,14 +208,27 @@ function fencedCode(pre: Element | undefined): { lang: string; code: string } {
 
 type PreProps = React.ComponentPropsWithoutRef<"pre"> & ExtraProps;
 
+const PRE_CLASS =
+  "mt-2 mb-4 bg-bg-input border border-border-strong/40 rounded-md px-4 py-3 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre";
+
 function PlainCodeBlock({ node }: PreProps) {
   const { lang, code } = fencedCode(node);
   return (
-    <pre className="mt-2 mb-4 bg-bg-input border border-border-strong/40 rounded-md px-4 py-3 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre">
+    <pre className={PRE_CLASS}>
       {lang && <span className="block text-[10px] text-text-muted mb-2 uppercase tracking-wider">{lang}</span>}
       <HighlightedCode code={code} lang={lang} />
     </pre>
   );
+}
+
+/**
+ * A block in GitHub text. A fenced block holds one `<code>` of plain text. An
+ * HTML `<pre>` can mix text, code, links and images, so it keeps its children.
+ */
+function GitHubPre(props: PreProps) {
+  const only = props.node?.children.length === 1 ? props.node.children[0] : undefined;
+  const fenced = only?.type === "element" && only.tagName === "code" && only.children.every((c) => c.type === "text");
+  return fenced ? <PlainCodeBlock {...props} /> : <pre className={PRE_CLASS}>{props.children}</pre>;
 }
 
 function ActionCodeBlock({ node }: PreProps) {
@@ -167,15 +254,29 @@ function Link({ href, children }: React.ComponentPropsWithoutRef<"a"> & ExtraPro
     };
     return (
       <a href={href} onClick={onClick} title="Open in Pull Requests" className="text-brand hover:underline">
-        {children}
+        <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
       </a>
     );
   }
-  if (href && isOpenableExternalUrl(href)) {
-    return <a href={href} onClick={handleExternalLinkClick(href)} className="text-brand hover:underline">{children}</a>;
-  }
+  if (href && isOpenableExternalUrl(href)) return <ExternalLink href={href}>{children}</ExternalLink>;
   const fileRef = href ? parseFileLinkTarget(href, isKnownFileName) : null;
   if (fileRef !== null) return <FileRef fileRef={fileRef} />;
+  return <span>{children}</span>;
+}
+
+/** A link that opens in the browser. The caller checks `href` with `isOpenableExternalUrl`. */
+function ExternalLink({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <a href={href} onClick={handleExternalLinkClick(href)} className="text-brand hover:underline">
+      <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
+    </a>
+  );
+}
+
+/** A link in GitHub text. It keeps its own label, and a relative target, which the app cannot resolve, is plain text. So is a link inside a link. */
+function GitHubLink({ href, children }: React.ComponentPropsWithoutRef<"a"> & ExtraProps) {
+  const insideLink = useContext(InsideLinkContext);
+  if (!insideLink && href && isOpenableExternalUrl(href)) return <ExternalLink href={href}>{children}</ExternalLink>;
   return <span>{children}</span>;
 }
 
@@ -187,16 +288,23 @@ function Link({ href, children }: React.ComponentPropsWithoutRef<"a"> & ExtraPro
 function InlineCode({ children }: React.ComponentPropsWithoutRef<"code"> & ExtraProps) {
   const fileRef = typeof children === "string" ? parseCodeSpanFileRef(children, isKnownFileName, isExactFileName) : null;
   if (fileRef !== null) return <FileRef fileRef={fileRef} />;
+  return <CodeSpan>{children}</CodeSpan>;
+}
+
+/** Inline code as written. */
+function CodeSpan({ children }: React.ComponentPropsWithoutRef<"code"> & ExtraProps) {
   return <code className="px-1 py-0.5 rounded bg-bg-input text-text-muted font-mono text-[11px] ui2:bg-selected ui2:text-text-base">{children}</code>;
 }
 
 /**
  * Images show as a link to the image, never inline. Loading a remote image
- * would let any reply or catalogue entry make the app fetch a URL.
+ * would let any reply or catalogue entry make the app fetch a URL. Inside a
+ * link, only the label shows, so the outer link keeps its target.
  */
 function Image({ src, alt }: React.ComponentPropsWithoutRef<"img"> & ExtraProps) {
+  const insideLink = useContext(InsideLinkContext);
   const label = alt || src || "image";
-  if (typeof src === "string" && isOpenableExternalUrl(src)) {
+  if (!insideLink && typeof src === "string" && isOpenableExternalUrl(src)) {
     return <a href={src} onClick={handleExternalLinkClick(src)} className="text-brand hover:underline">{label}</a>;
   }
   return <span>{label}</span>;
@@ -245,6 +353,18 @@ const COMPONENTS: Components = {
 };
 
 const COMPONENTS_WITH_ACTIONS: Components = { ...COMPONENTS, pre: ActionCodeBlock };
+
+const GITHUB_COMPONENTS: Components = {
+  ...COMPONENTS,
+  a: GitHubLink,
+  code: CodeSpan,
+  pre: GitHubPre,
+  details: ({ children, open }) => <details open={open} className="my-2">{children}</details>,
+  summary: ({ children }) => <summary className="cursor-pointer">{children}</summary>,
+  kbd: ({ children }) => (
+    <kbd className="px-1 py-0.5 rounded border border-border-strong/40 bg-bg-input font-mono text-[11px]">{children}</kbd>
+  ),
+};
 
 // ── Code block with Copy and Download ─────────────────────────────────────────
 
