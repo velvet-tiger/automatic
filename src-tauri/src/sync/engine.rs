@@ -2754,7 +2754,6 @@ mod tests {
         assert!(status.success(), "mkfifo failed");
     }
 
-    #[cfg(unix)]
     fn claude_project(dir: &Path) -> Project {
         Project {
             name: "contained".into(),

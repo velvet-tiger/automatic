@@ -2593,7 +2593,7 @@ mod tests {
         let mut servers = Map::new();
         servers.insert("github".to_string(), stdio_server());
         CodexCli.write_mcp_config(dir.path(), &servers).unwrap();
-        let path = dir.path().join(".codex/config.toml");
+        let path = dir.path().join(".codex").join("config.toml");
 
         let changed = CodexCli.cleanup_mcp_config(dir.path(), &["github".to_string()]);
 
