@@ -10,6 +10,7 @@ import type { Element, ElementContent } from "hast";
 import type { Html } from "mdast";
 import { FileRef } from "./FileRef";
 import { HighlightedCode } from "./HighlightedCode";
+import { hasDeepLine, rehypeNestingLimit, rehypeSizeLimit } from "../lib/renderLimits";
 import { rehypeShieldFormatting, rehypeUnshieldFormatting } from "../lib/shieldFormatting";
 import { handleExternalLinkClick, isOpenableExternalUrl } from "../lib/externalLinks";
 import { isExactFileName, isKnownFileName } from "../lib/fileIcons";
@@ -85,7 +86,7 @@ export function GitHubMarkdown({ content, className }: { content: string; classN
     <div className={className ?? "px-6 py-5"}>
       {/* Text directly inside an HTML block has no paragraph to size it. */}
       <div className="text-[13px] text-text-base leading-relaxed break-words [font-variant-ligatures:none]">
-        <NestingLimit key={content} source={content}>
+        <RenderLimit key={content} source={content}>
           <Markdown
             remarkPlugins={GITHUB_REMARK_PLUGINS}
             rehypePlugins={GITHUB_REHYPE_PLUGINS}
@@ -93,18 +94,18 @@ export function GitHubMarkdown({ content, className }: { content: string; classN
           >
             {content}
           </Markdown>
-        </NestingLimit>
+        </RenderLimit>
       </div>
     </div>
   );
 }
 
 /**
- * Shows `source` as plain text when its markup is nested too deeply to render.
+ * Shows `source` as plain text when its markup is too deep or too large to render.
  * The parsers recurse, so thousands of open tags overflow the call stack.
  * Without this, one hostile description would take down the whole window.
  */
-class NestingLimit extends React.Component<{ source: string; children: React.ReactNode }, { error: unknown }> {
+class RenderLimit extends React.Component<{ source: string; children: React.ReactNode }, { error: unknown }> {
   state: { error: unknown } = { error: null };
 
   static getDerivedStateFromError(error: unknown) {
@@ -113,9 +114,9 @@ class NestingLimit extends React.Component<{ source: string; children: React.Rea
 
   render() {
     const { error } = this.state;
-    if (error === null) return this.props.children;
-    // A stack overflow is the only failure the text itself can cause.
-    if (!(error instanceof RangeError)) throw error;
+    // The limits and a parser's stack overflow are both a RangeError. Any other failure is a bug.
+    if (error !== null && !(error instanceof RangeError)) throw error;
+    if (error === null && !hasDeepLine(this.props.source)) return this.props.children;
     return <div className="whitespace-pre-wrap">{this.props.source}</div>;
   }
 }
@@ -157,10 +158,12 @@ const GITHUB_SCHEMA: typeof defaultSchema = {
 
 // Order matters: the sanitizer must see the parsed HTML, with its real tag names.
 const GITHUB_REHYPE_PLUGINS: Options["rehypePlugins"] = [
+  rehypeSizeLimit,
   rehypeShieldFormatting,
   rehypeRaw,
   rehypeUnshieldFormatting,
   [rehypeSanitize, GITHUB_SCHEMA],
+  rehypeNestingLimit,
 ];
 
 // Agents write placeholders such as `<path>` in prose, and skills carry tags
@@ -186,12 +189,11 @@ function transformUrl(url: string): string {
 /** The plain text inside a hast node, for the contents of a code block. */
 function textOf(node: ElementContent): string {
   if (node.type === "text") return node.value;
-  if (node.type === "element" && node.tagName === "br") return "\n";
   if (node.type === "element") return node.children.map(textOf).join("");
   return "";
 }
 
-/** The language and text of a fenced block, or the text of an HTML `<pre>` that has no `<code>`. */
+/** The language and text of the `<code>` element inside a fenced block. */
 function fencedCode(pre: Element | undefined): { lang: string; code: string } {
   const code = pre?.children.find((c): c is Element => c.type === "element" && c.tagName === "code");
   const classes = code?.properties.className;
@@ -200,20 +202,33 @@ function fencedCode(pre: Element | undefined): { lang: string; code: string } {
     : undefined;
   // The parser keeps the newline before the closing fence. Copy, Download and
   // the rendered block should not.
-  const text = ((code ?? pre)?.children ?? []).map(textOf).join("").replace(/\n$/, "");
+  const text = code ? code.children.map(textOf).join("").replace(/\n$/, "") : "";
   return { lang: langClass?.slice("language-".length) ?? "", code: text };
 }
 
 type PreProps = React.ComponentPropsWithoutRef<"pre"> & ExtraProps;
 
+const PRE_CLASS =
+  "mt-2 mb-4 bg-bg-input border border-border-strong/40 rounded-md px-4 py-3 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre";
+
 function PlainCodeBlock({ node }: PreProps) {
   const { lang, code } = fencedCode(node);
   return (
-    <pre className="mt-2 mb-4 bg-bg-input border border-border-strong/40 rounded-md px-4 py-3 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre">
+    <pre className={PRE_CLASS}>
       {lang && <span className="block text-[10px] text-text-muted mb-2 uppercase tracking-wider">{lang}</span>}
       <HighlightedCode code={code} lang={lang} />
     </pre>
   );
+}
+
+/**
+ * A block in GitHub text. A fenced block holds one `<code>` of plain text. An
+ * HTML `<pre>` can mix text, code, links and images, so it keeps its children.
+ */
+function GitHubPre(props: PreProps) {
+  const only = props.node?.children.length === 1 ? props.node.children[0] : undefined;
+  const fenced = only?.type === "element" && only.tagName === "code" && only.children.every((c) => c.type === "text");
+  return fenced ? <PlainCodeBlock {...props} /> : <pre className={PRE_CLASS}>{props.children}</pre>;
 }
 
 function ActionCodeBlock({ node }: PreProps) {
@@ -258,9 +273,10 @@ function ExternalLink({ href, children }: { href: string; children: React.ReactN
   );
 }
 
-/** A link in GitHub text. It keeps its own label, and a relative target, which the app cannot resolve, is plain text. */
+/** A link in GitHub text. It keeps its own label, and a relative target, which the app cannot resolve, is plain text. So is a link inside a link. */
 function GitHubLink({ href, children }: React.ComponentPropsWithoutRef<"a"> & ExtraProps) {
-  if (href && isOpenableExternalUrl(href)) return <ExternalLink href={href}>{children}</ExternalLink>;
+  const insideLink = useContext(InsideLinkContext);
+  if (!insideLink && href && isOpenableExternalUrl(href)) return <ExternalLink href={href}>{children}</ExternalLink>;
   return <span>{children}</span>;
 }
 
@@ -342,6 +358,7 @@ const GITHUB_COMPONENTS: Components = {
   ...COMPONENTS,
   a: GitHubLink,
   code: CodeSpan,
+  pre: GitHubPre,
   details: ({ children, open }) => <details open={open} className="my-2">{children}</details>,
   summary: ({ children }) => <summary className="cursor-pointer">{children}</summary>,
   kbd: ({ children }) => (

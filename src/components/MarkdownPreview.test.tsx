@@ -443,7 +443,8 @@ describe("GitHubMarkdown", () => {
     );
     const blocks = Array.from(container.querySelectorAll("pre"), (pre) => pre.textContent);
     expect(blocks[0]).toContain("<!-- kept --><b>x</b>");
-    expect(blocks[1]).toBe("a\nb");
+    expect(blocks[1]).toBe("ab");
+    expect(container.querySelectorAll("pre br")).toHaveLength(1);
     expect(container.querySelector("td")?.textContent).toBe("1");
     expect(container.querySelector<HTMLInputElement>("input[type=checkbox]")?.checked).toBe(true);
   });
@@ -455,6 +456,14 @@ describe("GitHubMarkdown", () => {
     expect(container.querySelectorAll("*").length).toBeLessThan(1_000);
   });
 
+  it("does not repeat an unclosed link in every later block, or nest links", () => {
+    const { container } = render(
+      <GitHubMarkdown content={`<p><a href="https://a.example">one <a href="https://b.example">two</a>${"<p>x".repeat(50)}`} />,
+    );
+    expect(container.querySelectorAll("a")).toHaveLength(1);
+    expect(container.textContent).toContain("one two");
+  });
+
   it("renders formatting tags in HTML and in markdown", () => {
     const { container } = render(<GitHubMarkdown content={"<B>one</B> <em>two</em> **three** <code>a</code> `b`"} />);
     expect(container.querySelector("b")?.textContent).toBe("one");
@@ -463,11 +472,39 @@ describe("GitHubMarkdown", () => {
     expect(container.querySelectorAll("code")).toHaveLength(2);
   });
 
-  it("shows the source when HTML is nested too deeply to render", () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const { container } = render(<GitHubMarkdown content={"<div>".repeat(13_000) + "deep"} />);
-    expect(container.textContent).toContain("<div>deep");
-    vi.mocked(console.error).mockRestore();
+  it("keeps everything in an HTML pre, with images as links", () => {
+    const { container } = render(
+      <GitHubMarkdown
+        content={'<pre>Run <code>npm ci</code> then <code>npm test</code> <img alt="shot" src="https://example.com/s.png"></pre>'}
+      />,
+    );
+    expect(container.querySelector("pre")?.textContent).toBe("Run npm ci then npm test shot");
+    expect(container.querySelector("pre a")?.getAttribute("href")).toBe("https://example.com/s.png");
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("turns font ligatures off, so >= is not drawn as one symbol", () => {
+    render(<GitHubMarkdown content="Needs `zlib>=1.4`." />);
+    expect(screen.getByText("zlib>=1.4").closest('[class*="font-variant-ligatures:none"]')).not.toBeNull();
+  });
+
+  it.each([
+    ["300 open divs", "<div>".repeat(300)],
+    ["13,000 open divs", "<div>".repeat(13_000)],
+    ["1,500 quote markers", "> ".repeat(1_500)],
+    ["32,000 quote markers", ">".repeat(32_000)],
+    ["1,500 list markers", "- ".repeat(1_500)],
+    ["a table padded to 160,000 cells", `${"|a".repeat(400)}\n${"|-".repeat(400)}\n${"|x\n".repeat(400)}\n`],
+  ])("shows the source for %s", (_name, markup) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { container } = render(<GitHubMarkdown content={`${markup}deep`} />);
+    expect(container.textContent).toBe(`${markup}deep`);
+    logged.mockRestore();
+  });
+
+  it("renders ordinary nesting", () => {
+    const { container } = render(<GitHubMarkdown content={`${"> ".repeat(20)}deep`} />);
+    expect(container.querySelectorAll("blockquote")).toHaveLength(20);
   });
 });
 
@@ -477,5 +514,18 @@ describe("an image inside a link", () => {
     expect(container.querySelectorAll("a")).toHaveLength(1);
     expect(container.querySelector("a")?.getAttribute("href")).toBe("https://ci.example");
     expect(container.textContent).toBe("build");
+  });
+
+  it("keeps one link when a handler opens the pull request", () => {
+    const onOpenPullRequest = vi.fn();
+    const { container } = render(
+      <MarkdownPreview
+        content="[![status](https://ci.example/b.svg)](https://github.com/acme/app/pull/7)"
+        onOpenPullRequest={onOpenPullRequest}
+      />,
+    );
+    expect(container.querySelectorAll("a")).toHaveLength(1);
+    fireEvent.click(container.querySelector("a")!);
+    expect(onOpenPullRequest).toHaveBeenCalledWith({ repo: "acme/app", number: 7 });
   });
 });

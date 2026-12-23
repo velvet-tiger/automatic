@@ -6,10 +6,11 @@ import type {} from "mdast-util-to-hast";
 // block. A 25 KB text with 1,500 open `<b>` tags and 3,000 paragraphs becomes
 // millions of elements and freezes the window. Under an unknown tag name the
 // parser treats them as ordinary elements, so the tree stays the size of the
-// text. `a` keeps its name, because a parser holds only one open at a time.
+// text. An unclosed link then nests later links instead of ending at them, so
+// the renderer must not draw a link inside a link.
 
 const PREFIX = "shielded-";
-const NAMES = ["b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"];
+const NAMES = ["a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"];
 const FORMATTING: ReadonlySet<string> = new Set(NAMES);
 const SHIELDED: ReadonlySet<string> = new Set(NAMES.map((name) => PREFIX + name));
 const RAW_TAG = new RegExp(`<(/?)(${NAMES.join("|")})(?=[\\s/>]|$)`, "gi");
