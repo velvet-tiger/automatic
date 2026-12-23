@@ -116,6 +116,12 @@ impl NamingWatch {
             if matches!(event, SessionEvent::AutoNamed { .. }) {
                 return None;
             }
+            // A session that could not resume is ended with nothing
+            // listening for its name, so a saved exit does not show that
+            // the name was asked for.
+            if matches!(event, SessionEvent::Exited { .. }) {
+                continue;
+            }
             let (next, asked) = advance(phase, event);
             if asked.is_some() {
                 return None;
@@ -125,7 +131,7 @@ impl NamingWatch {
         // A title from a message has its first message saved, so the watch
         // must be collecting it. A session with no title has none yet.
         let carries_on = match phase {
-            Phase::Waiting => true,
+            Phase::Waiting => !titled,
             Phase::Collecting { .. } => titled,
             Phase::Done => false,
         };
@@ -677,6 +683,10 @@ mod tests {
         // Nothing was written before the restart, so the next reply is waited for.
         let silent = [SessionEvent::ResumedAfterRestart { interrupted_turn: true }, reply("Reading CI"), tool()];
         assert_eq!(asked_after(&titled, &saved[..1], &silent), vec![input("fix it", "Reading CI")]);
+        // The restart failed and ended the session, and the user resumed it later.
+        let ended = [saved.clone(), vec![SessionEvent::Exited { code: None, requested: true }]].concat();
+        assert_eq!(asked_after(&titled, &ended, &[tool()]), vec![input("fix it", "Looking at the log")]);
+        assert!(NamingWatch::for_launch(&titled, &[]).is_none(), "its first message is missing");
         let more = [reply(" more"), turn_ended()];
         assert_eq!(asked_after(&titled, &saved, &more), vec![input("fix it", "Looking at the log more")]);
     }
