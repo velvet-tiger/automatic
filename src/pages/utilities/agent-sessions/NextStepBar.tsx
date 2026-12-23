@@ -31,9 +31,11 @@ import { withNote } from "./git/sessionGitLogic";
  * such as one read when the turn ended, so the bar shows at once. `null`
  * while it loads with nothing kept, when it is off, and when the read
  * fails. A failed read is logged rather than shown, because the bar only
- * saves clicks. A read again keeps the last step until the new one arrives.
+ * saves clicks. A read again keeps the last step until the new one arrives,
+ * and keeps the same object when nothing changed, so a timed read does not
+ * render the chat again.
  */
-export function useNextStep(sessionId: string, enabled: boolean, refresh = 0): NextStep | null {
+export function useNextStep(sessionId: string, enabled: boolean, refresh: string | number = 0): NextStep | null {
   const [step, setStep] = useState<NextStep | null>(() => (enabled ? keptNextStep(sessionId) : null));
   useEffect(() => {
     setStep(enabled ? keptNextStep(sessionId) : null);
@@ -46,7 +48,7 @@ export function useNextStep(sessionId: string, enabled: boolean, refresh = 0): N
       .then((reply) => {
         const found = parseNextStep(reply);
         keepNextStep(sessionId, found, read);
-        if (current) setStep(found);
+        if (current) setStep((last) => (JSON.stringify(last) === JSON.stringify(found) ? last : found));
       })
       .catch((e: unknown) => console.warn("[agent-sessions] could not read the next step", e));
     return () => {

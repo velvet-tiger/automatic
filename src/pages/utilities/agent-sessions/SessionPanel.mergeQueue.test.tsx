@@ -7,7 +7,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { listen } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SessionPanel from "./SessionPanel";
-import { EMPTY_SESSION, type SessionSummary, type SessionView } from "../../../lib/agentSessions";
+import { EMPTY_SESSION, gitActedNotice, type SessionSummary, type SessionView } from "../../../lib/agentSessions";
 import { statusReply, trustReply } from "../../workspace/projects/git/fixtures";
 import { MERGE_QUEUE_EVENT } from "./mergeQueue";
 import { forgetNextStep } from "./nextStepCache";
@@ -80,7 +80,7 @@ async function renderSession(
     ...over,
   });
   const noop = () => {};
-  render(
+  const panel = (view: Partial<SessionView> = {}) => (
     <SessionPanel
       session={{ ...session, ...shown.session }}
       openSessions={openSessions}
@@ -88,7 +88,7 @@ async function renderSession(
       projectName="App"
       projectDirectory={DIRECTORY}
       onOpenProject={noop}
-      view={{ ...ended, ...shown.view }}
+      view={{ ...ended, ...shown.view, ...view }}
       loading={false}
       error={null}
       onDismissError={() => {}}
@@ -105,14 +105,17 @@ async function renderSession(
       onRestartTurn={noop}
       onArchive={noop}
       onRename={noop}
-    />,
+    />
   );
+  const { rerender } = render(panel());
+  return { showView: (view: Partial<SessionView>) => rerender(panel(view)) };
 }
 
 async function renderPanel(openSessions: number | undefined, over: Record<string, InvokeRoute> = {}, gitPlugin = true) {
-  await renderSession(openSessions, over, gitPlugin);
+  const shown = await renderSession(openSessions, over, gitPlugin);
   await screen.findByRole("region", { name: "Next step" });
   await waitFor(() => expect(calls("agent_session_next_step").length).toBeGreaterThan(0));
+  return shown;
 }
 
 const calls = (command: string) => invokeMock.mock.calls.filter(([cmd]) => cmd === command).map(([, args]) => args);
@@ -312,5 +315,44 @@ describe("a queued session", () => {
     await queueChanged();
     await screen.findByText("In merge queue · 1st");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("a merge the panel did not start", () => {
+  const merged = { ...unmerged, state: "merged", aheadOfMain: 0 };
+
+  it("shows as merged when the queue finishes before the session is seen in it", async () => {
+    let step: Record<string, unknown> = unmerged;
+    const { showView } = await renderPanel(2, {
+      session_merge_queue_list: [],
+      agent_session_next_step: () => step,
+      session_merge_queue_add: () => {
+        step = merged;
+        return null;
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Add to merge queue" }));
+    await waitFor(() => expect(calls("session_merge_queue_add")).toHaveLength(1));
+    showView({ entries: [...ended.entries, gitActedNotice("merge", "session/s1", "main", "43c2359", null)] });
+    expect(await screen.findByText("Merged into main")).toBeInTheDocument();
+    expect(mergeButton()).toBeNull();
+  });
+
+  it("shows as merged when the window gains focus after a merge elsewhere", async () => {
+    let step: Record<string, unknown> = unmerged;
+    await renderPanel(2, { agent_session_next_step: () => step });
+    await waitFor(() => expect(mergeButton()).toBeInTheDocument());
+    step = merged;
+    fireEvent.focus(window);
+    expect(await screen.findByText("Merged into main")).toBeInTheDocument();
+  });
+
+  it("does not read git on focus while the bar is closed", async () => {
+    await renderPanel(2);
+    fireEvent.click(await screen.findByRole("button", { name: "Hide until the next reply" }));
+    const before = calls("agent_session_next_step").length;
+    fireEvent.focus(window);
+    await act(async () => {});
+    expect(calls("agent_session_next_step")).toHaveLength(before);
   });
 });

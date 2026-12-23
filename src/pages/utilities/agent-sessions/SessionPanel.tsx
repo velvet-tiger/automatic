@@ -97,6 +97,7 @@ import { useMergeQueue } from "./useMergeQueue";
 import { renderPastSessionCodeBlock, renderSessionCodeBlock } from "./git/GitTaskCard";
 import { keepFirstGitTask, liveGitCardReply, withNote } from "./git/sessionGitLogic";
 import { SessionGitProvider } from "./git/SessionGit";
+import { useRefreshTick } from "../../workspace/projects/git/useRefreshTick";
 import { usePlugin } from "../../../plugins/usePlugin";
 import { requestOpenPull } from "../../../plugins/github-prs/openPull";
 import { appendToMessage, quoteText, type ProjectEditorTab } from "../../../lib/contextRail";
@@ -110,6 +111,9 @@ import { ASSISTANT_REPLY_ATTR, SelectionMenu } from "./rail/SelectionMenu";
 import { useDictation } from "../../../lib/dictation";
 import { isAgentPrompt } from "./composerSend";
 import { useOptionalTerminal } from "../../../components/terminal/TerminalContext";
+
+/** How often the Next Step bar reads git again while it shows. */
+const NEXT_STEP_REFRESH_MS = 15_000;
 
 /**
  * One session, laid out like Claude Code: a slim title line, the
@@ -468,7 +472,15 @@ export default function SessionPanel({
   const directGit = usePlugin("git") && hasRail;
   const [gitVersion, setGitVersion] = useState(0);
   const gitChanged = useCallback(() => setGitVersion((v) => v + 1), []);
-  const nextStep = useNextStep(session.id, nextStepWanted, gitVersion);
+  // The chat records each git result, whichever way it ran. The merge queue
+  // can finish before this panel ever sees the session in it.
+  const gitResults = useMemo(
+    () => view.entries.filter((e) => e.kind === "notice" && (e.topic === "git" || e.topic === "gitStopped")).length,
+    [view.entries],
+  );
+  // A merge made in a terminal or another chat records nothing here.
+  const gitTick = useRefreshTick(NEXT_STEP_REFRESH_MS, nextStepWanted && !nextStepHidden);
+  const nextStep = useNextStep(session.id, nextStepWanted, `${gitVersion}:${gitResults}:${gitTick}`);
   const stepActions = nextStep && nextStepWanted && !nextStepHidden ? nextStepActions(nextStep) : null;
   const stepInGitFolder = nextStep !== null && directGitApplies(nextStep, Boolean(session.worktreeBranch));
   // Read whatever the session does and whatever the session count or the Git

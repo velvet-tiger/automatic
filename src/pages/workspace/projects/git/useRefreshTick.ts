@@ -8,12 +8,14 @@ import { useEffect, useState } from "react";
  * stops when the user leaves the area.
  *
  * @param intervalMs time between reads while the page is visible
+ * @param enabled while false, nothing raises the tick and no timer runs
  * @returns the current tick, starting at 0
  */
-export function useRefreshTick(intervalMs: number): number {
+export function useRefreshTick(intervalMs: number, enabled = true): number {
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
+    if (!enabled) return;
     const bump = () => setTick((t) => t + 1);
     let timer: ReturnType<typeof setInterval> | null = null;
     const start = () => {
@@ -39,7 +41,7 @@ export function useRefreshTick(intervalMs: number): number {
       window.removeEventListener("focus", bump);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [intervalMs]);
+  }, [intervalMs, enabled]);
 
   return tick;
 }
