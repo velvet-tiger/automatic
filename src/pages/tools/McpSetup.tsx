@@ -1,5 +1,14 @@
 import { useCallback, useState } from "react";
 import { Check, Copy, Puzzle } from "lucide-react";
+import {
+  UI2_BARE,
+  UI2_BOX,
+  UI2_QUIET,
+  UI2_TITLE_ICON,
+  UI2_TOOL_PAGE,
+  UI2_TOOL_SCROLL,
+  UI2_TOOL_TITLE,
+} from "../../lib/ui2Classes";
 
 // ── Config snippets ───────────────────────────────────────────────────────────
 
@@ -102,18 +111,18 @@ function CopyButton({ text }: { text: string }) {
 
 function ConfigCard({ snippet }: { snippet: ConfigSnippet }) {
   return (
-    <div className="bg-bg-input border border-border-strong/40 rounded-xl overflow-hidden">
-      <div className="flex items-center gap-3 px-4 py-3 border-b border-border-strong/30">
+    <div className={`bg-bg-input border border-border-strong/40 rounded-xl overflow-hidden ${UI2_BOX}`}>
+      <div className="flex items-center gap-3 px-4 py-3 border-b border-border-strong/30 ui2:border-line">
         <div className="flex-1 min-w-0">
           <h3 className="text-[13px] font-semibold text-text-base">{snippet.title}</h3>
           <p className="text-[11px] text-text-muted font-mono truncate">{snippet.file}</p>
         </div>
         <CopyButton text={snippet.code} />
       </div>
-      <pre className="px-4 py-3 bg-bg-sidebar text-[12px] font-mono text-text-base leading-relaxed overflow-x-auto">
+      <pre className="px-4 py-3 bg-bg-sidebar ui2:bg-transparent text-[12px] font-mono text-text-base leading-relaxed overflow-x-auto">
         <code>{snippet.code}</code>
       </pre>
-      <p className="px-4 py-2.5 text-[11px] text-text-muted border-t border-border-strong/30">
+      <p className="px-4 py-2.5 text-[11px] text-text-muted border-t border-border-strong/30 ui2:border-line">
         {snippet.note}
       </p>
     </div>
@@ -124,16 +133,16 @@ function ConfigCard({ snippet }: { snippet: ConfigSnippet }) {
 
 export default function McpSetup() {
   return (
-    <div className="flex-1 h-full overflow-y-auto p-8 custom-scrollbar bg-bg-base">
-      <div className="max-w-3xl mx-auto space-y-8">
+    <div className={`flex-1 h-full overflow-y-auto p-8 custom-scrollbar bg-bg-base ${UI2_TOOL_SCROLL}`}>
+      <div className={`max-w-3xl mx-auto space-y-8 ${UI2_TOOL_PAGE} ui2:space-y-6`}>
         {/* Header */}
         <div className="flex items-start gap-4">
-          <div className="p-3 rounded-xl bg-icon-mcp/10 border border-icon-mcp/20 shrink-0">
+          <div className={`p-3 rounded-xl bg-icon-mcp/10 border border-icon-mcp/20 shrink-0 ${UI2_TITLE_ICON}`}>
             <Puzzle size={20} className="text-icon-mcp" />
           </div>
           <div>
-            <h1 className="text-2xl font-semibold text-text-base mb-2">MCP Setup</h1>
-            <p className="text-text-muted text-[13px] leading-relaxed max-w-2xl">
+            <h1 className={`text-2xl font-semibold text-text-base mb-2 ${UI2_TOOL_TITLE}`}>MCP Setup</h1>
+            <p className={`text-text-muted text-[13px] leading-relaxed max-w-2xl ${UI2_QUIET}`}>
               Add Automatic's MCP server to any MCP-compatible tool. Projects registered
               in Automatic get this configured on every sync. Use these snippets for tools
               Automatic does not manage.
@@ -142,7 +151,7 @@ export default function McpSetup() {
         </div>
 
         {/* How it runs */}
-        <div className="bg-bg-input border border-border-strong/40 rounded-xl p-4">
+        <div className={`bg-bg-input border border-border-strong/40 rounded-xl p-4 ${UI2_BARE}`}>
           <h2 className="text-[13px] font-semibold text-text-base mb-2">The command</h2>
           <p className="text-[12px] text-text-muted leading-relaxed mb-3">
             The server runs over stdio from the same binary as the app. The{" "}
@@ -151,7 +160,7 @@ export default function McpSetup() {
             Linux. If a tool cannot find <code className="text-text-base">automatic</code>{" "}
             on its PATH, use the full path as the command.
           </p>
-          <pre className="px-3 py-2 rounded-md bg-bg-sidebar text-[12px] font-mono text-text-base overflow-x-auto">
+          <pre className="px-3 py-2 rounded-md bg-bg-sidebar text-[12px] font-mono text-text-base overflow-x-auto ui2:border ui2:border-line ui2:bg-transparent">
             <code>automatic mcp-serve</code>
           </pre>
         </div>

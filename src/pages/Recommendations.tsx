@@ -5,6 +5,15 @@ import { ProjectNameLabel } from "../components/ProjectNameLabel";
 import type { ProjectSummary } from "./workspace/projects/types";
 import { SELECTED_PROJECT_STORAGE_KEY } from "../lib/projectStorageMigration";
 import { AlertCircle, ArrowRight, ChevronDown, ChevronRight, Code, FileText, FolderOpen, Layers, Lightbulb, RefreshCw, Server, Sparkles, X } from "lucide-react";
+import {
+  UI2_BOX,
+  UI2_BUTTON,
+  UI2_PAGE_TITLE,
+  UI2_PLAIN_PILL,
+  UI2_TEXT_ACTION,
+  UI2_TOOLBAR,
+  UI2_TOOL_PAGE_PADDED,
+} from "../lib/ui2Classes";
 
 interface RecRowProps {
   icon: React.ReactNode;
@@ -21,7 +30,7 @@ interface RecRowProps {
 function RecRow({ icon, title, badge, body, linkLabel, onLinkClick, secondaryLinkLabel, onSecondaryLinkClick, onDismiss }: RecRowProps) {
   const [expanded, setExpanded] = useState(false);
   return (
-    <div className="group/row hover:bg-surface-hover transition-colors">
+    <div className="group/row hover:bg-surface-hover transition-colors ui2:hover:bg-hovered">
       <div className="flex items-center gap-2 px-3 py-2">
         <button
           onClick={() => setExpanded((v) => !v)}
@@ -36,7 +45,7 @@ function RecRow({ icon, title, badge, body, linkLabel, onLinkClick, secondaryLin
         </button>
         <button
           onClick={onLinkClick}
-          className="flex-shrink-0 text-[11px] text-brand hover:text-brand-hover transition-colors font-medium flex items-center gap-1"
+          className={`flex-shrink-0 text-[11px] text-brand hover:text-brand-hover transition-colors font-medium flex items-center gap-1 ${UI2_TEXT_ACTION}`}
         >
           {linkLabel}
         </button>
@@ -200,20 +209,20 @@ export default function Recommendations({
   return (
     <div className="flex-1 h-full overflow-y-auto custom-scrollbar bg-bg-base">
       {/* Top bar */}
-      <div className="h-11 px-6 border-b border-border-strong/40 flex items-center justify-between bg-bg-base/50 flex-shrink-0">
-        <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+      <div className={`h-11 px-6 border-b border-border-strong/40 flex items-center justify-between bg-bg-base/50 flex-shrink-0 ${UI2_TOOLBAR} ${UI2_TOOL_PAGE_PADDED} ui2:h-auto ui2:pt-7`}>
+        <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_PAGE_TITLE}`}>
           Recommendations
         </span>
         <div className="flex items-center gap-2">
           {totalCount > 0 && (
-            <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-full bg-warning/15 text-warning border border-warning/20 leading-none">
+            <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded-full bg-warning/15 text-warning border border-warning/20 leading-none ${UI2_PLAIN_PILL}`}>
               {totalCount}
             </span>
           )}
           <button
             onClick={load}
             disabled={loading}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium text-text-muted hover:text-text-base border border-border-strong/50 rounded-md disabled:opacity-40 transition-colors"
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium text-text-muted hover:text-text-base border border-border-strong/50 rounded-md disabled:opacity-40 transition-colors ${UI2_BUTTON}`}
           >
             <RefreshCw size={11} className={loading ? "animate-spin" : ""} />
             Refresh
@@ -221,7 +230,7 @@ export default function Recommendations({
         </div>
       </div>
 
-      <div className="p-6">
+      <div className={`p-6 ${UI2_TOOL_PAGE_PADDED} ui2:pt-5`}>
         {loading ? (
           <div className="flex items-center justify-center py-24 text-text-muted">
             <RefreshCw size={16} className="animate-spin mr-2" />
@@ -229,7 +238,7 @@ export default function Recommendations({
           </div>
         ) : allProjects.size === 0 ? (
           <div className="flex flex-col items-center justify-center py-24 text-center">
-            <div className="w-16 h-16 rounded-2xl border border-dashed border-border-strong flex items-center justify-center mb-5">
+            <div className="w-16 h-16 rounded-2xl border border-dashed border-border-strong flex items-center justify-center mb-5 ui2:border-line">
               <Lightbulb size={24} className="text-text-muted" />
             </div>
             <h2 className="text-[16px] font-semibold text-text-base mb-2">No recommendations at this time</h2>
@@ -238,7 +247,7 @@ export default function Recommendations({
             </p>
           </div>
         ) : (
-          <div className="space-y-6 max-w-2xl">
+          <div className="space-y-6 max-w-2xl ui2:max-w-none">
             {[...allProjects].map((projectKey) => {
               const normalKindGroups = groupedNormal.get(projectKey) ?? new Map<string, Recommendation[]>();
               const aiRollup = aiRollupByProject.get(projectKey);
@@ -251,21 +260,21 @@ export default function Recommendations({
                     onClick={() => handleProjectClick(projectKey)}
                     className="flex items-center gap-2 mb-3 group"
                   >
-                    <FolderOpen size={13} className="text-text-muted group-hover:text-brand transition-colors" />
+                    <FolderOpen size={13} className="text-text-muted group-hover:text-brand transition-colors ui2:group-hover:text-text-base" />
                     <ProjectNameLabel
                       label={projectLabel}
-                      className="text-[13px] font-semibold text-text-base group-hover:text-brand transition-colors"
+                      className="text-[13px] font-semibold text-text-base group-hover:text-brand transition-colors ui2:group-hover:text-text-base"
                     />
                     <ArrowRight size={11} className="text-text-muted opacity-0 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all" />
                   </button>
 
-                  <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden divide-y divide-border-strong/20">
+                  <div className={`bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden divide-y divide-border-strong/20 ${UI2_BOX} ui2:divide-line`}>
                     {/* AI skills rollup */}
                     {aiRollup && aiRollup.skillCount > 0 && (
                       <RecRow
-                        icon={<Sparkles size={13} className="text-brand" />}
+                        icon={<Sparkles size={13} className="text-brand ui2:text-text-subtle" />}
                         title={`${aiRollup.skillCount} skill${aiRollup.skillCount !== 1 ? "s" : ""} recommended`}
-                        badge={<span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-brand/10 text-brand border border-brand/20 leading-none flex items-center gap-1"><Sparkles size={8} /> AI</span>}
+                        badge={<span className={`text-[10px] font-medium px-1.5 py-0.5 rounded bg-brand/10 text-brand border border-brand/20 leading-none flex items-center gap-1 ${UI2_PLAIN_PILL}`}><Sparkles size={8} /> AI</span>}
                         body={`The AI has identified ${aiRollup.skillCount} skill${aiRollup.skillCount !== 1 ? "s" : ""} that may benefit this project. Open the project and go to the Skills tab to review and add them.`}
                         linkLabel={<><Code size={10} /> Open project → Skills tab</>}
                         onLinkClick={() => handleProjectClick(projectKey, "skills")}
@@ -275,9 +284,9 @@ export default function Recommendations({
                     {/* AI MCP rollup */}
                     {aiRollup && aiRollup.mcpCount > 0 && (
                       <RecRow
-                        icon={<Sparkles size={13} className="text-brand" />}
+                        icon={<Sparkles size={13} className="text-brand ui2:text-text-subtle" />}
                         title={`${aiRollup.mcpCount} MCP server${aiRollup.mcpCount !== 1 ? "s" : ""} recommended`}
-                        badge={<span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-brand/10 text-brand border border-brand/20 leading-none flex items-center gap-1"><Sparkles size={8} /> AI</span>}
+                        badge={<span className={`text-[10px] font-medium px-1.5 py-0.5 rounded bg-brand/10 text-brand border border-brand/20 leading-none flex items-center gap-1 ${UI2_PLAIN_PILL}`}><Sparkles size={8} /> AI</span>}
                         body={`The AI has identified ${aiRollup.mcpCount} MCP server${aiRollup.mcpCount !== 1 ? "s" : ""} that may benefit this project. Open the project and go to the MCP Servers tab to review and add them.`}
                         linkLabel={<><Server size={10} /> Open project → MCP Servers tab</>}
                         onLinkClick={() => handleProjectClick(projectKey, "mcp_servers")}
@@ -293,7 +302,7 @@ export default function Recommendations({
                           icon={kindIcon(kind)}
                           title={kindLabel(kind, recs.length)}
                           badge={hasHighPriority ? (
-                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/20 leading-none shrink-0">Important</span>
+                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/20 leading-none shrink-0 ui2:text-warning-text">Important</span>
                           ) : undefined}
                           body={recs.map((r) => r.title).join(", ")}
                           linkLabel={<>Open project <ArrowRight size={10} /></>}

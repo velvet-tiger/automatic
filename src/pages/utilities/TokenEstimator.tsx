@@ -1,7 +1,21 @@
 import { useState, useCallback } from "react";
+import { useUi2 } from "../../lib/ui2";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FileText, Hash, DollarSign, AlertCircle, FolderOpen, X, Info } from "lucide-react";
+import {
+  UI2_BARE,
+  UI2_BOX,
+  UI2_FIELD,
+  UI2_HEADING,
+  UI2_LIST_ROW,
+  UI2_PLAIN_PILL,
+  UI2_PRIMARY_BUTTON,
+  UI2_ROW_BUTTON,
+  UI2_TOOL_PAGE,
+  UI2_TOOL_SCROLL,
+  UI2_TOOL_TITLE,
+} from "../../lib/ui2Classes";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -49,16 +63,16 @@ function EstimateRow({ estimate }: { estimate: TokenEstimate }) {
   const bg = PROVIDER_BG[estimate.provider] ?? "bg-bg-sidebar border-border-strong/20";
 
   return (
-    <div className={`rounded-md border px-4 py-3 ${bg}`}>
+    <div className={`rounded-md border px-4 py-3 ${bg} ${UI2_LIST_ROW}`}>
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <span className={`text-[11px] font-semibold uppercase tracking-wider ${color}`}>
+            <span className={`text-[11px] font-semibold uppercase tracking-wider ${color} ui2:hidden`}>
               {estimate.provider}
             </span>
             {estimate.method === "approximate" && (
               <span
-                className="text-[10px] text-text-muted bg-bg-sidebar border border-border-strong/30 rounded px-1.5 py-0.5"
+                className={`text-[10px] text-text-muted bg-bg-sidebar border border-border-strong/30 rounded px-1.5 py-0.5 ${UI2_PLAIN_PILL}`}
                 title="Token count is an approximation based on character ratios. No public tokeniser is available for this provider."
               >
                 ~approx
@@ -106,6 +120,7 @@ function EstimateRow({ estimate }: { estimate: TokenEstimate }) {
 // ── Main Component ────────────────────────────────────────────────────────────
 
 export default function TokenEstimator() {
+  const ui2 = useUi2();
   const [text, setText] = useState("");
   const [filePath, setFilePath] = useState<string | null>(null);
   const [estimates, setEstimates] = useState<TokenEstimate[] | null>(null);
@@ -171,10 +186,19 @@ export default function TokenEstimator() {
   return (
     <div className="flex flex-col h-full overflow-hidden">
       {/* Content */}
-      <div className="flex-1 overflow-y-auto p-6 space-y-5 custom-scrollbar">
+      <div className={`flex-1 overflow-y-auto p-6 custom-scrollbar ${UI2_TOOL_SCROLL}`}>
+      <div className={`contents space-y-5 ui2:block ${UI2_TOOL_PAGE}`}>
+        {ui2 && (
+          <div>
+            <h1 className={`font-semibold text-text-base ${UI2_TOOL_TITLE}`}>Token Estimator</h1>
+            <p className="text-[13px] leading-relaxed text-text-subtle">
+              Count the tokens in a text or a file, and what each model charges to read it.
+            </p>
+          </div>
+        )}
 
         {/* Info banner */}
-        <div className="flex items-start gap-3 px-4 py-3 rounded-md bg-bg-sidebar border border-border-strong/30 text-[12px] text-text-muted">
+        <div className={`flex items-start gap-3 px-4 py-3 rounded-md bg-bg-sidebar border border-border-strong/30 text-[12px] text-text-muted ${UI2_BARE}`}>
           <Info size={14} className="shrink-0 mt-0.5 text-text-muted" />
           <span>
             OpenAI models use <strong className="text-text-base">exact</strong> BPE counting via tiktoken.
@@ -196,7 +220,7 @@ export default function TokenEstimator() {
               {/* File picker */}
               <button
                 onClick={handleOpenFile}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium text-text-muted bg-bg-sidebar border border-border-strong/30 hover:border-border-strong/60 hover:text-text-base transition-colors"
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium text-text-muted bg-bg-sidebar border border-border-strong/30 hover:border-border-strong/60 hover:text-text-base transition-colors ${UI2_ROW_BUTTON}`}
               >
                 <FolderOpen size={12} />
                 Open file
@@ -206,7 +230,7 @@ export default function TokenEstimator() {
 
           {/* File pill */}
           {filePath && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/30">
+            <div className={`flex items-center gap-2 px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/30 ${UI2_BOX}`}>
               <FileText size={13} className="text-text-muted shrink-0" />
               <span className="text-[12px] text-text-base flex-1 truncate font-mono">{filePath}</span>
               <button
@@ -222,7 +246,7 @@ export default function TokenEstimator() {
           {/* Textarea */}
           {!filePath && (
             <textarea
-              className="w-full h-48 px-4 py-3 rounded-md bg-bg-input border border-border-strong/40 text-[13px] text-text-base placeholder:text-text-muted focus:outline-none focus:border-brand/50 resize-none font-mono custom-scrollbar"
+              className={`w-full h-48 px-4 py-3 rounded-md bg-bg-input border border-border-strong/40 text-[13px] text-text-base placeholder:text-text-muted focus:outline-none focus:border-brand/50 resize-none font-mono custom-scrollbar ${UI2_FIELD}`}
               placeholder="Paste text here to estimate token counts…"
               value={text}
               onChange={handleTextChange}
@@ -235,7 +259,7 @@ export default function TokenEstimator() {
         <button
           onClick={handleEstimate}
           disabled={!canEstimate}
-          className="flex items-center gap-2 px-4 py-2 rounded-md text-[13px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          className={`flex items-center gap-2 px-4 py-2 rounded-md text-[13px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${UI2_PRIMARY_BUTTON}`}
         >
           <Hash size={14} />
           {loading ? "Estimating…" : "Estimate tokens"}
@@ -243,7 +267,7 @@ export default function TokenEstimator() {
 
         {/* Error */}
         {error && (
-          <div className="flex items-start gap-2 px-4 py-3 rounded-md bg-red-500/10 border border-red-500/20 text-[12px] text-red-400">
+          <div className="flex items-start gap-2 px-4 py-3 rounded-md bg-red-500/10 border border-red-500/20 text-[12px] text-red-400 ui2:text-danger-text">
             <AlertCircle size={14} className="shrink-0 mt-0.5" />
             {error}
           </div>
@@ -262,8 +286,8 @@ export default function TokenEstimator() {
               const group = estimates.filter((e) => e.provider === provider);
               if (group.length === 0) return null;
               return (
-                <div key={provider} className="space-y-2">
-                  <div className={`text-[11px] font-semibold tracking-wider uppercase ${PROVIDER_COLORS[provider] ?? "text-text-muted"}`}>
+                <div key={provider} className="space-y-2 ui2:space-y-0">
+                  <div className={`text-[11px] font-semibold tracking-wider uppercase ${UI2_HEADING} ${PROVIDER_COLORS[provider] ?? "text-text-muted"}`}>
                     {provider}
                   </div>
                   {group.map((estimate) => (
@@ -285,6 +309,7 @@ export default function TokenEstimator() {
             No content to estimate — the input was empty.
           </div>
         )}
+      </div>
       </div>
     </div>
   );

@@ -80,3 +80,12 @@ export const UI2_PANEL_FIELD = "ui2-panel:rounded-lg ui2-panel:border-line ui2-p
 export const UI2_PANEL_TEXT_ACTION = "ui2-panel:text-text-muted ui2-panel:hover:text-text-base";
 export const UI2_PANEL_COUNT =
   "ui2-panel:border-transparent ui2-panel:bg-transparent ui2-panel:px-0 ui2-panel:text-[11px] ui2-panel:text-text-subtle";
+
+/** A tool page: its width, its margins, and the title block at its top. */
+export const UI2_TOOL_PAGE = "ui2:mx-auto ui2:w-full ui2:max-w-[800px]";
+/** The same column for a page whose sections carry their own 20px side padding. */
+export const UI2_TOOL_PAGE_PADDED = "ui2:mx-auto ui2:w-full ui2:max-w-[840px] ui2:px-5";
+export const UI2_TOOL_SCROLL = "ui2:px-5 ui2:py-7";
+export const UI2_TOOL_TITLE = "ui2:mb-1 ui2:text-[19px] ui2:tracking-tight";
+/** The coloured tile beside a page title. UI 2.0 leaves it out. */
+export const UI2_TITLE_ICON = "ui2:hidden";
