@@ -22,10 +22,9 @@ import SessionDot from "./SessionDot";
  * - Paused: a Paused dot. "Pausing" shows until the turn ends. After that
  *   the word is for screen readers only, as for On hold.
  * - Needs you: an amber dot and "Question" or "Approval needed".
- * - Working: a pulsing blue dot.
- * - Waiting: a green dot and when the last turn ended. With a background
- *   task still running, "Waiting on background task" first, since the agent
- *   goes on by itself when the task ends.
+ * - Working: a pulsing blue dot. Between turns with a background task still
+ *   running, also "Waiting on background task" and when the last turn ended.
+ * - Waiting: a green dot and when the last turn ended.
  * - Not running: when it was last used.
  *
  * UI 2.0 puts the time at the right edge, and joins `children` to the words

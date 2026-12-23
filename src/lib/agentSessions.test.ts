@@ -1061,6 +1061,18 @@ describe("session groups", () => {
     expect(sessionState(session("idle", true, "waiting"))).toBe("waiting");
   });
 
+  it("counts a session with background tasks open as working, unless it needs the user or is set aside", () => {
+    const background = { ...session("build", true, "waiting"), backgroundTasks: 1 };
+    expect(sessionState(background)).toBe("working");
+    expect(sessionDotState(background)).toBe("working");
+    expect(groupSessions([background]).working).toEqual([background]);
+    expect(countSessions([background])).toEqual({ needsYou: 0, working: 1, waiting: 0, total: 1 });
+    expect(sessionState({ ...background, activity: "question" })).toBe("needsYou");
+    expect(sessionDotState({ ...background, paused: true })).toBe("paused");
+    expect(sessionDotState({ ...background, onHold: true })).toBe("onHold");
+    expect(sessionState({ ...background, running: false, activity: null })).toBeNull();
+  });
+
   it("gives the dot the session's state, or On hold when the user held it", () => {
     expect(sessionDotState(session("busy", true, "working"))).toBe("working");
     expect(sessionDotState(session("ask", true, "question"))).toBe("needsYou");
@@ -1762,7 +1774,7 @@ describe("countSessions", () => {
   const live = (id: string, activity: SessionSummary["activity"], over: Partial<SessionSummary> = {}) =>
     session(id, { running: true, activity, activitySince: "2026-12-07T00:00:00Z", ...over });
 
-  it("says what a Waiting session waits on while its background tasks run", () => {
+  it("says what a session between turns waits on while its background tasks run", () => {
     expect(backgroundTasksLabel(live("one", "waiting", { backgroundTasks: 1 }))).toBe("Waiting on background task");
     expect(backgroundTasksLabel(live("two", "waiting", { backgroundTasks: 2 }))).toBe("Waiting on 2 background tasks");
     expect(backgroundTasksLabel(live("none", "waiting"))).toBeNull();
