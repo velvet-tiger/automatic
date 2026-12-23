@@ -434,6 +434,9 @@ export default function NewOrchestrator({
                     onChange={(e) => setTargetsText(e.target.value)}
                     onBlur={() => setTargetsText(parseTargets(targetsText).join(", "))}
                     placeholder="main"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     className="w-48 px-2 py-1 rounded-md bg-bg-input border border-border-strong/40 text-text-base"
                   />
                 </label>

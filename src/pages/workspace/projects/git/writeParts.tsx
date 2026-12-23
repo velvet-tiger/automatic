@@ -129,6 +129,9 @@ export function NameForm({
         onKeyDown={(e) => e.key === "Escape" && onCancel()}
         placeholder={placeholder}
         aria-label={`${label}: name`}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
         className="w-full h-7 px-2 rounded-md border border-border-strong/50 bg-bg-input font-mono text-[12px] text-text-base focus:outline-none focus:border-brand/60"
       />
       {name.trim() !== "" && problem !== null && <p className="text-[11px] text-warning">{problem}</p>}

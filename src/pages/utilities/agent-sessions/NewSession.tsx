@@ -832,6 +832,8 @@ export default function NewSession({
                       value={branch}
                       onChange={(e) => chooseBranch(e.target.value)}
                       disabled={locked}
+                      autoCapitalize="none"
+                      autoCorrect="off"
                       spellCheck={false}
                       aria-label="New branch"
                       size={Math.max(branch.length, 12)}
