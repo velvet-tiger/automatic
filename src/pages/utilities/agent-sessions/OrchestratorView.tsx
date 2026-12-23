@@ -80,11 +80,12 @@ export default function OrchestratorView({
   const { orchestrators, orchestratorsLoaded, refreshOrchestrators, showNew, projectName, open } = useAgentSessions();
   const orchestrator = orchestrators.find((o) => o.id === id) ?? null;
   const [ledger, setLedger] = useState<Ledger | null>(null);
-  // The Work list, from live worker state. Read with the ledger.
-  const [work, setWork] = useState<WorkRow[]>([]);
+  // The Work list, from live worker state. Read with the ledger. Null until
+  // a read succeeds.
+  const [work, setWork] = useState<WorkRow[] | null>(null);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
-  // A failed timed read of the Work list, shown in the Work tab until a
-  // read succeeds.
+  // A failed read of the Work list, shown in the Work tab until a read
+  // succeeds.
   const [workError, setWorkError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -134,22 +135,24 @@ export default function OrchestratorView({
         const [ledgerRead, workRead] = await Promise.allSettled([loadLedger(id), loadWork(id)]);
         if (ledgerRead.status === "rejected") {
           setLedgerError(`Could not read the ledger: ${plainText(String(ledgerRead.reason))}`);
-          return;
+        } else {
+          setLedger(ledgerRead.value);
+          setLedgerError(null);
         }
         if (workRead.status === "rejected") {
-          setLedgerError(`Could not read the ledger: ${plainText(String(workRead.reason))}`);
-          return;
+          setWorkError(`Could not read the work list: ${plainText(String(workRead.reason))}`);
+        } else {
+          setWork(workRead.value);
+          setWorkError(null);
         }
-        setLedger(ledgerRead.value);
-        setWork(workRead.value);
-        setLedgerError(null);
       }),
     [id],
   );
 
   useEffect(() => {
     setLedger(null);
-    setWork([]);
+    setLedgerError(null);
+    setWork(null);
     setWorkError(null);
     setSentAnswers({});
     setEditing(false);
@@ -302,9 +305,11 @@ export default function OrchestratorView({
   const active = untrusted.filter((p) => !p.ignored);
   const ignoredCount = untrusted.length - active.length;
 
+  // The items come from the summary, as the tab's count does, so a slow or
+  // failed ledger read cannot hide what the count promises.
   const waiting = (
     <WaitingOnYou
-      approvals={ledger?.approvals ?? []}
+      approvals={orchestrator.approvals}
       paused={orchestrator.paused}
       sent={sentAnswers}
       onChoose={async (approval, option) => {
@@ -429,6 +434,11 @@ export default function OrchestratorView({
         )
       )}
       <OrchestratorTabs tab={tab} onChange={setTab} ledger={ledger} work={work} needsYou={orchestrator.needsYou} />
+      {tab === "conversation" && ledgerError && (
+        <p role="alert" className="px-5 py-2 text-[12px] text-danger break-words border-b border-border-strong/40 ui2:border-line">
+          {ledgerError}
+        </p>
+      )}
       {/* Kept mounted on the other tabs, so the chat keeps its draft and scroll. */}
       <div
         role="tabpanel"
@@ -447,7 +457,7 @@ export default function OrchestratorView({
         ) : (
           <IdleRun
             paused={orchestrator.paused}
-            openSessions={work.length}
+            openSessions={work?.length ?? 0}
             aboveComposer={waiting}
             onSend={(text) => sendOrchestratorMessage(id, text)}
           />
@@ -469,7 +479,9 @@ export default function OrchestratorView({
                   {workError}
                 </p>
               )}
-              <OrchestratorWork work={work} projectName={projectName} onOpenSession={(sessionId) => void open(sessionId)} />
+              {work && (
+                <OrchestratorWork work={work} projectName={projectName} onOpenSession={(sessionId) => void open(sessionId)} />
+              )}
             </div>
           ) : tab === "notes" ? (
             <OrchestratorNotes id={id} notes={ledger.notes} />
@@ -505,14 +517,14 @@ export function OrchestratorTabs({
   onChange: (tab: OrchestratorTab) => void;
   /** Null while it loads: the ledger tabs show no counts. */
   ledger: Ledger | null;
-  /** The Work list, read with the ledger. */
-  work: WorkRow[];
+  /** The Work list, read with the ledger. Null until a read succeeds: Work shows no count. */
+  work: WorkRow[] | null;
   /** The orchestrator's `needsYou`: items waiting on the user, plus one while its run asks. */
   needsYou: number;
 }) {
   const counts: Record<OrchestratorTab, number | null> = {
     conversation: needsYou,
-    work: ledger && work.filter((w) => isLiveStatus(w.status)).length,
+    work: ledger && work && work.filter((w) => isLiveStatus(w.status)).length,
     notes: ledger && Object.keys(ledger.notes).length,
     activity: ledger && ledger.decisions.filter((d) => activityKind(d) !== "routine").length,
   };
