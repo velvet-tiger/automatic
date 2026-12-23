@@ -27,15 +27,15 @@ const DEEP_INDENT = new RegExp(`^(?: {2}|\\t){${MAX_DEPTH}}`, "m");
 const EMPHASIS_RUN = new RegExp(`\\*{${MAX_DEPTH}}|_{${MAX_DEPTH}}`);
 
 /**
- * The most emphasis markers in one paragraph. The parser compares each closing
+ * The most emphasis and strikethrough characters in one paragraph. The parser compares each closing
  * marker with the earlier ones, so its time grows with the square of the count.
  */
 const MAX_EMPHASIS = 2_000;
 
-/** One emphasis marker. An underscore inside a word, as in `snake_case`, is not one. */
-const EMPHASIS = /\*+|(?<![\p{L}\p{N}_])_+|_+(?![\p{L}\p{N}_])/gu;
+/** One emphasis or strikethrough character. An underscore inside a word, as in `snake_case`, is not one. */
+const EMPHASIS = /[*~]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu;
 
-/** Whether one paragraph has more than `MAX_EMPHASIS` emphasis markers. */
+/** Whether one paragraph has more than `MAX_EMPHASIS` emphasis characters. */
 function hasCrowdedParagraph(markdown: string): boolean {
   return markdown.split(/\n[ \t\r]*\n/).some((paragraph) => (paragraph.match(EMPHASIS)?.length ?? 0) > MAX_EMPHASIS);
 }
