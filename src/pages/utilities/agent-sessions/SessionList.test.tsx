@@ -114,6 +114,13 @@ describe("SessionList saved sessions", () => {
     await waitFor(() => expect(argsTo("agent_session_set_archived")).toEqual([{ sessionId: FIX, archived: true, from: "sessionList" }]));
   });
 
+  it("asks before archiving a session with a background task open", async () => {
+    renderList([session({ running: true, activity: "waiting", backgroundTasks: 1 })]);
+    fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    expect(screen.getByText("Stops the session first.")).toBeTruthy();
+    expect(argsTo("agent_session_set_archived")).toHaveLength(0);
+  });
+
   it("says the worktree may go too when archiving a running session that has one", async () => {
     renderList([session({ running: true, activity: "working", worktreeBranch: "session/x", workState: "merged" })]);
     fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
@@ -636,12 +643,13 @@ describe("SessionList holds", () => {
     expect(screen.getByText("On hold")).toBeTruthy();
   });
 
-  it("says a Waiting session waits on its background task, and keeps it in Waiting", async () => {
+  it("lists a session waiting on its background task under Working, and says what it waits on", async () => {
     renderList([
       session({ running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z", backgroundTasks: 1 }),
     ]);
     await screen.findByText("Fix the build");
-    expect(screen.getByText("Waiting")).toBeTruthy();
+    expect(screen.getByText("Working")).toBeTruthy();
+    expect(screen.queryByText("Waiting")).toBeNull();
     expect(screen.getByText("Waiting on background task ·")).toBeTruthy();
   });
 
