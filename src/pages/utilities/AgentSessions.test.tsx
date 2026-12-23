@@ -690,6 +690,24 @@ describe("AgentSessions", () => {
     await waitFor(() => expect(screen.queryByText("Trust this folder?")).toBeNull());
   });
 
+  it("shows the same review when restarting a paused session that ended", async () => {
+    const folder = "/work/app/.automatic/worktrees/session-x";
+    mockInvoke(
+      routes({
+        agent_session_list: [summary({ folder, worktreeBranch: "session/x", paused: true })],
+        agent_session_restart_paused: () => {
+          throw new Error("Automatic made this session's worktree again on branch fix/pr-7. Review and trust the folder");
+        },
+        agent_session_worktree_trust: () => ({ folder, trusted: false, fingerprint: "wt-fp", settings: [] }),
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Restart" }));
+    expect(await screen.findByText("Trust this folder?")).toBeTruthy();
+    expect(screen.getByText(/on branch fix\/pr-7/)).toBeTruthy();
+  });
+
   it("checks the agent CLIs only once a Sessions area opens", async () => {
     mockInvoke(routes());
     const { rerender } = render(page(false));

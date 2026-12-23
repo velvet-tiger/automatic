@@ -129,6 +129,17 @@ export default function AgentSessions({
     return trust.trusted ? null : { sessionId: session.id, trust };
   };
 
+  /** Show the trust review of `session`'s worktree after a start that failed, when it needs one. */
+  const showReview = async (session: SessionSummary) => {
+    try {
+      setReview(await reviewFor(session));
+    } catch (e: unknown) {
+      // The start's own error is on the page already. A folder that is no
+      // worktree has nothing to review.
+      console.warn("[agent-sessions] could not read the worktree's trust", e);
+    }
+  };
+
   const resume = async (session: SessionSummary) => {
     setSessionError(null);
     setReview(null);
@@ -137,13 +148,7 @@ export default function AgentSessions({
       await refreshSessions();
     } catch (e: unknown) {
       setSessionError(String(e));
-      try {
-        setReview(await reviewFor(session));
-      } catch (trustError: unknown) {
-        // The resume error is on the page already. A folder that is no
-        // worktree has nothing to review.
-        console.warn("[agent-sessions] could not read the worktree's trust", trustError);
-      }
+      await showReview(session);
     }
   };
 
@@ -232,7 +237,11 @@ export default function AgentSessions({
           if ((await restartTurn(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
         })
       }
-      onSetPaused={!canPauseHere ? undefined : (paused) => setPaused(openSession.id, paused)}
+      onSetPaused={!canPauseHere ? undefined : async (paused) => {
+        await setPaused(openSession.id, paused);
+        // Restarting an ended session resumes it, which can need a review.
+        if (!paused && !openSession.running) await showReview(openSession);
+      }}
       onArchive={() => void setArchived(openSession.id, true, "chat")}
       onRename={(title) => void rename(openSession.id, title)}
       onCancel={() => act(() => cancelTurn(openSession.id))}

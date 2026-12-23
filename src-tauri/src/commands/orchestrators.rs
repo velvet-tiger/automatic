@@ -306,7 +306,10 @@ pub(crate) fn worker_worktree(
     let made = crate::sync::check_out_session_worktree(project, repository, branch)?;
     let (folder, start_branch) = (PathBuf::from(&made.folder), made.start_branch.clone());
     let mut undo = WorkerWorktree { folder, start_branch, untracked: None };
-    let configured = crate::sync::copy_session_worktree_config(project, made).and_then(|created| {
+    // Trust is keyed by path. An entry left from an earlier worktree here,
+    // deleted by hand, would trust the new files without a look at them.
+    let forgotten = trust.forget(&undo.folder);
+    let configured = forgotten.and_then(|()| crate::sync::copy_session_worktree_config(project, made)).and_then(|created| {
         undo.untracked = crate::sync::UntrackedFiles::read(&undo.folder)
             .map_err(|e| eprintln!("[automatic] a failed start may keep the worktree {}: {}", undo.folder.display(), e))
             .ok();
@@ -1625,6 +1628,10 @@ mod tests {
         // It is removed again with its branch, however often it is tried.
         let first = folder.join(crate::core::SESSION_WORKTREE_DIR).join("crm/session-a");
         for _ in 0..2 {
+            // Left by an earlier worktree at this path, deleted by hand.
+            std::fs::create_dir_all(&first).unwrap();
+            trust.trust(&first, &trust.folder_trust(&first).unwrap().fingerprint).unwrap();
+            std::fs::remove_dir(&first).unwrap();
             let err = worker_worktree(&project, &folder, Some("crm"), &trust, "session/a").unwrap_err();
             assert!(err.contains("has agent settings the project folder does not"), "{}", err);
             assert!(err.contains("New session"), "{}", err);

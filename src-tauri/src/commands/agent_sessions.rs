@@ -309,17 +309,33 @@ pub async fn agent_session_create_worktree(
     let folder = project_folder(&project)?;
     let trust = TrustStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
-        let raw = crate::core::read_project(&project)?;
-        let parsed: crate::core::Project =
-            serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
-        let created = crate::sync::create_session_worktree(&parsed, repository.as_deref(), &branch)?;
-        let worktree = PathBuf::from(&created.folder);
-        trust.trust_matching_worktree(&folder, &worktree)?;
-        let trust = trust.folder_trust_for(&worktree, kind)?;
-        Ok(SessionWorktree { created, trust })
+        create_worktree(&project, &folder, &branch, repository.as_deref(), kind, &trust)
     })
     .await
     .map_err(|e| format!("could not create the worktree: {}", e))?
+}
+
+/// The work of `agent_session_create_worktree`, for project `project` whose
+/// folder is `main`. Trust `trust` holds from an earlier worktree at the
+/// same path is dropped before the project's is checked. Blocks.
+fn create_worktree(
+    project: &str,
+    main: &Path,
+    branch: &str,
+    repository: Option<&str>,
+    kind: Option<AgentKind>,
+    trust: &TrustStore,
+) -> Result<SessionWorktree, String> {
+    let raw = crate::core::read_project(project)?;
+    let parsed: crate::core::Project =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
+    let made = crate::sync::check_out_session_worktree(&parsed, repository, branch)?;
+    trust.forget(Path::new(&made.folder))?;
+    let created = crate::sync::copy_session_worktree_config(&parsed, made)?;
+    let worktree = PathBuf::from(&created.folder);
+    trust.trust_matching_worktree(main, &worktree)?;
+    let trust = trust.folder_trust_for(&worktree, kind)?;
+    Ok(SessionWorktree { created, trust })
 }
 
 /// Worktrees `agent_session_check_out_worktree` checked out whose config
@@ -368,6 +384,9 @@ fn check_out_worktree(
     let created = crate::sync::check_out_session_worktree(&parsed, repository, branch)?;
     let folder = std::fs::canonicalize(&created.folder)
         .map_err(|e| format!("Cannot resolve the new worktree {}: {}", created.folder, e))?;
+    // Trust is keyed by path. An entry left from an earlier worktree here,
+    // deleted by hand, would trust the new files without a look at them.
+    TrustStore::default_location()?.forget(&folder)?;
     checked_out.lock().unwrap().insert(folder, created.start_branch.clone());
     Ok(created)
 }
@@ -900,6 +919,8 @@ async fn continue_after_hold(app: &AppHandle, sessions: &SessionRegistry, sessio
 ///
 /// When the worktree is there already but not on the branch it was removed
 /// on, the event warns about that: an earlier resume made it and then failed.
+/// When the folder is there but is no worktree any more, the error says to
+/// move or delete it.
 async fn restore_removed_worktree(record: &mut SessionRecord) -> Result<Option<SessionEvent>, String> {
     let mut changed = record.clone();
     let (changed, event) = tauri::async_runtime::spawn_blocking(move || {
@@ -919,6 +940,13 @@ fn restore_removed_worktree_now(record: &mut SessionRecord) -> Result<Option<Ses
     };
     let folder = PathBuf::from(&record.folder);
     if !worktree_gone(&folder) {
+        if crate::sync::lost_git_record(&folder) {
+            return Err(format!(
+                "{} is no longer a git worktree, so this session cannot start in it. Removing it may have stopped part way. \
+                 Move or delete that folder, then resume the session, and Automatic makes the worktree again.",
+                folder.display()
+            ));
+        }
         return other_branch_notice(record, &folder);
     }
     let project_dir = project_folder(&record.project)?;
@@ -973,16 +1001,12 @@ fn review_needed(event: &SessionEvent) -> String {
     text
 }
 
-/// For a session folder that is there: the event that warns when it is a
-/// worktree on another branch than the one it was removed on, which `record`
-/// still holds. Clears that branch from `record` once it was said or is
-/// checked out. A folder that is no worktree is left alone, and so is
-/// the branch, for when the folder goes.
+/// For a session worktree that is there: the event that warns when it is on
+/// another branch than the one it was removed on, which `record` still
+/// holds. Clears that branch from `record` once it was said or is checked
+/// out.
 fn other_branch_notice(record: &mut SessionRecord, folder: &Path) -> Result<Option<SessionEvent>, String> {
     let Some(other) = record.worktree_other_branch.clone() else { return Ok(None) };
-    if crate::sync::main_checkout_of(folder).is_err() {
-        return Ok(None);
-    }
     let on = crate::sync::checked_out_branch(folder)?;
     record.worktree_other_branch = None;
     if on.as_ref() == Some(&other) {
@@ -998,9 +1022,12 @@ fn other_branch_notice(record: &mut SessionRecord, folder: &Path) -> Result<Opti
 }
 
 /// Save `other` as the branch `record`'s worktree is removed on, or clear it
-/// with `None`. Writes nothing when neither `record` nor `other` has one.
+/// with `None`. Clearing writes nothing when no branch is saved. The saved
+/// record decides that, because `record` can be older than the last save.
 fn remember_other_branch(store: &TranscriptStore, record: &SessionRecord, other: Option<&str>) -> Result<(), String> {
-    if other.is_none() && record.worktree_other_branch.is_none() {
+    // A session that failed to start may have no saved record to clear.
+    let saved = || store.load_record(&record.id).ok().and_then(|saved| saved.worktree_other_branch);
+    if other.is_none() && record.worktree_other_branch.is_none() && saved().is_none() {
         return Ok(());
     }
     let other = other.map(str::to_string);
@@ -4213,9 +4240,60 @@ esac
         assert!(!TrustStore::default_location().unwrap().is_trusted(&folder).unwrap(), "the trust of the lost worktree stayed");
         let mut saved = store.load_record(&record.id).unwrap();
         assert_eq!(saved.worktree_other_branch.as_deref(), Some("feature/y"));
+        // The files left there are no worktree, so nothing starts in them.
+        let err = restore_removed_worktree_now(&mut saved).unwrap_err();
+        assert!(err.contains("Move or delete that folder"), "{err}");
+        assert_eq!(saved.worktree_other_branch.as_deref(), Some("feature/y"));
         std::fs::remove_dir_all(&folder).unwrap();
         trust_project_of(&record.project, &folder);
         assert_eq!(restored(&mut saved).0, "feature/y");
+    }
+
+    #[test]
+    fn a_worktree_git_refuses_to_remove_leaves_no_saved_branch() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (folder, record) = archived_worktree_session(&tmp, "archive-locked");
+        let store = TranscriptStore::default_location().unwrap();
+        git(&folder, &["checkout", "-q", "-b", "feature/y"]);
+        git(&folder, &["worktree", "lock", folder.to_str().unwrap()]);
+
+        let cleanup = archive_cleanup(&SessionRegistry::default(), &record.id, true).expect("a report");
+
+        assert_eq!(cleanup.removal.worktree, crate::sync::WorktreeRemoval::Failed);
+        assert!(folder.join("README.md").is_file());
+        assert_eq!(store.load_record(&record.id).unwrap().worktree_other_branch, None, "the worktree's own HEAD has it");
+    }
+
+    #[test]
+    fn a_new_worktree_never_takes_the_trust_of_an_earlier_one_at_its_path() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (main, _) = registered_repository(&tmp, "stale-new");
+        let trust = TrustStore::default_location().unwrap();
+        for step in ["created at once", "checked out first"] {
+            // Trusted, then deleted by hand with its branch.
+            let checked_out = Mutex::new(HashMap::new());
+            let first = check_out_worktree("stale-new", "session/x", None, &checked_out).expect("check out");
+            let folder = PathBuf::from(&first.folder);
+            trust.trust(&folder, &crate::agent_sessions::trust::settings_fingerprint(&folder)).unwrap();
+            git(&main, &["worktree", "remove", "--force", &first.folder]);
+            git(&main, &["branch", "-q", "-D", "session/x"]);
+            assert!(trust.load().unwrap().contains(&folder), "{step}");
+
+            // The project folder is not trusted, so nothing is inherited.
+            if step == "created at once" {
+                let made = create_worktree("stale-new", &main, "session/x", None, None, &trust).expect("create");
+                assert!(!made.trust.trusted, "{step}");
+            } else {
+                check_out_worktree("stale-new", "session/x", None, &checked_out).expect("check out");
+                assert!(!trust.is_trusted(&folder).unwrap(), "{step}: trusted before it was finished");
+                let made = finish_worktree("stale-new", &main, &folder, None, &trust, &checked_out).expect("finish");
+                assert!(!made.trust.trusted, "{step}");
+            }
+            git(&main, &["worktree", "remove", "--force", &first.folder]);
+            git(&main, &["branch", "-q", "-D", "session/x"]);
+        }
     }
 
     #[test]
@@ -4317,8 +4395,9 @@ esac
         std::fs::write(folder.join("notes.txt"), "mine").unwrap();
         record.worktree_other_branch = Some("feature/y".into());
 
-        // Another file: resume leaves the folder as it is.
-        assert_eq!(restore_removed_worktree_now(&mut record).unwrap(), None);
+        // Another file: resume leaves the folder as it is and says what to do.
+        let err = restore_removed_worktree_now(&mut record).unwrap_err();
+        assert!(err.contains("no longer a git worktree") && err.contains("Move or delete that folder"), "{err}");
         assert!(folder.join("notes.txt").is_file() && folder.join(".DS_Store").is_file());
         assert_eq!(record.worktree_other_branch.as_deref(), Some("feature/y"), "not a worktree, so nothing was restored");
 
