@@ -77,7 +77,7 @@ impl QueueWork for TestWork {
 }
 
 fn item(session: &str, work: QueuedBranch) -> QueueItem {
-    QueueItem { session_id: session.into(), work, added_at: "2026-12-23T00:00:00Z".into(), waiting: None, archive_after: false }
+    QueueItem { session_id: session.into(), work, added_at: "2026-12-23T00:00:00Z".into(), waiting: None, agent_can_fix: false, archive_after: false }
 }
 
 fn plain(session: &str, head: &str) -> QueueItem {
@@ -379,6 +379,30 @@ async fn a_blocked_target_holds_up_only_the_items_that_merge_into_it() {
     assert_eq!(work.0.log(), ["two: merged"]);
     let reason = MergeWait::OtherBranch { into: "release".into() }.to_string();
     assert_eq!(rows(&queue), [("one".to_string(), Some(reason)), ("three".to_string(), None)]);
+    let fixable: Vec<bool> = queue.items(PROJECT).unwrap().iter().map(|i| i.agent_can_fix).collect();
+    assert_eq!(fixable, [true, false], "only the item that shows the block offers its agent");
+}
+
+#[test]
+fn an_agent_is_offered_only_for_a_block_that_lasts() {
+    let (_dir, queue, _work) = setup(&[("one", "b.txt", "b\n")]);
+    let into = || "main".to_string();
+    for (reason, fixable) in [
+        (MergeWait::Uncommitted { into: into() }, true),
+        (MergeWait::OtherBranch { into: into() }, true),
+        (MergeWait::OperationInProgress, true),
+        (MergeWait::Locked("index.lock exists".into()), true),
+        (MergeWait::GitBusy, false),
+        (MergeWait::IntoMoved { into: into() }, false),
+        (MergeWait::AgentWorking, false),
+    ] {
+        queue.set_waiting(PROJECT, &HashMap::from([("one".to_string(), reason.clone())])).unwrap();
+        let item = queue.items(PROJECT).unwrap().remove(0);
+        assert_eq!((item.waiting, item.agent_can_fix), (Some(reason.to_string()), fixable));
+    }
+    queue.set_waiting(PROJECT, &HashMap::new()).unwrap();
+    let item = queue.items(PROJECT).unwrap().remove(0);
+    assert_eq!((item.waiting, item.agent_can_fix), (None, false));
 }
 
 /// [`TestWork`], with nowhere to merge into `release`.
@@ -505,14 +529,14 @@ fn a_saved_queue_keeps_its_form() {
     let dir = tempfile::tempdir().unwrap();
     let queue = queue_in(&dir);
     queue.add(PROJECT, plain("one", "h1")).unwrap();
-    queue.add(PROJECT, QueueItem { waiting: Some("why".into()), archive_after: true, ..plain("two", "h2") }).unwrap();
+    queue.add(PROJECT, QueueItem { waiting: Some("why".into()), agent_can_fix: true, archive_after: true, ..plain("two", "h2") }).unwrap();
     queue.settle(PROJECT, &plain("one", "h1"), vec!["a.txt".into()]).unwrap();
     let file = dir.path().join("agent-sessions").join("merge-queue.json");
     let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     let expected = serde_json::json!({
         "projects": { "project-key": [{
             "sessionId": "two", "branch": "session/two", "head": "h2", "into": "main",
-            "addedAt": "2026-12-23T00:00:00Z", "waiting": "why", "archiveAfter": true,
+            "addedAt": "2026-12-23T00:00:00Z", "waiting": "why", "agentCanFix": true, "archiveAfter": true,
         }] },
         "unsentConflicts": { "project-key": [{
             "sessionId": "one", "branch": "session/one", "head": "h1", "into": "main", "files": ["a.txt"],

@@ -17,6 +17,8 @@ export interface QueuedSession {
   into: string;
   /** Why it has not merged yet. Null while it only waits its turn. */
   waiting: string | null;
+  /** The session's agent could clear what `waiting` names. False for a wait that passes by itself. */
+  agentCanFix: boolean;
   /** Its merge runs now. */
   merging: boolean;
   /** Its chat is archived once it is merged. */
@@ -27,23 +29,28 @@ export interface QueuedSession {
 export interface QueuePlace {
   /** 1 for the first. */
   position: number;
+  /** The branch it merges, and the one it merges into. */
+  branch: string;
+  into: string;
   waiting: string | null;
+  agentCanFix: boolean;
   merging: boolean;
   archiveAfter: boolean;
 }
 
 function parseQueuedSession(value: unknown): QueuedSession {
   if (typeof value !== "object" || value === null) throw new Error("A session in the merge queue is not an object.");
-  const { sessionId, branch, into, waiting, merging, archiveAfter } = value as Record<string, unknown>;
+  const { sessionId, branch, into, waiting, agentCanFix, merging, archiveAfter } = value as Record<string, unknown>;
   if (typeof sessionId !== "string" || typeof branch !== "string" || typeof into !== "string") {
     throw new Error("A session in the merge queue has no id or no branches.");
   }
   if (waiting !== null && waiting !== undefined && typeof waiting !== "string") {
     throw new Error("A waiting reason in the merge queue is not text.");
   }
+  if (typeof agentCanFix !== "boolean") throw new Error("A session in the merge queue does not say whether its agent can help.");
   if (typeof merging !== "boolean") throw new Error("A session in the merge queue does not say whether it is merging.");
   if (typeof archiveAfter !== "boolean") throw new Error("A session in the merge queue does not say whether it is archived after.");
-  return { sessionId, branch, into, waiting: waiting ?? null, merging, archiveAfter };
+  return { sessionId, branch, into, waiting: waiting ?? null, agentCanFix, merging, archiveAfter };
 }
 
 /** `session_merge_queue_list`'s reply, checked. Throws with what was wrong. */
@@ -56,7 +63,8 @@ export function parseMergeQueue(value: unknown): QueuedSession[] {
 export function placeInQueue(queue: readonly QueuedSession[], sessionId: string): QueuePlace | null {
   const index = queue.findIndex((q) => q.sessionId === sessionId);
   if (index < 0) return null;
-  return { position: index + 1, waiting: queue[index].waiting, merging: queue[index].merging, archiveAfter: queue[index].archiveAfter };
+  const { branch, into, waiting, agentCanFix, merging, archiveAfter } = queue[index];
+  return { position: index + 1, branch, into, waiting, agentCanFix, merging, archiveAfter };
 }
 
 /** `n` as an ordinal, such as "2nd". */
@@ -70,6 +78,25 @@ export function ordinal(n: number): string {
 export function placeText(place: QueuePlace): string {
   const text = place.merging ? "Merging now" : `In merge queue · ${ordinal(place.position)}`;
   return place.archiveAfter ? `${text} · Archives after merge` : text;
+}
+
+/**
+ * What "Fix with agent" sends: the block that holds up the merge at `place`,
+ * and the limits on clearing it. The work in the way can be the user's or
+ * another session's, so the agent asks before it changes anything. Null when
+ * there is no block an agent could clear.
+ */
+export function fixRequest(place: QueuePlace): string | null {
+  if (place.waiting === null || !place.agentCanFix || place.merging) return null;
+  const { branch, into, waiting } = place;
+  return (
+    `The merge queue cannot merge ${branch} into ${into} yet. Automatic says: "${waiting}" ` +
+    `Find out what is in the way. Start with git worktree list and git status in the folder that has, or should have, ${into} checked out. ` +
+    `It may be my work or another session's, so tell me what you found and how you would clear it, and ask me before you change anything. ` +
+    `That includes a commit, a stash, a branch switch, finishing or aborting a git operation, and removing a lock file. ` +
+    `Never discard or overwrite uncommitted work. ` +
+    `Do not merge ${branch} yourself and do not add commits to it: it is still in the queue, which merges it once the way is clear and your turn has ended.`
+  );
 }
 
 /**

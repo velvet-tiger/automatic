@@ -57,6 +57,7 @@ const row = (sessionId: string, over: Record<string, unknown> = {}) => ({
   branch: `session/${sessionId}`,
   into: "main",
   waiting: null,
+  agentCanFix: false,
   merging: false,
   archiveAfter: false,
   ...over,
@@ -69,6 +70,7 @@ async function renderSession(
   over: Record<string, InvokeRoute> = {},
   gitPlugin = true,
   shown: { session?: Partial<SessionSummary>; view?: Partial<SessionView> } = {},
+  onSend: (message: string, files: string[]) => Promise<boolean> = () => Promise.resolve(true),
 ) {
   await mockRail({
     list_app_plugins: [{ id: "git", enabled: gitPlugin }],
@@ -92,7 +94,7 @@ async function renderSession(
       loading={false}
       error={null}
       onDismissError={() => {}}
-      onSend={() => Promise.resolve(true)}
+      onSend={onSend}
       onCancel={noop}
       onCompact={noop}
       onAnswer={noop}
@@ -212,6 +214,45 @@ describe("Add to merge queue", () => {
   it("rejects a reply it does not know", async () => {
     await renderPanel(2, { session_merge_queue_list: { items: [] } });
     expect(await screen.findByRole("alert")).toHaveTextContent("The merge queue reply is not a list.");
+  });
+});
+
+describe("Fix with agent", () => {
+  const waiting = "The folder main is checked out in has changes that are not committed.";
+  const blocked = row(SESSION_ID, { waiting, agentCanFix: true });
+  const fixButton = () => screen.queryByRole("button", { name: "Fix with agent" });
+
+  it("asks this chat's agent to clear the block, and keeps the place in the queue", async () => {
+    const onSend = vi.fn(() => Promise.resolve(true));
+    await renderSession(2, { session_merge_queue_list: [blocked] }, true, {}, onSend);
+    fireEvent.click(await screen.findByRole("button", { name: "Fix with agent" }));
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining(waiting), []);
+    expect(calls("session_merge_queue_remove")).toEqual([]);
+    expect(screen.getByRole("button", { name: "Remove from queue" })).toBeInTheDocument();
+  });
+
+  it("stays when the bar is closed", async () => {
+    await renderPanel(2, { session_merge_queue_list: [blocked] });
+    await screen.findByRole("button", { name: "Fix with agent" });
+    fireEvent.click(screen.getByRole("button", { name: "Hide until the next reply" }));
+    expect(screen.getByRole("region", { name: "Merge queue" })).toContainElement(fixButton());
+  });
+
+  it("does not show for a wait that passes by itself", async () => {
+    await renderPanel(2, { session_merge_queue_list: [{ ...blocked, agentCanFix: false }] });
+    await screen.findByText("In merge queue · 1st");
+    expect(fixButton()).toBeNull();
+  });
+
+  it.each([
+    ["stopped", { session: { running: false } }],
+    ["paused", { session: { paused: true } }],
+    ["in a turn", { view: { turnActive: true } }],
+  ] as const)("does not show while the session is %s", async (_state, shown) => {
+    await renderSession(2, { session_merge_queue_list: [blocked] }, true, shown);
+    await screen.findByText("In merge queue · 1st");
+    expect(fixButton()).toBeNull();
   });
 });
 

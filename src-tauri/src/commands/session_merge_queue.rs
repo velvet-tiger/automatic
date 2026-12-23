@@ -128,6 +128,8 @@ pub struct QueuedSession {
     into: String,
     /// Why it has not merged yet. `None` while it only waits its turn.
     waiting: Option<String>,
+    /// The session's agent could clear what `waiting` names.
+    agent_can_fix: bool,
     /// Its merge runs now.
     merging: bool,
     /// It is archived once it is merged.
@@ -145,6 +147,8 @@ fn shown(queue: QueueSnapshot) -> Vec<QueuedSession> {
             session_id: item.session_id,
             branch: item.work.branch,
             into: item.work.into,
+            // An agent working on the branches cannot mend a failed pass.
+            agent_can_fix: problem.is_none() && item.agent_can_fix,
             waiting: problem.clone().or(item.waiting),
             archive_after: item.archive_after,
         })
@@ -203,7 +207,7 @@ pub async fn session_merge_queue_add(
     let (ident, changed) = blocking(move || {
         let (ident, work) = read_work(&project, &session)?;
         let added_at = chrono::Utc::now().to_rfc3339();
-        let item = QueueItem { session_id: session, work, added_at, waiting: None, archive_after };
+        let item = QueueItem { session_id: session, work, added_at, waiting: None, agent_can_fix: false, archive_after };
         let changed = queue.add(&ident, item)?;
         Ok((ident, changed))
     })
@@ -491,18 +495,18 @@ mod tests {
     #[test]
     fn a_shown_queue_marks_the_merge_that_runs() {
         let queue = |problem| QueueSnapshot {
-            items: vec![QueueItem { waiting: Some("why".into()), ..item("a") }, QueueItem { archive_after: true, ..item("b") }],
+            items: vec![QueueItem { waiting: Some("why".into()), agent_can_fix: true, ..item("a") }, QueueItem { archive_after: true, ..item("b") }],
             merging: Some("b".into()),
             problem,
         };
         // The page reads these names.
         let expected = serde_json::json!([
-            { "sessionId": "a", "branch": "session/a", "into": "main", "waiting": "why", "merging": false, "archiveAfter": false },
-            { "sessionId": "b", "branch": "session/b", "into": "main", "waiting": null, "merging": true, "archiveAfter": true },
+            { "sessionId": "a", "branch": "session/a", "into": "main", "waiting": "why", "agentCanFix": true, "merging": false, "archiveAfter": false },
+            { "sessionId": "b", "branch": "session/b", "into": "main", "waiting": null, "agentCanFix": false, "merging": true, "archiveAfter": true },
         ]);
         assert_eq!(serde_json::to_value(shown(queue(None))).unwrap(), expected);
         let rows = shown(queue(Some("disk full".into())));
-        assert!(rows.iter().all(|r| r.waiting.as_deref() == Some("disk full")), "{rows:?}");
+        assert!(rows.iter().all(|r| r.waiting.as_deref() == Some("disk full") && !r.agent_can_fix), "{rows:?}");
     }
 
     fn item(id: &str) -> QueueItem {
@@ -511,6 +515,7 @@ mod tests {
             work: QueuedBranch { branch: format!("session/{id}"), head: "h".into(), into: "main".into() },
             added_at: "t".into(),
             waiting: None,
+            agent_can_fix: false,
             archive_after: false,
         }
     }
@@ -582,7 +587,7 @@ mod tests {
         let record = SessionRecord::new(&id, AgentKind::Claude, &project, &folder, &choice, PermissionMode::default(), "t");
         let record = SessionRecord { worktree_branch: Some(work.branch.clone()), ..record };
         TranscriptStore::default_location().unwrap().save_record(&record).unwrap();
-        let queued = QueueItem { session_id: id.clone(), work: work.clone(), added_at: "t".into(), waiting: None, archive_after: false };
+        let queued = QueueItem { session_id: id.clone(), work: work.clone(), added_at: "t".into(), waiting: None, agent_can_fix: false, archive_after: false };
         let before = repo.main_state();
 
         crate::core::set_project_archived(&project, true).unwrap();
