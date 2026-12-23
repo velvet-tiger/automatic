@@ -1,7 +1,8 @@
 /** The Discover pages in UI 2.0: whole-card buttons, one filter row, and facts as plain text. */
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
-import { mockInvoke, resetInvokeMock } from "../../test/tauriMock";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { setUi2 } from "../../lib/ui2";
 import Featured from "../community/Featured";
 import Discover from "./Discover";
@@ -197,5 +198,84 @@ describe("Opening an item", () => {
     render(<Featured onNavigateToTab={() => {}} />);
     fireEvent.click(await screen.findByRole("button", { name: /Demo tool/ }));
     expect(await screen.findByText("The whole story.")).toBeInTheDocument();
+  });
+});
+
+describe.each([
+  ["old look", false],
+  ["UI 2.0", true],
+])("Item pages in the %s", (_name, ui2) => {
+  beforeEach(() => act(() => setUi2(ui2)));
+
+  const calls = (command: string) => invokeMock.mock.calls.filter(([c]) => c === command);
+
+  it("adds a server from its page and offers the way back", async () => {
+    mockInvoke({
+      search_discover_mcp: JSON.stringify(SERVERS),
+      list_mcp_server_configs: [],
+      validate_mcp_server_config: { findings: [], docker_fix_available: false, remote_equivalent: null },
+      save_mcp_server_config: null,
+      get_skills: [],
+    });
+    render(<DiscoverMcp />);
+    fireEvent.click(await screen.findByText("Alpha"));
+    expect(await screen.findByRole("heading", { level: 1, name: "Alpha" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Add to MCP Servers" })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Add to MCP Servers" }));
+    await waitFor(() => expect(calls("save_mcp_server_config")).toHaveLength(1));
+    expect(await screen.findByText(/Added to MCP Servers/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: ui2 ? "MCP Servers" : "Back to directory" }));
+    expect(await screen.findByText("Gamma")).toBeInTheDocument();
+  });
+
+  it("asks for the address before it offers to add a server that needs one", async () => {
+    const remote = { transport: "http", url: "https://<account>.example.com/mcp", headers: {} };
+    mockInvoke({
+      search_discover_mcp: JSON.stringify([server("Delta", { remote, local: null })]),
+      list_mcp_server_configs: [],
+      get_skills: [],
+    });
+    render(<DiscoverMcp />);
+    fireEvent.click(await screen.findByText("Delta"));
+    const add = await screen.findByRole("button", { name: "Add to MCP Servers" });
+    expect(add).toBeDisabled();
+    // The button follows the fields it depends on.
+    const field = screen.getAllByRole("textbox")[0]!;
+    expect(field.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("imports a template from its page", async () => {
+    mockInvoke({
+      list_bundled_templates: JSON.stringify([TEMPLATE]),
+      get_templates: [],
+      check_template_dependencies: JSON.stringify({ skills: [], missing_mcp_servers: [] }),
+      import_bundled_template: null,
+    });
+    render(<DiscoverTemplates />);
+    fireEvent.click(await screen.findByText("Laravel API"));
+    fireEvent.click(await screen.findByRole("button", { name: "Import Template" }));
+    await waitFor(() => expect(calls("import_bundled_template")).toHaveLength(1));
+  });
+
+  it("offers to import a skill once", async () => {
+    const result = { id: "acme/skills/demo", name: "demo", source: "acme/skills", installs: 10 };
+    mockInvoke({ get_skill_sources: "{}", get_skills: [], search_remote_skills: [], fetch_remote_skill_content: "# How to use it" });
+    // The app clears the request once it is used, as this does.
+    function Host() {
+      const [request, setRequest] = useState<typeof result | null>(result);
+      return <SkillStore initialSkillResult={request} onInitialSkillResultConsumed={() => setRequest(null)} />;
+    }
+    render(<Host />);
+    expect(await screen.findByText("How to use it")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^Import/ })).toHaveLength(1);
+  });
+
+  it("keeps Import All and each skill's own Import on a collection", async () => {
+    mockInvoke({ search_collections: JSON.stringify([COLLECTION]), get_skill_sources: "{}", list_mcp_server_configs: [] });
+    render(<DiscoverCollections />);
+    fireEvent.click(await screen.findByText("Web starter"));
+    expect(await screen.findByRole("button", { name: "Import All" })).toHaveClass("bg-brand");
+    expect(screen.getByRole("button", { name: "Import" }).classList.contains("bg-brand")).toBe(!ui2);
   });
 });

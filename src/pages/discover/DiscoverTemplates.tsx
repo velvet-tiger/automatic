@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useUi2 } from "../../lib/ui2";
+import { ItemPageHeader, UI2_ITEM_PAGE } from "./ItemPageHeader";
 import { DISCOVER_GRID, DiscoverCard } from "./DiscoverCard";
 import { DiscoverHeader } from "./DiscoverHeader";
 import {
@@ -20,6 +21,15 @@ import {
   PackagePlus,
 } from "lucide-react";
 import { AuthorSection, type AuthorDescriptor } from "../../components/AuthorPanel";
+import {
+  UI2_BARE,
+  UI2_BOX,
+  UI2_HEADING,
+  UI2_LIST_ROW,
+  UI2_PLAIN_PILL,
+  UI2_PRIMARY_BUTTON,
+  UI2_SUCCESS_PILL,
+} from "../../lib/ui2Classes";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -135,7 +145,7 @@ function DependencyPanel({ report }: { report: TemplateDependencyReport }) {
 
   if (!hasMissing) {
     return (
-      <div className="flex items-center gap-2 px-3 py-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[12px] text-emerald-400">
+      <div className="flex items-center gap-2 px-3 py-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[12px] text-emerald-400 ui2:text-success-text">
         <CheckCircle2 size={13} className="flex-shrink-0" />
         All dependencies installed
       </div>
@@ -148,14 +158,14 @@ function DependencyPanel({ report }: { report: TemplateDependencyReport }) {
   const needsManual = missingSkills.filter((s) => !s.bundled);
 
   return (
-    <div className="rounded-lg border border-brand/25 bg-brand/5 overflow-hidden">
+    <div className="rounded-lg border border-brand/25 bg-brand/5 overflow-hidden ui2:rounded-[10px] ui2:border-line ui2:bg-transparent">
       {/* Header */}
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-brand/20">
-        <PackagePlus size={12} className="text-brand flex-shrink-0" />
-        <span className="text-[11px] font-semibold text-brand tracking-wider uppercase">
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-brand/20 ui2:border-line">
+        <PackagePlus size={12} className="text-brand flex-shrink-0 ui2:text-text-subtle" />
+        <span className={`text-[11px] font-semibold text-brand tracking-wider uppercase ${UI2_HEADING}`}>
           Skills not yet installed
         </span>
-        <span className="ml-auto text-[10px] text-brand/60">
+        <span className="ml-auto text-[10px] text-brand/60 ui2:text-[11px] ui2:text-text-muted">
           {missingSkills.length} missing
         </span>
       </div>
@@ -163,10 +173,10 @@ function DependencyPanel({ report }: { report: TemplateDependencyReport }) {
       <div className="px-3 py-2.5 space-y-1.5">
         {missingSkills.map((s) => (
           <div key={s.name} className="flex items-center gap-2 text-[11px]">
-            <Code size={10} className="text-brand/70 flex-shrink-0" />
+            <Code size={10} className="text-brand/70 flex-shrink-0 ui2:text-text-subtle" />
             <span className="font-mono text-text-base">{s.name}</span>
             {s.bundled ? (
-              <span className="text-[10px] text-brand/70 ml-auto flex-shrink-0 flex items-center gap-1">
+              <span className="text-[10px] text-brand/70 ml-auto flex-shrink-0 flex items-center gap-1 ui2:text-[11px] ui2:text-text-muted">
                 <PackagePlus size={9} />
                 bundled
               </span>
@@ -190,7 +200,7 @@ function DependencyPanel({ report }: { report: TemplateDependencyReport }) {
       </div>
 
       {willAutoInstall.length > 0 && (
-        <div className="px-3 pb-2.5 text-[10px] text-brand/70">
+        <div className="px-3 pb-2.5 text-[10px] text-brand/70 ui2:text-[11px] ui2:text-text-muted">
           {willAutoInstall.length} bundled skill{willAutoInstall.length !== 1 ? "s" : ""} will be installed automatically when you import this template.
           {needsManual.length > 0 && ` ${needsManual.length} must be installed manually.`}
         </div>
@@ -330,6 +340,7 @@ function TemplateDetail({
   onClose: () => void;
   onGoToTemplate?: (name: string) => void;
 }) {
+  const ui2 = useUi2();
   const style = categoryStyle(template.category);
   const instruction = template.unified_instruction?.trim() ?? "";
 
@@ -363,9 +374,41 @@ function TemplateDetail({
   // during template import (bundled and community alike).
   }, [template.name, imported]);
 
+  // UI 2.0 draws these in the page header, the old look in the bar at the top.
+  const actions = imported ? (
+      <div className="flex items-center gap-2">
+        <div className={`flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-brand ${UI2_SUCCESS_PILL}`}>
+          <CheckCircle2 size={12} />
+          Imported
+        </div>
+        {onGoToTemplate && (
+          <button
+            onClick={() => onGoToTemplate(template.name)}
+            className={`flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors shadow-sm border border-transparent ${UI2_PRIMARY_BUTTON}`}
+          >
+            <ArrowRight size={12} />
+            Go to template
+          </button>
+        )}
+      </div>
+    ) : (
+      <button
+        onClick={onImport}
+        disabled={importing}
+        className={`flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm border border-transparent ${UI2_PRIMARY_BUTTON}`}
+      >
+        {importing ? (
+          <><Loader2 size={12} className="animate-spin" /> Importing…</>
+        ) : (
+          <><Download size={12} /> Import Template</>
+        )}
+      </button>
+    );
+
   return (
     <div className="flex h-full flex-col bg-bg-base">
       {/* Header */}
+      {!ui2 && (
       <div className="h-12 px-6 border-b border-border-strong/40 flex items-center justify-between flex-shrink-0">
         <div className="flex items-center gap-3">
           <button
@@ -386,44 +429,33 @@ function TemplateDetail({
         </div>
         <div className="flex items-center gap-2">
           {error && <span className="text-[12px] text-red-400">{error}</span>}
-          {imported ? (
-            <div className="flex items-center gap-2">
-              <div className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-brand">
-                <CheckCircle2 size={12} />
-                Imported
-              </div>
-              {onGoToTemplate && (
-                <button
-                  onClick={() => onGoToTemplate(template.name)}
-                  className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors shadow-sm border border-transparent"
-                >
-                  <ArrowRight size={12} />
-                  Go to template
-                </button>
-              )}
-            </div>
-          ) : (
-            <button
-              onClick={onImport}
-              disabled={importing}
-              className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm border border-transparent"
-            >
-              {importing ? (
-                <><Loader2 size={12} className="animate-spin" /> Importing…</>
-              ) : (
-                <><Download size={12} /> Import Template</>
-              )}
-            </button>
-          )}
+          {actions}
         </div>
       </div>
+      )}
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto custom-scrollbar">
-        <div className="max-w-3xl mx-auto px-8 py-8 space-y-8">
+        <div className={`max-w-3xl mx-auto px-8 py-8 space-y-8 ui2:space-y-0 ${UI2_ITEM_PAGE}`}>
+          {ui2 && (
+            <ItemPageHeader
+              backLabel="Templates"
+              onBack={onClose}
+              icon={<TemplateIcon template={template} size={40} />}
+              title={template.display_name}
+              facts={[template.category, ...template.tags]}
+              description={template.description}
+              actions={
+                <>
+                  {error && <span className="text-[12px] text-danger-text">{error}</span>}
+                  {actions}
+                </>
+              }
+            />
+          )}
 
           {/* Description */}
-          <p className="text-[14px] text-text-base leading-relaxed pb-8 border-b border-border-strong/40">
+          <p className="text-[14px] text-text-base leading-relaxed pb-8 border-b border-border-strong/40 ui2:hidden">
             {template.description}
           </p>
 
@@ -432,13 +464,13 @@ function TemplateDetail({
             {/* Left — Unified instruction preview */}
             <div>
               <div className="flex items-center gap-2 mb-3">
-                <FileText size={13} className="text-brand" />
-                <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                <FileText size={13} className="text-brand ui2:text-text-subtle" />
+                <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
                   Project Instructions
                 </span>
               </div>
               {instruction ? (
-                <div className="bg-bg-input-dark border border-border-strong/40 rounded-lg px-4 py-3 overflow-x-auto">
+                <div className={`bg-bg-input-dark border border-border-strong/40 rounded-lg px-4 py-3 overflow-x-auto ${UI2_BOX}`}>
                   <pre className="text-[11px] text-text-base font-mono leading-relaxed whitespace-pre-wrap">
                     {instruction}
                   </pre>
@@ -459,7 +491,7 @@ function TemplateDetail({
                 <div>
                   <div className="flex items-center gap-2 mb-2.5">
                     <PackagePlus size={12} className="text-text-muted" />
-                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Dependencies</span>
+                    <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>Dependencies</span>
                   </div>
                   {depLoading ? (
                     <div className="flex items-center gap-2 text-[11px] text-text-muted">
@@ -476,19 +508,19 @@ function TemplateDetail({
               {template.skills.length > 0 && (
                 <div>
                   <div className="flex items-center gap-2 mb-2.5">
-                    <Code size={12} className="text-brand" />
-                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Skills</span>
-                    <span className="text-[10px] bg-brand/15 text-brand px-1.5 py-0.5 rounded">
+                    <Code size={12} className="text-brand ui2:text-text-subtle" />
+                    <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>Skills</span>
+                    <span className={`text-[10px] bg-brand/15 text-brand px-1.5 py-0.5 rounded ${UI2_PLAIN_PILL}`}>
                       {template.skills.length}
                     </span>
                   </div>
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 ui2:space-y-0">
                     {template.skills.map((s) => {
                       const status = depReport?.skills.find((d) => d.name === s);
                       const isInstalled = status?.installed ?? null;
                       return (
-                        <div key={s} className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-bg-input border border-border-strong/40 text-[12px] text-text-base">
-                          <Code size={10} className="text-brand flex-shrink-0" />
+                        <div key={s} className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-bg-input border border-border-strong/40 text-[12px] text-text-base ${UI2_LIST_ROW}`}>
+                          <Code size={10} className="text-brand flex-shrink-0 ui2:text-text-subtle" />
                           <span className="truncate flex-1">{s}</span>
                           {isInstalled === true && (
                             <CheckCircle2 size={10} className="text-emerald-400 flex-shrink-0" />
@@ -507,18 +539,18 @@ function TemplateDetail({
               {template.mcp_servers.length > 0 && (
                 <div>
                   <div className="flex items-center gap-2 mb-2.5">
-                    <Server size={12} className="text-warning" />
-                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">MCP Servers</span>
-                    <span className="text-[10px] bg-warning/15 text-warning px-1.5 py-0.5 rounded">
+                    <Server size={12} className="text-warning ui2:text-text-subtle" />
+                    <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>MCP Servers</span>
+                    <span className={`text-[10px] bg-warning/15 text-warning px-1.5 py-0.5 rounded ${UI2_PLAIN_PILL}`}>
                       {template.mcp_servers.length}
                     </span>
                   </div>
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 ui2:space-y-0">
                     {template.mcp_servers.map((s) => {
                       const isMissing = depReport?.missing_mcp_servers.includes(s) ?? null;
                       return (
-                        <div key={s} className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-bg-input border border-border-strong/40 text-[12px] text-text-base">
-                          <Server size={10} className="text-warning flex-shrink-0" />
+                        <div key={s} className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-bg-input border border-border-strong/40 text-[12px] text-text-base ${UI2_LIST_ROW}`}>
+                          <Server size={10} className="text-warning flex-shrink-0 ui2:text-text-subtle" />
                           <span className="truncate flex-1">{s}</span>
                           {isMissing === false && (
                             <CheckCircle2 size={10} className="text-emerald-400 flex-shrink-0" />
@@ -534,7 +566,7 @@ function TemplateDetail({
               )}
 
               {/* Tags */}
-              {template.tags.length > 0 && (
+              {!ui2 && template.tags.length > 0 && (
                 <div>
                   <div className="flex items-center gap-2 mb-2.5">
                     <Tag size={12} className="text-text-muted" />
@@ -551,24 +583,24 @@ function TemplateDetail({
               )}
 
               {/* What import does */}
-              <div className="p-3.5 rounded-lg bg-bg-input border border-border-strong/40">
-                <div className="text-[10px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+              <div className={`p-3.5 rounded-lg bg-bg-input border border-border-strong/40 ${UI2_BARE}`}>
+                <div className={`text-[10px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`}>
                   What Import Does
                 </div>
                 <ul className="space-y-1.5 text-[11px] text-text-muted">
                   <li className="flex items-start gap-1.5">
-                    <FolderOpen size={10} className="text-brand flex-shrink-0 mt-0.5" />
+                    <FolderOpen size={10} className="text-brand flex-shrink-0 mt-0.5 ui2:text-text-subtle" />
                     Adds an editable copy to your Project Templates
                   </li>
                   {instruction && (
                     <li className="flex items-start gap-1.5">
-                      <FileText size={10} className="text-brand flex-shrink-0 mt-0.5" />
+                      <FileText size={10} className="text-brand flex-shrink-0 mt-0.5 ui2:text-text-subtle" />
                       Includes unified project instructions
                     </li>
                   )}
                   {template.skills.length > 0 && (
                     <li className="flex items-start gap-1.5">
-                      <Code size={10} className="text-brand flex-shrink-0 mt-0.5" />
+                      <Code size={10} className="text-brand flex-shrink-0 mt-0.5 ui2:text-text-subtle" />
                       Pre-configures {template.skills.length} skill{template.skills.length !== 1 ? "s" : ""}
                     </li>
                   )}

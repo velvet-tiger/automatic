@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useUi2 } from "../../lib/ui2";
+import { ItemPageHeader, UI2_ITEM_PAGE } from "./ItemPageHeader";
 import { DISCOVER_GRID, DiscoverCard } from "./DiscoverCard";
 import { DiscoverHeader } from "./DiscoverHeader";
 import { AuthorSection, type AuthorDescriptor } from "../../components/AuthorPanel";
@@ -26,6 +27,14 @@ import {
   warningFindings,
   type AssetSecurityScanResult,
 } from "../../lib/assetSecurity";
+import {
+  UI2_BARE,
+  UI2_HEADING,
+  UI2_LIST_ROW,
+  UI2_PLAIN_PILL,
+  UI2_PRIMARY_BUTTON,
+  UI2_SUCCESS_PILL,
+} from "../../lib/ui2Classes";
 // ── Types ──────────────────────────────────────────────────────────────────
 
 interface CollectionSkill {
@@ -173,8 +182,10 @@ function SkillRow({
   importing: boolean;
   onImport: () => void;
 }) {
+  // UI 2.0 keeps the filled button for "Import All".
+  const ui2 = useUi2();
   return (
-    <div className="flex items-center gap-3 px-3 py-2.5 rounded-lg bg-bg-input border border-border-strong/40">
+    <div className={`flex items-center gap-3 px-3 py-2.5 rounded-lg bg-bg-input border border-border-strong/40 ${UI2_LIST_ROW}`}>
       <SkillAvatar name={skill.display_name} source={skill.source} kind={skill.kind} size={32} />
       <div className="flex-1 min-w-0">
         <div className="text-[13px] font-medium text-text-base leading-snug">
@@ -186,7 +197,7 @@ function SkillRow({
       </div>
       <div className="flex-shrink-0">
         {installed ? (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-icon-skill/10 border border-icon-skill/20 text-[10px] font-medium text-icon-skill">
+          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-icon-skill/10 border border-icon-skill/20 text-[10px] font-medium text-icon-skill ${UI2_SUCCESS_PILL}`}>
             <CheckCircle2 size={10} />
             Installed
           </span>
@@ -194,7 +205,11 @@ function SkillRow({
           <button
             onClick={onImport}
             disabled={importing}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] font-medium transition-colors bg-brand hover:bg-brand-hover text-white disabled:opacity-50 disabled:cursor-not-allowed"
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+              ui2
+                ? "border border-line text-text-base hover:bg-hovered"
+                : "bg-brand hover:bg-brand-hover text-white"
+            }`}
           >
             {importing ? (
               <Loader2 size={10} className="animate-spin" />
@@ -224,6 +239,7 @@ function CollectionDetail({
   onBack: () => void;
   onRegistryUpdate: (name: string, source: string, id: string) => void;
 }) {
+  const ui2 = useUi2();
   // Per-skill import state
   const [importingSkills, setImportingSkills] = useState<Set<string>>(new Set());
   const [skillErrors, setSkillErrors] = useState<Record<string, string>>({});
@@ -345,9 +361,40 @@ function CollectionDetail({
     collection.mcp_servers.length +
     collection.templates.length;
 
+  // UI 2.0 draws these in the page header, the old look in the bar at the top.
+  const actions = (
+    <>
+      {importAllError && (
+        <span className="text-[12px] text-red-400 ui2:text-danger-text">{importAllError}</span>
+      )}
+      {importAllNotice && (
+        <span className="max-w-md text-[12px] text-amber-950 ui2:text-warning-text">{importAllNotice}</span>
+      )}
+      {allSkillsInstalled || importAllDone ? (
+        <div className={`flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-icon-skill ${UI2_SUCCESS_PILL}`}>
+          <CheckCircle2 size={12} />
+          All installed
+        </div>
+      ) : (
+        <button
+          onClick={importAll}
+          disabled={importingAll}
+          className={`flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm border border-transparent ${UI2_PRIMARY_BUTTON}`}
+        >
+          {importingAll ? (
+            <><Loader2 size={12} className="animate-spin" /> Importing…</>
+          ) : (
+            <><Download size={12} /> Import All</>
+          )}
+        </button>
+      )}
+    </>
+  );
+
   return (
     <div className="flex h-full flex-col bg-bg-base">
       {/* Header bar */}
+      {!ui2 && (
       <div className="h-12 px-6 border-b border-border-strong/40 flex items-center justify-between flex-shrink-0">
         <div className="flex items-center gap-3">
           <button
@@ -369,39 +416,32 @@ function CollectionDetail({
 
         {/* Import all button */}
         <div className="flex items-center gap-2">
-          {importAllError && (
-            <span className="text-[12px] text-red-400">{importAllError}</span>
-          )}
-          {importAllNotice && (
-            <span className="max-w-md text-[12px] text-amber-950">{importAllNotice}</span>
-          )}
-          {allSkillsInstalled || importAllDone ? (
-            <div className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-icon-skill">
-              <CheckCircle2 size={12} />
-              All installed
-            </div>
-          ) : (
-            <button
-              onClick={importAll}
-              disabled={importingAll}
-              className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm border border-transparent"
-            >
-              {importingAll ? (
-                <><Loader2 size={12} className="animate-spin" /> Importing…</>
-              ) : (
-                <><Download size={12} /> Import All</>
-              )}
-            </button>
-          )}
+          {actions}
         </div>
       </div>
+      )}
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto custom-scrollbar">
-        <div className="max-w-3xl mx-auto px-8 py-8">
+        <div className={`max-w-3xl mx-auto px-8 py-8 ${UI2_ITEM_PAGE}`}>
+          {ui2 && (
+            <ItemPageHeader
+              backLabel="Collections"
+              onBack={onBack}
+              icon={<CollectionIcon collection={collection} size={40} />}
+              title={collection.name}
+              facts={[
+                ...(collection.installed_by ? [`From ${collection.installed_by}`] : []),
+                ...collectionFacts(collection, collection.skills.filter(isSkillInstalled).length, allSkillsInstalled),
+                ...collection.tags,
+              ]}
+              description={collection.description}
+              actions={actions}
+            />
+          )}
 
           {/* Description */}
-          <p className="text-[14px] text-text-base leading-relaxed pb-6 mb-6 border-b border-border-strong/40">
+          <p className="text-[14px] text-text-base leading-relaxed pb-6 mb-6 border-b border-border-strong/40 ui2:hidden">
             {collection.description}
           </p>
 
@@ -414,15 +454,15 @@ function CollectionDetail({
               {collection.skills.length > 0 && (
                 <div>
                   <div className="flex items-center gap-2 mb-3">
-                    <Code size={13} className="text-icon-skill" />
-                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                    <Code size={13} className="text-icon-skill ui2:text-text-subtle" />
+                    <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
                       Skills
                     </span>
-                    <span className="text-[10px] bg-icon-skill/15 text-icon-skill px-1.5 py-0.5 rounded">
+                    <span className={`text-[10px] bg-icon-skill/15 text-icon-skill px-1.5 py-0.5 rounded ${UI2_PLAIN_PILL}`}>
                       {collection.skills.length}
                     </span>
                   </div>
-                  <div className="space-y-2">
+                  <div className="space-y-2 ui2:space-y-0">
                     {collection.skills.map((skill) => (
                       <div key={skill.id}>
                         <SkillRow
@@ -432,12 +472,12 @@ function CollectionDetail({
                           onImport={() => importSingleSkill(skill)}
                         />
                         {skillErrors[skill.name] && (
-                          <p className="mt-1 text-[11px] text-red-400 px-1 whitespace-pre-wrap">
+                          <p className="mt-1 text-[11px] text-red-400 px-1 whitespace-pre-wrap ui2:text-danger-text">
                             {skillErrors[skill.name]}
                           </p>
                         )}
                         {skillWarnings[skill.name] && (
-                          <p className="mt-1 text-[11px] text-amber-950 px-1 whitespace-pre-wrap">
+                          <p className="mt-1 text-[11px] text-amber-950 px-1 whitespace-pre-wrap ui2:text-warning-text">
                             {skillWarnings[skill.name]}
                           </p>
                         )}
@@ -451,24 +491,24 @@ function CollectionDetail({
               {collection.mcp_servers.length > 0 && (
                 <div>
                   <div className="flex items-center gap-2 mb-3">
-                    <Server size={13} className="text-icon-mcp" />
-                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                    <Server size={13} className="text-icon-mcp ui2:text-text-subtle" />
+                    <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
                       MCP Servers
                     </span>
-                    <span className="text-[10px] bg-icon-mcp/15 text-icon-mcp px-1.5 py-0.5 rounded">
+                    <span className={`text-[10px] bg-icon-mcp/15 text-icon-mcp px-1.5 py-0.5 rounded ${UI2_PLAIN_PILL}`}>
                       {collection.mcp_servers.length}
                     </span>
                   </div>
-                  <div className="space-y-2">
+                  <div className="space-y-2 ui2:space-y-0">
                     {collection.mcp_servers.map((server) => {
                       const isInstalled = installedMcpServers.has(server.name);
                       return (
                         <div
                           key={server.name}
-                          className="flex items-center gap-3 px-3 py-2.5 rounded-lg bg-bg-input border border-border-strong/40"
+                          className={`flex items-center gap-3 px-3 py-2.5 rounded-lg bg-bg-input border border-border-strong/40 ${UI2_LIST_ROW}`}
                         >
-                          <div className="w-8 h-8 rounded-md bg-icon-mcp/10 border border-icon-mcp/20 flex items-center justify-center flex-shrink-0">
-                            <Server size={15} className="text-icon-mcp" />
+                          <div className="w-8 h-8 rounded-md bg-icon-mcp/10 border border-icon-mcp/20 ui2:w-6 ui2:border-transparent ui2:bg-transparent flex items-center justify-center flex-shrink-0">
+                            <Server size={15} className="text-icon-mcp ui2:text-text-subtle" />
                           </div>
                           <div className="flex-1 min-w-0">
                             <div className="text-[13px] font-medium text-text-base leading-snug">
@@ -480,12 +520,12 @@ function CollectionDetail({
                           </div>
                           <div className="flex-shrink-0">
                             {isInstalled ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success/10 border border-success/20 text-[10px] font-medium text-success">
+                              <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success/10 border border-success/20 text-[10px] font-medium text-success ${UI2_SUCCESS_PILL}`}>
                                 <CheckCircle2 size={10} />
                                 Added
                               </span>
                             ) : (
-                              <span className="text-[10px] text-text-muted italic">
+                              <span className="text-[10px] text-text-muted italic ui2:text-[11px] ui2:not-italic ui2:text-text-subtle">
                                 see Discover MCP Servers
                               </span>
                             )}
@@ -501,22 +541,22 @@ function CollectionDetail({
               {collection.templates.length > 0 && (
                 <div>
                   <div className="flex items-center gap-2 mb-3">
-                    <LayoutTemplate size={13} className={ACCENT_TEXT} />
-                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                    <LayoutTemplate size={13} className={`${ACCENT_TEXT} ui2:text-text-subtle`} />
+                    <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
                       Templates
                     </span>
-                    <span className={`text-[10px] ${ACCENT_BG} ${ACCENT_TEXT} px-1.5 py-0.5 rounded`}>
+                    <span className={`text-[10px] ${ACCENT_BG} ${ACCENT_TEXT} px-1.5 py-0.5 rounded ${UI2_PLAIN_PILL}`}>
                       {collection.templates.length}
                     </span>
                   </div>
-                  <div className="space-y-2">
+                  <div className="space-y-2 ui2:space-y-0">
                     {collection.templates.map((tpl) => (
                       <div
                         key={tpl.name}
-                        className="flex items-center gap-3 px-3 py-2.5 rounded-lg bg-bg-input border border-border-strong/40"
+                        className={`flex items-center gap-3 px-3 py-2.5 rounded-lg bg-bg-input border border-border-strong/40 ${UI2_LIST_ROW}`}
                       >
-                        <div className={`w-8 h-8 rounded-md ${ACCENT_BG} border ${ACCENT_BORDER} flex items-center justify-center flex-shrink-0`}>
-                          <LayoutTemplate size={15} className={ACCENT_TEXT} />
+                        <div className={`w-8 h-8 rounded-md ${ACCENT_BG} border ${ACCENT_BORDER} ui2:w-6 ui2:border-transparent ui2:bg-transparent flex items-center justify-center flex-shrink-0`}>
+                          <LayoutTemplate size={15} className={`${ACCENT_TEXT} ui2:text-text-subtle`} />
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="text-[13px] font-medium text-text-base leading-snug">
@@ -540,7 +580,7 @@ function CollectionDetail({
               <AuthorSection descriptor={displayedAuthor(collection)} />
 
               {/* Stats */}
-              <div>
+              <div className="ui2:hidden">
                 <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-3">
                   Contents
                 </div>
@@ -580,7 +620,7 @@ function CollectionDetail({
               </div>
 
               {/* Tags */}
-              {collection.tags.length > 0 && (
+              {!ui2 && collection.tags.length > 0 && (
                 <div>
                   <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-2.5">
                     Tags
@@ -601,7 +641,7 @@ function CollectionDetail({
               {/* Source link for GitHub collections */}
               {collection.author.type === "github" && "repo" in collection.author && (
                 <div>
-                  <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-2">
+                  <div className={`text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-2 ${UI2_HEADING}`}>
                     Repository
                   </div>
                   <a
@@ -609,7 +649,7 @@ function CollectionDetail({
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={handleExternalLinkClick(`https://github.com/${(collection.author as any).repo}`)}
-                    className="flex items-center gap-1.5 text-[12px] text-icon-skill hover:text-icon-skill-light transition-colors"
+                    className="flex items-center gap-1.5 text-[12px] text-icon-skill hover:text-icon-skill-light transition-colors ui2:text-text-muted ui2:hover:text-text-base"
                   >
                     <GithubMark size={12} className="flex-shrink-0" />
                     <span className="truncate">{(collection.author as any).repo}</span>
@@ -618,25 +658,25 @@ function CollectionDetail({
               )}
 
               {/* What Import All does */}
-              <div className="p-3.5 rounded-lg bg-bg-input border border-border-strong/40">
-                <div className="text-[10px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+              <div className={`p-3.5 rounded-lg bg-bg-input border border-border-strong/40 ${UI2_BARE}`}>
+                <div className={`text-[10px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`}>
                   Import All installs
                 </div>
                 <ul className="space-y-1.5 text-[11px] text-text-muted">
                   {collection.skills.length > 0 && (
                     <li className="flex items-start gap-1.5">
-                      <Code size={10} className={`${ACCENT_TEXT} flex-shrink-0 mt-0.5`} />
+                      <Code size={10} className={`${ACCENT_TEXT} flex-shrink-0 mt-0.5 ui2:text-text-subtle`} />
                       {collection.skills.length} skill{collection.skills.length !== 1 ? "s" : ""} to your Skills library
                     </li>
                   )}
                   {collection.mcp_servers.length > 0 && (
                     <li className="flex items-start gap-1.5">
-                      <Server size={10} className={`${ACCENT_TEXT} flex-shrink-0 mt-0.5`} />
+                      <Server size={10} className={`${ACCENT_TEXT} flex-shrink-0 mt-0.5 ui2:text-text-subtle`} />
                       {collection.mcp_servers.length} MCP server config{collection.mcp_servers.length !== 1 ? "s" : ""}
                     </li>
                   )}
                   <li className="flex items-start gap-1.5">
-                    <Package size={10} className={`${ACCENT_TEXT} flex-shrink-0 mt-0.5`} />
+                    <Package size={10} className={`${ACCENT_TEXT} flex-shrink-0 mt-0.5 ui2:text-text-subtle`} />
                     You can also import items one at a time
                   </li>
                 </ul>
