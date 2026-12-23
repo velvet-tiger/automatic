@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ChevronLeft, ChevronRight, Inbox, Minus } from "lucide-react";
-import { MarkdownPreview } from "../../../components/MarkdownPreview";
+import { LimitedMarkdown } from "../../../components/MarkdownPreview";
 import { actionText, plainText, untrustedNotice, type Approval } from "../../../lib/orchestrators";
 
 /** One version of an item: a re-asked question offers its options again. */
@@ -286,8 +286,7 @@ function WaitingItem({
               pinned ? "min-h-0 overflow-y-auto [@media(max-height:760px)]:overflow-visible" : ""
             }`}
           >
-            {/* Two spaces keep each line break, which markdown would join. */}
-            <MarkdownPreview content={detail.replace(/\r?\n/g, "  \n")} className="text-[13px] text-text-muted" />
+            <LimitedMarkdown content={detail} className="text-[13px] text-text-muted" />
           </div>
         )}
         {answerable && (

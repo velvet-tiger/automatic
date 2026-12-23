@@ -211,4 +211,17 @@ describe("WaitingOnYou", () => {
     fireEvent.click(screen.getByRole("button", { name: /2 waiting on you/ }));
     expect(screen.getByRole("button", { name: /^Approve to run/ })).toBeTruthy();
   });
+
+  it("keeps the line breaks and HTML of the background, and shows costly markup as plain text", () => {
+    const { container, rerender } = render(<Harness approvals={[{ ...question, detail: "One\nTwo <b>raw</b>" }]} send={vi.fn()} />);
+    expect(container.querySelector("br")).toBeTruthy();
+    expect(container.textContent).toContain("<b>raw</b>");
+
+    const table = `|${"a|".repeat(3000)}\n|${"-|".repeat(3000)}\n${"|x\n".repeat(2000)}`;
+    for (const detail of [`${"> ".repeat(5000)}deep`, "*a ".repeat(5000), table]) {
+      rerender(<Harness approvals={[{ ...question, detail }]} send={vi.fn()} />);
+      expect(container.querySelector(".whitespace-pre-wrap")?.textContent).toBe(detail);
+      expect(screen.getByRole("button", { name: "main" })).toBeTruthy();
+    }
+  });
 });
