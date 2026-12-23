@@ -1,5 +1,5 @@
 /**
- * The model that names a new session after its first message. Set in
+ * The model that names a new session after its first message and the start of the agent's reply. Set in
  * Settings > Coding agents, and stored in settings.json as
  * `agent_session_naming`.
  */

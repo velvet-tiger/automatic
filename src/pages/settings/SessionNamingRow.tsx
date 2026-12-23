@@ -143,8 +143,8 @@ export default function SessionNamingRow({ agents }: { agents: AgentSetup[] }) {
         </div>
       </div>
       <p className="mt-1 text-[12px] text-text-muted leading-relaxed">
-        Runs in the background on the plan you choose. Your first message goes to that model's provider, even when the
-        session uses another agent.
+        Runs in the background on the plan you choose. Your first message and the start of the agent's reply go to that
+        model's provider, even when the session uses another agent.
         {naming.agent === "codex" && " Codex also sends your global AGENTS.md and the names and folders of your skills."}
       </p>
       {problem && <p className="mt-1 text-[12px] text-warning ui2:text-warning-text">{problem}</p>}

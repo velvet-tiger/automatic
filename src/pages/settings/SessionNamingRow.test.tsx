@@ -57,7 +57,9 @@ describe("Name new sessions", () => {
     await show([claude(), codex()]);
     expect(toggle()).toHaveAttribute("aria-checked", "true");
     expect(await within(row()).findByText(/Haiku/)).toBeTruthy();
-    expect(row()).toHaveTextContent("goes to that model's provider, even when the session uses another agent");
+    expect(row()).toHaveTextContent(
+      "Your first message and the start of the agent's reply go to that model's provider, even when the session uses another agent",
+    );
     expect(row()).not.toHaveTextContent("Sessions keep their first line");
     expect(writes()).toBe(0);
   });

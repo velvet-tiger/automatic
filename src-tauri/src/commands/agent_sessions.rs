@@ -1694,11 +1694,12 @@ fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSi
 }
 
 /// `sink`, also naming the session launched as `record` after its first
-/// message when it needs a name. The naming runs in a task of its own, so
-/// the chat never waits for it. A failure is logged without the message, and
-/// the session keeps its title. `prepare` is [`naming::prepare`], run off
-/// the async runtime. `announce` tells the windows a saved record changed
-/// with no event to say so.
+/// message and the start of the agent's reply when it needs a name. The
+/// naming runs in a task of its own, so the chat never waits for it. A
+/// failure is logged without the message or the reply, and the session keeps
+/// its title. `prepare` is [`naming::prepare`], run off the async runtime.
+/// `announce` tells the windows a saved record changed with no event to say
+/// so.
 fn named_sink(
     record: &SessionRecord,
     sessions: SessionRegistry,
@@ -1706,11 +1707,11 @@ fn named_sink(
     announce: impl Fn() + Clone + Send + Sync + 'static,
     sink: registry::EventSink,
 ) -> registry::EventSink {
-    let name = move |session_id: &str, message: String| {
+    let name = move |session_id: &str, input: naming::NamingInput| {
         let (sessions, prepare, announce) = (sessions.clone(), prepare.clone(), announce.clone());
         let session_id = session_id.to_string();
         tauri::async_runtime::spawn(async move {
-            match name_session(&sessions, prepare, &session_id, &message).await {
+            match name_session(&sessions, prepare, &session_id, &input).await {
                 Ok(true) => announce(),
                 Ok(false) => {}
                 Err(e) => eprintln!("[automatic] could not name agent session {}: {}", session_id, e),
@@ -1721,17 +1722,19 @@ fn named_sink(
 }
 
 /// Ask the model `prepare` gives to name session `session_id` after
-/// `message`, its first, and give it that name. Does nothing when `prepare`
-/// says naming is off. Returns what [`take_name`] does.
+/// `input`, its first message and the start of its reply, and give it that
+/// name. The name replaces the title its first message gave, which is still
+/// `replaces`. Does nothing when `prepare` says naming is off. Returns what
+/// [`take_name`] does.
 async fn name_session(
     sessions: &SessionRegistry,
     prepare: impl FnOnce() -> Result<Option<naming::NamingRun>, String> + Send + 'static,
     session_id: &str,
-    message: &str,
+    input: &naming::NamingInput,
 ) -> Result<bool, String> {
-    let Some(replaces) = transcript::title_from(message) else { return Ok(false) };
+    let Some(replaces) = transcript::title_from(&input.message) else { return Ok(false) };
     let Some(run) = blocking(prepare).await? else { return Ok(false) };
-    let title = naming::ask(run, message, naming::NAMING_TIMEOUT).await?;
+    let title = naming::ask(run, input, naming::NAMING_TIMEOUT).await?;
     take_name(sessions, session_id, title, replaces).await
 }
 
@@ -3176,7 +3179,7 @@ pub(super) mod tests {
 case "$1" in
   --version) echo "9.9.9 (Claude Code)" ;;
   auth) echo '{"loggedIn":true,"authMethod":"claude.ai"}' ;;
-  *) cat >/dev/null; echo "Fix the build" ;;
+  *) cat > "$(dirname "$0")/input"; echo "Fix the build" ;;
 esac
 "#;
         std::fs::write(&program, script).unwrap();
@@ -3192,7 +3195,10 @@ esac
         let sink = named_sink(&record, sessions.clone(), move || Ok(Some(run.clone())), || {}, recorded);
         sessions.start(AgentKind::Claude, &cat_spec(bin.path()), ID, Arc::clone(&sink), Arc::new(|_: &str, _| {})).unwrap();
         sink(ID, SessionEvent::UserPrompt { text: "the build is broken\nsee CI".into(), attachments: vec![], origin: None });
-        assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("the build is broken"));
+        assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("the build is broken"), "not named before the reply");
+        // The reply's start goes to the model, and the turn's end asks for the name.
+        sink(ID, SessionEvent::MessageChunk { text: "Looking at the build log".into(), subagent_id: None });
+        sink(ID, SessionEvent::TurnEnded { stop: crate::agent_sessions::events::TurnStop::Completed, message: None });
         for _ in 0..400 {
             if store.load_record(ID).unwrap().title.as_deref() == Some("Fix the build") {
                 break;
@@ -3200,6 +3206,8 @@ esac
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("Fix the build"));
+        let sent = std::fs::read_to_string(bin.path().join("input")).unwrap();
+        assert!(sent.contains("the build is broken") && sent.contains("Looking at the build log"), "{}", sent);
         stop_before_change(&sessions, ID).await.unwrap();
     }
 
