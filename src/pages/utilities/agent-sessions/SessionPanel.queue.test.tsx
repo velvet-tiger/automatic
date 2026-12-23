@@ -41,6 +41,7 @@ function panel(agent: AgentId, view: SessionView, onSend: (text: string, files: 
       view={view}
       loading={false}
       error={null}
+      onDismissError={() => {}}
       onSend={onSend}
       onCancel={noop}
       onCompact={noop}

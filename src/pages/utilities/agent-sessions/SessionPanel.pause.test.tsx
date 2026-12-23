@@ -41,6 +41,7 @@ function panel(
       view={view}
       loading={false}
       error={null}
+      onDismissError={() => {}}
       onSend={onSend}
       onCancel={noop}
       onCompact={noop}

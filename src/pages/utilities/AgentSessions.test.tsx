@@ -1669,6 +1669,37 @@ describe("AgentSessions attachments", () => {
     expect(screen.queryByText(/Deleted branch session\/x\./)).toBeNull();
   });
 
+  it("closes the archive notice from its Dismiss button", async () => {
+    mockInvoke(
+      routes({
+        agent_session_list: [summary({ worktreeBranch: "session/x" })],
+        agent_session_set_archived: () => ({
+          folder: "/work/app/.automatic/worktrees/session-x",
+          branchName: "session/x",
+          worktree: "removed",
+          branch: "deleted",
+          problem: null,
+          keptFiles: [],
+          keptFileCount: 0,
+        }),
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Archive" }));
+    const notice = await screen.findByText(/Deleted branch session\/x\./);
+    fireEvent.click(within(notice.parentElement!).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(/Deleted branch session\/x\./)).toBeNull();
+  });
+
+  it("closes a page error from its Dismiss button", async () => {
+    mockInvoke(routes({ agent_session_list: () => Promise.reject(new Error("Too many open files")) }));
+    render(page());
+    const error = await screen.findByText(/Could not list the sessions/);
+    fireEvent.click(within(error.parentElement!).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(/Could not list the sessions/)).toBeNull();
+  });
+
   it("closes an open orchestrator and its run when orchestrators are turned off", async () => {
     let stored: Record<string, unknown> = { agent_sessions_enabled: true, orchestrators_enabled: true };
     const orchestrator: OrchestratorSummary = {

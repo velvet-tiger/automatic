@@ -564,6 +564,18 @@ describe("OrchestratorView trust review", () => {
     await waitFor(() => expect(trust().disabled).toBe(false));
   });
 
+  it("closes the result of an approval from its Dismiss button", async () => {
+    mockInvoke({
+      orchestrator_ledger: { ...ledger, approvals: [{ ...ledger.approvals[0], action: { kind: "runChecks", sessionId: "s1" } }] },
+      orchestrator_approve: "The checks started.",
+    });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Approve/ }));
+    const notice = await screen.findByText("The checks started.");
+    fireEvent.click(within(notice.parentElement!).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText("The checks started.")).toBeNull();
+  });
+
   it("shows an ignore that fails in the error bar", async () => {
     mockInvoke({
       orchestrator_ledger: ledger,
@@ -578,6 +590,8 @@ describe("OrchestratorView trust review", () => {
     fireEvent.click(within(panel).getByRole("button", { name: "Ignore" }));
     expect(await screen.findByText(/Could not change the ignored project folders/)).toBeTruthy();
     expect(within(panel).getByRole("checkbox", { name: "Kelpie" })).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(/Could not change the ignored project folders/)).toBeNull();
   });
 });
 

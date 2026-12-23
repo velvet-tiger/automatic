@@ -82,6 +82,7 @@ function renderPanel(onAnswer: (requestId: string, optionId: string) => void, on
       view={view}
       loading={false}
       error={null}
+      onDismissError={() => {}}
       onSend={() => Promise.resolve(true)}
       onCancel={noop}
       onCompact={noop}

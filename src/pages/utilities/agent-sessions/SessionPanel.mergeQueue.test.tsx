@@ -91,6 +91,7 @@ async function renderSession(
       view={{ ...ended, ...shown.view }}
       loading={false}
       error={null}
+      onDismissError={() => {}}
       onSend={() => Promise.resolve(true)}
       onCancel={noop}
       onCompact={noop}

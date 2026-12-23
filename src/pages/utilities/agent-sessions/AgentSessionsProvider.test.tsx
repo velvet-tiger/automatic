@@ -334,6 +334,30 @@ describe("AgentSessionsProvider list errors", () => {
     await waitFor(() => expect(state!.error).toBeNull());
   });
 
+  it("dismisses the error shown, then the one behind it, and shows a failure that happens again", async () => {
+    mockInvoke({
+      agent_session_list_agents: [],
+      agent_session_list: () => Promise.reject(new Error("EMFILE")),
+      agent_session_transcript: [],
+      get_project_summaries: () => Promise.reject(new Error("registry damaged")),
+    });
+    render(
+      <AgentSessionsProvider active project="key-app">
+        <Probe />
+      </AgentSessionsProvider>,
+    );
+    await waitFor(() => expect(state!.error).toContain("Could not list the sessions"));
+    await act(() => new Promise((done) => setTimeout(done, 0)));
+
+    act(() => state!.dismissError());
+    expect(state!.error).toContain("Could not load projects");
+    act(() => state!.dismissError());
+    expect(state!.error).toBeNull();
+
+    await fire(SESSIONS_CHANGED_EVENT, null);
+    await waitFor(() => expect(state!.error).toContain("Could not list the sessions"));
+  });
+
   it("keeps an unrelated error after a sessions read fails and then succeeds", async () => {
     let failSessions = false;
     mockInvoke({

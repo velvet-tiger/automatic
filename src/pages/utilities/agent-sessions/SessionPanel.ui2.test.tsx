@@ -38,6 +38,7 @@ async function renderPanel(over: Partial<SessionSummary> = {}, routes: Parameter
       view={EMPTY_SESSION}
       loading={false}
       error={null}
+      onDismissError={() => {}}
       onSend={() => Promise.resolve(true)}
       onCancel={noop}
       onCompact={noop}

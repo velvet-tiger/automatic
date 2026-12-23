@@ -122,6 +122,7 @@ function renderPanel(
       view={view}
       loading={false}
       error={null}
+      onDismissError={() => {}}
       onSend={onSend}
       onCancel={noop}
       onCompact={noop}
@@ -421,6 +422,7 @@ describe("Next Step bar with the Git plugin on", () => {
         view={ended}
         loading={false}
         error={null}
+        onDismissError={() => {}}
         onSend={onSend}
         onCancel={noop}
         onCompact={noop}

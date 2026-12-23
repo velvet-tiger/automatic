@@ -30,6 +30,7 @@ import {
   type WorkRow,
 } from "../../../lib/orchestrators";
 import { useAgentSessions } from "./AgentSessionsProvider";
+import DismissButton from "./DismissButton";
 import NewOrchestrator from "./NewOrchestrator";
 import OrchestratorActivity from "./OrchestratorActivity";
 import OrchestratorNotes from "./OrchestratorNotes";
@@ -395,10 +396,16 @@ export default function OrchestratorView({
       {error && (
         <div role="alert" className="flex items-start gap-2 px-5 py-2 text-[12px] text-danger border-b border-border-strong/40 ui2:border-line">
           <AlertCircle size={14} className="mt-0.5 shrink-0" />
-          <span className="break-words">{error}</span>
+          <span className="min-w-0 flex-1 break-words">{error}</span>
+          <DismissButton onClick={() => setError(null)} />
         </div>
       )}
-      {notice && <div className="px-5 py-2 text-[12px] text-text-muted border-b border-border-strong/40 ui2:border-line">{notice}</div>}
+      {notice && (
+        <div className="flex items-start gap-2 px-5 py-2 text-[12px] text-text-muted border-b border-border-strong/40 ui2:border-line">
+          <span className="min-w-0 flex-1 break-words">{notice}</span>
+          <DismissButton onClick={() => setNotice(null)} />
+        </div>
+      )}
       {trustOpen ? (
         <div className="px-5 py-3 border-b border-border-strong/40 ui2:border-line">
           <ScopeTrustPanel

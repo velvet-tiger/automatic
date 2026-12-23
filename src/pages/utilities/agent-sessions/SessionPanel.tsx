@@ -71,6 +71,7 @@ import {
 } from "../../../lib/agentSessions";
 import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
 import SessionTitleInput from "./SessionTitleInput";
+import DismissButton from "./DismissButton";
 import SessionDot from "./SessionDot";
 import EngineMessageCard, { OrchestratorMessageCard, SubagentMessageCard, type EngineLinks } from "./EngineMessageCard";
 import UserBubble from "./UserBubble";
@@ -136,6 +137,7 @@ export default function SessionPanel({
   view,
   loading,
   error,
+  onDismissError,
   onSend,
   onCancel,
   onCompact,
@@ -174,6 +176,8 @@ export default function SessionPanel({
   view: SessionView;
   loading: boolean;
   error: string | null;
+  /** Clear `error`. */
+  onDismissError: () => void;
   /** Send a message with the absolute paths of its attached files.
    * Resolves true once it is sent, false when it failed. */
   onSend: (text: string, attachments: string[]) => Promise<boolean>;
@@ -730,7 +734,8 @@ export default function SessionPanel({
               {error && (
                 <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
                   <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                  <span className="break-words">{error}</span>
+                  <span className="min-w-0 flex-1 break-words">{error}</span>
+                  <DismissButton onClick={onDismissError} />
                 </div>
               )}
             </div>

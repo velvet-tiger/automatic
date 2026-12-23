@@ -82,6 +82,7 @@ function panelElement(panelView: SessionView, loading: boolean, noop: () => void
       view={panelView}
       loading={loading}
       error={null}
+      onDismissError={() => {}}
       onSend={() => Promise.resolve(true)}
       onCancel={noop}
       onCompact={noop}

@@ -68,6 +68,8 @@ export interface AgentSessionsState {
    * list shows first, and clears when that list's next read succeeds.
    */
   error: string | null;
+  /** Clear the failure `error` shows. Another one still waiting shows next. */
+  dismissError: () => void;
   /** A failure in the open session. */
   sessionError: string | null;
   setSessionError: (message: string | null) => void;
@@ -83,6 +85,8 @@ export interface AgentSessionsState {
    * move, and when the user opens a session or the new-session form.
    */
   notice: string | null;
+  /** Clear `notice`. */
+  dismissNotice: () => void;
   refreshAgents: () => Promise<void>;
   refreshSessions: () => Promise<void>;
   /** Open a session: follow its live events, then read what was saved. */
@@ -650,6 +654,13 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     [refreshSessions, showNew],
   );
 
+  // The same order as `error` below, so this clears the one on screen.
+  const dismissError = () => {
+    if (sessionsError !== null) setSessionsError(null);
+    else if (orchestratorsError !== null) setOrchestratorsError(null);
+    else setError(null);
+  };
+
   const value: AgentSessionsState = {
     agents,
     projects,
@@ -657,10 +668,12 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     feed,
     // A list's own failure shows before an unrelated one. See `error`.
     error: sessionsError ?? orchestratorsError ?? error,
+    dismissError,
     sessionError,
     setSessionError,
     holdSessionError,
     notice,
+    dismissNotice: () => setNotice(null),
     refreshAgents,
     refreshSessions,
     open,

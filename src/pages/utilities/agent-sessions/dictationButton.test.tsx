@@ -41,6 +41,7 @@ function renderPanel(running: boolean) {
       view={EMPTY_SESSION}
       loading={false}
       error={null}
+      onDismissError={() => {}}
       onSend={() => Promise.resolve(true)}
       onCancel={noop}
       onCompact={noop}

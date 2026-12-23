@@ -30,6 +30,7 @@ import type { ProjectEditorTab } from "../../lib/contextRail";
 import { useSessionStartLayers } from "../../lib/sessionDefaultsSetting";
 import { useProjectGroups } from "../../lib/useProjectGroups";
 import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
+import DismissButton from "./agent-sessions/DismissButton";
 import NewOrchestrator from "./agent-sessions/NewOrchestrator";
 import NewSession, { TrustReview } from "./agent-sessions/NewSession";
 import OrchestratorView from "./agent-sessions/OrchestratorView";
@@ -75,10 +76,12 @@ export default function AgentSessions({
     sessions,
     feed,
     error,
+    dismissError,
     sessionError,
     setSessionError,
     holdSessionError,
     notice,
+    dismissNotice,
     refreshAgents,
     refreshSessions,
     open,
@@ -221,6 +224,7 @@ export default function AgentSessions({
       view={feed.view}
       loading={!feed.loaded}
       error={sessionError}
+      onDismissError={() => setSessionError(null)}
       onSend={(text, attachments) =>
         sendFromComposer(text, attachments, {
           agent: feed.view.agent ?? openSession.agent,
@@ -306,13 +310,15 @@ export default function AgentSessions({
       {error && (
         <div className="flex items-start gap-2 px-5 py-2 text-[12px] text-danger border-b border-border-strong/40">
           <AlertCircle size={14} className="mt-0.5 shrink-0" />
-          <span className="break-words">{error}</span>
+          <span className="min-w-0 flex-1 break-words">{error}</span>
+          <DismissButton onClick={dismissError} />
         </div>
       )}
       {notice && (
         <div role="status" className="flex items-start gap-2 px-5 py-2 text-[12px] text-text-muted border-b border-border-strong/40">
           <Info size={14} className="mt-0.5 shrink-0" />
-          <span className="break-words">{notice}</span>
+          <span className="min-w-0 flex-1 break-words">{notice}</span>
+          <DismissButton onClick={dismissNotice} />
         </div>
       )}
       <div className="flex-1 flex min-h-0">
