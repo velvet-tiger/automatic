@@ -98,7 +98,9 @@ fn main() {
         let code = automatic_lib::cli::run(args);
         std::process::exit(code);
     } else {
-        // Default: launch Tauri desktop app
+        // Default: launch Tauri desktop app. The open-file limit goes up
+        // first, so the app's reads and the agent CLIs it starts inherit it.
+        automatic_lib::open_files::raise_open_file_limit();
         automatic_lib::run();
     }
 }

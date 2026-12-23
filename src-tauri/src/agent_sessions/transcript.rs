@@ -215,6 +215,30 @@ pub fn is_session_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.hyphenated().to_string() == id)
 }
 
+/// What a listing does with an error from reading one record file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadFault {
+    /// A fault of this file alone. The listing logs it and goes on.
+    SkipFile,
+    /// The process or the disk failed, such as running out of file
+    /// descriptors. Another file may be fine, so the listing fails.
+    FailListing,
+}
+
+/// Classifies an error from reading one record file. Only faults of the file
+/// itself are skipped: bytes that are not UTF-8, a file that is gone or
+/// cannot be read, and a directory in its place. Any other error fails the
+/// listing, so a session that was never read does not vanish silently.
+fn classify_read_fault(error: &std::io::Error) -> ReadFault {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::InvalidData | ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::IsADirectory => {
+            ReadFault::SkipFile
+        }
+        _ => ReadFault::FailListing,
+    }
+}
+
 /// Reads and writes saved conversations in one folder.
 #[derive(Debug, Clone)]
 pub struct TranscriptStore {
@@ -287,8 +311,14 @@ impl TranscriptStore {
         }
     }
 
-    /// Every saved session, most recently used first. A damaged record is
-    /// logged and left out, so one bad file does not hide the others.
+    /// Every saved session, most recently used first.
+    ///
+    /// A fault of one file is logged and that session is left out, so one
+    /// bad file does not hide the others. The faults are damaged JSON, bytes
+    /// that are not UTF-8, a file deleted during the listing, a file that
+    /// cannot be read, and a directory in its place. Any other I/O error
+    /// fails the listing with the file named, such as running out of file
+    /// descriptors. Skipping those would drop sessions without a trace.
     pub fn list_records(&self) -> Result<Vec<SessionRecord>, String> {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
@@ -296,19 +326,50 @@ impl TranscriptStore {
             Err(e) => return Err(format!("Could not read {}: {}", self.dir.display(), e)),
         };
         let mut records = Vec::new();
-        for entry in entries.filter_map(Result::ok) {
+        for entry in entries {
+            // The folder failed, not one file, so this always fails the listing.
+            let entry = entry.map_err(|e| format!("Could not read {}: {}", self.dir.display(), e))?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
             let Some(id) = path.file_stem().and_then(|s| s.to_str()) else { continue };
-            match self.load_record(id) {
-                Ok(record) => records.push(record),
-                Err(e) => eprintln!("[automatic] skipping a saved agent session: {}", e),
+            if let Some(record) = self.read_listed_record(id)? {
+                records.push(record);
             }
         }
         records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         Ok(records)
+    }
+
+    /// The record of session `id` for a listing. Returns `None`, after
+    /// logging why, when the file is a fault of its own. Returns an error
+    /// when the read failed for any other reason. The message names the file.
+    fn read_listed_record(&self, id: &str) -> Result<Option<SessionRecord>, String> {
+        let path = match self.file(id, "json") {
+            Ok(path) => path,
+            Err(e) => {
+                eprintln!("[automatic] skipping a saved agent session: {}", e);
+                return Ok(None);
+            }
+        };
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) => match classify_read_fault(&e) {
+                ReadFault::SkipFile => {
+                    eprintln!("[automatic] skipping a saved agent session: Could not read the session {}: {}", id, e);
+                    return Ok(None);
+                }
+                ReadFault::FailListing => return Err(format!("Could not read {}: {}", path.display(), e)),
+            },
+        };
+        match serde_json::from_str(&text) {
+            Ok(record) => Ok(Some(record)),
+            Err(e) => {
+                eprintln!("[automatic] skipping a saved agent session: The session record {} is damaged: {}", id, e);
+                Ok(None)
+            }
+        }
     }
 
     /// Append one event to a session's transcript.
@@ -1340,5 +1401,41 @@ mod tests {
         let blank = SessionRecord { title: Some(String::new()), ..record() };
         let text = SessionEvent::UserPrompt { text: "Fix the build".into(), attachments: vec![], origin: None };
         assert_eq!(updated_record(&blank, &text, "now").unwrap().title.as_deref(), Some("Fix the build"));
+    }
+
+    #[test]
+    fn a_damaged_record_is_skipped_and_the_others_still_list() {
+        const OTHER: &str = "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d";
+        const NOT_UTF8: &str = "1f2e3d4c-5b6a-4987-8a7b-6c5d4e3f2a10";
+        const DIRECTORY: &str = "2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d";
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&record()).unwrap();
+        fs::write(dir.path().join(format!("{}.json", OTHER)), "{ not json").unwrap();
+        fs::write(dir.path().join(format!("{}.json", NOT_UTF8)), [0xff_u8, 0xfe]).unwrap();
+        fs::create_dir(dir.path().join(format!("{}.json", DIRECTORY))).unwrap();
+        assert_eq!(store.list_records().unwrap().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![ID]);
+    }
+
+    #[test]
+    fn a_fault_of_the_file_itself_is_skipped_and_any_other_error_fails_the_listing() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(classify_read_fault(&Error::new(ErrorKind::InvalidData, "not UTF-8")), ReadFault::SkipFile);
+        assert_eq!(classify_read_fault(&Error::from(ErrorKind::NotFound)), ReadFault::SkipFile);
+        assert_eq!(classify_read_fault(&Error::from(ErrorKind::PermissionDenied)), ReadFault::SkipFile);
+        assert_eq!(classify_read_fault(&Error::from(ErrorKind::IsADirectory)), ReadFault::SkipFile);
+        assert_eq!(classify_read_fault(&Error::other("the disk failed")), ReadFault::FailListing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn errno_faults_are_classified_by_their_cause() {
+        use std::io::Error;
+        // Out of file descriptors says nothing about the file, so the listing must fail.
+        assert_eq!(classify_read_fault(&Error::from_raw_os_error(libc::EMFILE)), ReadFault::FailListing);
+        assert_eq!(classify_read_fault(&Error::from_raw_os_error(libc::ENFILE)), ReadFault::FailListing);
+        assert_eq!(classify_read_fault(&Error::from_raw_os_error(libc::ENOENT)), ReadFault::SkipFile);
+        assert_eq!(classify_read_fault(&Error::from_raw_os_error(libc::EACCES)), ReadFault::SkipFile);
+        assert_eq!(classify_read_fault(&Error::from_raw_os_error(libc::EISDIR)), ReadFault::SkipFile);
     }
 }

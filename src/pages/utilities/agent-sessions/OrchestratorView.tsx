@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { AlertCircle, Pause, Pencil, Play, ShieldAlert, Trash2, Workflow, Zap } from "lucide-react";
 import type { SessionSummary } from "../../../lib/agentSessions";
 import { activityKind, isLiveStatus } from "../../../lib/orchestratorActivity";
+import { mergedRefresh } from "../../../lib/mergedRefresh";
 import {
   answerItem,
   approveItem,
@@ -108,24 +109,36 @@ export default function OrchestratorView({
   const [ignoring, setIgnoring] = useState(false);
   const [trustFailures, setTrustFailures] = useState<TrustFailure[]>([]);
 
-  const refreshTrust = useCallback(async () => {
-    try {
-      setUntrusted(await untrustedProjects(id));
-    } catch (e: unknown) {
-      setError(`Could not check the project folders: ${plainText(String(e))}`);
-    }
-  }, [id]);
+  // Reads are merged per orchestrator, so a burst of change events makes one
+  // read and one follow-up of each. A read still running when `id` changes is
+  // not cancelled. Its reply still lands, and the new orchestrator's reads
+  // start at once.
+  const refreshTrust = useMemo(
+    () =>
+      mergedRefresh(async () => {
+        try {
+          setUntrusted(await untrustedProjects(id));
+        } catch (e: unknown) {
+          setError(`Could not check the project folders: ${plainText(String(e))}`);
+        }
+      }),
+    [id],
+  );
 
-  const refreshLedger = useCallback(async () => {
-    try {
-      const [read, rows] = await Promise.all([loadLedger(id), loadWork(id)]);
-      setLedger(read);
-      setWork(rows);
-      setLedgerError(null);
-    } catch (e: unknown) {
-      setLedgerError(`Could not read the ledger: ${plainText(String(e))}`);
-    }
-  }, [id]);
+  const refreshLedger = useMemo(
+    () =>
+      mergedRefresh(async () => {
+        try {
+          const [read, rows] = await Promise.all([loadLedger(id), loadWork(id)]);
+          setLedger(read);
+          setWork(rows);
+          setLedgerError(null);
+        } catch (e: unknown) {
+          setLedgerError(`Could not read the ledger: ${plainText(String(e))}`);
+        }
+      }),
+    [id],
+  );
 
   useEffect(() => {
     setLedger(null);

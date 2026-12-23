@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   AGENT_SESSION_EVENT,
@@ -8,6 +8,7 @@ import {
   type SessionEventPayload,
   type SessionSummary,
 } from "../../../lib/agentSessions";
+import { mergedRefresh } from "../../../lib/mergedRefresh";
 
 /** The saved session list, or why it could not be read. */
 export interface SessionListState {
@@ -27,14 +28,19 @@ export function useSessionList(enabled: boolean): SessionListState {
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    try {
-      setSessions(await listSessions());
-      setError(null);
-    } catch (e: unknown) {
-      setError(`Could not list the sessions: ${String(e)}`);
-    }
-  }, []);
+  // A burst of change events shares one follow-up read. See `mergedRefresh`.
+  const refresh = useMemo(
+    () =>
+      mergedRefresh(async () => {
+        try {
+          setSessions(await listSessions());
+          setError(null);
+        } catch (e: unknown) {
+          setError(`Could not list the sessions: ${String(e)}`);
+        }
+      }),
+    [],
+  );
 
   useEffect(() => {
     if (!enabled) return;

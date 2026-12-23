@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   AGENT_CLIS_CHANGED_EVENT,
@@ -42,6 +42,7 @@ import {
 import { useAgentSessionsEnabled } from "../../../lib/agentSessionsSetting";
 import { useOrchestratorsEnabled } from "../../../lib/orchestratorsSetting";
 import { isArchived, loadProjectSummaries, projectKeyOf } from "../../../lib/projectIdentity";
+import { mergedRefresh } from "../../../lib/mergedRefresh";
 import type { ProjectOption } from "./NewSession";
 
 /**
@@ -205,27 +206,39 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   }, [orchestratorsOn]);
 
   // Every caller goes through here, so nothing lists orchestrators while
-  // they are off. The command would refuse anyway.
-  const refreshOrchestrators = useCallback(async () => {
-    if (!orchestratorsOnRef.current) return;
-    try {
-      const list = await listOrchestrators();
-      // A read still in flight when the setting turned off is dropped.
-      if (!orchestratorsOnRef.current) return;
-      setOrchestrators(list);
-      setOrchestratorsLoaded(true);
-    } catch (e: unknown) {
-      if (orchestratorsOnRef.current) setError(`Could not list the orchestrators: ${String(e)}`);
-    }
-  }, []);
+  // they are off. The command would refuse anyway. The check sits inside the
+  // read, so a follow-up read that starts after the setting turned off does
+  // not reach the backend either.
+  const refreshOrchestrators = useMemo(
+    () =>
+      mergedRefresh(async () => {
+        if (!orchestratorsOnRef.current) return;
+        try {
+          const list = await listOrchestrators();
+          // A read still in flight when the setting turned off is dropped.
+          if (!orchestratorsOnRef.current) return;
+          setOrchestrators(list);
+          setOrchestratorsLoaded(true);
+        } catch (e: unknown) {
+          if (orchestratorsOnRef.current) setError(`Could not list the orchestrators: ${String(e)}`);
+        }
+      }),
+    [],
+  );
 
-  const refreshSessions = useCallback(async () => {
-    try {
-      setSessions(await listSessions());
-    } catch (e: unknown) {
-      setError(`Could not list the sessions: ${String(e)}`);
-    }
-  }, []);
+  // Calls made while a read runs share one follow-up read, so a burst of
+  // change events does not start a read each. See `mergedRefresh`.
+  const refreshSessions = useMemo(
+    () =>
+      mergedRefresh(async () => {
+        try {
+          setSessions(await listSessions());
+        } catch (e: unknown) {
+          setError(`Could not list the sessions: ${String(e)}`);
+        }
+      }),
+    [],
+  );
 
   const refreshAgents = useCallback(async () => {
     try {

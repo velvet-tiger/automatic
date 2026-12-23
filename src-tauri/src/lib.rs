@@ -37,6 +37,7 @@ pub mod mcp_env_exec;
 pub mod memory;
 pub mod node_runtime;
 pub mod oauth;
+pub mod open_files;
 pub mod path_env;
 pub mod plugins;
 pub mod proxy;

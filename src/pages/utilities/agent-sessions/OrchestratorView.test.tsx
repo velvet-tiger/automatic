@@ -7,8 +7,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
+import { listen } from "@tauri-apps/api/event";
 import OrchestratorView, { IdleRun, OrchestratorTabs, WORK_POLL_MS } from "./OrchestratorView";
-import type { Ledger, OrchestratorSummary, UntrustedProject, WorkRow } from "../../../lib/orchestrators";
+import { ORCHESTRATOR_CHANGED_EVENT, type Ledger, type OrchestratorSummary, type UntrustedProject, type WorkRow } from "../../../lib/orchestrators";
 
 const openSession = vi.fn();
 let orchestrators: OrchestratorSummary[] = [];
@@ -577,6 +578,49 @@ describe("OrchestratorView trust review", () => {
     fireEvent.click(within(panel).getByRole("button", { name: "Ignore" }));
     expect(await screen.findByText(/Could not change the ignored project folders/)).toBeTruthy();
     expect(within(panel).getByRole("checkbox", { name: "Kelpie" })).toBeTruthy();
+  });
+});
+
+describe("OrchestratorView when many changes arrive at once", () => {
+  it("keeps one ledger read and one trust read running, with one follow-up each", async () => {
+    vi.mocked(listen).mockClear();
+    let holding = false;
+    const held: Array<() => void> = [];
+    const reads = { ledger: 0, trust: 0 };
+    /** Answers now, or once the test releases the reads it holds. */
+    const reply = <T,>(value: T): Promise<T> =>
+      holding ? new Promise<T>((resolve) => held.push(() => resolve(value))) : Promise.resolve(value);
+    mockInvoke({
+      orchestrator_ledger: () => {
+        reads.ledger += 1;
+        return reply(ledger);
+      },
+      orchestrator_work: work,
+      orchestrator_untrusted_projects: () => {
+        reads.trust += 1;
+        return reply<UntrustedProject[]>([]);
+      },
+    });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    await screen.findByText("A deploy needs you");
+    await act(() => new Promise((done) => setTimeout(done, 0)));
+
+    const subscriptions = vi.mocked(listen).mock.calls.filter(([name]) => name === ORCHESTRATOR_CHANGED_EVENT);
+    const handler = subscriptions[subscriptions.length - 1][1] as (event: { event: string; id: number; payload: string }) => void;
+    const before = { ...reads };
+    holding = true;
+    await act(async () => {
+      for (let seq = 1; seq <= 100; seq += 1) handler({ event: ORCHESTRATOR_CHANGED_EVENT, id: seq, payload: "o1" });
+    });
+    expect(reads.ledger - before.ledger).toBe(1);
+    expect(reads.trust - before.trust).toBe(1);
+
+    holding = false;
+    await act(async () => {
+      for (const release of held.splice(0)) release();
+    });
+    await waitFor(() => expect(reads.ledger - before.ledger).toBe(2));
+    await waitFor(() => expect(reads.trust - before.trust).toBe(2));
   });
 });
 

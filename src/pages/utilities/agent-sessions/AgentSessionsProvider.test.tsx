@@ -4,12 +4,14 @@
  * one saved under the project's name), and a session not in the list yet
  * stays open.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { listen } from "@tauri-apps/api/event";
 import { AGENT_SESSION_EVENT, SESSIONS_CHANGED_EVENT, type SessionSummary } from "../../../lib/agentSessions";
-import { ORCHESTRATOR_CHANGED_EVENT } from "../../../lib/orchestrators";
+import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
+import { ORCHESTRATOR_CHANGED_EVENT, type OrchestratorSummary } from "../../../lib/orchestrators";
+import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../../../lib/orchestratorsSetting";
 import { forgetNextStep, keptNextStep } from "./nextStepCache";
 import { AgentSessionsProvider, useAgentSessions, type AgentSessionsState } from "./AgentSessionsProvider";
 
@@ -184,5 +186,78 @@ describe("AgentSessionsProvider when the backend changes the list", () => {
       handler({ event: ORCHESTRATOR_CHANGED_EVENT, id: 1, payload: "orch-1" });
     });
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  });
+});
+
+describe("AgentSessionsProvider when many list changes arrive at once", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    vi.mocked(listen).mockClear();
+    state = null;
+  });
+
+  afterEach(() => {
+    resetAgentSessionsEnabledForTests();
+    resetOrchestratorsEnabledForTests();
+  });
+
+  it("keeps one read of each list running, with one follow-up, and shows the last read", async () => {
+    // Both settings on, so the orchestrator list is read too.
+    let holding = false;
+    const held: Array<() => void> = [];
+    const reads = { sessions: 0, orchestrators: 0 };
+    let lastOrchestrators: OrchestratorSummary[] = [];
+    /** Answers now, or once the test releases the reads it holds. */
+    const reply = <T,>(value: T): Promise<T> =>
+      holding ? new Promise<T>((resolve) => held.push(() => resolve(value))) : Promise.resolve(value);
+    mockInvoke({
+      read_settings: { agent_sessions_enabled: true, orchestrators_enabled: true },
+      agent_session_list_agents: [],
+      agent_session_transcript: [],
+      get_project_summaries: [],
+      agent_session_list: () => {
+        reads.sessions += 1;
+        return reply([session(`s-${reads.sessions}`, "key-app")]);
+      },
+      orchestrator_list: () => {
+        reads.orchestrators += 1;
+        lastOrchestrators = [];
+        return reply(lastOrchestrators);
+      },
+    });
+    await act(async () => {
+      await loadAgentSessionsEnabled();
+      await loadOrchestratorsEnabled();
+    });
+    render(
+      <AgentSessionsProvider active project="key-app">
+        <Probe />
+      </AgentSessionsProvider>,
+    );
+    await waitFor(() => expect(state!.orchestratorsLoaded).toBe(true));
+    // Let the first load's follow-up reads, such as the sweep's, finish.
+    await act(() => new Promise((done) => setTimeout(done, 0)));
+    const before = { ...reads };
+
+    const subscriptions = vi.mocked(listen).mock.calls.filter(([name]) => name === AGENT_SESSION_EVENT);
+    const handler = subscriptions[subscriptions.length - 1][1] as (event: { event: string; id: number; payload: unknown }) => void;
+    holding = true;
+    await act(async () => {
+      for (let seq = 1; seq <= 100; seq += 1) {
+        handler({ event: AGENT_SESSION_EVENT, id: seq, payload: { sessionId: "s-other", seq, event: { type: "started", agentSessionId: null, model: null } } });
+      }
+    });
+    // While the first read of each list waits, the other 99 events share one follow-up.
+    expect(reads.sessions - before.sessions).toBe(1);
+    expect(reads.orchestrators - before.orchestrators).toBe(1);
+
+    holding = false;
+    await act(async () => {
+      for (const release of held.splice(0)) release();
+    });
+    await waitFor(() => expect(reads.sessions - before.sessions).toBe(2));
+    await waitFor(() => expect(reads.orchestrators - before.orchestrators).toBe(2));
+    await waitFor(() => expect(state!.sessions.map((s) => s.id)).toEqual([`s-${reads.sessions}`]));
+    expect(state!.orchestrators).toBe(lastOrchestrators);
   });
 });
