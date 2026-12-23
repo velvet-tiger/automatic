@@ -603,8 +603,8 @@ export default function DiscoverMcp({
                         disabled={!onNavigateToMcpServer}
                         className="w-full flex items-center gap-2 px-4 py-2.5 rounded-lg bg-success/10 border border-success/20 hover:border-success/40 transition-colors text-left group disabled:cursor-default"
                       >
-                        <CheckCircle2 size={15} className="text-success ui2:text-success-text" />
-                        <span className="text-[13px] text-success font-medium ui2:text-success-text">
+                        <CheckCircle2 size={15} className="text-success" />
+                        <span className="text-[13px] text-success font-medium">
                           Added to MCP Servers
                         </span>
                         <span className="text-[11px] text-text-muted ml-1">
@@ -1203,8 +1203,8 @@ export default function DiscoverMcp({
                       ? f === "remote"
                         ? "bg-icon-mcp/15 text-icon-mcp border-icon-mcp/30"
                         : f === "local"
-                        ? "bg-success/15 text-success border-success/30 ui2:text-success-text"
-                        : "bg-danger/15 text-danger border-danger/30 ui2:text-danger-text"
+                        ? "bg-success/15 text-success border-success/30"
+                        : "bg-danger/15 text-danger border-danger/30"
                       : "bg-bg-sidebar border-border-strong/40 text-text-muted hover:text-text-base hover:border-border-strong"
                   }`}
                 >
@@ -1217,8 +1217,8 @@ export default function DiscoverMcp({
                       ? f === "remote"
                         ? "bg-icon-mcp/20 text-icon-mcp"
                         : f === "local"
-                        ? "bg-success/20 text-success ui2:text-success-text"
-                        : "bg-danger/20 text-danger ui2:text-danger-text"
+                        ? "bg-success/20 text-success"
+                        : "bg-danger/20 text-danger"
                       : "bg-border-strong/20 text-text-muted"
                   }`}>
                     {transportCounts[f]}
@@ -1239,7 +1239,7 @@ export default function DiscoverMcp({
               }
             </h3>
             {installedServers.size > 0 && (
-              <span className="text-[11px] text-success ui2:text-success-text">{installedServers.size} added</span>
+              <span className="text-[11px] text-success">{installedServers.size} added</span>
             )}
           </div>
         )}
@@ -1296,7 +1296,7 @@ export default function DiscoverMcp({
                     </div>
                     <div className="flex items-center gap-1.5 flex-shrink-0 mt-0.5">
                       {isInstalled && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success/10 border border-success/20 text-[10px] font-medium text-success ui2:text-success-text">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success/10 border border-success/20 text-[10px] font-medium text-success">
                           <CheckCircle2 size={10} />
                           Added
                         </span>

@@ -266,7 +266,7 @@ const TRIGGER_SIZE: Record<"default" | "heading" | "field", string> = {
   default: "gap-1.5 px-1.5 py-1 rounded-md",
   heading: "gap-1 px-1 rounded-lg",
   field:
-    "h-[30px] w-full gap-1.5 rounded-lg border border-line px-2.5 text-left text-[12px] text-text-base disabled:opacity-70",
+    "h-[30px] w-full gap-1.5 rounded-lg border border-line px-2.5 text-left text-[12px] text-text-base disabled:text-text-muted disabled:hover:bg-transparent disabled:hover:text-text-muted disabled:[&>svg]:opacity-40",
 };
 
 /** How long after a key the next one still adds to the typed text. */

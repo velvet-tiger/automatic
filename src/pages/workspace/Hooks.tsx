@@ -774,7 +774,7 @@ export default function Hooks() {
                       active
                         ? "bg-brand text-white ui2:bg-selected ui2:text-text-base"
                         : "bg-bg-sidebar text-text-muted hover:text-text-base ui2:bg-transparent"
-                    } ${!isEditing ? "opacity-70 cursor-default" : ""}`}
+                    } ${!isEditing ? "opacity-70 cursor-default ui2:opacity-100" : ""}`}
                   >
                     {label}
                   </button>

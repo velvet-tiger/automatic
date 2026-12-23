@@ -1751,7 +1751,7 @@ export default function McpServers({
                       <span
                         className={`text-[12px] font-medium transition-colors ${
                           config.enabled !== false ? "text-success ui2:text-success-text" : "text-text-muted"
-                        } ${isBuiltin ? "opacity-60" : ""}`}
+                        } ${isBuiltin ? "opacity-60 ui2:opacity-100" : ""}`}
                       >
                         {config.enabled !== false ? "Enabled" : "Disabled"}
                       </span>
@@ -1763,7 +1763,7 @@ export default function McpServers({
                         title={isBuiltin ? "Built-in server — always enabled" : config.enabled !== false ? "Click to disable" : "Click to enable"}
                         className={`relative flex-shrink-0 w-9 h-5 rounded-full transition-colors focus:outline-none focus:ring-1 focus:ring-brand/60 ${
                           config.enabled !== false ? "bg-success" : "bg-surface-active"
-                        } ${isBuiltin ? "opacity-60 cursor-not-allowed" : ""}`}
+                        } ${isBuiltin ? "opacity-60 ui2:opacity-80 cursor-not-allowed" : ""}`}
                       >
                         <span
                           className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${
@@ -1783,7 +1783,7 @@ export default function McpServers({
                         isStdio
                           ? `bg-bg-base text-text-base shadow-sm ${UI2_TAB_ON} ui2:shadow-none`
                           : `text-text-muted hover:text-text-base ${UI2_TAB_OFF}`
-                      } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && !isStdio ? "opacity-60" : ""}`}
+                      } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && !isStdio ? "opacity-60 ui2:opacity-100" : ""}`}
                     >
                       Local
                     </button>
@@ -1796,7 +1796,7 @@ export default function McpServers({
                         !isStdio
                           ? `bg-bg-base text-text-base shadow-sm ${UI2_TAB_ON} ui2:shadow-none`
                           : `text-text-muted hover:text-text-base ${UI2_TAB_OFF}`
-                      } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && isStdio ? "opacity-60" : ""}`}
+                      } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && isStdio ? "opacity-60 ui2:opacity-100" : ""}`}
                     >
                       Remote
                     </button>
@@ -1824,7 +1824,7 @@ export default function McpServers({
                           config.type === "http"
                             ? `bg-bg-base text-text-base shadow-sm ${UI2_TAB_ON} ui2:shadow-none`
                             : `text-text-muted hover:text-text-base ${UI2_TAB_OFF}`
-                        } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && config.type !== "http" ? "opacity-60" : ""}`}
+                        } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && config.type !== "http" ? "opacity-60 ui2:opacity-100" : ""}`}
                       >
                         Streamable HTTP
                       </button>
@@ -1837,7 +1837,7 @@ export default function McpServers({
                           config.type === "sse"
                             ? `bg-bg-base text-text-base shadow-sm ${UI2_TAB_ON} ui2:shadow-none`
                             : `text-text-muted hover:text-text-base ${UI2_TAB_OFF}`
-                        } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && config.type !== "sse" ? "opacity-60" : ""}`}
+                        } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && config.type !== "sse" ? "opacity-60 ui2:opacity-100" : ""}`}
                       >
                         SSE (legacy)
                       </button>
@@ -1863,7 +1863,7 @@ export default function McpServers({
                         spellCheck={false}
                         readOnly={isManaged}
                         placeholder="e.g. npx, node, /usr/local/bin/mcp-server"
-                        className={`${inputClass} ${isManaged ? "opacity-60 cursor-not-allowed" : ""}`}
+                        className={`${inputClass} ${isManaged ? "opacity-60 ui2:opacity-80 cursor-not-allowed" : ""}`}
                       />
                       <CommandDependencyWarning command={config.command || ""} />
                     </section>
@@ -1877,7 +1877,7 @@ export default function McpServers({
                         {(config.args || []).map((arg, i) => (
                           <li
                             key={i}
-                            className={`group flex items-center justify-between px-3 py-1.5 bg-bg-input rounded-md border border-border-strong/40 text-[13px] text-text-base font-mono ${UI2_BOX} ${isManaged ? "opacity-60" : ""}`}
+                            className={`group flex items-center justify-between px-3 py-1.5 bg-bg-input rounded-md border border-border-strong/40 text-[13px] text-text-base font-mono ${UI2_BOX} ${isManaged ? "opacity-60 ui2:opacity-80" : ""}`}
                           >
                             <span className="truncate">{arg}</span>
                             {!isManaged && (
@@ -1966,7 +1966,7 @@ export default function McpServers({
                         onChange={(e) => !isManaged && updateConfig({ cwd: e.target.value })}
                         readOnly={isManaged}
                         placeholder="Optional — defaults to system default"
-                        className={`${inputClass} ${isManaged ? "opacity-60 cursor-not-allowed" : ""}`}
+                        className={`${inputClass} ${isManaged ? "opacity-60 ui2:opacity-80 cursor-not-allowed" : ""}`}
                       />
                     </section>
                     )}
@@ -2052,7 +2052,7 @@ export default function McpServers({
                               ? "https://example.com/sse"
                               : "https://example.com/mcp"
                           }
-                          className={`${inputClass} ${isManaged ? "opacity-60 cursor-not-allowed" : ""}`}
+                          className={`${inputClass} ${isManaged ? "opacity-60 ui2:opacity-80 cursor-not-allowed" : ""}`}
                         />
                       )}
                       {urlTemplateMismatch && config.url && config.url !== urlTemplate && (
@@ -2123,7 +2123,7 @@ export default function McpServers({
                     }
                     readOnly={isManaged}
                     placeholder="Optional — e.g. 5000"
-                    className={`w-48 bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none font-mono transition-colors ${UI2_FIELD} ${isManaged ? "opacity-60 cursor-not-allowed" : ""}`}
+                    className={`w-48 bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none font-mono transition-colors ${UI2_FIELD} ${isManaged ? "opacity-60 ui2:opacity-80 cursor-not-allowed" : ""}`}
                   />
                 </section>
                 )}
