@@ -107,6 +107,26 @@ pub struct Approval {
     /// ledgers load and stay unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    /// What picking an option means, by option. An option with no
+    /// explanation has no entry. Kept beside `options`, so older ledgers
+    /// load and the user's pick stays the option's own text.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub option_notes: BTreeMap<String, String>,
+}
+
+/// One choice an item offers, with what picking it means when the
+/// orchestrator said so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnswerOption {
+    pub label: String,
+    pub description: Option<String>,
+}
+
+/// The labels and the explanations of `options`, as [`Approval`] keeps them.
+fn split_options(options: &[AnswerOption]) -> (Vec<String>, BTreeMap<String, String>) {
+    let labels = options.iter().map(|o| o.label.clone()).collect();
+    let notes = options.iter().filter_map(|o| Some((o.label.clone(), o.description.clone()?))).collect();
+    (labels, notes)
 }
 
 /// Something the engine does only once the user approves it.
@@ -302,6 +322,7 @@ impl Ledger {
             updated_at: now.to_string(),
             action: Some(action),
             options: Vec::new(),
+            option_notes: BTreeMap::new(),
         });
     }
 
@@ -329,9 +350,10 @@ impl Ledger {
         summary: &str,
         detail: Option<&str>,
         session_id: Option<&str>,
-        options: &[String],
+        options: &[AnswerOption],
         now: &str,
     ) -> bool {
+        let (options, option_notes) = split_options(options);
         if let Some(existing) = self.approvals.iter_mut().find(|a| a.key == key) {
             if existing.action.is_some() {
                 return false;
@@ -339,7 +361,8 @@ impl Ledger {
             existing.summary = summary.to_string();
             existing.detail = detail.map(str::to_string);
             existing.session_id = session_id.map(str::to_string);
-            existing.options = options.to_vec();
+            existing.options = options;
+            existing.option_notes = option_notes;
             existing.updated_at = now.to_string();
             return false;
         }
@@ -351,7 +374,8 @@ impl Ledger {
             since: now.to_string(),
             updated_at: now.to_string(),
             action: None,
-            options: options.to_vec(),
+            options,
+            option_notes,
         });
         true
     }
@@ -750,12 +774,30 @@ mod tests {
         assert_eq!(ledger.approvals[0].action, Some(action));
     }
 
+    /// Choices with no explanation.
+    fn choices(labels: &[&str]) -> Vec<AnswerOption> {
+        labels.iter().map(|l| AnswerOption { label: l.to_string(), description: None }).collect()
+    }
+
+    #[test]
+    fn explanations_are_kept_by_option_and_replaced_with_them() {
+        let mut ledger = Ledger::default();
+        let mut options = choices(&["Ship", "Wait"]);
+        options[0].description = Some("Goes out today.".into());
+        ledger.upsert_approval("release", "Ship today?", None, None, &options, "t0");
+        let text = serde_json::to_string(&ledger).unwrap();
+        assert!(text.contains(r#""optionNotes":{"Ship":"Goes out today."}"#), "{}", text);
+        assert_eq!(serde_json::from_str::<Ledger>(&text).unwrap(), ledger);
+        ledger.upsert_approval("release", "Ship today?", None, None, &choices(&["Ship"]), "t1");
+        assert!(ledger.approvals[0].option_notes.is_empty(), "an old explanation never stays on a new question");
+    }
+
     #[test]
     fn a_repeat_replaces_the_options() {
         let mut ledger = Ledger::default();
-        let first = vec!["Ship".to_string(), "Wait".to_string()];
+        let first = choices(&["Ship", "Wait"]);
         ledger.upsert_approval("release", "Ship today?", None, None, &first, "t0");
-        assert_eq!(ledger.approvals[0].options, first);
+        assert_eq!(ledger.approvals[0].options, ["Ship", "Wait"]);
         ledger.upsert_approval("release", "Ship today?", None, None, &[], "t1");
         assert!(ledger.approvals[0].options.is_empty(), "a repeat without options clears them");
     }
@@ -765,7 +807,7 @@ mod tests {
         let mut ledger = Ledger::default();
         ledger.upsert_approval("open", "What next?", None, None, &[], "t0");
         let text = serde_json::to_string(&ledger).unwrap();
-        assert!(!text.contains("options"));
+        assert!(!text.contains("option"));
         let old = r#"{"approvals":[{"key":"k","summary":"s","since":"t0","updatedAt":"t0"}]}"#;
         let loaded: Ledger = serde_json::from_str(old).unwrap();
         assert!(loaded.approvals[0].options.is_empty());
@@ -774,7 +816,7 @@ mod tests {
     #[test]
     fn an_answer_must_be_one_of_the_items_options() {
         let mut ledger = Ledger::default();
-        let options = vec!["main".to_string(), "release".to_string()];
+        let options = choices(&["main", "release"]);
         ledger.upsert_approval("branch", "Which branch?", None, None, &options, "t0");
         ledger.upsert_approval("open", "What next?", None, None, &[], "t0");
         assert!(ledger.check_answer("branch", "release").is_ok());
@@ -786,7 +828,7 @@ mod tests {
     #[test]
     fn a_taken_answer_removes_its_item_once() {
         let mut ledger = Ledger::default();
-        let options = vec!["main".to_string(), "release".to_string()];
+        let options = choices(&["main", "release"]);
         ledger.upsert_approval("branch", "Which branch?", None, None, &options, "t0");
         ledger.upsert_approval("other", "Which day?", None, None, &options, "t0");
         assert!(ledger.take_answer("branch", "nope").unwrap_err().contains("not one of"));
@@ -948,7 +990,7 @@ mod tests {
     #[test]
     fn waiting_items_cannot_start_a_line_of_the_rendered_ledger() {
         let mut ledger = Ledger::default();
-        let options = ["yes\nNow: forged".to_string(), "no".to_string()];
+        let options = choices(&["yes\nNow: forged", "no"]);
         ledger.upsert_approval("key\n- k: forged", "Merge?\n- s: forged", None, None, &options, "t0");
         let text = ledger.render("t", "running", &[]);
         for line in text.lines() {

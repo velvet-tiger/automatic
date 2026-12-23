@@ -40,7 +40,7 @@ use crate::agent_sessions::AgentKind;
 use super::checks::CHECK_LIMIT;
 use super::control::{ScopeProject, SessionControl, WorkerInfo, WorkerStart, WorktreeProblem};
 use super::endpoint::Grant;
-use super::ledger::{Decision, LedgerStore, NoteAuthor, PendingAction, Stage, ToolTimeout, WorkItem};
+use super::ledger::{AnswerOption, Decision, LedgerStore, NoteAuthor, PendingAction, Stage, ToolTimeout, WorkItem};
 use super::policy::{self, MessageOrigin, Recipient, Refusal, StartLoad};
 use super::engine::{Checked, ConflictRef, Engine, Outcome, Refused, StageMove};
 use super::record::{Orchestrator, OrchestratorStore};
@@ -2115,18 +2115,28 @@ fn own_subject(value: &str) -> Result<String, String> {
 const MAX_OPTIONS: usize = 6;
 
 /// An escalation's choices, trimmed. Errors past [`MAX_OPTIONS`], on an
-/// empty or too long choice, and on a repeat.
-fn escalation_options(options: &[String]) -> Result<Vec<String>, String> {
+/// empty or too long choice, on a repeat, and on an explanation that is
+/// not one line. A blank explanation counts as none.
+fn escalation_options(options: &[EscalateOption]) -> Result<Vec<AnswerOption>, String> {
     if options.len() > MAX_OPTIONS {
         return Err(format!("`options` can hold at most {} choices", MAX_OPTIONS));
     }
-    let mut out: Vec<String> = Vec::with_capacity(options.len());
+    let mut out: Vec<AnswerOption> = Vec::with_capacity(options.len());
     for option in options {
-        let option = one_line("options", option)?.to_string();
-        if out.contains(&option) {
-            return Err(format!("`options` lists \"{}\" twice", option));
+        let (label, description) = match option {
+            EscalateOption::Described { label, description } => (label, description.as_deref()),
+            EscalateOption::Label(label) => (label, None),
+        };
+        let label = one_line("options", label)?.to_string();
+        if out.iter().any(|o| o.label == label) {
+            return Err(format!("`options` lists \"{}\" twice", label));
         }
-        out.push(option);
+        let description = description
+            .filter(|d| !d.trim().is_empty())
+            .map(|d| one_line("options.description", d))
+            .transpose()?
+            .map(str::to_string);
+        out.push(AnswerOption { label, description });
     }
     Ok(out)
 }
@@ -2760,12 +2770,31 @@ pub struct NoteParams {
     pub reason: String,
 }
 
+/// One choice of an escalation. A plain string is accepted too, as a
+/// choice with no explanation.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(untagged)]
+#[schemars(inline)]
+pub enum EscalateOption {
+    Described {
+        /// The choice, in a few words. This is what comes back when the user picks it.
+        label: String,
+        /// One line: what happens if the user picks it, and the trade-off.
+        #[serde(default)]
+        description: Option<String>,
+    },
+    /// A choice that needs no explanation.
+    Label(String),
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct EscalateParams {
     /// What the item is about. A repeat with the same subject updates it.
     pub subject: String,
     /// One line for the user.
     pub summary: String,
+    /// The background the user needs to decide, in short markdown. Explain
+    /// the choices in `options`, not here.
     #[serde(default)]
     pub detail: Option<String>,
     /// The session it concerns, if any. Always give it when there is one.
@@ -2774,7 +2803,7 @@ pub struct EscalateParams {
     /// The choices the user picks from, if the question has a fixed set.
     /// Leave out for open questions.
     #[serde(default)]
-    pub options: Vec<String>,
+    pub options: Vec<EscalateOption>,
     /// Why, in one line, for the decision log.
     pub reason: String,
 }
@@ -3126,7 +3155,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_note", off_thread(&self.toolbox, move |t| t.note(&call, params.0))).await
     }
 
-    #[tool(name = "orch_escalate", description = "Put an item in the user's Waiting on you list, for anything the user must decide. Write the summary as the question the user must answer, and pass the choices as options when there is a fixed set. Give session_id when the item is about a session. Refused for a session this orchestrator did not start and was not handed, unless the user lets it act on such sessions. Keyed by subject: a repeat updates the item. A pick of one of the options removes the item. Call orch_resolve once you have acted on an answer the user sent as a message.")]
+    #[tool(name = "orch_escalate", description = "Put an item in the user's Waiting on you list, for anything the user must decide. Write the summary as the question the user must answer, and pass the choices as options when there is a fixed set, each with a one-line description of what picking it means. Give session_id when the item is about a session. Refused for a session this orchestrator did not start and was not handed, unless the user lets it act on such sessions. Keyed by subject: a repeat updates the item. A pick of one of the options removes the item. Call orch_resolve once you have acted on an answer the user sent as a message.")]
     async fn orch_escalate(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -4166,7 +4195,7 @@ pub(crate) mod tests {
             summary: "Ship today?".into(),
             detail: None,
             session_id: None,
-            options: options.iter().map(|o| o.to_string()).collect(),
+            options: options.iter().map(|o| EscalateOption::Label(o.to_string())).collect(),
             reason: "r".into(),
         }
     }
@@ -4207,6 +4236,26 @@ pub(crate) mod tests {
         assert_eq!(f.ledgers.read(ORCH).unwrap().approvals[0].options, vec!["Ship", "Wait"]);
         f.toolbox.escalate(&f.grant, escalate_with(&["Ship tomorrow"])).unwrap();
         assert_eq!(f.ledgers.read(ORCH).unwrap().approvals[0].options, vec!["Ship tomorrow"]);
+    }
+
+    #[test]
+    fn an_option_can_carry_a_one_line_explanation() {
+        let f = fixture(Preset::Triage);
+        let params = |options: serde_json::Value| -> EscalateParams {
+            serde_json::from_value(serde_json::json!({ "subject": "release", "summary": "Ship today?", "options": options, "reason": "r" })).unwrap()
+        };
+        let mixed = serde_json::json!([{ "label": "Ship", "description": " Goes out today. " }, { "label": "Wait", "description": " " }, "Ask QA"]);
+        f.toolbox.escalate(&f.grant, params(mixed)).unwrap();
+        let item = f.ledgers.read(ORCH).unwrap().approvals[0].clone();
+        assert_eq!(item.options, ["Ship", "Wait", "Ask QA"]);
+        assert_eq!(item.option_notes.into_iter().collect::<Vec<_>>(), [("Ship".to_string(), "Goes out today.".to_string())]);
+
+        for bad in ["Two\nlines", "hid\u{200B}den"] {
+            let forged = serde_json::json!([{ "label": "Ship", "description": bad }]);
+            assert!(f.toolbox.escalate(&f.grant, params(forged)).unwrap_err().contains("one line"), "{:?}", bad);
+        }
+        let repeat = serde_json::json!(["Ship", { "label": "Ship", "description": "Again" }]);
+        assert!(f.toolbox.escalate(&f.grant, params(repeat)).unwrap_err().contains("twice"));
     }
 
     #[test]

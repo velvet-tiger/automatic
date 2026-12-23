@@ -37,7 +37,7 @@ import OrchestratorNotes from "./OrchestratorNotes";
 import OrchestratorWork from "./OrchestratorWork";
 import ScheduleIndicator from "./ScheduleIndicator";
 import ScopeTrustPanel from "./ScopeTrustPanel";
-import WaitingOnYou, { itemVersion } from "./WaitingOnYou";
+import WaitingOnYou, { FIRST_ITEM, itemVersion, type WaitingView } from "./WaitingOnYou";
 
 /** How often the open Work tab reads the Work list again, in milliseconds. */
 export const WORK_POLL_MS = 10_000;
@@ -94,6 +94,8 @@ export default function OrchestratorView({
   // in the strip, so it lasts while the chat pane moves between the idle
   // box and a live run, and across ledger reads.
   const [sentAnswers, setSentAnswers] = useState<Record<string, string>>({});
+  // Which waiting item shows, or whether they are minimised. Kept here for the same reason.
+  const [waitingView, setWaitingView] = useState<WaitingView>(FIRST_ITEM);
   const [tab, setTab] = useState<OrchestratorTab>("conversation");
   // A pause or resume in flight. Its button stays disabled until the call
   // ends, so a second click cannot start a resume while the pause is still
@@ -307,6 +309,8 @@ export default function OrchestratorView({
       approvals={ledger?.approvals ?? []}
       paused={orchestrator.paused}
       sent={sentAnswers}
+      view={waitingView}
+      onView={setWaitingView}
       onChoose={async (approval, option) => {
         await answerItem(id, approval.key, option);
         setSentAnswers((current) => ({ ...current, [itemVersion(approval)]: option }));
@@ -314,6 +318,10 @@ export default function OrchestratorView({
       onApprove={(key) => act(() => approveItem(id, key))}
       onDismiss={(key) => act(() => dismissApproval(id, key))}
       onOpenSession={(sessionId) => void open(sessionId)}
+      sessionLabel={(sessionId) => {
+        const worker = ledger?.work.find((w) => w.sessionId === sessionId);
+        return worker ? (worker.externalRef ?? worker.title) : null;
+      }}
       untrusted={active.length}
       onReviewTrust={() => void openTrust()}
     />
@@ -439,7 +447,7 @@ export default function OrchestratorView({
       >
         {orchestrator.run ? (
           (runPanel(orchestrator.run, waiting, orchestrator.scopeName) ?? (
-            <div className="m-auto w-full max-w-lg px-6 space-y-3">
+            <div className="m-auto w-full max-w-[808px] px-6 space-y-3">
               <p className="text-[13px] text-text-muted">Loading the conversation…</p>
               {waiting}
             </div>
@@ -449,6 +457,7 @@ export default function OrchestratorView({
             paused={orchestrator.paused}
             openSessions={work.length}
             aboveComposer={waiting}
+            wide={(ledger?.approvals.length ?? 0) > 0}
             onSend={(text) => sendOrchestratorMessage(id, text)}
           />
         )}
@@ -622,11 +631,14 @@ export function IdleRun({
   paused,
   openSessions,
   aboveComposer = null,
+  wide = false,
   onSend,
 }: {
   paused: boolean;
   openSessions: number;
   aboveComposer?: ReactNode;
+  /** Use the width of a live chat, to give what is above the box room. */
+  wide?: boolean;
   onSend: (text: string) => Promise<void>;
 }) {
   const [text, setText] = useState("");
@@ -646,36 +658,38 @@ export function IdleRun({
   };
 
   return (
-    <div className="m-auto w-full max-w-lg px-6 space-y-3 text-[13px]">
-      <p className="text-text-muted">
-        {paused
-          ? "This orchestrator is paused. Resume it to let it act again."
-          : sent
-            ? "Starting a run…"
-            : `The orchestrator is watching${openSessionsText(openSessions)} and wakes when something needs it. Send it a message to wake it now.`}
-      </p>
-      {aboveComposer}
-      {!paused && (
-        <>
-          <textarea
-            aria-label="Message to the orchestrator"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            rows={3}
-            placeholder="Check on the sessions waiting for an answer"
-            className="w-full px-3 py-2 rounded-md bg-bg-input border border-border-strong/40 text-text-base focus:outline-none focus:border-brand"
-          />
-          <button
-            type="button"
-            onClick={() => void send()}
-            disabled={text.trim() === ""}
-            className="px-3 py-1.5 rounded-md bg-brand text-white font-medium hover:bg-brand-hover disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            Send
-          </button>
-        </>
-      )}
-      {error && <p role="alert" className="text-danger text-[12px]">{error}</p>}
+    <div className="flex-1 min-w-0 flex overflow-y-auto custom-scrollbar">
+      <div className={`m-auto w-full px-6 py-4 space-y-3 text-[13px] ${wide ? "max-w-[808px]" : "max-w-lg"}`}>
+        <p className="text-text-muted">
+          {paused
+            ? "This orchestrator is paused. Resume it to let it act again."
+            : sent
+              ? "Starting a run…"
+              : `The orchestrator is watching${openSessionsText(openSessions)} and wakes when something needs it. Send it a message to wake it now.`}
+        </p>
+        {aboveComposer}
+        {!paused && (
+          <>
+            <textarea
+              aria-label="Message to the orchestrator"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              rows={3}
+              placeholder="Check on the sessions waiting for an answer"
+              className="w-full px-3 py-2 rounded-md bg-bg-input border border-border-strong/40 text-text-base focus:outline-none focus:border-brand"
+            />
+            <button
+              type="button"
+              onClick={() => void send()}
+              disabled={text.trim() === ""}
+              className="px-3 py-1.5 rounded-md bg-brand text-white font-medium hover:bg-brand-hover disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              Send
+            </button>
+          </>
+        )}
+        {error && <p role="alert" className="text-danger text-[12px]">{error}</p>}
+      </div>
     </div>
   );
 }
