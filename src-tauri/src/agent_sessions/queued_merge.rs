@@ -8,12 +8,14 @@
 //! The queue itself is [`super::session_merge_queue`]. An orchestrator's
 //! "merge queue" stage is a separate feature.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use super::events::{GitStopReason, SessionEvent, SessionGitAction};
 use super::session_git::{
     carry_over_git_trust, check_merge_folder, main_checkout_block, main_checkout_trust, merge_event, merge_pair_in,
-    untrusted_reason, GitCheckout, MainCheckoutBlock, MergeTarget,
+    untrusted_reason, GitCheckout, MainCheckoutBlock, MergePair, MergeTarget,
 };
 use super::trust::TrustStore;
 use crate::core::git_ops::branches::MergeHints;
@@ -54,6 +56,30 @@ pub enum MergeWait {
     AgentWorking,
 }
 
+/// Which other items of the queue a [`MergeWait`] holds up too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitScope {
+    /// Only the session itself.
+    Session,
+    /// Every item that merges into the same branch.
+    SameTarget,
+    /// Every item of the project.
+    Project,
+}
+
+impl MergeWait {
+    /// Which other items wait for the same thing.
+    pub fn scope(&self) -> WaitScope {
+        match self {
+            Self::GitBusy => WaitScope::Project,
+            Self::OperationInProgress | Self::Uncommitted { .. } | Self::OtherBranch { .. } | Self::IntoMoved { .. } => {
+                WaitScope::SameTarget
+            }
+            Self::AgentWorking => WaitScope::Session,
+        }
+    }
+}
+
 impl std::fmt::Display for MergeWait {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -89,11 +115,14 @@ pub enum QueueStep {
 }
 
 /// The work the session in `checkout` would queue now. Refused with a plain
-/// reason when it has no branch to merge, or no commits the other branch
-/// lacks. `hints` are as for [`super::session_git::merge_target`].
+/// reason when it has no branch to merge, nowhere it could ever merge, or no
+/// commits the other branch lacks. `hints` are as for [`super::session_git::merge_target`].
 pub fn branch_to_queue(checkout: &GitCheckout, hints: MergeHints) -> Result<QueuedBranch, String> {
     let repo = open_session_repo(checkout)?;
     let pair = merge_pair_in(&repo.branches()?, hints)?;
+    if let Some(reason) = never_checked_out(checkout, &pair) {
+        return Err(reason);
+    }
     let head = branch_commit(&repo, &pair.branch)?;
     if is_merged(&repo, &head, &pair.main)? {
         return Err(format!("{} has no commits that {} lacks, so there is nothing to merge.", pair.branch, pair.main));
@@ -101,68 +130,62 @@ pub fn branch_to_queue(checkout: &GitCheckout, hints: MergeHints) -> Result<Queu
     Ok(QueuedBranch { branch: pair.branch, head, into: pair.main })
 }
 
-/// Try to merge `queued` for the session in `checkout`. The main checkout
-/// needs its own git trust in `store`. `hints` are as for
-/// [`super::session_git::merge_target`], and `prepare` readies the writer,
-/// such as with an undo log. `claim` is called right before the merge
-/// starts, and stops it by returning false. An error reading or running git
-/// settles the item, so one broken session never holds up the rest.
-pub fn merge_queued(
-    store: &TrustStore,
-    checkout: &GitCheckout,
-    hints: MergeHints,
-    queued: &QueuedBranch,
-    cancel: CancelFlag,
-    prepare: impl for<'a> FnOnce(WriteRepo<'a>) -> Result<WriteRepo<'a>, String>,
-    claim: impl FnOnce() -> bool,
-) -> QueueStep {
-    let ready = match ready_to_merge(store, checkout, hints, queued) {
-        Ok(Ok(ready)) => ready,
-        Ok(Err(step)) => return step,
-        Err(e) => return QueueStep::Settled(refused(queued, &e)),
-    };
-    let trusted = |fingerprint: &str| store.is_git_trusted(&ready.target.folder, fingerprint);
-    act_on_preview(&ready.main_repo, ready.preview, queued, claim, || {
-        prepare(ready.main_repo.for_writes(trusted, cancel)?)
+/// Why the branch `pair` merges into can never be checked out while the
+/// session keeps its work: a session in the project folder itself holds that
+/// folder on its own branch. `None` when some folder has it, or can have it.
+fn never_checked_out(checkout: &GitCheckout, pair: &MergePair) -> Option<String> {
+    let MergePair { branch, main, folder } = pair;
+    (folder.is_none() && matches!(checkout, GitCheckout::Own(_))).then(|| {
+        format!(
+            "This session works in the project folder, on {branch}, and no other folder has {main} checked out, so the merge queue has nowhere to merge it. Ask the agent to merge it instead."
+        )
     })
 }
 
-/// A queued merge whose checks passed, up to those the merge itself makes.
-struct Ready {
-    target: MergeTarget,
+/// A queued merge that passed every check, pinned to the commits it was
+/// checked at. [`merge_checked`] runs it.
+pub struct CheckedMerge {
+    /// The folder the branch to merge into is checked out in.
+    folder: PathBuf,
     main_repo: GitRepo,
-    preview: IntegratePreview,
+    /// The commit that branch was at.
+    into_head: String,
 }
 
-/// Read what merging `queued` would do now, or the step that ends this try.
-/// Changes nothing but the main checkout's trust record, as the preview of
-/// "Merge to main" does. Finished work settles first, so an item merged
-/// right before a crash leaves the queue whatever state the checkout is in.
-fn ready_to_merge(
-    store: &TrustStore,
-    checkout: &GitCheckout,
-    hints: MergeHints,
-    queued: &QueuedBranch,
-) -> Result<Result<Ready, QueueStep>, String> {
+/// What [`check_queued`] found.
+pub enum Checked {
+    /// It can merge now.
+    Merge(CheckedMerge),
+    /// This try ends here.
+    Done(QueueStep),
+}
+
+/// Read what merging `queued` for the session in `checkout` would do now.
+/// Changes nothing but the main checkout's trust record in `store`, as the
+/// preview of "Merge to main" does, so it needs no turn among the project's
+/// git writes. `hints` are as for [`super::session_git::merge_target`]. An
+/// error reading git settles the item, so one broken session never holds up
+/// the rest.
+pub fn check_queued(store: &TrustStore, checkout: &GitCheckout, hints: MergeHints, queued: &QueuedBranch) -> Checked {
+    ready_to_merge(store, checkout, hints, queued).unwrap_or_else(|e| Checked::Done(QueueStep::Settled(refused(queued, &e))))
+}
+
+/// [`check_queued`] with the error reading git, if any. Finished work
+/// settles first, so an item merged right before a crash leaves the queue
+/// whatever state the checkout is in. Predicted conflicts end it before
+/// anything is written.
+fn ready_to_merge(store: &TrustStore, checkout: &GitCheckout, hints: MergeHints, queued: &QueuedBranch) -> Result<Checked, String> {
+    let done = |step| Ok(Checked::Done(step));
     let session_repo = open_session_repo(checkout)?;
     let pair = merge_pair_in(&session_repo.branches()?, hints)?;
-    if pair.branch != queued.branch || pair.main != queued.into {
-        let reason = format!(
-            "The session was queued to merge {} into {}, and it would now merge {} into {}. Add it to the merge queue again.",
-            queued.branch, queued.into, pair.branch, pair.main
-        );
-        return Ok(Err(QueueStep::Settled(refused(queued, &reason))));
+    if let Some(step) = settled_already(&session_repo, &pair, queued)? {
+        return done(step);
     }
-    let head = branch_commit(&session_repo, &pair.branch)?;
-    if is_merged(&session_repo, &head, &pair.main)? {
-        let event = merge_event(&queued.branch, &queued.into, &IntegrateOutcome::UpToDate);
-        return Ok(Err(QueueStep::Settled(event)));
-    }
-    if head != queued.head {
-        return Ok(Err(QueueStep::Settled(moved(queued))));
+    if let Some(reason) = never_checked_out(checkout, &pair) {
+        return done(QueueStep::Settled(refused(queued, &reason)));
     }
     let Some(folder) = pair.folder else {
-        return Ok(Err(QueueStep::Wait(MergeWait::OtherBranch { into: pair.main })));
+        return done(QueueStep::Wait(MergeWait::OtherBranch { into: pair.main }));
     };
     let target = MergeTarget { branch: pair.branch, main: pair.main, folder };
     check_merge_folder(&target, checkout.project_dir())?;
@@ -171,57 +194,92 @@ fn ready_to_merge(
     carry_over_git_trust(store, &target.folder)?;
     let trust = main_checkout_trust(store, &target.folder, &main_repo.trust_scan()?)?;
     if let Some(reason) = untrusted_reason(&target.folder, &trust) {
-        return Ok(Err(QueueStep::Settled(refused(queued, &reason))));
+        return done(QueueStep::Settled(refused(queued, &reason)));
     }
     // Before the checkout's own checks: a merge in progress also shows as
     // uncommitted changes.
     if main_repo.integrate_blocked()? == Some(IntegrateBlock::OperationInProgress) {
-        return Ok(Err(QueueStep::Wait(MergeWait::OperationInProgress)));
+        return done(QueueStep::Wait(MergeWait::OperationInProgress));
     }
     if let Some(block) = main_checkout_block(&main_repo, &target)? {
         let into = target.main;
-        return Ok(Err(QueueStep::Wait(match block {
+        return done(QueueStep::Wait(match block {
             MainCheckoutBlock::OtherBranch => MergeWait::OtherBranch { into },
             MainCheckoutBlock::Uncommitted => MergeWait::Uncommitted { into },
-        })));
+        }));
     }
     let preview = main_repo.integrate_preview(IntegrateAction::Merge, &target.branch)?;
-    Ok(Ok(Ready { target, main_repo, preview }))
+    Ok(match stopped_by_preview(&preview, queued) {
+        Some(step) => Checked::Done(step),
+        None => Checked::Merge(CheckedMerge { folder: target.folder, main_repo, into_head: preview.current_head }),
+    })
 }
 
-/// Act on what `preview` says merging `queued` into the main checkout
-/// `main_repo` would do. Predicted conflicts end it before anything is
-/// written. `writer` opens the checkout for writes. `claim` is as for
-/// [`merge_queued`].
-fn act_on_preview<'a>(
-    main_repo: &'a GitRepo,
-    preview: IntegratePreview,
-    queued: &QueuedBranch,
-    claim: impl FnOnce() -> bool,
-    writer: impl FnOnce() -> Result<WriteRepo<'a>, String>,
-) -> QueueStep {
-    if let Some(block) = preview.block {
-        return blocked(queued, block);
+/// The step that ends the try when `queued` needs no merge any more, or is
+/// not what the user queued. `pair` is what the session would merge now.
+fn settled_already(session_repo: &GitRepo, pair: &MergePair, queued: &QueuedBranch) -> Result<Option<QueueStep>, String> {
+    if pair.branch != queued.branch || pair.main != queued.into {
+        let reason = format!(
+            "The session was queued to merge {} into {}, and it would now merge {} into {}. Add it to the merge queue again.",
+            queued.branch, queued.into, pair.branch, pair.main
+        );
+        return Ok(Some(QueueStep::Settled(refused(queued, &reason))));
+    }
+    let head = branch_commit(session_repo, &pair.branch)?;
+    if is_merged(session_repo, &head, &pair.main)? {
+        let event = merge_event(&queued.branch, &queued.into, &IntegrateOutcome::UpToDate);
+        return Ok(Some(QueueStep::Settled(event)));
+    }
+    if head == queued.head {
+        return Ok(None);
+    }
+    let event = if is_merged(session_repo, &queued.head, &pair.main)? { merged_before(queued) } else { moved(queued) };
+    Ok(Some(QueueStep::Settled(event)))
+}
+
+/// The step that ends the try because of what `preview` says merging
+/// `queued` would do, or `None` when the merge can start.
+fn stopped_by_preview(preview: &IntegratePreview, queued: &QueuedBranch) -> Option<QueueStep> {
+    if preview.current != queued.into {
+        return Some(QueueStep::Wait(MergeWait::OtherBranch { into: queued.into.clone() }));
+    }
+    if let Some(block) = &preview.block {
+        return Some(blocked(queued, block));
     }
     if preview.branch_head != queued.head {
-        return QueueStep::Settled(moved(queued));
+        return Some(QueueStep::Settled(moved(queued)));
     }
-    match preview.conflicts {
-        Some(files) if !files.is_empty() => return QueueStep::Conflicts(files),
-        // `None`: this git cannot tell, so the merge itself finds out.
-        _ => {}
-    }
-    let writer = match writer() {
+    // `None`: this git cannot tell, so the merge itself finds out.
+    let conflicts = preview.conflicts.as_ref().filter(|files| !files.is_empty())?;
+    Some(QueueStep::Conflicts(conflicts.clone()))
+}
+
+/// Merge `queued`, which `checked` found ready. Run it as the project's one
+/// git write: the last checks, of the branch and commit the main checkout is
+/// at and of its trust in `store`, are made here. `prepare` readies the
+/// writer, such as with an undo log. `claim` is called right before the
+/// merge starts, and stops it by returning false.
+pub fn merge_checked(
+    store: &TrustStore,
+    checked: &CheckedMerge,
+    queued: &QueuedBranch,
+    cancel: CancelFlag,
+    prepare: impl for<'a> FnOnce(WriteRepo<'a>) -> Result<WriteRepo<'a>, String>,
+    claim: impl FnOnce() -> bool,
+) -> QueueStep {
+    let main_repo = &checked.main_repo;
+    let trusted = |fingerprint: &str| store.is_git_trusted(&checked.folder, fingerprint);
+    let writer = match main_repo.for_writes(trusted, cancel).and_then(prepare) {
         Ok(writer) => writer,
         Err(e) => return QueueStep::Settled(refused(queued, &e)),
     };
     if !claim() {
         return QueueStep::Withdrawn;
     }
-    match writer.try_merge_branch(&queued.branch, &queued.head, &preview.current_head) {
+    match writer.try_merge_branch(&queued.branch, &queued.head, &queued.into, &checked.into_head) {
         Ok(IntegrateOutcome::Stopped { conflicts, .. }) => match undo_own_merge(writer, queued) {
             Undone::Yes => QueueStep::Conflicts(conflicts),
-            Undone::NotOurs => QueueStep::Wait(MergeWait::OperationInProgress),
+            Undone::Gone => QueueStep::Wait(MergeWait::OperationInProgress),
             Undone::Failed(e) => QueueStep::HalfMerged(vec![
                 conflict_event(queued, conflicts.len(), false),
                 refused(queued, &half_merged_text(main_repo, &e)),
@@ -233,15 +291,23 @@ fn act_on_preview<'a>(
 }
 
 /// What a merge that git or Automatic refused means for the queue. A merge
-/// that failed part way, such as when signing fails, is undone first.
+/// that started and then failed, such as when signing fails, is undone first.
 fn after_refusal(main_repo: &GitRepo, writer: WriteRepo<'_>, queued: &QueuedBranch, refusal: MergeRefusal) -> QueueStep {
+    let into = queued.into.clone();
     match refusal {
-        MergeRefusal::Blocked(block) => blocked(queued, block),
+        MergeRefusal::Blocked(block) => blocked(queued, &block),
         MergeRefusal::Locked(_) => QueueStep::Wait(MergeWait::GitBusy),
-        MergeRefusal::CurrentMoved(_) => QueueStep::Wait(MergeWait::IntoMoved { into: queued.into.clone() }),
+        MergeRefusal::OtherBranch(_) => QueueStep::Wait(MergeWait::OtherBranch { into }),
+        MergeRefusal::CurrentMoved(_) => QueueStep::Wait(MergeWait::IntoMoved { into }),
         MergeRefusal::BranchMoved(_) => QueueStep::Settled(moved(queued)),
-        MergeRefusal::Failed(reason) => match undo_own_merge(writer, queued) {
-            Undone::Yes | Undone::NotOurs => QueueStep::Settled(refused(queued, &reason)),
+        MergeRefusal::Failed(reason) => match main_repo.integrate_blocked() {
+            // Somebody else's operation began first, so git refused.
+            Ok(Some(IntegrateBlock::OperationInProgress)) => QueueStep::Wait(MergeWait::OperationInProgress),
+            _ => QueueStep::Settled(refused(queued, &reason)),
+        },
+        MergeRefusal::Unfinished { reason, locked } => match undo_own_merge(writer, queued) {
+            Undone::Yes | Undone::Gone if locked => QueueStep::Wait(MergeWait::GitBusy),
+            Undone::Yes | Undone::Gone => QueueStep::Settled(refused(queued, &reason)),
             Undone::Failed(e) => {
                 QueueStep::HalfMerged(vec![refused(queued, &format!("{reason}\n\n{}", half_merged_text(main_repo, &e)))])
             }
@@ -252,18 +318,20 @@ fn after_refusal(main_repo: &GitRepo, writer: WriteRepo<'_>, queued: &QueuedBran
 /// Whether [`undo_own_merge`] put the main checkout back.
 enum Undone {
     Yes,
-    /// The operation in progress is not the queue's merge, or there is none.
-    NotOurs,
+    /// The merge is no longer in progress.
+    Gone,
     Failed(String),
 }
 
-/// Abort the merge of `queued` that `writer` left in progress. A merge of
-/// anything else is the user's, started meanwhile, and is left alone. Runs
-/// even after the user stopped the merge itself.
+/// Abort the merge of `queued` that `writer` started and left in progress.
+/// Call it only when [`WriteRepo::try_merge_branch`] says it did: any other
+/// merge is somebody else's. Runs even after the user stopped the merge
+/// itself.
 fn undo_own_merge(writer: WriteRepo<'_>, queued: &QueuedBranch) -> Undone {
     let writer = writer.with_cancel(CancelFlag::default());
+    // The user may have aborted it already.
     if writer.start_key(Operation::Merge).as_deref() != Some(queued.head.as_str()) {
-        return Undone::NotOurs;
+        return Undone::Gone;
     }
     match writer.abort_operation(Operation::Merge) {
         Ok(()) => Undone::Yes,
@@ -272,7 +340,7 @@ fn undo_own_merge(writer: WriteRepo<'_>, queued: &QueuedBranch) -> Undone {
 }
 
 /// What a block of the main checkout means for the queue.
-fn blocked(queued: &QueuedBranch, block: IntegrateBlock) -> QueueStep {
+fn blocked(queued: &QueuedBranch, block: &IntegrateBlock) -> QueueStep {
     let into = queued.into.clone();
     match block {
         IntegrateBlock::OperationInProgress => QueueStep::Wait(MergeWait::OperationInProgress),
@@ -308,6 +376,22 @@ fn refused(queued: &QueuedBranch, reason: &str) -> SessionEvent {
         conflicts: 0,
         nothing_merged: false,
         error: Some(reason.to_string()),
+    }
+}
+
+/// The chat's record of a queued commit that is in the target branch
+/// already, such as after a crash right after its merge, while the branch
+/// has other commits by now.
+fn merged_before(queued: &QueuedBranch) -> SessionEvent {
+    SessionEvent::GitActed {
+        action: SessionGitAction::Merge,
+        branch: Some(queued.branch.clone()),
+        into: Some(queued.into.clone()),
+        commit: None,
+        note: Some(format!(
+            "{} has newer commits, which are not merged. Add it to the merge queue again to merge them.",
+            queued.branch
+        )),
     }
 }
 
@@ -347,4 +431,4 @@ fn is_merged(repo: &GitRepo, head: &str, into: &str) -> Result<bool, String> {
 
 #[cfg(test)]
 #[path = "queued_merge_tests.rs"]
-pub(super) mod tests;
+pub(crate) mod tests;

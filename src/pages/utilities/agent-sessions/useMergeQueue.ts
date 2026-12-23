@@ -51,8 +51,13 @@ export function useMergeQueue(project: string, sessionId: string, enabled: boole
     let unlisten: UnlistenFn | null = null;
     listen(MERGE_QUEUE_EVENT, () => void read())
       .then((fn) => {
-        if (subscribed) unlisten = fn;
-        else fn();
+        if (!subscribed) {
+          fn();
+          return;
+        }
+        unlisten = fn;
+        // A change before this point sent no event here.
+        void read();
       })
       .catch((e: unknown) => setReadError(`Could not listen for merge queue changes: ${String(e)}`));
     return () => {
@@ -70,6 +75,11 @@ export function useMergeQueue(project: string, sessionId: string, enabled: boole
     if (wasQueued.current && !queued) onLeft();
     wasQueued.current = queued;
   }, [queued, onLeft]);
+
+  // An error is about the place the session had. "Being merged now" is
+  // wrong once the merge is over.
+  const placeKey = place === null ? null : `${place.position} ${place.merging}`;
+  useEffect(() => setActionError(null), [placeKey]);
 
   const change = useCallback(
     async (command: "session_merge_queue_add" | "session_merge_queue_remove") => {

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::network::RemoteCommit;
 use super::undo::{MoveAction, PendingStart, Recorded};
-use super::{args, Kind, MessageFile, WriteRepo};
+use super::{args, Editor, Kind, MessageFile, RunFailure, WriteRepo};
 use crate::core::git_ops::status::Operation;
 use crate::core::git_ops::validate::check_hash;
 use crate::core::git_ops::write::branches::check_existing_branch;
@@ -132,14 +132,21 @@ impl std::fmt::Display for IntegrateBlock {
 pub enum MergeRefusal {
     /// The checkout cannot start a merge now.
     Blocked(IntegrateBlock),
-    /// Another git command holds the index lock, with the message about it.
+    /// Another git command holds a lock git needs, with the message about it.
     Locked(String),
+    /// The checkout is on this branch, not the one to merge into.
+    OtherBranch(String),
     /// The current branch, named here, moved since the preview.
     CurrentMoved(String),
     /// The branch to merge, named here, moved since the preview.
     BranchMoved(String),
-    /// git or Automatic failed, with the reason.
+    /// git or Automatic failed before this merge started, with the reason.
+    /// Any operation in progress is not this merge.
     Failed(String),
+    /// This merge started, then failed with no file in conflict, such as
+    /// when signing fails. It is still in progress. `locked`: another git
+    /// command held a lock.
+    Unfinished { reason: String, locked: bool },
 }
 
 impl std::fmt::Display for MergeRefusal {
@@ -149,7 +156,8 @@ impl std::fmt::Display for MergeRefusal {
             Self::CurrentMoved(branch) | Self::BranchMoved(branch) => {
                 write!(f, "{branch} changed since the preview. Look again before you go on.")
             }
-            Self::Locked(reason) | Self::Failed(reason) => f.write_str(reason),
+            Self::OtherBranch(current) => write!(f, "The folder is on {current} now. Look again before you go on."),
+            Self::Locked(reason) | Self::Failed(reason) | Self::Unfinished { reason, .. } => f.write_str(reason),
         }
     }
 }
@@ -188,6 +196,17 @@ pub enum IntegrateOutcome {
     UpToDate,
     /// It finished on a detached HEAD, so no branch moved.
     Detached { operation: Operation },
+}
+
+/// The exit code of a git command that died with a fatal error.
+const GIT_DIED: i32 = 128;
+
+/// What a merge did, and whether the operation it left in progress, if
+/// any, is the one it started.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct BranchMerge {
+    pub(super) outcome: IntegrateOutcome,
+    pub(super) own: bool,
 }
 
 /// How a merge may move the branch, from the user's `merge.ff`. The merge
@@ -338,12 +357,16 @@ impl PickAction {
 
 impl WriteRepo<'_> {
     /// Fail unless a merge, rebase, cherry-pick or revert can start, and
-    /// the current branch is still at `expected_head`. Returns the branch.
-    fn ready_to_integrate(&self, expected_head: &str) -> Result<String, MergeRefusal> {
+    /// the current branch is still at `expected_head`, and is `expected`
+    /// when that names one. Returns the branch.
+    fn ready_to_integrate(&self, expected: Option<&str>, expected_head: &str) -> Result<String, MergeRefusal> {
         if let Some(block) = self.repo.integrate_blocked()? {
             return Err(MergeRefusal::Blocked(block));
         }
         let current = self.repo.current_branch()?;
+        if expected.is_some_and(|branch| branch != current) {
+            return Err(MergeRefusal::OtherBranch(current));
+        }
         let head = self.repo.resolve("HEAD")?.unwrap_or_default();
         if head != check_hash(expected_head)? {
             return Err(MergeRefusal::CurrentMoved(current));
@@ -438,32 +461,81 @@ impl WriteRepo<'_> {
     /// user's config allows one, else a merge commit with the message
     /// "Merge branch '<branch>' into <current>". Stops on a conflict.
     pub fn merge_branch(&self, branch: &str, branch_head: &str, current_head: &str) -> Result<IntegrateOutcome, String> {
-        Ok(self.try_merge_branch(branch, branch_head, current_head)?)
+        Ok(self.merge_from(branch, branch_head, None, current_head)?.outcome)
     }
 
-    /// [`WriteRepo::merge_branch`], with the kind of refusal, for a caller
-    /// that waits out some of them.
-    pub fn try_merge_branch(&self, branch: &str, branch_head: &str, current_head: &str) -> Result<IntegrateOutcome, MergeRefusal> {
-        let current = self.ready_to_integrate(current_head)?;
+    /// [`WriteRepo::merge_branch`] into `into`, for a caller that runs
+    /// unattended: refused unless `into` is the current branch, and with the
+    /// kind of each refusal. It returns [`IntegrateOutcome::Stopped`] only
+    /// for its own merge. A stop in one that somebody else started is
+    /// refused as [`IntegrateBlock::OperationInProgress`].
+    pub fn try_merge_branch(
+        &self,
+        branch: &str,
+        branch_head: &str,
+        into: &str,
+        current_head: &str,
+    ) -> Result<IntegrateOutcome, MergeRefusal> {
+        let merge = self.merge_from(branch, branch_head, Some(into), current_head)?;
+        if matches!(merge.outcome, IntegrateOutcome::Stopped { .. }) && !merge.own {
+            return Err(MergeRefusal::Blocked(IntegrateBlock::OperationInProgress));
+        }
+        Ok(merge.outcome)
+    }
+
+    /// Check that the merge can start, then run it.
+    fn merge_from(
+        &self,
+        branch: &str,
+        branch_head: &str,
+        into: Option<&str>,
+        current_head: &str,
+    ) -> Result<BranchMerge, MergeRefusal> {
+        let current = self.ready_to_integrate(into, current_head)?;
         let theirs = self.branch_at(branch, branch_head)?;
         let before = check_hash(current_head)?;
         if self.repo.ahead_behind(&before, &theirs)?.1 == 0 {
-            return Ok(IntegrateOutcome::UpToDate);
+            return Ok(BranchMerge { outcome: IntegrateOutcome::UpToDate, own: true });
         }
-        if let Some(reason) = self.index_locked() {
-            return Err(MergeRefusal::Locked(reason));
-        }
+        self.run_merge(branch, &theirs, &current, &before)
+    }
+
+    /// Run `git merge` of `branch`, at `theirs`, into `current`, at
+    /// `before`. The caller has checked that it can start.
+    pub(super) fn run_merge(&self, branch: &str, theirs: &str, current: &str, before: &str) -> Result<BranchMerge, MergeRefusal> {
         let ff = self.repo.merge_fast_forward()?;
         let message = MessageFile::new(&format!("Merge branch '{branch}' into {current}"))?;
         let mut a = args(["merge", "--no-edit", ff.arg()]);
         a.push(message.arg());
-        a.extend(args(["--end-of-options", &theirs]));
-        let outcome = match self.run(&a, "merge", Kind::Tree) {
-            Ok(_) => self.finished(Operation::Merge, &current, before.clone())?,
-            Err(e) => self.stopped_or(e)?,
+        a.extend(args(["--end-of-options", theirs]));
+        let already_merging = self.start_key(Operation::Merge).is_some();
+        let (outcome, own) = match self.run_with(&a, "merge", Kind::Tree, Editor::Refuse) {
+            Ok(_) => (self.finished(Operation::Merge, current, before.to_string())?, true),
+            Err(failure) => {
+                let own = !already_merging && self.merge_started(&failure, theirs)?;
+                let locked = failure.locked;
+                match self.stopped_or(failure.message) {
+                    Ok(stopped) => (stopped, own),
+                    Err(reason) if own => return Err(MergeRefusal::Unfinished { reason, locked }),
+                    Err(reason) if locked => return Err(MergeRefusal::Locked(reason)),
+                    Err(reason) => return Err(MergeRefusal::Failed(reason)),
+                }
+            }
         };
-        self.remember_start(&outcome, &current, &before);
-        Ok(self.recorded(outcome, format!("Merge {branch} into {current}")))
+        self.remember_start(&outcome, current, before);
+        Ok(BranchMerge { outcome: self.recorded(outcome, format!("Merge {branch} into {current}")), own })
+    }
+
+    /// Whether the `git merge` of `theirs` that ended in `failure` is the
+    /// merge now in progress. None was in progress right before it ran. Git
+    /// dies with [`GIT_DIED`] when it finds somebody else's merge, and also
+    /// when its own merge fails without a conflict, as when signing fails.
+    /// So files in conflict after that code are somebody else's.
+    fn merge_started(&self, failure: &RunFailure, theirs: &str) -> Result<bool, String> {
+        if self.start_key(Operation::Merge).as_deref() != Some(theirs) {
+            return Ok(false);
+        }
+        Ok(failure.code != Some(GIT_DIED) || self.repo.conflict_files()?.0.is_empty())
     }
 
     /// Rebase the local branch `branch`, still at `branch_head`, onto the
@@ -472,7 +544,7 @@ impl WriteRepo<'_> {
     /// after. A branch checked out in another worktree is refused. Stops
     /// on a conflict.
     pub fn rebase_branch(&self, branch: &str, branch_head: &str, current_head: &str) -> Result<IntegrateOutcome, String> {
-        let current = self.ready_to_integrate(current_head)?;
+        let current = self.ready_to_integrate(None, current_head)?;
         if current == branch {
             return Err(format!("{branch} is the current branch."));
         }
@@ -501,7 +573,7 @@ impl WriteRepo<'_> {
     /// parent (from 1) its change is taken against. A pick whose change is
     /// already here is undone at once, so nothing is left half done.
     pub fn pick(&self, action: PickAction, hash: &str, mainline: Option<u32>, current_head: &str) -> Result<IntegrateOutcome, String> {
-        let current = self.ready_to_integrate(current_head)?;
+        let current = self.ready_to_integrate(None, current_head)?;
         let found = self.repo.commit_parents(&check_hash(hash)?)?;
         let (commit, parents) = (found.hash, found.parents);
         let short = &commit[..commit.len().min(7)];

@@ -89,7 +89,7 @@ import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
 import { useFollowLatest } from "./useFollowLatest";
-import NextStepBar, { useNextStep } from "./NextStepBar";
+import NextStepBar, { MergeQueueCard, useNextStep } from "./NextStepBar";
 import { commitRequest, directGitApplies, mergeRequest, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
 import { offersMergeQueue, whileQueued, withMergeQueue } from "./mergeQueue";
 import { useMergeQueue } from "./useMergeQueue";
@@ -467,9 +467,10 @@ export default function SessionPanel({
   const nextStep = useNextStep(session.id, nextStepWanted, gitVersion);
   const stepActions = nextStep && nextStepWanted && !nextStepHidden ? nextStepActions(nextStep) : null;
   const stepInGitFolder = nextStep !== null && directGitApplies(nextStep, Boolean(session.worktreeBranch));
-  // Read while the bar can show, whatever the session count or the Git
-  // plugin say now, so a session queued before still shows and can leave.
-  const mergeQueue = useMergeQueue(session.project, session.id, nextStepWanted && hasRail && openSessions > 0, gitChanged);
+  // Read whatever the session does and whatever the session count or the Git
+  // plugin say now: the queue merges in the background, so a session queued
+  // before must show its place and be able to leave.
+  const mergeQueue = useMergeQueue(session.project, session.id, hasRail && openSessions > 0, gitChanged);
   const directActions = stepActions && stepInGitFolder && directGit ? withDirectGit(stepActions) : stepActions;
   const offerQueue = nextStep !== null && offersMergeQueue(nextStep.state, stepInGitFolder && directGit, openSessions);
   const nextActions =
@@ -725,6 +726,7 @@ export default function SessionPanel({
                   />
                 </div>
               )}
+              {!(nextStep && nextActions) && mergeQueue.place !== null && <MergeQueueCard queue={mergeQueue} />}
               {error && (
                 <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
                   <AlertCircle size={14} className="mt-0.5 shrink-0" />

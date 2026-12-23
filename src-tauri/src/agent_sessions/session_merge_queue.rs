@@ -11,7 +11,7 @@
 //! The git part of each merge is [`super::queued_merge`]. An
 //! orchestrator's "merge queue" stage is a separate feature.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::future::Future;
 use std::path::PathBuf;
@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::events::{is_format_or_separator, SessionEvent};
-use super::queued_merge::{conflict_event, MergeWait, QueueStep, QueuedBranch};
+use super::queued_merge::{conflict_event, MergeWait, QueueStep, QueuedBranch, WaitScope};
 use crate::orchestrators::untrusted::fence_as;
 
 /// How long a runner waits before it tries a blocked item again.
@@ -50,11 +50,49 @@ impl QueueItem {
     }
 }
 
-/// The saved file: each project's queue, first item first, by the
-/// project's canonical identifier.
+/// A conflict the session's agent has not been told about yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsentConflict {
+    pub session_id: String,
+    #[serde(flatten)]
+    pub work: QueuedBranch,
+    /// The files in conflict.
+    pub files: Vec<String>,
+}
+
+/// The saved file. Projects are named by their canonical identifier.
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct QueueFile {
+    /// Each project's queue, first item first.
     projects: BTreeMap<String, Vec<QueueItem>>,
+    /// Each project's conflicts that still have to reach an agent.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unsent_conflicts: BTreeMap<String, Vec<UnsentConflict>>,
+}
+
+/// What is known of each project's queue only while the app runs.
+#[derive(Debug, Default)]
+struct LiveState {
+    /// The item being merged now. After a crash nothing is being merged.
+    claims: BTreeMap<String, QueueItem>,
+    /// An item that is done with and in its chat, whose removal from the
+    /// file has not been saved yet, with the files of its conflict.
+    unsaved: BTreeMap<String, (QueueItem, Vec<String>)>,
+    /// Why the last pass failed.
+    problems: BTreeMap<String, String>,
+}
+
+/// One project's queue, as [`SessionMergeQueue::snapshot`] reads it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct QueueSnapshot {
+    /// First item first.
+    pub items: Vec<QueueItem>,
+    /// The session being merged now.
+    pub merging: Option<String>,
+    /// Why the last pass failed. The next one tries again.
+    pub problem: Option<String>,
 }
 
 /// Every project's queue, saved in one file.
@@ -64,14 +102,12 @@ struct QueueFile {
 #[derive(Debug)]
 pub struct SessionMergeQueue {
     file: PathBuf,
-    /// The item being merged now in each project. Not saved: after a crash
-    /// nothing is being merged.
-    claims: Mutex<BTreeMap<String, QueueItem>>,
+    live: Mutex<LiveState>,
 }
 
 impl SessionMergeQueue {
     pub fn at(file: PathBuf) -> Self {
-        Self { file, claims: Mutex::new(BTreeMap::new()) }
+        Self { file, live: Mutex::default() }
     }
 
     /// `<automatic dir>/agent-sessions/merge-queue.json`.
@@ -79,9 +115,9 @@ impl SessionMergeQueue {
         Ok(Self::at(crate::core::get_automatic_dir()?.join("agent-sessions").join("merge-queue.json")))
     }
 
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, QueueItem>> {
-        // Each change to the map is one call, so a panic left it whole.
-        self.claims.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn lock(&self) -> MutexGuard<'_, LiveState> {
+        // Each change to a map is one call, so a panic left them whole.
+        self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Read the file. A missing one is an empty queue. A damaged one is an
@@ -110,19 +146,11 @@ impl SessionMergeQueue {
     /// changed anything. Returns whether it did. Call it with the lock held.
     fn change(&self, project: &str, change: impl FnOnce(&mut Vec<QueueItem>)) -> Result<bool, String> {
         let mut queue = self.load()?;
-        let before = queue.projects.get(project).cloned().unwrap_or_default();
-        let mut items = before.clone();
-        change(&mut items);
-        if items == before {
-            return Ok(false);
+        let changed = change_list(&mut queue.projects, project, change);
+        if changed {
+            self.save(&queue)?;
         }
-        if items.is_empty() {
-            queue.projects.remove(project);
-        } else {
-            queue.projects.insert(project.to_string(), items);
-        }
-        self.save(&queue)?;
-        Ok(true)
+        Ok(changed)
     }
 
     /// `project`'s queue, first item first.
@@ -131,18 +159,43 @@ impl SessionMergeQueue {
         Ok(self.load()?.projects.remove(project).unwrap_or_default())
     }
 
-    /// `project`'s queue, and the id of the session being merged now, read
-    /// together.
-    pub fn snapshot(&self, project: &str) -> Result<(Vec<QueueItem>, Option<String>), String> {
-        let claims = self.lock();
-        let items = self.load()?.projects.remove(project).unwrap_or_default();
-        Ok((items, claims.get(project).map(|item| item.session_id.clone())))
+    /// `project`'s queue and how its merges go, read together.
+    pub fn snapshot(&self, project: &str) -> Result<QueueSnapshot, String> {
+        let live = self.lock();
+        Ok(QueueSnapshot {
+            items: self.load()?.projects.remove(project).unwrap_or_default(),
+            merging: live.claims.get(project).map(|item| item.session_id.clone()),
+            problem: live.problems.get(project).cloned(),
+        })
     }
 
-    /// The projects with a queue that is not empty.
+    /// The projects with work left: a session to merge, or a conflict to
+    /// tell an agent about.
     pub fn projects(&self) -> Result<Vec<String>, String> {
         let _guard = self.lock();
-        Ok(self.load()?.projects.into_iter().filter(|(_, items)| !items.is_empty()).map(|(project, _)| project).collect())
+        let QueueFile { projects, unsent_conflicts } = self.load()?;
+        let queued = projects.into_iter().filter(|(_, items)| !items.is_empty()).map(|(project, _)| project);
+        let unsent = unsent_conflicts.into_iter().filter(|(_, left)| !left.is_empty()).map(|(project, _)| project);
+        Ok(queued.chain(unsent).collect::<BTreeSet<_>>().into_iter().collect())
+    }
+
+    /// Whether session `session_id` is in `project`'s queue.
+    pub fn holds(&self, project: &str, session_id: &str) -> Result<bool, String> {
+        Ok(self.items(project)?.iter().any(|item| item.session_id == session_id))
+    }
+
+    /// Record why `project`'s last pass failed, or `None` when it did not.
+    /// Returns whether that changed.
+    fn set_problem(&self, project: &str, problem: Option<String>) -> bool {
+        let mut live = self.lock();
+        if live.problems.get(project) == problem.as_ref() {
+            return false;
+        }
+        match problem {
+            Some(problem) => live.problems.insert(project.to_string(), problem),
+            None => live.problems.remove(project),
+        };
+        true
     }
 
     /// Add `item` at the end of `project`'s queue. A session that is in it
@@ -160,8 +213,8 @@ impl SessionMergeQueue {
     /// Take session `session_id` out of `project`'s queue at the user's
     /// request. Refused while its merge runs. Returns whether it was there.
     pub fn remove(&self, project: &str, session_id: &str) -> Result<bool, String> {
-        let claims = self.lock();
-        if claims.get(project).is_some_and(|item| item.session_id == session_id) {
+        let live = self.lock();
+        if live.claims.get(project).is_some_and(|item| item.session_id == session_id) {
             return Err("This session is being merged now, so it cannot leave the merge queue.".to_string());
         }
         self.change(project, |items| items.retain(|i| i.session_id != session_id))
@@ -171,13 +224,13 @@ impl SessionMergeQueue {
     /// longer be removed. False when it left the queue or was queued again
     /// at another commit. Claiming the item already claimed is true.
     pub fn claim(&self, project: &str, item: &QueueItem) -> Result<bool, String> {
-        let mut claims = self.lock();
-        if claims.get(project).is_some_and(|claimed| claimed.same_work(item)) {
+        let mut live = self.lock();
+        if live.claims.get(project).is_some_and(|claimed| claimed.same_work(item)) {
             return Ok(true);
         }
         let queued = self.load()?.projects.get(project).is_some_and(|items| items.iter().any(|i| i.same_work(item)));
         if queued {
-            claims.insert(project.to_string(), item.clone());
+            live.claims.insert(project.to_string(), item.clone());
         }
         Ok(queued)
     }
@@ -185,16 +238,58 @@ impl SessionMergeQueue {
     /// End `project`'s claim, if any, and keep the queue as it is. Returns
     /// whether there was one.
     pub fn release(&self, project: &str) -> bool {
-        self.lock().remove(project).is_some()
+        self.lock().claims.remove(project).is_some()
     }
 
     /// Take `item` out of `project`'s queue, now that it is done with, and
     /// end the claim. A session queued again at another commit meanwhile
-    /// stays, for its new work.
-    pub fn settle(&self, project: &str, item: &QueueItem) -> Result<bool, String> {
-        let mut claims = self.lock();
-        claims.remove(project);
-        self.change(project, |items| items.retain(|i| !i.same_work(item)))
+    /// stays, for its new work. With `conflicts`, the files `item` conflicts
+    /// in, the same save notes that its agent has to be told. When the save
+    /// fails, [`SessionMergeQueue::settle_unsaved`] does it later.
+    pub fn settle(&self, project: &str, item: &QueueItem, conflicts: Vec<String>) -> Result<bool, String> {
+        let mut live = self.lock();
+        live.claims.remove(project);
+        live.unsaved.insert(project.to_string(), (item.clone(), conflicts));
+        self.save_settled(&mut live, project)
+    }
+
+    /// Save the removal that a failed [`SessionMergeQueue::settle`] left, if
+    /// any, so an item already in its chat is not tried or recorded again.
+    fn settle_unsaved(&self, project: &str) -> Result<bool, String> {
+        self.save_settled(&mut self.lock(), project)
+    }
+
+    /// Take `project`'s done item out of the file. Returns whether that
+    /// changed the queue.
+    fn save_settled(&self, live: &mut LiveState, project: &str) -> Result<bool, String> {
+        let Some((item, files)) = live.unsaved.get(project) else { return Ok(false) };
+        let mut queue = self.load()?;
+        let removed = change_list(&mut queue.projects, project, |items| items.retain(|i| !i.same_work(item)));
+        if !files.is_empty() {
+            let unsent = UnsentConflict { session_id: item.session_id.clone(), work: item.work.clone(), files: files.clone() };
+            queue.unsent_conflicts.entry(project.to_string()).or_default().push(unsent);
+        }
+        if removed || !files.is_empty() {
+            self.save(&queue)?;
+        }
+        live.unsaved.remove(project);
+        Ok(removed)
+    }
+
+    /// The next of `project`'s conflicts that has to reach an agent.
+    fn next_unsent(&self, project: &str) -> Result<Option<UnsentConflict>, String> {
+        let _guard = self.lock();
+        Ok(self.load()?.unsent_conflicts.get(project).and_then(|unsent| unsent.first().cloned()))
+    }
+
+    /// Note that `conflict` needs no telling any more.
+    fn clear_unsent(&self, project: &str, conflict: &UnsentConflict) -> Result<(), String> {
+        let _guard = self.lock();
+        let mut queue = self.load()?;
+        if change_list(&mut queue.unsent_conflicts, project, |unsent| unsent.retain(|c| c != conflict)) {
+            self.save(&queue)?;
+        }
+        Ok(())
     }
 
     /// Set why each of `project`'s items waits, from `reasons` by session
@@ -210,6 +305,27 @@ impl SessionMergeQueue {
     }
 }
 
+/// Change `project`'s list in `lists` with `change`, and drop it once it is
+/// empty. Returns whether anything changed.
+fn change_list<T: Clone + PartialEq>(
+    lists: &mut BTreeMap<String, Vec<T>>,
+    project: &str,
+    change: impl FnOnce(&mut Vec<T>),
+) -> bool {
+    let before = lists.get(project).cloned().unwrap_or_default();
+    let mut list = before.clone();
+    change(&mut list);
+    if list == before {
+        return false;
+    }
+    if list.is_empty() {
+        lists.remove(project);
+    } else {
+        lists.insert(project.to_string(), list);
+    }
+    true
+}
+
 /// Where a queued session stands, before a try to merge it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
@@ -223,6 +339,10 @@ pub enum Standing {
 
 /// What a pass over a queue needs from the app.
 pub trait QueueWork: Send + Sync + 'static {
+    /// Whether the queue may merge now. False while the user has agent
+    /// sessions turned off.
+    fn active(&self) -> impl Future<Output = Result<bool, String>> + Send;
+
     /// Where session `session_id` stands now.
     fn standing(&self, session_id: &str) -> impl Future<Output = Standing> + Send;
 
@@ -233,9 +353,9 @@ pub trait QueueWork: Send + Sync + 'static {
     /// Record `event` in session `session_id`'s chat.
     fn record(&self, session_id: &str, event: SessionEvent) -> impl Future<Output = ()> + Send;
 
-    /// Ask the session's agent, if it can take a message, to resolve the
-    /// conflicts of `item` in `files`.
-    fn send_back(&self, item: &QueueItem, files: &[String]) -> impl Future<Output = ()> + Send;
+    /// Ask the session's agent, if it can take a message, to resolve
+    /// `conflict`. One that cannot be sent is not tried again.
+    fn send_back(&self, conflict: &UnsentConflict) -> impl Future<Output = ()> + Send;
 
     /// Tell the windows the project's queue changed.
     fn changed(&self);
@@ -243,17 +363,31 @@ pub trait QueueWork: Send + Sync + 'static {
 
 /// Go through `project`'s queue once, first item first. A merged, refused
 /// or conflicting item leaves the queue and the pass goes on. A session in
-/// a turn is passed over and stays. Any other block concerns the main
-/// checkout, so it ends the pass. Returns whether the queue is now empty.
-/// Fails when the queue file cannot be read or saved.
+/// a turn is passed over and stays. A block of the folder an item merges
+/// into passes over every item with the same target, so those keep their
+/// order, and a block of the whole project ends the pass. So does turning
+/// agent sessions off. Returns whether the queue is now empty. Fails when
+/// the queue file cannot be read or saved.
 pub async fn drain_pass<W: QueueWork>(queue: &Arc<SessionMergeQueue>, project: &str, work: &Arc<W>) -> Result<bool, String> {
+    if queue.settle_unsaved(project)? {
+        work.changed();
+    }
+    send_conflicts(queue, project, work).await?;
     drop_gone(queue, project, work).await?;
     let mut waiting: HashMap<String, String> = HashMap::new();
-    while let Some(item) = queue.items(project)?.into_iter().find(|i| !waiting.contains_key(&i.session_id)) {
+    let mut blocked_targets: HashSet<String> = HashSet::new();
+    let next = |waiting: &HashMap<String, String>, blocked: &HashSet<String>| {
+        let items = queue.items(project)?;
+        Ok::<_, String>(items.into_iter().find(|i| !waiting.contains_key(&i.session_id) && !blocked.contains(&i.work.into)))
+    };
+    while let Some(item) = next(&waiting, &blocked_targets)? {
+        if !work.active().await? {
+            break;
+        }
         match work.standing(&item.session_id).await {
             Standing::Ready => {}
             Standing::Gone => {
-                queue.settle(project, &item)?;
+                queue.settle(project, &item, Vec::new())?;
                 work.changed();
                 continue;
             }
@@ -268,7 +402,14 @@ pub async fn drain_pass<W: QueueWork>(queue: &Arc<SessionMergeQueue>, project: &
                 work.changed();
             }
             waiting.insert(item.session_id, reason.to_string());
-            break;
+            match reason.scope() {
+                WaitScope::Session => {}
+                WaitScope::SameTarget => {
+                    blocked_targets.insert(item.work.into);
+                }
+                WaitScope::Project => break,
+            }
+            continue;
         }
         finish_step(queue, project, work, &item, step).await?;
     }
@@ -282,9 +423,20 @@ pub async fn drain_pass<W: QueueWork>(queue: &Arc<SessionMergeQueue>, project: &
 /// behind a blocked item does not count in the others' places.
 async fn drop_gone<W: QueueWork>(queue: &SessionMergeQueue, project: &str, work: &Arc<W>) -> Result<(), String> {
     for item in queue.items(project)? {
-        if work.standing(&item.session_id).await == Standing::Gone && queue.settle(project, &item)? {
+        if work.standing(&item.session_id).await == Standing::Gone && queue.settle(project, &item, Vec::new())? {
             work.changed();
         }
+    }
+    Ok(())
+}
+
+/// Tell each agent about its conflict, including those saved before the app
+/// last stopped. Each is cleared once it was tried, so only a crash between
+/// the two can repeat one.
+async fn send_conflicts<W: QueueWork>(queue: &SessionMergeQueue, project: &str, work: &Arc<W>) -> Result<(), String> {
+    while let Some(conflict) = queue.next_unsent(project)? {
+        work.send_back(&conflict).await;
+        queue.clear_unsent(project, &conflict)?;
     }
     Ok(())
 }
@@ -316,7 +468,8 @@ fn claim_for<W: QueueWork>(
 /// Record what became of `item` in its chat, then take it out of the queue.
 /// In that order, so a crash between the two repeats a line in the chat
 /// instead of losing it. An item removed or queued again before its merge
-/// started is left alone. A conflict goes to the agent last.
+/// started is left alone. A conflict goes to the agent last, and the save
+/// that takes the item out notes that it still has to.
 async fn finish_step<W: QueueWork>(
     queue: &SessionMergeQueue,
     project: &str,
@@ -325,9 +478,9 @@ async fn finish_step<W: QueueWork>(
     step: QueueStep,
 ) -> Result<(), String> {
     let (events, conflicts) = match step {
-        QueueStep::Settled(event) => (vec![event], None),
-        QueueStep::Conflicts(files) => (vec![conflict_event(&item.work, files.len(), true)], Some(files)),
-        QueueStep::HalfMerged(events) => (events, None),
+        QueueStep::Settled(event) => (vec![event], Vec::new()),
+        QueueStep::Conflicts(files) => (vec![conflict_event(&item.work, files.len(), true)], files),
+        QueueStep::HalfMerged(events) => (events, Vec::new()),
         QueueStep::Withdrawn | QueueStep::Wait(_) => return Ok(()),
     };
     if !queue.claim(project, item)? {
@@ -336,12 +489,10 @@ async fn finish_step<W: QueueWork>(
     for event in events {
         work.record(&item.session_id, event).await;
     }
-    queue.settle(project, item)?;
+    let settled = queue.settle(project, item, conflicts);
     work.changed();
-    if let Some(files) = conflicts {
-        work.send_back(item, &files).await;
-    }
-    Ok(())
+    settled?;
+    send_conflicts(queue, project, work).await
 }
 
 /// Wakes one project's runner.
@@ -350,6 +501,19 @@ pub struct RunnerSignal {
     /// The queue may have changed since the runner's last pass began.
     woken: AtomicBool,
     notify: tokio::sync::Notify,
+}
+
+impl RunnerSignal {
+    /// Whether the runner was woken since its last pass began.
+    #[cfg(test)]
+    pub(crate) fn is_woken(&self) -> bool {
+        self.woken.load(Ordering::SeqCst)
+    }
+
+    fn wake(&self) {
+        self.woken.store(true, Ordering::SeqCst);
+        self.notify.notify_one();
+    }
 }
 
 /// The projects whose queue a runner is draining. One runner per project.
@@ -366,13 +530,24 @@ impl QueueRunners {
     pub fn wake(&self, project: &str) -> Option<Arc<RunnerSignal>> {
         let mut map = self.map();
         if let Some(signal) = map.get(project) {
-            signal.woken.store(true, Ordering::SeqCst);
-            signal.notify.notify_one();
+            signal.wake();
             return None;
         }
         let signal = Arc::new(RunnerSignal::default());
         map.insert(project.to_string(), Arc::clone(&signal));
         Some(signal)
+    }
+
+    /// Make `project`'s runner look at its queue now, if it has one.
+    pub fn nudge(&self, project: &str) {
+        if let Some(signal) = self.map().get(project) {
+            signal.wake();
+        }
+    }
+
+    /// Whether `project` has a runner.
+    pub fn runs(&self, project: &str) -> bool {
+        self.map().contains_key(project)
     }
 
     /// End `project`'s runner, unless it was woken since its last pass
@@ -388,9 +563,11 @@ impl QueueRunners {
 }
 
 /// Drain `project`'s queue until it is empty: a pass, then another each
-/// `retry_after`, or as soon as [`QueueRunners::wake`] is called. A queue
-/// file that cannot be read ends it, and the windows then read the queue
-/// and show why. `signal` comes from [`QueueRunners::wake`].
+/// `retry_after`, or as soon as [`QueueRunners::wake`] is called. A pass
+/// that fails, such as on a queue file that cannot be saved, is tried again
+/// too, and the windows show why until one works. It ends while agent
+/// sessions are off, and keeps the queue. `signal` comes from
+/// [`QueueRunners::wake`].
 pub async fn run_queue<W: QueueWork>(
     queue: Arc<SessionMergeQueue>,
     runners: Arc<QueueRunners>,
@@ -401,16 +578,15 @@ pub async fn run_queue<W: QueueWork>(
 ) {
     loop {
         signal.woken.store(false, Ordering::SeqCst);
-        let ended = match drain_pass(&queue, &project, &work).await {
-            Ok(empty) => empty,
-            Err(e) => {
-                eprintln!("[automatic] the merge queue of project {} stopped: {}", project, e);
-                queue.release(&project);
-                work.changed();
-                true
+        let passed = run_pass(&queue, &project, &work).await;
+        let problem = passed.as_ref().err().map(|e| format!("The merge queue could not go on, and tries again soon. {e}"));
+        if queue.set_problem(&project, problem) {
+            if let Err(e) = &passed {
+                eprintln!("[automatic] a pass over the merge queue of project {} failed: {}", project, e);
             }
-        };
-        if ended {
+            work.changed();
+        }
+        if passed == Ok(true) {
             if runners.finish(&project, &signal) {
                 return;
             }
@@ -421,6 +597,20 @@ pub async fn run_queue<W: QueueWork>(
             () = signal.notify.notified() => {}
         }
     }
+}
+
+/// One pass of [`run_queue`]. Returns whether the runner has nothing more to
+/// do: the queue is empty, or agent sessions are off. A pass that failed
+/// leaves nothing claimed.
+async fn run_pass<W: QueueWork>(queue: &Arc<SessionMergeQueue>, project: &str, work: &Arc<W>) -> Result<bool, String> {
+    if !work.active().await? {
+        return Ok(true);
+    }
+    let passed = drain_pass(queue, project, work).await;
+    if passed.is_err() && queue.release(project) {
+        work.changed();
+    }
+    passed
 }
 
 /// Files named in a message to the agent before the rest are counted.

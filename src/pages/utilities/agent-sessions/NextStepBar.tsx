@@ -224,6 +224,22 @@ function MergeQueueRow({ queue }: { queue: SessionMergeQueue }) {
   );
 }
 
+/**
+ * A queued session's place in the merge queue while the Next Step bar does
+ * not show, such as when the session is stopped, paused or in a turn. The
+ * queue goes on in the background then, so its place and Remove still show.
+ */
+export function MergeQueueCard({ queue }: { queue: SessionMergeQueue }) {
+  return (
+    <section
+      aria-label="Merge queue"
+      className="rounded-md border border-border-strong/40 border-l-[3px] border-l-brand bg-bg-input px-3 pb-2 text-[12px] text-text-muted"
+    >
+      <MergeQueueRow queue={queue} />
+    </section>
+  );
+}
+
 /** The card's left edge and icon for each tone. */
 const TONE_STYLE: Record<NextStepTone, { edge: string; icon: string }> = {
   done: { edge: "border-l-success", icon: "text-success" },

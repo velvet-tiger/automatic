@@ -2547,6 +2547,7 @@ pub fn recent_blocks(events: &[SessionEvent], limit: usize) -> Vec<String> {
                     Some(crate::agent_sessions::events::PromptOrigin::Orchestrator { name }) => format!("Orchestrator {}", name),
                     Some(crate::agent_sessions::events::PromptOrigin::Engine { .. }
                         | crate::agent_sessions::events::PromptOrigin::Automatic
+                        | crate::agent_sessions::events::PromptOrigin::MergeQueue
                         | crate::agent_sessions::events::PromptOrigin::Pause) => {
                         "Automatic".to_string()
                     }

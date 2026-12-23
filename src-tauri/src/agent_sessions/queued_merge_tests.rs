@@ -45,8 +45,13 @@ impl Fixture {
 
     /// Trust the project folder for git actions as it is now.
     pub(crate) fn trust(&self) {
+        self.trust_in(&self.store);
+    }
+
+    /// Trust the project folder for git actions in `store`.
+    pub(crate) fn trust_in(&self, store: &TrustStore) {
         let print = GitRepo::open(&self.project).unwrap().unwrap().trust_scan().unwrap().fingerprint;
-        self.store.trust_git(&self.project, Some(&settings_fingerprint(&self.project)), &print).unwrap();
+        store.trust_git(&self.project, Some(&settings_fingerprint(&self.project)), &print).unwrap();
     }
 
     pub(crate) fn worktree(&self, name: &str) -> PathBuf {
@@ -72,7 +77,25 @@ impl Fixture {
     }
 
     pub(crate) fn merge_when(&self, name: &str, queued: &QueuedBranch, claim: impl FnOnce() -> bool) -> QueueStep {
-        merge_queued(&self.store, &self.checkout(name), MergeHints::default(), queued, CancelFlag::default(), |w| Ok(w), claim)
+        self.merge_hinted(&self.checkout(name), MergeHints::default(), queued, claim)
+    }
+
+    /// Check and merge as the app does, for the session in `checkout`.
+    fn merge_hinted(&self, checkout: &GitCheckout, hints: MergeHints, queued: &QueuedBranch, claim: impl FnOnce() -> bool) -> QueueStep {
+        match check_queued(&self.store, checkout, hints, queued) {
+            Checked::Merge(checked) => self.run(&checked, queued, claim),
+            Checked::Done(step) => step,
+        }
+    }
+
+    fn run(&self, checked: &CheckedMerge, queued: &QueuedBranch, claim: impl FnOnce() -> bool) -> QueueStep {
+        merge_checked(&self.store, checked, queued, CancelFlag::default(), |w| Ok(w), claim)
+    }
+
+    /// A checked merge into main, with its conflicts not looked at.
+    fn unpredicted(&self) -> CheckedMerge {
+        let main_repo = GitRepo::open(&self.project).unwrap().unwrap();
+        CheckedMerge { folder: self.project.clone(), main_repo, into_head: self.main_head() }
     }
 
     pub(crate) fn main_head(&self) -> String {
@@ -85,14 +108,9 @@ impl Fixture {
         (self.main_head(), git(&self.project, &["status", "--porcelain"]), self.project.join(".git/MERGE_HEAD").exists())
     }
 
-    /// What `act_on_preview` does when this git cannot predict conflicts.
+    /// The merge when this git cannot predict conflicts.
     fn merge_unpredicted(&self, queued: &QueuedBranch, claim: impl FnOnce() -> bool) -> QueueStep {
-        let main_repo = GitRepo::open(&self.project).unwrap().unwrap();
-        let mut preview = main_repo.integrate_preview(IntegrateAction::Merge, &queued.branch).unwrap();
-        preview.conflicts = None;
-        act_on_preview(&main_repo, preview, queued, claim, || {
-            main_repo.for_writes(|print| self.store.is_git_trusted(&self.project, print), CancelFlag::default())
-        })
+        self.run(&self.unpredicted(), queued, claim)
     }
 }
 
@@ -295,12 +313,12 @@ fn lasting_blocks_settle_with_the_reason() {
     assert!(refusal(&f.merge("one", &queued)).contains("merge.ff to only"));
 
     let missing = MergeHints::setting(Some("release"));
-    let step = merge_queued(&f.store, &f.checkout("one"), missing, &queued, CancelFlag::default(), |w| Ok(w), || true);
+    let step = f.merge_hinted(&f.checkout("one"), missing, &queued, || true);
     assert!(refusal(&step).contains("names the branch release"));
 
     git(&f.project, &["branch", "dev"]);
     let changed = MergeHints::setting(Some("dev"));
-    let step = merge_queued(&f.store, &f.checkout("one"), changed, &queued, CancelFlag::default(), |w| Ok(w), || true);
+    let step = f.merge_hinted(&f.checkout("one"), changed, &queued, || true);
     assert!(refusal(&step).contains("would now merge"), "a merge goes only where the user queued it to go");
 }
 
@@ -322,4 +340,87 @@ fn a_session_with_nothing_to_merge_is_refused() {
     assert!(err.contains("nothing to merge"), "{err}");
     let err = branch_to_queue(&GitCheckout::Own(f.project.clone()), MergeHints::default()).unwrap_err();
     assert!(err.contains("works on main itself"), "{err}");
+}
+
+#[test]
+fn a_folder_that_switched_branch_after_the_checks_is_waited_for() {
+    let f = Fixture::new();
+    let queued = f.session("one", "b.txt", "two\n");
+    let Checked::Merge(checked) = check_queued(&f.store, &f.checkout("one"), MergeHints::default(), &queued) else {
+        panic!("it can merge")
+    };
+    // At the same commit, so only the branch tells the two apart.
+    git(&f.project, &["switch", "-q", "-c", "hotfix"]);
+    let before = git(&f.project, &["rev-parse", "hotfix"]);
+    let wait = QueueStep::Wait(MergeWait::OtherBranch { into: "main".into() });
+    assert_eq!(f.run(&checked, &queued, || true), wait);
+    assert_eq!(git(&f.project, &["rev-parse", "hotfix"]), before);
+    assert_eq!(f.main_head(), before);
+
+    // The preview is tied to the branch too.
+    let preview = checked.main_repo.integrate_preview(IntegrateAction::Merge, &queued.branch).unwrap();
+    assert_eq!(stopped_by_preview(&preview, &queued), Some(wait));
+}
+
+#[test]
+fn a_session_in_the_project_folder_is_refused_unless_main_is_elsewhere() {
+    let f = Fixture::new();
+    git(&f.project, &["switch", "-q", "-c", "topic"]);
+    std::fs::write(f.project.join("b.txt"), "two\n").unwrap();
+    commit(&f.project, "topic work");
+    let own = GitCheckout::Own(f.project.clone());
+    let err = branch_to_queue(&own, MergeHints::default()).unwrap_err();
+    assert!(err.contains("no other folder has main checked out"), "{err}");
+
+    // Queued while a worktree had main, which is gone by the time it merges.
+    let elsewhere = f.worktree("main");
+    git(&f.project, &["worktree", "add", "-q", elsewhere.to_str().unwrap(), "main"]);
+    let queued = branch_to_queue(&own, MergeHints::default()).unwrap();
+    git(&f.project, &["worktree", "remove", "--force", elsewhere.to_str().unwrap()]);
+    let step = f.merge_hinted(&own, MergeHints::default(), &queued, || true);
+    assert!(refusal(&step).contains("no other folder has main checked out"));
+}
+
+#[test]
+fn a_commit_merged_before_a_restart_is_recorded_as_merged_when_newer_ones_remain() {
+    let f = Fixture::new();
+    let queued = f.session("one", "b.txt", "two\n");
+    f.merge("one", &queued);
+    std::fs::write(f.worktree("one").join("c.txt"), "three\n").unwrap();
+    commit(&f.worktree("one"), "more");
+    let before = f.main_state();
+    let step = f.merge("one", &queued);
+    let QueueStep::Settled(SessionEvent::GitActed { action: SessionGitAction::Merge, note: Some(note), .. }) = &step else {
+        panic!("{step:?}")
+    };
+    assert!(note.contains("newer commits, which are not merged"), "{note}");
+    assert_eq!(f.main_state(), before);
+}
+
+/// Git takes this lock after Automatic's own checks, before it merges.
+#[test]
+fn a_lock_git_meets_itself_waits() {
+    let f = Fixture::new();
+    let queued = f.session("one", "b.txt", "two\n");
+    let before = f.main_state();
+    let lock = f.project.join(".git/ORIG_HEAD.lock");
+    std::fs::write(&lock, "").unwrap();
+    assert_eq!(f.merge("one", &queued), QueueStep::Wait(MergeWait::GitBusy));
+    assert_eq!(f.main_state(), before);
+    std::fs::remove_file(&lock).unwrap();
+    assert!(matches!(f.merge("one", &queued), QueueStep::Settled(SessionEvent::GitActed { .. })));
+}
+
+#[test]
+fn a_merge_that_cannot_be_signed_is_undone_and_refused() {
+    let f = Fixture::new();
+    let queued = f.session("one", "b.txt", "two\n");
+    git(&f.project, &["commit", "-q", "--no-verify", "--allow-empty", "-m", "ahead"]);
+    git(&f.project, &["config", "commit.gpgSign", "true"]);
+    git(&f.project, &["config", "gpg.program", "/usr/bin/false"]);
+    f.trust();
+    let before = f.main_state();
+    let reason = refusal(&f.merge("one", &queued));
+    assert!(reason.contains("git merge failed"), "{reason}");
+    assert_eq!(f.main_state(), before);
 }

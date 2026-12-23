@@ -40,12 +40,14 @@ pub enum PromptOrigin {
     #[serde(rename_all = "camelCase")]
     Orchestrator { name: String },
     /// Automatic wrote it to a session the user resumed after a hold, to
-    /// tell the agent what the hold cut off, or restarted after a pause, or to
-    /// a session whose branch the merge queue could not merge.
+    /// tell the agent what the hold cut off, or restarted after a pause.
     Automatic,
     /// The user pressed Pause: Automatic's message that asks the agent to
     /// finish its step and wait. See [`super::pause`].
     Pause,
+    /// The project's session merge queue ([`super::session_merge_queue`])
+    /// wrote it, to send a conflict back. A paused session refuses it.
+    MergeQueue,
     /// Another session's agent wrote it as the brief for this session, and
     /// the user approved it. `title` is that session's title then.
     #[serde(rename_all = "camelCase")]
@@ -1150,6 +1152,10 @@ mod tests {
                 json!({ "type": "userPrompt", "text": "brief", "origin": { "kind": "orchestrator", "name": "Dispatcher" } }),
             ),
             (
+                SessionEvent::UserPrompt { text: "conflict".into(), attachments: vec![], origin: Some(PromptOrigin::MergeQueue) },
+                json!({ "type": "userPrompt", "text": "conflict", "origin": { "kind": "mergeQueue" } }),
+            ),
+            (
                 SessionEvent::MessageChunk { text: "hi".into(), subagent_id: Some("a1".into()) },
                 json!({ "type": "messageChunk", "text": "hi", "subagentId": "a1" }),
             ),
@@ -1347,6 +1353,19 @@ mod tests {
                 },
                 json!({ "type": "gitStopped", "action": "merge", "reason": "conflicts", "branch": "session/x", "into": "main",
                         "conflicts": 2 }),
+            ),
+            (
+                SessionEvent::GitStopped {
+                    action: SessionGitAction::Merge,
+                    reason: GitStopReason::Conflicts,
+                    branch: Some("session/x".into()),
+                    into: Some("main".into()),
+                    conflicts: 2,
+                    nothing_merged: true,
+                    error: None,
+                },
+                json!({ "type": "gitStopped", "action": "merge", "reason": "conflicts", "branch": "session/x", "into": "main",
+                        "conflicts": 2, "nothingMerged": true }),
             ),
             (
                 SessionEvent::GitStopped {

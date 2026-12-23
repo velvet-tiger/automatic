@@ -235,6 +235,23 @@ fn is_lock_error(output: &str) -> bool {
     output.contains("index.lock") || (output.contains(".lock") && output.contains("File exists"))
 }
 
+/// A git write that did not succeed.
+#[derive(Debug)]
+struct RunFailure {
+    /// What the user reads.
+    message: String,
+    /// Another git command held a lock this one needed.
+    locked: bool,
+    /// git's exit code. `None` when git did not run, or was stopped.
+    code: Option<i32>,
+}
+
+impl From<String> for RunFailure {
+    fn from(message: String) -> Self {
+        Self { message, locked: false, code: None }
+    }
+}
+
 impl WriteRepo<'_> {
     /// Record every action Undo can reverse in `log` from now on: commits,
     /// branch and tag changes, stash drops, and finished merges, rebases,
@@ -262,13 +279,6 @@ impl WriteRepo<'_> {
         self
     }
 
-    /// The message about another git command that holds the index lock now,
-    /// or `None` when none does.
-    pub(crate) fn index_locked(&self) -> Option<String> {
-        let lock = self.paths.git_dir.join("index.lock");
-        lock.exists().then(|| locked_message(&lock))
-    }
-
     /// The repository, for reads.
     pub fn repo(&self) -> &GitRepo {
         self.repo
@@ -289,7 +299,7 @@ impl WriteRepo<'_> {
         what: &str,
         kind: Kind,
     ) -> Result<WriteOutput, String> {
-        self.run_with(args, what, kind, Editor::Refuse)
+        self.run_with(args, what, kind, Editor::Refuse).map_err(|failure| failure.message)
     }
 
     /// [`WriteRepo::run`] for `--continue` of a merge, rebase, cherry-pick
@@ -300,22 +310,23 @@ impl WriteRepo<'_> {
     /// commit's own) is used, its comment lines removed. No editor program
     /// starts, `core.editor` included, and `sequence.editor` still fails.
     pub(crate) fn run_continue(&self, args: &[OsString], what: &str) -> Result<WriteOutput, String> {
-        self.run_with(args, what, Kind::Tree, Editor::KeepMessage)
+        self.run_with(args, what, Kind::Tree, Editor::KeepMessage).map_err(|failure| failure.message)
     }
 
+    /// [`WriteRepo::run`], with how git failed.
     fn run_with(
         &self,
         args: &[OsString],
         what: &str,
         kind: Kind,
         editor: Editor,
-    ) -> Result<WriteOutput, String> {
+    ) -> Result<WriteOutput, RunFailure> {
         let lock = self.paths.git_dir.join("index.lock");
         if kind != Kind::Refs && lock.exists() {
-            return Err(locked_message(&lock));
+            return Err(RunFailure { message: locked_message(&lock), locked: true, code: None });
         }
         if self.cancel.is_cancelled() {
-            return Err(cancelled(what));
+            return Err(cancelled(what).into());
         }
         let mut command = match kind {
             Kind::Tree => trusted_write_command_without_hooks(
@@ -349,7 +360,8 @@ impl WriteRepo<'_> {
                 "git {} printed more than {} MB, so Automatic stopped it. Run it in a terminal.",
                 what,
                 MAX_WRITE_OUTPUT / (1024 * 1024)
-            ))
+            )
+                .into())
             }
         };
         let out = WriteOutput {
@@ -364,13 +376,15 @@ impl WriteRepo<'_> {
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        if is_lock_error(&printed) {
-            return Err(format!("{}\n\n{}", locked_message(&lock), printed));
-        }
-        if printed.is_empty() {
-            return Err(printed_nothing(what));
-        }
-        Err(format!("git {} failed:\n{}", what, printed))
+        let locked = is_lock_error(&printed);
+        let message = if locked {
+            format!("{}\n\n{}", locked_message(&lock), printed)
+        } else if printed.is_empty() {
+            printed_nothing(what)
+        } else {
+            format!("git {} failed:\n{}", what, printed)
+        };
+        Err(RunFailure { message, locked, code: output.status.code() })
     }
 }
 

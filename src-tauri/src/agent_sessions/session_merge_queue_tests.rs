@@ -13,6 +13,8 @@ struct TestWork {
     standings: Mutex<HashMap<String, Standing>>,
     /// Another git action runs in the project.
     busy: AtomicBool,
+    /// The user turned agent sessions off.
+    off: AtomicBool,
     events: Mutex<Vec<(String, SessionEvent)>>,
     sent: Mutex<Vec<(String, Vec<String>)>>,
 }
@@ -37,6 +39,10 @@ impl TestWork {
 }
 
 impl QueueWork for TestWork {
+    async fn active(&self) -> Result<bool, String> {
+        Ok(!self.off.load(Ordering::SeqCst))
+    }
+
     async fn standing(&self, session_id: &str) -> Standing {
         self.standings.lock().unwrap().get(session_id).copied().unwrap_or(Standing::Ready)
     }
@@ -52,8 +58,8 @@ impl QueueWork for TestWork {
         self.events.lock().unwrap().push((session_id.into(), event));
     }
 
-    async fn send_back(&self, item: &QueueItem, files: &[String]) {
-        self.sent.lock().unwrap().push((item.session_id.clone(), files.to_vec()));
+    async fn send_back(&self, conflict: &UnsentConflict) {
+        self.sent.lock().unwrap().push((conflict.session_id.clone(), conflict.files.clone()));
     }
 
     fn changed(&self) {}
@@ -84,6 +90,7 @@ fn setup(sessions: &[(&str, &str, &str)]) -> (tempfile::TempDir, Arc<SessionMerg
         repo,
         standings: Mutex::default(),
         busy: AtomicBool::new(false),
+        off: AtomicBool::new(false),
         events: Mutex::default(),
         sent: Mutex::default(),
     };
@@ -244,9 +251,9 @@ fn a_session_queued_again_while_it_merges_stays_for_its_new_commits() {
     queue.add(PROJECT, plain("one", "h1")).unwrap();
     assert!(queue.claim(PROJECT, &plain("one", "h1")).unwrap());
     queue.add(PROJECT, plain("one", "h2")).unwrap();
-    assert!(!queue.settle(PROJECT, &plain("one", "h1")).unwrap());
+    assert!(!queue.settle(PROJECT, &plain("one", "h1"), Vec::new()).unwrap());
     assert_eq!(queue.items(PROJECT).unwrap()[0].work.head, "h2");
-    assert_eq!(queue.snapshot(PROJECT).unwrap().1, None);
+    assert_eq!(queue.snapshot(PROJECT).unwrap().merging, None);
 }
 
 #[tokio::test]
@@ -301,4 +308,164 @@ fn a_conflict_message_fences_names_and_caps_the_list() {
     assert!(!text.contains("f18.txt"));
     assert!(text.contains("````repository-data (files with conflicts)"), "the fence is longer than any in a name");
     assert!(text.contains("nothing was merged"));
+}
+
+#[tokio::test]
+async fn a_blocked_target_holds_up_only_the_items_that_merge_into_it() {
+    let (_dir, queue, work) = setup(&[("one", "b.txt", "b\n"), ("two", "c.txt", "c\n"), ("three", "d.txt", "d\n")]);
+    // The first and last merge into a branch no folder has checked out.
+    git(&work.repo.project, &["branch", "release"]);
+    let into_release = |id: &str| {
+        let queued = queue.items(PROJECT).unwrap().into_iter().find(|i| i.session_id == id).unwrap();
+        queue.add(PROJECT, QueueItem { work: QueuedBranch { into: "release".into(), ..queued.work }, ..queued }).unwrap();
+    };
+    into_release("one");
+    into_release("three");
+    let work = Arc::new(ReleaseBlocked(work));
+    assert!(!drain_pass(&queue, PROJECT, &work).await.unwrap());
+    assert_eq!(work.0.log(), ["two: merged"]);
+    let reason = MergeWait::OtherBranch { into: "release".into() }.to_string();
+    assert_eq!(rows(&queue), [("one".to_string(), Some(reason)), ("three".to_string(), None)]);
+}
+
+/// [`TestWork`], with nowhere to merge into `release`.
+struct ReleaseBlocked(Arc<TestWork>);
+
+impl QueueWork for ReleaseBlocked {
+    async fn active(&self) -> Result<bool, String> {
+        self.0.active().await
+    }
+
+    async fn standing(&self, session_id: &str) -> Standing {
+        self.0.standing(session_id).await
+    }
+
+    async fn merge(&self, item: &QueueItem, claim: impl FnOnce() -> bool + Send + 'static) -> QueueStep {
+        if item.work.into == "release" {
+            assert_eq!(item.session_id, "one", "a later item with a blocked target is not tried");
+            return QueueStep::Wait(MergeWait::OtherBranch { into: "release".into() });
+        }
+        self.0.merge(item, claim).await
+    }
+
+    async fn record(&self, session_id: &str, event: SessionEvent) {
+        self.0.record(session_id, event).await;
+    }
+
+    async fn send_back(&self, conflict: &UnsentConflict) {
+        self.0.send_back(conflict).await;
+    }
+
+    fn changed(&self) {}
+}
+
+/// Wait until `done`, or fail the test.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let wait = async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), wait).await.unwrap_or_else(|_| panic!("timed out: {what}"));
+}
+
+/// Stop, or allow again, new files in `dir`, so the queue file reads but
+/// cannot be saved.
+#[cfg(unix)]
+fn set_writable(dir: &std::path::Path, writable: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(if writable { 0o755 } else { 0o555 })).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_save_is_shown_and_tried_again_without_recording_twice() {
+    let (dir, queue, work) = setup(&[("one", "b.txt", "b\n"), ("two", "c.txt", "c\n")]);
+    let folder = dir.path().join("agent-sessions");
+    set_writable(&folder, false);
+    if fs::write(folder.join("probe"), "").is_ok() {
+        // Root writes anywhere, so nothing can be tested.
+        return;
+    }
+    let runners = Arc::new(QueueRunners::default());
+    let signal = runners.wake(PROJECT).unwrap();
+    let retry = Duration::from_millis(10);
+    let runner = tokio::spawn(run_queue(queue.clone(), runners, PROJECT.into(), signal, work.clone(), retry));
+    until("the problem shows", || queue.snapshot(PROJECT).unwrap().problem.is_some()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!runner.is_finished(), "the runner goes on");
+    assert_eq!(work.log(), ["one: merged"], "nothing is recorded again while the save fails");
+    assert_eq!(queue.snapshot(PROJECT).unwrap().merging, None);
+
+    set_writable(&folder, true);
+    tokio::time::timeout(Duration::from_secs(60), runner).await.expect("the runner ends").unwrap();
+    assert_eq!(work.log(), ["one: merged", "two: merged"]);
+    assert_eq!(queue.snapshot(PROJECT).unwrap(), QueueSnapshot { items: Vec::new(), merging: None, problem: None });
+}
+
+#[tokio::test]
+async fn a_conflict_not_sent_before_a_restart_is_sent_once() {
+    let (dir, queue, work) = setup(&[("one", "b.txt", "b\n")]);
+    let first = queue.items(PROJECT).unwrap().remove(0);
+    // The app stopped after the item left the queue and before the send.
+    assert!(queue.settle(PROJECT, &first, vec!["b.txt".into()]).unwrap());
+    drop(queue);
+
+    let queue = queue_in(&dir);
+    assert_eq!(queue.projects().unwrap(), [PROJECT], "startup starts a runner for it");
+    assert!(drain_pass(&queue, PROJECT, &work).await.unwrap());
+    assert!(drain_pass(&queue, PROJECT, &work).await.unwrap());
+    assert_eq!(*work.sent.lock().unwrap(), [("one".to_string(), vec!["b.txt".to_string()])]);
+    assert!(queue.projects().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn no_pass_starts_while_agent_sessions_are_off() {
+    let (_dir, queue, work) = setup(&[("one", "b.txt", "b\n")]);
+    work.off.store(true, Ordering::SeqCst);
+    let runners = Arc::new(QueueRunners::default());
+    let start = |signal| run_queue(queue.clone(), runners.clone(), PROJECT.into(), signal, work.clone(), Duration::from_millis(10));
+    start(runners.wake(PROJECT).unwrap()).await;
+    assert!(work.log().is_empty());
+    assert_eq!(rows(&queue).len(), 1, "the queue is kept");
+
+    work.off.store(false, Ordering::SeqCst);
+    start(runners.wake(PROJECT).expect("the runner ended")).await;
+    assert_eq!(work.log(), ["one: merged"]);
+}
+
+#[test]
+fn a_nudge_reaches_a_runner_and_starts_none() {
+    let runners = QueueRunners::default();
+    runners.nudge(PROJECT);
+    assert!(!runners.runs(PROJECT));
+    let signal = runners.wake(PROJECT).unwrap();
+    runners.nudge(PROJECT);
+    assert!(signal.is_woken());
+}
+
+/// The saved form is read by later versions, so its names are fixed.
+#[test]
+fn a_saved_queue_keeps_its_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = queue_in(&dir);
+    queue.add(PROJECT, plain("one", "h1")).unwrap();
+    queue.add(PROJECT, QueueItem { waiting: Some("why".into()), ..plain("two", "h2") }).unwrap();
+    queue.settle(PROJECT, &plain("one", "h1"), vec!["a.txt".into()]).unwrap();
+    let file = dir.path().join("agent-sessions").join("merge-queue.json");
+    let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let expected = serde_json::json!({
+        "projects": { "project-key": [{
+            "sessionId": "two", "branch": "session/two", "head": "h2", "into": "main",
+            "addedAt": "2026-12-23T00:00:00Z", "waiting": "why",
+        }] },
+        "unsentConflicts": { "project-key": [{
+            "sessionId": "one", "branch": "session/one", "head": "h1", "into": "main", "files": ["a.txt"],
+        }] },
+    });
+    assert_eq!(saved, expected);
+
+    // A file saved before conflicts were kept still loads.
+    fs::write(&file, r#"{"projects":{"project-key":[{"sessionId":"one","branch":"b","head":"h","into":"main","addedAt":"t"}]}}"#).unwrap();
+    assert_eq!(queue.items(PROJECT).unwrap()[0].waiting, None);
 }

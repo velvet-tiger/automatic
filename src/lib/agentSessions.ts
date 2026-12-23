@@ -629,6 +629,7 @@ export type PromptOrigin =
   | { kind: "engine"; message?: EngineMessage }
   | { kind: "orchestrator"; name: string }
   | { kind: "automatic" }
+  | { kind: "mergeQueue" }
   | { kind: "pause" }
   | { kind: "session"; sessionId: string; title?: string | null };
 
@@ -4237,6 +4238,7 @@ function promptEntry(event: Extract<SessionEvent, { type: "userPrompt" }>): Tran
       return { kind: "orchestrator", text: event.text, name: event.origin.name };
     // Shown as a card from Automatic, never as the user's own message.
     case "automatic":
+    case "mergeQueue":
     case "pause":
       return { kind: "orchestrator", text: event.text, name: "Automatic" };
     // The user approved it, but another session's agent wrote it.

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use super::conflicts::{MarkOutcome, Side};
-use super::integrate::{IntegrateAction, IntegrateOutcome, PickAction};
+use super::integrate::{IntegrateAction, IntegrateBlock, IntegrateOutcome, MergeRefusal, PickAction};
 use super::network::{PullMode, PullOutcome};
 use super::network_tests::{other_clone, quiet, rev, with_origin};
 use super::tests::{commit_file, git, log_subjects, open, repo, trusted};
@@ -1178,4 +1178,50 @@ fn continue_takes_undos_start_from_the_apps_log_not_the_repository() {
         other => panic!("{other:?}"),
     }
     assert_eq!(log.last().unwrap(), recorded, "nothing new to undo");
+}
+
+/// Git's own merge finds one of the same branch that began after the
+/// checks, so the operation in progress is not this caller's to abort.
+#[test]
+fn a_merge_somebody_else_started_first_is_never_claimed_as_our_own() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = diverged();
+    let (main, feature) = (head_of(&root, "main"), head_of(&root, "feature"));
+    let started = std::process::Command::new("git").args(["merge", "feature"]).current_dir(&root).output().unwrap();
+    assert!(!started.status.success());
+    let repo = open(&root);
+    let w = trusted(&repo);
+    let merge = w.run_merge("feature", &feature, "main", &main).unwrap();
+    assert!(!merge.own, "{merge:?}");
+    assert_eq!(conflicts_of(&merge.outcome), ["a.txt"]);
+
+    // The same when the other merge has no conflict left.
+    std::fs::write(root.join("a.txt"), "BOTH\ntwo\n").unwrap();
+    git(&root, &["add", "a.txt"]);
+    assert!(matches!(w.run_merge("feature", &feature, "main", &main), Err(MergeRefusal::Failed(_))));
+    assert!(root.join(".git/MERGE_HEAD").exists());
+
+    let blocked = Err(MergeRefusal::Blocked(IntegrateBlock::OperationInProgress));
+    assert_eq!(w.try_merge_branch("feature", &feature, "main", &main), blocked);
+    git(&root, &["merge", "--abort"]);
+    assert!(w.run_merge("feature", &feature, "main", &main).unwrap().own);
+}
+
+#[test]
+fn an_unattended_merge_is_refused_on_another_branch() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = clean_feature();
+    let (main, feature) = (head_of(&root, "main"), head_of(&root, "feature"));
+    git(&root, &["switch", "-q", "-c", "hotfix"]);
+    let repo = open(&root);
+    let w = trusted(&repo);
+    let refused = Err(MergeRefusal::OtherBranch("hotfix".into()));
+    assert_eq!(w.try_merge_branch("feature", &feature, "main", &main), refused);
+    assert_eq!(head_of(&root, "hotfix"), main);
+    git(&root, &["switch", "-q", "main"]);
+    assert!(matches!(w.try_merge_branch("feature", &feature, "main", &main), Ok(IntegrateOutcome::Done { .. })));
 }

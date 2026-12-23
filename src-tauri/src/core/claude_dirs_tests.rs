@@ -797,7 +797,7 @@ fn a_settings_page_save_keeps_the_consent_and_target() {
     let _home = temp_test_home();
     set_writable_folders_target(WritableFoldersTarget::AlwaysUser).expect("target");
 
-    crate::commands::write_settings(Settings::default()).expect("page save");
+    crate::commands::save_page_settings(&Settings::default()).expect("page save");
 
     let stored = read_settings().expect("read");
     assert!(stored.writable_folders_user_consent);

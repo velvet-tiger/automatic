@@ -141,6 +141,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       { type: "userPrompt", text: "old", origin: { kind: "engine" } },
       { type: "userPrompt", text: "Fix the build", origin: { kind: "orchestrator", name: "Dispatcher" } },
       { type: "userPrompt", text: "You were held and resumed.", origin: { kind: "automatic" } },
+      { type: "userPrompt", text: "Your branch conflicts.", origin: { kind: "mergeQueue" } },
       { type: "userPrompt", text: "Status?" },
     ]);
     expect(view.entries).toEqual([
@@ -148,6 +149,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       { kind: "engine", text: "old", message: null },
       { kind: "orchestrator", text: "Fix the build", name: "Dispatcher" },
       { kind: "orchestrator", text: "You were held and resumed.", name: "Automatic" },
+      { kind: "orchestrator", text: "Your branch conflicts.", name: "Automatic" },
       { kind: "user", text: "Status?", attachments: [] },
     ]);
     expect(hasConversation(replay([{ type: "userPrompt", text: "go", origin: { kind: "engine" } }]))).toBe(true);

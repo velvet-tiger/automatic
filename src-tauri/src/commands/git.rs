@@ -57,7 +57,7 @@ fn checkout_for(project: &str, session: Option<&str>) -> Result<GitCheckout, Str
 /// What [`project_checkout`] read.
 pub(super) struct ProjectCheckout {
     pub(super) checkout: GitCheckout,
-    project: crate::core::Project,
+    pub(super) project: crate::core::Project,
     /// The session's saved record, when a session was named.
     pub(super) record: Option<crate::agent_sessions::transcript::SessionRecord>,
 }
@@ -1011,6 +1011,21 @@ mod tests {
             .output()
             .expect("run git");
         assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[tokio::test]
+    async fn a_write_that_waits_its_turn_does_not_run_while_another_does() {
+        let name = format!("busy-{}", uuid::Uuid::new_v4());
+        let project = crate::core::Project { name: name.clone(), ..Default::default() };
+        crate::core::save_project(&name, &serde_json::to_string(&project).unwrap()).unwrap();
+        let running = RUNNING.try_start(crate::core::canonical_project_ident(&name).unwrap()).expect("nothing runs");
+        let held = run_write_unless_busy(&name, |_| -> Result<(), String> { panic!("the job must not run") }).await;
+        assert_eq!(held, Ok(None));
+        let refused = run_write(&name, |_| -> Result<(), String> { panic!("the job must not run") }).await;
+        assert_eq!(refused, Err(ALREADY_RUNNING.to_string()));
+        drop(running);
+        assert_eq!(run_write_unless_busy(&name, |_| Ok(7)).await, Ok(Some(7)));
+        assert_eq!(run_write_unless_busy(&name, |_| Ok(8)).await, Ok(Some(8)), "the turn is given back");
     }
 
     /// The app's push, tag push and remote tag delete refuse every address
