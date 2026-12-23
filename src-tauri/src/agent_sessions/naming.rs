@@ -71,10 +71,15 @@ impl NamingTrigger {
     }
 
     /// The message to name the session after, when `event` is the first one
-    /// with text. A session the user names before that is left alone.
+    /// with text that says what the work is, so not a pause. A session the
+    /// user names before that is left alone.
     fn take(&self, event: &SessionEvent) -> Option<String> {
         let message = match event {
-            SessionEvent::UserPrompt { text, .. } if !text.trim().is_empty() => Some(text),
+            SessionEvent::UserPrompt { text, origin, .. }
+                if !text.trim().is_empty() && transcript::says_what_the_work_is(origin.as_ref()) =>
+            {
+                Some(text)
+            }
             SessionEvent::Renamed { .. } => None,
             _ => return None,
         };
@@ -383,6 +388,14 @@ mod tests {
         assert_eq!(asked(&record(), events.clone()), vec!["fix it"]);
         let blank = SessionRecord { title: Some("  ".into()), ..record() };
         assert_eq!(asked(&blank, events), vec!["fix it"], "a blank title is no title");
+    }
+
+    #[test]
+    fn a_pause_does_not_name_a_session_or_use_up_its_name() {
+        use crate::agent_sessions::events::PromptOrigin;
+        let own = |origin| SessionEvent::UserPrompt { text: "Pause".into(), attachments: vec![], origin: Some(origin) };
+        let events = vec![own(PromptOrigin::Pause), own(PromptOrigin::Automatic), message("fix it")];
+        assert_eq!(asked(&record(), events), vec!["fix it"]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // Extracted verbatim from Projects.tsx (behavior-preserving refactor).
 
-import { useState, useEffect, useCallback, useMemo, type ReactNode } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AgentIcon } from "../../../../components/AgentIcon";
 import {
@@ -74,8 +74,6 @@ interface ProjectsOverviewProps {
    * show nothing about sessions.
    */
   onShowSessions?: (projectKey: string) => void;
-  /** Shown above the projects, such as the sessions that need the user. */
-  sessionsStrip?: ReactNode;
   /**
    * Opens the Sessions view of this page's scope: every project, the
    * group, or Other Projects. When set (agents are on), the switcher shows
@@ -496,7 +494,7 @@ function GroupSectionHeader({
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings, sessionCounts, onShowSessions, sessionsStrip, onShowScopeSessions, onShowScopeMap, onShowScopePulls }: ProjectsOverviewProps) {
+export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings, sessionCounts, onShowSessions, onShowScopeSessions, onShowScopeMap, onShowScopePulls }: ProjectsOverviewProps) {
   const nameByKey = new Map(summaries.map((s) => [projectKeyOf(s), s.name] as const));
   const displayName = (key: string): string => nameByKey.get(key) ?? key;
   // Cards and rows mark archived projects with a badge, so labels leave them plain.
@@ -989,7 +987,6 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
       )}
 
       <div className="p-6 space-y-5">
-        {sessionsStrip}
         {/* Every project here is archived and hidden. */}
         {!projectsLoading && baseProjects.length === 0 && hiddenArchivedCount > 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-center border border-border-strong/30 rounded-lg bg-bg-input/40">

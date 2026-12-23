@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { buildMapModel, orchestratorsInScope, projectGroupOf, type MapProject } from "../../lib/agentMap";
-import { mostUrgentState, sessionState, sessionsForProjects } from "../../lib/agentSessions";
+import { isSetAside, mostUrgentState, sessionState, sessionsForProjects } from "../../lib/agentSessions";
 import { projectKeyOf } from "../../lib/projectIdentity";
 import { UNGROUPED_SCOPE, type SessionScope } from "../../lib/sessionScope";
 import { useProjectGroups } from "../../lib/useProjectGroups";
@@ -58,7 +58,7 @@ export default function AllAgentMap({ scope, onShowScopeSessions, onOpenScopeSet
     () => (scopeFilter === null ? sessions : sessionsForProjects(sessions, scopeFilter, projectName)),
     [sessions, scopeFilter, projectName],
   );
-  const state = mostUrgentState(shown.filter((s) => s.onHold !== true).map(sessionState));
+  const state = mostUrgentState(shown.filter((s) => !isSetAside(s)).map(sessionState));
 
   const model = useMemo(() => {
     const groupOf = projectGroupOf(groups);

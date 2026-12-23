@@ -223,7 +223,8 @@ pub struct GitTrustState {
     /// hooks changed since.
     pub changed: bool,
     /// The folder was trusted for git actions, but Automatic's check
-    /// changed since it was, so it needs trust again.
+    /// changed since it was, in a way that cannot be compared, so it needs
+    /// trust again.
     /// When set, `changed` is false: the repository may not have changed.
     pub check_changed: bool,
     /// The folder's agent trust. Trusting for git actions trusts the folder
@@ -239,11 +240,12 @@ pub struct GitTrustState {
 pub async fn git_trust(project: String, session: Option<String>) -> Result<Option<GitTrustState>, String> {
     let store = TrustStore::default_location()?;
     read_at(project, session, move |repo, checkout| {
+        checkout.carry_over_trust(&store)?;
         let git = repo.trust_scan()?;
         let folder = store.folder_trust(repo.dir())?;
         let trusted = checkout.git_trusted(&store, &git)?;
         let check_changed = !trusted && checkout.check_changed(&store)?;
-        let changed = !trusted && !check_changed && store.git_recorded(repo.dir())?;
+        let changed = !trusted && !check_changed && checkout.trust_recorded(&store)?;
         Ok(GitTrustState {
             trusted,
             changed,
@@ -364,6 +366,7 @@ where
         let Some(repo) = GitRepo::open(checkout.dir())? else {
             return Err("This folder is not in a git repository, or git is not installed.".to_string());
         };
+        checkout.carry_over_trust(&store)?;
         let writer = repo.for_writes_scanned(|scan| checkout.git_trusted(&store, scan), cancel)?;
         write(&with_undo(writer)?)
     })

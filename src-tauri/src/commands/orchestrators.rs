@@ -194,6 +194,7 @@ pub(crate) fn workers_from(
                 title: r.title,
                 agent: r.agent,
                 on_hold: r.on_hold,
+                paused: r.paused,
                 archived: r.archived,
                 orchestrator_id: r.orchestrator_id,
                 external_ref: r.external_ref,
@@ -468,11 +469,18 @@ impl SessionControl for AppControl {
         Box::pin(async move { self.prompt(&session_id, text, Some(worker_origin(from))).await })
     }
 
-    fn answer(&self, session_id: &str, request_id: &str, answers: Answers) -> Result<(), String> {
-        self.sessions().send(
-            session_id,
-            SessionCommand::AnswerQuestion { request_id: request_id.to_string(), answers: Some(answers) },
-        )
+    fn answer(&self, session_id: &str, request_id: &str, answers: Answers, from: &str) -> Result<(), String> {
+        let (reply, taken) = tokio::sync::oneshot::channel();
+        let command = SessionCommand::AnswerQuestion {
+            request_id: request_id.to_string(),
+            answers: Some(answers),
+            reply: Some(reply),
+            origin: Some(PromptOrigin::Orchestrator { name: from.to_string() }),
+        };
+        self.sessions().send(session_id, command)?;
+        // Callers are off the async runtime. The session answers at once, or
+        // drops the reply when it ends.
+        taken.blocking_recv().map_err(|_| "The session ended before it took the answer".to_string())?
     }
 
     fn work_place(&self, session_id: &str) -> Result<WorkPlace, String> {
@@ -520,6 +528,10 @@ impl SessionControl for AppControl {
             let change = sessions_cmd::HoldChange::Hold { by: Some(by), reason };
             sessions_cmd::set_on_hold(&self.sessions(), session_id, change).await
         })
+    }
+
+    fn end_paused_worker(&self, session_id: String) -> Pending<'_, ()> {
+        Box::pin(async move { sessions_cmd::stop_before_change(&self.sessions(), &session_id).await })
     }
 
     fn archive_worker(&self, session_id: String) -> Pending<'_, ()> {
@@ -1751,8 +1763,8 @@ mod tests {
             "t",
         );
         record.orchestrator_run = Some("o".into());
-        let asking = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::NeedsApproval, since: "t".into(), background_tasks: 0, running_subagents: Vec::new() };
-        let working = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::Working, since: "t".into(), background_tasks: 0, running_subagents: Vec::new() };
+        let asking = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::NeedsApproval, since: "t".into(), background_tasks: 0, retry_pending: false, running_subagents: Vec::new() };
+        let working = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::Working, since: "t".into(), background_tasks: 0, retry_pending: false, running_subagents: Vec::new() };
         assert!(run_needs_user(&[(record.clone(), Some(asking))], "o"));
         assert!(!run_needs_user(&[(record.clone(), Some(working))], "o"));
         assert!(!run_needs_user(&[(record, None)], "o"));

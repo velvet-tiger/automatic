@@ -98,6 +98,28 @@ impl GitCheckout {
         }
     }
 
+    /// Carry over the git trust this checkout relies on, its own and a
+    /// session worktree's project folder's, when Automatic's check changed
+    /// but the folder did not ([`carry_over_git_trust`]). Call it before
+    /// [`GitCheckout::git_trusted`].
+    pub fn carry_over_trust(&self, store: &TrustStore) -> Result<(), String> {
+        carry_over_git_trust(store, self.dir())?;
+        if let Self::SessionWorktree { project, .. } = self {
+            // Its own current record answers for it, so the project folder
+            // is not scanned.
+            if !store.git_record_current(self.dir())? {
+                carry_over_git_trust(store, project)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the user ever trusted this checkout, or the project folder a
+    /// session worktree relies on, for git actions.
+    pub fn trust_recorded(&self, store: &TrustStore) -> Result<bool, String> {
+        Ok(store.git_recorded(self.dir())? || store.git_recorded(self.project_dir())?)
+    }
+
     /// Whether this checkout needs git trust again because Automatic's
     /// check changed, for one [`GitCheckout::git_trusted`] refused. A
     /// session worktree with no record of its own relied on the project
@@ -225,6 +247,7 @@ pub fn session_merge_preview(
     hints: MergeHints,
 ) -> Result<(PathBuf, IntegratePreview), String> {
     let (target, main_repo) = resolve_merge(checkout, hints)?;
+    carry_over_git_trust(store, &target.folder)?;
     let scan = main_repo.trust_scan()?;
     let trust = main_checkout_trust(store, &target.folder, &scan)?;
     let preview = merge_preview(&main_repo, &target, &trust)?;
@@ -244,6 +267,20 @@ pub enum MainCheckoutTrust {
     CheckChanged,
     /// The scan found something Automatic cannot check, with the reason.
     Untrustable(String),
+}
+
+/// Move `folder`'s git trust record to the current check when it was made
+/// with an older one and the folder has not changed since
+/// ([`TrustStore::carry_git_trust`]). Runs git only for a record it
+/// can compare.
+fn carry_over_git_trust(store: &TrustStore, folder: &Path) -> Result<(), String> {
+    if !store.git_record_carriable(folder)? {
+        return Ok(());
+    }
+    if let Some(repo) = GitRepo::open(folder)? {
+        store.carry_git_trust(folder, &repo.trust_scan()?)?;
+    }
+    Ok(())
 }
 
 /// The git trust of the main checkout `folder`, whose scan is `scan`.
@@ -306,6 +343,7 @@ pub fn session_merge(
     prepare: impl for<'a> FnOnce(WriteRepo<'a>) -> Result<WriteRepo<'a>, String>,
 ) -> Result<SessionMerge, String> {
     let (target, main_repo) = resolve_merge(checkout, hints)?;
+    carry_over_git_trust(store, &target.folder)?;
     let writer = main_repo.for_writes(|fingerprint| store.is_git_trusted(&target.folder, fingerprint), cancel)?;
     let outcome = merge_into_main(&prepare(writer)?, &target, branch_head, main_head)?;
     let event = merge_event(&target.branch, &target.main, &outcome);
@@ -553,6 +591,129 @@ mod tests {
         assert!(checkout.git_trusted(&f.store, &scan).unwrap());
     }
 
+    /// Rewrite `dir`'s git trust record as form `form` saved it, for the
+    /// repository as it is now.
+    fn record_as_form(store: &TrustStore, dir: &Path, form: u32) {
+        let older = open(dir).trust_scan().unwrap().older_fingerprints;
+        let mut list = store.load().unwrap();
+        let record = list.git.get_mut(&dir.to_string_lossy().into_owned()).unwrap();
+        record.form = form;
+        record.fingerprint = older.get(&form).cloned().unwrap_or_else(|| record.fingerprint.clone());
+        record.trusted_at = "2026-12-20T00:00:00Z".into();
+        store.save(&list).unwrap();
+    }
+
+    #[test]
+    fn trust_of_an_older_form_carries_over_while_nothing_changed() {
+        if !git_available() {
+            return;
+        }
+        for form in [2, 3] {
+            let f = submodule_fixture(true);
+            git(&f.project, &["config", "branch.session/one.automaticBase", "main"]);
+            record_as_form(&f.store, &f.project, form);
+            assert_eq!(both_trusted(&f), (false, false), "form {form} before");
+            // From the session worktree, which relies on the project's record.
+            session_worktree(&f).carry_over_trust(&f.store).unwrap();
+            assert_eq!(both_trusted(&f), (true, true), "form {form} after");
+            let list = f.store.load().unwrap();
+            let record = &list.git[&f.project.to_string_lossy().into_owned()];
+            assert_eq!(record.trusted_at, "2026-12-20T00:00:00Z");
+            session_worktree(&f).carry_over_trust(&f.store).unwrap();
+            assert_eq!(f.store.load().unwrap(), list, "a second run changes nothing");
+        }
+    }
+
+    #[test]
+    fn trust_of_an_older_form_is_not_carried_over_a_change() {
+        if !git_available() {
+            return;
+        }
+        let changes: [(&str, fn(&Fixture)); 6] = [
+            ("setting", |f| {
+                git(&f.project, &["config", "core.sshCommand", "touch /tmp/x"]);
+            }),
+            ("submodule setting", |f| {
+                git(&f.project.join("lib"), &["config", "core.fsmonitor", "touch /tmp/x"]);
+            }),
+            ("branch setting", |f| {
+                git(&f.project, &["config", "branch.main.pushRemote", "elsewhere"]);
+            }),
+            ("submodule address", |f| {
+                git(&f.project, &["config", "submodule.lib.url", "https://example.com/other"]);
+            }),
+            // Makes the scan one that cannot be trusted at all.
+            ("submodule include", |f| {
+                git(&f.project.join("lib"), &["config", "include.path", "/tmp/x"]);
+            }),
+            ("hook", |f| {
+                let hooks = f.project.join(".git").join("hooks");
+                std::fs::create_dir_all(&hooks).unwrap();
+                std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\n").unwrap();
+            }),
+        ];
+        for (what, change) in changes {
+            for form in [2, 3] {
+                let f = submodule_fixture(false);
+                record_as_form(&f.store, &f.project, form);
+                change(&f);
+                let checkout = GitCheckout::Own(f.project.clone());
+                checkout.carry_over_trust(&f.store).unwrap();
+                assert!(!f.store.is_git_trusted(&f.project, &fingerprint(&f.project)).unwrap(), "{what}, form {form}");
+                assert!(!checkout.check_changed(&f.store).unwrap(), "{what}, form {form}: the repository changed");
+                assert!(checkout.trust_recorded(&f.store).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn an_untrustable_scan_carries_nothing_over() {
+        if !git_available() {
+            return;
+        }
+        let f = fixture();
+        trust(&f.store, &f.project);
+        record_as_form(&f.store, &f.project, 3);
+        let mut scan = open(&f.project).trust_scan().unwrap();
+        scan.untrustable = Some("too large to hash".into());
+        assert!(!f.store.carry_git_trust(&f.project, &scan).unwrap());
+        scan.untrustable = None;
+        assert!(f.store.carry_git_trust(&f.project, &scan).unwrap());
+    }
+
+    #[test]
+    fn a_form_1_record_is_never_carried_over() {
+        if !git_available() {
+            return;
+        }
+        // Form 1 did not cover every setting. Even a fingerprint that would
+        // match a later form is refused.
+        let f = fixture();
+        trust(&f.store, &f.project);
+        record_as_form(&f.store, &f.project, 3);
+        set_record_form(&f.store, &f.project.parent().unwrap().join("trusted-folders.json"), &f.project, 1);
+        let checkout = GitCheckout::Own(f.project.clone());
+        checkout.carry_over_trust(&f.store).unwrap();
+        assert!(!f.store.is_git_trusted(&f.project, &fingerprint(&f.project)).unwrap());
+        assert!(checkout.check_changed(&f.store).unwrap());
+    }
+
+    #[test]
+    fn a_session_merge_carries_older_trust_over() {
+        if !git_available() {
+            return;
+        }
+        let f = fixture();
+        std::fs::write(f.worktree.join("b.txt"), "two\n").unwrap();
+        git(&f.worktree, &["add", "."]);
+        git(&f.worktree, &["commit", "-q", "--no-verify", "-m", "second"]);
+        trust(&f.store, &f.project);
+        record_as_form(&f.store, &f.project, 3);
+        let (head, main) = (git(&f.worktree, &["rev-parse", "HEAD"]), git(&f.project, &["rev-parse", "HEAD"]));
+        session_merge(&f.store, &session_worktree(&f), MergeHints::default(), &head, &main, CancelFlag::default(), |w| Ok(w)).unwrap();
+        assert!(f.project.join("b.txt").exists());
+    }
+
     /// A library repository beside the project, added to it as the
     /// submodule `lib` on `main`. The session worktree takes the commit
     /// and, with `in_worktree`, initialises the submodule too, as running
@@ -746,7 +907,7 @@ mod tests {
         assert!(!checkout.check_changed(&f.store).unwrap(), "nothing was ever trusted");
         trust(&f.store, &f.project);
         assert!(!checkout.check_changed(&f.store).unwrap());
-        set_record_form(&f.store, &file, &f.project, 3);
+        set_record_form(&f.store, &file, &f.project, 1);
         assert_eq!(both_trusted(&f), (false, false));
         assert!(project.check_changed(&f.store).unwrap());
         assert!(checkout.check_changed(&f.store).unwrap());
@@ -755,7 +916,7 @@ mod tests {
         // A record of its own answers for the worktree.
         trust(&f.store, &f.worktree);
         assert!(!checkout.check_changed(&f.store).unwrap());
-        set_record_form(&f.store, &file, &f.worktree, 3);
+        set_record_form(&f.store, &file, &f.worktree, 1);
         trust(&f.store, &f.project);
         assert!(checkout.check_changed(&f.store).unwrap());
     }

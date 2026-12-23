@@ -1,5 +1,5 @@
 import { useCallback, useMemo, type ComponentProps } from "react";
-import { mostUrgentState, savedDraft, sessionState, sessionsForProject, type SessionSummary } from "../../../lib/agentSessions";
+import { isSetAside, mostUrgentState, savedDraft, sessionState, sessionsForProject, type SessionSummary } from "../../../lib/agentSessions";
 import { useAgentSessionsEnabled } from "../../../lib/agentSessionsSetting";
 import { appendToMessage, type ProjectEditorTab } from "../../../lib/contextRail";
 import { shownArea, type ProjectArea } from "../../../lib/projectAreas";
@@ -90,7 +90,7 @@ export default function ProjectAreas({
 
   const state = useMemo(() => {
     if (sessions === null || projectKey === null || agentsEnabled !== true) return null;
-    const mine = sessionsForProject(sessions, projectKey, projectName).filter((s) => s.onHold !== true);
+    const mine = sessionsForProject(sessions, projectKey, projectName).filter((s) => !isSetAside(s));
     return mostUrgentState(mine.map(sessionState));
   }, [sessions, projectKey, projectName, agentsEnabled]);
 

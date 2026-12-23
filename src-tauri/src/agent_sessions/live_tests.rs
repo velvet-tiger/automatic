@@ -714,7 +714,7 @@ async fn run_question(kind: AgentKind, record: &str) {
         .iter()
         .map(|q| (q.id.clone(), vec![if q.id == question.id { blue.clone() } else { "No preference".into() }]))
         .collect();
-    live.send(SessionCommand::AnswerQuestion { request_id, answers: Some(answers) });
+    live.send(SessionCommand::AnswerQuestion { request_id, answers: Some(answers), reply: None, origin: None });
     live.until("the turn to end", turn_ended).await;
     let reply = live.last_reply();
     assert!(reply.contains("BLUE"), "reply was {:?}", reply);
@@ -794,6 +794,7 @@ async fn take_over(kind: AgentKind, project: &Path, earlier: &[SessionEvent], wo
         context,
         attachments: Vec::new(),
         reply: None,
+        origin: None,
     });
     let ended = live.until("the question to end", turn_ended).await;
     assert_eq!(ended, SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None });

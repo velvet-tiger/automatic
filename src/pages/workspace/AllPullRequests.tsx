@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import PullRequests from "../../plugins/github-prs/PullRequests";
 import type { PullScope } from "../../plugins/github-prs/logic";
-import { mostUrgentState, sessionState, sessionsForProjects, type SessionSummary } from "../../lib/agentSessions";
+import { isSetAside, mostUrgentState, sessionState, sessionsForProjects, type SessionSummary } from "../../lib/agentSessions";
 import { UNGROUPED_SCOPE, type ScopeKeysState, type SessionScope } from "../../lib/sessionScope";
 import { useAgentSessions } from "../utilities/agent-sessions/AgentSessionsProvider";
 import AreaSwitcher, { type SwitcherArea } from "./projects/AreaSwitcher";
@@ -63,7 +63,7 @@ export default function AllPullRequests({
   const state = useMemo(() => {
     if (sessions === null || onShowScopeSessions === undefined) return null;
     const inScope = scopeKeys.status === "all" ? sessions : sessionsForProjects(sessions, keys, projectName);
-    return mostUrgentState(inScope.filter((s) => s.onHold !== true).map(sessionState));
+    return mostUrgentState(inScope.filter((s) => !isSetAside(s)).map(sessionState));
   }, [sessions, onShowScopeSessions, scopeKeys.status, keys, projectName]);
 
   const groupScope = scope !== null && scope !== UNGROUPED_SCOPE;

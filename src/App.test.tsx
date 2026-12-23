@@ -100,7 +100,7 @@ vi.mock("./pages/workspace/Projects", () => ({
     onActiveProjectChange?: (key: string | null) => void;
     projectArea?: ProjectArea;
     onOpenProjectArea?: (key: string, area: ProjectArea) => void;
-    onShowAllSessions?: () => void;
+    onShowScopeSessions?: () => void;
     onShowScopeMap?: () => void;
     onShowScopePulls?: () => void;
   }) {
@@ -127,7 +127,7 @@ vi.mock("./pages/workspace/Projects", () => ({
         <button onClick={() => key && props.onOpenProjectArea?.(key, "sessions")}>to sessions</button>
         <button onClick={() => key && props.onOpenProjectArea?.(key, "settings")}>to settings</button>
         <button onClick={() => setKey(null)}>to front page</button>
-        <button onClick={() => props.onShowAllSessions?.()}>show all</button>
+        <button onClick={() => props.onShowScopeSessions?.()}>show scope sessions</button>
         {props.onShowScopeMap && <button onClick={() => props.onShowScopeMap?.()}>show scope map</button>}
       </div>
     );
@@ -321,7 +321,7 @@ describe("App Workspace navigation", () => {
     await mountApp(true);
     await openFromTree("key-a");
     fireEvent.click(screen.getByRole("button", { name: "to front page" }));
-    fireEvent.click(screen.getByRole("button", { name: "show all" }));
+    fireEvent.click(screen.getByRole("button", { name: "show scope sessions" }));
     expect(await screen.findByTestId("all-sessions")).toBeInTheDocument();
     expect(provider).toEqual({ active: true, project: null });
 
@@ -388,7 +388,7 @@ describe("App Workspace navigation", () => {
     await mountApp(true, false);
     expect(projects()).toHaveAttribute("data-scope-pulls", "false");
     expect(screen.queryByTestId("inbox-poller")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "show all" }));
+    fireEvent.click(screen.getByRole("button", { name: "show scope sessions" }));
     expect(await screen.findByTestId("all-sessions")).toHaveAttribute("data-pulls", "false");
 
     mockInvoke(appRoutes(true, true, true));
