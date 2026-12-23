@@ -13,7 +13,7 @@ import {
   MinusCircle,
   XCircle,
 } from "lucide-react";
-import { MarkdownPreview } from "../../components/MarkdownPreview";
+import { GitHubMarkdown } from "../../components/MarkdownPreview";
 import { FooterSelect } from "../../components/FooterSelect";
 import { openExternalUrl } from "../../lib/externalLinks";
 import { TrustReview } from "../../pages/utilities/agent-sessions/NewSession";
@@ -520,7 +520,7 @@ function Overview({ detail }: { detail: PullDetail }) {
         <div className={`${panel} p-4`}>
           {detail.body.trim() ? (
             <div {...{ [PULL_TEXT_ATTR]: "" }}>
-              <MarkdownPreview content={detail.body} />
+              <GitHubMarkdown content={detail.body} />
             </div>
           ) : (
             <p className="text-[12px] text-text-muted">No description.</p>
@@ -582,7 +582,7 @@ function Overview({ detail }: { detail: PullDetail }) {
                   </div>
                   {review.body.trim() && (
                     <div {...{ [PULL_TEXT_ATTR]: "" }}>
-                      <MarkdownPreview content={review.body} className="text-[12px]" />
+                      <GitHubMarkdown content={review.body} className="text-[12px]" />
                     </div>
                   )}
                 </li>

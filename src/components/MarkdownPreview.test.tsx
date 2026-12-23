@@ -3,7 +3,7 @@ import { invokeMock, mockInvoke, resetInvokeMock } from "../test/tauriMock";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import reactTsIconUrl from "material-icon-theme/icons/react_ts.svg?url";
-import { downloadFileName, MarkdownPreview, MULTILINE_RUN_REFUSAL } from "./MarkdownPreview";
+import { GitHubMarkdown, downloadFileName, MarkdownPreview, MULTILINE_RUN_REFUSAL } from "./MarkdownPreview";
 
 const reply = "Here is the prompt.\n\n```markdown\n# Continue\n\nWork here.\n```";
 
@@ -382,5 +382,85 @@ describe("MarkdownPreview file chips", () => {
 
     expect(container.querySelector("pre")?.textContent).toContain("src/App.tsx:42");
     expect(screen.queryByTitle("src/App.tsx:42")).toBeNull();
+  });
+});
+
+describe("GitHubMarkdown", () => {
+  const CURSOR_FOOTER =
+    '<!-- CURSOR_AGENT_PR_BODY_END -->\n\n<div><a href="https://cursor.com/agents/bc-1?a=b&c=d"><picture>' +
+    '<source media="(prefers-color-scheme: dark)" srcset="https://cursor.com/dark.png">' +
+    '<img alt="Open in Web" width="114" src="https://cursor.com/light.png"></picture></a>&nbsp;</div>';
+
+  it("hides comments and shows an image button as one text link", () => {
+    const { container } = render(<GitHubMarkdown content={`<!-- BEGIN -->\nUpgrade zlib.\n${CURSOR_FOOTER}`} />);
+    expect(container.textContent?.replace(/\s+/g, " ").trim()).toBe("Upgrade zlib. Open in Web");
+    const links = container.querySelectorAll("a");
+    expect(links).toHaveLength(1);
+    expect(links[0].getAttribute("href")).toBe("https://cursor.com/agents/bc-1?a=b&c=d");
+    expect(container.querySelector("img, picture, source")).toBeNull();
+    fireEvent.click(links[0]);
+    expect(openUrl).toHaveBeenCalledWith("https://cursor.com/agents/bc-1?a=b&c=d");
+  });
+
+  it("removes scripts, handlers, styles, embeds and unsafe links", () => {
+    const { container } = render(
+      <GitHubMarkdown
+        content={
+          '<script>alert(1)</script><style>p{display:none}</style><iframe src="https://evil.example"></iframe>' +
+          '<form action="https://evil.example"><button>Go</button></form><svg onload="x()"></svg>' +
+          '<p onclick="x()" style="position:fixed" class="fixed inset-0">text</p>' +
+          '<a href="javascript:x()">bad</a><a href="file:///etc/passwd">file</a>'
+        }
+      />,
+    );
+    expect(container.querySelector("script, style, iframe, form, button, svg, a, [onclick], [style], .fixed")).toBeNull();
+    expect(container.textContent).not.toContain("alert(1)");
+    expect(container.textContent).toContain("text");
+  });
+
+  it("keeps file paths whole", () => {
+    render(<GitHubMarkdown content="Both `Dockerfile` and `extractor/Dockerfile` changed." />);
+    expect(screen.getByText("extractor/Dockerfile").tagName).toBe("CODE");
+    expect(screen.getByText("Dockerfile").tagName).toBe("CODE");
+  });
+
+  it("keeps single line breaks", () => {
+    const { container } = render(<GitHubMarkdown content={"one\ntwo"} />);
+    expect(container.querySelectorAll("br")).toHaveLength(1);
+  });
+
+  it("renders a collapsible section with markdown inside", () => {
+    const { container } = render(
+      <GitHubMarkdown content={"<details>\n<summary>Release notes</summary>\n\n- **one**\n\n</details>"} />,
+    );
+    expect(container.querySelector("details > summary")?.textContent).toBe("Release notes");
+    expect(container.querySelector("details li strong")?.textContent).toBe("one");
+  });
+
+  it("keeps fenced code, HTML pre text, tables and task lists", () => {
+    const { container } = render(
+      <GitHubMarkdown content={"```html\n<!-- kept --><b>x</b>\n```\n\n<pre>a<br>b</pre>\n\n| A |\n|---|\n| 1 |\n\n- [x] done"} />,
+    );
+    const blocks = Array.from(container.querySelectorAll("pre"), (pre) => pre.textContent);
+    expect(blocks[0]).toContain("<!-- kept --><b>x</b>");
+    expect(blocks[1]).toBe("a\nb");
+    expect(container.querySelector("td")?.textContent).toBe("1");
+    expect(container.querySelector<HTMLInputElement>("input[type=checkbox]")?.checked).toBe(true);
+  });
+
+  it("shows the source when HTML is nested too deeply to render", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { container } = render(<GitHubMarkdown content={"<div>".repeat(13_000) + "deep"} />);
+    expect(container.textContent).toContain("<div>deep");
+    vi.mocked(console.error).mockRestore();
+  });
+});
+
+describe("an image inside a link", () => {
+  it("shows its label in the one outer link", () => {
+    const { container } = render(<MarkdownPreview content="[![build](https://ci.example/b.svg)](https://ci.example)" />);
+    expect(container.querySelectorAll("a")).toHaveLength(1);
+    expect(container.querySelector("a")?.getAttribute("href")).toBe("https://ci.example");
+    expect(container.textContent).toBe("build");
   });
 });

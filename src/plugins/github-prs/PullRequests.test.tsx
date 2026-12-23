@@ -1118,6 +1118,30 @@ describe("large diffs", () => {
   });
 });
 
+describe("pull request text written for GitHub", () => {
+  it("renders the HTML in the description and in reviews", async () => {
+    const pull = detail(1, "First change");
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(summary(1, "First change")),
+      github_pull_detail: {
+        ...pull,
+        body: '<!-- BEGIN -->\nEdits `extractor/Dockerfile`.\n\n<div><a href="https://cursor.com/x"><img alt="Open in Web" src="https://cursor.com/x.png"></a></div>',
+        reviews: [{ author: "bot", state: "COMMENTED", body: "<!-- marker -->\n<b>Looks fine</b>", submitted_at: "2026-12-20T00:00:00Z" }],
+      },
+      github_pull_files: { files: [], truncated: false },
+      get_project_memories: {},
+      agent_session_list: [],
+    });
+    render(page());
+    fireEvent.click((await screen.findAllByText("First change"))[0]!);
+    expect((await screen.findByRole("link", { name: "Open in Web" })).getAttribute("href")).toBe("https://cursor.com/x");
+    expect(screen.getByText("extractor/Dockerfile").tagName).toBe("CODE");
+    expect(screen.getByText("Looks fine").tagName).toBe("B");
+    expect(screen.queryByText(/<!--/)).toBeNull();
+  });
+});
+
 describe("selected pull request text", () => {
   const BODY = "Run the migration before the backfill.";
 
