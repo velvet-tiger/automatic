@@ -2037,11 +2037,16 @@ impl Toolbox {
     }
 }
 
+/// Whether orchestrator `id` started `worker` and it is not archived.
+pub(super) fn is_open_worker_of(id: &str, worker: &WorkerInfo) -> bool {
+    worker.orchestrator_id.as_deref() == Some(id) && !worker.archived
+}
+
 /// The workers orchestrator `id` started that are not archived, each as
 /// its id with its title, for an `orch_end_run` refusal. At most
 /// [`LISTED_OPEN_WORKERS`] are named; the rest are counted.
 fn open_workers(id: &str, workers: &[WorkerInfo]) -> Vec<String> {
-    let open: Vec<&WorkerInfo> = workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(id) && !w.archived).collect();
+    let open: Vec<&WorkerInfo> = workers.iter().filter(|w| is_open_worker_of(id, w)).collect();
     let mut named: Vec<String> = open
         .iter()
         .take(LISTED_OPEN_WORKERS)

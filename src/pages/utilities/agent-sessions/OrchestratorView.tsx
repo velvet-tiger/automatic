@@ -447,6 +447,7 @@ export default function OrchestratorView({
         ) : (
           <IdleRun
             paused={orchestrator.paused}
+            openSessions={work.length}
             aboveComposer={waiting}
             onSend={(text) => sendOrchestratorMessage(id, text)}
           />
@@ -605,16 +606,26 @@ function HeaderButton({ label, danger = false, disabled = false, onClick, childr
   );
 }
 
+/** " its 3 open sessions", or nothing when none is open. */
+function openSessionsText(count: number): string {
+  if (count === 0) return "";
+  return count === 1 ? " its 1 open session" : ` its ${count} open sessions`;
+}
+
 /**
  * The chat pane while no run is live: a message box that wakes the
- * orchestrator, with `aboveComposer` right above it.
+ * orchestrator, with `aboveComposer` right above it. `openSessions` counts
+ * the sessions it started that are not archived. The text names them, so
+ * the orchestrator does not seem to have stopped looking after them.
  */
 export function IdleRun({
   paused,
+  openSessions,
   aboveComposer = null,
   onSend,
 }: {
   paused: boolean;
+  openSessions: number;
   aboveComposer?: ReactNode;
   onSend: (text: string) => Promise<void>;
 }) {
@@ -641,7 +652,7 @@ export function IdleRun({
           ? "This orchestrator is paused. Resume it to let it act again."
           : sent
             ? "Starting a run…"
-            : "The orchestrator is watching and wakes when something needs it. Send it a message to wake it now."}
+            : `The orchestrator is watching${openSessionsText(openSessions)} and wakes when something needs it. Send it a message to wake it now.`}
       </p>
       {aboveComposer}
       {!paused && (

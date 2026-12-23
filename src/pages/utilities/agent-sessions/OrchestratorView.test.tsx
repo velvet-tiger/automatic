@@ -684,9 +684,24 @@ describe("OrchestratorView when the ledger read fails while the work read runs",
 
 describe("IdleRun", () => {
   it("shows what waits on the user right above its message box", () => {
-    render(<IdleRun paused={false} aboveComposer={<p>Waiting strip</p>} onSend={vi.fn()} />);
+    render(<IdleRun paused={false} openSessions={0} aboveComposer={<p>Waiting strip</p>} onSend={vi.fn()} />);
     const strip = screen.getByText("Waiting strip");
     const box = screen.getByLabelText("Message to the orchestrator");
     expect(strip.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it.each([
+    [0, "The orchestrator is watching and wakes"],
+    [1, "The orchestrator is watching its 1 open session and wakes"],
+    [3, "The orchestrator is watching its 3 open sessions and wakes"],
+  ])("says how many sessions are open: %i", (openSessions, text) => {
+    render(<IdleRun paused={false} openSessions={openSessions} onSend={vi.fn()} />);
+    expect(screen.getByText(text, { exact: false })).toBeTruthy();
+  });
+
+  it("counts the orchestrator's open sessions from its Work list", async () => {
+    mockInvoke({ orchestrator_ledger: ledger, orchestrator_work: work });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    await screen.findByText(/watching its 2 open sessions/);
   });
 });

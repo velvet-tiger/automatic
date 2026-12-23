@@ -5,8 +5,9 @@
 //! (30 seconds by default), then wakes the orchestrator: it starts a run when
 //! none is live, or sends the batch to the live run. It ends a run that has
 //! been idle for 15 minutes, is 60 minutes old, or has used half its context
-//! window; the next wake starts a fresh run from the ledger. Only one run per
-//! orchestrator is live at a time.
+//! window; the next wake starts a fresh run from the ledger. While workers it
+//! started are open, such a run stays until the next batch is due, and a
+//! fresh run takes that batch. Only one run per orchestrator is live at a time.
 //!
 //! The decisions ([`wake`], [`rotation_due`], [`Batch`]) are pure. The
 //! router is the one async task that applies them.
@@ -27,7 +28,7 @@ use super::ledger::{Decision, LedgerStore, Stage};
 use super::policy;
 use super::record::{Orchestrator, OrchestratorStore, Preset};
 use super::engine::{Engine, StageMove};
-use super::tools::Clock;
+use super::tools::{is_open_worker_of, Clock};
 use super::untrusted::{fence, WORKER_DATA_RULE};
 
 /// How the router batches and rotates. [`RouterConfig::default`] has the
@@ -79,6 +80,10 @@ impl Default for RotationLimits {
         }
     }
 }
+
+/// How often the workers are read again for a run kept past a limit. The
+/// read lists every saved session, so it does not happen on every tick.
+const KEPT_RUN_CHECK: Duration = Duration::from_secs(60);
 
 /// What kind of event an orchestrator hears. The transcript records it on
 /// the engine's messages, so it lives beside the session events.
@@ -450,12 +455,15 @@ pub struct LiveRun {
     pub escalated: bool,
     /// The run called `orch_end_run`: it ends once its turn ends.
     pub end_requested: bool,
+    /// When it last passed a rotation limit and was kept because workers
+    /// were open. Spaces out reading the workers again.
+    pub kept_at: Option<Instant>,
 }
 
 impl LiveRun {
     /// A run that has just started at `now`, with its first message sent.
     pub fn new(run_id: String, now: Instant) -> Self {
-        Self { run_id, started: now, last_active: now, busy: true, context: None, waiting_on_user: None, escalated: false, end_requested: false }
+        Self { run_id, started: now, last_active: now, busy: true, context: None, waiting_on_user: None, escalated: false, end_requested: false, kept_at: None }
     }
 }
 
@@ -506,6 +514,12 @@ pub fn rotation_due(run: &LiveRun, now: Instant, limits: &RotationLimits) -> Opt
         }
     }
     None
+}
+
+/// Whether a `run` that is due to rotate may stay until its next batch is
+/// due. A stuck run and one that asked to end may not.
+fn may_wait_for_batch(run: &LiveRun) -> bool {
+    !run.busy && !run.end_requested
 }
 
 /// Whether the user should hear that `run` waits for them: it has waited
@@ -1096,13 +1110,15 @@ impl Router {
                 }
                 continue;
             }
-            self.rotate(&orchestrator.id, now);
             self.check_waiting(&orchestrator.id, now);
             // A scheduled orchestrator whose cursor could not be read is
             // not in the map, and waits for the next tick.
             if let Some(last) = read.last_schedule.get(&orchestrator.id).copied() {
                 self.check_schedule(&orchestrator, last, now).await;
             }
+            // After the schedule, so its event goes to the fresh run and
+            // not to one that has passed a limit.
+            self.rotate(&orchestrator.id, now).await;
             let Some(state) = self.states.get(&orchestrator.id) else { continue };
             let retry_waiting = state.retry_at.is_some_and(|at| now < at);
             match wake(false, state.batch.due(now, self.config.window), state.run.as_ref(), retry_waiting) {
@@ -1257,13 +1273,44 @@ impl Router {
         }
     }
 
-    fn rotate(&mut self, id: &str, now: Instant) {
+    /// End orchestrator `id`'s run when [`rotation_due`] says so. A run that
+    /// may wait is kept while workers are open and no batch is due, so the
+    /// orchestrator does not seem to stop with its sessions still open.
+    async fn rotate(&mut self, id: &str, now: Instant) {
+        let Some(state) = self.states.get(id) else { return };
+        let Some(run) = state.run.as_ref() else { return };
+        let Some(why) = rotation_due(run, now, &self.config.rotation) else { return };
+        if may_wait_for_batch(run) && !state.batch.due(now, self.config.window) {
+            if run.kept_at.is_some_and(|at| now.duration_since(at) < KEPT_RUN_CHECK) {
+                return;
+            }
+            if self.has_open_workers(id).await {
+                if let Some(run) = self.states.get_mut(id).and_then(|s| s.run.as_mut()) {
+                    run.kept_at = Some(now);
+                }
+                return;
+            }
+        }
         let Some(state) = self.states.get_mut(id) else { return };
-        let Some(why) = state.run.as_ref().and_then(|r| rotation_due(r, now, &self.config.rotation)) else { return };
         let Some(run) = state.run.take() else { return };
         self.log(id, "run", Some(&run.run_id), why, "ended the run; the next event starts a fresh one");
         self.stop_run(id, run.run_id);
         (self.on_change)(id);
+    }
+
+    /// Whether orchestrator `id` started a worker that is not archived, read
+    /// off the async task. True when the workers cannot be read: the run is
+    /// then kept, and looked at again later.
+    async fn has_open_workers(&self, id: &str) -> bool {
+        let control = Arc::clone(&self.control);
+        let read = tokio::task::spawn_blocking(move || control.workers()).await.map_err(|e| e.to_string()).and_then(|r| r);
+        match read {
+            Ok(workers) => workers.iter().any(|w| is_open_worker_of(id, w)),
+            Err(e) => {
+                eprintln!("[automatic] could not read the workers of orchestrator {}: {}", id, e);
+                true
+            }
+        }
     }
 
     /// Tell the user, once, when the live run has waited for them past the
@@ -1427,8 +1474,9 @@ pub const RUN_WAITING_KEY: &str = "run: waiting for you";
 mod tests {
     use super::*;
     use crate::agent_sessions::events::{Question, QuestionOption};
+    use crate::orchestrators::control::WorkerInfo;
     use crate::orchestrators::ledger::NoteAuthor;
-    use crate::orchestrators::tools::tests::{fixture_with, FakeControl, Fixture, ORCH};
+    use crate::orchestrators::tools::tests::{fixture_with, my_worker, worker, FakeControl, Fixture, ORCH};
 
     #[test]
     fn the_scope_names_the_repositories_of_a_folder_that_is_not_one() {
@@ -2554,6 +2602,96 @@ mod tests {
         router.take(question_input("r2"), t0 + Duration::from_secs(40));
         router.tick(t0 + Duration::from_secs(80)).await;
         assert_eq!(f.control.runs.lock().unwrap().len(), 2, "the next event starts a fresh run");
+    }
+
+    /// A dispatcher with one open worker and an idle live run, whose turn
+    /// ended at the returned time.
+    async fn idle_run_with_open_worker(f: &Fixture, router: &mut Router) -> (String, Instant) {
+        *f.control.workers.lock().unwrap() = vec![my_worker("w1", "p")];
+        let t0 = Instant::now();
+        router.take(Input::RunNow { orchestrator_id: ORCH.into(), at: "t".into() }, t0);
+        router.tick(t0).await;
+        let run_id = f.control.runs.lock().unwrap()[0].run_id.clone();
+        router.take(Input::Run { run_id: run_id.clone(), signal: RunSignal::TurnEnded }, t0);
+        (run_id, t0)
+    }
+
+    #[tokio::test]
+    async fn a_run_past_a_limit_with_open_workers_is_replaced_at_the_next_batch() {
+        for full in [true, false] {
+            let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+            let (mut router, grants) = router(&f);
+            let (run_id, t0) = idle_run_with_open_worker(&f, &mut router).await;
+            if full {
+                router.take(Input::Run { run_id: run_id.clone(), signal: RunSignal::Context { used: 60, max: 100 } }, t0);
+            }
+            // Past the context limit at once, or past the idle and age limits.
+            let late = t0 + if full { Duration::from_secs(2) } else { Duration::from_secs(61 * 60) };
+            router.tick(late).await;
+            assert_eq!(router.live_run(ORCH).map(|r| r.run_id.as_str()), Some(run_id.as_str()), "kept while a worker is open");
+
+            router.take(own_turn_ended("w1"), late);
+            router.tick(late + Duration::from_secs(29)).await;
+            assert!(router.live_run(ORCH).is_some_and(|r| r.run_id == run_id), "the batch still gathers");
+            router.tick(late + Duration::from_secs(30)).await;
+            tokio::task::yield_now().await;
+            let runs = f.control.runs.lock().unwrap().clone();
+            assert_eq!(runs.len(), 2, "the due batch starts a fresh run in the same tick");
+            assert!(runs[1].first_message.contains("session w1 in Project p ended a turn"), "{}", runs[1].first_message);
+            assert!(f.control.run_messages.lock().unwrap().is_empty(), "the old run is not given the event");
+            assert_eq!(*f.control.stopped_runs.lock().unwrap(), vec![run_id]);
+            assert!(grants.lookup(&runs[0].access.token).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kept_run_ends_once_its_workers_are_archived() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+        let (mut router, _) = router(&f);
+        let (_, t0) = idle_run_with_open_worker(&f, &mut router).await;
+        let late = t0 + Duration::from_secs(15 * 60);
+        router.tick(late).await;
+        assert!(router.live_run(ORCH).is_some());
+        // Someone else's open session does not keep the run.
+        *f.control.workers.lock().unwrap() = vec![WorkerInfo { archived: true, ..my_worker("w1", "p") }, worker("w2", "p")];
+        router.tick(late + Duration::from_secs(2)).await;
+        assert!(router.live_run(ORCH).is_some(), "the workers are read once a minute");
+        router.tick(late + KEPT_RUN_CHECK).await;
+        assert!(router.live_run(ORCH).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_schedule_replaces_a_kept_run() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+        let (mut router, _) = router(&f);
+        let (run_id, t0) = idle_run_with_open_worker(&f, &mut router).await;
+        router.take(Input::Run { run_id: run_id.clone(), signal: RunSignal::Context { used: 60, max: 100 } }, t0);
+        router.tick(t0 + Duration::from_secs(2)).await;
+        let mut orchestrator = f.records.load(ORCH).unwrap();
+        orchestrator.schedule_minutes = Some(30);
+        f.records.save(&orchestrator).unwrap();
+        router.tick(t0 + Duration::from_secs(4)).await;
+        assert!(f.control.run_messages.lock().unwrap().is_empty(), "the run past its limit is not given the event");
+        let runs = f.control.runs.lock().unwrap();
+        assert_eq!(runs.len(), 2);
+        assert!(runs[1].first_message.contains("The schedule came round."), "{}", runs[1].first_message);
+    }
+
+    #[tokio::test]
+    async fn open_workers_do_not_keep_a_stuck_run_or_one_that_asked_to_end() {
+        for stuck in [true, false] {
+            let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+            let (mut router, _) = router(&f);
+            let (run_id, t0) = idle_run_with_open_worker(&f, &mut router).await;
+            let input = if stuck {
+                Input::Run { run_id, signal: RunSignal::TurnStarted }
+            } else {
+                Input::EndRun { orchestrator_id: ORCH.into(), run_id }
+            };
+            router.take(input, t0);
+            router.tick(t0 + Duration::from_secs(if stuck { 2 * 60 * 60 } else { 2 })).await;
+            assert!(router.live_run(ORCH).is_none(), "stuck: {}", stuck);
+        }
     }
 
     #[tokio::test]
