@@ -786,10 +786,11 @@ fn own_changes(
     at_start: Option<&UntrackedFiles>,
 ) -> Result<Vec<String>, String> {
     let tracked = run_ok(
-        git.command()?.args(["status", "--porcelain", "-z", "--untracked-files=no", "--ignore-submodules=none"]),
+        git.command()?.args(["status", "--porcelain", "-z", "--untracked-files=no", NO_SUBMODULES]),
         "check the worktree for changes",
     )?;
     let mut changes = changed_paths(&tracked.stdout);
+    changes.extend(changed_submodules(git)?);
     // Only the files sync wrote, not whole agent folders: a user's or an
     // agent's own new file in `.claude/skills` is still theirs.
     let ours = automatics_files(folder, project);
@@ -797,7 +798,7 @@ fn own_changes(
     let excluded: Vec<String> = ours.iter().chain(&unchanged).map(|rel| format!(":(exclude,literal){rel}")).collect();
     let untracked = run_ok(
         git.command()?
-            .args(["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none", "--", "."])
+            .args(["status", "--porcelain", "-z", "--untracked-files=all", NO_SUBMODULES, "--", "."])
             .args(&excluded),
         "check the worktree for new files",
     )?;
@@ -917,7 +918,7 @@ fn unrecorded_agent_files(ignored: &[String], agent_paths: &[String], recorded: 
 /// recorded file.
 fn ignored_paths(git: &WorktreeGit) -> Result<Vec<String>, String> {
     let output = run_ok(
-        git.command()?.args(["status", "--porcelain", "-z", "--ignored=traditional", "--untracked-files=all"]),
+        git.command()?.args(["status", "--porcelain", "-z", "--ignored=traditional", "--untracked-files=all", NO_SUBMODULES]),
         "check the worktree's ignored files",
     )?;
     Ok(output
@@ -1937,7 +1938,7 @@ impl UntrackedFiles {
     pub fn read(folder: &Path) -> Result<Self, String> {
         let git = WorktreeGit::open(folder, git_guard::git_install())?;
         let output = run_ok(
-            git.command()?.args(["status", "--porcelain", "-z", "--untracked-files=all"]),
+            git.command()?.args(["status", "--porcelain", "-z", "--untracked-files=all", NO_SUBMODULES]),
             "list the new worktree's files",
         )?;
         let mut files = BTreeMap::new();
@@ -2449,21 +2450,68 @@ fn nested_repository_has_own_work(install: &GitInstall, folder: &Path) -> Result
     }
     let folder = fs::canonicalize(folder).map_err(|e| format!("Cannot resolve {}: {}", folder.display(), e))?;
     let git = WorktreeGit::open(&folder, Some(install))?;
-    // With a broken `.git`, git would answer for the repository around it.
-    let top = run_ok(git.command()?.args(["rev-parse", "--show-toplevel"]), "find a nested repository's folder")?;
-    let top = String::from_utf8_lossy(&top.stdout);
-    if fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok().as_deref() != Some(folder.as_path()) {
-        return Ok(true);
-    }
-    let changes = run_ok(
-        git.command()?.args(["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"]),
-        "check a nested repository for changes",
-    )?;
-    Ok(!changes.stdout.is_empty()
+    Ok(!is_own_checkout(&git)?
+        || has_uncommitted_changes(&git)?
         || has_unpushed_commit(&git, "check a nested repository for commits that are not pushed")?
         || has_unpushed_submodule(&git)?
         || has_unpushed_module(install, &git_dir.join("modules"))?
         || has_nested_repository_work(&git, &ignored_paths(&git)?)?)
+}
+
+/// Whether git reads the folder `git` runs in, a canonical path, as the top
+/// of a checkout. With a broken `.git` it would answer for the repository
+/// around it, and a repository can name another folder for its files.
+fn is_own_checkout(git: &WorktreeGit) -> Result<bool, String> {
+    let top = run_ok(git.command()?.args(["rev-parse", "--show-toplevel"]), "find a repository's folder")?;
+    let top = String::from_utf8_lossy(&top.stdout);
+    Ok(fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok().as_deref() == Some(git.worktree))
+}
+
+/// Whether the checkout `git` runs in, or a submodule in it at any depth,
+/// has a changed or untracked file.
+fn has_uncommitted_changes(git: &WorktreeGit) -> Result<bool, String> {
+    let changes = run_ok(
+        git.command()?.args(["status", "--porcelain", "-z", "--untracked-files=all", NO_SUBMODULES]),
+        "check a repository for changes",
+    )?;
+    Ok(!changes.stdout.is_empty() || !changed_submodules(git)?.is_empty())
+}
+
+/// The submodules of the checkout `git` runs in that moved, have changes of
+/// their own at any depth, or are staged differently from HEAD, as paths
+/// relative to it. Whatever the repository's config says to ignore counts.
+///
+/// Each submodule is read with its own checked config. See
+/// [`NO_SUBMODULES`].
+fn changed_submodules(git: &WorktreeGit) -> Result<Vec<String>, String> {
+    // Compares the index with HEAD only, so git starts nothing in a submodule.
+    let staged = run_ok(
+        git.command()?.args(["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-renames", "--ignore-submodules=dirty"]),
+        "check the submodules for staged changes",
+    )?;
+    let staged: HashSet<&[u8]> = staged.stdout.split(|byte| *byte == 0).collect();
+    let mut changed = Vec::new();
+    for (path, commit) in gitlinks(git)? {
+        if staged.contains(path.as_bytes()) || submodule_changed(git, &path, &commit)? {
+            changed.push(path);
+        }
+    }
+    Ok(changed)
+}
+
+/// Whether the submodule at `path` is gone, is not at `commit`, or has
+/// uncommitted changes. One that was never initialized has not changed.
+fn submodule_changed(git: &WorktreeGit, path: &str, commit: &str) -> Result<bool, String> {
+    let folder = git.worktree.join(path);
+    if !fs::symlink_metadata(&folder).is_ok_and(|meta| meta.file_type().is_dir()) {
+        return Ok(true);
+    }
+    if fs::symlink_metadata(folder.join(".git")).is_err() {
+        return Ok(false);
+    }
+    let folder = fs::canonicalize(&folder).map_err(|e| format!("Cannot resolve {}: {}", folder.display(), e))?;
+    let own = WorktreeGit::open(&folder, Some(git.install))?;
+    Ok(!is_own_checkout(&own)? || resolve_commit(&own, "HEAD")? != commit || has_uncommitted_changes(&own)?)
 }
 
 /// Whether the git folder `git_dir` has records of linked worktrees, which
@@ -2490,7 +2538,7 @@ fn has_unpushed_commit(git: &WorktreeGit, what: &str) -> Result<bool, String> {
 /// branch, a tag or the stash. A submodule that was never initialized has
 /// nothing of its own.
 fn has_unpushed_submodule(git: &WorktreeGit) -> Result<bool, String> {
-    for path in gitlinks(git)? {
+    for (path, _) in gitlinks(git)? {
         let submodule = git.worktree.join(&path);
         if fs::symlink_metadata(submodule.join(".git")).is_err() {
             continue;
@@ -2555,21 +2603,21 @@ fn has_unpushed_module_at(install: &GitInstall, modules: &Path, depth: usize) ->
     Ok(false)
 }
 
-/// The submodule paths the index of the checkout `git` runs in holds,
-/// relative to it.
-fn gitlinks(git: &WorktreeGit) -> Result<Vec<String>, String> {
+/// The submodules the index of the checkout `git` runs in holds: the path
+/// relative to it, and the commit the index records.
+fn gitlinks(git: &WorktreeGit) -> Result<Vec<(String, String)>, String> {
     let output = run_ok(git.command()?.args(["ls-files", "-z", "--stage"]), "list the submodules")?;
     let mut paths = Vec::new();
     for entry in output.stdout.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()) {
         let entry = std::str::from_utf8(entry)
             .map_err(|_| format!("{} holds a path that is not UTF-8", git.worktree.display()))?;
         if let Some((meta, path)) = entry.split_once('\t') {
-            if meta.starts_with("160000 ") {
-                paths.push(path.to_string());
+            if let Some(commit) = meta.strip_prefix("160000 ").and_then(|rest| rest.split(' ').next()) {
+                paths.push((path.to_string(), commit.to_string()));
             }
         }
     }
-    paths.dedup();
+    paths.dedup_by(|later, earlier| later.0 == earlier.0);
     Ok(paths)
 }
 
@@ -3647,6 +3695,11 @@ struct WorktreeGit<'a> {
 
 /// Ends the "Update git to ..." sentence of a refusal.
 const GIT_PURPOSE: &str = "sync its worktrees";
+
+/// Keeps `git status` out of submodules. It would start git in each one with
+/// that submodule's own config, which [`WorktreeGit::open`] did not check, so
+/// a filter named only there would run. [`changed_submodules`] checks them.
+const NO_SUBMODULES: &str = "--ignore-submodules=all";
 
 impl<'a> WorktreeGit<'a> {
     /// Read the repository config in `worktree` with `install`, so config at
@@ -6895,6 +6948,78 @@ mod tests {
         assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::Removed, BranchRemoval::KeptUnmerged));
         assert!(!folder.exists());
         assert!(has_branch(&f.main, "review/pr-7"));
+    }
+
+    /// Make reading a changed file in the submodule `sub` run a filter that
+    /// only its own config names. Returns the file the filter makes.
+    #[cfg(unix)]
+    fn plant_submodule_filter(sub: &Path, marker: PathBuf) -> PathBuf {
+        git(sub, &["config", "filter.planted.clean", &format!("touch '{}'; cat", marker.display())]);
+        let info = PathBuf::from(git_line(sub, &["rev-parse", "--absolute-git-dir"])).join("info");
+        fs::create_dir_all(&info).unwrap();
+        fs::write(info.join("attributes"), "* filter=planted\n").unwrap();
+        // The same text with a new time, so git has to read the file.
+        let file = fs::File::options().write(true).open(sub.join("README.md")).unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+        marker
+    }
+
+    /// The one line `git` prints for `args` in `dir`.
+    #[cfg(unix)]
+    fn git_line(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git").args(args).current_dir(dir).output().unwrap();
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checking_a_worktree_runs_no_filter_a_submodule_names() {
+        let _home = core::temp_test_home();
+        let (tmp, _f, project, folder) = submodule_fixture("wt-remove-submodule-filter");
+        let marker = plant_submodule_filter(&folder.join("lib"), tmp.path().join("ran"));
+
+        UntrackedFiles::read(&folder).expect("read");
+        assert!(!marker.exists(), "listing the new files ran the filter");
+        remove_session_worktree(&project, &folder, "session/x", None, &|| false);
+        assert!(!marker.exists(), "the removal checks ran the filter");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checking_an_ignored_repository_runs_no_filter_its_submodule_names() {
+        let _home = core::temp_test_home();
+        let (tmp, _f, project, folder, clone) = vendored_clone_fixture("wt-remove-vendored-filter");
+        let package = tmp.path().join("package");
+        git(&clone, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", package.to_str().unwrap(), "lib"]);
+        git(&clone, &["commit", "-q", "-m", "add lib"]);
+        git(&clone, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let marker = plant_submodule_filter(&clone.join("lib"), tmp.path().join("ran"));
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
+
+        assert!(!marker.exists(), "the removal checks ran the filter");
+        assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{:?}", removal.problem);
+    }
+
+    #[test]
+    fn a_submodule_that_moved_is_staged_or_is_gone_counts_as_a_change() {
+        let _home = core::temp_test_home();
+        let (_tmp, _f, project, folder) = submodule_fixture("wt-remove-submodule-moved");
+        let sub = folder.join("lib");
+        let assert_kept = |case: &str| {
+            let removal = remove_session_worktree(&project, &folder, "session/x", None, &|| false);
+            assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges, "{case}: {:?}", removal.problem);
+            assert_eq!(removal.kept_files, ["lib"], "{case}");
+        };
+
+        commit_file(&sub, "work.txt", "work\n");
+        assert_kept("moved");
+        git(&folder, &["add", "lib"]);
+        assert_kept("staged");
+        git(&folder, &["reset", "-q", "--hard"]);
+        fs::remove_dir_all(&sub).unwrap();
+        assert_kept("gone");
     }
 
     #[test]

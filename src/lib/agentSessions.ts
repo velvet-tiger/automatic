@@ -1002,7 +1002,7 @@ export function isStagedWork(session: SessionSummary): boolean {
 export interface SessionGroups {
   /** Running, with a question or approval open. */
   needsYou: SessionSummary[];
-  /** Running a turn. */
+  /** Running a turn, or going on by itself without the user (see `sessionState`). */
   working: SessionSummary[];
   /** Running and waiting for the user's next message. */
   waiting: SessionSummary[];
@@ -1022,13 +1022,15 @@ export type SessionState = "needsYou" | "waiting" | "working";
 /**
  * The state of a running session, or null when the session has ended. Work
  * that waits on review or a merge (see `isStagedWork`) is working: its
- * orchestrator moves it on, not the user. Every dot, count and grouping
- * reads the state from here, so they agree.
+ * orchestrator moves it on, not the user. So is a session with background
+ * tasks open: the agent goes on by itself when one ends. Every dot, count
+ * and grouping reads the state from here, so they agree. `worker_counts` in
+ * `commands/orchestrators.rs` follows the same rule.
  */
 export function sessionState(session: SessionSummary): SessionState | null {
   if (!session.running) return null;
   if (session.activity === "question" || session.activity === "needsApproval") return "needsYou";
-  if (session.activity === "working" || isStagedWork(session)) return "working";
+  if (session.activity === "working" || session.backgroundTasks > 0 || isStagedWork(session)) return "working";
   return "waiting";
 }
 
@@ -1397,8 +1399,8 @@ export function attentionLabel(activity: SessionActivity | null): string | null 
 }
 
 /**
- * What a Waiting session waits on, when it is not only the user: "Waiting
- * on background task" while a shell or other background task it started
+ * Why a session between turns still counts as working: "Waiting on
+ * background task" while a shell or other background task it started
  * still runs. The agent goes on by itself when the task ends. Null
  * otherwise.
  */

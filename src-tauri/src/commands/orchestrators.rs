@@ -808,7 +808,9 @@ fn many_scope_label(names: &[String]) -> String {
 
 /// How many of the `workers` orchestrator `id` started are doing what.
 /// Work that waits on review or a merge counts as working, by `stages`
-/// (see [`crate::orchestrators::work_list::waits_on_orchestrator`]).
+/// (see [`crate::orchestrators::work_list::waits_on_orchestrator`]). So does
+/// a worker with background tasks open, which goes on by itself when one
+/// ends. `sessionState` in `src/lib/agentSessions.ts` is the same rule.
 fn worker_counts(
     id: &str,
     workers: &[WorkerInfo],
@@ -819,7 +821,7 @@ fn worker_counts(
     for w in workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(id)) {
         match status_of(w, None) {
             WorkStatus::Idle if waits_on_orchestrator(stages.get(&w.id).copied()) => counts.working += 1,
-            WorkStatus::Working => counts.working += 1,
+            WorkStatus::Working | WorkStatus::Background => counts.working += 1,
             WorkStatus::Question | WorkStatus::Approval => counts.question += 1,
             status if status.held() => counts.held += 1,
             WorkStatus::Ended => {}
@@ -1383,6 +1385,21 @@ mod tests {
         ]);
         let counts = worker_counts(ORCH, &workers, &stages);
         assert_eq!((counts.working, counts.waiting), (2, 2));
+    }
+
+    #[test]
+    fn a_worker_with_background_tasks_counts_as_working_unless_set_aside_or_asking() {
+        use crate::agent_sessions::activity::SessionActivity;
+        use crate::orchestrators::tools::tests::{my_worker, ORCH};
+        let background = |id: &str| WorkerInfo { activity: Some(SessionActivity::Waiting), background_tasks: 1, ..my_worker(id, "p") };
+        let workers = [
+            background("build"),
+            WorkerInfo { background_tasks: 0, ..background("idle") },
+            WorkerInfo { paused: true, ..background("paused") },
+            WorkerInfo { activity: Some(SessionActivity::Question), ..background("asks") },
+        ];
+        let counts = worker_counts(ORCH, &workers, &std::collections::HashMap::new());
+        assert_eq!((counts.working, counts.waiting, counts.held, counts.question), (1, 1, 1, 1));
     }
 
     #[test]

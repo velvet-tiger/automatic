@@ -130,12 +130,12 @@ function unsettledWork(session: SessionSummary): string | null {
 }
 
 /**
- * Whether ending `session` now would cut off a turn in progress or a request
- * waiting on the user. A running session that is only waiting for a message
+ * Whether ending `session` now would cut off a turn in progress, an open
+ * background task or a request waiting on the user. A running session that is only waiting for a message
  * has nothing to lose, so ending it is not worth a warning. Pure.
  */
 function cutsOffWork(session: SessionSummary): boolean {
-  return session.running && session.activity !== "waiting";
+  return session.running && (session.activity !== "waiting" || session.backgroundTasks > 0);
 }
 
 /**
