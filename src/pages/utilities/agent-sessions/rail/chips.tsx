@@ -34,6 +34,7 @@ import { Dot } from "./ui";
  * Pull Requests plugin and a session worktree, since a pull request is
  * matched by the worktree's branch. An agent review or fix worktree has
  * none: it works on a pull request, and the Pull Requests page links it.
+ * An orchestrator run has no Changes chip.
  */
 export function availableChips(rail: RailValue): RailChipId[] {
   return RAIL_CHIPS.map((c) => c.id).filter((id) => {
@@ -49,6 +50,8 @@ export function availableChips(rail: RailValue): RailChipId[] {
         );
       case "pulls":
         return rail.pullsOn && rail.worktree !== null && !isPullWorkBranch(rail.worktree.branch);
+      case "changes":
+        return rail.changesOn;
       default:
         return true;
     }

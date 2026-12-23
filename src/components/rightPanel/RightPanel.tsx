@@ -106,9 +106,16 @@ function Picker({ onPick, focusNonce }: { onPick: (surface: RightPanelSurface) =
   );
 }
 
-/** The open agent session's changed files, or a note when no session is open. */
+/** The open agent session's changed files, or a note when no session is open or an orchestrator is. */
 function ChangesSurface() {
-  const { feed, sessions } = useAgentSessions();
+  const { feed, sessions, orchestrators, orchestratorId } = useAgentSessions();
+  if (orchestratorId !== null || (feed && orchestrators.some((o) => o.run?.id === feed.sessionId))) {
+    return (
+      <p className="p-4 text-[12px] text-text-muted">
+        An orchestrator changes no files itself. Open one of its sessions to see that session's changes.
+      </p>
+    );
+  }
   if (!feed) {
     return <p className="p-4 text-[12px] text-text-muted">Open an agent session to see its changes.</p>;
   }

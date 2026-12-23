@@ -118,16 +118,17 @@ export function librarySkillList(project: SessionSkill[], library: LibrarySkill[
 
 /**
  * Load the skills of `project`, a project's local key or name, and the
- * library skills it lacks. Rejects when the project or the skill library
+ * library skills it lacks. A null `project` has no skills of its own, so the
+ * whole library is listed. Rejects when the project or the skill library
  * cannot be read.
  */
-export async function loadSessionSkills(project: string): Promise<SessionSkillLists> {
+export async function loadSessionSkills(project: string | null): Promise<SessionSkillLists> {
   const [raw, entries] = await Promise.all([
-    invoke<string>("read_project", { name: project }),
+    project === null ? null : invoke<string>("read_project", { name: project }),
     invoke<{ name: string; description?: string | null }[]>("get_skills"),
   ]);
   const library = entries.map((s) => ({ name: s.name, description: s.description ?? null }));
-  const projectList = sessionSkillList(parseProjectSkillFields(raw), library);
+  const projectList = raw === null ? [] : sessionSkillList(parseProjectSkillFields(raw), library);
   return { project: projectList, library: librarySkillList(projectList, library) };
 }
 

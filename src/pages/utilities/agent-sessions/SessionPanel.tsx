@@ -136,6 +136,7 @@ export default function SessionPanel({
   agents,
   projectName,
   projectDirectory,
+  orchestratorScope = null,
   onOpenProject,
   onShowInProject,
   view,
@@ -170,6 +171,11 @@ export default function SessionPanel({
   /** The project's folder, or null when the session's project is not known.
    * The Context Rail shows only for a known project. */
   projectDirectory: string | null;
+  /** For an orchestrator run, the name of what the orchestrator works on.
+   * A run works in Automatic's own folder and may cover several projects, so
+   * this name stands in for the project's, Changes is hidden, and Skills
+   * lists only the library. Null for any other session. */
+  orchestratorScope?: string | null;
   /** Open the session's project in the project editor, at `tab` when given. */
   onOpenProject: (tab?: ProjectEditorTab) => void;
   /** Open the session's project in its Git area. Undefined hides the links to it. */
@@ -866,7 +872,7 @@ export default function SessionPanel({
                       ? "This session has ended. Resume it to continue."
                       : "This session has ended."
               }
-              left={<FooterLabel icon={<Folder size={13} className="shrink-0" />}>{projectName}</FooterLabel>}
+              left={<FooterLabel icon={<Folder size={13} className="shrink-0" />}>{orchestratorScope ?? projectName}</FooterLabel>}
               right={
                 <>
                   <VerbositySelect value={verbosity} onChange={pickVerbosity} />
@@ -929,7 +935,7 @@ export default function SessionPanel({
             onCompact: compactable ? onCompact : undefined,
             support: usageSupport,
           }}
-          changes={{ sessionId: session.id, turnActive: turnRunning }}
+          changes={orchestratorScope === null ? { sessionId: session.id, turnActive: turnRunning } : null}
           subagents={sidebarSubagents(view.entries)}
           onShowSubagent={(id) => {
             if (conversationRef.current) revealSubagent(conversationRef.current, id);
@@ -941,7 +947,7 @@ export default function SessionPanel({
       {memoryText !== null && <SaveMemoryDialog text={memoryText} onClose={() => setMemoryText(null)} />}
       {skillsOpen && (
         <SkillsModal
-          project={session.project}
+          project={orchestratorScope === null ? session.project : null}
           projectName={projectName}
           agent={agent}
           args={input}
@@ -966,6 +972,7 @@ export default function SessionPanel({
       worktree={session.worktreeBranch ? { branch: session.worktreeBranch, folder: session.folder } : null}
       turnActive={turnRunning}
       running={running}
+      changesOn={orchestratorScope === null}
       usage={view.usage}
       selectedModel={selectedModel}
       compact={compactable ? onCompact : undefined}

@@ -126,6 +126,24 @@ describe("SkillsModal", () => {
     expect(onRun).not.toHaveBeenCalled();
   });
 
+  it("lists the whole library, without tabs, for a session with no project of its own", async () => {
+    mockInvoke({
+      ...PROJECT_ROUTES,
+      read_project: () => {
+        throw new Error("no such project");
+      },
+      get_skill_run_brief: { name: "git-commit", content: "Commit it.", dir: "/lib/git-commit", blocked_reason: null },
+    });
+    const { onRun } = renderModal({ project: null });
+    expect(await screen.findByText("git-commit")).toBeInTheDocument();
+    expect(screen.getByText("unrelated")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Library Skills" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Run git-commit" }));
+    // Sent by its text: the run's folder has no synced skill to name.
+    await waitFor(() => expect(onRun).toHaveBeenCalledWith(expect.stringContaining("Commit it.")));
+  });
+
   it("says so when the project has no skills", async () => {
     mockInvoke({ read_project: JSON.stringify({ name: "Demo" }), get_skills: [] });
     renderModal();

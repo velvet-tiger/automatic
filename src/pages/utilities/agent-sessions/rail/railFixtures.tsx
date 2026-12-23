@@ -78,6 +78,8 @@ export interface RailSession {
   selectedModel?: string | null;
   /** False leaves compacting unavailable, as during a turn. */
   canCompact?: boolean;
+  /** False for an orchestrator run, which has no Changes panel. */
+  changesOn?: boolean;
 }
 
 /** Render `children` inside a rail for the test project. */
@@ -102,6 +104,7 @@ export function renderInRail(
       worktree={worktree}
       turnActive={false}
       running={session.running ?? true}
+      changesOn={session.changesOn}
       usage={session.usage ?? null}
       selectedModel={session.selectedModel ?? null}
       compact={session.canCompact === false ? undefined : spies.compact}

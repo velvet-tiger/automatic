@@ -1700,6 +1700,65 @@ describe("AgentSessions attachments", () => {
     expect(screen.queryByText(/Could not list the sessions/)).toBeNull();
   });
 
+  it("treats a run over several projects as no project: scope name, no Changes, library skills only", async () => {
+    localStorage.setItem("automatic.agentSessions.detailsSidebarOpen", "true");
+    const orchestrator: OrchestratorSummary = {
+      id: "orch-1",
+      name: "Dispatcher",
+      scope: { kind: "many", projects: ["key-app"], groups: [] },
+      playbook: "Dispatch.",
+      preset: "dispatcher",
+      agent: "claude",
+      model: null,
+      effort: null,
+      policy: {
+        limits: { maxLiveWorkers: 4, maxMessagesPerHour: 20, stallMinutes: 30 },
+        startSession: { allow: true, projects: [] },
+        answerQuestion: { allow: true },
+        sendMessage: { allow: true },
+        actOnUserSessions: { allow: false },
+        workerPermissionMode: "ask",
+        merge: { allow: false, targets: ["main"] },
+        handOffTo: [],
+        messageOrchestrators: [],
+        runChecksWithoutApproval: { allow: false },
+        workersInMainCheckout: { allow: false },
+      },
+      paused: false,
+      createdAt: "2026-12-12T00:00:00Z",
+      projects: ["key-app"],
+      scopeName: "App scope",
+      workers: { working: 0, waiting: 0, question: 0, held: 0 },
+      needsYou: 0,
+      approvals: [],
+      mcpServers: [],
+      scheduleMinutes: null,
+      checkCommands: {},
+      run: summary({ id: RUN_ID, title: "Dispatcher run", project: "orchestrator:orch-1", running: true }),
+    };
+    mockInvoke(
+      routes({
+        orchestrator_list: [orchestrator],
+        orchestrator_ledger: { work: [], approvals: [], decisions: [], notes: {} },
+        agent_session_transcript: [],
+        get_skills: [{ name: "git-commit", description: "Write a commit" }],
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByText("Dispatcher"));
+    await screen.findByRole("textbox", { name: "Message" });
+    expect(screen.getByText("App scope")).toBeInTheDocument();
+    expect(screen.queryByText(/orchestrator:orch-1/)).toBeNull();
+
+    expect(await screen.findByRole("region", { name: "Usage" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Changes" })).toBeNull();
+    expect(callsTo("agent_session_changes")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Skills" }));
+    expect(await screen.findByText("git-commit")).toBeInTheDocument();
+    expect(callsTo("read_project").filter(([, args]) => JSON.stringify(args).includes("orch-1"))).toHaveLength(0);
+  });
+
   it("closes an open orchestrator and its run when orchestrators are turned off", async () => {
     let stored: Record<string, unknown> = { agent_sessions_enabled: true, orchestrators_enabled: true };
     const orchestrator: OrchestratorSummary = {

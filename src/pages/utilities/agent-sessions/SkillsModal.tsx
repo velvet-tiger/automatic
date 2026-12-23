@@ -21,7 +21,8 @@ const TABS: { scope: SkillScope; label: string }[] = [
  * name. Library Skills are the rest of Automatic's skills, and Run sends
  * the skill's text. Either way the text typed in the message box goes as
  * the skill's input. `canRun` false keeps the list readable but turns Run
- * off, and `blockedReason` says why.
+ * off, and `blockedReason` says why. Without a project there are no tabs,
+ * only the library's skills.
  */
 export default function SkillsModal({
   project,
@@ -33,8 +34,8 @@ export default function SkillsModal({
   onRun,
   onClose,
 }: {
-  /** The project's local key or name. */
-  project: string;
+  /** The project's local key or name, or null for a session with no project of its own. */
+  project: string | null;
   projectName: string;
   agent: AgentId;
   /** The text in the message box, sent with the skill. */
@@ -51,6 +52,7 @@ export default function SkillsModal({
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<SkillScope>("project");
+  const scope: SkillScope = project === null ? "library" : tab;
   /** The library skill being read before it is sent. */
   const [preparing, setPreparing] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
@@ -88,7 +90,8 @@ export default function SkillsModal({
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [onClose]);
 
-  const skills: SessionSkill[] | null = lists === null ? null : lists[tab];
+  const skills: SessionSkill[] | null = lists === null ? null : lists[scope];
+  const tabbed = lists !== null && project !== null;
   const needle = query.trim().toLowerCase();
   const shown = (skills ?? []).filter(
     (s) => needle === "" || s.name.toLowerCase().includes(needle) || s.description?.toLowerCase().includes(needle),
@@ -96,7 +99,7 @@ export default function SkillsModal({
 
   const run = (skill: SessionSkill) => {
     setRunError(null);
-    if (tab === "project") {
+    if (scope === "project") {
       onRun(skillInvocation(agent, skill.name, args));
       return;
     }
@@ -129,7 +132,7 @@ export default function SkillsModal({
         <div className="flex items-center gap-2 px-5 py-3 border-b border-border-strong/40 shrink-0">
           <Sparkles size={14} className="text-text-muted" />
           <span id={titleId} className="text-[13px] font-medium text-text-base truncate">
-            Skills in {projectName}
+            {project === null ? "Library Skills" : `Skills in ${projectName}`}
           </span>
           <button
             type="button"
@@ -142,20 +145,20 @@ export default function SkillsModal({
           </button>
         </div>
 
-        {lists !== null && (
+        {tabbed && (
           <div role="tablist" aria-label="Skill sources" className="flex gap-1 px-4 pt-3 shrink-0">
-            {TABS.map(({ scope, label }) => {
-              const selected = scope === tab;
+            {TABS.map(({ scope: tabScope, label }) => {
+              const selected = tabScope === scope;
               return (
                 <button
-                  key={scope}
+                  key={tabScope}
                   type="button"
                   role="tab"
-                  id={`${titleId}-${scope}`}
+                  id={`${titleId}-${tabScope}`}
                   aria-selected={selected}
                   aria-controls={`${titleId}-panel`}
                   onClick={() => {
-                    setTab(scope);
+                    setTab(tabScope);
                     setRunError(null);
                   }}
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] transition-colors ${
@@ -165,7 +168,7 @@ export default function SkillsModal({
                   }`}
                 >
                   {label}
-                  <span className="text-[11px] text-text-muted">{lists[scope].length}</span>
+                  <span className="text-[11px] text-text-muted">{lists[tabScope].length}</span>
                 </button>
               );
             })}
@@ -189,8 +192,8 @@ export default function SkillsModal({
 
         <div
           id={`${titleId}-panel`}
-          role={lists !== null ? "tabpanel" : undefined}
-          aria-labelledby={lists !== null ? `${titleId}-${tab}` : undefined}
+          role={tabbed ? "tabpanel" : undefined}
+          aria-labelledby={tabbed ? `${titleId}-${scope}` : undefined}
           className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-4 py-3"
         >
           {runError !== null && (
@@ -202,7 +205,7 @@ export default function SkillsModal({
           {error !== null ? (
             <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
               <AlertCircle size={14} className="mt-0.5 shrink-0" />
-              <span className="break-words">Could not load the project's skills: {error}</span>
+              <span className="break-words">Could not load {project === null ? "the skill library" : "the project's skills"}: {error}</span>
             </div>
           ) : skills === null ? (
             <p className="flex items-center gap-2 text-[12px] text-text-muted">
@@ -211,9 +214,11 @@ export default function SkillsModal({
             </p>
           ) : skills.length === 0 ? (
             <p className="text-[12px] text-text-muted">
-              {tab === "project"
-                ? "This project has no skills. Add skills to it in the project's Settings, or run one from Library Skills."
-                : "The project already has every skill in the library."}
+              {project === null
+                ? "The skill library is empty."
+                : scope === "project"
+                  ? "This project has no skills. Add skills to it in the project's Settings, or run one from Library Skills."
+                  : "The project already has every skill in the library."}
             </p>
           ) : shown.length === 0 ? (
             <p className="text-[12px] text-text-muted">No skills match your search.</p>

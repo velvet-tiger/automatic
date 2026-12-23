@@ -74,8 +74,8 @@ export default function OrchestratorView({
   runPanel,
 }: {
   id: string;
-  /** The chat pane for the live run, or null while its feed loads. `aboveComposer` shows right above its message box. */
-  runPanel: (run: SessionSummary, aboveComposer: ReactNode) => ReactNode;
+  /** The chat pane for the live run, or null while its feed loads. `aboveComposer` shows right above its message box. `scopeName` names what the orchestrator works on. */
+  runPanel: (run: SessionSummary, aboveComposer: ReactNode, scopeName: string) => ReactNode;
 }) {
   const { orchestrators, orchestratorsLoaded, refreshOrchestrators, showNew, projectName, open } = useAgentSessions();
   const orchestrator = orchestrators.find((o) => o.id === id) ?? null;
@@ -438,7 +438,7 @@ export default function OrchestratorView({
         className={tab === "conversation" ? "flex-1 flex min-h-0 min-w-0" : "hidden"}
       >
         {orchestrator.run ? (
-          (runPanel(orchestrator.run, waiting) ?? (
+          (runPanel(orchestrator.run, waiting, orchestrator.scopeName) ?? (
             <div className="m-auto w-full max-w-lg px-6 space-y-3">
               <p className="text-[13px] text-text-muted">Loading the conversation…</p>
               {waiting}

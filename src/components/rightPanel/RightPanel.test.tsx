@@ -18,6 +18,8 @@ import RightPanel, { RightPanelToggleButton, useRightPanelShortcut } from "./Rig
 const sessionsState = vi.hoisted(() => ({
   feed: null as null | { sessionId: string; view: { exited: boolean; turnActive: boolean } },
   sessions: [] as { id: string; running: boolean }[],
+  orchestrators: [] as { id: string; run: { id: string } | null }[],
+  orchestratorId: null as string | null,
 }));
 
 vi.mock("../../pages/utilities/agent-sessions/AgentSessionsProvider", () => ({
@@ -103,6 +105,8 @@ describe("RightPanel", () => {
     localStorage.clear();
     sessionsState.feed = null;
     sessionsState.sessions = [];
+    sessionsState.orchestrators = [];
+    sessionsState.orchestratorId = null;
     room = 1200;
     // The row holds a 100px sidebar, then the main content and the panel.
     rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
@@ -201,6 +205,17 @@ describe("RightPanel", () => {
     const changes = screen.getByTestId("changes");
     expect(changes).toHaveAttribute("data-session", "s-1");
     expect(changes).toHaveAttribute("data-turn", "true");
+  });
+
+  it("reads no changes for an orchestrator's run", () => {
+    sessionsState.feed = { sessionId: "run-1", view: { exited: false, turnActive: true } };
+    sessionsState.orchestrators = [{ id: "orch-1", run: { id: "run-1" } }];
+    sessionsState.orchestratorId = "orch-1";
+    renderPanel();
+    openPanel();
+    fireEvent.click(screen.getByRole("button", { name: /Changes/ }));
+    expect(screen.queryByTestId("changes")).toBeNull();
+    expect(screen.getByText(/An orchestrator changes no files itself/)).toBeInTheDocument();
   });
 
   it("reports no running turn for a session that is not running", () => {

@@ -177,13 +177,13 @@ export default function AgentSessions({
     exists: (id) => sessions.some((s) => s.id === id),
   };
 
-  /** The chat pane for `openSession`, whose live feed is `feed`. `aboveComposer` shows right above its message box. `canPauseHere` is false for an orchestrator run, which its orchestrator pauses. */
+  /** The chat pane for `openSession`, whose live feed is `feed`. `aboveComposer` shows right above its message box. `orchestratorScope` names what the orchestrator works on when the session is its run, and is null for any other session. */
   const panelFor = (
     openSession: SessionSummary,
     feed: SessionFeed,
     aboveComposer: ReactNode = null,
     showInProject?: () => void,
-    canPauseHere = true,
+    orchestratorScope: string | null = null,
   ) => (
     <SessionPanel
       key={openSession.id}
@@ -206,9 +206,10 @@ export default function AgentSessions({
       agents={agents}
       projectName={projectName(openSession.project)}
       projectDirectory={projectDirectory(openSession.project)}
+      orchestratorScope={orchestratorScope}
       openSessions={
         // An orchestrator run is not in the list and takes no place in the queue.
-        canPauseHere
+        orchestratorScope === null
           ? sessionsForProject(sessions, openSession.project, projectName(openSession.project)).filter((s) => !s.archived).length
           : 0
       }
@@ -248,7 +249,8 @@ export default function AgentSessions({
           if ((await restartTurn(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
         })
       }
-      onSetPaused={!canPauseHere ? undefined : async (paused) => {
+      // A run is paused through its orchestrator.
+      onSetPaused={orchestratorScope !== null ? undefined : async (paused) => {
         await setPaused(openSession.id, paused);
         // Restarting an ended session resumes it, which can need a review.
         if (!paused && !openSession.running) await showReview(openSession);
@@ -333,8 +335,8 @@ export default function AgentSessions({
           <OrchestratorView
             key={orchestratorId}
             id={orchestratorId}
-            runPanel={(run, aboveComposer) =>
-              feed && feed.sessionId === run.id ? panelFor(run, feed, aboveComposer, undefined, false) : null
+            runPanel={(run, aboveComposer, scopeName) =>
+              feed && feed.sessionId === run.id ? panelFor(run, feed, aboveComposer, undefined, scopeName) : null
             }
           />
         ) : feed && openSession ? (

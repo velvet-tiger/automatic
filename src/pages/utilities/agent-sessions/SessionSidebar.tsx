@@ -46,8 +46,8 @@ export default function SessionSidebar({
     /** What the agent reports about usage. Missing: it reports usage and compacts. */
     support?: UsageSupport;
   };
-  /** The session's changes, shown here only when the rail cannot show them. */
-  changes: { sessionId: string; turnActive: boolean };
+  /** The session's changes, shown here only when the rail cannot show them. Null for a session that has none to show, such as an orchestrator run. */
+  changes: { sessionId: string; turnActive: boolean } | null;
   /** The session's subagents: the running ones first, then the finished ones. */
   subagents?: SubagentEntry[];
   /** Show a subagent in the transcript. Without it the rows are not buttons. */
@@ -62,9 +62,10 @@ export default function SessionSidebar({
   // pinned panel shows below instead, so it is never shown twice.
   const sidebarShows = (id: RailChipId) =>
     rail === null || (Boolean(rail.project.projectError) && !rail.pinned.includes(id));
+  const shownChanges = sidebarShows("changes") ? changes : null;
   // A pinned panel the rail can show now renders below, through PinnedPanels.
   const pinnedShown = rail !== null && rail.pinned.some((id) => availableChips(rail).includes(id));
-  const sidebarEmpty = subagents.length === 0 && !sidebarShows("usage") && !sidebarShows("changes") && !pinnedShown;
+  const sidebarEmpty = subagents.length === 0 && !sidebarShows("usage") && shownChanges === null && !pinnedShown;
   return (
     <aside
       aria-label="Session details"
@@ -83,13 +84,13 @@ export default function SessionSidebar({
         </section>
       )}
       {subagents.length > 0 && <SubagentList subagents={subagents} onShow={onShowSubagent} />}
-      {sidebarShows("changes") && (
+      {shownChanges !== null && (
         <section aria-label="Changes" className="px-2.5 py-3 text-[12px] border-t border-border-strong/30">
           <h2 className="flex items-center gap-1.5 px-1.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
             <FileDiff size={12} aria-hidden="true" />
             Changes
           </h2>
-          <ChangesSection sessionId={changes.sessionId} turnActive={changes.turnActive} />
+          <ChangesSection sessionId={shownChanges.sessionId} turnActive={shownChanges.turnActive} />
         </section>
       )}
       {children}

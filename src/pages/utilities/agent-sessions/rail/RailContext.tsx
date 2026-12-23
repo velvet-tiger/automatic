@@ -90,6 +90,8 @@ export interface RailValue {
   selectedModel: string | null;
   /** The session's agent process is running. */
   running: boolean;
+  /** False for an orchestrator run, which changes no project files. */
+  changesOn: boolean;
   /** Compact the conversation. Absent while it cannot be compacted, such as during a turn. */
   compact?: () => void;
   /** What the session's agent reports about usage, and whether it compacts. */
@@ -143,6 +145,8 @@ export interface RailProviderProps {
   turnActive: boolean;
   /** The session's agent process is running. A sync applies when it starts again. */
   running: boolean;
+  /** Whether the session has a Changes panel. Missing: it does. */
+  changesOn?: boolean;
   /** The session's plan and context reading, for the Usage panel. */
   usage: SessionUsage | null;
   selectedModel: string | null;
@@ -284,6 +288,7 @@ export function RailProvider(props: RailProviderProps) {
           usage: props.usage,
           selectedModel: props.selectedModel,
           running: props.running,
+          changesOn: props.changesOn ?? true,
           compact: props.compact,
           usageSupport: props.usageSupport ?? FULL_USAGE_SUPPORT,
           refresh,

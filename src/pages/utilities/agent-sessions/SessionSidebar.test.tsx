@@ -388,6 +388,25 @@ describe("SessionSidebar changes", () => {
     expect(await within(region).findByText("Since the branch left main (50a2b9ea)")).toBeInTheDocument();
   });
 
+  it("shows no Changes for an orchestrator run, even pinned", async () => {
+    localStorage.setItem("automatic.agentSessions.rail.pinnedPanels", JSON.stringify(["changes"]));
+    await mockRail({ agent_session_changes: changesReply });
+    renderInRail(
+      <>
+        <ContextRail />
+        <SessionSidebar changes={null} usage={{ usage: null, selectedModel: null, running: true }}>
+          <PinnedPanels />
+        </SessionSidebar>
+      </>,
+      null,
+      { changesOn: false },
+    );
+    expect(await screen.findByText("Pin a panel from the rail to keep it here.")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Changes" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Changes/ })).not.toBeInTheDocument();
+    expect(invokeMock).not.toHaveBeenCalledWith("agent_session_changes", expect.anything());
+  });
+
   it("shows a pinned Usage once when the project cannot be read", async () => {
     localStorage.setItem("automatic.agentSessions.rail.pinnedPanels", JSON.stringify(["usage"]));
     await mockRail({ read_project: () => Promise.reject("no such project") });
