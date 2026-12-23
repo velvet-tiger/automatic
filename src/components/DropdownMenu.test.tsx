@@ -131,6 +131,52 @@ describe("DropdownMenu", () => {
   });
 });
 
+describe("DropdownMenu floating over the page", () => {
+  const FLOATING = { matchWidth: true, onAnchorHidden: () => {} };
+
+  /** Reports the anchor lower down while the menu is still in the page flow, as a new scrollbar would. */
+  function stubFloating(menuHeight: () => number) {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid !== "anchor") return new DOMRect(0, 0, 0, 0);
+      const floats = (this.lastElementChild as HTMLElement | null)?.style.position === "fixed";
+      return new DOMRect(40, floats ? 100 : 130, 200, 20);
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(menuHeight);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(200);
+  }
+
+  function menuWith(body: string) {
+    return (
+      <div data-testid="anchor" className="relative">
+        <DropdownMenu className="absolute left-0" floating={FLOATING}>
+          <span>{body}</span>
+        </DropdownMenu>
+      </div>
+    );
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("measures its anchor after leaving the page flow", () => {
+    stubFloating(() => 80);
+    render(menuWith("choices"));
+    // The anchor ends at 120 once the menu floats, and at 150 before.
+    expect(screen.getByText("choices").parentElement!.style.top).toBe("124px");
+  });
+
+  it("makes room for choices that arrive while it is open", () => {
+    let height = 70;
+    stubFloating(() => height);
+    const { rerender } = render(menuWith("two choices"));
+    expect(screen.getByText("two choices").parentElement!.style.maxHeight).toBe("70px");
+    height = 288;
+    rerender(menuWith("many choices"));
+    expect(screen.getByText("many choices").parentElement!.style.maxHeight).toBe("288px");
+  });
+});
+
 describe("stripVerticalPlacement", () => {
   it("removes vertical placement classes and keeps the rest", () => {
     expect(stripVerticalPlacement("absolute right-0 top-full md:bottom-2 -mt-1 mb-4 w-72 max-h-72 border-b")).toBe(

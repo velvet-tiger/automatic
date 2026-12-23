@@ -171,7 +171,6 @@ function FloatingDropdownMenu({
       if (rect.bottom <= visible.top || rect.top >= visible.bottom) hidden.current();
       else place();
     };
-    place();
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", place);
     return () => {
@@ -179,6 +178,13 @@ function FloatingDropdownMenu({
       window.removeEventListener("resize", place);
     };
   }, [preferred, matchWidth]);
+
+  // Choices can arrive while the menu is open, which changes the height it needs.
+  useLayoutEffect(() => {
+    const menu = ref.current;
+    const anchor = menu?.parentElement;
+    if (menu && anchor) placeOverPage(menu, anchor, preferred, matchWidth);
+  }, [children, preferred, matchWidth]);
 
   return (
     <div ref={ref} className={stripHorizontalPlacement(stripVerticalPlacement(className))}>
@@ -189,15 +195,11 @@ function FloatingDropdownMenu({
 
 /** Moves `menu` next to `anchor` in viewport coordinates and limits its height to the room there. */
 function placeOverPage(menu: HTMLElement, anchor: HTMLElement, align: DropdownAlign, matchWidth: boolean): void {
-  const rect = anchor.getBoundingClientRect();
   const scrollTop = menu.scrollTop;
-  Object.assign(menu.style, {
-    position: "fixed",
-    left: "0px",
-    top: "0px",
-    maxHeight: "",
-    minWidth: matchWidth ? `${rect.width}px` : "",
-  });
+  Object.assign(menu.style, { position: "fixed", left: "0px", top: "0px", maxHeight: "" });
+  // Read this after the menu leaves the page flow. Until then the menu can add a scrollbar that moves the anchor.
+  const rect = anchor.getBoundingClientRect();
+  menu.style.minWidth = matchWidth ? `${rect.width}px` : "";
   // A transformed parent moves the origin of fixed coordinates, so measure where 0,0 is.
   const origin = menu.getBoundingClientRect();
   const placed = floatingPlacement(
