@@ -215,28 +215,53 @@ pub fn is_session_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.hyphenated().to_string() == id)
 }
 
-/// What a listing does with an error from reading one record file.
+/// What a listing does with an error from reading one record, or from the
+/// folder's entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadFault {
-    /// A fault of this file alone. The listing logs it and goes on.
+    /// The error belongs to one record, such as damaged bytes, a bad disk
+    /// block or a symlink loop. The listing logs it and goes on.
     SkipFile,
-    /// The process or the disk failed, such as running out of file
-    /// descriptors. Another file may be fine, so the listing fails.
+    /// The process or the system has run out of a resource. Other records
+    /// may be fine, but the listing cannot find them all, so it fails.
     FailListing,
 }
 
-/// Classifies an error from reading one record file. Only faults of the file
-/// itself are skipped: bytes that are not UTF-8, a file that is gone or
-/// cannot be read, and a directory in its place. Any other error fails the
-/// listing, so a session that was never read does not vanish silently.
+/// The `ERROR_TOO_MANY_OPEN_FILES` code from the Windows error table.
+#[cfg(windows)]
+const ERROR_TOO_MANY_OPEN_FILES: i32 = 4;
+
+/// Classifies an error from reading one record. Only running out of a
+/// resource fails the listing. Every other error belongs to the record that
+/// raised it, so it is skipped as a damaged record is.
 fn classify_read_fault(error: &std::io::Error) -> ReadFault {
-    use std::io::ErrorKind;
-    match error.kind() {
-        ErrorKind::InvalidData | ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::IsADirectory => {
-            ReadFault::SkipFile
-        }
-        _ => ReadFault::FailListing,
+    if is_resource_exhaustion(error) {
+        ReadFault::FailListing
+    } else {
+        ReadFault::SkipFile
     }
+}
+
+/// Whether `error` says the process or the system has run out of file
+/// descriptors or memory. A read that fails this way says nothing about the
+/// record it was reading.
+fn is_resource_exhaustion(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::OutOfMemory {
+        return true;
+    }
+    match error.raw_os_error() {
+        #[cfg(unix)]
+        Some(code) => code == libc::EMFILE || code == libc::ENFILE,
+        #[cfg(windows)]
+        Some(code) => code == ERROR_TOO_MANY_OPEN_FILES,
+        _ => false,
+    }
+}
+
+/// The error a listing returns when it fails. It names no session and no
+/// path. See `TranscriptStore::list_records`.
+fn listing_failed(error: &std::io::Error) -> String {
+    format!("Could not read the saved sessions: {}", error)
 }
 
 /// Reads and writes saved conversations in one folder.
@@ -313,28 +338,48 @@ impl TranscriptStore {
 
     /// Every saved session, most recently used first.
     ///
-    /// A fault of one file is logged and that session is left out, so one
-    /// bad file does not hide the others. The faults are damaged JSON, bytes
-    /// that are not UTF-8, a file deleted during the listing, a file that
-    /// cannot be read, and a directory in its place. Any other I/O error
-    /// fails the listing with the file named, such as running out of file
-    /// descriptors. Skipping those would drop sessions without a trace.
+    /// A record that cannot be read is logged and left out, so one bad file
+    /// does not hide the others. Only running out of a resource fails the
+    /// listing, such as file descriptors or memory. The error it returns
+    /// names neither a session nor a path. Its callers include the
+    /// orchestrator tools, which must learn nothing about sessions they
+    /// cannot see. The detail goes to the log, with the ids.
     pub fn list_records(&self) -> Result<Vec<SessionRecord>, String> {
+        self.list_records_reading(|path: &Path| fs::read_to_string(path))
+    }
+
+    /// `list_records`, reading each record through `read_file`. The seam
+    /// lets a test make one record fail in a chosen way.
+    fn list_records_reading(&self, read_file: impl Fn(&Path) -> std::io::Result<String>) -> Result<Vec<SessionRecord>, String> {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(format!("Could not read {}: {}", self.dir.display(), e)),
+            Err(e) => {
+                eprintln!("[automatic] could not read {}: {}", self.dir.display(), e);
+                return Err(listing_failed(&e));
+            }
         };
         let mut records = Vec::new();
         for entry in entries {
-            // The folder failed, not one file, so this always fails the listing.
-            let entry = entry.map_err(|e| format!("Could not read {}: {}", self.dir.display(), e))?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => match classify_read_fault(&e) {
+                    ReadFault::FailListing => {
+                        eprintln!("[automatic] could not read an entry in {}: {}", self.dir.display(), e);
+                        return Err(listing_failed(&e));
+                    }
+                    ReadFault::SkipFile => {
+                        eprintln!("[automatic] skipping an entry in {}: {}", self.dir.display(), e);
+                        continue;
+                    }
+                },
+            };
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
             let Some(id) = path.file_stem().and_then(|s| s.to_str()) else { continue };
-            if let Some(record) = self.read_listed_record(id)? {
+            if let Some(record) = self.read_listed_record(id, &read_file)? {
                 records.push(record);
             }
         }
@@ -342,10 +387,14 @@ impl TranscriptStore {
         Ok(records)
     }
 
-    /// The record of session `id` for a listing. Returns `None`, after
-    /// logging why, when the file is a fault of its own. Returns an error
-    /// when the read failed for any other reason. The message names the file.
-    fn read_listed_record(&self, id: &str) -> Result<Option<SessionRecord>, String> {
+    /// The record of session `id` for a listing. `Ok(None)` means the record
+    /// is skipped, after its reason is logged. An error means the listing
+    /// must fail.
+    fn read_listed_record(
+        &self,
+        id: &str,
+        read_file: &impl Fn(&Path) -> std::io::Result<String>,
+    ) -> Result<Option<SessionRecord>, String> {
         let path = match self.file(id, "json") {
             Ok(path) => path,
             Err(e) => {
@@ -353,14 +402,17 @@ impl TranscriptStore {
                 return Ok(None);
             }
         };
-        let text = match fs::read_to_string(&path) {
+        let text = match read_file(&path) {
             Ok(text) => text,
             Err(e) => match classify_read_fault(&e) {
                 ReadFault::SkipFile => {
                     eprintln!("[automatic] skipping a saved agent session: Could not read the session {}: {}", id, e);
                     return Ok(None);
                 }
-                ReadFault::FailListing => return Err(format!("Could not read {}: {}", path.display(), e)),
+                ReadFault::FailListing => {
+                    eprintln!("[automatic] could not read the saved session {}: {}", id, e);
+                    return Err(listing_failed(&e));
+                }
             },
         };
         match serde_json::from_str(&text) {
@@ -1417,25 +1469,98 @@ mod tests {
         assert_eq!(store.list_records().unwrap().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![ID]);
     }
 
+    /// Reads like `fs::read_to_string`, except that the record `bad` fails
+    /// with the error `fault` makes.
+    fn reading_with_fault(bad: &'static str, fault: fn() -> std::io::Error) -> impl Fn(&Path) -> std::io::Result<String> {
+        move |path: &Path| {
+            if path.file_stem().and_then(|s| s.to_str()) == Some(bad) {
+                Err(fault())
+            } else {
+                fs::read_to_string(path)
+            }
+        }
+    }
+
     #[test]
-    fn a_fault_of_the_file_itself_is_skipped_and_any_other_error_fails_the_listing() {
+    fn only_running_out_of_memory_fails_the_listing_and_every_other_error_skips_one_record() {
         use std::io::{Error, ErrorKind};
+        assert_eq!(classify_read_fault(&Error::from(ErrorKind::OutOfMemory)), ReadFault::FailListing);
         assert_eq!(classify_read_fault(&Error::new(ErrorKind::InvalidData, "not UTF-8")), ReadFault::SkipFile);
         assert_eq!(classify_read_fault(&Error::from(ErrorKind::NotFound)), ReadFault::SkipFile);
         assert_eq!(classify_read_fault(&Error::from(ErrorKind::PermissionDenied)), ReadFault::SkipFile);
         assert_eq!(classify_read_fault(&Error::from(ErrorKind::IsADirectory)), ReadFault::SkipFile);
-        assert_eq!(classify_read_fault(&Error::other("the disk failed")), ReadFault::FailListing);
+        assert_eq!(classify_read_fault(&Error::other("an error nobody classified")), ReadFault::SkipFile);
     }
 
     #[cfg(unix)]
     #[test]
-    fn errno_faults_are_classified_by_their_cause() {
+    fn on_unix_only_descriptor_exhaustion_fails_the_listing() {
         use std::io::Error;
-        // Out of file descriptors says nothing about the file, so the listing must fail.
         assert_eq!(classify_read_fault(&Error::from_raw_os_error(libc::EMFILE)), ReadFault::FailListing);
         assert_eq!(classify_read_fault(&Error::from_raw_os_error(libc::ENFILE)), ReadFault::FailListing);
-        assert_eq!(classify_read_fault(&Error::from_raw_os_error(libc::ENOENT)), ReadFault::SkipFile);
-        assert_eq!(classify_read_fault(&Error::from_raw_os_error(libc::EACCES)), ReadFault::SkipFile);
-        assert_eq!(classify_read_fault(&Error::from_raw_os_error(libc::EISDIR)), ReadFault::SkipFile);
+        // A bad disk block, a symlink loop, a missing or unreadable file, and
+        // a code nobody classified all belong to one record.
+        for code in [libc::EIO, libc::ELOOP, libc::ENOENT, libc::EACCES, libc::EISDIR, 9999] {
+            assert_eq!(classify_read_fault(&Error::from_raw_os_error(code)), ReadFault::SkipFile, "errno {}", code);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_only_too_many_open_files_fails_the_listing() {
+        use std::io::Error;
+        assert_eq!(classify_read_fault(&Error::from_raw_os_error(4)), ReadFault::FailListing);
+        // A sharing or lock violation is one file that another program holds.
+        assert_eq!(classify_read_fault(&Error::from_raw_os_error(32)), ReadFault::SkipFile);
+        assert_eq!(classify_read_fault(&Error::from_raw_os_error(33)), ReadFault::SkipFile);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exhausted_descriptors_fail_the_listing_and_the_error_names_no_session_or_path() {
+        const BAD: &str = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f";
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&record()).unwrap();
+        fs::write(dir.path().join(format!("{}.json", BAD)), "{}").unwrap();
+        let fault = || std::io::Error::from_raw_os_error(libc::EMFILE);
+        let error = store.list_records_reading(reading_with_fault(BAD, fault)).unwrap_err();
+        assert_eq!(error, format!("Could not read the saved sessions: {}", fault()));
+        assert!(!error.contains(BAD), "the error names a session: {}", error);
+        assert!(!error.contains(ID), "the error names a session: {}", error);
+        assert!(!error.contains(&dir.path().display().to_string()), "the error names a path: {}", error);
+    }
+
+    #[test]
+    fn an_io_error_on_one_record_skips_only_that_record() {
+        const BAD: &str = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f";
+        const OTHER: &str = "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d";
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&record()).unwrap();
+        store.save_record(&SessionRecord { id: OTHER.into(), ..record() }).unwrap();
+        fs::write(dir.path().join(format!("{}.json", BAD)), "{}").unwrap();
+        let mut ids: Vec<String> = store
+            .list_records_reading(reading_with_fault(BAD, || std::io::Error::other("a bad disk block")))
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        ids.sort();
+        let mut expected = vec![ID.to_string(), OTHER.to_string()];
+        expected.sort();
+        assert_eq!(ids, expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_loop_skips_only_that_record() {
+        const LOOP: &str = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f";
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&record()).unwrap();
+        let link = dir.path().join(format!("{}.json", LOOP));
+        std::os::unix::fs::symlink(&link, &link).unwrap();
+        assert_eq!(store.list_records().unwrap().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![ID]);
     }
 }

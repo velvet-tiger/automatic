@@ -301,16 +301,20 @@ pub async fn deliver(
             .map_err(|e| format!("Reading the sessions stopped before it finished: {}", e));
         let why_not = match read {
             Err(e) => Some(e),
-            Ok((workers, sender)) => {
-                let worker = workers.as_ref().ok().and_then(|ws| ws.iter().find(|w| w.id == message.session_id));
-                match (worker, sender) {
-                    (None, _) => Some("the session no longer exists".to_string()),
-                    (_, Err(e)) => Some(e),
-                    (Some(worker), Ok(sender)) => {
-                        why_not_send(control.as_ref(), &sender, worker, workers.as_deref().unwrap_or_default(), message.origin)
+            Ok((workers, sender)) => match workers {
+                // A failed listing is the reason. It says nothing about the session.
+                Err(e) => Some(e),
+                Ok(workers) => {
+                    let worker = workers.iter().find(|w| w.id == message.session_id);
+                    match (worker, sender) {
+                        (None, _) => Some("the session no longer exists".to_string()),
+                        (_, Err(e)) => Some(e),
+                        (Some(worker), Ok(sender)) => {
+                            why_not_send(control.as_ref(), &sender, worker, &workers, message.origin)
+                        }
                     }
                 }
-            }
+            },
         };
         let failed = match why_not {
             Some(reason) => Some(reason),
@@ -3237,6 +3241,9 @@ pub(crate) mod tests {
         pub failing_repositories: Mutex<Vec<String>>,
         /// Projects whose folders are not trusted. Every other folder is.
         pub untrusted: Mutex<Vec<String>>,
+        /// When set, every read of the session list fails with this
+        /// message, as a listing does when one record cannot be read.
+        pub fail_workers: Mutex<Option<String>>,
     }
 
     /// A gate git reads wait at, opened by the test. A read gives up after
@@ -3313,6 +3320,10 @@ pub(crate) mod tests {
             Ok(!self.untrusted.lock().unwrap().iter().any(|p| p == project))
         }
         fn workers(&self) -> Result<Vec<WorkerInfo>, String> {
+            let failing = self.fail_workers.lock().unwrap().clone();
+            if let Some(message) = failing {
+                return Err(message);
+            }
             Ok(self.workers.lock().unwrap().clone())
         }
         fn transcript(&self, session_id: &str) -> Result<Vec<SessionEvent>, String> {
@@ -5252,6 +5263,41 @@ pub(crate) mod tests {
         let err = f.toolbox.approve(ORCH, "checks: w1").await.unwrap_err();
         assert!(err.contains("mid-turn"), "{}", err);
         assert!(f.ledgers.read(ORCH).unwrap().approvals.iter().any(|a| a.key == "checks: w1"), "the user can approve again");
+    }
+
+    #[tokio::test]
+    async fn a_failed_session_listing_is_the_reason_a_message_is_held() {
+        let f = fixture(Preset::Triage);
+        f.control.workers.lock().unwrap().push(my_worker("w1", "p"));
+        let message = || Outcome {
+            messages: vec![crate::orchestrators::engine::Message {
+                session_id: "w1".into(),
+                text: "Rebase on main".into(),
+                orchestrator_id: ORCH.into(),
+                from: "Triage".into(),
+                origin: MessageOrigin::Engine,
+                conflict: None,
+            }],
+            moves: vec![],
+        };
+        let sink: StageSink = Arc::new(|_| {});
+        let on_change = |_: &str| {};
+        let (locks, start_lock) = (PauseLocks::default(), tokio::sync::Mutex::new(()));
+        let control: Arc<dyn SessionControl> = f.control.clone();
+
+        // The listing failed, so the message is held for that reason, not
+        // because the session is gone.
+        let listing = "Could not read the saved sessions: Too many open files (os error 24)";
+        *f.control.fail_workers.lock().unwrap() = Some(listing.into());
+        let failed = deliver(&control, &f.records, &f.ledgers, message(), &sink, &on_change, &locks, &start_lock).await;
+        assert_eq!(failed[0].result, Delivered::Held(listing.to_string()));
+
+        // A listing that works and lacks the session still says it is gone.
+        *f.control.fail_workers.lock().unwrap() = None;
+        f.control.workers.lock().unwrap().clear();
+        let gone = deliver(&control, &f.records, &f.ledgers, message(), &sink, &on_change, &locks, &start_lock).await;
+        assert_eq!(gone[0].result, Delivered::Held("the session no longer exists".to_string()));
+        assert!(f.control.sent.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

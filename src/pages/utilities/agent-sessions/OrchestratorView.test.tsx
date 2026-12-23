@@ -624,6 +624,50 @@ describe("OrchestratorView when many changes arrive at once", () => {
   });
 });
 
+describe("OrchestratorView when the ledger read fails while the work read runs", () => {
+  it("shows the ledger error only once the work read ends, and starts no read meanwhile", async () => {
+    vi.mocked(listen).mockClear();
+    const held: { release?: () => void } = {};
+    const reads = { ledger: 0, work: 0 };
+    mockInvoke({
+      orchestrator_ledger: () => {
+        reads.ledger += 1;
+        return Promise.reject(new Error("denied"));
+      },
+      orchestrator_work: () => {
+        reads.work += 1;
+        // Only the first work read waits. The rest answer at once.
+        if (reads.work > 1) return Promise.resolve(work);
+        return new Promise<WorkRow[]>((resolve) => {
+          held.release = () => resolve(work);
+        });
+      },
+      orchestrator_untrusted_projects: [],
+    });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click(screen.getByRole("tab", { name: /Activity/ }));
+    await waitFor(() => expect(reads.ledger).toBe(1));
+    await act(() => new Promise((done) => setTimeout(done, 0)));
+    // The ledger has failed, but the work read still runs, so nothing shows yet.
+    expect(screen.queryByText(/Could not read the ledger/)).toBeNull();
+
+    const subscriptions = vi.mocked(listen).mock.calls.filter(([name]) => name === ORCHESTRATOR_CHANGED_EVENT);
+    const handler = subscriptions[subscriptions.length - 1][1] as (event: { event: string; id: number; payload: string }) => void;
+    await act(async () => {
+      handler({ event: ORCHESTRATOR_CHANGED_EVENT, id: 1, payload: "o1" });
+      handler({ event: ORCHESTRATOR_CHANGED_EVENT, id: 2, payload: "o1" });
+    });
+    await act(() => new Promise((done) => setTimeout(done, 0)));
+    expect(reads.ledger).toBe(1);
+
+    await act(async () => {
+      held.release?.();
+    });
+    await waitFor(() => expect(screen.getByText(/Could not read the ledger: Error: denied/)).toBeTruthy());
+    await waitFor(() => expect(reads.ledger).toBe(2));
+  });
+});
+
 describe("IdleRun", () => {
   it("shows what waits on the user right above its message box", () => {
     render(<IdleRun paused={false} aboveComposer={<p>Waiting strip</p>} onSend={vi.fn()} />);

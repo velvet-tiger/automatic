@@ -128,14 +128,20 @@ export default function OrchestratorView({
   const refreshLedger = useMemo(
     () =>
       mergedRefresh(async () => {
-        try {
-          const [read, rows] = await Promise.all([loadLedger(id), loadWork(id)]);
-          setLedger(read);
-          setWork(rows);
-          setLedgerError(null);
-        } catch (e: unknown) {
-          setLedgerError(`Could not read the ledger: ${plainText(String(e))}`);
+        // Both reads end before this one does. A read that ended early would
+        // let the queue start the next read while these still run.
+        const [ledgerRead, workRead] = await Promise.allSettled([loadLedger(id), loadWork(id)]);
+        if (ledgerRead.status === "rejected") {
+          setLedgerError(`Could not read the ledger: ${plainText(String(ledgerRead.reason))}`);
+          return;
         }
+        if (workRead.status === "rejected") {
+          setLedgerError(`Could not read the ledger: ${plainText(String(workRead.reason))}`);
+          return;
+        }
+        setLedger(ledgerRead.value);
+        setWork(workRead.value);
+        setLedgerError(null);
       }),
     [id],
   );

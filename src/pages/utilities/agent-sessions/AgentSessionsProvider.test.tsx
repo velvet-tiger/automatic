@@ -261,3 +261,128 @@ describe("AgentSessionsProvider when many list changes arrive at once", () => {
     expect(state!.orchestrators).toBe(lastOrchestrators);
   });
 });
+
+describe("AgentSessionsProvider list errors", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    vi.mocked(listen).mockClear();
+    state = null;
+  });
+
+  afterEach(() => {
+    resetAgentSessionsEnabledForTests();
+    resetOrchestratorsEnabledForTests();
+  });
+
+  /** Delivers a window event to the handler the provider subscribed last. */
+  function fire(name: string, payload: unknown) {
+    const subscriptions = vi.mocked(listen).mock.calls.filter(([event]) => event === name);
+    const handler = subscriptions[subscriptions.length - 1][1] as (event: { event: string; id: number; payload: unknown }) => void;
+    return act(async () => handler({ event: name, id: 1, payload }));
+  }
+  const sessionReads = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "agent_session_list").length;
+
+  it("clears a sessions error when a later sessions read succeeds", async () => {
+    let fail = true;
+    mockInvoke({
+      agent_session_list_agents: [],
+      agent_session_list: () => (fail ? Promise.reject(new Error("Too many open files")) : Promise.resolve([session("s-app", "key-app")])),
+      agent_session_transcript: [],
+      get_project_summaries: [],
+    });
+    render(
+      <AgentSessionsProvider active project="key-app">
+        <Probe />
+      </AgentSessionsProvider>,
+    );
+    await waitFor(() => expect(state!.error).toContain("Could not list the sessions: Error: Too many open files"));
+    fail = false;
+    await fire(SESSIONS_CHANGED_EVENT, null);
+    await waitFor(() => expect(state!.error).toBeNull());
+    expect(state!.sessions.map((s) => s.id)).toEqual(["s-app"]);
+  });
+
+  it("keeps an orchestrator error through a sessions read, and clears it when the orchestrator read succeeds", async () => {
+    let failOrchestrators = true;
+    mockInvoke({
+      read_settings: { agent_sessions_enabled: true, orchestrators_enabled: true },
+      agent_session_list_agents: [],
+      agent_session_list: [session("s-app", "key-app")],
+      agent_session_transcript: [],
+      get_project_summaries: [],
+      orchestrator_list: () => (failOrchestrators ? Promise.reject(new Error("denied")) : Promise.resolve([])),
+    });
+    await act(async () => {
+      await loadAgentSessionsEnabled();
+      await loadOrchestratorsEnabled();
+    });
+    render(
+      <AgentSessionsProvider active project="key-app">
+        <Probe />
+      </AgentSessionsProvider>,
+    );
+    await waitFor(() => expect(state!.error).toContain("Could not list the orchestrators: Error: denied"));
+
+    const before = sessionReads();
+    await fire(SESSIONS_CHANGED_EVENT, null);
+    await waitFor(() => expect(sessionReads()).toBeGreaterThan(before));
+    await act(() => new Promise((done) => setTimeout(done, 0)));
+    expect(state!.error).toContain("Could not list the orchestrators");
+
+    failOrchestrators = false;
+    await fire(ORCHESTRATOR_CHANGED_EVENT, "orch-1");
+    await waitFor(() => expect(state!.error).toBeNull());
+  });
+
+  it("keeps an unrelated error after a sessions read fails and then succeeds", async () => {
+    let failSessions = false;
+    mockInvoke({
+      agent_session_list_agents: [],
+      agent_session_list: () => (failSessions ? Promise.reject(new Error("EMFILE")) : Promise.resolve([])),
+      agent_session_transcript: [],
+      get_project_summaries: () => Promise.reject(new Error("registry damaged")),
+    });
+    render(
+      <AgentSessionsProvider active project="key-app">
+        <Probe />
+      </AgentSessionsProvider>,
+    );
+    await waitFor(() => expect(state!.error).toContain("Could not load projects"));
+
+    failSessions = true;
+    await fire(SESSIONS_CHANGED_EVENT, null);
+    await waitFor(() => expect(state!.error).toContain("Could not list the sessions"));
+
+    failSessions = false;
+    await fire(SESSIONS_CHANGED_EVENT, null);
+    await waitFor(() => expect(state!.error).toContain("Could not load projects"));
+  });
+
+  it("clears the orchestrator error when orchestrators are turned off", async () => {
+    let settings = { agent_sessions_enabled: true, orchestrators_enabled: true };
+    mockInvoke({
+      read_settings: () => settings,
+      agent_session_list_agents: [],
+      agent_session_list: [],
+      agent_session_transcript: [],
+      get_project_summaries: [],
+      orchestrator_list: () => Promise.reject(new Error("denied")),
+    });
+    await act(async () => {
+      await loadAgentSessionsEnabled();
+      await loadOrchestratorsEnabled();
+    });
+    render(
+      <AgentSessionsProvider active project="key-app">
+        <Probe />
+      </AgentSessionsProvider>,
+    );
+    await waitFor(() => expect(state!.error).toContain("Could not list the orchestrators"));
+
+    settings = { agent_sessions_enabled: true, orchestrators_enabled: false };
+    await act(async () => {
+      await loadOrchestratorsEnabled();
+    });
+    await waitFor(() => expect(state!.error).toBeNull());
+  });
+});

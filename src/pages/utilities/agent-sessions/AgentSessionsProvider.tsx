@@ -63,7 +63,10 @@ export interface AgentSessionsState {
   sessions: SessionSummary[];
   /** The open session's feed, or null while the new-session form shows. */
   feed: SessionFeed | null;
-  /** A failure to load the page's data. */
+  /**
+   * A failure to load the page's data. A failed session or orchestrator
+   * list shows first, and clears when that list's next read succeeds.
+   */
   error: string | null;
   /** A failure in the open session. */
   sessionError: string | null;
@@ -180,7 +183,11 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [feed, setFeed] = useState<SessionFeed | null>(null);
+  // Unrelated failures, such as projects or the agent CLIs.
   const [error, setError] = useState<string | null>(null);
+  // Each list's own failure. A successful read clears only its own.
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [orchestratorsError, setOrchestratorsError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -219,8 +226,9 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
           if (!orchestratorsOnRef.current) return;
           setOrchestrators(list);
           setOrchestratorsLoaded(true);
+          setOrchestratorsError(null);
         } catch (e: unknown) {
-          if (orchestratorsOnRef.current) setError(`Could not list the orchestrators: ${String(e)}`);
+          if (orchestratorsOnRef.current) setOrchestratorsError(`Could not list the orchestrators: ${String(e)}`);
         }
       }),
     [],
@@ -233,8 +241,9 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       mergedRefresh(async () => {
         try {
           setSessions(await listSessions());
+          setSessionsError(null);
         } catch (e: unknown) {
-          setError(`Could not list the sessions: ${String(e)}`);
+          setSessionsError(`Could not list the sessions: ${String(e)}`);
         }
       }),
     [],
@@ -452,6 +461,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     if (orchestratorId !== null || creatingOrchestrator || runOpen) showNew();
     setOrchestrators([]);
     setOrchestratorsLoaded(false);
+    setOrchestratorsError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orchestratorsOn]);
 
@@ -645,7 +655,8 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     projects,
     sessions,
     feed,
-    error,
+    // A list's own failure shows before an unrelated one. See `error`.
+    error: sessionsError ?? orchestratorsError ?? error,
     sessionError,
     setSessionError,
     holdSessionError,
