@@ -541,6 +541,9 @@ export default function SessionPanel({
     },
     [follow],
   );
+  // Offered only between turns, as the bar's own requests are. A session that
+  // is paused or in a turn shows its place in the queue without it.
+  const fixQueue = nextStepWanted ? (message: string) => sendRequest.current(message) : null;
   const runNextStep = (action: NextStepAction) => {
     switch (action.kind) {
       case "send":
@@ -724,13 +727,14 @@ export default function SessionPanel({
                     actions={nextActions}
                     sessionFolder={session.folder}
                     mergeQueue={mergeQueue}
+                    onFixQueue={fixQueue}
                     onRun={runNextStep}
                     onOpenSidebar={openSidebar}
                     onClose={() => setNextStepHidden(true)}
                   />
                 </div>
               )}
-              {!(nextStep && nextActions) && mergeQueue.place !== null && <MergeQueueCard queue={mergeQueue} />}
+              {!(nextStep && nextActions) && mergeQueue.place !== null && <MergeQueueCard queue={mergeQueue} onFix={fixQueue} />}
               {error && (
                 <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
                   <AlertCircle size={14} className="mt-0.5 shrink-0" />

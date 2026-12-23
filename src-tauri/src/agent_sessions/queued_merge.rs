@@ -83,6 +83,15 @@ impl MergeWait {
             Self::AgentWorking => WaitScope::Session,
         }
     }
+
+    /// Whether it can last until somebody acts, so the user is offered the
+    /// session's agent to clear it. False for one that passes by itself.
+    pub fn agent_can_fix(&self) -> bool {
+        match self {
+            Self::Locked(_) | Self::OperationInProgress | Self::Uncommitted { .. } | Self::OtherBranch { .. } => true,
+            Self::GitBusy | Self::IntoMoved { .. } | Self::AgentWorking => false,
+        }
+    }
 }
 
 impl std::fmt::Display for MergeWait {

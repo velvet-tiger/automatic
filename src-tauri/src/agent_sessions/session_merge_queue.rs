@@ -41,6 +41,11 @@ pub struct QueueItem {
     /// place in the queue holds it up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
+    /// Whether the session's agent could clear what `waiting` names. See
+    /// [`MergeWait::agent_can_fix`]. A queue saved before this existed has
+    /// none, and the next pass sets it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_can_fix: bool,
     /// Archive the session once all of its branch is merged. A queue saved
     /// before this existed has none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -316,11 +321,13 @@ impl SessionMergeQueue {
     /// Set why each of `project`'s items waits, from `reasons` by session
     /// id. An item with none there waits for nothing but its turn. Returns
     /// whether anything changed.
-    pub fn set_waiting(&self, project: &str, reasons: &HashMap<String, String>) -> Result<bool, String> {
+    pub fn set_waiting(&self, project: &str, reasons: &HashMap<String, MergeWait>) -> Result<bool, String> {
         let _guard = self.lock();
         self.change(project, |items| {
             for item in items {
-                item.waiting = reasons.get(&item.session_id).cloned();
+                let reason = reasons.get(&item.session_id);
+                item.waiting = reason.map(MergeWait::to_string);
+                item.agent_can_fix = reason.is_some_and(MergeWait::agent_can_fix);
             }
         })
     }
@@ -400,9 +407,9 @@ pub async fn drain_pass<W: QueueWork>(queue: &Arc<SessionMergeQueue>, project: &
     }
     send_conflicts(queue, project, work).await?;
     drop_gone(queue, project, work).await?;
-    let mut waiting: HashMap<String, String> = HashMap::new();
+    let mut waiting: HashMap<String, MergeWait> = HashMap::new();
     let mut blocked_targets: HashSet<String> = HashSet::new();
-    let next = |waiting: &HashMap<String, String>, blocked: &HashSet<String>| {
+    let next = |waiting: &HashMap<String, MergeWait>, blocked: &HashSet<String>| {
         let items = queue.items(project)?;
         Ok::<_, String>(items.into_iter().find(|i| !waiting.contains_key(&i.session_id) && !blocked.contains(&i.work.into)))
     };
@@ -418,7 +425,7 @@ pub async fn drain_pass<W: QueueWork>(queue: &Arc<SessionMergeQueue>, project: &
                 continue;
             }
             Standing::MidTurn => {
-                waiting.insert(item.session_id, MergeWait::AgentWorking.to_string());
+                waiting.insert(item.session_id, MergeWait::AgentWorking);
                 continue;
             }
         }
@@ -427,8 +434,9 @@ pub async fn drain_pass<W: QueueWork>(queue: &Arc<SessionMergeQueue>, project: &
             if queue.release(project) {
                 work.changed();
             }
-            waiting.insert(item.session_id, reason.to_string());
-            match reason.scope() {
+            let scope = reason.scope();
+            waiting.insert(item.session_id, reason);
+            match scope {
                 WaitScope::Session => {}
                 WaitScope::SameTarget => {
                     blocked_targets.insert(item.work.into);

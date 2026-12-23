@@ -16,7 +16,7 @@ import {
   type NextStepSummary,
   type NextStepTone,
 } from "./nextStep";
-import { placeText } from "./mergeQueue";
+import { fixRequest, placeText } from "./mergeQueue";
 import type { SessionMergeQueue } from "./useMergeQueue";
 import { keepNextStep, keptNextStep, startNextStepRead } from "./nextStepCache";
 import { GitChip } from "./NoticeLine";
@@ -195,17 +195,25 @@ function SummaryText({ summary, onOpenChanges }: { summary: NextStepSummary; onO
 
 /**
  * The session's place in the project's merge queue: its position, why it
- * waits, and a button to take it out. An error reading or changing the
+ * waits, and a button to take it out. When the agent could clear what it
+ * waits for, "Fix with agent" asks it to, through `onFix`. `onFix` is null
+ * while the agent cannot start a turn. An error reading or changing the
  * queue shows here too. Nothing shows for a session that is not queued.
  */
-function MergeQueueRow({ queue }: { queue: SessionMergeQueue }) {
+function MergeQueueRow({ queue, onFix }: { queue: SessionMergeQueue; onFix: ((message: string) => void) | null }) {
   const { place, error } = queue;
+  const fix = place === null ? null : fixRequest(place);
   return (
     <>
       {place !== null && (
         <div role="status" className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 pl-[21px]">
           <span className="text-text-base">{placeText(place)}</span>
           {place.waiting !== null && !place.merging && <span className="min-w-0 break-words text-[11px]">{place.waiting}</span>}
+          {fix !== null && onFix !== null && (
+            <button type="button" onClick={() => onFix(fix)} title={`Sends: ${fix}`} className={ACTION_BUTTON_CLASS}>
+              Fix with agent
+            </button>
+          )}
           <button
             type="button"
             onClick={queue.remove}
@@ -232,13 +240,13 @@ function MergeQueueRow({ queue }: { queue: SessionMergeQueue }) {
  * not show, such as when the session is stopped, paused or in a turn. The
  * queue goes on in the background then, so its place and Remove still show.
  */
-export function MergeQueueCard({ queue }: { queue: SessionMergeQueue }) {
+export function MergeQueueCard({ queue, onFix }: { queue: SessionMergeQueue; onFix: ((message: string) => void) | null }) {
   return (
     <section
       aria-label="Merge queue"
       className="rounded-md border border-border-strong/40 border-l-[3px] border-l-brand bg-bg-input px-3 pb-2 text-[12px] text-text-muted"
     >
-      <MergeQueueRow queue={queue} />
+      <MergeQueueRow queue={queue} onFix={onFix} />
     </section>
   );
 }
@@ -285,13 +293,15 @@ function SummaryDetail({ summary, folder }: { summary: NextStepSummary; folder: 
  * work is done. A quiet state has no close button.
  * The file count opens the Changes panel: pinned in the sidebar when the
  * session has a rail, else the sidebar, which then shows Changes itself.
- * `mergeQueue` is the session's place in the project's merge queue.
+ * `mergeQueue` is the session's place in the project's merge queue, and
+ * `onFixQueue` sends the agent the request to clear what blocks it.
  */
 export default function NextStepBar({
   step,
   actions,
   sessionFolder,
   mergeQueue,
+  onFixQueue,
   onRun,
   onOpenSidebar,
   onClose,
@@ -300,6 +310,8 @@ export default function NextStepBar({
   actions: NextStepActions;
   sessionFolder: string;
   mergeQueue: SessionMergeQueue;
+  /** Null while the agent cannot start a turn. */
+  onFixQueue: ((message: string) => void) | null;
   onRun: (action: NextStepAction) => void;
   /** Opens the session sidebar. */
   onOpenSidebar: () => void;
@@ -356,7 +368,7 @@ export default function NextStepBar({
           </button>
         )}
       </div>
-      <MergeQueueRow queue={mergeQueue} />
+      <MergeQueueRow queue={mergeQueue} onFix={onFixQueue} />
       {actions.actions.length > 0 && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-[21px]">
           {actions.actions.map((action) => (
