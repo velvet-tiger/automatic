@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Waiting on you: redesign mockup</title>
+<!--
+  Static design mockup for the orchestrator's Waiting on you panel (2026-12-24).
+  Today every item shares one 224px scroll box, and the answer buttons come
+  after the details, so a long question hides its own answers.
+  Decisions it shows:
+  - One question at a time, with a stepper and a list of all of them.
+  - The panel grows with its content, up to about 80% of the pane.
+  - Only the background text scrolls. The question and answers stay in view.
+    In a short window the background and answers scroll together.
+  - Each answer is a full-width row that carries its own explanation. That
+    needs an optional description per option in orch_escalate. "No
+    explanations" shows items that have only labels.
+  - It minimises to one line, so the user can read the chat.
+  The first question is from a real run. The others are sample text.
+  Not loaded by the app. Open it in a browser.
+-->
+<style>
+  :root { --brand:#6366f1; --link:#a5b4fc; --base:#232328; --side:#18181b; --input:#2e2e34; --text:#fafafa;
+    --muted:#d4d4d8; --subtle:#a1a1aa; --line:#3f3f46; --warn:#f59e0b; --warn-text:#f7b84f; }
+  * { box-sizing:border-box; }
+  body { margin:0; height:100vh; display:flex; flex-direction:column; background:#0c0c0e; color:var(--text);
+    font:13px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif; }
+  button { font:inherit; color:inherit; background:none; border:0; cursor:pointer; padding:0; text-align:left; }
+  button:focus-visible { outline:2px solid var(--brand); outline-offset:2px; }
+  .demo { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:10px 16px; color:var(--subtle); font-size:12px; }
+  .demo button { padding:4px 10px; border-radius:6px; border:1px solid var(--line); }
+  .demo button.on { background:var(--input); color:var(--text); border-color:var(--subtle); }
+  .pane { flex:1; min-height:0; width:calc(100% - 32px); max-width:900px; margin:0 auto 16px; display:flex; flex-direction:column;
+    background:var(--base); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  .tabs { flex-shrink:0; display:flex; gap:18px; padding:10px 24px 0; border-bottom:1px solid var(--line); color:var(--subtle); }
+  .tabs span { padding-bottom:8px; } .tabs .on { color:var(--text); border-bottom:2px solid var(--brand); }
+  .chat { flex:1; min-height:0; overflow-y:auto; padding:16px 44px; }
+  .chat p, .chat ul { margin:0 0 10px; } .chat ul { padding-left:18px; } .chat li { margin-bottom:6px; }
+  .dock { flex-shrink:0; max-height:82%; display:flex; flex-direction:column; padding:0 24px 14px; }
+
+  .panel { min-height:0; display:flex; flex-direction:column; margin-bottom:8px; border:1px solid rgba(245,158,11,.45);
+    border-radius:10px; background:#292823; overflow:hidden; }
+  .head { flex-shrink:0; display:flex; align-items:center; gap:8px; padding:9px 10px 9px 16px; border-bottom:1px solid rgba(245,158,11,.18); }
+  .head strong { color:var(--warn-text); font-weight:600; } .grow { flex:1; min-width:0; }
+  .ib { min-width:28px; height:28px; padding:0 8px; border-radius:6px; color:var(--muted); text-align:center; }
+  .ib:hover, .row:hover { background:rgba(255,255,255,.06); } .ib:disabled { opacity:.35; cursor:default; }
+  .q { flex-shrink:0; padding:14px 16px 8px; }
+  .q h2 { margin:0; font-size:16px; line-height:1.4; font-weight:600; text-wrap:pretty; }
+  .meta { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:4px; color:var(--subtle); font-size:12px; }
+  .link { color:var(--link); } .link:hover { text-decoration:underline; }
+  .body { min-height:0; display:flex; flex-direction:column; }
+  .bg { min-height:0; overflow-y:auto; padding:2px 16px 10px; color:var(--muted); font-size:13px; line-height:1.6; }
+  .bg p { margin:0 0 6px; max-width:72ch; } .bg ul { margin:0; padding-left:18px; max-width:72ch; } .bg li { margin-bottom:4px; }
+  .ans { flex-shrink:0; padding:10px 16px 14px; border-top:1px solid rgba(255,255,255,.07); display:grid; gap:6px; }
+  .opt { display:flex; gap:12px; align-items:center; width:100%; padding:9px 12px; border-radius:8px; border:1px solid var(--line); background:var(--input); }
+  .opt:hover:not(:disabled) { border-color:var(--subtle); background:#36363d; }
+  .opt:disabled { cursor:default; opacity:.5; } .opt.picked { opacity:1; border-color:var(--brand); background:rgba(99,102,241,.16); }
+  .opt b { font-weight:600; } .opt small { display:block; font-size:12px; color:var(--muted); }
+  .hint { color:var(--subtle); font-size:12px; margin:2px 0 0; }
+  .primary { justify-self:start; padding:7px 14px; border-radius:7px; background:#4f46e5; color:#fff; font-weight:600; }
+  .list { overflow-y:auto; padding:6px; }
+  .row { display:flex; gap:12px; width:100%; padding:10px; border-radius:7px; align-items:baseline; }
+  .row small { display:block; color:var(--subtle); font-size:12px; }
+  .mini { flex-shrink:0; display:flex; align-items:center; gap:10px; width:100%; margin-bottom:8px; padding:9px 14px; border:1px solid rgba(245,158,11,.45); border-radius:10px; background:#292823; }
+  .mini .t { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .mini strong { color:var(--warn-text); white-space:nowrap; }
+  .composer { flex-shrink:0; padding:11px 14px; border:1px solid var(--line); border-radius:10px; background:var(--input); color:var(--subtle); }
+  .old { flex-shrink:0; max-height:250px; overflow-y:auto; margin-bottom:8px; padding:8px 12px; border:1px solid rgba(245,158,11,.45); border-radius:6px; background:#292823; font-size:12px; color:var(--muted); white-space:pre-wrap; }
+  /* Short window: background and answers share one scroll, so no answer is cut off. */
+  @media (max-height:760px) { .body { display:block; overflow-y:auto; } .bg { overflow:visible; } }
+  @media (max-width:600px) { .chat { padding:16px; } .dock { padding:0 10px 10px; } .pane { width:calc(100% - 16px); } }
+</style>
+</head>
+<body>
+<nav class="demo" aria-label="Mockup states">
+  Show:
+  <button data-s="open">Question</button><button data-s="plain">No explanations</button><button data-s="list">All questions</button>
+  <button data-s="mini">Minimised</button><button data-s="approve">Approval</button><button data-s="paused">Paused</button><button data-s="old">Today</button>
+</nav>
+<main class="pane">
+  <div class="tabs"><span class="on">Conversation</span><span>Work</span><span>Notes</span><span>Activity</span></div>
+  <div class="chat">
+    <p><b>Other work in progress</b></p>
+    <ul><li><b>AURA-2948:</b> the independent review is still running. I'll merge it to dev if it's approved.</li>
+    <li><b>AURA-2964:</b> the worker has just started.</li>
+    <li><b>AURA-2951:</b> this is waiting on your four answers in the Waiting on you list.</li></ul>
+    <p>I didn't start any new tickets. Three sessions are already working. The High tickets still in Selected are:</p>
+    <ul><li><b>AURA-2924:</b> it may change the same access rules as AURA-2951, so I'll compare it with that branch before starting.</li>
+    <li><b>AURA-2965:</b> no worker has started on this yet.</li>
+    <li><b>AURA-2966:</b> this waits for both AURA-2886 and AURA-2948 to merge.</li></ul>
+  </div>
+  <div class="dock"><div id="slot" style="display:contents"></div><div class="composer">Message the orchestrator, or answer in your own words</div></div>
+</main>
+<script>
+const items = [
+  { q:"What must happen before an account invited by a clinic can see the patient's items from other clinics?", s:"AURA-2951",
+    bg:`<p>You chose "Any clinic, limited until verified". Today's "verified" status is not safe for lifting that limit:</p>
+      <ul><li>The inviting clinic can mark the patient as verified itself.</li>
+      <li>A Veriff pass (the online ID check) shows that someone has valid ID, but Aura does not compare the name and birthday with the patient's. Clinic staff could pass with their own ID.</li></ul>`,
+    o:[["Veriff match or Aura staff (recommended)","The ID's name and birthday must match the patient's, or Aura staff confirm by hand. Patients whose names differ from their ID will need staff help."],
+       ["Any Veriff pass or Aura staff","Simpler, but someone at the clinic could pass with their own ID."],
+       ["Aura staff only","The strictest, with manual work for every patient."]] },
+  { q:"Should patients who are already verified keep their access?", s:"AURA-2951", bg:"<p>Sample text. The new rule can apply to everyone, or only to accounts invited from now on.</p>",
+    o:[["Keep their access","No one loses access. Older accounts stay on the weaker check."],["Check them again","Every account meets the new rule. Some patients are limited until they pass."]] },
+  { q:"Who should be told when a patient's limit is lifted?", s:"AURA-2951", bg:"<p>Sample text. No message is sent today.</p>",
+    o:[["The patient only","The inviting clinic is not told."],["The patient and the clinic","Both get an email."]] },
+  { q:"Can AURA-2886 merge into dev?", s:"AURA-2886", bg:"<p>Sample text. The review approved it and all tests pass.</p>", act:"Approve merge" }
+];
+let i = 0, state = "open", busy = false; const sent = {};
+const slot = document.getElementById("slot"), left = () => items.filter((_, n) => !(n in sent)).length;
+const draw = html => slot.replaceChildren(document.createRange().createContextualFragment(html));
+function go(s) { state = s; if (s === "approve") i = 3; else if (["open","plain","paused","old"].includes(s)) i = 0; render(); }
+function show(n) { i = n; if (state !== "plain" && state !== "paused") state = "open"; render(); }
+function pick(n) { if (busy) return; busy = true; sent[i] = n; render();
+  setTimeout(() => { busy = false; const next = items.findIndex((_, k) => !(k in sent)); if (next >= 0) show(next); else render(); }, 900); }
+function render() {
+  document.querySelectorAll("[data-s]").forEach(b => b.classList.toggle("on", b.dataset.s === state));
+  const it = items[i], n = left();
+  if (state === "old") { draw(`<div class="old" tabindex="0"><b style="color:var(--warn-text)">WAITING ON YOU</b>\n\n${it.q}\n\n▼ Details\n${it.bg.replace(/<li>/g,"- ").replace(/<[^>]+>/g,"").replace(/\n\s+/g,"\n")}\n\nOptions:\n${it.o.map(o => "- " + o.join(": ")).join("\n")}\n\n[ ${it.o.map(o => o[0]).join(" ]  [ ")} ]</div>`); return; }
+  if (!n && !busy) { draw(""); return; }
+  if (state === "mini") { draw(`<button class="mini" onclick="show(i)"><strong>${n} waiting on you</strong><span class="t">${it.q}</span><span class="link">Answer</span></button>`); return; }
+  const list = state === "list", off = state === "paused";
+  const head = `<div class="head"><strong>Waiting on you</strong><span class="grow"></span>` + (list ? "" :
+    `<button class="ib" aria-label="Previous question" ${i ? "" : "disabled"} onclick="show(i-1)">‹</button><button class="ib" title="Show all questions" onclick="go('list')">${i+1} of ${items.length}</button><button class="ib" aria-label="Next question" ${i < items.length-1 ? "" : "disabled"} onclick="show(i+1)">›</button>`) +
+    `<button class="ib" onclick="go('mini')">Minimise</button></div>`;
+  if (list) { draw(`<section class="panel">${head}<div class="list">${items.map((x, k) => `<button class="row" onclick="show(${k})"><span class="grow">${x.q}<small>${x.s}${k in sent ? " · Answer sent" : ""}</small></span><span class="link">${k in sent ? "" : x.act ? "Review" : "Answer"}</span></button>`).join("")}</div></section>`); return; }
+  const done = i in sent;
+  const answers = it.act ? (done ? `<p class="hint">Approved</p>` : `<button class="primary" ${off ? "disabled" : ""} onclick="pick(0)">${it.act}</button>`) :
+    it.o.map((o, k) => `<button class="opt ${sent[i] === k ? "picked" : ""}" ${done || off ? "disabled" : ""} onclick="pick(${k})"><span class="grow"><b>${o[0]}</b>${state === "plain" ? "" : `<small>${o[1]}</small>`}</span>${sent[i] === k ? "<span>Sent</span>" : ""}</button>`).join("");
+  const bg = state === "plain" ? it.bg + `<p style="margin-top:8px">Options:</p><ul>${it.o.map(o => `<li>${o.join(": ")}</li>`).join("")}</ul>` : it.bg;
+  draw(`<section class="panel" aria-label="Waiting on you">${head}<div class="q"><h2>${it.q}</h2><div class="meta"><span>${it.s}</span><button class="link">Open session</button><button class="link">Dismiss</button></div></div><div class="body" tabindex="0"><div class="bg">${bg}</div><div class="ans">${answers}${off ? `<p class="hint">Resume the orchestrator to answer.</p>` : ""}</div></div></section>`);
+}
+document.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { for (const k in sent) delete sent[k]; go(b.dataset.s); });
+render();
+</script>
+</body>
+</html>

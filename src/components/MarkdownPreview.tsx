@@ -75,6 +75,30 @@ export function MarkdownPreview({
 }
 
 /**
+ * Render `content`, which someone else may have written, as markdown that
+ * keeps every line break. Text whose markup is too deep or too large to
+ * render shows as plain text, so it cannot freeze or take down the window.
+ * HTML in it shows as text, so nothing in it is hidden.
+ */
+export function LimitedMarkdown({ content, className }: { content: string; className?: string }) {
+  return (
+    <div className={className ?? "px-6 py-5"}>
+      <RenderLimit key={content} source={content}>
+        <Markdown
+          remarkPlugins={LIMITED_REMARK_PLUGINS}
+          rehypePlugins={LIMITED_REHYPE_PLUGINS}
+          remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
+          urlTransform={transformUrl}
+          components={COMPONENTS}
+        >
+          {content}
+        </Markdown>
+      </RenderLimit>
+    </div>
+  );
+}
+
+/**
  * Render text written for GitHub, such as a pull request description, the way
  * GitHub shows it. Comments are hidden, safe HTML is rendered, single line
  * breaks are kept, and file paths stay whole as code. The text comes from
@@ -146,6 +170,9 @@ export const MULTILINE_RUN_REFUSAL =
 const InsideLinkContext = createContext(false);
 
 const REMARK_PLUGINS = [remarkGfm];
+
+const LIMITED_REMARK_PLUGINS = [remarkGfm, remarkTableLimit, remarkBreaks];
+const LIMITED_REHYPE_PLUGINS = [rehypeSizeLimit, rehypeNestingLimit];
 
 const GITHUB_REMARK_PLUGINS = [remarkGfm, remarkTableLimit, remarkBreaks];
 

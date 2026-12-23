@@ -171,6 +171,8 @@ export interface Approval {
   action?: { kind: "runChecks"; sessionId: string } | null;
   /** The choices the user picks from, when the question has a fixed set. Missing for open questions. */
   options?: string[];
+  /** What picking an option means, by option. An option with no explanation has no entry. */
+  optionNotes?: Record<string, string>;
 }
 
 export interface Decision {
