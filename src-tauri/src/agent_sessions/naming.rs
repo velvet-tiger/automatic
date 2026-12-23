@@ -394,7 +394,7 @@ mod tests {
     fn a_pause_does_not_name_a_session_or_use_up_its_name() {
         use crate::agent_sessions::events::PromptOrigin;
         let own = |origin| SessionEvent::UserPrompt { text: "Pause".into(), attachments: vec![], origin: Some(origin) };
-        let events = vec![own(PromptOrigin::Pause), own(PromptOrigin::Automatic), message("fix it")];
+        let events = vec![own(PromptOrigin::Pause), own(PromptOrigin::Automatic), own(PromptOrigin::MergeQueue), message("fix it")];
         assert_eq!(asked(&record(), events), vec!["fix it"]);
     }
 

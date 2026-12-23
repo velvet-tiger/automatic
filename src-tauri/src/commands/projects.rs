@@ -3183,7 +3183,7 @@ pub(crate) mod propagation_tests {
                 rules_folder_default: true,
                 ..core::read_settings().expect("settings")
             };
-            crate::commands::write_settings(settings).expect("write settings");
+            crate::commands::save_page_settings(&settings).expect("write settings");
 
             assert!(rule_file(&dir_a).exists(), "a project on the default is re-synced");
             assert!(!rule_file(&dir_b).exists(), "a project with its own setting is not");
@@ -3192,7 +3192,7 @@ pub(crate) mod propagation_tests {
                 rules_folder_default: false,
                 ..core::read_settings().expect("settings")
             };
-            crate::commands::write_settings(settings).expect("write settings");
+            crate::commands::save_page_settings(&settings).expect("write settings");
             assert!(!rule_file(&dir_a).exists(), "turning the default off re-syncs too");
         });
     }

@@ -629,6 +629,7 @@ export type PromptOrigin =
   | { kind: "engine"; message?: EngineMessage }
   | { kind: "orchestrator"; name: string }
   | { kind: "automatic" }
+  | { kind: "mergeQueue" }
   | { kind: "pause" }
   | { kind: "session"; sessionId: string; title?: string | null };
 
@@ -867,6 +868,8 @@ export type SessionEvent =
       branch?: string;
       into?: string;
       conflicts?: number;
+      /** For conflicts: the merge left nothing in progress, as the merge queue's do. */
+      nothingMerged?: boolean;
       error?: string;
     }
   /** Archiving removed or kept the session's worktree, and deleted or kept
@@ -4066,6 +4069,9 @@ export function gitStoppedText(event: Extract<SessionEvent, { type: "gitStopped"
     case "conflicts": {
       const count = event.conflicts ?? 0;
       const files = count === 1 ? "1 file" : `${count} files`;
+      if (event.nothingMerged === true) {
+        return `${subject} did not happen, because ${files} would conflict. Nothing was merged. Bring ${into ?? "the main branch"} into the session's branch, resolve the conflicts and commit, then add this session to the merge queue again.`;
+      }
       return `${subject} stopped on ${files} with conflicts. Nothing is committed yet. Resolve them in the Changes tab, then continue.`;
     }
     case "nothingToDo":
@@ -4232,6 +4238,7 @@ function promptEntry(event: Extract<SessionEvent, { type: "userPrompt" }>): Tran
       return { kind: "orchestrator", text: event.text, name: event.origin.name };
     // Shown as a card from Automatic, never as the user's own message.
     case "automatic":
+    case "mergeQueue":
     case "pause":
       return { kind: "orchestrator", text: event.text, name: "Automatic" };
     // The user approved it, but another session's agent wrote it.

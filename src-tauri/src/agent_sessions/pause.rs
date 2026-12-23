@@ -19,7 +19,8 @@ pub const CONTINUE_TEXT: &str = "The pause is over. Carry on from where you stop
      Check the result of any background task or subagent that ended during the pause. \
      Do not repeat work that is already done.";
 
-/// Why a paused session takes no message from an orchestrator or its engine.
+/// Why a paused session takes no message from an orchestrator, its engine or
+/// the merge queue.
 pub const PAUSED_TEXT: &str = "The user paused this session. It takes no messages until the user restarts it.";
 
 /// What a session does with a message that arrives while it is paused.
@@ -37,7 +38,7 @@ pub enum WhilePaused {
 pub fn while_paused(origin: Option<&PromptOrigin>) -> WhilePaused {
     match origin {
         Some(PromptOrigin::Pause) => WhilePaused::AlreadyPaused,
-        Some(PromptOrigin::Orchestrator { .. } | PromptOrigin::Engine { .. }) => WhilePaused::Refuse,
+        Some(PromptOrigin::Orchestrator { .. } | PromptOrigin::Engine { .. } | PromptOrigin::MergeQueue) => WhilePaused::Refuse,
         None | Some(PromptOrigin::Automatic | PromptOrigin::Session { .. }) => WhilePaused::Send,
     }
 }

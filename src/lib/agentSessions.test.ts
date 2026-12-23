@@ -141,6 +141,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       { type: "userPrompt", text: "old", origin: { kind: "engine" } },
       { type: "userPrompt", text: "Fix the build", origin: { kind: "orchestrator", name: "Dispatcher" } },
       { type: "userPrompt", text: "You were held and resumed.", origin: { kind: "automatic" } },
+      { type: "userPrompt", text: "Your branch conflicts.", origin: { kind: "mergeQueue" } },
       { type: "userPrompt", text: "Status?" },
     ]);
     expect(view.entries).toEqual([
@@ -148,6 +149,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       { kind: "engine", text: "old", message: null },
       { kind: "orchestrator", text: "Fix the build", name: "Dispatcher" },
       { kind: "orchestrator", text: "You were held and resumed.", name: "Automatic" },
+      { kind: "orchestrator", text: "Your branch conflicts.", name: "Automatic" },
       { kind: "user", text: "Status?", attachments: [] },
     ]);
     expect(hasConversation(replay([{ type: "userPrompt", text: "go", origin: { kind: "engine" } }]))).toBe(true);
@@ -492,6 +494,20 @@ describe("applyEvent", () => {
       },
       { kind: "notice", topic: "gitStopped", action: "commit", text: "The commit failed: nothing to commit." },
       { kind: "notice", topic: "gitStopped", action: "merge", text: "The merge of this session's branch into the main branch failed." },
+    ]);
+  });
+
+  it("says a merge queue conflict merged nothing", () => {
+    const view = replay([
+      { type: "gitStopped", action: "merge", reason: "conflicts", branch: "session/x", into: "main", conflicts: 2, nothingMerged: true },
+    ]);
+    expect(view.entries).toEqual([
+      {
+        kind: "notice",
+        topic: "gitStopped",
+        action: "merge",
+        text: "The merge of session/x into main did not happen, because 2 files would conflict. Nothing was merged. Bring main into the session's branch, resolve the conflicts and commit, then add this session to the merge queue again.",
+      },
     ]);
   });
 

@@ -89,8 +89,10 @@ import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
 import { useFollowLatest } from "./useFollowLatest";
-import NextStepBar, { useNextStep } from "./NextStepBar";
+import NextStepBar, { MergeQueueCard, useNextStep } from "./NextStepBar";
 import { commitRequest, directGitApplies, mergeRequest, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
+import { offersMergeQueue, whileQueued, withMergeQueue } from "./mergeQueue";
+import { useMergeQueue } from "./useMergeQueue";
 import { renderPastSessionCodeBlock, renderSessionCodeBlock } from "./git/GitTaskCard";
 import { keepFirstGitTask, liveGitCardReply, withNote } from "./git/sessionGitLogic";
 import { SessionGitProvider } from "./git/SessionGit";
@@ -153,6 +155,7 @@ export default function SessionPanel({
   onRunCommand,
   onOpenGitArea,
   onOpenInNewSession,
+  openSessions = 1,
 }: {
   session: SessionSummary;
   /** Every agent CLI and whether it can start, for the agent picker. */
@@ -213,6 +216,10 @@ export default function SessionPanel({
   /** Open the new-session form with `text` as its message. Undefined hides
    * the item, as for a project that cannot take a new session. */
   onOpenInNewSession?: (text: string) => void;
+  /** How many sessions of the project are open, this one included. More
+   * than one offers the project's merge queue. 0 for an orchestrator run,
+   * which has no place in it. */
+  openSessions?: number;
 }) {
   const ui2 = useUi2();
   const [input, setInput] = useState("");
@@ -460,7 +467,20 @@ export default function SessionPanel({
   const nextStep = useNextStep(session.id, nextStepWanted, gitVersion);
   const stepActions = nextStep && nextStepWanted && !nextStepHidden ? nextStepActions(nextStep) : null;
   const stepInGitFolder = nextStep !== null && directGitApplies(nextStep, Boolean(session.worktreeBranch));
-  const nextActions = stepActions && stepInGitFolder && directGit ? withDirectGit(stepActions) : stepActions;
+  // Read whatever the session does and whatever the session count or the Git
+  // plugin say now: the queue merges in the background, so a session queued
+  // before must show its place and be able to leave.
+  const mergeQueue = useMergeQueue(session.project, session.id, hasRail && openSessions > 0, gitChanged);
+  const directActions = stepActions && stepInGitFolder && directGit ? withDirectGit(stepActions) : stepActions;
+  const offerQueue = nextStep !== null && offersMergeQueue(nextStep.state, stepInGitFolder && directGit, openSessions);
+  const nextActions =
+    directActions === null
+      ? null
+      : mergeQueue.place !== null
+        ? whileQueued(directActions)
+        : mergeQueue.known && offerQueue
+          ? withMergeQueue(directActions)
+          : directActions;
   // The files from before the session, kept from the last read for the
   // rail's commit box, which shows between turns too.
   const [beforeSession, setBeforeSession] = useState<readonly string[] | null>(null);
@@ -526,6 +546,9 @@ export default function SessionPanel({
         return;
       case "archive":
         onArchive();
+        return;
+      case "mergeQueue":
+        if (!mergeQueue.busy) mergeQueue.add();
         return;
       case "commitBox":
       case "mergePreview":
@@ -696,12 +719,14 @@ export default function SessionPanel({
                     step={nextStep}
                     actions={nextActions}
                     sessionFolder={session.folder}
+                    mergeQueue={mergeQueue}
                     onRun={runNextStep}
                     onOpenSidebar={openSidebar}
                     onClose={() => setNextStepHidden(true)}
                   />
                 </div>
               )}
+              {!(nextStep && nextActions) && mergeQueue.place !== null && <MergeQueueCard queue={mergeQueue} />}
               {error && (
                 <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
                   <AlertCircle size={14} className="mt-0.5 shrink-0" />

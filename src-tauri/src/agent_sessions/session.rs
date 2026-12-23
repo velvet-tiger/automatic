@@ -187,7 +187,7 @@ enum Unsettled {
 }
 
 /// Answer a message a paused session does not send: a second pause counts
-/// as sent, and one from an orchestrator or the engine is refused, as is an
+/// as sent, and one from an orchestrator, the engine or the merge queue is refused, as is an
 /// orchestrator's answer to a question. Any
 /// other command comes back as it was.
 fn settle_while_paused(command: Option<SessionCommand>) -> Unsettled {
@@ -912,7 +912,8 @@ mod tests {
     #[tokio::test]
     async fn a_session_that_resumes_paused_refuses_its_orchestrator_and_takes_the_user() {
         let (sent, events) = failing_session(QUICK_RETRY, true, |commands, _| async move {
-            let origins = [PromptOrigin::Orchestrator { name: "Dispatcher".into() }, PromptOrigin::Engine { message: None }];
+            let origins =
+                [PromptOrigin::Orchestrator { name: "Dispatcher".into() }, PromptOrigin::Engine { message: None }, PromptOrigin::MergeQueue];
             for origin in origins {
                 let (command, answer) = text_from("go on", Some(origin));
                 commands.send(command).await.unwrap();

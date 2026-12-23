@@ -1673,7 +1673,8 @@ fn dirty_files_now(folder: &Path, at_start: &FileFingerprints) -> Result<FileFin
     before_session::fingerprints(&git, folder, &paths)
 }
 
-/// A sink that passes each event to the orchestrators, then to `sink`. A
+/// A sink that passes each event to the orchestrators and the merge queue,
+/// then to `sink`. A
 /// run's events tell the router how the run is doing; a worker's events may
 /// wake an orchestrator whose scope holds it.
 fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSink) -> registry::EventSink {
@@ -1687,6 +1688,7 @@ fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSi
     };
     Arc::new(move |session_id: &str, event: SessionEvent| {
         app.state::<Hub>().observe(&origin, &event);
+        super::session_merge_queue::session_moved_on(&app, &origin.project, session_id, &event);
         sink(session_id, event);
     })
 }
@@ -2596,7 +2598,7 @@ pub async fn agent_session_restart_turn(
 
 /// Send running session `session_id` Automatic's own message `text`, shown
 /// as from `origin`. A pending handover goes with it, as with the user's.
-async fn send_automatic_text(
+pub(super) async fn send_automatic_text(
     sessions: &SessionRegistry,
     session_id: &str,
     text: &str,
@@ -3103,7 +3105,7 @@ pub fn agent_session_set_choice(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const ID: &str = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
@@ -3120,7 +3122,7 @@ mod tests {
 
     /// A launch of `cat`, which stays alive until its input closes, like an
     /// idle CLI.
-    fn cat_spec(cwd: &Path) -> LaunchSpec {
+    pub(in crate::commands) fn cat_spec(cwd: &Path) -> LaunchSpec {
         LaunchSpec {
             program: "/bin/cat".into(),
             args: Vec::new(),

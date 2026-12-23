@@ -1,0 +1,89 @@
+/**
+ * A project's session merge queue, as the Next Step bar shows it: the
+ * backend's reply, checked, the words for a place in the queue, and the
+ * bar's buttons. Pure, so tests reach it without the app.
+ *
+ * An orchestrator's "mergeQueue" work stage is a separate feature.
+ */
+import type { NextStepAction, NextStepActions, NextStepState } from "./nextStep";
+
+/** The event the backend sends when a project's queue changed. */
+export const MERGE_QUEUE_EVENT = "session-merge-queue-changed";
+
+/** One session in the queue. Mirrors `QueuedSession` in `commands/session_merge_queue.rs`. */
+export interface QueuedSession {
+  sessionId: string;
+  branch: string;
+  into: string;
+  /** Why it has not merged yet. Null while it only waits its turn. */
+  waiting: string | null;
+  /** Its merge runs now. */
+  merging: boolean;
+}
+
+/** Where one session is in its project's queue. */
+export interface QueuePlace {
+  /** 1 for the first. */
+  position: number;
+  waiting: string | null;
+  merging: boolean;
+}
+
+function parseQueuedSession(value: unknown): QueuedSession {
+  if (typeof value !== "object" || value === null) throw new Error("A session in the merge queue is not an object.");
+  const { sessionId, branch, into, waiting, merging } = value as Record<string, unknown>;
+  if (typeof sessionId !== "string" || typeof branch !== "string" || typeof into !== "string") {
+    throw new Error("A session in the merge queue has no id or no branches.");
+  }
+  if (waiting !== null && waiting !== undefined && typeof waiting !== "string") {
+    throw new Error("A waiting reason in the merge queue is not text.");
+  }
+  if (typeof merging !== "boolean") throw new Error("A session in the merge queue does not say whether it is merging.");
+  return { sessionId, branch, into, waiting: waiting ?? null, merging };
+}
+
+/** `session_merge_queue_list`'s reply, checked. Throws with what was wrong. */
+export function parseMergeQueue(value: unknown): QueuedSession[] {
+  if (!Array.isArray(value)) throw new Error("The merge queue reply is not a list.");
+  return value.map(parseQueuedSession);
+}
+
+/** Where session `sessionId` is in `queue`, or null when it is not in it. */
+export function placeInQueue(queue: readonly QueuedSession[], sessionId: string): QueuePlace | null {
+  const index = queue.findIndex((q) => q.sessionId === sessionId);
+  if (index < 0) return null;
+  return { position: index + 1, waiting: queue[index].waiting, merging: queue[index].merging };
+}
+
+/** `n` as an ordinal, such as "2nd". */
+export function ordinal(n: number): string {
+  const teen = n % 100 >= 11 && n % 100 <= 13;
+  const suffix = teen ? "th" : ({ 1: "st", 2: "nd", 3: "rd" }[n % 10] ?? "th");
+  return `${n}${suffix}`;
+}
+
+/** The bar's line for a queued session, such as "In merge queue · 2nd". */
+export function placeText(place: QueuePlace): string {
+  return place.merging ? "Merging now" : `In merge queue · ${ordinal(place.position)}`;
+}
+
+/**
+ * Whether the bar offers "Add to merge queue": there are commits to merge,
+ * Automatic's own git actions apply (`directGit`), and the project has more
+ * than one open session, this one included.
+ */
+export function offersMergeQueue(state: NextStepState, directGit: boolean, openSessions: number): boolean {
+  return state === "unmerged" && directGit && openSessions > 1;
+}
+
+const ADD_TO_QUEUE: NextStepAction = { id: "mergeQueue", label: "Add to merge queue", kind: "mergeQueue" };
+
+/** `actions` with "Add to merge queue" after the merge button. */
+export function withMergeQueue(actions: NextStepActions): NextStepActions {
+  return { ...actions, actions: actions.actions.flatMap((a) => (a.id === "merge" ? [a, ADD_TO_QUEUE] : [a])) };
+}
+
+/** `actions` for a queued session: the queue does the merge, so its button goes. */
+export function whileQueued(actions: NextStepActions): NextStepActions {
+  return { ...actions, actions: actions.actions.filter((a) => a.id !== "merge") };
+}

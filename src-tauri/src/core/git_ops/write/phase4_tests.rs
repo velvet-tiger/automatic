@@ -6,12 +6,12 @@
 use std::path::{Path, PathBuf};
 
 use super::conflicts::{MarkOutcome, Side};
-use super::integrate::{IntegrateAction, IntegrateOutcome, PickAction};
+use super::integrate::{IntegrateAction, IntegrateBlock, IntegrateOutcome, MergeRefusal, PickAction};
 use super::network::{PullMode, PullOutcome};
 use super::network_tests::{other_clone, quiet, rev, with_origin};
 use super::tests::{commit_file, git, log_subjects, open, repo, trusted};
 use super::undo::{LoggedAction, MoveAction, Recorded, UndoLog};
-use super::{CancelFlag, UNTRUSTED};
+use super::{CancelFlag, RunFailure, UNTRUSTED};
 use crate::core::git_guard::git_available;
 use crate::core::git_ops::status::Operation;
 use crate::core::gitignore::{BEGIN_MARKER, END_MARKER};
@@ -1178,4 +1178,109 @@ fn continue_takes_undos_start_from_the_apps_log_not_the_repository() {
         other => panic!("{other:?}"),
     }
     assert_eq!(log.last().unwrap(), recorded, "nothing new to undo");
+}
+
+/// Git's own merge finds one of the same branch that began after the
+/// checks, so the operation in progress is not this caller's to abort.
+#[test]
+fn a_merge_somebody_else_started_first_is_never_claimed_as_our_own() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = diverged();
+    let (main, feature) = (head_of(&root, "main"), head_of(&root, "feature"));
+    let started = std::process::Command::new("git").args(["merge", "feature"]).current_dir(&root).output().unwrap();
+    assert!(!started.status.success());
+    let repo = open(&root);
+    let w = trusted(&repo);
+    let merge = w.run_merge("feature", &feature, "main", &main).unwrap();
+    assert!(!merge.own, "{merge:?}");
+    assert_eq!(conflicts_of(&merge.outcome), ["a.txt"]);
+
+    // The same when the other merge has no conflict left.
+    std::fs::write(root.join("a.txt"), "BOTH\ntwo\n").unwrap();
+    git(&root, &["add", "a.txt"]);
+    assert!(matches!(w.run_merge("feature", &feature, "main", &main), Err(MergeRefusal::Failed(_))));
+    assert!(root.join(".git/MERGE_HEAD").exists());
+
+    let blocked = Err(MergeRefusal::Blocked(IntegrateBlock::OperationInProgress));
+    assert_eq!(w.try_merge_branch("feature", &feature, "main", &main), blocked);
+    git(&root, &["merge", "--abort"]);
+    assert!(w.run_merge("feature", &feature, "main", &main).unwrap().own);
+}
+
+#[test]
+fn an_unattended_merge_is_refused_on_another_branch() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = clean_feature();
+    let (main, feature) = (head_of(&root, "main"), head_of(&root, "feature"));
+    git(&root, &["switch", "-q", "-c", "hotfix"]);
+    let repo = open(&root);
+    let w = trusted(&repo);
+    let refused = Err(MergeRefusal::OtherBranch("hotfix".into()));
+    assert_eq!(w.try_merge_branch("feature", &feature, "main", &main), refused);
+    assert_eq!(head_of(&root, "hotfix"), main);
+    git(&root, &["switch", "-q", "main"]);
+    assert!(matches!(w.try_merge_branch("feature", &feature, "main", &main), Ok(IntegrateOutcome::Done { .. })));
+}
+
+/// Somebody else's merge of the same commit that began after the look for
+/// one, so `already_merging` is false. git died on it, or never ran.
+#[test]
+fn a_merge_that_began_in_between_is_never_ours_to_abort() {
+    if !git_available() {
+        return;
+    }
+    let died = || RunFailure { message: "died".into(), locked: None, started: true, code: Some(128) };
+    let not_run = || RunFailure { message: "locked".into(), locked: Some("a.lock".into()), started: false, code: None };
+
+    let (_tmp, root) = clean_feature();
+    let feature = head_of(&root, "feature");
+    git(&root, &["merge", "-q", "--no-commit", "--no-ff", "feature"]);
+    let repo = open(&root);
+    let w = trusted(&repo);
+    assert_eq!(w.after_failed_merge(died(), false, &feature), Err(MergeRefusal::UnfinishedInDoubt("died".into())));
+    let locked = Err(MergeRefusal::Locked { reason: "locked".into(), lock: "a.lock".into() });
+    assert_eq!(w.after_failed_merge(not_run(), false, &feature), locked);
+
+    let (_tmp, root) = diverged();
+    let feature = head_of(&root, "feature");
+    let started = std::process::Command::new("git").args(["merge", "feature"]).current_dir(&root).output().unwrap();
+    assert!(!started.status.success());
+    let repo = open(&root);
+    let w = trusted(&repo);
+    for failure in [died(), not_run()] {
+        let (outcome, own) = w.after_failed_merge(failure, false, &feature).unwrap();
+        assert_eq!(conflicts_of(&outcome), ["a.txt"]);
+        assert!(!own);
+    }
+}
+
+/// The lock appeared after the look for it, so git changed the files first.
+/// Changes of the command that holds a lock are not taken for the merge's.
+#[test]
+fn a_fast_forward_stopped_by_the_branch_lock_reports_what_it_left() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    git(&root, &["switch", "-q", "-c", "feature"]);
+    commit_file(&root, "f.txt", "f\n");
+    git(&root, &["switch", "-q", "main"]);
+    let (main, feature) = (head_of(&root, "main"), head_of(&root, "feature"));
+    std::fs::write(root.join(".git/refs/heads/main.lock"), "").unwrap();
+    let repo = open(&root);
+    let w = trusted(&repo);
+    let left = w.run_merge("feature", &feature, "main", &main).unwrap_err();
+    assert!(matches!(&left, MergeRefusal::LeftChanges { reason, staged: 1, unstaged: 0 } if reason.contains("main.lock")), "{left:?}");
+
+    std::fs::remove_file(root.join(".git/refs/heads/main.lock")).unwrap();
+    git(&root, &["reset", "-q", "--merge"]);
+    std::fs::write(root.join("own.txt"), "own\n").unwrap();
+    git(&root, &["add", "own.txt"]);
+    let locked = RunFailure { message: "m".into(), locked: Some("l".into()), started: true, code: Some(128) };
+    let refused = Err(MergeRefusal::Locked { reason: "m".into(), lock: "l".into() });
+    assert_eq!(w.after_failed_merge(locked, false, &feature), refused);
 }

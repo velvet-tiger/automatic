@@ -55,16 +55,16 @@ fn checkout_for(project: &str, session: Option<&str>) -> Result<GitCheckout, Str
 }
 
 /// What [`project_checkout`] read.
-struct ProjectCheckout {
-    checkout: GitCheckout,
-    project: crate::core::Project,
+pub(super) struct ProjectCheckout {
+    pub(super) checkout: GitCheckout,
+    pub(super) project: crate::core::Project,
     /// The session's saved record, when a session was named.
-    record: Option<crate::agent_sessions::transcript::SessionRecord>,
+    pub(super) record: Option<crate::agent_sessions::transcript::SessionRecord>,
 }
 
 impl ProjectCheckout {
     /// The merge branch hints of the project and the session's record.
-    fn merge_hints(&self) -> MergeHints<'_> {
+    pub(super) fn merge_hints(&self) -> MergeHints<'_> {
         match &self.record {
             Some(record) => record.merge_hints(&self.project),
             None => MergeHints::setting(self.project.merge_branch.as_deref()),
@@ -73,7 +73,7 @@ impl ProjectCheckout {
 }
 
 /// [`checkout_for`], with the project and record it read.
-fn project_checkout(project: &str, session: Option<&str>) -> Result<ProjectCheckout, String> {
+pub(super) fn project_checkout(project: &str, session: Option<&str>) -> Result<ProjectCheckout, String> {
     let ident = crate::core::canonical_project_ident(project)?;
     let raw = crate::core::read_project(&ident)?;
     let found: crate::core::Project =
@@ -291,6 +291,9 @@ pub async fn git_trust_folder(
 /// Taken only to add, find or remove an entry, never while git runs.
 struct RunningWrites(Mutex<BTreeMap<String, CancelFlag>>);
 
+/// The refusal of a write while another runs for the same project.
+const ALREADY_RUNNING: &str = "Another git action is running in this project. Wait for it to finish.";
+
 static RUNNING: RunningWrites = RunningWrites(Mutex::new(BTreeMap::new()));
 
 impl RunningWrites {
@@ -301,13 +304,18 @@ impl RunningWrites {
 
     /// Record a write for `key`, or refuse when one already runs there.
     fn start(&'static self, key: String) -> Result<(RunningEntry, CancelFlag), String> {
+        self.try_start(key).ok_or_else(|| ALREADY_RUNNING.to_string())
+    }
+
+    /// Record a write for `key`. `None` when one already runs there.
+    fn try_start(&'static self, key: String) -> Option<(RunningEntry, CancelFlag)> {
         let mut map = self.map();
         if map.contains_key(&key) {
-            return Err("Another git action is running in this project. Wait for it to finish.".into());
+            return None;
         }
         let cancel = CancelFlag::default();
         map.insert(key.clone(), cancel.clone());
-        Ok((RunningEntry { writes: self, key }, cancel))
+        Some((RunningEntry { writes: self, key }, cancel))
     }
 
     fn cancel(&self, key: &str) {
@@ -337,8 +345,29 @@ where
     T: Send + 'static,
     F: FnOnce(CancelFlag) -> Result<T, String> + Send + 'static,
 {
-    let key = crate::core::canonical_project_ident(project)?;
-    let (entry, cancel) = RUNNING.start(key)?;
+    let started = RUNNING.start(crate::core::canonical_project_ident(project)?)?;
+    run_started(started, job).await
+}
+
+/// [`run_write`], for a caller that waits its turn: `None`, with `job` not
+/// run, while another write runs for the same project.
+pub(super) async fn run_write_unless_busy<T, F>(project: &str, job: F) -> Result<Option<T>, String>
+where
+    T: Send + 'static,
+    F: FnOnce(CancelFlag) -> Result<T, String> + Send + 'static,
+{
+    match RUNNING.try_start(crate::core::canonical_project_ident(project)?) {
+        Some(started) => run_started(started, job).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Run `job` on a blocking worker as the write [`RunningWrites`] recorded.
+async fn run_started<T, F>((entry, cancel): (RunningEntry, CancelFlag), job: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(CancelFlag) -> Result<T, String> + Send + 'static,
+{
     let result = tokio::task::spawn_blocking(move || job(cancel))
         .await
         .map_err(|e| format!("Git action failed: {}", e))?;
@@ -347,7 +376,7 @@ where
 }
 
 /// `writer` with the undo log of its checkout.
-fn with_undo(writer: WriteRepo<'_>) -> Result<WriteRepo<'_>, String> {
+pub(super) fn with_undo(writer: WriteRepo<'_>) -> Result<WriteRepo<'_>, String> {
     let log = undo_log(writer.top())?;
     Ok(writer.with_undo_log(log))
 }
@@ -982,6 +1011,21 @@ mod tests {
             .output()
             .expect("run git");
         assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[tokio::test]
+    async fn a_write_that_waits_its_turn_does_not_run_while_another_does() {
+        let name = format!("busy-{}", uuid::Uuid::new_v4());
+        let project = crate::core::Project { name: name.clone(), ..Default::default() };
+        crate::core::save_project(&name, &serde_json::to_string(&project).unwrap()).unwrap();
+        let running = RUNNING.try_start(crate::core::canonical_project_ident(&name).unwrap()).expect("nothing runs");
+        let held = run_write_unless_busy(&name, |_| -> Result<(), String> { panic!("the job must not run") }).await;
+        assert_eq!(held, Ok(None));
+        let refused = run_write(&name, |_| -> Result<(), String> { panic!("the job must not run") }).await;
+        assert_eq!(refused, Err(ALREADY_RUNNING.to_string()));
+        drop(running);
+        assert_eq!(run_write_unless_busy(&name, |_| Ok(7)).await, Ok(Some(7)));
+        assert_eq!(run_write_unless_busy(&name, |_| Ok(8)).await, Ok(Some(8)), "the turn is given back");
     }
 
     /// The app's push, tag push and remote tag delete refuse every address

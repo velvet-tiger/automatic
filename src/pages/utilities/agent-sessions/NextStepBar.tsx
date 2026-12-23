@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ChevronDown, CircleCheck, FolderGit2, GitBranch, X } from "lucide-react";
+import { AlertCircle, ChevronDown, CircleCheck, FolderGit2, GitBranch, X } from "lucide-react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
 import {
   nextStepSummary,
@@ -15,6 +15,8 @@ import {
   type NextStepSummary,
   type NextStepTone,
 } from "./nextStep";
+import { placeText } from "./mergeQueue";
+import type { SessionMergeQueue } from "./useMergeQueue";
 import { keepNextStep, keptNextStep, startNextStepRead } from "./nextStepCache";
 import { GitChip } from "./NoticeLine";
 import { useOptionalRail } from "./rail/RailContext";
@@ -62,6 +64,8 @@ function describe(action: NextStepAction): string {
       return "Opens the commit box. Commits run this repository's hooks and signing.";
     case "mergePreview":
       return "Shows the commits that come in and any conflicts, then merges.";
+    case "mergeQueue":
+      return "Merges this branch in the background, after the sessions queued before it. A conflict comes back to this chat.";
     case "archive":
       return "Archives this chat. Removes its worktree if it has no changes and the setting is on. You can unarchive it from the session list.";
   }
@@ -158,7 +162,7 @@ function SplitActionButton({ action, onRun }: { action: NextStepSend | NextStepG
 
 /** One next-step button, split into a button and a menu when it has choices. */
 function ActionButton({ action, onRun }: { action: NextStepAction; onRun: (action: NextStepAction) => void }) {
-  if (action.kind !== "archive" && action.choices && action.choices.length > 0) {
+  if ("choices" in action && action.choices && action.choices.length > 0) {
     return <SplitActionButton action={action} onRun={onRun} />;
   }
   return (
@@ -183,6 +187,56 @@ function SummaryText({ summary, onOpenChanges }: { summary: NextStepSummary; onO
       </button>
       {summary.text}
     </>
+  );
+}
+
+/**
+ * The session's place in the project's merge queue: its position, why it
+ * waits, and a button to take it out. An error reading or changing the
+ * queue shows here too. Nothing shows for a session that is not queued.
+ */
+function MergeQueueRow({ queue }: { queue: SessionMergeQueue }) {
+  const { place, error } = queue;
+  return (
+    <>
+      {place !== null && (
+        <div role="status" className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 pl-[21px]">
+          <span className="text-text-base">{placeText(place)}</span>
+          {place.waiting !== null && !place.merging && <span className="min-w-0 break-words text-[11px]">{place.waiting}</span>}
+          <button
+            type="button"
+            onClick={queue.remove}
+            disabled={queue.busy || place.merging}
+            title={place.merging ? "The merge is running" : "This session's branch stays as it is"}
+            className={`${ACTION_BUTTON_CLASS} disabled:opacity-40`}
+          >
+            Remove from queue
+          </button>
+        </div>
+      )}
+      {error !== null && (
+        <p role="alert" className="mt-2 flex items-start gap-1.5 pl-[21px] text-[11px] text-text-base">
+          <AlertCircle size={12} className="mt-0.5 shrink-0 text-danger" aria-hidden="true" />
+          <span className="min-w-0 break-words">{error}</span>
+        </p>
+      )}
+    </>
+  );
+}
+
+/**
+ * A queued session's place in the merge queue while the Next Step bar does
+ * not show, such as when the session is stopped, paused or in a turn. The
+ * queue goes on in the background then, so its place and Remove still show.
+ */
+export function MergeQueueCard({ queue }: { queue: SessionMergeQueue }) {
+  return (
+    <section
+      aria-label="Merge queue"
+      className="rounded-md border border-border-strong/40 border-l-[3px] border-l-brand bg-bg-input px-3 pb-2 text-[12px] text-text-muted"
+    >
+      <MergeQueueRow queue={queue} />
+    </section>
   );
 }
 
@@ -228,11 +282,13 @@ function SummaryDetail({ summary, folder }: { summary: NextStepSummary; folder: 
  * work is done. A quiet state has no close button.
  * The file count opens the Changes panel: pinned in the sidebar when the
  * session has a rail, else the sidebar, which then shows Changes itself.
+ * `mergeQueue` is the session's place in the project's merge queue.
  */
 export default function NextStepBar({
   step,
   actions,
   sessionFolder,
+  mergeQueue,
   onRun,
   onOpenSidebar,
   onClose,
@@ -240,6 +296,7 @@ export default function NextStepBar({
   step: NextStep;
   actions: NextStepActions;
   sessionFolder: string;
+  mergeQueue: SessionMergeQueue;
   onRun: (action: NextStepAction) => void;
   /** Opens the session sidebar. */
   onOpenSidebar: () => void;
@@ -296,6 +353,7 @@ export default function NextStepBar({
           </button>
         )}
       </div>
+      <MergeQueueRow queue={mergeQueue} />
       {actions.actions.length > 0 && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-[21px]">
           {actions.actions.map((action) => (
