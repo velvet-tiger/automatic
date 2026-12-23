@@ -497,6 +497,7 @@ describe("GitHubMarkdown", () => {
     ["footnote labels between quote markers", `${">".repeat(150)}[^a\\]b]: `.repeat(200)],
     ["4,000 emphasis markers", `${"*".repeat(4_000)}a${"*".repeat(4_000)}`],
     ["6,000 emphasis pairs in one paragraph", `${"*a ".repeat(3_000)}${"a* ".repeat(3_000)}`],
+    ["lists stepped across lines", Array.from({ length: 10 }, (_, i) => `${" ".repeat(398 * i)}${"- ".repeat(199)}x\n`).join("")],
     ["1,500 list markers", "- ".repeat(1_500)],
     ["a table padded to 160,000 cells", `${"|a".repeat(400)}\n${"|-".repeat(400)}\n${"|x\n".repeat(400)}\n`],
     ["a table padded to 40 million cells", `${"|".repeat(5_001)}\n${"-|".repeat(5_000)}\n${"x\n".repeat(8_000)}\n`],

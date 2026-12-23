@@ -17,8 +17,11 @@ const MAX_NODES = 50_000;
  * start of the line, so text the parser skips first cannot hide the markers.
  */
 const DEEP_LINE = new RegExp(
-  `(?:(?:>|(?:[-*+]|\\d{1,9}[.)])(?=[ \\t])|\\[\\^(?:\\\\.|[^\\]\\\\\\s]){1,999}\\]:)[ \\t]*){${MAX_DEPTH}}`,
+  `(?:(?:>|(?:[-*+]|\\d{1,9}[.)])(?=[ \\t])|\\[\\^(?:\\\\.|[^\\[\\]\\\\\\s]){1,999}\\]:)[ \\t]*){${MAX_DEPTH}}`,
 );
+
+/** Indentation that can continue `MAX_DEPTH` lists from the lines above. Each list needs two columns. */
+const DEEP_INDENT = new RegExp(`^(?: {2}|\\t){${MAX_DEPTH}}`, "m");
 
 /** An unbroken run of emphasis markers, which nests one level for every one or two of them. */
 const EMPHASIS_RUN = new RegExp(`\\*{${MAX_DEPTH}}|_{${MAX_DEPTH}}`);
@@ -43,7 +46,7 @@ function hasCrowdedParagraph(markdown: string): boolean {
  * emphasis markers. Check before parsing.
  */
 export function isCostlyMarkdown(markdown: string): boolean {
-  return DEEP_LINE.test(markdown) || EMPHASIS_RUN.test(markdown) || hasCrowdedParagraph(markdown);
+  return DEEP_LINE.test(markdown) || DEEP_INDENT.test(markdown) || EMPHASIS_RUN.test(markdown) || hasCrowdedParagraph(markdown);
 }
 
 /** Rehype plugin: throw a `RangeError` when the tree is nested deeper than `MAX_DEPTH`. */
