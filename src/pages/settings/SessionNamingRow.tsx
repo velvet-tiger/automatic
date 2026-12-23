@@ -12,6 +12,7 @@ import {
 } from "../../lib/sessionNamingSetting";
 import ModelPicker, { useAgentModels } from "../utilities/agent-sessions/ModelPicker";
 import Switch from "./Switch";
+import { UI2_BARE } from "../../lib/ui2Classes";
 
 /**
  * Why the chosen agent cannot name sessions now, or null when it can.
@@ -109,7 +110,7 @@ export default function SessionNamingRow({ agents }: { agents: AgentSetup[] }) {
   return (
     <section
       aria-labelledby="session-naming-heading"
-      className="mb-4 rounded-lg border border-border-strong/40 bg-bg-input px-3.5 py-3"
+      className={`mb-4 rounded-lg border border-border-strong/40 bg-bg-input px-3.5 py-3 ${UI2_BARE} ui2:border-t ui2:border-line ui2:pt-4`}
     >
       <div className="flex items-center justify-between gap-4">
         <h3 id="session-naming-heading" className="text-[13px] font-medium text-text-base">
@@ -146,8 +147,8 @@ export default function SessionNamingRow({ agents }: { agents: AgentSetup[] }) {
         session uses another agent.
         {naming.agent === "codex" && " Codex also sends your global AGENTS.md and the names and folders of your skills."}
       </p>
-      {problem && <p className="mt-1 text-[12px] text-warning">{problem}</p>}
-      {error && <p className="mt-1 text-[12px] text-danger">{error}</p>}
+      {problem && <p className="mt-1 text-[12px] text-warning ui2:text-warning-text">{problem}</p>}
+      {error && <p className="mt-1 text-[12px] text-danger ui2:text-danger-text">{error}</p>}
     </section>
   );
 }

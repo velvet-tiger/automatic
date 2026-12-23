@@ -2,6 +2,14 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { SettingSwitch } from "../workspace/projects/editor/SettingSwitch";
+import {
+  UI2_OPTION,
+  UI2_OPTION_OFF,
+  UI2_OPTION_ON,
+  UI2_SETTING_HEADING,
+  UI2_SETTING_SECTION,
+  UI2_SETTING_TEXT,
+} from "../../lib/ui2Classes";
 
 /** Where Automatic saves the folders Claude Code may edit. Matches `WritableFoldersTarget`. */
 export type WritableFoldersTarget = "prefer_local" | "always_user";
@@ -110,13 +118,13 @@ export function ClaudeFoldersSettings() {
   };
 
   return (
-    <div className="mb-8">
-      <h3 className="text-sm font-medium mb-2 text-text-base">Folders Claude Code Can Edit</h3>
-      <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
+    <div className={`mb-8 ${UI2_SETTING_SECTION}`}>
+      <h3 className={`text-sm font-medium mb-2 text-text-base ${UI2_SETTING_HEADING}`}>Folders Claude Code Can Edit</h3>
+      <p className={`text-[13px] text-text-muted mb-4 leading-relaxed ${UI2_SETTING_TEXT}`}>
         Where Automatic saves the folders each project&apos;s Claude Code may edit.
       </p>
       {error && (
-        <div className="mb-3 p-3 rounded-lg border border-danger bg-danger/10 text-[13px] text-danger">{error}</div>
+        <div className="mb-3 p-3 rounded-lg border border-danger bg-danger/10 text-[13px] text-danger ui2:text-danger-text">{error}</div>
       )}
       {current && (
         <>
@@ -130,10 +138,10 @@ export function ClaudeFoldersSettings() {
                 onClick={() => {
                   if (current.target !== option.value) void chooseTarget(option.value);
                 }}
-                className={`flex flex-col items-start gap-1 p-4 rounded-lg border text-left transition-all disabled:opacity-60 ${
+                className={`flex flex-col items-start gap-1 p-4 rounded-lg border text-left transition-all disabled:opacity-60 ${UI2_OPTION} ${
                   current.target === option.value
-                    ? "border-brand bg-brand/10"
-                    : "border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover"
+                    ? `border-brand bg-brand/10 ${UI2_OPTION_ON}`
+                    : `border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover ${UI2_OPTION_OFF}`
                 }`}
               >
                 <div className="text-[13px] font-medium text-text-base">{option.label}</div>
@@ -141,7 +149,7 @@ export function ClaudeFoldersSettings() {
               </button>
             ))}
           </div>
-          <div className="mt-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark flex items-center justify-between gap-4">
+          <div className="mt-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark ui2:border-transparent ui2:bg-transparent ui2:px-0 ui2:py-2 flex items-center justify-between gap-4">
             <div className="min-w-0">
               <div className="text-[13px] font-medium text-text-base">Let Automatic change my Claude Code settings</div>
               <div className="text-[12px] text-text-muted mt-0.5 leading-relaxed">
@@ -149,12 +157,14 @@ export function ClaudeFoldersSettings() {
                 Automatic only adds and removes the folders it saved. It never changes anything else.
               </div>
             </div>
-            <SettingSwitch
-              checked={current.consent}
-              disabled={busy}
-              label="Let Automatic change my Claude Code settings"
-              onToggle={() => void toggleConsent()}
-            />
+            <span data-ui2-panel className="contents">
+              <SettingSwitch
+                checked={current.consent}
+                disabled={busy}
+                label="Let Automatic change my Claude Code settings"
+                onToggle={() => void toggleConsent()}
+              />
+            </span>
           </div>
         </>
       )}

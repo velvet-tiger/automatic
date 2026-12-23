@@ -89,3 +89,21 @@ export const UI2_TOOL_SCROLL = "ui2:px-5 ui2:py-7";
 export const UI2_TOOL_TITLE = "ui2:mb-1 ui2:text-[19px] ui2:tracking-tight";
 /** The coloured tile beside a page title. UI 2.0 leaves it out. */
 export const UI2_TITLE_ICON = "ui2:hidden";
+
+/** One part of a settings page, with a hairline above it. */
+export const UI2_SETTING_SECTION = "ui2:mt-0 ui2:mb-0 ui2:border-t ui2:border-line ui2:py-5";
+export const UI2_SETTING_HEADING = "ui2:mb-1 ui2:text-[13px]";
+export const UI2_SETTING_TEXT = "ui2:mb-3 ui2:text-[12.5px] ui2:text-text-subtle";
+/** Puts a section's one button on its right. Give the button UI2_SETTING_SIDE_BUTTON, and anything else UI2_SETTING_WIDE. */
+export const UI2_SETTING_SPLIT = "ui2:grid ui2:grid-cols-[minmax(0,1fr)_auto] ui2:items-start ui2:gap-x-8";
+export const UI2_SETTING_SIDE_BUTTON = "ui2:col-start-2 ui2:row-start-1 ui2:row-span-2 ui2:self-center";
+export const UI2_SETTING_WIDE = "ui2:col-span-2";
+/** A setting that is one row with a switch or checkbox. It takes a background only while it is hovered. */
+export const UI2_SETTING_ROW =
+  "ui2:-mx-3 ui2:w-[calc(100%+1.5rem)] ui2:border-transparent ui2:bg-transparent ui2:px-3 ui2:py-2.5 ui2:hover:border-transparent ui2:hover:bg-hovered";
+/** One of several options to choose from. The chosen one keeps its brand outline. */
+export const UI2_OPTION = "ui2:rounded-lg ui2:px-3.5 ui2:py-2.5";
+export const UI2_OPTION_ON = "ui2:bg-selected";
+export const UI2_OPTION_OFF = "ui2:border-line ui2:bg-transparent ui2:hover:border-line ui2:hover:bg-hovered";
+/** The off track of a switch, dark enough to see on a bare page. */
+export const UI2_SWITCH_OFF = "ui2:bg-text-subtle/50";

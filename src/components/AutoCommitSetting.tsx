@@ -3,6 +3,13 @@
 // own, stored only on this machine (`local_auto_commit`).
 
 import { FooterSelect } from "./FooterSelect";
+import {
+  UI2_SETTING_HEADING,
+  UI2_SETTING_ROW,
+  UI2_SETTING_SECTION,
+  UI2_SETTING_TEXT,
+  UI2_SWITCH_OFF,
+} from "../lib/ui2Classes";
 
 interface AutoCommitDefaultToggleProps {
   enabled: boolean;
@@ -12,9 +19,9 @@ interface AutoCommitDefaultToggleProps {
 /** The global default, shown on the Settings page. */
 export function AutoCommitDefaultToggle({ enabled, onChange }: AutoCommitDefaultToggleProps) {
   return (
-    <div className="mb-8">
-      <h3 className="text-sm font-medium mb-2 text-text-base">Commit Automatic&apos;s Changes</h3>
-      <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
+    <div className={`mb-8 ${UI2_SETTING_SECTION}`}>
+      <h3 className={`text-sm font-medium mb-2 text-text-base ${UI2_SETTING_HEADING}`}>Commit Automatic&apos;s Changes</h3>
+      <p className={`text-[13px] text-text-muted mb-4 leading-relaxed ${UI2_SETTING_TEXT}`}>
         After a sync, commit the files Automatic changed in the project&apos;s git repository. Files you
         changed yourself are left out, except <code>.automatic.json</code>, which Automatic owns. Git hooks
         do not run. A project can choose its own setting in its Settings tab.
@@ -25,7 +32,7 @@ export function AutoCommitDefaultToggle({ enabled, onChange }: AutoCommitDefault
         aria-checked={enabled}
         aria-label="Commit Automatic's changes by default"
         onClick={() => onChange(!enabled)}
-        className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all ${
+        className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all ${UI2_SETTING_ROW} ${
           enabled
             ? "border-brand bg-brand/10"
             : "border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover"
@@ -42,7 +49,7 @@ export function AutoCommitDefaultToggle({ enabled, onChange }: AutoCommitDefault
 
         <div
           className={`relative flex-shrink-0 w-10 h-5 rounded-full transition-colors ${
-            enabled ? "bg-brand" : "bg-surface-active"
+            enabled ? "bg-brand" : `bg-surface-active ${UI2_SWITCH_OFF}`
           }`}
         >
           <div

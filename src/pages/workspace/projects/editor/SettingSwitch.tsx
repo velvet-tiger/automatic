@@ -14,7 +14,7 @@ export function SettingSwitch({ checked, disabled = false, label, onToggle }: Se
       aria-label={label}
       disabled={disabled}
       onClick={onToggle}
-      className={`flex items-center gap-2 px-2 py-1.5 rounded transition-colors flex-shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
+      className={`flex items-center gap-2 px-2 py-1.5 rounded transition-colors flex-shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ui2-panel:bg-transparent ui2-panel:px-0 ui2-panel:text-text-muted ${
         checked ? "bg-brand/10 text-brand" : "bg-bg-sidebar text-text-muted"
       }`}
     >

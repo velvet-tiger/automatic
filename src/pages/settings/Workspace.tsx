@@ -22,6 +22,14 @@ import {
 import { usePlugin } from "../../plugins/usePlugin";
 import ModeSelect from "../utilities/agent-sessions/ModeSelect";
 import ModelPicker, { useAgentModels } from "../utilities/agent-sessions/ModelPicker";
+import {
+  UI2_BARE,
+  UI2_PAGE_INTRO,
+  UI2_PAGE_TITLE,
+  UI2_PLAIN_PILL,
+  UI2_PRIMARY_BUTTON,
+  UI2_SETTING_ROW,
+} from "../../lib/ui2Classes";
 
 /** The settings.json field for session notifications. Missing means on. */
 const NOTIFICATIONS_FIELD = "session_notifications_enabled";
@@ -59,12 +67,12 @@ export default function SettingsWorkspace() {
 
   return (
     <div>
-      <h2 className="text-lg font-medium mb-1 text-text-base">Workspace</h2>
-      <p className="text-[13px] text-text-muted mb-6">
+      <h2 className={`text-lg font-medium mb-1 text-text-base ${UI2_PAGE_TITLE}`}>Workspace</h2>
+      <p className={`text-[13px] text-text-muted mb-6 ${UI2_PAGE_INTRO} ui2:mb-5`}>
         Chat with coding agents in your projects, from inside Automatic.
       </p>
 
-      <label className="flex items-start gap-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input cursor-pointer">
+      <label className={`flex items-start gap-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input cursor-pointer ${UI2_SETTING_ROW} ui2:mt-0 ui2:flex-row-reverse ui2:gap-6`}>
         <input
           type="checkbox"
           checked={enabled === true}
@@ -75,10 +83,10 @@ export default function SettingsWorkspace() {
         <span className="flex-1 min-w-0">
           <span className="flex flex-wrap items-center gap-2">
             <span className="text-[13px] font-medium text-text-base">Enable agents</span>
-            <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-brand/15 text-brand border border-brand/30">
+            <span className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-brand/15 text-brand border border-brand/30 ${UI2_PLAIN_PILL} ui2:normal-case ui2:tracking-normal`}>
               Beta
             </span>
-            <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/30">
+            <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/30 ui2:text-warning-text">
               Experimental
             </span>
           </span>
@@ -93,7 +101,7 @@ export default function SettingsWorkspace() {
         </span>
       </label>
 
-      {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
+      {error && <p className="mt-3 text-[13px] text-danger ui2:text-danger-text">{error}</p>}
 
       {enabled === true && <OrchestratorsToggle />}
       {enabled === true && <AgentMapToggle />}
@@ -130,7 +138,7 @@ function AgentMapToggle() {
 
   return (
     <>
-      <label className="mt-4 flex items-start gap-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input cursor-pointer">
+      <label className={`mt-4 flex items-start gap-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input cursor-pointer ${UI2_SETTING_ROW} ui2:mt-0 ui2:flex-row-reverse ui2:gap-6`}>
         <input
           type="checkbox"
           checked={enabled === true}
@@ -141,7 +149,7 @@ function AgentMapToggle() {
         <span className="flex-1 min-w-0">
           <span className="flex flex-wrap items-center gap-2">
             <span className="text-[13px] font-medium text-text-base">Enable agent map</span>
-            <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-brand/15 text-brand border border-brand/30">
+            <span className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-brand/15 text-brand border border-brand/30 ${UI2_PLAIN_PILL} ui2:normal-case ui2:tracking-normal`}>
               Beta
             </span>
           </span>
@@ -151,7 +159,7 @@ function AgentMapToggle() {
           </span>
         </span>
       </label>
-      {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
+      {error && <p className="mt-3 text-[13px] text-danger ui2:text-danger-text">{error}</p>}
     </>
   );
 }
@@ -180,7 +188,7 @@ function OrchestratorsToggle() {
 
   return (
     <>
-      <label className="mt-4 flex items-start gap-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input cursor-pointer">
+      <label className={`mt-4 flex items-start gap-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input cursor-pointer ${UI2_SETTING_ROW} ui2:mt-0 ui2:flex-row-reverse ui2:gap-6`}>
         <input
           type="checkbox"
           checked={enabled === true}
@@ -191,10 +199,10 @@ function OrchestratorsToggle() {
         <span className="flex-1 min-w-0">
           <span className="flex flex-wrap items-center gap-2">
             <span className="text-[13px] font-medium text-text-base">Enable orchestrators</span>
-            <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-brand/15 text-brand border border-brand/30">
+            <span className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-brand/15 text-brand border border-brand/30 ${UI2_PLAIN_PILL} ui2:normal-case ui2:tracking-normal`}>
               Beta
             </span>
-            <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/30">
+            <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/30 ui2:text-warning-text">
               Experimental
             </span>
           </span>
@@ -207,7 +215,7 @@ function OrchestratorsToggle() {
           </span>
         </span>
       </label>
-      {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
+      {error && <p className="mt-3 text-[13px] text-danger ui2:text-danger-text">{error}</p>}
     </>
   );
 }
@@ -306,7 +314,7 @@ function SettingToggle({ field, defaultOn, title, description }: {
 
   return (
     <>
-      <label className="mt-4 flex items-start gap-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input cursor-pointer">
+      <label className={`mt-4 flex items-start gap-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input cursor-pointer ${UI2_SETTING_ROW} ui2:mt-0 ui2:flex-row-reverse ui2:gap-6`}>
         <input
           type="checkbox"
           checked={on === true}
@@ -319,7 +327,7 @@ function SettingToggle({ field, defaultOn, title, description }: {
           <span className="block text-[12px] text-text-muted mt-1 leading-relaxed">{description}</span>
         </span>
       </label>
-      {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
+      {error && <p className="mt-3 text-[13px] text-danger ui2:text-danger-text">{error}</p>}
     </>
   );
 }
@@ -372,7 +380,7 @@ function NotificationPermissionNotice() {
       {permission === "denied" && (
         <div
           role="alert"
-          className="mt-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark flex items-center justify-between gap-4"
+          className="mt-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark flex items-center justify-between gap-4 ui2:mb-3 ui2:border-line ui2:bg-transparent"
         >
           <span className="text-[12px] text-text-muted leading-relaxed">
             macOS does not let Automatic show notifications. Turn on Allow notifications for Automatic in System
@@ -381,14 +389,14 @@ function NotificationPermissionNotice() {
           <button
             type="button"
             onClick={() => void openSettings()}
-            className="shrink-0 h-7 px-3 text-[12px] rounded-md bg-brand text-white hover:bg-brand/90"
+            className={`shrink-0 h-7 px-3 text-[12px] rounded-md bg-brand text-white hover:bg-brand/90 ${UI2_PRIMARY_BUTTON}`}
           >
             Open Notification settings
           </button>
         </div>
       )}
-      {permissionError && <p className="mt-3 text-[13px] text-danger">{permissionError}</p>}
-      {openError && <p className="mt-3 text-[13px] text-danger">{openError}</p>}
+      {permissionError && <p className="mt-3 text-[13px] text-danger ui2:text-danger-text">{permissionError}</p>}
+      {openError && <p className="mt-3 text-[13px] text-danger ui2:text-danger-text">{openError}</p>}
     </>
   );
 }
@@ -475,7 +483,7 @@ function SessionDefaultsCard() {
     <>
       <section
         aria-labelledby="session-defaults-heading"
-        className="mt-4 p-4 rounded-lg border border-border-strong/40 bg-bg-input"
+        className={`mt-4 p-4 rounded-lg border border-border-strong/40 bg-bg-input ${UI2_BARE} ui2:mt-3 ui2:border-t ui2:border-line ui2:pt-5 ui2:pb-2`}
       >
         <h3 id="session-defaults-heading" className="text-[13px] font-medium text-text-base">
           New session defaults
@@ -485,7 +493,7 @@ function SessionDefaultsCard() {
           that wins over these defaults.
         </p>
 
-        <div className="mt-3 divide-y divide-border-strong/40 text-[12px] text-text-muted">
+        <div className="mt-3 divide-y divide-border-strong/40 text-[12px] text-text-muted ui2:divide-line">
           <DefaultsRow label="Agent and model">
             <ModelPicker
               agents={offered}
@@ -520,7 +528,7 @@ function SessionDefaultsCard() {
           </DefaultsRow>
         </div>
       </section>
-      {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
+      {error && <p className="mt-3 text-[13px] text-danger ui2:text-danger-text">{error}</p>}
     </>
   );
 }
@@ -603,7 +611,7 @@ function PullRequestRefreshCard() {
     <>
       <section
         aria-labelledby="pull-requests-refresh-heading"
-        className="mt-4 p-4 rounded-lg border border-border-strong/40 bg-bg-input"
+        className={`mt-4 p-4 rounded-lg border border-border-strong/40 bg-bg-input ${UI2_BARE} ui2:mt-3 ui2:border-t ui2:border-line ui2:pt-5 ui2:pb-2`}
       >
         <h3 id="pull-requests-refresh-heading" className="text-[13px] font-medium text-text-base">
           Pull Requests
@@ -613,12 +621,12 @@ function PullRequestRefreshCard() {
           once. The refresh button on the page checks now.
         </p>
 
-        <div className="mt-3 divide-y divide-border-strong/40 text-[12px] text-text-muted">
+        <div className="mt-3 divide-y divide-border-strong/40 text-[12px] text-text-muted ui2:divide-line">
           {row("open", "While open")}
           {row("closed", "In the background")}
         </div>
       </section>
-      {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
+      {error && <p className="mt-3 text-[13px] text-danger ui2:text-danger-text">{error}</p>}
     </>
   );
 }
