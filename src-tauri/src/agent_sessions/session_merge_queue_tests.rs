@@ -13,6 +13,8 @@ struct TestWork {
     standings: Mutex<HashMap<String, Standing>>,
     /// Another git action runs in the project.
     busy: AtomicBool,
+    /// The folder that takes no more saves once a conflict was sent.
+    unwritable_after_send: Mutex<Option<PathBuf>>,
     /// The user turned agent sessions off.
     off: AtomicBool,
     events: Mutex<Vec<(String, SessionEvent)>>,
@@ -59,6 +61,10 @@ impl QueueWork for TestWork {
     }
 
     async fn send_back(&self, conflict: &UnsentConflict) {
+        #[cfg(unix)]
+        if let Some(folder) = &*self.unwritable_after_send.lock().unwrap() {
+            set_writable(folder, false);
+        }
         self.sent.lock().unwrap().push((conflict.session_id.clone(), conflict.files.clone()));
     }
 
@@ -90,6 +96,7 @@ fn setup(sessions: &[(&str, &str, &str)]) -> (tempfile::TempDir, Arc<SessionMerg
         repo,
         standings: Mutex::default(),
         busy: AtomicBool::new(false),
+        unwritable_after_send: Mutex::default(),
         off: AtomicBool::new(false),
         events: Mutex::default(),
         sent: Mutex::default(),
@@ -468,4 +475,37 @@ fn a_saved_queue_keeps_its_form() {
     // A file saved before conflicts were kept still loads.
     fs::write(&file, r#"{"projects":{"project-key":[{"sessionId":"one","branch":"b","head":"h","into":"main","addedAt":"t"}]}}"#).unwrap();
     assert_eq!(queue.items(PROJECT).unwrap()[0].waiting, None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_conflict_is_sent_once_however_often_the_save_after_it_fails() {
+    let (dir, queue, work) = setup(&[("one", "b.txt", "b\n")]);
+    let folder = dir.path().join("agent-sessions");
+    set_writable(&folder, false);
+    let root = fs::write(folder.join("probe"), "").is_ok();
+    set_writable(&folder, true);
+    if root {
+        // Root writes anywhere, so no save can fail.
+        return;
+    }
+    let first = queue.items(PROJECT).unwrap().remove(0);
+    queue.settle(PROJECT, &first, vec!["b.txt".into()]).unwrap();
+    *work.unwritable_after_send.lock().unwrap() = Some(folder.clone());
+    for _ in 0..3 {
+        assert!(drain_pass(&queue, PROJECT, &work).await.is_err());
+    }
+    assert_eq!(work.sent.lock().unwrap().len(), 1);
+
+    set_writable(&folder, true);
+    assert!(drain_pass(&queue, PROJECT, &work).await.unwrap());
+    assert_eq!(work.sent.lock().unwrap().len(), 1);
+    assert!(queue.projects().unwrap().is_empty());
+
+    // The same conflict found again later is a new one to send.
+    *work.unwritable_after_send.lock().unwrap() = None;
+    queue.add(PROJECT, first.clone()).unwrap();
+    queue.settle(PROJECT, &first, vec!["b.txt".into()]).unwrap();
+    assert!(drain_pass(&queue, PROJECT, &work).await.unwrap());
+    assert_eq!(work.sent.lock().unwrap().len(), 2);
 }

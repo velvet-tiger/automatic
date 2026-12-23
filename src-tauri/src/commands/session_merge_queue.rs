@@ -311,25 +311,38 @@ fn step_of(tried: Result<Option<QueueStep>, String>) -> QueueStep {
     }
 }
 
+/// Check `queued` of session `session` of `project`, with everything read
+/// afresh. Blocks.
+fn check_item(project: &str, session: &str, queued: &QueuedBranch) -> Result<Checked, String> {
+    let found = project_checkout(project, Some(session))?;
+    refuse_project(&found.project)?;
+    Ok(check_queued(&TrustStore::default_location()?, &found.checkout, found.merge_hints(), queued))
+}
+
 /// Try to merge `item` of `project`. The checks only read, so they run
 /// beside the user's own git actions. Only the merge, with its last checks,
 /// takes a turn as the project's one git write.
 async fn merge_item(project: &str, item: &QueueItem, claim: impl FnOnce() -> bool + Send + 'static) -> QueueStep {
-    let (ident, session, queued) = (project.to_string(), item.session_id.clone(), item.work.clone());
-    let checked = blocking(move || {
-        let found = project_checkout(&ident, Some(&session))?;
-        refuse_project(&found.project)?;
-        Ok(check_queued(&TrustStore::default_location()?, &found.checkout, found.merge_hints(), &queued))
-    })
-    .await;
-    let checked = match checked {
-        Ok(Checked::Merge(checked)) => checked,
+    let read = {
+        let (project, session, queued) = (project.to_string(), item.session_id.clone(), item.work.clone());
+        move || check_item(&project, &session, &queued)
+    };
+    let checked = match blocking(read.clone()).await {
         Ok(Checked::Done(step)) => return step,
         Err(e) => return step_of(Err(e)),
+        Ok(checked) => checked,
     };
     let queued = item.work.clone();
     let tried = run_write_unless_busy(project, move |cancel| {
-        Ok(merge_checked(&TrustStore::default_location()?, &checked, &queued, cancel, with_undo, claim))
+        // Another git action may have been about to keep the trust. None
+        // runs now, so what is read here holds.
+        let checked = if matches!(checked, Checked::Untrusted(_)) { read()? } else { checked };
+        match checked {
+            Checked::Merge(checked) => {
+                Ok(merge_checked(&TrustStore::default_location()?, &checked, &queued, cancel, with_undo, claim))
+            }
+            Checked::Done(step) | Checked::Untrusted(step) => Ok(step),
+        }
     })
     .await;
     step_of(tried)
@@ -386,7 +399,7 @@ mod tests {
     use crate::agent_sessions::choice::ModelChoice;
     use crate::agent_sessions::events::{GitStopReason, TurnStop};
     use crate::agent_sessions::pause::PAUSED_TEXT;
-    use crate::agent_sessions::queued_merge::tests::{refusal, Fixture};
+    use crate::agent_sessions::queued_merge::tests::{git, refusal, Fixture};
     use crate::commands::agent_sessions::{stop_before_change, tests::cat_spec};
     use std::sync::Mutex;
     use crate::agent_sessions::mode::PermissionMode;
@@ -554,8 +567,17 @@ mod tests {
         let step = merge_item(&project, &queued, || true).await;
         assert_eq!(step, QueueStep::Wait(MergeWait::Uncommitted { into: "main".into() }));
         std::fs::write(repo.project.join("a.txt"), "one\n").unwrap();
+
+        // A remote change by that action leaves the folder untrusted for a
+        // moment, until the action keeps the trust.
+        git(&repo.project, &["config", "core.sshCommand", "ssh -v"]);
+        let step = merge_item(&project, &queued, || panic!("the merge must not start")).await;
+        assert_eq!(step, QueueStep::Wait(MergeWait::GitBusy), "not settled while another action runs");
         release.send(()).unwrap();
         assert_eq!(other.await.unwrap(), Ok(Some(())));
+        let step = merge_item(&project, &queued, || panic!("the merge must not start")).await;
+        assert!(refusal(&step).contains("changed since you trusted it"), "{step:?}");
+        repo.trust_in(&TrustStore::default_location().unwrap());
 
         assert_eq!(read_work(&project, &id).unwrap(), (project.clone(), work));
         let step = merge_item(&project, &queued, || true).await;

@@ -240,15 +240,18 @@ fn is_lock_error(output: &str) -> bool {
 struct RunFailure {
     /// What the user reads.
     message: String,
-    /// Another git command held a lock this one needed.
-    locked: bool,
+    /// Another git command held a lock this one needed, with the message
+    /// that names its file.
+    locked: Option<String>,
+    /// git was started, so it may have changed something.
+    started: bool,
     /// git's exit code. `None` when git did not run, or was stopped.
     code: Option<i32>,
 }
 
 impl From<String> for RunFailure {
     fn from(message: String) -> Self {
-        Self { message, locked: false, code: None }
+        Self { message, locked: None, started: false, code: None }
     }
 }
 
@@ -323,7 +326,8 @@ impl WriteRepo<'_> {
     ) -> Result<WriteOutput, RunFailure> {
         let lock = self.paths.git_dir.join("index.lock");
         if kind != Kind::Refs && lock.exists() {
-            return Err(RunFailure { message: locked_message(&lock), locked: true, code: None });
+            let message = locked_message(&lock);
+            return Err(RunFailure { locked: Some(message.clone()), message, started: false, code: None });
         }
         if self.cancel.is_cancelled() {
             return Err(cancelled(what).into());
@@ -346,6 +350,7 @@ impl WriteRepo<'_> {
         let label = self.repo.dir.display().to_string();
         let cancel = self.cancel.clone();
         let mut watch = || cancel.is_cancelled().then(|| cancelled(what));
+        let stopped = |message| RunFailure { message, locked: None, started: true, code: None };
         let output = match run_git_capped_watched(
             &mut command,
             WRITE_LIMIT,
@@ -353,15 +358,16 @@ impl WriteRepo<'_> {
             what,
             &label,
             &mut watch,
-        )? {
+        )
+        .map_err(stopped)?
+        {
             CappedOutput::Output(output) => output,
             CappedOutput::TooLarge => {
-                return Err(format!(
-                "git {} printed more than {} MB, so Automatic stopped it. Run it in a terminal.",
-                what,
-                MAX_WRITE_OUTPUT / (1024 * 1024)
-            )
-                .into())
+                return Err(stopped(format!(
+                    "git {} printed more than {} MB, so Automatic stopped it. Run it in a terminal.",
+                    what,
+                    MAX_WRITE_OUTPUT / (1024 * 1024)
+                )))
             }
         };
         let out = WriteOutput {
@@ -384,7 +390,7 @@ impl WriteRepo<'_> {
         } else {
             format!("git {} failed:\n{}", what, printed)
         };
-        Err(RunFailure { message, locked, code: output.status.code() })
+        Err(RunFailure { message, locked: locked.then_some(printed), started: true, code: output.status.code() })
     }
 }
 

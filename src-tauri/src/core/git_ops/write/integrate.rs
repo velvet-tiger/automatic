@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::network::RemoteCommit;
 use super::undo::{MoveAction, PendingStart, Recorded};
-use super::{args, Editor, Kind, MessageFile, RunFailure, WriteRepo};
+use super::{args, locked_message, Editor, Kind, MessageFile, RunFailure, WriteRepo};
 use crate::core::git_ops::status::Operation;
 use crate::core::git_ops::validate::check_hash;
 use crate::core::git_ops::write::branches::check_existing_branch;
@@ -132,8 +132,9 @@ impl std::fmt::Display for IntegrateBlock {
 pub enum MergeRefusal {
     /// The checkout cannot start a merge now.
     Blocked(IntegrateBlock),
-    /// Another git command holds a lock git needs, with the message about it.
-    Locked(String),
+    /// Another git command holds a lock git needs. `lock` is the message
+    /// that names the lock's file, and `reason` the whole error.
+    Locked { reason: String, lock: String },
     /// The checkout is on this branch, not the one to merge into.
     OtherBranch(String),
     /// The current branch, named here, moved since the preview.
@@ -144,9 +145,15 @@ pub enum MergeRefusal {
     /// Any operation in progress is not this merge.
     Failed(String),
     /// This merge started, then failed with no file in conflict, such as
-    /// when signing fails. It is still in progress. `locked`: another git
-    /// command held a lock.
-    Unfinished { reason: String, locked: bool },
+    /// when every conflict was resolved from a recorded resolution. It is
+    /// still in progress.
+    Unfinished(String),
+    /// git failed, and a merge of the same commit is in progress that may
+    /// be this one or somebody else's. Do not abort it.
+    UnfinishedInDoubt(String),
+    /// git failed with no merge in progress, after it changed files in the
+    /// checkout. `staged` and `unstaged` count the changed files there now.
+    LeftChanges { reason: String, staged: usize, unstaged: usize },
 }
 
 impl std::fmt::Display for MergeRefusal {
@@ -157,7 +164,11 @@ impl std::fmt::Display for MergeRefusal {
                 write!(f, "{branch} changed since the preview. Look again before you go on.")
             }
             Self::OtherBranch(current) => write!(f, "The folder is on {current} now. Look again before you go on."),
-            Self::Locked(reason) | Self::Failed(reason) | Self::Unfinished { reason, .. } => f.write_str(reason),
+            Self::Locked { reason, .. }
+            | Self::Failed(reason)
+            | Self::Unfinished(reason)
+            | Self::UnfinishedInDoubt(reason)
+            | Self::LeftChanges { reason, .. } => f.write_str(reason),
         }
     }
 }
@@ -198,8 +209,8 @@ pub enum IntegrateOutcome {
     Detached { operation: Operation },
 }
 
-/// The exit code of a git command that died with a fatal error.
-const GIT_DIED: i32 = 128;
+/// The exit code of a `git merge` that ran and stopped for the user.
+const MERGE_STOPPED: i32 = 1;
 
 /// What a merge did, and whether the operation it left in progress, if
 /// any, is the one it started.
@@ -242,6 +253,12 @@ impl GitRepo {
             Some("only") => FastForward::Only,
             _ => FastForward::Allowed,
         })
+    }
+
+    /// Whether the index holds exactly the files of `commit`, a full hash.
+    fn index_is_at(&self, commit: &str) -> Result<bool, String> {
+        let differing = self.output(&["diff", "--cached", "--name-only", "-z", &check_hash(commit)?, "--"], "diff")?;
+        Ok(differing.is_empty())
     }
 
     /// Why no merge, rebase, cherry-pick or revert can start now: the
@@ -497,7 +514,19 @@ impl WriteRepo<'_> {
         if self.repo.ahead_behind(&before, &theirs)?.1 == 0 {
             return Ok(BranchMerge { outcome: IntegrateOutcome::UpToDate, own: true });
         }
+        // Unattended only: git moves the branch last, so a lock on it stops
+        // a merge after its files have changed.
+        if let Some(lock) = into.and_then(|into| self.branch_lock(into)) {
+            return Err(MergeRefusal::Locked { reason: lock.clone(), lock });
+        }
         self.run_merge(branch, &theirs, &current, &before)
+    }
+
+    /// The message about another git command that holds the lock of local
+    /// branch `branch`, or of this checkout's HEAD.
+    fn branch_lock(&self, branch: &str) -> Option<String> {
+        let branch_lock = self.paths.common_dir.join(format!("refs/heads/{branch}.lock"));
+        [branch_lock, self.paths.git_dir.join("HEAD.lock")].iter().find(|lock| lock.exists()).map(|lock| locked_message(lock))
     }
 
     /// Run `git merge` of `branch`, at `theirs`, into `current`, at
@@ -511,31 +540,62 @@ impl WriteRepo<'_> {
         let already_merging = self.start_key(Operation::Merge).is_some();
         let (outcome, own) = match self.run_with(&a, "merge", Kind::Tree, Editor::Refuse) {
             Ok(_) => (self.finished(Operation::Merge, current, before.to_string())?, true),
-            Err(failure) => {
-                let own = !already_merging && self.merge_started(&failure, theirs)?;
-                let locked = failure.locked;
-                match self.stopped_or(failure.message) {
-                    Ok(stopped) => (stopped, own),
-                    Err(reason) if own => return Err(MergeRefusal::Unfinished { reason, locked }),
-                    Err(reason) if locked => return Err(MergeRefusal::Locked(reason)),
-                    Err(reason) => return Err(MergeRefusal::Failed(reason)),
-                }
-            }
+            Err(failure) => self.after_failed_merge(failure, already_merging, theirs)?,
         };
         self.remember_start(&outcome, current, before);
         Ok(BranchMerge { outcome: self.recorded(outcome, format!("Merge {branch} into {current}")), own })
     }
 
-    /// Whether the `git merge` of `theirs` that ended in `failure` is the
-    /// merge now in progress. None was in progress right before it ran. Git
-    /// dies with [`GIT_DIED`] when it finds somebody else's merge, and also
-    /// when its own merge fails without a conflict, as when signing fails.
-    /// So files in conflict after that code are somebody else's.
-    fn merge_started(&self, failure: &RunFailure, theirs: &str) -> Result<bool, String> {
-        if self.start_key(Operation::Merge).as_deref() != Some(theirs) {
-            return Ok(false);
+    /// What a `git merge` of `theirs` that ended in `failure` left: the stop
+    /// it is in, and whether that is its own, or why it did not merge.
+    /// `already_merging`: a merge was in progress right before it.
+    ///
+    /// Only [`MERGE_STOPPED`] proves that the merge in progress is git's
+    /// own. Git dies with another code both when it finds a merge that began
+    /// a moment before, and when its own fails, as when signing fails.
+    pub(super) fn after_failed_merge(
+        &self,
+        failure: RunFailure,
+        already_merging: bool,
+        theirs: &str,
+    ) -> Result<(IntegrateOutcome, bool), MergeRefusal> {
+        let RunFailure { message, locked, started, code } = failure;
+        let maybe_own = started && !already_merging && self.start_key(Operation::Merge).as_deref() == Some(theirs);
+        let own = maybe_own && code == Some(MERGE_STOPPED);
+        let reason = match self.stopped_or(message) {
+            Ok(stopped) => return Ok((stopped, own)),
+            Err(reason) => reason,
+        };
+        if own {
+            return Err(MergeRefusal::Unfinished(reason));
         }
-        Ok(failure.code != Some(GIT_DIED) || self.repo.conflict_files()?.0.is_empty())
+        if maybe_own {
+            return Err(MergeRefusal::UnfinishedInDoubt(reason));
+        }
+        if started {
+            match self.changes_left(theirs, locked.is_some()) {
+                Ok(Some((staged, unstaged))) => return Err(MergeRefusal::LeftChanges { reason, staged, unstaged }),
+                Ok(None) => {}
+                Err(e) => return Err(MergeRefusal::Failed(format!("{reason}\n\n{e}"))),
+            }
+        }
+        Err(match locked {
+            Some(lock) => MergeRefusal::Locked { reason, lock },
+            None => MergeRefusal::Failed(reason),
+        })
+    }
+
+    /// How many staged and unstaged files a merge of `theirs` that failed
+    /// left in the checkout, which was clean before it. `None` for none. When
+    /// a lock stopped it, the changes can be those of the command that holds
+    /// the lock, so they count only when the index is exactly at `theirs`.
+    fn changes_left(&self, theirs: &str, locked: bool) -> Result<Option<(usize, usize)>, String> {
+        let status = self.repo.status()?;
+        let (staged, unstaged) = (status.staged.len(), status.unstaged.len());
+        if status.operation.is_some() || staged + unstaged == 0 || (locked && !self.repo.index_is_at(theirs)?) {
+            return Ok(None);
+        }
+        Ok(Some((staged, unstaged)))
     }
 
     /// Rebase the local branch `branch`, still at `branch_head`, onto the

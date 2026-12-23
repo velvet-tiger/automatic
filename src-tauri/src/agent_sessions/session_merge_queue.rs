@@ -80,6 +80,9 @@ struct LiveState {
     /// An item that is done with and in its chat, whose removal from the
     /// file has not been saved yet, with the files of its conflict.
     unsaved: BTreeMap<String, (QueueItem, Vec<String>)>,
+    /// Conflicts already sent, or tried, whose removal from the file has
+    /// not been saved yet.
+    tried: BTreeMap<String, Vec<UnsentConflict>>,
     /// Why the last pass failed.
     problems: BTreeMap<String, String>,
 }
@@ -282,13 +285,26 @@ impl SessionMergeQueue {
         Ok(self.load()?.unsent_conflicts.get(project).and_then(|unsent| unsent.first().cloned()))
     }
 
-    /// Note that `conflict` needs no telling any more.
+    /// Mark `conflict` as tried, so it is never sent twice while the app
+    /// runs. False when it was marked before.
+    fn mark_tried(&self, project: &str, conflict: &UnsentConflict) -> bool {
+        let mut live = self.lock();
+        let tried = live.tried.entry(project.to_string()).or_default();
+        if tried.contains(conflict) {
+            return false;
+        }
+        tried.push(conflict.clone());
+        true
+    }
+
+    /// Take `conflict`, which was tried, out of the file.
     fn clear_unsent(&self, project: &str, conflict: &UnsentConflict) -> Result<(), String> {
-        let _guard = self.lock();
+        let mut live = self.lock();
         let mut queue = self.load()?;
         if change_list(&mut queue.unsent_conflicts, project, |unsent| unsent.retain(|c| c != conflict)) {
             self.save(&queue)?;
         }
+        change_list(&mut live.tried, project, |tried| tried.retain(|c| c != conflict));
         Ok(())
     }
 
@@ -431,11 +447,14 @@ async fn drop_gone<W: QueueWork>(queue: &SessionMergeQueue, project: &str, work:
 }
 
 /// Tell each agent about its conflict, including those saved before the app
-/// last stopped. Each is cleared once it was tried, so only a crash between
-/// the two can repeat one.
+/// last stopped. Each is tried once and then cleared. A clear that cannot be
+/// saved is tried again without another send, so only a crash between the two
+/// can repeat one.
 async fn send_conflicts<W: QueueWork>(queue: &SessionMergeQueue, project: &str, work: &Arc<W>) -> Result<(), String> {
     while let Some(conflict) = queue.next_unsent(project)? {
-        work.send_back(&conflict).await;
+        if queue.mark_tried(project, &conflict) {
+            work.send_back(&conflict).await;
+        }
         queue.clear_unsent(project, &conflict)?;
     }
     Ok(())

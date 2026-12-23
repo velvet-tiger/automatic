@@ -44,6 +44,9 @@ pub struct QueuedBranch {
 pub enum MergeWait {
     /// Another git action runs in the project.
     GitBusy,
+    /// Another git command, or one that stopped part way, holds a lock the
+    /// merge needs. The message names the lock's file.
+    Locked(String),
     /// Another merge, rebase, cherry-pick or revert is in progress there.
     OperationInProgress,
     /// The main checkout has tracked changes that are not committed.
@@ -72,9 +75,11 @@ impl MergeWait {
     pub fn scope(&self) -> WaitScope {
         match self {
             Self::GitBusy => WaitScope::Project,
-            Self::OperationInProgress | Self::Uncommitted { .. } | Self::OtherBranch { .. } | Self::IntoMoved { .. } => {
-                WaitScope::SameTarget
-            }
+            Self::Locked(_)
+            | Self::OperationInProgress
+            | Self::Uncommitted { .. }
+            | Self::OtherBranch { .. }
+            | Self::IntoMoved { .. } => WaitScope::SameTarget,
             Self::AgentWorking => WaitScope::Session,
         }
     }
@@ -84,6 +89,7 @@ impl std::fmt::Display for MergeWait {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::GitBusy => f.write_str("Another git action is running in this project."),
+            Self::Locked(message) => f.write_str(message),
             Self::OperationInProgress => {
                 f.write_str("Another merge, rebase, cherry-pick or revert is in progress. Finish or abort it in the Git area.")
             }
@@ -158,12 +164,17 @@ pub enum Checked {
     Merge(CheckedMerge),
     /// This try ends here.
     Done(QueueStep),
+    /// The main checkout is not trusted, with the step that says so. A git
+    /// action that changes the settings and then keeps the trust may be
+    /// between the two, so check again with [`check_queued`] as the
+    /// project's one git write before the try ends.
+    Untrusted(QueueStep),
 }
 
 /// Read what merging `queued` for the session in `checkout` would do now.
 /// Changes nothing but the main checkout's trust record in `store`, as the
 /// preview of "Merge to main" does, so it needs no turn among the project's
-/// git writes. `hints` are as for [`super::session_git::merge_target`]. An
+/// git writes, except to confirm [`Checked::Untrusted`]. `hints` are as for [`super::session_git::merge_target`]. An
 /// error reading git settles the item, so one broken session never holds up
 /// the rest.
 pub fn check_queued(store: &TrustStore, checkout: &GitCheckout, hints: MergeHints, queued: &QueuedBranch) -> Checked {
@@ -194,7 +205,7 @@ fn ready_to_merge(store: &TrustStore, checkout: &GitCheckout, hints: MergeHints,
     carry_over_git_trust(store, &target.folder)?;
     let trust = main_checkout_trust(store, &target.folder, &main_repo.trust_scan()?)?;
     if let Some(reason) = untrusted_reason(&target.folder, &trust) {
-        return done(QueueStep::Settled(refused(queued, &reason)));
+        return Ok(Checked::Untrusted(QueueStep::Settled(refused(queued, &reason))));
     }
     // Before the checkout's own checks: a merge in progress also shows as
     // uncommitted changes.
@@ -291,12 +302,13 @@ pub fn merge_checked(
 }
 
 /// What a merge that git or Automatic refused means for the queue. A merge
-/// that started and then failed, such as when signing fails, is undone first.
+/// known to be the queue's own is undone first. One that may be somebody
+/// else's, and files git changed before it failed, are left for the user.
 fn after_refusal(main_repo: &GitRepo, writer: WriteRepo<'_>, queued: &QueuedBranch, refusal: MergeRefusal) -> QueueStep {
     let into = queued.into.clone();
     match refusal {
         MergeRefusal::Blocked(block) => blocked(queued, &block),
-        MergeRefusal::Locked(_) => QueueStep::Wait(MergeWait::GitBusy),
+        MergeRefusal::Locked { lock, .. } => QueueStep::Wait(MergeWait::Locked(lock)),
         MergeRefusal::OtherBranch(_) => QueueStep::Wait(MergeWait::OtherBranch { into }),
         MergeRefusal::CurrentMoved(_) => QueueStep::Wait(MergeWait::IntoMoved { into }),
         MergeRefusal::BranchMoved(_) => QueueStep::Settled(moved(queued)),
@@ -305,8 +317,14 @@ fn after_refusal(main_repo: &GitRepo, writer: WriteRepo<'_>, queued: &QueuedBran
             Ok(Some(IntegrateBlock::OperationInProgress)) => QueueStep::Wait(MergeWait::OperationInProgress),
             _ => QueueStep::Settled(refused(queued, &reason)),
         },
-        MergeRefusal::Unfinished { reason, locked } => match undo_own_merge(writer, queued) {
-            Undone::Yes | Undone::Gone if locked => QueueStep::Wait(MergeWait::GitBusy),
+        MergeRefusal::UnfinishedInDoubt(reason) => {
+            QueueStep::HalfMerged(vec![refused(queued, &format!("{reason}\n\n{}", in_doubt_text(main_repo, queued)))])
+        }
+        MergeRefusal::LeftChanges { reason, staged, unstaged } => {
+            let left = changes_left_text(main_repo, queued, staged, unstaged);
+            QueueStep::Settled(refused(queued, &format!("{reason}\n\n{left}")))
+        }
+        MergeRefusal::Unfinished(reason) => match undo_own_merge(writer, queued) {
             Undone::Yes | Undone::Gone => QueueStep::Settled(refused(queued, &reason)),
             Undone::Failed(e) => {
                 QueueStep::HalfMerged(vec![refused(queued, &format!("{reason}\n\n{}", half_merged_text(main_repo, &e)))])
@@ -410,6 +428,36 @@ fn half_merged_text(main_repo: &GitRepo, error: &str) -> String {
         "Automatic could not undo the merge, so {} is left part way through it. Finish or abort it in the project's Git area. The merge queue waits until then. {error}",
         main_repo.dir().display()
     )
+}
+
+/// Why a merge that may be the queue's own is left in progress.
+fn in_doubt_text(main_repo: &GitRepo, queued: &QueuedBranch) -> String {
+    format!(
+        "A merge of {} into {} is in progress in {}. Automatic cannot be sure that it started that merge, so it did not abort it. Finish or abort it in the project's Git area. The merge queue waits until then.",
+        queued.branch,
+        queued.into,
+        main_repo.dir().display()
+    )
+}
+
+/// What a merge that failed part way left in the main checkout, and how the
+/// user clears it. Automatic does not, since the files may have changes of
+/// the user's by now.
+fn changes_left_text(main_repo: &GitRepo, queued: &QueuedBranch, staged: usize, unstaged: usize) -> String {
+    let mut text = format!(
+        "The merge of {} into {} did not finish. {} now has {staged} staged and {unstaged} unstaged changed files.",
+        queued.branch,
+        queued.into,
+        main_repo.dir().display()
+    );
+    if staged > 0 {
+        text.push_str(" To clear the staged ones, first remove any lock file named above, then run `git reset --merge` in that folder.");
+    }
+    if unstaged > 0 {
+        text.push_str(" Look at the unstaged ones in the project's Git area, and discard those that are not yours.");
+    }
+    text.push_str(" Then add the session to the merge queue again.");
+    text
 }
 
 /// The repository of the session's checkout.

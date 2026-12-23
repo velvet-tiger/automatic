@@ -84,7 +84,7 @@ impl Fixture {
     fn merge_hinted(&self, checkout: &GitCheckout, hints: MergeHints, queued: &QueuedBranch, claim: impl FnOnce() -> bool) -> QueueStep {
         match check_queued(&self.store, checkout, hints, queued) {
             Checked::Merge(checked) => self.run(&checked, queued, claim),
-            Checked::Done(step) => step,
+            Checked::Done(step) | Checked::Untrusted(step) => step,
         }
     }
 
@@ -274,7 +274,7 @@ fn main_moving_or_a_held_lock_after_the_preview_waits() {
     assert_eq!(f.merge_when("one", &queued, moves), QueueStep::Wait(MergeWait::IntoMoved { into: "main".into() }));
     let lock = f.project.join(".git/index.lock");
     let locks = || std::fs::write(&lock, "").is_ok();
-    assert_eq!(f.merge_when("one", &queued, locks), QueueStep::Wait(MergeWait::GitBusy));
+    assert_waits_for(&f.merge_when("one", &queued, locks), &lock);
     std::fs::remove_file(&lock).unwrap();
     assert!(matches!(f.merge("one", &queued), QueueStep::Settled(SessionEvent::GitActed { .. })));
 }
@@ -397,30 +397,73 @@ fn a_commit_merged_before_a_restart_is_recorded_as_merged_when_newer_ones_remain
     assert_eq!(f.main_state(), before);
 }
 
-/// Git takes this lock after Automatic's own checks, before it merges.
-#[test]
-fn a_lock_git_meets_itself_waits() {
-    let f = Fixture::new();
-    let queued = f.session("one", "b.txt", "two\n");
-    let before = f.main_state();
-    let lock = f.project.join(".git/ORIG_HEAD.lock");
-    std::fs::write(&lock, "").unwrap();
-    assert_eq!(f.merge("one", &queued), QueueStep::Wait(MergeWait::GitBusy));
-    assert_eq!(f.main_state(), before);
-    std::fs::remove_file(&lock).unwrap();
-    assert!(matches!(f.merge("one", &queued), QueueStep::Settled(SessionEvent::GitActed { .. })));
+/// `step` waits for `lock`, says which file it is, and holds up only items
+/// with the same target.
+fn assert_waits_for(step: &QueueStep, lock: &Path) {
+    let QueueStep::Wait(wait @ MergeWait::Locked(_)) = step else { panic!("{step:?}") };
+    assert!(wait.to_string().contains(lock.to_str().unwrap()), "{wait}");
+    assert_eq!(wait.scope(), WaitScope::SameTarget);
 }
 
+/// Git takes the first lock after Automatic's own checks, before it merges.
+/// Automatic looks for the others itself, since git would meet them only
+/// after it changed the files.
 #[test]
-fn a_merge_that_cannot_be_signed_is_undone_and_refused() {
+fn a_held_lock_waits_and_names_its_file() {
+    for name in ["ORIG_HEAD.lock", "refs/heads/main.lock", "HEAD.lock"] {
+        let f = Fixture::new();
+        let queued = f.session("one", "b.txt", "two\n");
+        let before = f.main_state();
+        let lock = f.project.join(".git").join(name);
+        std::fs::write(&lock, "").unwrap();
+        assert_waits_for(&f.merge("one", &queued), &lock);
+        assert_eq!(f.main_state(), before);
+        std::fs::remove_file(&lock).unwrap();
+        assert!(matches!(f.merge("one", &queued), QueueStep::Settled(SessionEvent::GitActed { .. })));
+    }
+}
+
+/// Git cannot tell the queue whose merge is in progress after such a
+/// failure, so it is left alone.
+#[test]
+fn a_merge_that_cannot_be_signed_is_left_and_said_so() {
     let f = Fixture::new();
     let queued = f.session("one", "b.txt", "two\n");
     git(&f.project, &["commit", "-q", "--no-verify", "--allow-empty", "-m", "ahead"]);
     git(&f.project, &["config", "commit.gpgSign", "true"]);
     git(&f.project, &["config", "gpg.program", "/usr/bin/false"]);
     f.trust();
-    let before = f.main_state();
+    let before = f.main_head();
+    let QueueStep::HalfMerged(events) = f.merge("one", &queued) else { panic!("it must say what is left") };
+    let reason = refusal(&QueueStep::Settled(events[0].clone()));
+    assert!(reason.contains("git merge failed") && reason.contains("did not abort it"), "{reason}");
+    assert!(reason.contains(f.project.to_str().unwrap()), "{reason}");
+    assert_eq!(f.main_head(), before);
+    assert!(f.project.join(".git/MERGE_HEAD").exists());
+    assert_eq!(f.merge("one", &queued), QueueStep::Wait(MergeWait::OperationInProgress));
+}
+
+/// The branch's log is a folder, so git cannot move the branch, and finds
+/// that out after it changed the files.
+#[test]
+fn a_fast_forward_that_fails_part_way_says_what_it_left_and_how_to_clear_it() {
+    let f = Fixture::new();
+    let queued = f.session("one", "b.txt", "two\n");
+    let before = f.main_head();
+    let log = f.project.join(".git/logs/refs/heads/main");
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir_all(log.join("in-the-way")).unwrap();
+    std::fs::write(log.join("in-the-way/file"), "").unwrap();
     let reason = refusal(&f.merge("one", &queued));
-    assert!(reason.contains("git merge failed"), "{reason}");
-    assert_eq!(f.main_state(), before);
+    assert!(reason.contains("did not finish"), "{reason}");
+    assert!(reason.contains(&format!("{} now has 1 staged and 0 unstaged", f.project.display())), "{reason}");
+    assert!(reason.contains("`git reset --merge`"), "{reason}");
+    assert_eq!(f.main_head(), before);
+    assert!(f.project.join("b.txt").exists(), "nothing is discarded");
+
+    // What the chat says clears it.
+    std::fs::remove_dir_all(&log).unwrap();
+    git(&f.project, &["reset", "--merge"]);
+    assert_eq!(f.main_state(), (before, String::new(), false));
+    assert!(matches!(f.merge("one", &queued), QueueStep::Settled(SessionEvent::GitActed { .. })));
 }
