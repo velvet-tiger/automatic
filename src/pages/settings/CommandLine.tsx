@@ -1,6 +1,15 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal, Check, AlertTriangle, RefreshCw } from "lucide-react";
+import {
+  UI2_BOX,
+  UI2_BUTTON,
+  UI2_PAGE_INTRO,
+  UI2_PAGE_TITLE,
+  UI2_PRIMARY_BUTTON,
+  UI2_QUIET_BUTTON,
+  UI2_SETTING_HEADING,
+} from "../../lib/ui2Classes";
 
 /**
  * Settings → Command Line page.
@@ -75,18 +84,18 @@ export default function CommandLineSettings() {
 
   return (
     <div>
-      <h2 className="text-lg font-medium mb-1 text-text-base">Command Line</h2>
-      <p className="text-[13px] text-text-muted mb-6">
+      <h2 className={`text-lg font-medium mb-1 text-text-base ${UI2_PAGE_TITLE}`}>Command Line</h2>
+      <p className={`text-[13px] text-text-muted mb-6 ${UI2_PAGE_INTRO} ui2:mb-5`}>
         Install the <code className="px-1 py-0.5 rounded bg-bg-input text-[12px]">automatic</code> command so you can manage projects, skills, and memory from any terminal. The same binary powers the desktop app and the MCP server.
       </p>
 
       {error && (
-        <div className="mb-6 p-3 rounded-lg border border-danger/40 bg-danger/10 text-[12px] text-danger">
+        <div className="mb-6 p-3 rounded-lg border border-danger/40 bg-danger/10 text-[12px] text-danger ui2:text-danger-text">
           {error}
         </div>
       )}
 
-      <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden">
+      <div className={`bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden ${UI2_BOX}`}>
         <div className="p-5 flex items-start gap-3">
           <Terminal size={18} className="mt-0.5 text-text-muted shrink-0" />
           <div className="flex-1 min-w-0">
@@ -102,20 +111,20 @@ export default function CommandLineSettings() {
             )}
             {status?.path_hint && status.status !== "unsupported" && (
               <div className="mt-4 p-3 rounded border border-warning/30 bg-warning/5 text-[12px] text-text-base flex gap-2">
-                <AlertTriangle size={14} className="mt-0.5 text-warning shrink-0" />
+                <AlertTriangle size={14} className="mt-0.5 text-warning shrink-0 ui2:text-warning-text" />
                 <span className="leading-relaxed">{status.path_hint}</span>
               </div>
             )}
             {lastMessage && (
               <div className="mt-4 p-3 rounded border border-success/30 bg-success/5 text-[12px] text-text-base flex gap-2">
-                <Check size={14} className="mt-0.5 text-success shrink-0" />
+                <Check size={14} className="mt-0.5 text-success shrink-0 ui2:text-success-text" />
                 <span>{lastMessage}</span>
               </div>
             )}
           </div>
         </div>
 
-        <div className="border-t border-border-strong/40 px-5 py-3 flex items-center gap-2 bg-bg-input-dark/30">
+        <div className="border-t border-border-strong/40 px-5 py-3 flex items-center gap-2 bg-bg-input-dark/30 ui2:border-line ui2:bg-transparent">
           <ActionButtons
             status={status}
             busy={busy}
@@ -126,11 +135,11 @@ export default function CommandLineSettings() {
         </div>
       </div>
 
-      <h3 className="text-sm font-medium mt-8 mb-2 text-text-base">Usage</h3>
+      <h3 className={`text-sm font-medium mt-8 mb-2 text-text-base ${UI2_SETTING_HEADING}`}>Usage</h3>
       <p className="text-[13px] text-text-muted mb-3">
         Once installed, run <code className="px-1 py-0.5 rounded bg-bg-input text-[12px]">automatic --help</code> to see every available command. A few examples:
       </p>
-      <pre className="bg-bg-input border border-border-strong/40 rounded-lg p-4 text-[12px] text-text-base overflow-x-auto">
+      <pre className={`bg-bg-input border border-border-strong/40 rounded-lg p-4 text-[12px] text-text-base overflow-x-auto ${UI2_BOX}`}>
 {`automatic projects list
 automatic skills search laravel
 automatic memory list my-project
@@ -154,9 +163,9 @@ function StatusLine({ status, busy }: { status: CliInstallStatus | null; busy: B
           : "Not installed";
   const tone =
     status.status === "installed"
-      ? "text-success"
+      ? "text-success ui2:text-success-text"
       : status.status === "stale"
-        ? "text-warning"
+        ? "text-warning ui2:text-warning-text"
         : status.status === "unsupported"
           ? "text-text-muted"
           : "text-text-base";
@@ -205,7 +214,7 @@ function ActionButtons({
       <button
         onClick={onInstall}
         disabled={busy !== "idle"}
-        className="h-7 px-3 text-[12px] rounded-md bg-brand text-white hover:bg-brand/90 disabled:opacity-50 disabled:cursor-not-allowed"
+        className={`h-7 px-3 text-[12px] rounded-md bg-brand text-white hover:bg-brand/90 disabled:opacity-50 disabled:cursor-not-allowed ${UI2_PRIMARY_BUTTON}`}
       >
         {busy === "installing" ? "Installing…" : installLabel}
       </button>
@@ -213,7 +222,7 @@ function ActionButtons({
         <button
           onClick={onUninstall}
           disabled={busy !== "idle"}
-          className="h-7 px-3 text-[12px] rounded-md bg-bg-input border border-border-strong/50 text-text-base hover:border-border-strong disabled:opacity-50 disabled:cursor-not-allowed"
+          className={`h-7 px-3 text-[12px] rounded-md bg-bg-input border border-border-strong/50 text-text-base hover:border-border-strong disabled:opacity-50 disabled:cursor-not-allowed ${UI2_BUTTON}`}
         >
           {busy === "uninstalling" ? "Removing…" : "Uninstall"}
         </button>
@@ -221,7 +230,7 @@ function ActionButtons({
       <button
         onClick={onRefresh}
         disabled={busy !== "idle"}
-        className="h-7 px-2.5 text-[12px] rounded-md text-text-muted hover:text-text-base hover:bg-surface-hover disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+        className={`h-7 px-2.5 text-[12px] rounded-md text-text-muted hover:text-text-base hover:bg-surface-hover disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 ${UI2_QUIET_BUTTON}`}
         aria-label="Re-check install status"
         title="Re-check install status"
       >

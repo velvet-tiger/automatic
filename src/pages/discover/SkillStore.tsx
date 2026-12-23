@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useUi2 } from "../../lib/ui2";
+import { ItemPageHeader, UI2_ITEM_PAGE } from "./ItemPageHeader";
 import { DISCOVER_GRID, DiscoverCard } from "./DiscoverCard";
 import { DiscoverHeader, DiscoverSuggestion } from "./DiscoverHeader";
 import { trackSkillInstalled, trackSkillUpdated } from "../../lib/analytics";
@@ -25,6 +26,13 @@ import {
   type AssetSecurityScanResult,
 } from "../../lib/assetSecurity";
 import { parseFrontmatter } from "../../lib/frontmatter";
+import {
+  UI2_BOX,
+  UI2_BUTTON,
+  UI2_HEADING,
+  UI2_PRIMARY_BUTTON,
+  UI2_QUIET_BUTTON,
+} from "../../lib/ui2Classes";
 
 interface RemoteSkillResult {
   id: string;
@@ -64,7 +72,7 @@ function renderMarkdown(md: string): React.ReactElement {
         parts.push(
           <code
             key={nextKey()}
-            className="px-1 py-0.5 rounded bg-bg-input text-icon-skill font-mono text-[11px]"
+            className="px-1 py-0.5 rounded bg-bg-input text-icon-skill font-mono text-[11px] ui2:text-text-muted"
           >
             {token.slice(1, -1)}
           </code>
@@ -103,10 +111,10 @@ function renderMarkdown(md: string): React.ReactElement {
       elements.push(
         <pre
           key={nextKey()}
-          className="mt-2 mb-4 bg-bg-input border border-border-strong/40 rounded-md px-4 py-3 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre"
+          className={`mt-2 mb-4 bg-bg-input border border-border-strong/40 rounded-md px-4 py-3 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre ${UI2_BOX}`}
         >
           {lang && (
-            <span className="block text-[10px] text-text-muted mb-2 uppercase tracking-wider">
+            <span className={`block text-[10px] text-text-muted mb-2 uppercase tracking-wider ${UI2_HEADING}`}>
               {lang}
             </span>
           )}
@@ -133,7 +141,7 @@ function renderMarkdown(md: string): React.ReactElement {
       elements.push(
         <h2
           key={nextKey()}
-          className="text-[14px] font-semibold text-text-base mt-5 mb-2 pb-1.5 border-b border-border-strong/40"
+          className="text-[14px] font-semibold text-text-base mt-5 mb-2 pb-1.5 border-b border-border-strong/40 ui2:border-line"
         >
           {inlineFormat(line.slice(3))}
         </h2>
@@ -223,7 +231,7 @@ function renderMarkdown(md: string): React.ReactElement {
                 {headers.map((h, hi) => (
                   <th
                     key={hi}
-                    className="text-left px-3 py-2 text-text-base font-semibold border-b border-border-strong/30 bg-bg-input whitespace-nowrap"
+                    className="text-left px-3 py-2 text-text-base font-semibold border-b border-border-strong/30 bg-bg-input whitespace-nowrap ui2:border-line"
                   >
                     {inlineFormat(h)}
                   </th>
@@ -236,7 +244,7 @@ function renderMarkdown(md: string): React.ReactElement {
                   {cells.map((cell, ci) => (
                     <td
                       key={ci}
-                      className="px-3 py-2 text-text-base border-b border-border-strong/20 align-top"
+                      className="px-3 py-2 text-text-base border-b border-border-strong/20 align-top ui2:border-line"
                     >
                       {inlineFormat(cell)}
                     </td>
@@ -252,7 +260,7 @@ function renderMarkdown(md: string): React.ReactElement {
 
     // Horizontal rule
     if (/^---+$/.test(line.trim())) {
-      elements.push(<hr key={nextKey()} className="my-4 border-border-strong/40" />);
+      elements.push(<hr key={nextKey()} className="my-4 border-border-strong/40 ui2:border-line" />);
       i++;
       continue;
     }
@@ -537,6 +545,53 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
     "pair programming",
   ];
 
+  const closePreview = () => {
+    setSelected(null);
+    setRawContent("");
+    setPreviewError(null);
+    setActionError(null);
+    setPreviewNotice(null);
+  };
+
+  // UI 2.0 draws this in the page header, the old look next to the command.
+  const installButton = isImported ? (
+    <button
+      onClick={updateSkill}
+      disabled={updating || !rawContent}
+      className={`flex items-center gap-1.5 px-3 py-2 rounded-md text-[12px] font-medium transition-colors flex-shrink-0 bg-bg-sidebar border border-border-strong/40 hover:border-success text-text-base disabled:opacity-50 disabled:cursor-not-allowed ${UI2_BUTTON}`}
+    >
+      {updating ? (
+        <>
+          <Loader2 size={12} className="animate-spin" />
+          Updating…
+        </>
+      ) : (
+        <>
+          <CheckCircle2 size={12} className="text-icon-skill" />
+          Update
+        </>
+      )}
+    </button>
+  ) : (
+    <button
+      onClick={importSkill}
+      disabled={importing || !rawContent}
+      className={`flex items-center gap-1.5 px-3 py-2 rounded-md text-[12px] font-medium transition-colors flex-shrink-0 bg-brand hover:bg-brand-light text-white disabled:opacity-50 disabled:cursor-not-allowed ${UI2_PRIMARY_BUTTON}`}
+    >
+      {importing ? (
+        <>
+          <Loader2 size={12} className="animate-spin" />
+          Importing…
+        </>
+      ) : (
+        <>
+          <Download size={12} />
+          Import
+        </>
+      )}
+    </button>
+  );
+
   // ── Render ──────────────────────────────────────────────────────────────
 
   // Landing page shown when there is no active query and no skill selected
@@ -591,7 +646,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={handleExternalLinkClick("https://skills.sh")}
-                    className="text-icon-skill hover:text-icon-skill-light transition-colors"
+                    className="text-icon-skill hover:text-icon-skill-light transition-colors ui2:text-text-muted ui2:hover:text-text-base"
                   >
                     skills.sh
                   </a>
@@ -761,7 +816,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
               />
             )}
           </div>
-          {searchError && <p className="mt-2 text-[11px] text-red-400">{searchError}</p>}
+          {searchError && <p className="mt-2 text-[11px] text-red-400 ui2:text-danger-text">{searchError}</p>}
         </div>
 
         {/* Results list */}
@@ -865,13 +920,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
               <div className="p-8 max-w-lg">
                 {/* Back button */}
                 <button
-                  onClick={() => {
-                    setSelected(null);
-                    setRawContent("");
-                    setPreviewError(null);
-                    setActionError(null);
-                    setPreviewNotice(null);
-                  }}
+                  onClick={closePreview}
                   className="flex items-center gap-1 text-[11px] text-text-muted hover:text-text-base transition-colors mb-6"
                 >
                   <ArrowLeft size={11} />
@@ -888,7 +937,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                 </p>
 
                 {selected && (
-                  <div className="rounded-lg border border-border-strong/40 bg-bg-sidebar/50 p-4 mb-5">
+                  <div className={`rounded-lg border border-border-strong/40 bg-bg-sidebar/50 p-4 mb-5 ${UI2_BOX}`}>
                     <div className="grid gap-2.5 text-[12px]">
                       <div className="flex items-baseline gap-2">
                         <span className="text-text-muted w-16 flex-shrink-0">Skill</span>
@@ -913,7 +962,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={handleExternalLinkClick(`https://skills.sh/${selected.id}`)}
-                      className="inline-flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base bg-surface hover:bg-surface-active rounded-md px-3 py-1.5 transition-colors"
+                      className={`inline-flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base bg-surface hover:bg-surface-active rounded-md px-3 py-1.5 transition-colors ${UI2_QUIET_BUTTON}`}
                     >
                       <ExternalLink size={11} />
                       View on skills.sh
@@ -923,7 +972,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={handleExternalLinkClick(`https://github.com/${selected.source}`)}
-                      className="inline-flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base bg-surface hover:bg-surface-active rounded-md px-3 py-1.5 transition-colors"
+                      className={`inline-flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base bg-surface hover:bg-surface-active rounded-md px-3 py-1.5 transition-colors ${UI2_QUIET_BUTTON}`}
                     >
                       <GithubMark size={11} />
                       Browse repository
@@ -932,19 +981,30 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                 )}
               </div>
             ) : (
-              <div className="flex min-h-full">
+              <div className={`contents ui2:block ${UI2_ITEM_PAGE}`}>
+              {ui2 && (
+                <ItemPageHeader
+                  backLabel="Skills"
+                  onBack={closePreview}
+                  title={displayName}
+                  facts={[
+                    selected.source,
+                    `${formatInstalls(selected.installs)} weekly installs`,
+                    ...(resolvedLicense ? [resolvedLicense] : []),
+                  ]}
+                  status={isImported ? "In your Library" : null}
+                  description={description || undefined}
+                  actions={installButton}
+                />
+              )}
+              <div className="flex min-h-full ui2:min-h-0">
                 {/* Main content column */}
-                <div className="flex-1 min-w-0 px-8 py-6">
+                <div className="flex-1 min-w-0 px-8 py-6 ui2:p-0 ui2:pr-8">
                   {/* Breadcrumb */}
+                  {!ui2 && (
                   <div className="flex items-center gap-1.5 text-[11px] text-text-muted mb-4">
                     <button
-                      onClick={() => {
-                        setSelected(null);
-                        setRawContent("");
-                        setPreviewError(null);
-                        setActionError(null);
-                        setPreviewNotice(null);
-                      }}
+                      onClick={closePreview}
                       className="flex items-center gap-1 hover:text-text-base transition-colors"
                     >
                       <ArrowLeft size={11} />
@@ -973,12 +1033,13 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                     <span>/</span>
                     <span className="text-text-base">{selected.name}</span>
                   </div>
+                  )}
 
                   {/* Title + install command */}
-                  <h1 className="text-[22px] font-semibold text-text-base mb-1.5 leading-tight">
+                  <h1 className="text-[22px] font-semibold text-text-base mb-1.5 leading-tight ui2:hidden">
                     {displayName}
                   </h1>
-                  <div className="mb-5 pb-5 border-b border-border-strong/40">
+                  <div className="mb-5 pb-5 border-b border-border-strong/40 ui2:border-line">
                     <AuthorSection descriptor={{ type: "github", repo: selected.source }} />
                   </div>
 
@@ -994,50 +1055,14 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                   )}
 
                   <div className="flex items-center gap-2 mb-5">
-                    <code className="flex-1 bg-bg-input border border-border-strong/40 rounded-md px-3 py-2 font-mono text-[11px] text-text-muted truncate">
+                    <code className={`flex-1 bg-bg-input border border-border-strong/40 rounded-md px-3 py-2 font-mono text-[11px] text-text-muted truncate ${UI2_BOX}`}>
                       $ npx skills add {selected.source} --skill {selected.name}
                     </code>
-                    {isImported ? (
-                      <button
-                        onClick={updateSkill}
-                        disabled={updating || !rawContent}
-                        className="flex items-center gap-1.5 px-3 py-2 rounded-md text-[12px] font-medium transition-colors flex-shrink-0 bg-bg-sidebar border border-border-strong/40 hover:border-success text-text-base disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        {updating ? (
-                          <>
-                            <Loader2 size={12} className="animate-spin" />
-                            Updating…
-                          </>
-                        ) : (
-                          <>
-                            <CheckCircle2 size={12} className="text-icon-skill" />
-                            Update
-                          </>
-                        )}
-                      </button>
-                    ) : (
-                      <button
-                        onClick={importSkill}
-                        disabled={importing || !rawContent}
-                        className="flex items-center gap-1.5 px-3 py-2 rounded-md text-[12px] font-medium transition-colors flex-shrink-0 bg-brand hover:bg-brand-light text-white disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        {importing ? (
-                          <>
-                            <Loader2 size={12} className="animate-spin" />
-                            Importing…
-                          </>
-                        ) : (
-                          <>
-                            <Download size={12} />
-                            Import
-                          </>
-                        )}
-                      </button>
-                    )}
+                    {!ui2 && installButton}
                   </div>
 
                   {/* Description from frontmatter */}
-                  {description && (
+                  {!ui2 && description && (
                     <p className="text-[13px] text-text-muted leading-relaxed mb-6 pb-6 border-b border-border-strong/40">
                       {description}
                     </p>
@@ -1047,11 +1072,11 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                   <div>{body && renderMarkdown(body)}</div>
                 </div>
 
-                {/* Sidebar — meta */}
-                <div className="w-[180px] flex-shrink-0 border-l border-border-strong/40 px-5 py-6 space-y-6">
+                {/* Sidebar — meta. UI 2.0 lists the installs and the license in the header instead. */}
+                <div className="w-[180px] flex-shrink-0 border-l border-border-strong/40 px-5 py-6 space-y-6 ui2:border-line ui2:space-y-5 ui2:py-0 ui2:pr-0">
 
                   {/* Installs */}
-                  <div>
+                  <div className="ui2:hidden">
                     <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1">
                       Weekly Installs
                     </div>
@@ -1062,7 +1087,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
 
                   {/* Repository */}
                   <div>
-                    <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1.5">
+                    <div className={`text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1.5 ${UI2_HEADING}`}>
                       Repository
                     </div>
                     <a
@@ -1070,7 +1095,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={handleExternalLinkClick(`https://github.com/${selected.source}`)}
-                      className="flex items-center gap-1.5 text-[12px] text-icon-skill hover:text-icon-skill-light transition-colors"
+                      className="flex items-center gap-1.5 text-[12px] text-icon-skill hover:text-icon-skill-light transition-colors ui2:text-text-muted ui2:hover:text-text-base"
                     >
                       <GithubMark size={12} className="flex-shrink-0" />
                       <span className="truncate">{selected.source}</span>
@@ -1079,7 +1104,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
 
                   {/* skills.sh page */}
                   <div>
-                    <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1.5">
+                    <div className={`text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1.5 ${UI2_HEADING}`}>
                       skills.sh
                     </div>
                     <a
@@ -1087,7 +1112,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={handleExternalLinkClick(`https://skills.sh/${selected.id}`)}
-                      className="flex items-center gap-1.5 text-[12px] text-icon-skill hover:text-icon-skill-light transition-colors"
+                      className="flex items-center gap-1.5 text-[12px] text-icon-skill hover:text-icon-skill-light transition-colors ui2:text-text-muted ui2:hover:text-text-base"
                     >
                       <ExternalLink size={12} className="flex-shrink-0" />
                       <span className="truncate">View page</span>
@@ -1097,7 +1122,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                   {/* Skill name from frontmatter if different */}
                   {meta.name && meta.name !== selected.name && (
                     <div>
-                      <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1">
+                      <div className={`text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1 ${UI2_HEADING}`}>
                         Skill ID
                       </div>
                       <div className="flex items-center gap-1.5 text-[12px] text-text-base">
@@ -1108,7 +1133,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                   )}
 
                   {/* License */}
-                  {resolvedLicense && (
+                  {!ui2 && resolvedLicense && (
                     <div>
                       <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1.5">
                         License
@@ -1122,6 +1147,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                     </div>
                   )}
                 </div>
+              </div>
               </div>
             )}
           </div>

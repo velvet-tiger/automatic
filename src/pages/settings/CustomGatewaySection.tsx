@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, ChevronRight, Eye, EyeOff } from "lucide-react";
+import { ChoiceSelect } from "../../components/ChoiceSelect";
+import { UI2_FIELD, UI2_PRIMARY_BUTTON } from "../../lib/ui2Classes";
 
 export type GatewayCredentialKind = "bearer" | "api_key";
 
@@ -46,8 +48,14 @@ export function leftInPlaceNotice(names: string[]): string {
   return `${list} are still set in ~/.claude/settings.json. Automatic left them in place. Remove them from that file if you no longer want them.`;
 }
 
+/** What the gateway token is. */
+const CREDENTIAL_KINDS: { value: GatewayCredentialKind; label: string }[] = [
+  { value: "bearer", label: "Bearer token" },
+  { value: "api_key", label: "API key" },
+];
+
 const inputClass =
-  "w-full text-[12px] text-text-base bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand transition-colors";
+  `w-full text-[12px] text-text-base bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand transition-colors ${UI2_FIELD}`;
 
 /**
  * The custom LLM gateway form on the Claude card. The backend validates the
@@ -128,7 +136,7 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
   };
 
   return (
-    <div className="border-t border-border-strong/20">
+    <div className="border-t border-border-strong/20 ui2:border-line">
       <button
         onClick={() => (expanded ? closeForm() : setExpanded(true))}
         className="flex items-center gap-2 w-full px-3 py-2.5 text-left hover:bg-surface-hover transition-colors"
@@ -139,16 +147,16 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
         }
         <span className="text-[11px] text-text-muted flex-1">Custom gateway</span>
         {status.orphaned_token ? (
-          <span className="text-[11px] text-danger font-medium">Needs attention</span>
+          <span className="text-[11px] text-danger font-medium ui2:text-danger-text">Needs attention</span>
         ) : status.configured ? (
-          <span className="text-[11px] text-success font-medium">Active</span>
+          <span className="text-[11px] text-success font-medium ui2:text-success-text">Active</span>
         ) : (
           <span className="text-[11px] text-text-muted">Off</span>
         )}
       </button>
 
       {status.orphaned_token && (
-        <p className="px-3 pb-3 text-[11px] text-danger leading-relaxed">
+        <p className="px-3 pb-3 text-[11px] text-danger leading-relaxed ui2:text-danger-text">
           Automatic has lost its gateway record, but the token is still stored. Claude requests
           from Automatic are blocked, and Claude Code may still use the gateway. Open this section
           to save the gateway again or clear it.
@@ -158,7 +166,7 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
         <p className="px-3 pb-3 text-[11px] text-text-muted leading-relaxed">{notice}</p>
       )}
       {error && !expanded && (
-        <p className="px-3 pb-3 text-[11px] text-danger leading-relaxed">{error}</p>
+        <p className="px-3 pb-3 text-[11px] text-danger leading-relaxed ui2:text-danger-text">{error}</p>
       )}
 
       {expanded && (
@@ -175,16 +183,14 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
             className={inputClass}
           />
           <div className="relative">
-            <select
-              aria-label="Credential type"
+            <ChoiceSelect
+              label="Credential type"
               value={kind}
-              onChange={(e) => setKind(e.target.value as GatewayCredentialKind)}
-              className={`${inputClass} appearance-none pr-7`}
-            >
-              <option value="bearer">Bearer token</option>
-              <option value="api_key">API key</option>
-            </select>
-            <ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />
+              options={CREDENTIAL_KINDS}
+              onChange={(value) => setKind(value === "api_key" ? "api_key" : "bearer")}
+              selectClassName={`${inputClass} appearance-none pr-7`}
+              adornment={<ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />}
+            />
           </div>
           <div className="relative">
             <input
@@ -231,7 +237,7 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
             <button
               onClick={save}
               disabled={!canSave}
-              className="px-3 py-1.5 text-[11px] font-medium rounded bg-brand text-white hover:bg-brand-active disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              className={`px-3 py-1.5 text-[11px] font-medium rounded bg-brand text-white hover:bg-brand-active disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${UI2_PRIMARY_BUTTON}`}
             >
               {busy ? "Saving..." : "Save"}
             </button>
@@ -239,7 +245,7 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
               <button
                 onClick={clear}
                 disabled={busy}
-                className="px-3 py-1.5 text-[11px] font-medium rounded border border-danger/50 text-danger hover:border-danger hover:bg-danger/10 transition-all"
+                className="px-3 py-1.5 text-[11px] font-medium rounded border border-danger/50 text-danger hover:border-danger hover:bg-danger/10 transition-all ui2:h-[30px] ui2:rounded-lg ui2:text-danger-text"
               >
                 Clear
               </button>
@@ -251,7 +257,7 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
               Cancel
             </button>
           </div>
-          {error && <p className="text-[11px] text-danger leading-relaxed">{error}</p>}
+          {error && <p className="text-[11px] text-danger leading-relaxed ui2:text-danger-text">{error}</p>}
         </div>
       )}
     </div>

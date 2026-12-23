@@ -27,10 +27,16 @@ import {
 } from "../../lib/assetSecurity";
 import SecurityScanBar from "../../components/SecurityScanBar";
 import {
+  UI2_BUTTON,
+  UI2_DRAWER_HEADER,
+  UI2_DRAWER_TITLE,
+  UI2_EMPTY_ICON,
+  UI2_HEADING,
   UI2_NEW_MARK,
   UI2_PAGE_TITLE,
   UI2_PRIMARY_BUTTON,
   UI2_QUIET,
+  UI2_QUIET_BUTTON,
   UI2_ROW,
   UI2_ROW_ICON,
   UI2_ROW_OFF,
@@ -659,7 +665,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
         isEmpty={rules.length === 0}
         emptyState={
           <>
-            <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-rule/12 border border-icon-rule/20 flex items-center justify-center">
+            <div className={`w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-rule/12 border border-icon-rule/20 flex items-center justify-center ${UI2_EMPTY_ICON}`}>
               <ScrollText size={22} className={ICONS.rule.iconColor} strokeWidth={1.5} />
             </div>
             <h2 className="text-[15px] font-medium text-text-base mb-2">No rules yet</h2>
@@ -700,9 +706,9 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
       <AssetDrawer open={drawerOpen} onClose={closeDrawer} isEditing={isEditing} closeButtonTopClassName="top-4">
         <div className="flex-1 flex flex-col h-full min-h-0">
           {/* Header */}
-          <div className="min-h-[44px] pl-6 pr-10 border-b border-border-strong/40 flex justify-between items-center gap-4 py-2 flex-shrink-0">
+          <div className={`min-h-[44px] pl-6 pr-10 border-b border-border-strong/40 flex justify-between items-center gap-4 py-2 flex-shrink-0 ${UI2_DRAWER_HEADER}`}>
             <div className="flex items-center gap-3 min-w-0 flex-1">
-              <FileText size={14} className={ICONS.rule.iconColor + " flex-shrink-0"} />
+              <FileText size={14} className={ICONS.rule.iconColor + " flex-shrink-0 ui2:hidden"} />
               {isCreating ? (
                 <div className="flex flex-col gap-1.5 min-w-0">
                   <input
@@ -711,7 +717,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                     value={newDisplayName}
                     onChange={(e) => setNewDisplayName(e.target.value)}
                     autoFocus
-                    className="bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-72"
+                    className={`bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-72 ${UI2_DRAWER_TITLE}`}
                   />
                   <div className="flex items-center gap-2">
                     <input
@@ -729,14 +735,14 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    className="bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-72"
+                    className={`bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-72 ${UI2_DRAWER_TITLE}`}
                     placeholder="Display Name"
                   />
                   <span className="text-[10px] text-text-muted font-mono">{selectedId}</span>
                 </div>
               ) : (
                 <div className="flex flex-col gap-0.5 min-w-0">
-                  <h3 className="text-[14px] font-medium text-text-base truncate">{selectedEntry?.name || displayName}</h3>
+                  <h3 className={`text-[14px] font-medium text-text-base truncate ${UI2_DRAWER_TITLE}`}>{selectedEntry?.name || displayName}</h3>
                   <span className="text-[10px] text-text-muted font-mono">{selectedId}</span>
                 </div>
               )}
@@ -751,7 +757,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
               {!isEditing && selectedId && (
                 <button
                   onClick={() => handleDuplicate(selectedId)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
+                  className={`flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors ${UI2_QUIET_BUTTON}`}
                   title="Duplicate as a local, editable copy"
                 >
                   <Copy size={12} /> Duplicate
@@ -760,7 +766,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
               {!isEditing && selectedId && !isDefaultRule(selectedEntry) && (
                 <button
                   onClick={() => setIsEditing(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
+                  className={`flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors ${UI2_BUTTON} ui2:border ui2:text-text-base`}
                 >
                   <Edit2 size={12} /> Edit
                 </button>
@@ -773,7 +779,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                         setIsEditing(false);
                         if (selectedId) loadRule(selectedId);
                       }}
-                      className="px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
+                      className={`px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors ${UI2_QUIET_BUTTON}`}
                     >
                       Cancel
                     </button>
@@ -781,7 +787,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                   <button
                     onClick={handleSave}
                     disabled={isCreating ? (!newMachineName.trim() || !newDisplayName.trim()) : false}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
+                    className={`flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm ${UI2_PRIMARY_BUTTON}`}
                   >
                     <Check size={12} /> Save
                   </button>
@@ -816,12 +822,12 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                         <div className="flex items-center gap-2">
                           <FolderGit2 size={13} className="text-text-muted" />
-                          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                          <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
                             Used in {referencingProjects.length} {referencingProjects.length === 1 ? "project" : "projects"}
                           </span>
                         </div>
                         {syncAllState === "synced" ? (
-                          <span className="flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium text-success">
+                          <span className="flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium text-success ui2:text-success-text">
                             In sync
                           </span>
                         ) : (
@@ -830,9 +836,9 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                             disabled={syncAllState === "syncing"}
                             className={`flex items-center gap-1.5 px-3 py-1 rounded text-[11px] font-medium transition-colors ${
                               syncAllState === "error"
-                                ? "text-danger bg-danger/10"
+                                ? "text-danger bg-danger/10 ui2:text-danger-text"
                                 : syncAllState === "needs-sync"
-                                ? "text-warning bg-warning/10 hover:bg-warning/20"
+                                ? "text-warning bg-warning/10 hover:bg-warning/20 ui2:text-warning-text"
                                 : "text-text-muted hover:text-text-base hover:bg-bg-sidebar"
                             } disabled:opacity-50 disabled:cursor-not-allowed`}
                             title="Push this rule's latest content to all referencing projects"
@@ -870,9 +876,9 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                                   disabled={state === "syncing"}
                                   className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors flex-shrink-0 ${
                                     state === "error"
-                                      ? "text-danger bg-danger/10"
+                                      ? "text-danger bg-danger/10 ui2:text-danger-text"
                                       : state === "needs-sync"
-                                      ? "text-warning bg-warning/10 hover:bg-warning/20"
+                                      ? "text-warning bg-warning/10 hover:bg-warning/20 ui2:text-warning-text"
                                       : "text-text-muted hover:text-text-base hover:bg-bg-sidebar"
                                   } disabled:opacity-50 disabled:cursor-not-allowed`}
                                   title={`Push rule to ${projectLabelText(label)}`}
@@ -892,7 +898,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                 {/* Scrollable content area */}
                 <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
                   {/* Author section */}
-                  <div className="px-6 pt-4 pb-3 border-b border-border-strong/40">
+                  <div className="px-6 pt-4 pb-3 border-b border-border-strong/40 ui2:border-line">
                     <AuthorSection
                       descriptor={
                         ruleAuthor

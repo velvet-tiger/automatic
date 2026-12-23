@@ -43,11 +43,19 @@ import type { ProjectSummary } from "./projects/types";
 import { normaliseProfile } from "./projects/helpers";
 import type { Context } from "./contexts/types";
 import {
+  UI2_DRAWER_HEADER,
+  UI2_DRAWER_TITLE,
+  UI2_EMPTY_ICON,
+  UI2_FIELD,
+  UI2_HEADING,
   UI2_NEW_MARK,
   UI2_PAGE_TITLE,
+  UI2_PLAIN_PILL,
   UI2_PRIMARY_BUTTON,
   UI2_QUIET,
+  UI2_QUIET_BUTTON,
   UI2_ROW,
+  UI2_ROW_BUTTON,
   UI2_ROW_ICON,
   UI2_ROW_OFF,
   UI2_ROW_ON,
@@ -55,6 +63,7 @@ import {
   UI2_TOOLBAR,
   UI2_TOOLBAR_ROW,
 } from "../../lib/ui2Classes";
+import { useUi2 } from "../../lib/ui2";
 
 // ── Profiles ──────────────────────────────────────────────────────────────────
 //
@@ -118,6 +127,7 @@ export default function Profiles({
   onNavigateToProject?: (projectKey: string) => void;
   onNavigateToGroup?: (groupName: string) => void;
 }) {
+  const ui2 = useUi2();
   const [profiles, setProfiles] = useState<string[]>([]);
   const [recentRefresh, setRecentRefresh] = useState(0);
   const recentIds = useRecentlyAdded("profiles", recentRefresh);
@@ -664,7 +674,7 @@ export default function Profiles({
       </div>
 
       {error && (
-        <div className="bg-red-500/10 text-red-400 p-3 text-[13px] border-b border-red-500/20 flex items-center justify-between shrink-0">
+        <div className="bg-red-500/10 text-red-400 p-3 text-[13px] border-b border-red-500/20 flex items-center justify-between shrink-0 ui2:text-danger-text">
           {error}
           <button onClick={() => setError(null)}><X size={14} /></button>
         </div>
@@ -677,7 +687,7 @@ export default function Profiles({
         isEmpty={profiles.length === 0}
         emptyState={
           <>
-            <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-brand/12 border border-brand/20 flex items-center justify-center">
+            <div className={`w-14 h-14 mx-auto mb-5 rounded-2xl bg-brand/12 border border-brand/20 flex items-center justify-center ${UI2_EMPTY_ICON}`}>
               <Layers size={22} className="text-brand" strokeWidth={1.5} />
             </div>
             <h2 className="text-[15px] font-medium text-text-base mb-2">No profiles yet</h2>
@@ -719,7 +729,7 @@ export default function Profiles({
       <AssetDrawer open={drawerOpen} onClose={closeDrawer} isEditing={dirty}>
         {profile && (
           <div className="flex-1 flex flex-col h-full">
-            <div className="h-11 pl-6 pr-10 border-b border-border-strong/40 flex justify-between items-center">
+            <div className={`h-11 pl-6 pr-10 border-b border-border-strong/40 flex justify-between items-center ${UI2_DRAWER_HEADER}`}>
               <div className="flex items-center gap-3">
                 {isCreating ? (
                   <input
@@ -728,7 +738,7 @@ export default function Profiles({
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
                     autoFocus
-                    className="bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64"
+                    className={`bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64 ${UI2_DRAWER_TITLE}`}
                   />
                 ) : isRenaming ? (
                   <input
@@ -741,11 +751,11 @@ export default function Profiles({
                     }}
                     onBlur={handleRename}
                     autoFocus
-                    className="bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64"
+                    className={`bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64 ${UI2_DRAWER_TITLE}`}
                   />
                 ) : (
                   <h3
-                    className="text-[14px] font-medium text-text-base cursor-text"
+                    className={`text-[14px] font-medium text-text-base cursor-text ${UI2_DRAWER_TITLE}`}
                     onDoubleClick={startRename}
                     title="Double-click to rename"
                   >
@@ -756,18 +766,18 @@ export default function Profiles({
 
               <div className="flex items-center gap-2">
                 {saveStatus && (
-                  <span className={`text-[12px] ${saveStatus === "saving" ? "text-text-muted" : "text-icon-skill"}`}>
+                  <span className={`text-[12px] ${saveStatus === "saving" ? "text-text-muted" : "text-icon-skill ui2:text-success-text"}`}>
                     {saveStatus === "saving" ? "Saving..." : saveStatus}
                   </span>
                 )}
                 {attachStatus && (
-                  <span className="text-[12px] text-icon-skill">{attachStatus}</span>
+                  <span className="text-[12px] text-icon-skill ui2:text-success-text">{attachStatus}</span>
                 )}
                 {!isCreating && selectedName && (
                   <>
                     <button
                       onClick={handleDuplicate}
-                      className="flex h-[26px] items-center gap-1.5 px-2.5 bg-bg-input hover:bg-surface-hover text-text-base rounded text-[11px] font-medium border border-border-strong transition-colors shadow-sm"
+                      className={`flex h-[26px] items-center gap-1.5 px-2.5 bg-bg-input hover:bg-surface-hover text-text-base rounded text-[11px] font-medium border border-border-strong transition-colors shadow-sm ${UI2_QUIET_BUTTON} ui2:text-[12px] ui2:text-text-muted ui2:shadow-none ui2:hover:text-text-base`}
                     >
                       <Copy size={12} /> Duplicate
                     </button>
@@ -776,7 +786,11 @@ export default function Profiles({
                         setAttachTargets([]);
                         setShowAttachPicker(true);
                       }}
-                      className="flex h-[26px] items-center gap-1.5 px-2.5 bg-brand hover:bg-brand-hover text-white rounded text-[11px] font-medium transition-colors shadow-sm"
+                      className={
+                        ui2 && dirty
+                          ? "flex h-[30px] items-center rounded-lg border border-line px-2.5 text-[12px] font-medium text-text-base transition-colors hover:bg-hovered"
+                          : `flex h-[26px] items-center gap-1.5 px-2.5 bg-brand hover:bg-brand-hover text-white rounded text-[11px] font-medium transition-colors shadow-sm ${UI2_PRIMARY_BUTTON} ui2:text-[12px]`
+                      }
                     >
                       Attach to project...
                     </button>
@@ -786,7 +800,7 @@ export default function Profiles({
                   <button
                     onClick={handleSave}
                     disabled={isCreating && !newName.trim()}
-                    className="flex h-[26px] items-center gap-1.5 px-2.5 bg-brand hover:bg-brand-hover text-white rounded text-[11px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm border border-transparent"
+                    className={`flex h-[26px] items-center gap-1.5 px-2.5 bg-brand hover:bg-brand-hover text-white rounded text-[11px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm border border-transparent ${UI2_PRIMARY_BUTTON} ui2:text-[12px]`}
                   >
                     <Check size={12} /> Save
                   </button>
@@ -802,7 +816,7 @@ export default function Profiles({
                       <div className="px-6 py-4 @[1024px]:px-4">
                         <div className="flex items-center gap-2 mb-3">
                           <Layers size={13} className="text-text-muted" />
-                          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                          <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
                             Used in {referencingGroups.length} {referencingGroups.length === 1 ? "group" : "groups"}
                           </span>
                         </div>
@@ -826,7 +840,7 @@ export default function Profiles({
                       <div className="px-6 py-4 @[1024px]:px-4">
                         <div className="flex items-center gap-2 mb-3">
                           <FolderGit2 size={13} className="text-text-muted" />
-                          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                          <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
                             Used in {referencingProjects.length} {referencingProjects.length === 1 ? "project" : "projects"}
                           </span>
                         </div>
@@ -852,12 +866,12 @@ export default function Profiles({
             >
               <div className="flex-1 overflow-y-auto p-6 custom-scrollbar" onClick={() => setConfirmDelete(null)}>
                 <div className="max-w-2xl space-y-8">
-                  <section className="pb-2 border-b border-border-strong/40">
+                  <section className="pb-2 border-b border-border-strong/40 ui2:border-line">
                     <AuthorSection descriptor={(profile._author as AuthorDescriptor | undefined) ?? { type: "local" }} />
                   </section>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+                    <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`}>
                       Description
                     </label>
                     <textarea
@@ -865,7 +879,7 @@ export default function Profiles({
                       onChange={(e) => updateField("description", e.target.value)}
                       placeholder="What is this profile for? Which projects should attach it?"
                       rows={2}
-                      className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none resize-none transition-colors"
+                      className={`w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none resize-none transition-colors ${UI2_FIELD}`}
                     />
                   </div>
 
@@ -900,10 +914,10 @@ export default function Profiles({
                   {/* Rules */}
                   <div>
                     <div className="flex items-center gap-2 mb-2">
-                      <ScrollText size={12} className="text-accent-hover" />
-                      <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Rules</span>
+                      <ScrollText size={12} className="text-accent-hover ui2:text-text-subtle" />
+                      <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>Rules</span>
                       {profile.rules.length > 0 && (
-                        <span className="text-[10px] text-accent-hover bg-accent-hover/10 px-1.5 py-0.5 rounded">
+                        <span className={`text-[10px] text-accent-hover bg-accent-hover/10 px-1.5 py-0.5 rounded ${UI2_PLAIN_PILL}`}>
                           {profile.rules.length}
                         </span>
                       )}
@@ -923,13 +937,13 @@ export default function Profiles({
                               }}
                               className={`px-2.5 py-1 text-[12px] rounded border transition-colors flex items-center gap-1.5 ${
                                 isSelected
-                                  ? "bg-bg-sidebar border-brand/40 font-medium text-text-base"
-                                  : "bg-bg-sidebar border-border-strong/40 text-text-muted hover:text-text-base hover:border-border-strong"
+                                  ? "bg-bg-sidebar border-brand/40 font-medium text-text-base ui2:rounded-md ui2:bg-selected"
+                                  : `bg-bg-sidebar border-border-strong/40 text-text-muted hover:text-text-base hover:border-border-strong ${UI2_ROW_BUTTON}`
                               }`}
                             >
-                              <ScrollText size={10} className={isSelected ? "text-brand" : ""} />
+                              <ScrollText size={10} className={isSelected ? "text-brand ui2:text-text-subtle" : ""} />
                               {rule.name}
-                              {isSelected && <Check size={10} className="text-brand" />}
+                              {isSelected && <Check size={10} className="text-brand ui2:text-text-subtle" />}
                             </button>
                           );
                         })}
@@ -965,7 +979,7 @@ export default function Profiles({
 
                   {/* Delete */}
                   {!isCreating && selectedName && !dirty && (
-                    <div className="pt-2 border-t border-border-strong/40 flex items-center justify-between">
+                    <div className="pt-2 border-t border-border-strong/40 flex items-center justify-between ui2:border-line">
                       <p className="text-[11px] text-text-muted">
                         {referencingProjects.length > 0
                           ? `Deleting this profile removes what it added from ${referencingProjects.length} project${referencingProjects.length === 1 ? "" : "s"}.`

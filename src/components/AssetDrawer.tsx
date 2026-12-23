@@ -14,6 +14,7 @@ interface AssetDrawerProps {
    * header (the default). Pass "top-4" when the header's first row is a
    * two-line title+subtitle stack (measured ~56-60px tall) so the button
    * stays centered against it instead of sitting a few pixels too high.
+   * UI 2.0 ignores it, because every drawer header is 56px tall there.
    */
   closeButtonTopClassName?: string;
   children: ReactNode;
@@ -52,11 +53,12 @@ export function AssetDrawer({
       <div
         role="dialog"
         aria-modal="true"
-        className={`fixed right-0 top-0 h-full ${widthClassName} bg-bg-base border-l border-border-strong/40 z-50 flex flex-col shadow-2xl`}
+        data-ui2-panel
+        className={`fixed right-0 top-0 h-full ${widthClassName} bg-bg-base ui2:border-line border-l border-border-strong/40 z-50 flex flex-col shadow-2xl`}
       >
         <button
           onClick={onClose}
-          className={`absolute ${closeButtonTopClassName} right-2 z-10 p-1.5 rounded-md text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors`}
+          className={`absolute ${closeButtonTopClassName} right-2 z-10 p-1.5 rounded-md text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors ui2:top-3.5 ui2:right-4 ui2:rounded-lg ui2:hover:bg-hovered`}
           aria-label="Close"
           title="Close (Esc)"
         >

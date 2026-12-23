@@ -28,6 +28,14 @@ import {
   type ContextSource,
   type SourceSummary,
 } from "./types";
+import {
+  UI2_BOX,
+  UI2_DRAWER_HEADER,
+  UI2_TABS,
+  UI2_TAB_OFF,
+  UI2_TAB_ON,
+  UI2_TEXT_ACTION,
+} from "../../../lib/ui2Classes";
 
 /** "main" is Pages for a local context and Sources for a cloud one. */
 type EditorTab = "main" | "linked" | "used-by";
@@ -82,7 +90,7 @@ export function ContextEditor({
   }, [slug]);
 
   if (loadError) {
-    return <div className="p-6 text-[13px] text-danger">Couldn't open this context: {loadError}</div>;
+    return <div className="p-6 text-[13px] text-danger ui2:text-danger-text">Couldn't open this context: {loadError}</div>;
   }
   if (!context) return <div className="p-6 text-[13px] text-text-muted">Loading…</div>;
 
@@ -169,25 +177,25 @@ export function ContextEditor({
 
   return (
     <div className="flex-1 flex flex-col h-full min-h-0">
-      <div className="h-11 pl-6 pr-12 border-b border-border-strong/40 flex items-center justify-between gap-3">
+      <div className={`h-11 pl-6 pr-12 border-b border-border-strong/40 flex items-center justify-between gap-3 ${UI2_DRAWER_HEADER}`}>
         <span className="text-[12px] text-text-muted truncate">
           {context.location === "cloud" ? "Linked cloud context" : "Context"}
         </span>
         <div className="flex items-center gap-3">
-          <span className={`text-[11px] ${autosave.status.kind === "error" ? "text-danger" : "text-text-muted"}`}>{saveText}</span>
+          <span className={`text-[11px] ${autosave.status.kind === "error" ? "text-danger ui2:text-danger-text" : "text-text-muted"}`}>{saveText}</span>
           <div className="relative">
             <button onClick={() => setMenuOpen(!menuOpen)} className="p-1 text-text-muted hover:text-text-base rounded transition-colors" aria-label="More actions" aria-expanded={menuOpen}>
               <MoreHorizontal size={16} />
             </button>
             {menuOpen && (
-              <DropdownMenu className="absolute right-0 w-48 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 py-1">
+              <DropdownMenu className={`absolute right-0 w-48 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 py-1 ui2:border-line`}>
                 <button
                   onClick={() => { setMenuOpen(false); setChangingId(true); }}
                   className="w-full text-left px-3 py-2 text-[12px] text-text-base hover:bg-bg-input transition-colors"
                 >
                   Change ID…
                 </button>
-                <button onClick={() => void handleDelete()} className="w-full flex items-center gap-2 text-left px-3 py-2 text-[12px] text-danger hover:bg-bg-input transition-colors">
+                <button onClick={() => void handleDelete()} className="w-full flex items-center gap-2 text-left px-3 py-2 text-[12px] text-danger hover:bg-bg-input transition-colors ui2:text-danger-text">
                   <Trash2 size={12} /> Delete context
                 </button>
               </DropdownMenu>
@@ -217,7 +225,7 @@ export function ContextEditor({
           />
         </div>
 
-        <div role="tablist" aria-label="Context sections" className="shrink-0 self-start inline-flex gap-1 p-1 bg-bg-sidebar rounded-lg">
+        <div role="tablist" aria-label="Context sections" className={`shrink-0 self-start inline-flex gap-1 p-1 bg-bg-sidebar rounded-lg ${UI2_TABS}`}>
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -225,7 +233,7 @@ export function ContextEditor({
               aria-selected={tab === t.id}
               onClick={() => setTab(t.id)}
               className={`px-3 py-1.5 rounded-md text-[12px] font-medium transition-colors ${
-                tab === t.id ? "bg-bg-base text-text-base shadow-sm" : "text-text-muted hover:text-text-base"
+                tab === t.id ? `bg-bg-base text-text-base shadow-sm ${UI2_TAB_ON} ui2:shadow-none` : `text-text-muted hover:text-text-base ${UI2_TAB_OFF}`
               }`}
             >
               {t.label}
@@ -374,7 +382,7 @@ function CloudSourcesSection({ contextSlug, contextId }: { contextSlug: string; 
         This context lives in the web app ({contextId}). Agents read it as your signed-in account.
       </p>
       {error && (
-        <div className="flex items-start gap-2 px-3 py-2 bg-danger/10 border border-danger/30 rounded-lg text-[12px] text-danger">
+        <div className="flex items-start gap-2 px-3 py-2 bg-danger/10 border border-danger/30 rounded-lg text-[12px] text-danger ui2:text-danger-text">
           <AlertTriangle size={13} className="flex-shrink-0 mt-0.5" />
           <span className="break-words">{error}</span>
         </div>
@@ -382,7 +390,7 @@ function CloudSourcesSection({ contextSlug, contextId }: { contextSlug: string; 
       {!error && sources === null && <p className="text-[12px] text-text-muted">Loading sources…</p>}
       {sources && sources.length === 0 && <p className="text-[12px] text-text-muted">No sources you can read.</p>}
       {sources && sources.length > 0 && (
-        <ul className="border border-border-strong/40 rounded-lg bg-bg-input divide-y divide-border-strong/30">
+        <ul className={`border border-border-strong/40 rounded-lg bg-bg-input divide-y divide-border-strong/30 ${UI2_BOX} ui2:divide-line`}>
           {sources.map((s) => (
             <li key={s.id}>
               <div className="flex items-center gap-3 px-3 py-2.5">
@@ -393,7 +401,7 @@ function CloudSourcesSection({ contextSlug, contextId }: { contextSlug: string; 
                 </div>
                 <button
                   onClick={() => setPreviewId(previewId === s.id ? null : s.id)}
-                  className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors"
+                  className={`flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors ${UI2_TEXT_ACTION}`}
                 >
                   <Eye size={12} /> {previewId === s.id ? "Hide preview" : "Preview"}
                 </button>

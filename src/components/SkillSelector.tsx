@@ -6,6 +6,7 @@ import { TokenPill } from "./TokenPill";
 import { InheritedBadge, LockedRemoveButton } from "./ProtectionBadge";
 import { SkillLabel } from "./SkillLabel";
 import { skillDisplayName } from "../lib/skillDisplayName";
+import { UI2_PANEL_COUNT, UI2_PANEL_HEADING, UI2_PANEL_TEXT_ACTION } from "../lib/ui2Classes";
 
 interface SkillSelectorProps {
   /** Currently selected skills */
@@ -155,19 +156,19 @@ export function SkillSelector({
       {/* Header */}
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
-          <Code size={13} className="text-icon-skill" />
-          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+          <Code size={13} className="text-icon-skill ui2-panel:text-text-subtle" />
+          <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_PANEL_HEADING}`}>
             {label}
           </span>
           {skills.length > 0 && (
-            <span className="text-[10px] bg-bg-sidebar border border-border-strong/40 rounded-full px-1.5 py-0.5 text-text-muted leading-none">
+            <span className={`text-[10px] bg-bg-sidebar border border-border-strong/40 rounded-full px-1.5 py-0.5 text-text-muted leading-none ${UI2_PANEL_COUNT}`}>
               {skills.length}
             </span>
           )}
         </div>
         <button
           onClick={() => setLibraryOpen(true)}
-          className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
+          className={`flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium ${UI2_PANEL_TEXT_ACTION}`}
         >
           <Plus size={12} /> Add from Library
         </button>
@@ -204,8 +205,8 @@ export function SkillSelector({
           return (
             <div
               key={skill}
-              className={`bg-bg-input border rounded-lg group transition-colors ${
-                isExpanded ? "border-brand/40" : "border-border-strong/40"
+              className={`bg-bg-input border rounded-lg group transition-colors ui2-panel:bg-transparent ${
+                isExpanded ? "border-brand/40" : "border-border-strong/40 ui2-panel:border-line"
               }`}
             >
               {/* Row */}
@@ -247,9 +248,9 @@ export function SkillSelector({
 
               {/* Expanded preview panel */}
               {isExpanded && (
-                <div className="border-t border-border-strong/40">
+                <div className="border-t border-border-strong/40 ui2-panel:border-line">
                   {/* Action bar */}
-                  <div className="flex items-center gap-3 px-3 py-2 border-b border-border-strong/30 bg-bg-sidebar/30">
+                  <div className="flex items-center gap-3 px-3 py-2 border-b border-border-strong/30 bg-bg-sidebar/30 ui2-panel:border-line">
                     {onNavigateToSkill && (
                       <button
                         onClick={() => onNavigateToSkill(skill)}
@@ -284,7 +285,7 @@ export function SkillSelector({
                       <p className="text-[12px] text-text-muted italic">Loading…</p>
                     )}
                     {expandedError && (
-                      <p className="text-[12px] text-danger">{expandedError}</p>
+                      <p className="text-[12px] text-danger ui2-panel:text-danger-text">{expandedError}</p>
                     )}
                     {!expandedLoading && !expandedError && expandedContent && (
                       <MarkdownPreview content={extractBody(expandedContent)} />

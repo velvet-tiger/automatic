@@ -38,7 +38,7 @@ export function LibraryUseList({ groups }: LibraryUseListProps) {
         <ul className="space-y-1">
           {flagged.map((item, index) => (
             <li key={`${index}:${item.name}`} className="flex items-start gap-2 text-[12px]">
-              <AlertTriangle size={12} className="text-warning mt-0.5 shrink-0" />
+              <AlertTriangle size={12} className="text-warning mt-0.5 shrink-0 ui2:text-warning-text" />
               <span className="font-mono text-text-base break-all">{item.name}</span>
               <span className="text-text-muted shrink-0">
                 {libraryKindLabel(item.kind)}: {libraryFlagReason(item.kind)}
@@ -68,7 +68,7 @@ export function LibraryUseList({ groups }: LibraryUseListProps) {
       })}
 
       {unchecked > 0 && (
-        <p className="text-[12px] text-warning">
+        <p className="text-[12px] text-warning ui2:text-warning-text">
           This configuration lists too many names to check. {unchecked} were not checked, so
           read-only mode is the safer choice.
         </p>

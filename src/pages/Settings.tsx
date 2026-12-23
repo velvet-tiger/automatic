@@ -26,10 +26,32 @@ import SettingsCodingAgents from "./settings/CodingAgents";
 import { useAgentSessionsEnabled } from "../lib/agentSessionsSetting";
 import { ClaudeFoldersSettings } from "./settings/ClaudeFoldersSettings";
 import OpenSourceLicences from "./settings/OpenSourceLicences";
+import { SettingsMenu, type SettingsMenuGroup } from "./settings/SettingsMenu";
 import SettingsTypography from "./settings/Typography";
 import Ui2Setting from "./settings/Ui2Setting";
 import { AutoCommitDefaultToggle } from "../components/AutoCommitSetting";
 import { RulesFolderDefaultToggle } from "../components/RulesFolderSetting";
+import {
+  UI2_BARE,
+  UI2_BOX,
+  UI2_BUTTON,
+  UI2_LINK,
+  UI2_OPTION,
+  UI2_OPTION_OFF,
+  UI2_OPTION_ON,
+  UI2_PAGE_INTRO,
+  UI2_PAGE_TITLE,
+  UI2_PRIMARY_BUTTON,
+  UI2_SETTING_HEADING,
+  UI2_SETTING_ROW,
+  UI2_SETTING_SECTION,
+  UI2_SETTING_SIDE_BUTTON,
+  UI2_SETTING_SPLIT,
+  UI2_SETTING_TEXT,
+  UI2_SETTING_WIDE,
+  UI2_SWITCH_OFF,
+} from "../lib/ui2Classes";
+import { useUi2 } from "../lib/ui2";
 
 type SettingsPage =
   | "account"
@@ -183,6 +205,14 @@ const PAGES: { id: SettingsPage; label: string; icon: React.ReactNode; descripti
   },
 ];
 
+/** How the UI 2.0 menu groups the pages. Every page id must appear once. */
+const MENU_GROUPS: readonly SettingsMenuGroup<SettingsPage>[] = [
+  { title: "General", pages: ["account", "appearance", "app", "plugins"] },
+  { title: "Projects", pages: ["sync", "providers"] },
+  { title: "Agents", pages: ["agents", "workspace", "coding-agents"] },
+  { title: "Help and tools", pages: ["cli", "support"] },
+];
+
 interface SettingsProps {
   onOpenWizard?: () => void;
   initialPage?: string | null;
@@ -190,6 +220,7 @@ interface SettingsProps {
 }
 
 export default function Settings({ onOpenWizard, initialPage, onInitialPageConsumed }: SettingsProps) {
+  const ui2 = useUi2();
   const agentSessionsEnabled = useAgentSessionsEnabled();
   const [activePage, setActivePage] = useState<SettingsPage>(() => {
     if (initialPage && VALID_PAGES.includes(initialPage as SettingsPage)) {
@@ -551,9 +582,14 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
     return <div className="flex-1 p-8 bg-bg-base">Loading...</div>;
   }
 
+  const pages = PAGES.filter((page) => page.id !== "coding-agents" || agentSessionsEnabled === true);
+
   return (
     <div className="flex flex-1 h-full bg-bg-base overflow-hidden text-text-base">
       {/* Sub-page sidebar */}
+      {ui2 ? (
+        <SettingsMenu groups={MENU_GROUPS} entries={pages} active={activePage} onSelect={setActivePage} />
+      ) : (
       <div className="w-52 flex-shrink-0 border-r border-border-strong/40 flex flex-col py-3">
         <div className="px-3 mb-2">
           <span className="text-[11px] font-medium text-text-muted uppercase tracking-wider">
@@ -561,7 +597,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           </span>
         </div>
         <nav className="flex flex-col gap-0.5 px-2">
-          {PAGES.filter((page) => page.id !== "coding-agents" || agentSessionsEnabled === true).map((page) => {
+          {pages.map((page) => {
             const isActive = activePage === page.id;
             return (
               <button
@@ -587,11 +623,12 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           })}
         </nav>
       </div>
+      )}
 
       {/* Content area */}
       <div className="flex-1 overflow-y-auto h-full">
         {/* Coding agents has a list beside a detail pane, so it needs more width. */}
-        <div className={`p-8 ${activePage === "coding-agents" ? "max-w-5xl" : "max-w-2xl"}`}>
+        <div className={`p-8 ui2:px-8 ui2:py-7 ${activePage === "coding-agents" ? "max-w-5xl" : "max-w-2xl"}`}>
 
           {/* ── Account page (gated by `authentication` flag) ─────────── */}
           {activePage === "account" && flag("authentication") && (
@@ -660,12 +697,12 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           {/* ── Sync page ──────────────────────────────────────────── */}
           {activePage === "sync" && (
             <div>
-              <h2 className="text-lg font-medium mb-1 text-text-base">Sync</h2>
-              <p className="text-[13px] text-text-muted mb-6">Configure how items are synced to your project agent directories.</p>
+              <h2 className={`text-lg font-medium mb-1 text-text-base ${UI2_PAGE_TITLE}`}>Sync</h2>
+              <p className={`text-[13px] text-text-muted mb-6 ${UI2_PAGE_INTRO} ui2:mb-5`}>Configure how items are synced to your project agent directories.</p>
 
-              <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Sync Mode</h3>
-                <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
+              <div className={`mb-8 ${UI2_SETTING_SECTION}`}>
+                <h3 className={`text-sm font-medium mb-2 text-text-base ${UI2_SETTING_HEADING}`}>Sync Mode</h3>
+                <p className={`text-[13px] text-text-muted mb-4 leading-relaxed ${UI2_SETTING_TEXT}`}>
                   Choose how skills and other items are applied to your project
                   agent directories. Symlinking ensures updates are immediately
                   reflected without needing a re-sync, while copying physically
@@ -675,10 +712,10 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 <div className="flex flex-col gap-2">
                   <button
                     onClick={() => updateSyncMode("symlink")}
-                    className={`flex flex-col items-start gap-1 p-4 rounded-lg border text-left transition-all ${
+                    className={`flex flex-col items-start gap-1 p-4 rounded-lg border text-left transition-all ${UI2_OPTION} ${
                       settings.sync_mode === "symlink"
-                        ? "border-brand bg-brand/10"
-                        : "border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover"
+                        ? `border-brand bg-brand/10 ${UI2_OPTION_ON}`
+                        : `border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover ${UI2_OPTION_OFF}`
                     }`}
                   >
                     <div className="text-[13px] font-medium text-text-base">
@@ -691,10 +728,10 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
                   <button
                     onClick={() => updateSyncMode("copy")}
-                    className={`flex flex-col items-start gap-1 p-4 rounded-lg border text-left transition-all ${
+                    className={`flex flex-col items-start gap-1 p-4 rounded-lg border text-left transition-all ${UI2_OPTION} ${
                       settings.sync_mode === "copy"
-                        ? "border-brand bg-brand/10"
-                        : "border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover"
+                        ? `border-brand bg-brand/10 ${UI2_OPTION_ON}`
+                        : `border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover ${UI2_OPTION_OFF}`
                     }`}
                   >
                     <div className="text-[13px] font-medium text-text-base">Copy</div>
@@ -718,20 +755,20 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
               />
 
               {/* Default Skills */}
-              <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Default Skills</h3>
-                <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
+              <div className={`mb-8 ${UI2_SETTING_SECTION} ${UI2_SETTING_SPLIT}`}>
+                <h3 className={`text-sm font-medium mb-2 text-text-base ${UI2_SETTING_HEADING}`}>Default Skills</h3>
+                <p className={`text-[13px] text-text-muted mb-4 leading-relaxed ${UI2_SETTING_TEXT}`}>
                   Reinstall all bundled default skills, overwriting any local edits with the
                   versions shipped in this release.
                 </p>
 
                 {reinstallStatus === "done" && (
-                  <div className="mb-3 p-3 rounded-lg border border-success bg-success/10 text-[13px] text-success">
+                  <div className={`mb-3 p-3 rounded-lg border border-success bg-success/10 text-[13px] text-success ${UI2_SETTING_WIDE} ui2:mt-3 ui2:mb-0 ui2:text-success-text`}>
                     Default skills reinstalled successfully.
                   </div>
                 )}
                 {reinstallStatus === "error" && reinstallError && (
-                  <div className="mb-3 p-3 rounded-lg border border-danger bg-danger/10 text-[13px] text-danger">
+                  <div className={`mb-3 p-3 rounded-lg border border-danger bg-danger/10 text-[13px] text-danger ${UI2_SETTING_WIDE} ui2:mt-3 ui2:mb-0 ui2:text-danger-text`}>
                     {reinstallError}
                   </div>
                 )}
@@ -739,7 +776,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 <button
                   onClick={reinstallDefaultSkills}
                   disabled={reinstallStatus === "running"}
-                  className="px-4 py-2 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                  className={`px-4 py-2 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed ${UI2_SETTING_SIDE_BUTTON} ${UI2_BUTTON} ui2:py-0 ui2:text-[12px]`}
                 >
                   {reinstallStatus === "running" ? "Reinstalling..." : "Reinstall Default Skills"}
                 </button>
@@ -750,16 +787,16 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           {/* ── Providers page ─────────────────────────────────────────── */}
           {activePage === "providers" && (
             <div>
-              <h2 className="text-lg font-medium mb-1 text-text-base">Providers</h2>
-              <p className="text-[13px] text-text-muted mb-6">Configure default provider behaviour for new projects.</p>
+              <h2 className={`text-lg font-medium mb-1 text-text-base ${UI2_PAGE_TITLE}`}>Providers</h2>
+              <p className={`text-[13px] text-text-muted mb-6 ${UI2_PAGE_INTRO} ui2:mb-5`}>Configure default provider behaviour for new projects.</p>
 
-              <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Default Providers</h3>
-                <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
+              <div className={`mb-8 ${UI2_SETTING_SECTION}`}>
+                <h3 className={`text-sm font-medium mb-2 text-text-base ${UI2_SETTING_HEADING}`}>Default Providers</h3>
+                <p className={`text-[13px] text-text-muted mb-4 leading-relaxed ${UI2_SETTING_TEXT}`}>
                   These providers are automatically pre-selected when creating a new
                   project. You can add or remove providers per-project after creation.
                 </p>
-                <div className="p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark">
+                <div data-ui2-panel className={`p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark ${UI2_BARE}`}>
                   <AgentSelector
                     agentIds={settings.default_agents}
                     availableAgents={availableAgents}
@@ -792,17 +829,17 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           {/* ── Support page ──────────────────────────────────────────── */}
           {activePage === "support" && (
             <div>
-              <h2 className="text-lg font-medium mb-1 text-text-base">Support</h2>
-              <p className="text-[13px] text-text-muted mb-8">
+              <h2 className={`text-lg font-medium mb-1 text-text-base ${UI2_PAGE_TITLE}`}>Support</h2>
+              <p className={`text-[13px] text-text-muted mb-8 ${UI2_PAGE_INTRO} ui2:mb-5`}>
                 Need help? Choose one of the options below to get in touch.
               </p>
 
-              <div className="space-y-3">
+              <div className="space-y-3 ui2:space-y-0 ui2:pb-4">
                 <a
                   href="https://github.com/velvet-tiger/automatic/issues"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="block w-full text-left bg-bg-input border border-border-strong/40 rounded-lg p-5 hover:border-border-strong transition-colors group no-underline"
+                  className={`block w-full text-left bg-bg-input border border-border-strong/40 rounded-lg p-5 hover:border-border-strong transition-colors group no-underline ${UI2_SETTING_ROW}`}
                 >
                   <div className="flex items-start gap-4">
                     <div className="mt-0.5 text-text-muted group-hover:text-text-base transition-colors">
@@ -823,7 +860,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                   href="https://discord.gg/bAhmvZTmcC"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="block w-full text-left bg-bg-input border border-border-strong/40 rounded-lg p-5 hover:border-border-strong transition-colors group no-underline"
+                  className={`block w-full text-left bg-bg-input border border-border-strong/40 rounded-lg p-5 hover:border-border-strong transition-colors group no-underline ${UI2_SETTING_ROW}`}
                 >
                   <div className="flex items-start gap-4">
                     <div className="mt-0.5 text-text-muted group-hover:text-text-base transition-colors">
@@ -842,11 +879,11 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
               </div>
 
               {/* Analytics opt-in toggle */}
-              <div className="mt-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Usage Analytics</h3>
+              <div className={`mt-8 ${UI2_SETTING_SECTION}`}>
+                <h3 className={`text-sm font-medium mb-2 text-text-base ${UI2_SETTING_HEADING}`}>Usage Analytics</h3>
                 <button
                   onClick={() => updateAnalyticsEnabled(!settings.analytics_enabled)}
-                  className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all ${
+                  className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all ${UI2_SETTING_ROW} ${
                     settings.analytics_enabled
                       ? "border-brand bg-brand/10"
                       : "border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover"
@@ -864,7 +901,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                   </div>
                   <div
                     className={`relative flex-shrink-0 w-10 h-5 rounded-full transition-colors ${
-                      settings.analytics_enabled ? "bg-brand" : "bg-surface-active"
+                      settings.analytics_enabled ? "bg-brand" : `bg-surface-active ${UI2_SWITCH_OFF}`
                     }`}
                   >
                     <div
@@ -876,7 +913,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 </button>
 
                 {settings.analytics_enabled && analyticsConfigured === false && (
-                  <div className="mt-3 p-3 rounded-lg border border-warning/40 bg-warning/10 text-[12px] text-warning">
+                  <div className="mt-3 p-3 rounded-lg border border-warning/40 bg-warning/10 text-[12px] text-warning ui2:text-warning-text">
                     Analytics is enabled but no API key was compiled into this build.
                     Events will not be sent. This is expected in local development.
                   </div>
@@ -884,28 +921,28 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
               </div>
 
               {/* Newsletter subscription management */}
-              <div className="mt-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Newsletter</h3>
+              <div className={`mt-8 ${UI2_SETTING_SECTION}`}>
+                <h3 className={`text-sm font-medium mb-2 text-text-base ${UI2_SETTING_HEADING}`}>Newsletter</h3>
                 {newsletterEmail ? (
-                  <div className="p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark">
+                  <div className={`p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark ${UI2_BOX}`}>
                     <p className="text-[13px] text-text-muted mb-3">
                       You are subscribed to the Automatic newsletter
                       as <span className="text-text-base font-medium">{newsletterEmail}</span>.
                     </p>
                     {unsubscribeStatus === "done" && (
-                      <div className="mb-3 p-3 rounded-lg border border-success bg-success/10 text-[13px] text-success">
+                      <div className="mb-3 p-3 rounded-lg border border-success bg-success/10 text-[13px] text-success ui2:text-success-text">
                         Successfully unsubscribed.
                       </div>
                     )}
                     {unsubscribeStatus === "error" && unsubscribeError && (
-                      <div className="mb-3 p-3 rounded-lg border border-danger bg-danger/10 text-[13px] text-danger">
+                      <div className="mb-3 p-3 rounded-lg border border-danger bg-danger/10 text-[13px] text-danger ui2:text-danger-text">
                         {unsubscribeError}
                       </div>
                     )}
                     <button
                       onClick={handleUnsubscribe}
                       disabled={unsubscribeStatus === "running"}
-                      className="px-4 py-2 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-base hover:border-danger hover:bg-danger/10 hover:text-danger transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                      className={`px-4 py-2 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-base hover:border-danger hover:bg-danger/10 hover:text-danger transition-all disabled:opacity-50 disabled:cursor-not-allowed ${UI2_BUTTON} ui2:py-0 ui2:text-[12px]`}
                     >
                       {unsubscribeStatus === "running" ? "Unsubscribing..." : "Unsubscribe"}
                     </button>
@@ -919,7 +956,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 )}
               </div>
 
-              <div className="mt-8 pt-6 border-t border-border-strong/20 flex items-center gap-4">
+              <div className="mt-8 pt-6 border-t border-border-strong/20 ui2:mt-0 ui2:border-line ui2:pt-5 flex items-center gap-4">
                 <button
                   onClick={() => setShowPrivacyModal(true)}
                   className="text-[13px] text-text-muted hover:text-text-base transition-colors"
@@ -948,8 +985,8 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           {/* ── Appearance page ──────────────────────────────────────── */}
           {activePage === "appearance" && (
             <div>
-              <h2 className="text-lg font-medium mb-1 text-text-base">Appearance</h2>
-              <p className="text-[13px] text-text-muted mb-6">
+              <h2 className={`text-lg font-medium mb-1 text-text-base ${UI2_PAGE_TITLE}`}>Appearance</h2>
+              <p className={`text-[13px] text-text-muted mb-6 ${UI2_PAGE_INTRO} ui2:mb-5`}>
                 Choose the color scheme, layout and fonts for the application interface.
               </p>
 
@@ -958,7 +995,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
               {/* Follow system toggle */}
               <button
                 onClick={handleFollowSystemToggle}
-                className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all mb-4 ${
+                className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all mb-4 ${UI2_SETTING_ROW} ${
                   followSystem
                     ? "border-brand bg-brand/10"
                     : "border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover"
@@ -974,7 +1011,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 </div>
                 <div
                   className={`relative flex-shrink-0 w-10 h-5 rounded-full transition-colors ${
-                    followSystem ? "bg-brand" : "bg-surface-active"
+                    followSystem ? "bg-brand" : `bg-surface-active ${UI2_SWITCH_OFF}`
                   }`}
                 >
                   <div
@@ -986,17 +1023,17 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
               </button>
 
               {/* Manual theme grid — disabled when following system */}
-              <div className={`grid grid-cols-2 gap-4 transition-opacity ${followSystem ? "opacity-40 pointer-events-none" : ""}`}>
+              <div className={`grid grid-cols-2 gap-4 transition-opacity ui2:mb-5 ${followSystem ? "opacity-40 pointer-events-none" : ""}`}>
                 {availableThemes(new Date()).map((theme) => {
                   const isActive = !followSystem && currentTheme === theme.id;
                   return (
                     <button
                       key={theme.id}
                       onClick={() => handleThemeChange(theme.id)}
-                      className={`flex flex-col text-left p-4 rounded-xl border transition-all ${
+                      className={`flex flex-col text-left p-4 rounded-xl border transition-all ${UI2_OPTION} ${
                         isActive
-                          ? "border-brand bg-brand/10 ring-1 ring-brand/50"
-                          : "border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover"
+                          ? `border-brand bg-brand/10 ring-1 ring-brand/50 ${UI2_OPTION_ON} ui2:ring-0`
+                          : `border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover ${UI2_OPTION_OFF}`
                       }`}
                     >
                       <div className="flex items-center gap-3 mb-2">
@@ -1021,9 +1058,9 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
               </div>
 
               {/* Project navigation layout */}
-              <div className="mt-10">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Project navigation</h3>
-                <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
+              <div className={`mt-10 ${UI2_SETTING_SECTION}`}>
+                <h3 className={`text-sm font-medium mb-2 text-text-base ${UI2_SETTING_HEADING}`}>Project navigation</h3>
+                <p className={`text-[13px] text-text-muted mb-4 leading-relaxed ${UI2_SETTING_TEXT}`}>
                   Choose where the primary project navigation (Summary, Instructions, Rules, and so on) appears when a project is open.
                 </p>
                 <div className="grid grid-cols-2 gap-4">
@@ -1038,10 +1075,10 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                       <button
                         key={layout}
                         onClick={() => setProjectNavLayout(layout)}
-                        className={`flex flex-col text-left p-4 rounded-xl border transition-all ${
+                        className={`flex flex-col text-left p-4 rounded-xl border transition-all ${UI2_OPTION} ${
                           isActive
-                            ? "border-brand bg-brand/10 ring-1 ring-brand/50"
-                            : "border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover"
+                            ? `border-brand bg-brand/10 ring-1 ring-brand/50 ${UI2_OPTION_ON} ui2:ring-0`
+                            : `border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover ${UI2_OPTION_OFF}`
                         }`}
                       >
                         <div className="text-[13px] font-medium text-text-base mb-1">{label}</div>
@@ -1058,13 +1095,13 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
           {activePage === "app" && (
             <div>
-              <h2 className="text-lg font-medium mb-1 text-text-base">App</h2>
-              <p className="text-[13px] text-text-muted mb-6">Application updates and reset options.</p>
+              <h2 className={`text-lg font-medium mb-1 text-text-base ${UI2_PAGE_TITLE}`}>App</h2>
+              <p className={`text-[13px] text-text-muted mb-6 ${UI2_PAGE_INTRO} ui2:mb-5`}>Application updates and reset options.</p>
 
               {/* Analytics */}
-              <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Analytics</h3>
-                <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
+              <div className={`mb-8 ${UI2_SETTING_SECTION}`}>
+                <h3 className={`text-sm font-medium mb-2 text-text-base ${UI2_SETTING_HEADING}`}>Analytics</h3>
+                <p className={`text-[13px] text-text-muted mb-4 leading-relaxed ${UI2_SETTING_TEXT}`}>
                   Help us improve Automatic by sharing anonymous usage data. No
                   personal information, file contents, or project names are ever
                   collected. Analytics are always disabled during local development.
@@ -1072,7 +1109,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
                 <button
                   onClick={() => updateAnalyticsEnabled(!settings.analytics_enabled)}
-                  className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all ${
+                  className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all ${UI2_SETTING_ROW} ${
                     settings.analytics_enabled
                       ? "border-brand bg-brand/10"
                       : "border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover"
@@ -1092,7 +1129,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                   {/* Toggle pill */}
                   <div
                     className={`relative flex-shrink-0 w-10 h-5 rounded-full transition-colors ${
-                      settings.analytics_enabled ? "bg-brand" : "bg-surface-active"
+                      settings.analytics_enabled ? "bg-brand" : `bg-surface-active ${UI2_SWITCH_OFF}`
                     }`}
                   >
 <div
@@ -1105,7 +1142,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 
                 {/* Warning if analytics is enabled but not configured */}
                 {settings.analytics_enabled && analyticsConfigured === false && (
-                  <div className="mt-3 p-3 rounded-lg border border-warning/40 bg-warning/10 text-[12px] text-warning">
+                  <div className="mt-3 p-3 rounded-lg border border-warning/40 bg-warning/10 text-[12px] text-warning ui2:text-warning-text">
                     Analytics is enabled but no API key was compiled into this build. 
                     Events will not be sent. This is expected in local development.
                   </div>
@@ -1113,9 +1150,9 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
               </div>
 
               {/* Node version (nvm) */}
-              <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Node Version</h3>
-                <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
+              <div className={`mb-8 ${UI2_SETTING_SECTION}`}>
+                <h3 className={`text-sm font-medium mb-2 text-text-base ${UI2_SETTING_HEADING}`}>Node Version</h3>
+                <p className={`text-[13px] text-text-muted mb-4 leading-relaxed ${UI2_SETTING_TEXT}`}>
                   Run Dev Servers with the Node version named in the project's{" "}
                   <code>.nvmrc</code> or <code>.node-version</code> file, using the
                   versions installed by nvm. Projects without a version file are not
@@ -1124,7 +1161,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
                 <button
                   onClick={() => updateNvmEnabled(!settings.nvm_enabled)}
-                  className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all ${
+                  className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all ${UI2_SETTING_ROW} ${
                     settings.nvm_enabled
                       ? "border-brand bg-brand/10"
                       : "border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover"
@@ -1143,7 +1180,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
                   <div
                     className={`relative flex-shrink-0 w-10 h-5 rounded-full transition-colors ${
-                      settings.nvm_enabled ? "bg-brand" : "bg-surface-active"
+                      settings.nvm_enabled ? "bg-brand" : `bg-surface-active ${UI2_SWITCH_OFF}`
                     }`}
                   >
                     <div
@@ -1156,9 +1193,9 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
               </div>
 
               {/* Folders agents may link into contexts */}
-              <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Folders Agents Can Link</h3>
-                <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
+              <div className={`mb-8 ${UI2_SETTING_SECTION}`}>
+                <h3 className={`text-sm font-medium mb-2 text-text-base ${UI2_SETTING_HEADING}`}>Folders Agents Can Link</h3>
+                <p className={`text-[13px] text-text-muted mb-4 leading-relaxed ${UI2_SETTING_TEXT}`}>
                   Agents can link folders and files into a context when you ask them to. Every agent the
                   context is attached to can then read the Markdown and text files in them. Choose where
                   agents may link from. Items an agent adds are marked in the context editor.
@@ -1171,10 +1208,10 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                       role="radio"
                       aria-checked={settings.agent_folder_links === option.value}
                       onClick={() => void updateAgentFolderLinks(option.value)}
-                      className={`flex flex-col items-start gap-1 p-4 rounded-lg border text-left transition-all ${
+                      className={`flex flex-col items-start gap-1 p-4 rounded-lg border text-left transition-all ${UI2_OPTION} ${
                         settings.agent_folder_links === option.value
-                          ? "border-brand bg-brand/10"
-                          : "border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover"
+                          ? `border-brand bg-brand/10 ${UI2_OPTION_ON}`
+                          : `border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover ${UI2_OPTION_OFF}`
                       }`}
                     >
                       <div className="text-[13px] font-medium text-text-base">{option.label}</div>
@@ -1185,8 +1222,8 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
               </div>
 
               {/* App Updates */}
-              <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">App Updates</h3>
+              <div className={`mb-8 ${UI2_SETTING_SECTION}`}>
+                <h3 className={`text-sm font-medium mb-2 text-text-base ${UI2_SETTING_HEADING}`}>App Updates</h3>
 
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-4">
                   {appVersion && (
@@ -1195,19 +1232,19 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                     </span>
                   )}
                   {updateStatus === "up-to-date" && (
-                    <span className="text-[12px] text-success">Up to date</span>
+                    <span className="text-[12px] text-success ui2:text-success-text">Up to date</span>
                   )}
                   <a
                     href={LATEST_RELEASE_URL}
                     onClick={handleExternalLinkClick(LATEST_RELEASE_URL)}
-                    className="text-[12px] text-brand hover:underline"
+                    className={`text-[12px] text-brand hover:underline ${UI2_LINK}`}
                   >
                     View changelog
                   </a>
                   <a
                     href={NEW_ISSUE_URL}
                     onClick={handleExternalLinkClick(NEW_ISSUE_URL)}
-                    className="text-[12px] text-brand hover:underline"
+                    className={`text-[12px] text-brand hover:underline ${UI2_LINK}`}
                   >
                     Report an issue
                   </a>
@@ -1220,7 +1257,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                   </div>
                 )}
                 {updateStatus === "downloading" && !updateInfo && (
-                  <div className="mb-4 p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-muted">
+                  <div className={`mb-4 p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-muted ${UI2_BOX}`}>
                     Downloading update…
                   </div>
                 )}
@@ -1233,7 +1270,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                       {updateInfo ? ` — v${updateInfo.version}` : ""}
                     </div>
                     {updateInfo?.notes && (
-                      <div className="text-[12px] text-text-muted mb-3 leading-relaxed">
+                      <div className={`text-[12px] text-text-muted mb-3 leading-relaxed ${UI2_SETTING_TEXT}`}>
                         <MarkdownPreview content={updateInfo.notes} className="py-1" />
                       </div>
                     )}
@@ -1251,7 +1288,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
                 {/* Error */}
                 {updateStatus === "error" && updateError && (
-                  <div className="mb-4 p-4 rounded-lg border border-danger bg-danger/10 text-[13px] text-danger">
+                  <div className="mb-4 p-4 rounded-lg border border-danger bg-danger/10 text-[13px] text-danger ui2:text-danger-text">
                     {updateError}
                   </div>
                 )}
@@ -1261,7 +1298,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                   <button
                     onClick={checkAndDownload}
                     disabled={updateStatus === "checking"}
-                    className="px-4 py-2 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                    className={`px-4 py-2 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed ${UI2_BUTTON} ui2:py-0 ui2:text-[12px]`}
                   >
                     {updateStatus === "checking" ? "Checking…" : "Check for Updates"}
                   </button>
@@ -1270,14 +1307,14 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
               {/* Setup Wizard */}
               {onOpenWizard && (
-                <div className="mb-8">
-                  <h3 className="text-sm font-medium mb-2 text-text-base">Setup Wizard</h3>
-                  <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
+                <div className={`mb-8 ${UI2_SETTING_SECTION} ${UI2_SETTING_SPLIT}`}>
+                  <h3 className={`text-sm font-medium mb-2 text-text-base ${UI2_SETTING_HEADING}`}>Setup Wizard</h3>
+                  <p className={`text-[13px] text-text-muted mb-4 leading-relaxed ${UI2_SETTING_TEXT}`}>
                     Re-run the initial setup wizard to reconfigure your preferences.
                   </p>
                   <button
                     onClick={onOpenWizard}
-                    className="px-4 py-2 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all"
+                    className={`px-4 py-2 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all ${UI2_SETTING_SIDE_BUTTON} ${UI2_BUTTON} ui2:py-0 ui2:text-[12px]`}
                   >
                     Run Setup Wizard
                   </button>
@@ -1285,32 +1322,32 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
               )}
 
               {/* Reset */}
-              <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Reset</h3>
-                <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
+              <div className={`mb-8 ${UI2_SETTING_SECTION} ${UI2_SETTING_SPLIT}`}>
+                <h3 className={`text-sm font-medium mb-2 text-text-base ${UI2_SETTING_HEADING}`}>Reset</h3>
+                <p className={`text-[13px] text-text-muted mb-4 leading-relaxed ${UI2_SETTING_TEXT}`}>
                   Restore Automatic to factory defaults for app settings.
                 </p>
                 <button
                   onClick={resetToFactorySettings}
-                  className="px-4 py-2 rounded-lg border border-danger/60 bg-danger/10 text-[13px] text-danger hover:bg-danger/20 transition-all"
+                  className={`px-4 py-2 rounded-lg border border-danger/60 bg-danger/10 text-[13px] text-danger hover:bg-danger/20 transition-all ${UI2_SETTING_SIDE_BUTTON} ${UI2_PRIMARY_BUTTON} ui2:shrink-0 ui2:py-0 ui2:text-[12px] ui2:text-danger-text`}
                 >
                   Reset to Factory Settings
                 </button>
 
-                <div className="mt-4">
-                  <p className="text-[13px] text-text-muted mb-3 leading-relaxed">
+                <div className={`mt-4 ${UI2_SETTING_WIDE} ui2:flex ui2:items-center ui2:justify-between ui2:gap-8`}>
+                  <p className={`text-[13px] text-text-muted mb-3 leading-relaxed ${UI2_SETTING_TEXT} ui2:mb-0`}>
                     Overwrite bundled Rules, Templates, Skills, bundled agents, Discover catalogues, and the Automatic MCP server with the versions shipped in this release. Projects and other data are not affected.
                   </p>
                   <button
                     onClick={reinstallDefaults}
-                    className="px-4 py-2 rounded-lg border border-danger/60 bg-danger/10 text-[13px] text-danger hover:bg-danger/20 transition-all"
+                    className={`px-4 py-2 rounded-lg border border-danger/60 bg-danger/10 text-[13px] text-danger hover:bg-danger/20 transition-all ${UI2_PRIMARY_BUTTON} ui2:shrink-0 ui2:py-0 ui2:text-[12px] ui2:text-danger-text`}
                   >
                     Reinstall Defaults
                   </button>
                 </div>
 
-                <div className="mt-4">
-                  <p className="text-[12px] text-text-muted mb-3 leading-relaxed">
+                <div className={`mt-4 ${UI2_SETTING_WIDE} ui2:flex ui2:items-center ui2:justify-between ui2:gap-8`}>
+                  <p className={`text-[12px] text-text-muted mb-3 leading-relaxed ${UI2_SETTING_TEXT} ui2:mb-0`}>
                     Permanently delete all local Automatic app data.
                   </p>
                   <button
@@ -1320,7 +1357,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                       setEraseNotice(null);
                       setShowEraseDataModal(true);
                     }}
-                    className="px-4 py-2 rounded-lg border border-danger bg-danger/20 text-[13px] text-danger hover:bg-danger/30 transition-all"
+                    className={`px-4 py-2 rounded-lg border border-danger bg-danger/20 text-[13px] text-danger hover:bg-danger/30 transition-all ${UI2_PRIMARY_BUTTON} ui2:shrink-0 ui2:py-0 ui2:text-[12px] ui2:text-danger-text`}
                   >
                     Erase Data
                   </button>
@@ -1377,7 +1414,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
             />
 
             {eraseError && (
-              <p role="alert" className="text-[12px] text-danger leading-relaxed mt-3">{eraseError}</p>
+              <p role="alert" className="text-[12px] text-danger leading-relaxed mt-3 ui2:text-danger-text">{eraseError}</p>
             )}
             {eraseNotice && (
               <p className="text-[12px] text-text-muted leading-relaxed mt-3">{eraseNotice}</p>

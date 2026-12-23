@@ -25,7 +25,7 @@ export function DrawerSidePanes({ children, panes }: DrawerSidePanesProps) {
       <div className="flex-1 min-h-0 flex flex-col @[1024px]:flex-row">
         <div className="flex-1 min-h-0 min-w-0 flex flex-col">{children}</div>
         {panes && (
-          <aside className="flex-shrink-0 border-t @[1024px]:border-t-0 @[1024px]:border-l border-border-strong/40 bg-bg-input/30 divide-y divide-border-strong/40 @[1024px]:w-72 @[1024px]:overflow-y-auto custom-scrollbar">
+          <aside className="flex-shrink-0 border-t @[1024px]:border-t-0 @[1024px]:border-l border-border-strong/40 bg-bg-input/30 divide-y divide-border-strong/40 @[1024px]:w-72 @[1024px]:overflow-y-auto custom-scrollbar ui2:divide-line ui2:border-line ui2:bg-transparent">
             {panes}
           </aside>
         )}

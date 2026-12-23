@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { FolderGit2, Layers, Plus, X } from "lucide-react";
+import { ChoiceSelect } from "../../../components/ChoiceSelect";
 import { smallSelectClass } from "../../../components/KvField";
+import { UI2_BOX, UI2_BUTTON, UI2_HEADING, UI2_PLAIN_PILL } from "../../../lib/ui2Classes";
 
 /** A registered checkout, as `get_project_summaries` returns it. */
 export interface McpCheckout {
@@ -50,9 +52,9 @@ interface McpServerProjectsTabProps {
   onError: (message: string) => void;
 }
 
-const sectionLabel = "block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2";
+const sectionLabel = `block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2 ${UI2_HEADING}`;
 const rowButton =
-  "px-3 py-1.5 text-[12px] font-medium text-text-muted hover:text-text-base border border-border-strong/50 rounded transition-colors disabled:opacity-50";
+  `px-3 py-1.5 text-[12px] font-medium text-text-muted hover:text-text-base border border-border-strong/50 rounded transition-colors disabled:opacity-50 ${UI2_BUTTON}`;
 const removeButton =
   "flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-text-muted hover:text-danger rounded transition-colors disabled:opacity-50";
 
@@ -202,29 +204,31 @@ export function McpServerProjectsTab({
           <div className="flex items-center justify-between gap-3">
             <p className="text-[13px] text-text-base">All projects.</p>
             <div className="flex items-center gap-2 flex-shrink-0">
-              <select
+              <ChoiceSelect
                 value={scopeTarget}
-                onChange={(e) => setScopeTarget(e.target.value)}
+                onChange={setScopeTarget}
                 disabled={scopeBusy || dirty}
-                aria-label="Project to limit this server to"
-                className={smallSelectClass}
-              >
-                <option value="">Limit to one project…</option>
-                {sortedCheckouts.map((checkout) => {
-                  const label = checkoutLabel(checkout, checkouts);
-                  // The backend refuses a checkout that has not accepted its id while the
-                  // id owns servers or another checkout accepted it.
-                  const blocked =
-                    acceptedIds[checkout.local_key] !== checkout.id &&
-                    (Object.values(scopes).includes(checkout.id) ||
-                      Object.values(acceptedIds).includes(checkout.id));
-                  return (
-                    <option key={checkout.local_key} value={checkout.local_key} disabled={blocked}>
-                      {blocked ? `${label}: accept its project servers first` : label}
-                    </option>
-                  );
-                })}
-              </select>
+                label="Project to limit this server to"
+                className="w-56"
+                selectClassName={smallSelectClass}
+                options={[
+                  { value: "", label: "Limit to one project…" },
+                  ...sortedCheckouts.map((checkout) => {
+                    const label = checkoutLabel(checkout, checkouts);
+                    // The backend refuses a checkout that has not accepted its id while the
+                    // id owns servers or another checkout accepted it.
+                    const blocked =
+                      acceptedIds[checkout.local_key] !== checkout.id &&
+                      (Object.values(scopes).includes(checkout.id) ||
+                        Object.values(acceptedIds).includes(checkout.id));
+                    return {
+                      value: checkout.local_key,
+                      label: blocked ? `${label}: accept its project servers first` : label,
+                      disabled: blocked,
+                    };
+                  }),
+                ]}
+              />
               <button
                 onClick={() => void onChangeScope(scopeTarget).then(() => setScopeTarget(""))}
                 disabled={!scopeTarget || scopeBusy || dirty}
@@ -250,24 +254,24 @@ export function McpServerProjectsTab({
         ) : usage.projects.length === 0 ? (
           <p className="text-[13px] text-text-muted">No project uses this server yet.</p>
         ) : (
-          <ul className="rounded-lg border border-border-strong/40 bg-bg-input divide-y divide-border-strong/20">
+          <ul className={`rounded-lg border border-border-strong/40 bg-bg-input divide-y divide-border-strong/20 ${UI2_BOX} ui2:divide-line`}>
             {usage.projects.map((project) => (
               <li key={project.local_key ?? project.directory} className="flex items-center justify-between gap-3 px-3 py-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="text-[13px] text-text-base truncate">{checkoutLabel(project, usage.projects)}</span>
                     {!project.enabled && (
-                      <span className="shrink-0 px-1.5 py-0.5 rounded bg-surface text-text-muted text-[10px] font-medium">
+                      <span className={`shrink-0 px-1.5 py-0.5 rounded bg-surface text-text-muted text-[10px] font-medium ${UI2_PLAIN_PILL}`}>
                         Disabled
                       </span>
                     )}
                     {project.read_only && (
-                      <span className="shrink-0 px-1.5 py-0.5 rounded bg-surface text-text-muted text-[10px] font-medium">
+                      <span className={`shrink-0 px-1.5 py-0.5 rounded bg-surface text-text-muted text-[10px] font-medium ${UI2_PLAIN_PILL}`}>
                         Read-only
                       </span>
                     )}
                     {project.archived === true && (
-                      <span className="shrink-0 px-1.5 py-0.5 rounded bg-surface text-text-muted text-[10px] font-medium">
+                      <span className={`shrink-0 px-1.5 py-0.5 rounded bg-surface text-text-muted text-[10px] font-medium ${UI2_PLAIN_PILL}`}>
                         Archived
                       </span>
                     )}
@@ -293,22 +297,24 @@ export function McpServerProjectsTab({
           </ul>
         )}
         <div className="mt-2 flex items-center gap-2">
-          <select
+          <ChoiceSelect
             value={projectTarget}
-            onChange={(e) => setProjectTarget(e.target.value)}
+            onChange={setProjectTarget}
             disabled={busy || addableCheckouts.length === 0}
-            aria-label="Project to add this server to"
-            className={smallSelectClass}
-          >
-            <option value="">
-              {addableCheckouts.length === 0 ? "No other projects can use this server" : "Add to project…"}
-            </option>
-            {addableCheckouts.map((checkout) => (
-              <option key={checkout.local_key} value={checkout.local_key}>
-                {checkoutLabel(checkout, checkouts)}
-              </option>
-            ))}
-          </select>
+            label="Project to add this server to"
+            className="flex-1"
+            selectClassName={smallSelectClass}
+            options={[
+              {
+                value: "",
+                label: addableCheckouts.length === 0 ? "No other projects can use this server" : "Add to project…",
+              },
+              ...addableCheckouts.map((checkout) => ({
+                value: checkout.local_key,
+                label: checkoutLabel(checkout, checkouts),
+              })),
+            ]}
+          />
           <button onClick={() => void addToProject()} disabled={!projectTarget || busy} className={`flex items-center gap-1 ${rowButton}`}>
             <Plus size={12} /> Add
           </button>
@@ -326,7 +332,7 @@ export function McpServerProjectsTab({
           <p className="text-[13px] text-text-muted">No profile includes this server.</p>
         )}
         {usage !== null && usage.profiles.length > 0 && (
-          <ul className="rounded-lg border border-border-strong/40 bg-bg-input divide-y divide-border-strong/20">
+          <ul className={`rounded-lg border border-border-strong/40 bg-bg-input divide-y divide-border-strong/20 ${UI2_BOX} ui2:divide-line`}>
             {usage.profiles.map((profile) => (
               <li key={profile} className="flex items-center justify-between gap-3 px-3 py-2">
                 <span className="text-[13px] text-text-base truncate">{profile}</span>
@@ -349,22 +355,18 @@ export function McpServerProjectsTab({
           </p>
         ) : (
           <div className="mt-2 flex items-center gap-2">
-            <select
+            <ChoiceSelect
               value={profileTarget}
-              onChange={(e) => setProfileTarget(e.target.value)}
+              onChange={setProfileTarget}
               disabled={busy || addableProfiles.length === 0}
-              aria-label="Profile to add this server to"
-              className={smallSelectClass}
-            >
-              <option value="">
-                {addableProfiles.length === 0 ? "No other profiles" : "Add to profile…"}
-              </option>
-              {addableProfiles.map((profile) => (
-                <option key={profile} value={profile}>
-                  {profile}
-                </option>
-              ))}
-            </select>
+              label="Profile to add this server to"
+              className="flex-1"
+              selectClassName={smallSelectClass}
+              options={[
+                { value: "", label: addableProfiles.length === 0 ? "No other profiles" : "Add to profile…" },
+                ...addableProfiles.map((profile) => ({ value: profile, label: profile })),
+              ]}
+            />
             <button onClick={() => void addToProfile()} disabled={!profileTarget || busy} className={`flex items-center gap-1 ${rowButton}`}>
               <Plus size={12} /> Add
             </button>

@@ -2,6 +2,7 @@ import { BookOpen, Compass, ExternalLink } from "lucide-react";
 import { McpServerIcon } from "../../../components/McpServerIcon";
 import { handleExternalLinkClick } from "../../../lib/externalLinks";
 import type { DiscoverCatalogueEntry } from "../../../lib/discoverMcpMatch";
+import { UI2_LINK, UI2_TEXT_ACTION } from "../../../lib/ui2Classes";
 
 const CLASSIFICATION_COLORS: Record<string, string> = {
   official: "bg-brand/15 text-brand border-brand/20",
@@ -38,7 +39,7 @@ export function McpCatalogueCard({ entry, onViewInDiscover }: McpCatalogueCardPr
           {onViewInDiscover && (
             <button
               onClick={() => onViewInDiscover(entry.slug)}
-              className="inline-flex items-center gap-1 text-[11px] text-brand hover:text-brand-hover"
+              className={`inline-flex items-center gap-1 text-[11px] text-brand hover:text-brand-hover ${UI2_TEXT_ACTION}`}
             >
               <Compass size={11} /> View in Discover
             </button>
@@ -49,7 +50,7 @@ export function McpCatalogueCard({ entry, onViewInDiscover }: McpCatalogueCardPr
               target="_blank"
               rel="noopener noreferrer"
               onClick={handleExternalLinkClick(entry.docs_url)}
-              className="inline-flex items-center gap-1 text-[11px] text-brand hover:text-brand-hover"
+              className={`inline-flex items-center gap-1 text-[11px] text-brand hover:text-brand-hover ${UI2_LINK}`}
             >
               <BookOpen size={11} /> Documentation <ExternalLink size={10} />
             </a>

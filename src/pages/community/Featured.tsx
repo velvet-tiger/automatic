@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useUi2 } from "../../lib/ui2";
+import { ItemPageHeader, UI2_ITEM_PAGE } from "../discover/ItemPageHeader";
 import { DISCOVER_GRID, DiscoverCard } from "../discover/DiscoverCard";
 import {
   Star,
@@ -17,6 +18,13 @@ import { GithubMark } from "../../components/GithubMark";
 import { SkillAvatar } from "../../components/SkillAvatar";
 import { usePlugin } from "../../plugins/usePlugin";
 import { openExternalUrl } from "../../lib/externalLinks";
+import {
+  UI2_BARE,
+  UI2_BUTTON,
+  UI2_HEADING,
+  UI2_LINK,
+  UI2_PRIMARY_BUTTON,
+} from "../../lib/ui2Classes";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -141,7 +149,7 @@ function PluginButton({
     return (
       <button
         onClick={() => onNavigateToTab("tools")}
-        className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-base hover:bg-surface-hover transition-colors"
+        className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-base hover:bg-surface-hover transition-colors ${UI2_BUTTON} ui2:text-[12px]`}
       >
         <Puzzle size={14} />
         View Plugin
@@ -152,7 +160,7 @@ function PluginButton({
   return (
     <button
       onClick={() => onNavigateToSettings?.("plugins")}
-      className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors"
+      className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors ${UI2_PRIMARY_BUTTON} ui2:text-[12px]`}
     >
       <Download size={14} />
       Enable Plugin
@@ -184,7 +192,7 @@ function renderInlineLinks(line: string, keyPrefix: string): React.ReactNode[] {
           e.stopPropagation();
           void openExternalUrl(linkUrl);
         }}
-        className="text-brand hover:text-brand-hover underline underline-offset-2"
+        className={`text-brand hover:text-brand-hover underline underline-offset-2 ${UI2_LINK}`}
       >
         {linkText}
       </a>
@@ -299,20 +307,62 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
 
   // ── Detail view ────────────────────────────────────────────────────────
   if (selected) {
+    // UI 2.0 draws these in the shared page header.
+    const actions = (
+      <>
+        {selected.app_target && onNavigateToTab && (
+          <button
+            onClick={() => onNavigateToTab(selected.app_target!.tab)}
+            className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-base hover:bg-surface-hover transition-colors ${UI2_BUTTON} ui2:text-[12px]`}
+          >
+            <Puzzle size={14} />
+            {selected.app_target.label}
+          </button>
+        )}
+        {selected.plugin_target && onNavigateToTab && (
+          <PluginButton
+            pluginId={selected.plugin_target.plugin_id}
+            onNavigateToTab={onNavigateToTab}
+            onNavigateToSettings={onNavigateToSettings}
+          />
+        )}
+        {selected.external_url && (
+          <button
+            onClick={() => void openExternalUrl(selected.external_url!)}
+            className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-muted hover:text-text-base hover:bg-surface-hover transition-colors ${UI2_BUTTON} ui2:text-[12px]`}
+          >
+            <ExternalLink size={14} />
+            Visit Website
+          </button>
+        )}
+      </>
+    );
     return (
       <div className="h-full flex flex-col overflow-hidden">
         <div className="flex-1 overflow-y-auto custom-scrollbar">
-          <div className="max-w-4xl mx-auto px-8 py-8">
+          <div className={`max-w-4xl mx-auto px-8 py-8 ${UI2_ITEM_PAGE}`}>
+            {ui2 && (
+              <ItemPageHeader
+                backLabel="Featured"
+                onBack={() => setSelectedId(null)}
+                icon={<FeaturedIcon item={selected} size={40} />}
+                title={selected.name}
+                facts={[typeLabel(selected.type), selected.author.name, ...selected.tags]}
+                description={selected.description}
+                actions={actions}
+              />
+            )}
             {/* Back button */}
             <button
               onClick={() => setSelectedId(null)}
-              className="flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors mb-6"
+              className="flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors mb-6 ui2:hidden"
             >
               <ArrowLeft size={14} />
               Back to Featured
             </button>
 
             {/* Header */}
+            {!ui2 && (
             <div className="flex items-start gap-5 mb-6">
               <FeaturedIcon item={selected} size={56} />
               <div className="flex-1 min-w-0">
@@ -325,42 +375,19 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
                 <p className="text-[13px] text-text-muted">{selected.author.name}</p>
               </div>
               <div className="flex items-center gap-2 flex-shrink-0">
-                {selected.app_target && onNavigateToTab && (
-                  <button
-                    onClick={() => onNavigateToTab(selected.app_target!.tab)}
-                    className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-base hover:bg-surface-hover transition-colors"
-                  >
-                    <Puzzle size={14} />
-                    {selected.app_target.label}
-                  </button>
-                )}
-                {selected.plugin_target && onNavigateToTab && (
-                  <PluginButton
-                    pluginId={selected.plugin_target.plugin_id}
-                    onNavigateToTab={onNavigateToTab}
-                    onNavigateToSettings={onNavigateToSettings}
-                  />
-                )}
-                {selected.external_url && (
-                  <button
-                    onClick={() => void openExternalUrl(selected.external_url!)}
-                    className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-muted hover:text-text-base hover:bg-surface-hover transition-colors"
-                  >
-                    <ExternalLink size={14} />
-                    Visit Website
-                  </button>
-                )}
+                {actions}
               </div>
             </div>
+            )}
 
             {/* Description */}
-            <p className="text-[14px] text-text-base leading-relaxed mb-6">
+            <p className="text-[14px] text-text-base leading-relaxed mb-6 ui2:hidden">
               {selected.description}
             </p>
 
             {/* About */}
             <div className="mb-6">
-              <h2 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
+              <h2 className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 ${UI2_HEADING}`}>
                 About
               </h2>
               <div className="text-[13px] text-text-muted leading-relaxed space-y-3">
@@ -371,7 +398,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
             {/* Integration highlights */}
             {selected.integration_highlights && selected.integration_highlights.length > 0 && (
               <div className="mb-6">
-                <h2 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
+                <h2 className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 ${UI2_HEADING}`}>
                   Highlights
                 </h2>
                 <ul className="list-disc list-inside space-y-1.5 pl-1">
@@ -387,13 +414,13 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
             {/* Usage steps */}
             {selected.usage_steps && selected.usage_steps.length > 0 && (
               <div className="mb-6">
-                <h2 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
+                <h2 className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 ${UI2_HEADING}`}>
                   Getting Started
                 </h2>
                 <ol className="space-y-2">
                   {selected.usage_steps.map((step, i) => (
                     <li key={i} className="flex items-start gap-3 text-[13px] text-text-muted leading-relaxed">
-                      <span className="flex-shrink-0 w-5 h-5 rounded-full bg-brand/10 border border-brand/20 text-brand text-[11px] font-semibold flex items-center justify-center mt-[1px]">
+                      <span className="flex-shrink-0 w-5 h-5 rounded-full bg-brand/10 border border-brand/20 text-brand text-[11px] font-semibold flex items-center justify-center mt-[1px] ui2:border-line ui2:bg-transparent ui2:text-text-muted">
                         {i + 1}
                       </span>
                       {step}
@@ -406,7 +433,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
             {/* Links */}
             {(selected.links.website || selected.links.github) && (
               <div className="mb-6">
-                <h2 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
+                <h2 className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 ${UI2_HEADING}`}>
                   Links
                 </h2>
                 <div className="flex flex-wrap gap-2">
@@ -417,7 +444,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
                         e.preventDefault();
                         void openExternalUrl(selected.links.website!);
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-bg-sidebar border border-border-strong/40 text-[12px] text-text-muted hover:text-text-base hover:border-border-strong transition-colors"
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-bg-sidebar border border-border-strong/40 text-[12px] text-text-muted hover:text-text-base hover:border-border-strong transition-colors ${UI2_BUTTON}`}
                     >
                       <Globe size={12} />
                       Website
@@ -430,7 +457,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
                         e.preventDefault();
                         void openExternalUrl(selected.links.github!);
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-bg-sidebar border border-border-strong/40 text-[12px] text-text-muted hover:text-text-base hover:border-border-strong transition-colors"
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-bg-sidebar border border-border-strong/40 text-[12px] text-text-muted hover:text-text-base hover:border-border-strong transition-colors ${UI2_BUTTON}`}
                     >
                       <GithubMark size={12} />
                       GitHub
@@ -443,10 +470,10 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
             {/* Creator / Author */}
             {selected.creator && (
               <div className="mb-6">
-                <h2 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
+                <h2 className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 ${UI2_HEADING}`}>
                   Author
                 </h2>
-                <div className="flex items-center gap-4 p-4 rounded-lg bg-bg-sidebar border border-border-strong/40">
+                <div className={`flex items-center gap-4 p-4 rounded-lg bg-bg-sidebar border border-border-strong/40 ${UI2_BARE}`}>
                   {selected.creator.picture && (
                     <img
                       src={selected.creator.picture}
@@ -486,7 +513,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
                         e.preventDefault();
                         void openExternalUrl(selected.creator!.url!);
                       }}
-                      className="inline-flex items-center gap-1.5 text-[11px] text-brand hover:text-brand-hover transition-colors flex-shrink-0"
+                      className={`inline-flex items-center gap-1.5 text-[11px] text-brand hover:text-brand-hover transition-colors flex-shrink-0 ${UI2_LINK}`}
                     >
                       <ExternalLink size={11} />
                       Profile
@@ -497,7 +524,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
             )}
 
             {/* Tags */}
-            {selected.tags.length > 0 && (
+            {!ui2 && selected.tags.length > 0 && (
               <div>
                 <h2 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
                   Tags

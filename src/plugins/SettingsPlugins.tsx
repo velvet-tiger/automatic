@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { refreshPlugins } from "./usePlugin";
+import {
+  UI2_HEADING,
+  UI2_LIST_ROW,
+  UI2_PAGE_INTRO,
+  UI2_PAGE_TITLE,
+  UI2_SWITCH_OFF,
+} from "../lib/ui2Classes";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -96,7 +103,7 @@ export default function SettingsPlugins() {
 
   if (error) {
     return (
-      <div className="text-[13px] text-danger py-4">{error}</div>
+      <div className="text-[13px] text-danger py-4 ui2:text-danger-text">{error}</div>
     );
   }
 
@@ -112,12 +119,12 @@ export default function SettingsPlugins() {
   return (
     <div>
       <div className="flex items-baseline gap-2 mb-1">
-        <h2 className="text-lg font-medium text-text-base">Plugins</h2>
+        <h2 className={`text-lg font-medium text-text-base ${UI2_PAGE_TITLE}`}>Plugins</h2>
         <span className="text-[12px] text-text-muted">
           {enabledCount} of {plugins.length} enabled
         </span>
       </div>
-      <p className="text-[13px] text-text-muted mb-6">
+      <p className={`text-[13px] text-text-muted mb-6 ${UI2_PAGE_INTRO} ui2:mb-5`}>
         Enable or disable bundled features. Changes take effect immediately.
       </p>
 
@@ -126,14 +133,14 @@ export default function SettingsPlugins() {
           <section key={cat}>
             {/* Category header */}
             <div className="flex items-center gap-2 mb-2">
-              <span className="text-[11px] font-semibold text-text-muted uppercase tracking-wider">
+              <span className={`text-[11px] font-semibold text-text-muted uppercase tracking-wider ${UI2_HEADING}`}>
                 {CATEGORY_LABELS[cat]}
               </span>
-              <div className="flex-1 h-px bg-border-strong/30" />
+              <div className="flex-1 h-px bg-border-strong/30 ui2:hidden" />
             </div>
 
             {/* Plugin rows */}
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1 ui2:gap-0">
               {grouped.get(cat)!.map((plugin) => (
                 <PluginRow
                   key={plugin.id}
@@ -161,7 +168,7 @@ interface PluginRowProps {
 function PluginRow({ plugin, toggling, onToggle }: PluginRowProps) {
   return (
     <div
-      className="flex items-center justify-between gap-4 px-4 py-3 rounded-lg border border-border-strong/40 bg-bg-input transition-all"
+      className={`flex items-center justify-between gap-4 px-4 py-3 rounded-lg border border-border-strong/40 bg-bg-input transition-all ${UI2_LIST_ROW}`}
     >
       {/* Info */}
       <div className="flex-1 min-w-0">
@@ -171,7 +178,7 @@ function PluginRow({ plugin, toggling, onToggle }: PluginRowProps) {
           </span>
           <span className="text-[11px] text-text-muted font-mono">v{plugin.version}</span>
           {plugin.category === "experimental" && (
-            <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/30">
+            <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/30 ui2:text-warning-text">
               Experimental
             </span>
           )}
@@ -188,7 +195,7 @@ function PluginRow({ plugin, toggling, onToggle }: PluginRowProps) {
         aria-pressed={plugin.enabled}
         aria-label={`${plugin.enabled ? "Disable" : "Enable"} ${plugin.name}`}
         className={`relative flex-shrink-0 w-10 h-5 rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 disabled:opacity-50 disabled:cursor-not-allowed ${
-          plugin.enabled ? "bg-brand" : "bg-surface-active"
+          plugin.enabled ? "bg-brand" : `bg-surface-active ${UI2_SWITCH_OFF}`
         }`}
       >
         <div

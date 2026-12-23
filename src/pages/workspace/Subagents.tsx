@@ -8,6 +8,7 @@ import { AuthorSection } from "../../components/AuthorPanel";
 import { TokenPill } from "../../components/TokenPill";
 import { AssetTable } from "../../components/AssetTable";
 import { AssetDrawer } from "../../components/AssetDrawer";
+import { ChoiceSelect } from "../../components/ChoiceSelect";
 import { DrawerSidePanes } from "../../components/DrawerSidePanes";
 import { BuiltInBadge, ReadOnlyBadge, LockCell } from "../../components/ProtectionBadge";
 import { useBulkSelection } from "../../lib/useBulkSelection";
@@ -39,15 +40,24 @@ import {
 import SecurityScanBar from "../../components/SecurityScanBar";
 import { ShowOnDiskButton } from "../../components/ShowOnDiskButton";
 import {
+  UI2_BOX,
+  UI2_BUTTON,
+  UI2_DRAWER_HEADER,
+  UI2_DRAWER_TITLE,
+  UI2_EMPTY_ICON,
+  UI2_FIELD,
+  UI2_HEADING,
   UI2_NEW_MARK,
   UI2_PAGE_TITLE,
   UI2_PRIMARY_BUTTON,
   UI2_QUIET,
+  UI2_QUIET_BUTTON,
   UI2_ROW,
   UI2_ROW_ICON,
   UI2_ROW_OFF,
   UI2_ROW_ON,
   UI2_SEARCH,
+  UI2_SUCCESS_PILL,
   UI2_TOOLBAR,
   UI2_TOOLBAR_ROW,
 } from "../../lib/ui2Classes";
@@ -134,16 +144,16 @@ const CUSTOM_MODEL = "__custom__";
 
 const COLOR_OPTIONS = ["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"];
 
-const FIELD_LABEL_CLASS = "block mb-1.5 text-[11px] font-semibold text-text-muted tracking-wider uppercase";
+const FIELD_LABEL_CLASS = `block mb-1.5 text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`;
 // Border colour is left out so a field can swap it (for example on error)
 // without two border-colour utilities competing.
 const FIELD_INPUT_BASE_CLASS =
-  "w-full text-[12px] text-text-base bg-bg-input border rounded-md px-2.5 py-1 placeholder-text-muted/50 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors";
-const FIELD_INPUT_CLASS = `${FIELD_INPUT_BASE_CLASS} border-border-strong/50`;
+  "w-full text-[12px] text-text-base bg-bg-input border rounded-md px-2.5 py-1 ui2:min-h-[30px] ui2:rounded-lg ui2:bg-transparent placeholder-text-muted/50 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors";
+const FIELD_INPUT_CLASS = `${FIELD_INPUT_BASE_CLASS} border-border-strong/50 ui2:border-line`;
 const FIELD_VALUE_CLASS = "text-[13px] text-text-base leading-relaxed break-words";
 const FIELD_EMPTY_CLASS = "text-[13px] text-text-muted";
 const FIELD_SELECT_CLASS =
-  "w-full appearance-none text-[12px] text-text-base bg-bg-input border border-border-strong/50 rounded-md px-2.5 pr-7 py-1 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors";
+  `w-full appearance-none text-[12px] text-text-base bg-bg-input border border-border-strong/50 rounded-md px-2.5 pr-7 py-1 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors ${UI2_FIELD}`;
 
 interface SubagentFieldsEditorProps {
   draft: SubagentDocument;
@@ -174,10 +184,10 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="px-6 pt-5 pb-4 border-b border-border-strong/40 shrink-0 space-y-4 max-h-[55%] overflow-y-auto custom-scrollbar">
+      <div className="px-6 pt-5 pb-4 border-b border-border-strong/40 shrink-0 space-y-4 max-h-[55%] overflow-y-auto custom-scrollbar ui2:border-line">
         <div>
           <label htmlFor="subagent-name" className={FIELD_LABEL_CLASS}>
-            Name <span className="text-danger ml-0.5">*</span>
+            Name <span className="text-danger ml-0.5 ui2:text-danger-text">*</span>
           </label>
           <input
             id="subagent-name"
@@ -188,10 +198,10 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
             autoFocus
             spellCheck={false}
             aria-invalid={nameError !== null}
-            className={`${FIELD_INPUT_BASE_CLASS} font-mono ${nameError ? "border-danger/60" : "border-border-strong/50"}`}
+            className={`${FIELD_INPUT_BASE_CLASS} font-mono ${nameError ? "border-danger/60" : "border-border-strong/50 ui2:border-line"}`}
           />
           {nameError ? (
-            <p className="mt-1 text-[11px] text-danger">{nameError}</p>
+            <p className="mt-1 text-[11px] text-danger ui2:text-danger-text">{nameError}</p>
           ) : (
             <p className="mt-1 text-[11px] text-text-muted">
               Agents call the sub-agent by this name. Use lowercase letters, numbers, and hyphens.
@@ -201,7 +211,7 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
 
         <div>
           <label htmlFor="subagent-description" className={FIELD_LABEL_CLASS}>
-            Description <span className="text-danger ml-0.5">*</span>
+            Description <span className="text-danger ml-0.5 ui2:text-danger-text">*</span>
           </label>
           <textarea
             id="subagent-description"
@@ -230,43 +240,40 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
           <div className="min-w-0">
             <label htmlFor="subagent-model" className={FIELD_LABEL_CLASS}>Model</label>
             <div className="relative">
-              <select
+              <ChoiceSelect
                 id="subagent-model"
                 value={showModelId ? CUSTOM_MODEL : fields.model}
-                onChange={(e) => {
-                  if (e.target.value === CUSTOM_MODEL) {
+                onChange={(next) => {
+                  if (next === CUSTOM_MODEL) {
                     setCustomModel(true);
                     return;
                   }
                   setCustomModel(false);
-                  setField("model", e.target.value);
+                  setField("model", next);
                 }}
-                className={FIELD_SELECT_CLASS}
-              >
-                {MODEL_OPTIONS.map(o => (
-                  <option key={o.value} value={o.value}>{o.label}</option>
-                ))}
-                <option value={CUSTOM_MODEL}>Other model ID…</option>
-              </select>
-              <ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />
+                options={[...MODEL_OPTIONS, { value: CUSTOM_MODEL, label: "Other model ID…" }]}
+                label="Model"
+                labelNative={false}
+                selectClassName={FIELD_SELECT_CLASS}
+                adornment={<ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />}
+              />
             </div>
           </div>
 
           <div className="min-w-0">
             <label htmlFor="subagent-color" className={FIELD_LABEL_CLASS}>Colour</label>
             <div className="relative">
-              <select
+              <ChoiceSelect
                 id="subagent-color"
                 value={fields.color}
-                onChange={(e) => setField("color", e.target.value)}
-                className={`${FIELD_SELECT_CLASS} capitalize`}
-              >
-                <option value="">Default</option>
-                {colorOptions.map(c => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
-              <ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />
+                onChange={(next) => setField("color", next)}
+                options={[{ value: "", label: "Default" }, ...colorOptions.map((c) => ({ value: c, label: c }))]}
+                label="Colour"
+                labelNative={false}
+                selectClassName={`${FIELD_SELECT_CLASS} capitalize`}
+                className="w-full capitalize"
+                adornment={<ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />}
+              />
             </div>
           </div>
         </div>
@@ -293,7 +300,7 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
           <button
             type="button"
             onClick={() => setShowExtra(prev => !prev)}
-            className="flex items-center gap-1 text-[11px] font-semibold text-text-muted tracking-wider uppercase hover:text-text-base transition-colors"
+            className={`flex items-center gap-1 text-[11px] font-semibold text-text-muted tracking-wider uppercase hover:text-text-base transition-colors ${UI2_HEADING}`}
             aria-expanded={showExtra}
           >
             {showExtra ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
@@ -316,7 +323,7 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
             </div>
           )}
           {conflicts.length > 0 && (
-            <p className="mt-1 text-[11px] text-danger">
+            <p className="mt-1 text-[11px] text-danger ui2:text-danger-text">
               Remove {conflicts.join(", ")} from other settings. {conflicts.length === 1 ? "It is" : "They are"} already set above.
             </p>
           )}
@@ -325,7 +332,7 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
 
       <div className="flex-1 min-h-0 flex flex-col">
         <div className="px-6 pt-3 pb-2 shrink-0">
-          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Prompt</span>
+          <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>Prompt</span>
         </div>
         <LineNumberedTextarea
           value={draft.body}
@@ -350,7 +357,7 @@ function SubagentFieldsView({ doc }: { doc: SubagentDocument }) {
   const { fields } = doc;
   return (
     <>
-      <div className="px-6 pt-5 pb-4 border-b border-border-strong/40 space-y-4">
+      <div className="px-6 pt-5 pb-4 border-b border-border-strong/40 space-y-4 ui2:border-line">
         <div>
           <span className={FIELD_LABEL_CLASS}>Name</span>
           {fields.name
@@ -387,7 +394,7 @@ function SubagentFieldsView({ doc }: { doc: SubagentDocument }) {
         {doc.extraFrontmatter.trim() !== "" && (
           <div>
             <span className={FIELD_LABEL_CLASS}>Other settings</span>
-            <pre className="bg-bg-input border border-border-strong/40 rounded-md px-3 py-2 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre">
+            <pre className={`bg-bg-input border border-border-strong/40 rounded-md px-3 py-2 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre ${UI2_BOX}`}>
               {doc.extraFrontmatter}
             </pre>
           </div>
@@ -825,7 +832,7 @@ export default function Subagents() {
         isEmpty={agents.length === 0}
         emptyState={
           <>
-            <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-agent/12 border border-icon-agent/20 flex items-center justify-center">
+            <div className={`w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-agent/12 border border-icon-agent/20 flex items-center justify-center ${UI2_EMPTY_ICON}`}>
               <MessagesSquare size={22} className="text-icon-agent" strokeWidth={1.5} />
             </div>
             <h2 className="text-[15px] font-medium text-text-base mb-2">No agents yet</h2>
@@ -866,10 +873,10 @@ export default function Subagents() {
       <AssetDrawer open={drawerOpen} onClose={closeDrawer} isEditing={isEditing} closeButtonTopClassName="top-4">
         <div className="flex-1 flex flex-col h-full min-h-0">
           {/* Header */}
-          <div className="min-h-[44px] pl-6 pr-10 border-b border-border-strong/40 flex justify-between items-center gap-4 py-2 flex-shrink-0">
+          <div className={`min-h-[44px] pl-6 pr-10 border-b border-border-strong/40 flex justify-between items-center gap-4 py-2 flex-shrink-0 ${UI2_DRAWER_HEADER}`}>
             <div className="flex items-center gap-3 min-w-0 flex-1">
-              <MessagesSquare size={14} className="text-icon-agent flex-shrink-0" />
-              <h3 className="text-[14px] font-medium text-text-base truncate">
+              <MessagesSquare size={14} className="text-icon-agent flex-shrink-0 ui2:hidden" />
+              <h3 className={`text-[14px] font-medium text-text-base truncate ${UI2_DRAWER_TITLE}`}>
                 {isEditing
                   ? draft?.fields.name.trim() || (isCreating ? "New agent" : displayName)
                   : selectedEntry?.name || displayName}
@@ -880,7 +887,7 @@ export default function Subagents() {
               <TokenPill text={editedContent} />
               {isBundledAgent(selectedEntry) && !isEditing && <BuiltInBadge />}
               {selectedId && isCodexAgent(selectedId) && !isEditing && (
-                <span className="text-[10px] font-semibold text-success tracking-wider uppercase px-2 py-1 rounded-full bg-success/10 border border-success/20">
+                <span className={`text-[10px] font-semibold text-success tracking-wider uppercase px-2 py-1 rounded-full bg-success/10 border border-success/20 ui2:normal-case ui2:tracking-normal ${UI2_SUCCESS_PILL}`}>
                   OpenAI
                 </span>
               )}
@@ -895,7 +902,7 @@ export default function Subagents() {
               {!isEditing && selectedId && (
                 <button
                   onClick={() => handleDuplicate(selectedId)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
+                  className={`flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors ${UI2_QUIET_BUTTON}`}
                   title="Duplicate as a local, editable copy"
                 >
                   <Copy size={12} /> Duplicate
@@ -904,7 +911,7 @@ export default function Subagents() {
               {!isEditing && selectedId && !isBundledAgent(selectedEntry) && !isCodexAgent(selectedId) && (
                 <button
                   onClick={() => setIsEditing(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
+                  className={`flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors ${UI2_BUTTON} ui2:border ui2:text-text-base`}
                 >
                   <Edit2 size={12} /> Edit
                 </button>
@@ -917,7 +924,7 @@ export default function Subagents() {
                         setIsEditing(false);
                         if (selectedId) loadAgent(selectedId);
                       }}
-                      className="px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
+                      className={`px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors ${UI2_QUIET_BUTTON}`}
                     >
                       Cancel
                     </button>
@@ -926,7 +933,7 @@ export default function Subagents() {
                     onClick={handleSave}
                     disabled={!canSave}
                     title={canSave ? undefined : "Add a valid name and a description to save"}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
+                    className={`flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm ${UI2_PRIMARY_BUTTON}`}
                   >
                     <Check size={12} /> Save
                   </button>
@@ -955,7 +962,7 @@ export default function Subagents() {
                     <div className="px-6 py-4 @[1024px]:px-4">
                       <div className="flex items-center gap-2 mb-3">
                         <FolderGit2 size={13} className="text-text-muted" />
-                        <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                        <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
                           Used in {referencingProjects.length} {referencingProjects.length === 1 ? "project" : "projects"}
                         </span>
                       </div>
@@ -974,7 +981,7 @@ export default function Subagents() {
                 }
               >
                 <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
-                  <div className="px-6 pt-4 pb-3 border-b border-border-strong/40">
+                  <div className="px-6 pt-4 pb-3 border-b border-border-strong/40 ui2:border-line">
                     <AuthorSection
                       descriptor={
                         selectedEntry?.source === "codex"

@@ -45,7 +45,7 @@ export function AuthorBadge({ author, variant = "full" }: AuthorBadgeProps) {
         target="_blank"
         rel="noopener noreferrer"
         onClick={handleExternalLinkClick(href, true)}
-        className="inline-flex items-center gap-1 text-[11px] text-success hover:text-success/80 transition-colors"
+        className="inline-flex items-center gap-1 text-[11px] text-success hover:text-success/80 transition-colors ui2:text-success-text ui2:hover:text-success-text"
         title={author.repo}
       >
         {/* GitHub mark */}

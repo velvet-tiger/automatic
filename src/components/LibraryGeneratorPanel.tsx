@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { useTaskLog } from "../contexts/TaskLogContext";
+import { UI2_BOX, UI2_BUTTON, UI2_FIELD, UI2_HEADING, UI2_PRIMARY_BUTTON } from "../lib/ui2Classes";
 
 export type AssetKind = "skill" | "command" | "rule" | "subagent";
 
@@ -395,7 +396,7 @@ export default function LibraryGeneratorPanel({
 
       {/* ── Stage 1: kind selection ─────────────────────────────────── */}
       {stage.phase === "select" && (
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-2 gap-4 ui2:grid-cols-1 ui2:gap-0 ui2:overflow-hidden ui2:rounded-[10px] ui2:border ui2:border-line">
           {KIND_ORDER.map((kind) => {
             const m = KIND_META[kind];
             const Icon = m.icon;
@@ -403,21 +404,21 @@ export default function LibraryGeneratorPanel({
               <button
                 key={kind}
                 onClick={() => handlePickKind(kind)}
-                className="bg-bg-input border border-border-strong/40 rounded-xl p-6 text-left hover:border-brand/50 hover:bg-surface-hover transition-all group flex flex-col"
+                className="bg-bg-input border border-border-strong/40 rounded-xl p-6 text-left hover:border-brand/50 hover:bg-surface-hover transition-all group flex flex-col ui2:flex-row ui2:items-center ui2:gap-3 ui2:rounded-none ui2:border-x-0 ui2:border-t-0 ui2:border-line ui2:bg-transparent ui2:px-3.5 ui2:py-2.5 ui2:last:border-b-0 ui2:hover:border-line ui2:hover:bg-hovered"
               >
-                <div className="flex items-start gap-3 mb-3">
+                <div className="flex items-start gap-3 mb-3 ui2:mb-0 ui2:w-[116px] ui2:shrink-0 ui2:items-center">
                   <div
-                    className={`p-2.5 ${m.iconBg} rounded-lg border ${m.iconBorder} flex-shrink-0 transition-colors`}
+                    className={`p-2.5 ${m.iconBg} rounded-lg border ${m.iconBorder} flex-shrink-0 transition-colors ui2:border-0 ui2:bg-transparent ui2:p-0`}
                   >
-                    <Icon size={20} className={m.iconClass} />
+                    <Icon size={20} className={`${m.iconClass} ui2:h-[15px] ui2:w-[15px] ui2:text-text-subtle`} />
                   </div>
                   <div className="flex-1 min-w-0">
-                    <h3 className="text-[15px] font-semibold text-text-base leading-snug pt-0.5">
+                    <h3 className="text-[15px] font-semibold text-text-base leading-snug pt-0.5 ui2:pt-0 ui2:text-[13px] ui2:font-medium">
                       {m.title}
                     </h3>
                   </div>
                 </div>
-                <p className="text-[12px] text-text-muted leading-relaxed flex-1">
+                <p className="text-[12px] text-text-muted leading-relaxed flex-1 ui2:text-[13px] ui2:text-text-subtle">
                   {m.blurb}
                 </p>
               </button>
@@ -435,7 +436,7 @@ export default function LibraryGeneratorPanel({
             onChange={(e) => setDescription(e.target.value)}
             placeholder={meta.hint}
             rows={8}
-            className="w-full text-[13px] text-text-base bg-bg-input border border-border-strong/40 rounded-md px-3 py-2 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 resize-y"
+            className={`w-full text-[13px] text-text-base bg-bg-input border border-border-strong/40 rounded-md px-3 py-2 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 resize-y ${UI2_FIELD}`}
           />
           <div className="flex items-center justify-between">
             <button
@@ -457,7 +458,7 @@ export default function LibraryGeneratorPanel({
                   ? "Enable Agent features in Settings → Agents"
                   : undefined
               }
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${UI2_PRIMARY_BUTTON}`}
             >
               {generating ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
               Generate
@@ -471,14 +472,14 @@ export default function LibraryGeneratorPanel({
         <div className="flex flex-col gap-4">
           <KindHeader meta={meta} />
 
-          <div className="rounded-lg border border-border-strong/40 bg-bg-input p-4 max-h-[480px] overflow-y-auto custom-scrollbar">
+          <div className={`rounded-lg border border-border-strong/40 bg-bg-input p-4 max-h-[480px] overflow-y-auto custom-scrollbar ${UI2_BOX}`}>
             <MarkdownPreview content={stage.content} />
           </div>
 
           {/* Make-changes inline editor */}
           {feedbackOpen && (
-            <div className="flex flex-col gap-2 rounded-lg border border-border-strong/40 bg-bg-input p-3">
-              <label className="text-[11px] font-medium text-text-muted uppercase tracking-wider">
+            <div className={`flex flex-col gap-2 rounded-lg border border-border-strong/40 bg-bg-input p-3 ${UI2_BOX}`}>
+              <label className={`text-[11px] font-medium text-text-muted uppercase tracking-wider ${UI2_HEADING}`}>
                 What should change?
               </label>
               <textarea
@@ -486,7 +487,7 @@ export default function LibraryGeneratorPanel({
                 onChange={(e) => setFeedback(e.target.value)}
                 placeholder="Describe the changes you want…"
                 rows={4}
-                className="w-full text-[13px] text-text-base bg-bg-base border border-border-strong/40 rounded-md px-3 py-2 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 resize-y"
+                className={`w-full text-[13px] text-text-base bg-bg-base border border-border-strong/40 rounded-md px-3 py-2 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 resize-y ${UI2_FIELD}`}
               />
               <div className="flex items-center justify-end gap-2">
                 <button
@@ -498,7 +499,7 @@ export default function LibraryGeneratorPanel({
                 <button
                   onClick={handleApplyFeedback}
                   disabled={generating || !feedback.trim()}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${UI2_PRIMARY_BUTTON}`}
                 >
                   {generating ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
                   Apply changes
@@ -509,8 +510,8 @@ export default function LibraryGeneratorPanel({
 
           {/* Save-as dialog */}
           {saveOpen && (
-            <div className="flex flex-col gap-2 rounded-lg border border-border-strong/40 bg-bg-input p-3">
-              <label className="text-[11px] font-medium text-text-muted uppercase tracking-wider">
+            <div className={`flex flex-col gap-2 rounded-lg border border-border-strong/40 bg-bg-input p-3 ${UI2_BOX}`}>
+              <label className={`text-[11px] font-medium text-text-muted uppercase tracking-wider ${UI2_HEADING}`}>
                 Save as
               </label>
               <input
@@ -519,7 +520,7 @@ export default function LibraryGeneratorPanel({
                 onChange={(e) => setSaveName(e.target.value)}
                 placeholder="Display name"
                 autoFocus
-                className="w-full text-[13px] text-text-base bg-bg-base border border-border-strong/40 rounded-md px-3 py-2 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60"
+                className={`w-full text-[13px] text-text-base bg-bg-base border border-border-strong/40 rounded-md px-3 py-2 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 ${UI2_FIELD}`}
               />
               <p className="text-[11px] text-text-muted">
                 Saved as <span className="font-mono text-text-base">{toMachineName(saveName) || "—"}</span>
@@ -534,7 +535,7 @@ export default function LibraryGeneratorPanel({
                 <button
                   onClick={handleConfirmSave}
                   disabled={saving || !saveName.trim()}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${UI2_PRIMARY_BUTTON}`}
                 >
                   {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
                   Save to Library
@@ -557,7 +558,7 @@ export default function LibraryGeneratorPanel({
                 <button
                   onClick={() => setFeedbackOpen((open) => !open)}
                   disabled={generating}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium border border-border-strong/40 hover:border-border-strong/80 text-text-base transition-colors disabled:opacity-50"
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium border border-border-strong/40 hover:border-border-strong/80 text-text-base transition-colors disabled:opacity-50 ${UI2_BUTTON}`}
                 >
                   <Pencil size={12} />
                   {feedbackOpen ? "Hide changes" : "Make changes"}
@@ -565,7 +566,7 @@ export default function LibraryGeneratorPanel({
                 <button
                   onClick={handleOpenSave}
                   disabled={generating}
-                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50"
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50 ${UI2_PRIMARY_BUTTON}`}
                 >
                   <Save size={12} />
                   Save to Library
@@ -594,8 +595,8 @@ function KindHeader({ meta }: { meta: KindMeta }) {
   const Icon = meta.icon;
   return (
     <div className="flex items-center gap-2.5">
-      <div className={`p-1.5 ${meta.iconBg} rounded-md border ${meta.iconBorder}`}>
-        <Icon size={14} className={meta.iconClass} />
+      <div className={`p-1.5 ${meta.iconBg} rounded-md border ${meta.iconBorder} ui2:border-0 ui2:bg-transparent ui2:p-0`}>
+        <Icon size={14} className={`${meta.iconClass} ui2:text-text-subtle`} />
       </div>
       <span className="text-[13px] font-medium text-text-base">{meta.title}</span>
     </div>

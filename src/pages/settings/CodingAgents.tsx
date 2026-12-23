@@ -32,6 +32,15 @@ import {
 } from "../../lib/agentSessions";
 import SessionNamingRow from "./SessionNamingRow";
 import Switch from "./Switch";
+import {
+  UI2_BARE,
+  UI2_BOX,
+  UI2_BUTTON,
+  UI2_HEADING,
+  UI2_PAGE_INTRO,
+  UI2_PAGE_TITLE,
+  UI2_PRIMARY_BUTTON,
+} from "../../lib/ui2Classes";
 
 /** The key of an agent on one plan: `claude:` for the Default plan, `claude:<id>` for another. */
 function entryKey(setup: { agent: AgentId; plan: string | null }): string {
@@ -334,8 +343,8 @@ export default function SettingsCodingAgents() {
     <div>
       <div className="flex items-start justify-between gap-4 mb-5">
         <div>
-          <h2 className="text-lg font-medium mb-1 text-text-base">Coding agents</h2>
-          <p className="text-[13px] text-text-muted max-w-xl leading-relaxed">
+          <h2 className={`text-lg font-medium mb-1 text-text-base ${UI2_PAGE_TITLE}`}>Coding agents</h2>
+          <p className={`text-[13px] text-text-muted max-w-xl leading-relaxed ${UI2_PAGE_INTRO}`}>
             The CLIs that agent sessions run. Sessions use the account each CLI is signed in to, so they bill your Claude or
             ChatGPT plan.
           </p>
@@ -363,7 +372,7 @@ export default function SettingsCodingAgents() {
             <button
               type="button"
               onClick={() => void runUpdates(pending.map((a) => a.agent), updateAllAgentClis)}
-              className="px-3 py-1.5 rounded-md text-[12px] border bg-brand border-brand text-white hover:bg-brand-hover"
+              className={`px-3 py-1.5 rounded-md text-[12px] border bg-brand border-brand text-white hover:bg-brand-hover ${UI2_PRIMARY_BUTTON}`}
             >
               Update all
             </button>
@@ -371,18 +380,18 @@ export default function SettingsCodingAgents() {
         </div>
       </div>
 
-      {loadError && <p className="mb-3 text-[13px] text-danger">{loadError}</p>}
-      {updatesError && <p className="mb-3 text-[13px] text-danger">{updatesError}</p>}
-      {toggleError && <p className="mb-3 text-[13px] text-danger">{toggleError}</p>}
-      {planError && <p className="mb-3 text-[13px] text-danger">{planError}</p>}
+      {loadError && <p className="mb-3 text-[13px] text-danger ui2:text-danger-text">{loadError}</p>}
+      {updatesError && <p className="mb-3 text-[13px] text-danger ui2:text-danger-text">{updatesError}</p>}
+      {toggleError && <p className="mb-3 text-[13px] text-danger ui2:text-danger-text">{toggleError}</p>}
+      {planError && <p className="mb-3 text-[13px] text-danger ui2:text-danger-text">{planError}</p>}
 
       {agents !== null && <SessionNamingRow agents={agents} />}
 
       {agents === null ? (
         !loadError && <p className="text-[13px] text-text-muted">Checking the coding agents…</p>
       ) : (
-        <div className="grid grid-cols-[260px_1fr] rounded-lg border border-border-strong/40 bg-bg-input overflow-hidden min-h-[440px]">
-          <ul aria-label="Coding agents" className="border-r border-border-strong/40">
+        <div className={`grid grid-cols-[260px_1fr] rounded-lg border border-border-strong/40 bg-bg-input overflow-hidden min-h-[440px] ${UI2_BOX}`}>
+          <ul aria-label="Coding agents" className="border-r border-border-strong/40 ui2:border-line">
             {agents.map((setup, index) => {
               const read = codexAccounts[entryKey(setup)];
               const account = readsAccountOnRequest(setup.agent) ? (read?.status === "done" ? read.account : null) : setup.account;
@@ -485,14 +494,14 @@ function updateLine(update: CliUpdate | null): { text: string; className: string
     case "updating":
       return { text: "Updating…", className: "text-text-muted" };
     case "failed":
-      return { text: "Update failed", className: "text-danger" };
+      return { text: "Update failed", className: "text-danger ui2:text-danger-text" };
     case "updated":
       if (update.updateAvailable) break;
       return { text: `Updated to ${update.status.version}`, className: "text-text-muted" };
     case "idle":
       break;
   }
-  return update.updateAvailable ? { text: "Update available", className: "text-brand" } : null;
+  return update.updateAvailable ? { text: "Update available", className: "text-brand ui2:font-medium ui2:text-text-base" } : null;
 }
 
 /** One agent in the list, on its Default plan: its name, version, summary, update line and on/off switch. */
@@ -518,8 +527,8 @@ function AgentRow({
   const line = updateLine(update);
   return (
     <li
-      className={`flex items-start gap-2.5 px-3.5 py-3 border-b border-border-strong/30 ${
-        selected ? "bg-surface-active" : "hover:bg-surface-hover"
+      className={`flex items-start gap-2.5 px-3.5 py-3 border-b border-border-strong/30 ui2:border-line ${
+        selected ? "bg-surface-active ui2:bg-selected" : "hover:bg-surface-hover ui2:hover:bg-hovered"
       } ${setup.enabled ? "" : "opacity-60"}`}
     >
       <button
@@ -561,7 +570,7 @@ function PlanRow({
   const { tone, text } = summary(setup, account);
   return (
     <li
-      className={`border-b border-border-strong/30 ${selected ? "bg-surface-active" : "hover:bg-surface-hover"} ${
+      className={`border-b border-border-strong/30 ui2:border-line ${selected ? "bg-surface-active ui2:bg-selected" : "hover:bg-surface-hover ui2:hover:bg-hovered"} ${
         setup.enabled ? "" : "opacity-60"
       }`}
     >
@@ -626,7 +635,7 @@ function AddPlanRow({
 
   const id = `agent-add-plan-${setup.agent}`;
   return (
-    <li className="border-b border-border-strong/30 px-3.5 py-2">
+    <li className="border-b border-border-strong/30 px-3.5 py-2 ui2:border-line">
       {editing ? (
         <div className="pl-[30px]">
           <input
@@ -646,10 +655,10 @@ function AddPlanRow({
               if (e.key === "Enter") void save();
               if (e.key === "Escape") close();
             }}
-            className="w-full px-2 py-1 rounded-md border border-border-strong/40 bg-bg-base text-[12px] text-text-base placeholder:text-text-muted/70"
+            className={`w-full px-2 py-1 rounded-md border border-border-strong/40 bg-bg-base text-[12px] text-text-base placeholder:text-text-muted/70 ${UI2_BOX}`}
           />
           {error && (
-            <p id={`${id}-error`} className="mt-1 text-[12px] text-danger">
+            <p id={`${id}-error`} className="mt-1 text-[12px] text-danger ui2:text-danger-text">
               {error}
             </p>
           )}
@@ -724,7 +733,7 @@ function AgentDetail({
       )}
 
       <SectionLabel>Status</SectionLabel>
-      <div className="rounded-lg border border-border-strong/40 bg-bg-base p-3.5 flex flex-col gap-2.5">
+      <div className={`rounded-lg border border-border-strong/40 bg-bg-base p-3.5 flex flex-col gap-2.5 ${UI2_BARE}`}>
         <StatusLine setup={setup} />
         {(setup.state === "ready" || setup.state === "apiKey") && <AccountDetails read={account} />}
         <div className="flex flex-wrap items-center gap-2">
@@ -737,8 +746,8 @@ function AgentDetail({
               title={action.command}
               className={`px-3 py-1.5 rounded-md text-[12px] border disabled:opacity-50 disabled:cursor-default ${
                 index === 0 && setup.state !== "ready"
-                  ? "bg-brand border-brand text-white hover:bg-brand-hover"
-                  : "bg-bg-input border-border-strong/40 text-text-base hover:bg-surface-hover"
+                  ? `bg-brand border-brand text-white hover:bg-brand-hover ${UI2_PRIMARY_BUTTON}`
+                  : `bg-bg-input border-border-strong/40 text-text-base hover:bg-surface-hover ${UI2_BUTTON}`
               }`}
             >
               {action.label}
@@ -754,8 +763,8 @@ function AgentDetail({
             Recheck
           </button>
         </div>
-        {setup.actionsProblem && <p className="text-[12px] text-warning">{setup.actionsProblem}</p>}
-        {runError && <p className="text-[12px] text-danger">{runError}</p>}
+        {setup.actionsProblem && <p className="text-[12px] text-warning ui2:text-warning-text">{setup.actionsProblem}</p>}
+        {runError && <p className="text-[12px] text-danger ui2:text-danger-text">{runError}</p>}
         {actions.length > 0 && (
           <p className="text-[12px] text-text-muted leading-relaxed">
             Each button runs its command in a terminal tab. Finish any sign-in in the browser window the CLI opens.
@@ -799,18 +808,18 @@ function VersionPanel({ setup, update, onUpdate }: { setup: AgentSetup; update: 
   const updating = update?.status.status === "updating";
   const installed = setup.version ?? update?.installed ?? null;
   return (
-    <div className="rounded-lg border border-border-strong/40 bg-bg-base p-3.5 flex flex-col gap-2">
+    <div className={`rounded-lg border border-border-strong/40 bg-bg-base p-3.5 flex flex-col gap-2 ${UI2_BARE}`}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px]">
         <span className="text-text-muted">Installed</span>
         <span className="font-mono text-text-base">{installed ? `v${installed}` : "Unknown"}</span>
         {update !== null && update.updateAvailable && update.latest && (
           <>
-            <span className="text-brand">{update.latest} available</span>
+            <span className="text-brand ui2:font-medium ui2:text-text-base">{update.latest} available</span>
             <button
               type="button"
               onClick={onUpdate}
               disabled={updating}
-              className="ml-auto px-3 py-1.5 rounded-md text-[12px] border bg-brand border-brand text-white hover:bg-brand-hover disabled:opacity-50 disabled:cursor-default"
+              className={`ml-auto px-3 py-1.5 rounded-md text-[12px] border bg-brand border-brand text-white hover:bg-brand-hover disabled:opacity-50 disabled:cursor-default ${UI2_PRIMARY_BUTTON}`}
             >
               {updating ? "Updating…" : "Update"}
             </button>
@@ -821,9 +830,9 @@ function VersionPanel({ setup, update, onUpdate }: { setup: AgentSetup; update: 
       {update?.status.status === "updated" && !update.updateAvailable && (
         <p className="text-[12px] text-text-muted">Updated to {update.status.version}.</p>
       )}
-      {update?.status.status === "failed" && <p className="text-[12px] text-danger">Update failed: {update.status.message}</p>}
+      {update?.status.status === "failed" && <p className="text-[12px] text-danger ui2:text-danger-text">Update failed: {update.status.message}</p>}
       {update?.checkError && (
-        <p className="text-[12px] text-warning">Could not check for a newer version: {update.checkError}</p>
+        <p className="text-[12px] text-warning ui2:text-warning-text">Could not check for a newer version: {update.checkError}</p>
       )}
       {manual && (
         <div className="text-[12px] text-text-muted">
@@ -875,7 +884,7 @@ function PlanField({ setup, onSaved, onRemove }: { setup: AgentSetup; onSaved: (
 
   const id = `agent-plan-name-${setup.agent}-${setup.plan ?? ""}`;
   return (
-    <div className="rounded-lg border border-border-strong/40 bg-bg-base px-3.5 py-3 grid grid-cols-[1fr_260px] gap-4 items-center">
+    <div className={`rounded-lg border border-border-strong/40 bg-bg-base px-3.5 py-3 ${UI2_BARE} grid grid-cols-[1fr_260px] gap-4 items-center ui2:max-[1300px]:grid-cols-1 ui2:max-[1300px]:gap-2`}>
       <div>
         <label htmlFor={id} className="text-[13px] text-text-base">
           Name
@@ -898,18 +907,18 @@ function PlanField({ setup, onSaved, onRemove }: { setup: AgentSetup; onSaved: (
             onKeyDown={(e) => {
               if (e.key === "Enter") void save();
             }}
-            className="min-w-0 flex-1 px-2.5 py-1.5 rounded-md border border-border-strong/40 bg-bg-input text-[12px] text-text-base"
+            className={`min-w-0 flex-1 px-2.5 py-1.5 rounded-md border border-border-strong/40 bg-bg-input text-[12px] text-text-base ${UI2_BOX}`}
           />
           <button
             type="button"
             onClick={onRemove}
-            className="shrink-0 px-3 py-1.5 rounded-md text-[12px] border border-danger/40 text-danger hover:bg-danger/10"
+            className="shrink-0 px-3 py-1.5 rounded-md text-[12px] border border-danger/40 text-danger hover:bg-danger/10 ui2:h-[30px] ui2:rounded-lg ui2:text-danger-text"
           >
             Remove
           </button>
         </div>
         {error && (
-          <p id={`${id}-error`} className="mt-1 text-[12px] text-danger">
+          <p id={`${id}-error`} className="mt-1 text-[12px] text-danger ui2:text-danger-text">
             {error}
           </p>
         )}
@@ -919,7 +928,7 @@ function PlanField({ setup, onSaved, onRemove }: { setup: AgentSetup; onSaved: (
 }
 
 function SectionLabel({ children }: { children: ReactNode }) {
-  return <div className="mt-4 mb-2 text-[10px] uppercase tracking-wider text-text-muted">{children}</div>;
+  return <div className={`mt-4 mb-2 text-[10px] uppercase tracking-wider text-text-muted ${UI2_HEADING} ui2:mt-5 ui2:mb-1.5`}>{children}</div>;
 }
 
 /** What the state means for sessions, as a line or a notice. */
@@ -927,7 +936,7 @@ function StatusLine({ setup }: { setup: AgentSetup }) {
   const notice = (tone: "warn" | "bad", text: string) => (
     <p
       className={`rounded-md border px-3 py-2 text-[12px] leading-relaxed ${
-        tone === "warn" ? "border-warning/30 bg-warning/10 text-warning" : "border-danger/30 bg-danger/10 text-danger"
+        tone === "warn" ? "border-warning/30 bg-warning/10 text-warning ui2:text-warning-text" : "border-danger/30 bg-danger/10 text-danger ui2:text-danger-text"
       }`}
     >
       {text}
@@ -965,7 +974,7 @@ function AccountDetails({ read }: { read: AccountRead | null }) {
     return <p className="text-[12px] text-text-muted">Reading the account…</p>;
   }
   if (read.status === "failed") {
-    return <p className="text-[12px] text-danger">Could not read the account: {read.error}</p>;
+    return <p className="text-[12px] text-danger ui2:text-danger-text">Could not read the account: {read.error}</p>;
   }
   const account = read.account;
   if (account === null) return null;
@@ -1044,7 +1053,7 @@ function LocationField({ setup, onSaved }: { setup: AgentSetup; onSaved: () => v
   const id = `agent-location-${setup.agent}`;
   const found = !setup.fromOverride ? setup.program : null;
   return (
-    <div className="rounded-lg border border-border-strong/40 bg-bg-base px-3.5 py-3 grid grid-cols-[1fr_260px] gap-4 items-center">
+    <div className={`rounded-lg border border-border-strong/40 bg-bg-base px-3.5 py-3 ${UI2_BARE} grid grid-cols-[1fr_260px] gap-4 items-center ui2:max-[1300px]:grid-cols-1 ui2:max-[1300px]:gap-2`}>
       <div>
         <label htmlFor={id} className="text-[13px] text-text-base">
           Location
@@ -1074,10 +1083,10 @@ function LocationField({ setup, onSaved }: { setup: AgentSetup; onSaved: () => v
           onKeyDown={(e) => {
             if (e.key === "Enter") void save();
           }}
-          className="w-full px-2.5 py-1.5 rounded-md border border-border-strong/40 bg-bg-input text-[12px] font-mono text-text-base placeholder:text-text-muted/70"
+          className={`w-full px-2.5 py-1.5 rounded-md border border-border-strong/40 bg-bg-input text-[12px] font-mono text-text-base placeholder:text-text-muted/70 ${UI2_BOX}`}
         />
         {error && (
-          <p id={`${id}-error`} className="mt-1 text-[12px] text-danger">
+          <p id={`${id}-error`} className="mt-1 text-[12px] text-danger ui2:text-danger-text">
             {error}
           </p>
         )}

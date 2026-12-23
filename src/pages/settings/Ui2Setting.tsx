@@ -1,10 +1,11 @@
 import { setUi2, useUi2 } from "../../lib/ui2";
+import { UI2_SETTING_ROW } from "../../lib/ui2Classes";
 
 /** The UI 2.0 checkbox of Settings > Appearance. It applies at once and is kept on this machine. */
 export default function Ui2Setting() {
   const on = useUi2();
   return (
-    <label className="flex items-start gap-3 p-4 mb-4 rounded-lg border border-border-strong/40 bg-bg-input-dark cursor-pointer">
+    <label className={`flex items-start gap-3 p-4 mb-4 rounded-lg border border-border-strong/40 bg-bg-input-dark cursor-pointer ${UI2_SETTING_ROW} ui2:mb-1 ui2:flex-row-reverse ui2:justify-between ui2:gap-6`}>
       <input
         type="checkbox"
         checked={on}

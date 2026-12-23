@@ -1,4 +1,17 @@
-import { ArrowRight, FlaskConical, Hash, Lightbulb, Mail, ServerCog, Sparkles, Wrench, Puzzle } from "lucide-react";
+import {
+  ArrowRight,
+  ChevronRight,
+  FlaskConical,
+  Hash,
+  Lightbulb,
+  Mail,
+  Puzzle,
+  ServerCog,
+  Sparkles,
+  Wrench,
+  type LucideIcon,
+} from "lucide-react";
+import { useUi2 } from "../../lib/ui2";
 import { flag } from "../../lib/flags";
 import { usePlugin } from "../../plugins/usePlugin";
 
@@ -10,7 +23,9 @@ interface ToolCard {
   tab: string;
   title: string;
   description: string;
-  icon: React.ElementType;
+  /** The description cut to one line, for the UI 2.0 list. */
+  summary: string;
+  icon: LucideIcon;
   classes: {
     cardHover: string;
     iconBg: string;
@@ -27,6 +42,7 @@ const BASE_CARDS: ToolCard[] = [
     title: "Library Generator",
     description:
       "Generate a new skill, command, rule, or sub-agent from a short description, then review and save.",
+    summary: "Write a new skill, command, rule or sub-agent from a short description.",
     icon: Sparkles,
     classes: {
       cardHover: "hover:border-brand/50",
@@ -42,6 +58,7 @@ const BASE_CARDS: ToolCard[] = [
     title: "Token Estimator",
     description:
       "Estimate token counts and per-call costs for files across Anthropic, OpenAI, and Google models.",
+    summary: "Count tokens and compare what each model charges.",
     icon: Hash,
     classes: {
       cardHover: "hover:border-icon-skill/50",
@@ -57,6 +74,7 @@ const BASE_CARDS: ToolCard[] = [
     title: "Insights",
     description:
       "Review tailored recommendations for skills, MCP servers, templates, and collections based on your projects.",
+    summary: "See what your projects could add or improve.",
     icon: Lightbulb,
     classes: {
       cardHover: "hover:border-icon-rule/50",
@@ -72,6 +90,7 @@ const BASE_CARDS: ToolCard[] = [
     title: "MCP Setup",
     description:
       "Install Automatic's MCP server in Claude Code, Claude Desktop, Cursor, Codex, OpenCode, and other MCP-compatible tools.",
+    summary: "Add Automatic's MCP server to other tools.",
     icon: Puzzle,
     classes: {
       cardHover: "hover:border-icon-mcp/50",
@@ -89,6 +108,7 @@ const DEV_SERVERS_CARD: ToolCard = {
   title: "Servers",
   description:
     "Start, stop, and monitor npm, pnpm, and yarn dev servers across all your projects.",
+  summary: "Start, stop and watch dev servers across your projects.",
   icon: ServerCog,
   classes: {
     cardHover: "hover:border-icon-mcp/50",
@@ -105,6 +125,7 @@ const MAILDEV_CARD: ToolCard = {
   title: "Maildev",
   description:
     "Catch outgoing SMTP mail in a local inbox during development, with a web UI and an MCP server.",
+  summary: "Catch outgoing mail in a local inbox while you develop.",
   icon: Mail,
   classes: {
     cardHover: "hover:border-icon-mcp/50",
@@ -121,6 +142,7 @@ const PLAYGROUND_CARD: ToolCard = {
   title: "AI Playground",
   description:
     "Chat directly with Anthropic, OpenAI, or Google models without leaving Automatic.",
+  summary: "Chat with a model without leaving Automatic.",
   icon: FlaskConical,
   classes: {
     cardHover: "hover:border-icon-agent/50",
@@ -132,7 +154,36 @@ const PLAYGROUND_CARD: ToolCard = {
   },
 };
 
+/** The tools as a plain list, in the style of the UI 2.0 Library page. */
+function ToolList({ cards, onNavigate }: ToolsHomeProps & { cards: ToolCard[] }) {
+  return (
+    <div className="flex-1 h-full overflow-y-auto custom-scrollbar bg-bg-base">
+      <div className="mx-auto max-w-[840px] px-5 py-7">
+        <h1 className="text-[19px] font-semibold tracking-tight text-text-base">Tools</h1>
+        <p className="mt-1 text-[13px] text-text-subtle">Helpers that do not belong to a single project.</p>
+        <ul className="mt-6 overflow-hidden rounded-[10px] border border-line">
+          {cards.map(({ tab, title, summary, icon: Icon }) => (
+            <li key={tab} className="border-t border-line first:border-t-0">
+              <button
+                type="button"
+                onClick={() => onNavigate(tab)}
+                className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left text-[13px] transition-colors hover:bg-hovered"
+              >
+                <Icon size={15} aria-hidden="true" className="shrink-0 text-text-subtle" />
+                <span className="w-[124px] shrink-0 font-medium text-text-base">{title}</span>
+                <span className="min-w-0 flex-1 truncate text-text-subtle">{summary}</span>
+                <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-text-subtle" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 export default function ToolsHome({ onNavigate }: ToolsHomeProps) {
+  const ui2 = useUi2();
   const devServersEnabled = usePlugin("dev-servers");
   const maildevEnabled = usePlugin("maildev");
 
@@ -142,6 +193,8 @@ export default function ToolsHome({ onNavigate }: ToolsHomeProps) {
     ...(maildevEnabled ? [MAILDEV_CARD] : []),
     ...(flag("ai_playground") ? [PLAYGROUND_CARD] : []),
   ];
+
+  if (ui2) return <ToolList cards={cards} onNavigate={onNavigate} />;
 
   return (
     <div className="flex-1 h-full overflow-y-auto p-8 custom-scrollbar bg-bg-base">

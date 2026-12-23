@@ -15,13 +15,22 @@ import { LineNumberedTextarea } from "../../components/LineNumberedTextarea";
 import { useRecentlyAdded } from "../../lib/useRecentlyAdded";
 import { AssetTable } from "../../components/AssetTable";
 import { AssetDrawer } from "../../components/AssetDrawer";
+import { ChoiceSelect } from "../../components/ChoiceSelect";
 import { LockCell } from "../../components/ProtectionBadge";
 import { useBulkSelection } from "../../lib/useBulkSelection";
 import {
+  UI2_BOX,
+  UI2_BUTTON,
+  UI2_DRAWER_HEADER,
+  UI2_DRAWER_TITLE,
+  UI2_EMPTY_ICON,
+  UI2_FIELD,
+  UI2_HEADING,
   UI2_NEW_MARK,
   UI2_PAGE_TITLE,
   UI2_PRIMARY_BUTTON,
   UI2_QUIET,
+  UI2_QUIET_BUTTON,
   UI2_ROW,
   UI2_ROW_ICON,
   UI2_ROW_OFF,
@@ -562,7 +571,7 @@ export default function Hooks() {
         isEmpty={hooks.length === 0}
         emptyState={
           <>
-            <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-skill/12 border border-icon-skill/20 flex items-center justify-center">
+            <div className={`w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-skill/12 border border-icon-skill/20 flex items-center justify-center ${UI2_EMPTY_ICON}`}>
               <Webhook size={22} className="text-icon-skill" strokeWidth={1.5} />
             </div>
             <h2 className="text-[15px] font-medium text-text-base mb-2">No hooks yet</h2>
@@ -600,13 +609,13 @@ export default function Hooks() {
 
       {/* ── Drawer ───────────────────────────────────────────────────────── */}
       <AssetDrawer open={drawerOpen} onClose={closeDrawer} isEditing={isEditing} closeButtonTopClassName="top-4">
-        <div className="min-h-[44px] pl-5 pr-10 py-2 border-b border-border-strong/40 flex items-center justify-between bg-bg-base/30 shrink-0">
+        <div className={`min-h-[44px] pl-5 pr-10 py-2 border-b border-border-strong/40 flex items-center justify-between bg-bg-base/30 shrink-0 ${UI2_DRAWER_HEADER}`}>
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 rounded-md bg-icon-skill/15 flex items-center justify-center flex-shrink-0">
+            <div className="w-8 h-8 rounded-md bg-icon-skill/15 flex items-center justify-center flex-shrink-0 ui2:hidden">
               <Webhook size={15} className="text-icon-skill" />
             </div>
             <div className="min-w-0">
-              <div className="text-[15px] font-semibold text-text-base truncate">
+              <div className={`text-[15px] font-semibold text-text-base truncate ${UI2_DRAWER_TITLE}`}>
                 {isCreating ? "New hook" : selectedEntry?.name}
               </div>
               <div className="text-[11px] text-text-muted">
@@ -620,7 +629,7 @@ export default function Hooks() {
             {!isEditing && !isPluginOwned && (
               <button
                 onClick={() => setIsEditing(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong/50 text-[12px] text-text-base hover:bg-bg-sidebar transition-colors"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong/50 text-[12px] text-text-base hover:bg-bg-sidebar transition-colors ${UI2_BUTTON}`}
               >
                 <Edit2 size={12} /> Edit
               </button>
@@ -629,13 +638,13 @@ export default function Hooks() {
               <>
                 <button
                   onClick={cancelEdit}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong/50 text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong/50 text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors ${UI2_QUIET_BUTTON}`}
                 >
                   <X size={12} /> Cancel
                 </button>
                 <button
                   onClick={() => void handleSave()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-brand text-white text-[12px] hover:bg-brand-hover transition-colors"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-brand text-white text-[12px] hover:bg-brand-hover transition-colors ${UI2_PRIMARY_BUTTON}`}
                 >
                   <Check size={12} /> Save
                 </button>
@@ -646,7 +655,7 @@ export default function Hooks() {
 
         <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-6 space-y-5">
           {isPluginOwned && (
-            <div className="rounded-lg border border-border-strong/40 bg-bg-input px-4 py-3 text-[12px] text-text-muted">
+            <div className={`rounded-lg border border-border-strong/40 bg-bg-input px-4 py-3 text-[12px] text-text-muted ${UI2_BOX}`}>
               This hook is provided by a plugin and cannot be edited from
               here. Remove it by uninstalling the owning plugin.
             </div>
@@ -662,7 +671,7 @@ export default function Hooks() {
               }
               readOnly={!isEditing}
               placeholder="e.g. Log session start"
-              className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 focus:border-brand transition-colors"
+              className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 focus:border-brand transition-colors ${UI2_FIELD}`}
             />
           </Field>
 
@@ -676,7 +685,7 @@ export default function Hooks() {
                   setEditorMachineName(toMachineName(e.target.value))
                 }
                 placeholder="log-session-start"
-                className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 focus:border-brand font-mono transition-colors"
+                className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 focus:border-brand font-mono transition-colors ${UI2_FIELD}`}
               />
               <p className="mt-1 text-[11px] text-text-muted">
                 Lowercase letters, digits and hyphens. Cannot be changed
@@ -734,7 +743,7 @@ export default function Hooks() {
               }
               readOnly={!isEditing}
               placeholder='e.g. Bash or "Bash|Edit" for PreToolUse'
-              className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 focus:border-brand font-mono transition-colors"
+              className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 focus:border-brand font-mono transition-colors ${UI2_FIELD}`}
             />
             <p className="mt-1 text-[11px] text-text-muted">
               Only used by events that support filtering (e.g.
@@ -744,7 +753,7 @@ export default function Hooks() {
 
           {/* Handler kind */}
           <Field label="Handler" required>
-            <div className="inline-flex rounded-md border border-border-strong/40 overflow-hidden">
+            <div className="inline-flex rounded-md border border-border-strong/40 overflow-hidden ui2:rounded-lg ui2:border-line">
               {(
                 [
                   { kind: "command", label: "Inline command" },
@@ -763,9 +772,9 @@ export default function Hooks() {
                     }
                     className={`px-3 py-1.5 text-[12px] transition-colors ${
                       active
-                        ? "bg-brand text-white"
-                        : "bg-bg-sidebar text-text-muted hover:text-text-base"
-                    } ${!isEditing ? "opacity-70 cursor-default" : ""}`}
+                        ? "bg-brand text-white ui2:bg-selected ui2:text-text-base"
+                        : "bg-bg-sidebar text-text-muted hover:text-text-base ui2:bg-transparent"
+                    } ${!isEditing ? "opacity-70 cursor-default ui2:opacity-100" : ""}`}
                   >
                     {label}
                   </button>
@@ -793,7 +802,7 @@ export default function Hooks() {
                 readOnly={!isEditing}
                 rows={3}
                 placeholder='echo "session $CLAUDE_SESSION_ID started"'
-                className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 font-mono leading-relaxed resize-y focus:border-brand transition-colors"
+                className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 font-mono leading-relaxed resize-y focus:border-brand transition-colors ${UI2_FIELD}`}
               />
             </Field>
           )}
@@ -811,7 +820,7 @@ export default function Hooks() {
                   }
                   readOnly={!isEditing}
                   placeholder="bash"
-                  className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 font-mono focus:border-brand transition-colors"
+                  className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 font-mono focus:border-brand transition-colors ${UI2_FIELD}`}
                 />
                 <p className="mt-1 text-[11px] text-text-muted">
                   Used to generate the shebang line on disk if your script
@@ -845,7 +854,7 @@ export default function Hooks() {
                   }
                   readOnly={!isEditing}
                   placeholder="${CLAUDE_PROJECT_DIR}/scripts/log-session.sh"
-                  className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 font-mono focus:border-brand transition-colors"
+                  className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 font-mono focus:border-brand transition-colors ${UI2_FIELD}`}
                 />
                 <p className="mt-1 text-[11px] text-text-muted">
                   Absolute path, or a vendor placeholder like
@@ -865,7 +874,7 @@ export default function Hooks() {
                   }
                   readOnly={!isEditing}
                   placeholder="leave blank to use the file's shebang"
-                  className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 font-mono focus:border-brand transition-colors"
+                  className={`w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 font-mono focus:border-brand transition-colors ${UI2_FIELD}`}
                 />
               </Field>
             </>
@@ -885,7 +894,7 @@ export default function Hooks() {
               }
               readOnly={!isEditing}
               placeholder="60"
-              className="w-32 px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 focus:border-brand transition-colors"
+              className={`w-32 px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 focus:border-brand transition-colors ${UI2_FIELD}`}
             />
           </Field>
         </div>
@@ -907,9 +916,9 @@ function Field({
 }) {
   return (
     <div>
-      <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1.5">
+      <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1.5 ${UI2_HEADING}`}>
         {label}
-        {required && <span className="text-red-400 ml-0.5">*</span>}
+        {required && <span className="text-red-400 ml-0.5 ui2:text-danger-text">*</span>}
       </label>
       {children}
     </div>
@@ -931,23 +940,19 @@ function Dropdown({
 }) {
   return (
     <div className="relative">
-      <select
+      <ChoiceSelect
         value={value}
         disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-full appearance-none text-[12px] text-text-base bg-bg-input border border-border-strong/50 rounded-md px-2.5 pr-7 py-2 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors disabled:opacity-70"
-        aria-label={ariaLabel}
-      >
-        {options.length === 0 && <option value={value}>{value}</option>}
-        {options.map((opt) => (
-          <option key={opt.value} value={opt.value}>
-            {opt.label}
-          </option>
-        ))}
-      </select>
-      <ChevronDown
-        size={12}
-        className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted"
+        onChange={onChange}
+        options={options.length === 0 ? [{ value, label: value }] : options}
+        label={ariaLabel}
+        selectClassName="w-full appearance-none text-[12px] text-text-base bg-bg-input border border-border-strong/50 rounded-md px-2.5 pr-7 py-2 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors disabled:opacity-70"
+        adornment={
+          <ChevronDown
+            size={12}
+            className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted"
+          />
+        }
       />
     </div>
   );

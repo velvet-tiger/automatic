@@ -8,6 +8,7 @@ import {
   getAssetSecurityStatus,
   listAssetSecurityChecks,
 } from "../lib/assetSecurity";
+import { UI2_HEADING, UI2_TEXT_ACTION } from "../lib/ui2Classes";
 
 interface SecurityScanBarProps {
   scan: AssetSecurityScanRecord | null;
@@ -50,7 +51,7 @@ export default function SecurityScanBar({
     <div
       className={`${paddingClass} py-2.5 border-b border-border-strong/40 flex items-center gap-2 shrink-0 bg-bg-input/20`}
     >
-      <span className="text-[10px] font-semibold text-text-muted tracking-wider uppercase">
+      <span className={`text-[10px] font-semibold text-text-muted tracking-wider uppercase ${UI2_HEADING}`}>
         Current Security Scan
       </span>
       <span className={`px-2 py-0.5 rounded-full border text-[11px] font-medium ${status.className}`}>
@@ -71,7 +72,7 @@ export default function SecurityScanBar({
         {scan && (
           <button
             onClick={() => setDialogOpen(true)}
-            className="px-2 py-1 rounded text-[11px] text-brand hover:bg-bg-sidebar transition-colors"
+            className={`px-2 py-1 rounded text-[11px] text-brand hover:bg-bg-sidebar transition-colors ${UI2_TEXT_ACTION}`}
           >
             View checks
           </button>
@@ -165,7 +166,7 @@ function SecurityChecksDialog({
             )}
           </div>
 
-          {loadError && <p className="text-[12px] text-red-400">{loadError}</p>}
+          {loadError && <p className="text-[12px] text-red-400 ui2:text-danger-text">{loadError}</p>}
           {!checks && !loadError && (
             <div className="flex items-center gap-2 text-[12px] text-text-muted">
               <Loader2 size={12} className="animate-spin" /> Loading checks

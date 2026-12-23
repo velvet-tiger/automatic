@@ -21,9 +21,14 @@ import {
 } from "../../lib/assetSecurity";
 import SecurityScanBar from "../../components/SecurityScanBar";
 import {
+  UI2_BUTTON,
+  UI2_DRAWER_HEADER,
+  UI2_DRAWER_TITLE,
+  UI2_EMPTY_ICON,
   UI2_NEW_MARK,
   UI2_PAGE_TITLE,
   UI2_PRIMARY_BUTTON,
+  UI2_QUIET_BUTTON,
   UI2_ROW,
   UI2_ROW_ICON,
   UI2_ROW_OFF,
@@ -374,7 +379,7 @@ export default function Instructions() {
         isEmpty={instructions.length === 0}
         emptyState={
           <>
-            <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-file-template/12 border border-icon-file-template/20 flex items-center justify-center">
+            <div className={`w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-file-template/12 border border-icon-file-template/20 flex items-center justify-center ${UI2_EMPTY_ICON}`}>
               <ClipboardList size={22} className={ICONS.fileTemplate.iconColor} strokeWidth={1.5} />
             </div>
             <h2 className="text-[15px] font-medium text-text-base mb-2">No instructions yet</h2>
@@ -414,9 +419,9 @@ export default function Instructions() {
       <AssetDrawer open={drawerOpen} onClose={closeDrawer} isEditing={isEditing}>
         <div className="flex-1 flex flex-col h-full">
           {/* Header */}
-          <div className="h-11 pl-6 pr-10 border-b border-border-strong/40 flex justify-between items-center shrink-0">
+          <div className={`h-11 pl-6 pr-10 border-b border-border-strong/40 flex justify-between items-center shrink-0 ${UI2_DRAWER_HEADER}`}>
             <div className="flex items-center gap-3 min-w-0">
-              <FileText size={14} className={`${ICONS.fileTemplate.iconColor} shrink-0`} />
+              <FileText size={14} className={`${ICONS.fileTemplate.iconColor} shrink-0 ui2:hidden`} />
               {isCreating ? (
                 <input
                   type="text"
@@ -424,7 +429,7 @@ export default function Instructions() {
                   value={newInstructionName}
                   onChange={(e) => setNewInstructionName(e.target.value)}
                   autoFocus
-                  className="bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64"
+                  className={`bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64 ${UI2_DRAWER_TITLE}`}
                 />
               ) : isEditing ? (
                 <input
@@ -435,10 +440,10 @@ export default function Instructions() {
                   autoCorrect="off"
                   spellCheck={false}
                   aria-label="Instruction name"
-                  className="bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64"
+                  className={`bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64 ${UI2_DRAWER_TITLE}`}
                 />
               ) : (
-                <h3 className="text-[14px] font-medium text-text-base truncate">{selectedInstruction}</h3>
+                <h3 className={`text-[14px] font-medium text-text-base truncate ${UI2_DRAWER_TITLE}`}>{selectedInstruction}</h3>
               )}
             </div>
 
@@ -447,7 +452,7 @@ export default function Instructions() {
               {!isEditing ? (
                 <button
                   onClick={() => setIsEditing(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
+                  className={`flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors ${UI2_BUTTON} ui2:border ui2:text-text-base`}
                 >
                   <Edit2 size={12} /> Edit
                 </button>
@@ -459,7 +464,7 @@ export default function Instructions() {
                         setIsEditing(false);
                         loadInstructionContent(selectedInstruction!);
                       }}
-                      className="px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
+                      className={`px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors ${UI2_QUIET_BUTTON}`}
                     >
                       Cancel
                     </button>
@@ -471,7 +476,7 @@ export default function Instructions() {
                         ? !newInstructionName.trim()
                         : !editName.trim()
                     }
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
+                    className={`flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm ${UI2_PRIMARY_BUTTON}`}
                   >
                     <Check size={12} /> Save
                   </button>
@@ -501,7 +506,7 @@ export default function Instructions() {
             ) : (
               <>
                 {/* Author section */}
-                <div className="px-6 pt-4 pb-3 border-b border-border-strong/40 shrink-0">
+                <div className="px-6 pt-4 pb-3 border-b border-border-strong/40 shrink-0 ui2:border-line">
                   <AuthorSection descriptor={{ type: "local" }} />
                 </div>
                 <div className="flex-1 overflow-y-auto p-6 font-mono text-[13px] whitespace-pre-wrap text-text-base leading-relaxed custom-scrollbar">

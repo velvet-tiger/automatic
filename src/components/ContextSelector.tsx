@@ -1,5 +1,6 @@
 import { BookMarked, Check } from "lucide-react";
 import type { Context } from "../pages/workspace/contexts/types";
+import { UI2_PANEL_BOX, UI2_PANEL_COUNT, UI2_PANEL_HEADING } from "../lib/ui2Classes";
 
 /**
  * The contexts a profile provides. Projects that use the profile let their
@@ -27,23 +28,23 @@ export function ContextSelector({
       aria-pressed={isSelected}
       className={`px-2.5 py-1 text-[12px] rounded border transition-colors flex items-center gap-1.5 ${
         isSelected
-          ? "bg-bg-sidebar border-brand/40 font-medium text-text-base"
-          : "bg-bg-sidebar border-border-strong/40 text-text-muted hover:text-text-base hover:border-border-strong"
+          ? "bg-bg-sidebar border-brand/40 font-medium text-text-base ui2-panel:bg-selected"
+          : `bg-bg-sidebar border-border-strong/40 text-text-muted hover:text-text-base hover:border-border-strong ${UI2_PANEL_BOX}`
       }`}
     >
-      <BookMarked size={10} className={isSelected ? "text-brand" : ""} />
+      <BookMarked size={10} className={isSelected ? "text-brand ui2-panel:text-text-subtle" : ""} />
       {label}
-      {isSelected && <Check size={10} className="text-brand" />}
+      {isSelected && <Check size={10} className="text-brand ui2-panel:text-text-subtle" />}
     </button>
   );
 
   return (
     <div>
       <div className="flex items-center gap-2 mb-2">
-        <BookMarked size={12} className="text-accent-hover" />
-        <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Contexts</span>
+        <BookMarked size={12} className="text-accent-hover ui2-panel:text-text-subtle" />
+        <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_PANEL_HEADING}`}>Contexts</span>
         {selected.length > 0 && (
-          <span className="text-[10px] text-accent-hover bg-accent-hover/10 px-1.5 py-0.5 rounded">
+          <span className={`text-[10px] text-accent-hover bg-accent-hover/10 px-1.5 py-0.5 rounded ${UI2_PANEL_COUNT}`}>
             {selected.length}
           </span>
         )}

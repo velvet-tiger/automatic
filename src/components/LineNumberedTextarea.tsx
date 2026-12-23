@@ -73,7 +73,7 @@ export function LineNumberedTextarea({
   const wrapperClass = [
     "flex overflow-hidden",
     isInline
-      ? "rounded-md border border-border-strong/40 focus-within:border-brand transition-colors"
+      ? "rounded-md border border-border-strong/40 focus-within:border-brand transition-colors ui2-panel:rounded-lg ui2-panel:border-line"
       : "",
     className,
   ]
@@ -81,7 +81,7 @@ export function LineNumberedTextarea({
     .join(" ");
 
   const gutterClass = [
-    "flex-shrink-0 overflow-hidden select-none w-10 border-r border-border-strong/30",
+    "flex-shrink-0 overflow-hidden select-none w-10 border-r border-border-strong/30 ui2-panel:border-line ui2-panel:bg-transparent",
     "font-mono leading-relaxed text-text-muted text-right pr-2",
     isInline ? "bg-bg-sidebar pt-2 pb-2" : "bg-bg-input pt-4 pb-4",
   ].join(" ");
@@ -93,7 +93,7 @@ export function LineNumberedTextarea({
   const textareaClass = [
     "flex-1 resize-none outline-none font-mono leading-relaxed custom-scrollbar placeholder-text-muted/30 text-text-base",
     isInline
-      ? "bg-bg-sidebar px-3 py-2 resize-y min-h-0"
+      ? "bg-bg-sidebar px-3 py-2 resize-y min-h-0 ui2-panel:bg-transparent"
       : "p-4 bg-bg-base min-h-0",
   ].join(" ");
 

@@ -3,6 +3,19 @@ import { invoke } from "@tauri-apps/api/core";
 import { Check, ChevronDown, ChevronRight, Eye, EyeOff, Key, Trash2 } from "lucide-react";
 import { AgentIcon } from "../../components/AgentIcon";
 import { CustomGatewaySection, type CustomGatewayStatus } from "./CustomGatewaySection";
+import { ChoiceSelect } from "../../components/ChoiceSelect";
+import {
+  UI2_BOX,
+  UI2_BUTTON,
+  UI2_FIELD,
+  UI2_HEADING,
+  UI2_PAGE_INTRO,
+  UI2_PAGE_TITLE,
+  UI2_PRIMARY_BUTTON,
+  UI2_ROW_BUTTON,
+  UI2_SETTING_ROW,
+  UI2_SWITCH_OFF,
+} from "../../lib/ui2Classes";
 
 /**
  * An LLM agent that Automatic can use for in-app features
@@ -427,8 +440,8 @@ export default function SettingsAgents() {
 
   return (
     <div>
-      <h2 className="text-lg font-medium mb-1 text-text-base">Agents</h2>
-      <p className="text-[13px] text-text-muted mb-6 leading-relaxed">
+      <h2 className={`text-lg font-medium mb-1 text-text-base ${UI2_PAGE_TITLE}`}>Agents</h2>
+      <p className={`text-[13px] text-text-muted mb-6 leading-relaxed ${UI2_PAGE_INTRO}`}>
         Agents power Automatic's in-app AI features &mdash; file generation, insight generation,
         recommendations, and the AI Playground. These are independent of the Providers used to
         configure your projects.
@@ -436,7 +449,7 @@ export default function SettingsAgents() {
 
       <button
         onClick={() => persistEnabledOverride(!featuresEnabled)}
-        className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all mb-6 ${
+        className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all mb-6 ${UI2_SETTING_ROW} ${
           featuresEnabled
             ? "border-brand bg-brand/10"
             : "border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover"
@@ -452,7 +465,7 @@ export default function SettingsAgents() {
         </div>
         <div
           className={`relative flex-shrink-0 w-10 h-5 rounded-full transition-colors ${
-            featuresEnabled ? "bg-brand" : "bg-surface-active"
+            featuresEnabled ? "bg-brand" : `bg-surface-active ${UI2_SWITCH_OFF}`
           }`}
         >
           <div
@@ -465,10 +478,10 @@ export default function SettingsAgents() {
 
       {anyKeyStored && (
         <section className="mb-6">
-          <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
+          <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 ${UI2_HEADING}`}>
             Active agent
           </label>
-          <div className="rounded-lg border border-border-strong/40 bg-bg-input overflow-hidden divide-y divide-border-strong/20">
+          <div className={`rounded-lg border border-border-strong/40 bg-bg-input overflow-hidden divide-y divide-border-strong/20 ${UI2_BOX} ui2:divide-line`}>
             {AGENTS.map((agent) => {
               const isActive = effectiveActiveAgent === agent.provider;
               const hasKey = hasCredential(agent.provider);
@@ -479,7 +492,7 @@ export default function SettingsAgents() {
                   onClick={() => hasKey ? persistActiveAgent(agent.provider) : undefined}
                   disabled={!hasKey}
                   className={`flex items-center gap-3 w-full px-3 py-2.5 text-left transition-colors ${
-                    isActive ? "bg-brand/10" : hasKey ? "hover:bg-surface-hover" : "opacity-40 cursor-default"
+                    isActive ? "bg-brand/10 ui2:bg-selected" : hasKey ? "hover:bg-surface-hover ui2:hover:bg-hovered" : "opacity-40 cursor-default"
                   }`}
                 >
                   <AgentIcon agentId={agent.id} size={18} />
@@ -497,7 +510,7 @@ export default function SettingsAgents() {
                   </div>
                   <div
                     className={`w-3.5 h-3.5 rounded-full border-2 flex-shrink-0 transition-colors ${
-                      isActive ? "border-brand bg-brand" : "border-border-strong/60 bg-transparent"
+                      isActive ? "border-brand bg-brand" : "border-border-strong/60 bg-transparent ui2:border-text-subtle"
                     }`}
                   />
                 </button>
@@ -517,11 +530,11 @@ export default function SettingsAgents() {
           const usesCustomGateway = isCustomGatewayCard && customGateway.configured;
           return (
             <section key={agent.id}>
-              <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 flex items-center gap-1.5">
+              <label className={`block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 flex items-center gap-1.5 ${UI2_HEADING}`}>
                 <Key size={12} className="text-text-muted" /> {agent.label}
               </label>
 
-              <div className="rounded-lg border border-border-strong/40 bg-bg-input overflow-hidden">
+              <div className={`rounded-lg border border-border-strong/40 bg-bg-input overflow-hidden ${UI2_BOX}`}>
                 <div className="flex items-center gap-3 px-3 py-3">
                   <AgentIcon agentId={agent.id} size={20} />
                   <div className="flex-1 min-w-0">
@@ -534,7 +547,7 @@ export default function SettingsAgents() {
                   </div>
 
                   {state.stored && !state.editing && (
-                    <span className="flex items-center gap-1 text-[11px] text-success font-medium">
+                    <span className="flex items-center gap-1 text-[11px] text-success font-medium ui2:text-success-text">
                       <Check size={11} /> Stored
                     </span>
                   )}
@@ -551,7 +564,7 @@ export default function SettingsAgents() {
                     <div className="flex items-center gap-1.5">
                       <button
                         onClick={() => updateState(agent.provider, { editing: true, inputValue: "", inputValue2: "", revealed: false })}
-                        className="px-2.5 py-1 text-[11px] font-medium rounded border border-brand/50 text-brand hover:border-brand hover:bg-brand/15 transition-all"
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded border border-brand/50 text-brand hover:border-brand hover:bg-brand/15 transition-all ${UI2_ROW_BUTTON} ui2:text-text-base ui2:hover:border-line`}
                       >
                         {state.stored ? "Update" : "Add Key"}
                       </button>
@@ -569,20 +582,21 @@ export default function SettingsAgents() {
                 </div>
 
                 {hasCredential(agent.provider) && !state.editing && agentModels[agent.provider]?.length > 0 && (
-                  <div className="border-t border-border-strong/20 px-3 py-2.5 flex items-center gap-2">
+                  <div className="border-t border-border-strong/20 px-3 py-2.5 flex items-center gap-2 ui2:border-line">
                     <span className="text-[11px] text-text-muted flex-shrink-0">Model</span>
                     <div className="relative flex-1">
-                      <select
+                      <ChoiceSelect
+                        label={`${agent.label} model`}
+                        labelNative={false}
                         value={selectedModels[agent.provider] ?? ""}
-                        onChange={(e) => persistSelectedModel(agent.provider, e.target.value)}
-                        className="w-full appearance-none text-[12px] text-text-base bg-bg-input border border-border-strong/50 rounded-md px-2.5 pr-7 py-1 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors"
-                      >
-                        <option value="">Default</option>
-                        {agentModels[agent.provider]!.map((m) => (
-                          <option key={m} value={m}>{m}</option>
-                        ))}
-                      </select>
-                      <ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />
+                        options={[
+                          { value: "", label: "Default" },
+                          ...agentModels[agent.provider]!.map((m) => ({ value: m, label: m })),
+                        ]}
+                        onChange={(value) => persistSelectedModel(agent.provider, value)}
+                        selectClassName="w-full appearance-none text-[12px] text-text-base bg-bg-input border border-border-strong/50 rounded-md px-2.5 pr-7 py-1 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors"
+                        adornment={<ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />}
+                      />
                     </div>
                   </div>
                 )}
@@ -592,7 +606,7 @@ export default function SettingsAgents() {
                   const saved = savedGateways[agent.provider];
                   const tokenSaved = Boolean(saved?.cf_token_stored || saved?.cf_token);
                   return (
-                    <div className="border-t border-border-strong/20">
+                    <div className="border-t border-border-strong/20 ui2:border-line">
                       <button
                         onClick={() => updateGatewayState(agent.provider, { expanded: !gs.expanded })}
                         className="flex items-center gap-2 w-full px-3 py-2.5 text-left hover:bg-surface-hover transition-colors"
@@ -603,7 +617,7 @@ export default function SettingsAgents() {
                         }
                         <span className="text-[11px] text-text-muted flex-1">Cloudflare AI Gateway</span>
                         {saved ? (
-                          <span className="text-[11px] text-success font-medium">Active</span>
+                          <span className="text-[11px] text-success font-medium ui2:text-success-text">Active</span>
                         ) : (
                           <span className="text-[11px] text-text-muted">Off</span>
                         )}
@@ -615,14 +629,14 @@ export default function SettingsAgents() {
                             value={gs.accountId}
                             onChange={(e) => updateGatewayState(agent.provider, { accountId: e.target.value })}
                             placeholder="Account ID"
-                            className="w-full text-[12px] text-text-base bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand transition-colors"
+                            className={`w-full text-[12px] text-text-base bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand transition-colors ${UI2_FIELD}`}
                           />
                           <input
                             type="text"
                             value={gs.gatewayId}
                             onChange={(e) => updateGatewayState(agent.provider, { gatewayId: e.target.value })}
                             placeholder="Gateway ID"
-                            className="w-full text-[12px] text-text-base bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand transition-colors"
+                            className={`w-full text-[12px] text-text-base bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand transition-colors ${UI2_FIELD}`}
                           />
                           <input
                             type="password"
@@ -630,20 +644,20 @@ export default function SettingsAgents() {
                             value={gs.cfToken}
                             onChange={(e) => updateGatewayState(agent.provider, { cfToken: e.target.value })}
                             placeholder={tokenSaved ? "Token saved. Enter a new one to replace it" : "CF AIG Token (optional)"}
-                            className="w-full text-[12px] text-text-base bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand transition-colors"
+                            className={`w-full text-[12px] text-text-base bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand transition-colors ${UI2_FIELD}`}
                           />
                           <div className="flex items-center gap-2 pt-1">
                             <button
                               onClick={() => saveGateway(agent.provider)}
                               disabled={!gs.accountId.trim() || !gs.gatewayId.trim() || gs.saveStatus === "saving"}
-                              className="px-3 py-1.5 text-[11px] font-medium rounded bg-brand text-white hover:bg-brand-active disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                              className={`px-3 py-1.5 text-[11px] font-medium rounded bg-brand text-white hover:bg-brand-active disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${UI2_PRIMARY_BUTTON}`}
                             >
                               {gs.saveStatus === "saving" ? "Saving..." : "Save"}
                             </button>
                             {tokenSaved && (
                               <button
                                 onClick={() => removeGatewayToken(agent.provider)}
-                                className="px-3 py-1.5 text-[11px] font-medium rounded border border-border-strong/40 text-text-muted hover:text-text-base transition-colors"
+                                className={`px-3 py-1.5 text-[11px] font-medium rounded border border-border-strong/40 text-text-muted hover:text-text-base transition-colors ${UI2_BUTTON}`}
                               >
                                 Remove token
                               </button>
@@ -651,7 +665,7 @@ export default function SettingsAgents() {
                             {saved && (
                               <button
                                 onClick={() => clearGateway(agent.provider)}
-                                className="px-3 py-1.5 text-[11px] font-medium rounded border border-danger/50 text-danger hover:border-danger hover:bg-danger/10 transition-all"
+                                className="px-3 py-1.5 text-[11px] font-medium rounded border border-danger/50 text-danger hover:border-danger hover:bg-danger/10 transition-all ui2:h-[30px] ui2:rounded-lg ui2:text-danger-text"
                               >
                                 Clear
                               </button>
@@ -663,10 +677,10 @@ export default function SettingsAgents() {
                               Cancel
                             </button>
                             {gs.saveStatus === "saved" && (
-                              <span className="text-[11px] text-success">Saved</span>
+                              <span className="text-[11px] text-success ui2:text-success-text">Saved</span>
                             )}
                             {gs.saveStatus === "error" && (
-                              <span className="text-[11px] text-danger">Failed to save</span>
+                              <span className="text-[11px] text-danger ui2:text-danger-text">Failed to save</span>
                             )}
                           </div>
                         </div>
@@ -688,7 +702,7 @@ export default function SettingsAgents() {
                 )}
                 {isCustomGatewayCard && customGatewayError && (
                   <div className="px-3 pb-3">
-                    <span className="text-[11px] text-danger">
+                    <span className="text-[11px] text-danger ui2:text-danger-text">
                       Could not read the custom gateway. {customGatewayError}
                     </span>
                   </div>
@@ -696,24 +710,24 @@ export default function SettingsAgents() {
 
                 {state.readError && !state.editing && (
                   <div className="px-3 pb-3">
-                    <span className="text-[11px] text-danger">
+                    <span className="text-[11px] text-danger ui2:text-danger-text">
                       Could not check the keychain for a stored key. {state.readError}
                     </span>
                   </div>
                 )}
                 {state.saveStatus === "saved" && !state.editing && (
                   <div className="px-3 pb-3">
-                    <span className="text-[11px] text-success">Key saved to keychain</span>
+                    <span className="text-[11px] text-success ui2:text-success-text">Key saved to keychain</span>
                   </div>
                 )}
                 {state.saveStatus === "error" && !state.editing && (
                   <div className="px-3 pb-3">
-                    <span className="text-[11px] text-danger">Failed to save key</span>
+                    <span className="text-[11px] text-danger ui2:text-danger-text">Failed to save key</span>
                   </div>
                 )}
 
                 {state.editing && (
-                  <div className="border-t border-border-strong/30 px-3 py-3">
+                  <div className="border-t border-border-strong/30 px-3 py-3 ui2:border-line">
                     <div className="flex flex-col gap-2">
                       <div className="flex items-center gap-2">
                         <div className="flex-1 relative">
@@ -726,7 +740,7 @@ export default function SettingsAgents() {
                             }}
                             placeholder={agent.placeholder}
                             autoFocus
-                            className="w-full text-[13px] text-text-base font-mono bg-bg-base border border-border-strong/40 rounded px-3 py-2 pr-9 focus:outline-none focus:border-brand transition-colors"
+                            className={`w-full text-[13px] text-text-base font-mono bg-bg-base border border-border-strong/40 rounded px-3 py-2 pr-9 focus:outline-none focus:border-brand transition-colors ${UI2_FIELD}`}
                           />
                           <button
                             onClick={() => updateState(agent.provider, { revealed: !state.revealed })}
@@ -742,7 +756,7 @@ export default function SettingsAgents() {
                             <button
                               onClick={() => saveKey(agent.provider)}
                               disabled={!state.inputValue.trim() || state.saveStatus === "saving"}
-                              className="px-3 py-2 text-[12px] font-medium rounded bg-brand text-white hover:bg-brand-active disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                              className={`px-3 py-2 text-[12px] font-medium rounded bg-brand text-white hover:bg-brand-active disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${UI2_PRIMARY_BUTTON}`}
                             >
                               {state.saveStatus === "saving" ? "Saving..." : "Save"}
                             </button>
@@ -765,12 +779,12 @@ export default function SettingsAgents() {
                               if (e.key === "Escape") updateState(agent.provider, { editing: false, inputValue: "", inputValue2: "", revealed: false });
                             }}
                             placeholder={agent.accountIdPlaceholder}
-                            className="flex-1 text-[13px] text-text-base font-mono bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand transition-colors"
+                            className={`flex-1 text-[13px] text-text-base font-mono bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand transition-colors ${UI2_FIELD}`}
                           />
                           <button
                             onClick={() => saveKey(agent.provider)}
                             disabled={!state.inputValue.trim() || !state.inputValue2.trim() || state.saveStatus === "saving"}
-                            className="px-3 py-2 text-[12px] font-medium rounded bg-brand text-white hover:bg-brand-active disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                            className={`px-3 py-2 text-[12px] font-medium rounded bg-brand text-white hover:bg-brand-active disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${UI2_PRIMARY_BUTTON}`}
                           >
                             {state.saveStatus === "saving" ? "Saving..." : "Save"}
                           </button>

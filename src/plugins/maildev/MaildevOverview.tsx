@@ -3,6 +3,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { AlertCircle, ExternalLink, Loader2, Mail, Play, Square, X } from "lucide-react";
 import { openExternalUrl } from "../../lib/externalLinks";
 import { MAILDEV_ADMIN_URL, type MaildevStatus } from "./types";
+import {
+  UI2_BOX,
+  UI2_QUIET,
+  UI2_TEXT_ACTION,
+  UI2_TITLE_ICON,
+  UI2_TOOL_PAGE,
+  UI2_TOOL_SCROLL,
+  UI2_TOOL_TITLE,
+} from "../../lib/ui2Classes";
 
 const STATUS_POLL_MS = 3000;
 
@@ -73,15 +82,15 @@ export default function MaildevOverview() {
   const notInstalled = detected === false;
 
   return (
-    <div className="flex-1 h-full overflow-y-auto custom-scrollbar p-8 bg-bg-base">
-      <div className="max-w-4xl mx-auto space-y-6">
+    <div className={`flex-1 h-full overflow-y-auto custom-scrollbar p-8 bg-bg-base ${UI2_TOOL_SCROLL}`}>
+      <div className={`max-w-4xl mx-auto space-y-6 ${UI2_TOOL_PAGE} ui2:space-y-6`}>
         <div className="flex items-start gap-4">
-          <div className="p-3 rounded-xl bg-brand/10 border border-brand/20 shrink-0">
+          <div className={`p-3 rounded-xl bg-brand/10 border border-brand/20 shrink-0 ${UI2_TITLE_ICON}`}>
             <Mail size={20} className="text-brand" />
           </div>
           <div>
-            <h1 className="text-2xl font-semibold text-text-base mb-2">Maildev</h1>
-            <p className="text-text-muted text-[13px] leading-relaxed max-w-2xl">
+            <h1 className={`text-2xl font-semibold text-text-base mb-2 ${UI2_TOOL_TITLE}`}>Maildev</h1>
+            <p className={`text-text-muted text-[13px] leading-relaxed max-w-2xl ${UI2_QUIET}`}>
               Catch outgoing SMTP mail in a local inbox during development, with a web UI and
               an MCP server for inspecting captured mail.
             </p>
@@ -89,30 +98,30 @@ export default function MaildevOverview() {
         </div>
 
         {error && (
-          <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-[12px]">
+          <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-[12px] ui2:text-danger-text">
             <div className="flex items-center gap-2">
               <AlertCircle size={13} className="shrink-0" />
               <span>{error}</span>
             </div>
-            <button onClick={() => setError(null)} className="text-red-400/70 hover:text-red-400">
+            <button onClick={() => setError(null)} className="text-red-400/70 hover:text-red-400 ui2:text-danger-text ui2:hover:text-danger-text">
               <X size={13} />
             </button>
           </div>
         )}
 
         {notInstalled ? (
-          <div className="flex flex-col items-center justify-center py-16 text-center border border-dashed border-border-strong/40 rounded-xl">
+          <div className="flex flex-col items-center justify-center py-16 text-center border border-dashed border-border-strong/40 rounded-xl ui2:border-line">
             <Mail size={24} className="text-text-muted mb-3" />
             <p className="text-[13px] text-text-base font-medium mb-1">Maildev isn't installed</p>
             <p className="text-[12px] text-text-muted max-w-sm mb-3">
               Install it globally, then reopen this page.
             </p>
-            <code className="text-[12px] px-3 py-1.5 rounded-md bg-bg-input border border-border-strong/40 text-text-base font-mono">
+            <code className={`text-[12px] px-3 py-1.5 rounded-md bg-bg-input border border-border-strong/40 text-text-base font-mono ${UI2_BOX}`}>
               npm install -g maildev
             </code>
             <button
               onClick={() => void openExternalUrl("https://maildev.github.io/maildev/")}
-              className="mt-3 flex items-center gap-1 text-[11px] text-brand hover:underline"
+              className={`mt-3 flex items-center gap-1 text-[11px] text-brand hover:underline ${UI2_TEXT_ACTION}`}
             >
               <ExternalLink size={11} />
               Maildev documentation
@@ -124,7 +133,7 @@ export default function MaildevOverview() {
             Loading status…
           </div>
         ) : (
-          <div className="rounded-xl border border-border-strong/40 bg-bg-input overflow-hidden">
+          <div className={`rounded-xl border border-border-strong/40 bg-bg-input overflow-hidden ${UI2_BOX}`}>
             <div className="flex items-center gap-3 px-4 py-3">
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${status?.running ? "bg-green-400" : "bg-text-muted/40"}`}
@@ -133,7 +142,7 @@ export default function MaildevOverview() {
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
                   <span className="text-[12.5px] font-medium text-text-base">Maildev</span>
-                  <span className={`text-[11px] ${status?.running ? "text-success" : "text-text-muted"}`}>
+                  <span className={`text-[11px] ${status?.running ? "text-success ui2:text-success-text" : "text-text-muted"}`}>
                     {status?.running ? "Running" : "Stopped"}
                   </span>
                 </div>
@@ -143,7 +152,7 @@ export default function MaildevOverview() {
                   </p>
                 ) : null}
                 {!status?.running && status?.error ? (
-                  <p className="text-[11px] text-red-400 mt-0.5 truncate" title={status.error}>
+                  <p className="text-[11px] text-red-400 mt-0.5 truncate ui2:text-danger-text" title={status.error}>
                     {status.error}
                   </p>
                 ) : null}
@@ -151,7 +160,7 @@ export default function MaildevOverview() {
               {status?.running && (
                 <button
                   onClick={() => void openExternalUrl(MAILDEV_ADMIN_URL)}
-                  className="flex items-center gap-1 text-[11px] text-brand hover:underline shrink-0"
+                  className={`flex items-center gap-1 text-[11px] text-brand hover:underline shrink-0 ${UI2_TEXT_ACTION}`}
                   title={`Open ${MAILDEV_ADMIN_URL}`}
                 >
                   <ExternalLink size={11} />

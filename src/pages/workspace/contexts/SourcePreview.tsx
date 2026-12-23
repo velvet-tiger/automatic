@@ -2,6 +2,7 @@ import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, Eye, FileText, Loader2, RefreshCw } from "lucide-react";
 import type { SourceListing } from "./types";
+import { UI2_BOX, UI2_TEXT_ACTION } from "../../../lib/ui2Classes";
 
 /**
  * Show what an agent would see when it reads this source: the entry list,
@@ -59,7 +60,7 @@ export function SourcePreview({ contextSlug, sourceId }: { contextSlug: string; 
       <button
         onClick={load}
         disabled={loading}
-        className="flex items-center gap-1.5 text-[12px] text-brand hover:text-brand-hover font-medium transition-colors disabled:opacity-50"
+        className={`flex items-center gap-1.5 text-[12px] text-brand hover:text-brand-hover font-medium transition-colors disabled:opacity-50 ${UI2_TEXT_ACTION}`}
       >
         {loading ? <Loader2 size={12} className="animate-spin" /> : <Eye size={12} />}
         Preview what agents see
@@ -85,7 +86,7 @@ export function SourcePreview({ contextSlug, sourceId }: { contextSlug: string; 
       </div>
 
       {error && (
-        <div className="flex items-start gap-2 px-2.5 py-1.5 bg-danger/10 border border-danger/30 rounded text-[11px] text-danger">
+        <div className="flex items-start gap-2 px-2.5 py-1.5 bg-danger/10 border border-danger/30 rounded text-[11px] text-danger ui2:text-danger-text">
           <AlertTriangle size={12} className="flex-shrink-0 mt-0.5" />
           <span className="break-all">{error}</span>
         </div>
@@ -97,7 +98,7 @@ export function SourcePreview({ contextSlug, sourceId }: { contextSlug: string; 
 
       {listing && listing.entries.length > 0 && (
         <div className="grid grid-cols-[minmax(0,14rem)_1fr] gap-2 h-56">
-          <ul className="overflow-y-auto custom-scrollbar border border-border-strong/30 rounded bg-bg-base">
+          <ul className={`overflow-y-auto custom-scrollbar border border-border-strong/30 rounded bg-bg-base ${UI2_BOX}`}>
             {listing.entries.map((entry) => (
               <li key={entry.path}>
                 <button
@@ -113,7 +114,7 @@ export function SourcePreview({ contextSlug, sourceId }: { contextSlug: string; 
               </li>
             ))}
           </ul>
-          <div className="overflow-auto custom-scrollbar border border-border-strong/30 rounded bg-bg-base p-2">
+          <div className={`overflow-auto custom-scrollbar border border-border-strong/30 rounded bg-bg-base p-2 ${UI2_BOX}`}>
             {reading ? (
               <Loader2 size={14} className="animate-spin text-text-muted" />
             ) : content !== null ? (

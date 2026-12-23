@@ -14,6 +14,13 @@ import {
   ArrowUpRight,
   Loader2,
 } from "lucide-react";
+import {
+  UI2_PANEL_BOX,
+  UI2_PANEL_COUNT,
+  UI2_PANEL_FIELD,
+  UI2_PANEL_HEADING,
+  UI2_PANEL_TEXT_ACTION,
+} from "../lib/ui2Classes";
 
 // ── Minimal config shape (mirrors McpServers.tsx) ──────────────────────────
 
@@ -72,7 +79,7 @@ interface McpSelectorProps {
 function ProjectServerBadge() {
   return (
     <span
-      className="text-[10px] font-medium px-1.5 py-0.5 rounded-full border border-brand/30 bg-brand/10 text-brand leading-none flex-shrink-0"
+      className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full border border-brand/30 bg-brand/10 text-brand leading-none flex-shrink-0 ${UI2_PANEL_COUNT}`}
       title="Only this project can see this server"
     >
       Project
@@ -114,7 +121,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
   const headerEntries = Object.entries(config?.headers ?? {});
 
   return (
-    <div className="text-[12px] divide-y divide-border-strong/30">
+    <div className="text-[12px] divide-y divide-border-strong/30 ui2-panel:divide-line">
       {loading && (
         <div className="flex items-center gap-2 px-4 py-3 text-text-muted">
           <Loader2 size={12} className="animate-spin" />
@@ -123,7 +130,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
       )}
 
       {error && (
-        <div className="px-4 py-3 text-danger">{error}</div>
+        <div className="px-4 py-3 text-danger ui2-panel:text-danger-text">{error}</div>
       )}
 
       {config && !loading && (
@@ -136,7 +143,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
               ) : (
                 <Globe size={11} className="text-text-muted" />
               )}
-              <span className="text-text-muted uppercase tracking-wider text-[10px] font-semibold">
+              <span className={`text-text-muted uppercase tracking-wider text-[10px] font-semibold ${UI2_PANEL_HEADING}`}>
                 {config.type}
               </span>
             </div>
@@ -144,7 +151,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
               className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full ${
                 config.enabled === false
                   ? "bg-text-muted/10 text-text-muted"
-                  : "bg-success/10 text-success"
+                  : "bg-success/10 text-success ui2-panel:text-success-text"
               }`}
             >
               {config.enabled === false ? "Disabled" : "Enabled"}
@@ -154,7 +161,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
           {/* stdio: command + args */}
           {isStdio && config.command && (
             <div className="px-4 py-2.5">
-              <p className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1">
+              <p className={`text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1 ${UI2_PANEL_HEADING}`}>
                 Command
               </p>
               <code className="text-text-base font-mono text-[12px] break-all">
@@ -169,7 +176,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
           {/* stdio: working dir */}
           {isStdio && config.cwd && (
             <div className="px-4 py-2.5">
-              <p className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1">
+              <p className={`text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1 ${UI2_PANEL_HEADING}`}>
                 Working Dir
               </p>
               <code className="text-text-base font-mono text-[12px] break-all">{config.cwd}</code>
@@ -179,16 +186,16 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
           {/* stdio: env vars */}
           {isStdio && envEntries.length > 0 && (
             <div className="px-4 py-2.5">
-              <p className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1.5 flex items-center gap-1">
+              <p className={`text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1.5 flex items-center gap-1 ${UI2_PANEL_HEADING}`}>
                 <Variable size={10} /> Env vars
               </p>
               <ul className="space-y-1">
                 {envEntries.map(([k, v]) => (
                   <li key={k} className="flex items-center gap-2 font-mono">
-                    <span className="text-brand text-[11px]">{k}</span>
+                    <span className="text-brand text-[11px] ui2-panel:text-text-muted">{k}</span>
                     <span className="text-text-muted text-[11px]">=</span>
                     <span className="text-text-base text-[11px] truncate">
-                      {v !== "" ? v : <em className="text-text-muted/60">empty</em>}
+                      {v !== "" ? v : <em className="text-text-muted/60 ui2-panel:text-text-subtle">empty</em>}
                     </span>
                   </li>
                 ))}
@@ -199,7 +206,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
           {/* http/sse: url */}
           {!isStdio && config.url && (
             <div className="px-4 py-2.5">
-              <p className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1">
+              <p className={`text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1 ${UI2_PANEL_HEADING}`}>
                 URL
               </p>
               <code className="text-text-base font-mono text-[12px] break-all">{config.url}</code>
@@ -209,13 +216,13 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
           {/* http/sse: headers */}
           {!isStdio && headerEntries.length > 0 && (
             <div className="px-4 py-2.5">
-              <p className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1.5">
+              <p className={`text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1.5 ${UI2_PANEL_HEADING}`}>
                 Headers
               </p>
               <ul className="space-y-1">
                 {headerEntries.map(([k, v]) => (
                   <li key={k} className="flex items-center gap-2 font-mono">
-                    <span className="text-brand text-[11px]">{k}</span>
+                    <span className="text-brand text-[11px] ui2-panel:text-text-muted">{k}</span>
                     <span className="text-text-muted text-[11px]">:</span>
                     <span className="text-text-base text-[11px] truncate">{v}</span>
                   </li>
@@ -230,7 +237,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
               <button
                 type="button"
                 onClick={() => onNavigate(name)}
-                className="flex items-center gap-1 text-brand hover:text-brand-hover text-[11px] font-medium transition-colors"
+                className={`flex items-center gap-1 text-brand hover:text-brand-hover text-[11px] font-medium transition-colors ${UI2_PANEL_TEXT_ACTION}`}
               >
                 View full configuration
                 <ArrowUpRight size={11} />
@@ -279,7 +286,7 @@ function McpAvailabilityPill({ name }: { name: string }) {
   if (!status) {
     return (
       <span
-        className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full border border-border-strong/40 bg-bg-sidebar text-text-muted leading-none flex-shrink-0"
+        className={`flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full border border-border-strong/40 bg-bg-sidebar text-text-muted leading-none flex-shrink-0 ${UI2_PANEL_COUNT}`}
         title="Checking availability…"
       >
         <Loader2 size={9} className="animate-spin" />
@@ -290,7 +297,7 @@ function McpAvailabilityPill({ name }: { name: string }) {
   return (
     <span
       className={`flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded-full leading-none flex-shrink-0 ${
-        status.available ? "bg-success/10 text-success" : "bg-warning/10 text-warning"
+        status.available ? "bg-success/10 text-success ui2-panel:text-success-text" : "bg-warning/10 text-warning ui2-panel:text-warning-text"
       }`}
       title={status.message ?? undefined}
     >
@@ -368,12 +375,12 @@ export function McpSelector({
       {/* Header */}
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
-          <Server size={13} className="text-icon-mcp" />
-          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+          <Server size={13} className="text-icon-mcp ui2-panel:text-text-subtle" />
+          <span className={`text-[11px] font-semibold text-text-muted tracking-wider uppercase ${UI2_PANEL_HEADING}`}>
             {label}
           </span>
           {servers.length > 0 && (
-            <span className="text-[10px] bg-bg-sidebar border border-border-strong/40 rounded-full px-1.5 py-0.5 text-text-muted leading-none">
+            <span className={`text-[10px] bg-bg-sidebar border border-border-strong/40 rounded-full px-1.5 py-0.5 text-text-muted leading-none ${UI2_PANEL_COUNT}`}>
               {servers.length}
             </span>
           )}
@@ -385,13 +392,13 @@ export function McpSelector({
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); setAdding(!adding); }}
-              className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
+              className={`flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium ${UI2_PANEL_TEXT_ACTION}`}
             >
               <Plus size={12} /> Add from Library
             </button>
             {adding && (
-              <DropdownMenu className="absolute right-0 w-72 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-72 overflow-y-auto">
-                <div className="p-2 border-b border-border-strong/40">
+              <DropdownMenu className={`absolute right-0 w-72 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-72 overflow-y-auto ui2-panel:border-line`}>
+                <div className="p-2 border-b border-border-strong/40 ui2-panel:border-line">
                   <input
                     type="text"
                     value={search}
@@ -402,7 +409,7 @@ export function McpSelector({
                     }}
                     placeholder="Search MCP servers..."
                     autoFocus
-                    className="w-full bg-bg-input border border-border-strong/40 focus:border-brand rounded px-2 py-1 text-[12px] text-text-base placeholder-text-muted/50 outline-none"
+                    className={`w-full bg-bg-input border border-border-strong/40 focus:border-brand rounded px-2 py-1 text-[12px] text-text-base placeholder-text-muted/50 outline-none ${UI2_PANEL_FIELD}`}
                   />
                 </div>
                 <div className="py-1">
@@ -451,8 +458,8 @@ export function McpSelector({
           return (
             <div
               key={srv}
-              className={`bg-bg-input border rounded-lg group transition-colors ${
-                isExpanded ? "border-brand/40" : "border-border-strong/40"
+              className={`bg-bg-input border rounded-lg group transition-colors ui2-panel:bg-transparent ${
+                isExpanded ? "border-brand/40" : "border-border-strong/40 ui2-panel:border-line"
               }`}
             >
               {/* Row */}
@@ -491,8 +498,8 @@ export function McpSelector({
                     }}
                     className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full border leading-none transition-colors flex-shrink-0 ${
                       enabled
-                        ? "border-success/30 text-success bg-success/10 hover:bg-success/15"
-                        : "border-border-strong/40 text-text-muted bg-bg-sidebar hover:bg-surface"
+                        ? "border-success/30 text-success bg-success/10 hover:bg-success/15 ui2:text-success-text"
+                        : `border-border-strong/40 text-text-muted bg-bg-sidebar hover:bg-surface ${UI2_PANEL_BOX}`
                     }`}
                     title={enabled ? "Disable syncing for this project" : "Enable syncing for this project"}
                   >
@@ -515,7 +522,7 @@ export function McpSelector({
 
               {/* Inline config card */}
               {isExpanded && (
-                <div className="border-t border-border-strong/40">
+                <div className="border-t border-border-strong/40 ui2-panel:border-line">
                   <McpConfigCard
                     name={srv}
                     onNavigate={onNavigateToMcpServer}

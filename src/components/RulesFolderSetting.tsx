@@ -2,10 +2,18 @@
 // on, sync writes each rule to `.automatic/rules/` and the instruction files
 // list those files instead of holding the rules.
 
+import {
+  UI2_SETTING_HEADING,
+  UI2_SETTING_ROW,
+  UI2_SETTING_SECTION,
+  UI2_SETTING_TEXT,
+  UI2_SWITCH_OFF,
+} from "../lib/ui2Classes";
+
 /** The badge that marks a setting as experimental. */
 export function ExperimentalBadge() {
   return (
-    <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/30">
+    <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/30 ui2:text-warning-text">
       Experimental
     </span>
   );
@@ -19,12 +27,12 @@ interface RulesFolderDefaultToggleProps {
 /** The global default, shown on the Settings page. */
 export function RulesFolderDefaultToggle({ enabled, onChange }: RulesFolderDefaultToggleProps) {
   return (
-    <div className="mb-8">
+    <div className={`mb-8 ${UI2_SETTING_SECTION}`}>
       <div className="flex items-center gap-2 mb-2">
-        <h3 className="text-sm font-medium text-text-base">Rules Folder</h3>
+        <h3 className={`text-sm font-medium text-text-base ${UI2_SETTING_HEADING}`}>Rules Folder</h3>
         <ExperimentalBadge />
       </div>
-      <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
+      <p className={`text-[13px] text-text-muted mb-4 leading-relaxed ${UI2_SETTING_TEXT}`}>
         Save each rule as its own file in the project&apos;s <code>.automatic/rules/</code> folder.
         Instruction files such as <code>AGENTS.md</code> then list those files and tell the agent to
         always read them. Claude Code keeps using <code>.claude/rules/</code> when that option is on.
@@ -37,7 +45,7 @@ export function RulesFolderDefaultToggle({ enabled, onChange }: RulesFolderDefau
         aria-checked={enabled}
         aria-label="Write rules to a rules folder by default"
         onClick={() => onChange(!enabled)}
-        className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all ${
+        className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all ${UI2_SETTING_ROW} ${
           enabled
             ? "border-brand bg-brand/10"
             : "border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover"
@@ -54,7 +62,7 @@ export function RulesFolderDefaultToggle({ enabled, onChange }: RulesFolderDefau
 
         <div
           className={`relative flex-shrink-0 w-10 h-5 rounded-full transition-colors ${
-            enabled ? "bg-brand" : "bg-surface-active"
+            enabled ? "bg-brand" : `bg-surface-active ${UI2_SWITCH_OFF}`
           }`}
         >
           <div
