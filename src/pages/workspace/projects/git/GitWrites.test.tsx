@@ -275,6 +275,55 @@ describe("Git area branches, stashes and tags", () => {
     expect(screen.queryByRole("button", { name: "Switch to session/1" })).toBeNull();
   });
 
+  it("switches from the History panel, asking about changes first and keeping the history shown", async () => {
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Switch to feature/x" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Switch to feature/x" });
+    expect(calls("git_switch_branch")).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stash them" }));
+    await waitFor(() => expect(calls("git_switch_branch")[0]).toEqual({ project: "key-a", name: "feature/x", changes: "stash" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.getByRole("treeitem", { name: "All branches" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("switches at once from the History panel when there are no changes, and shows a refusal", async () => {
+    routes({ git_branches: branches(), git_status: statusReply({ staged: [], unstaged: [], untracked: [] }), git_switch_branch: reject("refused") });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Switch to feature/x" }));
+    await waitFor(() => expect(calls("git_switch_branch")[0]).toMatchObject({ name: "feature/x", changes: "bring" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("refused");
+  });
+
+  it("checks out a remote branch from the History panel and says why other rows cannot switch", async () => {
+    const reply = branches();
+    const remote = reply.remote as Record<string, unknown>[];
+    remote.push({ name: "origin/release", fullRef: "refs/remotes/origin/release", remote: "origin", head: H1, date: "2026-11-30T10:00:00Z" });
+    remote.push({ name: "origin/HEAD", fullRef: "refs/remotes/origin/HEAD", remote: "origin", head: H1, date: "2026-11-30T10:00:00Z" });
+    routes({ git_branches: reply });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    const elsewhere = await screen.findByRole("button", { name: "Switch to session/1" });
+    expect(elsewhere).toBeDisabled();
+    expect(elsewhere).toHaveAttribute("title", "session/1 is checked out in another worktree, so it cannot be switched to here.");
+    expect(screen.getByRole("button", { name: "Check out origin/main" })).toHaveAttribute("title", "A local branch named main exists. Switch to it instead.");
+    expect(screen.queryByRole("button", { name: "Switch to main" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check out origin/HEAD" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check out origin/release" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog", { name: "Switch to release" })).getByRole("button", { name: "Bring them" }));
+    await waitFor(() => expect(calls("git_checkout_remote")[0]).toEqual({ project: "key-a", remoteRef: "refs/remotes/origin/release", local: "release", changes: "bring" }));
+  });
+
+  it("turns switching off in the History panel while the folder is not trusted", async () => {
+    routes({ git_branches: branches(), git_trust: trustReply() });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    const button = await screen.findByRole("button", { name: "Switch to feature/x" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("title", "Trust this folder to use git actions");
+  });
+
   it("confirms before deleting a branch that is not merged, then forces", async () => {
     render(<GitArea projectKey="key-a" />);
     fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));

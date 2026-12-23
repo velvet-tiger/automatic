@@ -30,7 +30,8 @@ import {
   visibleRows,
 } from "./logic";
 import { changeGroups } from "./ChangesTab";
-import { clampDetailWidth, countText, parentLabel, segmentPath } from "./HistoryTab";
+import { countText, DETAIL_PANE, parentLabel, segmentPath } from "./HistoryTab";
+import { clampPaneWidth } from "./paneWidth";
 import { heldTop } from "./useCommitRows";
 
 describe("git reply parsers", () => {
@@ -353,15 +354,15 @@ describe("room in a History row", () => {
   });
 });
 
-describe("clampDetailWidth", () => {
+describe("clampPaneWidth", () => {
   it("keeps a width inside the minimum and 60% of the area", () => {
-    expect(clampDetailWidth(520, 2000)).toBe(520);
-    expect(clampDetailWidth(100, 2000)).toBe(280);
-    expect(clampDetailWidth(1500, 2000)).toBe(1200);
+    expect(clampPaneWidth(520, 2000, DETAIL_PANE)).toBe(520);
+    expect(clampPaneWidth(100, 2000, DETAIL_PANE)).toBe(280);
+    expect(clampPaneWidth(1500, 2000, DETAIL_PANE)).toBe(1200);
   });
 
   it("lets the minimum win when the area is narrow", () => {
-    expect(clampDetailWidth(520, 300)).toBe(280);
+    expect(clampPaneWidth(520, 300, DETAIL_PANE)).toBe(280);
   });
 });
 

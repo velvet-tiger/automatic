@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, Copy, Search } from "lucide-react";
+import { Check, Copy, PanelLeft, Search } from "lucide-react";
 import DiffBodyView from "../../../utilities/agent-sessions/changes/DiffBodyView";
 import { layoutLanes, type LaneRow, type LaneSegment } from "./lanes";
 import {
@@ -17,7 +17,6 @@ import {
 import {
   filterArgs,
   filterLabel,
-  filterSections,
   HISTORY_PAGE,
   isoAgo,
   isSessionBranch,
@@ -37,7 +36,8 @@ import { errorText, readValue, useGitRead } from "./useGitRead";
 import { NewBranchForm, NewTagForm } from "./RefTabs";
 import { ActionButton } from "./writeParts";
 import { IntegratePanel, PickPanel } from "./OperationViews";
-import { BranchFilterSelect } from "./BranchFilterSelect";
+import { BranchPanel } from "./BranchPanel";
+import { PaneDivider, usePaneWidth, type PaneLimits } from "./paneWidth";
 import { useTextWrap } from "./textWrap";
 import { useCommitRows } from "./useCommitRows";
 
@@ -48,17 +48,14 @@ const LANE_COLORS = ["var(--brand)", "var(--success)", "var(--warning)", "var(--
 /** Wait after the last key press before the find text applies, in milliseconds. */
 const FIND_DELAY_MS = 300;
 /**
- * The detail pane's first width, in pixels. It fits a 72-column commit body
- * at 12px with the pane's padding and scrollbar, so git's hard line breaks
- * are the only breaks.
+ * The detail pane. Its first width fits a 72-column commit body at 12px with
+ * the pane's padding and scrollbar, so git's hard line breaks are the only
+ * breaks.
  */
-const DETAIL_DEFAULT = 520;
-const DETAIL_MIN = 280;
-/** The widest the detail pane may be, as a share of the History area. */
-const DETAIL_MAX_SHARE = 0.6;
-/** Pixels an arrow key moves the divider. */
-const DETAIL_KEY_STEP = 16;
-const DETAIL_WIDTH_KEY = "automatic.git.historyDetailWidth";
+export const DETAIL_PANE: PaneLimits = { storageKey: "automatic.git.historyDetailWidth", initial: 520, min: 280, maxShare: 0.6, side: "right" };
+const BRANCH_PANE: PaneLimits = { storageKey: "automatic.git.historyBranchesWidth", initial: 230, min: 170, maxShare: 0.35, side: "left" };
+/** Holds "false" while the branch panel is hidden. */
+const BRANCHES_SHOWN_KEY = "automatic.git.historyBranchesShown";
 
 type ViewMode = "tree" | "list";
 
@@ -87,8 +84,8 @@ export function laneColor(index: number): string {
 }
 
 /**
- * The History tab: a List or Tree of commits, a branch filter, a find box
- * and the chosen commit's detail. Only the rows on screen draw, and the
+ * The History tab: the branches, a List or Tree of the chosen branch's
+ * commits, a find box and the chosen commit's detail. Only the rows on screen draw, and the
  * next page loads as the list nears its end. The loaded pages read again
  * when a branch or HEAD moves.
  */
@@ -159,7 +156,11 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
     load(history.commits.length, HISTORY_PAGE, false);
   }, [history.loading, history.hasMore, history.commits.length, load]);
 
-  const pane = useDetailWidth();
+  const [branchesShown, toggleBranches] = useBranchesShown();
+  const areaRef = useRef<HTMLDivElement | null>(null);
+  const commitsRef = useRef<HTMLDivElement | null>(null);
+  const branchPane = usePaneWidth(areaRef, BRANCH_PANE);
+  const detailPane = usePaneWidth(commitsRef, DETAIL_PANE);
   const tree = mode === "tree" && find === null;
   const layout = useMemo(() => (tree ? layoutLanes(history.commits, status.head) : null), [tree, history.commits, status.head]);
   const byHash = useMemo(() => new Map(history.commits.map((c, i) => [c.hash, i])), [history.commits]);
@@ -173,6 +174,16 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
   return (
     <div className="flex flex-col min-h-0 h-full gap-3">
       <div className="flex items-center gap-2 flex-wrap">
+        <button
+          type="button"
+          aria-label="Branch list"
+          aria-pressed={branchesShown}
+          title={branchesShown ? "Hide the branches" : "Show the branches"}
+          onClick={toggleBranches}
+          className={`flex h-7 w-7 items-center justify-center rounded-md border border-border-strong/50 hover:bg-surface-hover hover:text-text-base ${branchesShown ? "bg-bg-input text-text-base" : "text-text-muted"}`}
+        >
+          <PanelLeft size={13} aria-hidden="true" />
+        </button>
         <div role="group" aria-label="History view" className="flex h-7 items-stretch rounded-md border border-border-strong/50 bg-bg-input p-0.5">
           {(["list", "tree"] as const).map((m) => (
             <button
@@ -186,13 +197,6 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
             </button>
           ))}
         </div>
-        <BranchFilterSelect
-          projectKey={projectKey}
-          value={filter}
-          sections={filterSections(branches)}
-          display={filterLabel(filter, branches)}
-          onChange={setFilter}
-        />
         <label className="flex items-center gap-1.5 h-7 px-2 min-w-[220px] flex-1 max-w-sm rounded-md border border-border-strong/50 bg-bg-input text-text-muted focus-within:border-brand/60">
           <Search size={12} aria-hidden="true" />
           <input
@@ -205,128 +209,79 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
             className="flex-1 min-w-0 bg-transparent text-[12px] text-text-base placeholder:text-text-muted focus:outline-none"
           />
         </label>
-        <ActionButton onClick={() => setCreating(!creating)}>New branch</ActionButton>
         <span className="flex-1" />
+        {filter !== "all" && <span className="min-w-0 truncate text-[11px] text-text-base">{filterLabel(filter, branches)}</span>}
         <span className="text-[11px] text-text-muted">{countText(history, mode === "tree" && find !== null)}</span>
       </div>
       {creating && <NewBranchForm branches={branches} start={null} onDone={() => setCreating(false)} />}
       {history.error !== null && <ErrorLine>Could not read the history: {history.error}</ErrorLine>}
-      <div ref={pane.areaRef} className="flex flex-1 min-h-0">
-        <Box className="min-h-0 min-w-0 flex-1 flex flex-col">
-          {history.commits.length === 0 ? (
-            history.loading ? (
-              <LoadingLine>Reading the history</LoadingLine>
+      <div ref={areaRef} className="flex flex-1 min-h-0">
+        {branchesShown && (
+          <>
+            <div className="min-h-0 flex shrink-0" style={{ width: branchPane.width, maxWidth: `${BRANCH_PANE.maxShare * 100}%` }}>
+              <BranchPanel projectKey={projectKey} read={branchesRead} value={filter} onChange={setFilter} onNewBranch={() => setCreating(!creating)} />
+            </div>
+            <PaneDivider label="Resize branches" pane={branchPane} />
+          </>
+        )}
+        <div ref={commitsRef} className="flex flex-1 min-w-0 min-h-0">
+          <Box className="min-h-0 min-w-0 flex-1 flex flex-col">
+            {history.commits.length === 0 ? (
+              history.loading ? (
+                <LoadingLine>Reading the history</LoadingLine>
+              ) : (
+                <EmptyLine>{find === null ? "No commits yet." : "No commits match."}</EmptyLine>
+              )
             ) : (
-              <EmptyLine>{find === null ? "No commits yet." : "No commits match."}</EmptyLine>
-            )
-          ) : (
-            <CommitRows
-              commits={history.commits}
-              layout={layout?.rows ?? null}
-              laneWidth={layout?.width ?? 0}
-              head={status.head}
-              branches={branches}
-              selected={selected}
-              onSelect={setSelected}
-              onJump={selectCommit}
-              onNearEnd={loadMore}
-              scrollToRef={scrollTo}
-            />
-          )}
-        </Box>
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize commit details"
-          aria-valuenow={pane.width}
-          tabIndex={0}
-          onPointerDown={pane.onPointerDown}
-          onKeyDown={pane.onKeyDown}
-          className="group w-4 shrink-0 flex justify-center cursor-col-resize touch-none focus:outline-none"
-        >
-          <span className="w-px h-full bg-transparent group-hover:bg-brand/50 group-focus-visible:bg-brand/70 transition-colors" />
-        </div>
-        <div className="min-h-0 flex shrink-0" style={{ width: pane.width, maxWidth: `${DETAIL_MAX_SHARE * 100}%` }}>
-          <Box className="min-h-0 flex-1 overflow-y-auto custom-scrollbar">
-            {selected === null ? (
-              <EmptyLine>Choose a commit to see its details.</EmptyLine>
-            ) : (
-              <CommitDetailPane projectKey={projectKey} hash={selected} commits={history.commits} status={status} onSelect={selectCommit} />
+              <CommitRows
+                commits={history.commits}
+                layout={layout?.rows ?? null}
+                laneWidth={layout?.width ?? 0}
+                head={status.head}
+                branches={branches}
+                selected={selected}
+                onSelect={setSelected}
+                onJump={selectCommit}
+                onNearEnd={loadMore}
+                scrollToRef={scrollTo}
+              />
             )}
           </Box>
+          <PaneDivider label="Resize commit details" pane={detailPane} />
+          <div className="min-h-0 flex shrink-0" style={{ width: detailPane.width, maxWidth: `${DETAIL_PANE.maxShare * 100}%` }}>
+            <Box className="min-h-0 flex-1 overflow-y-auto custom-scrollbar">
+              {selected === null ? (
+                <EmptyLine>Choose a commit to see its details.</EmptyLine>
+              ) : (
+                <CommitDetailPane projectKey={projectKey} hash={selected} commits={history.commits} status={status} onSelect={selectCommit} />
+              )}
+            </Box>
+          </div>
         </div>
       </div>
     </div>
   );
 }
 
-/**
- * Keeps a detail pane width between the minimum and the largest share of
- * the area. A narrow area wins over the minimum, so the list keeps some room.
- */
-export function clampDetailWidth(width: number, areaWidth: number): number {
-  const max = Math.max(DETAIL_MIN, Math.floor(areaWidth * DETAIL_MAX_SHARE));
-  return Math.round(Math.min(max, Math.max(DETAIL_MIN, width)));
-}
-
-/** The saved detail pane width, or the default when none is saved or it is not a number. */
-function savedDetailWidth(): number {
-  let raw: string | null = null;
-  try {
-    raw = localStorage.getItem(DETAIL_WIDTH_KEY);
-  } catch {
-    // Storage can be unavailable; the default width applies.
-  }
-  const width = raw === null ? NaN : Number(raw);
-  return Number.isFinite(width) ? width : DETAIL_DEFAULT;
-}
-
-/**
- * The detail pane's width and its divider's handlers. Dragging or the arrow
- * keys change it, and the width is saved on this machine when it changes.
- */
-function useDetailWidth() {
-  const areaRef = useRef<HTMLDivElement | null>(null);
-  const [width, setWidth] = useState(savedDetailWidth);
-  const areaWidth = () => areaRef.current?.clientWidth ?? Infinity;
-  const apply = (next: number) => setWidth(clampDetailWidth(next, areaWidth()));
-
-  useEffect(() => {
+/** Whether the branch panel shows, saved on this machine. It shows until the user hides it. */
+function useBranchesShown(): [boolean, () => void] {
+  const [shown, setShown] = useState(() => {
     try {
-      localStorage.setItem(DETAIL_WIDTH_KEY, String(width));
+      return localStorage.getItem(BRANCHES_SHOWN_KEY) !== "false";
     } catch {
-      // Storage can be unavailable; the width still applies for this visit.
+      // Storage can be unavailable; the panel shows.
+      return true;
     }
-  }, [width]);
-
-  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    const handle = e.currentTarget;
-    handle.setPointerCapture(e.pointerId);
-    const startX = e.clientX;
-    const startWidth = width;
-    const move = (ev: PointerEvent) => apply(startWidth + startX - ev.clientX);
-    const end = () => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", end);
-      handle.removeEventListener("pointercancel", end);
-      document.body.style.cursor = "";
-    };
-    document.body.style.cursor = "col-resize";
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", end);
-    handle.addEventListener("pointercancel", end);
+  });
+  const toggle = () => {
+    setShown(!shown);
+    try {
+      localStorage.setItem(BRANCHES_SHOWN_KEY, String(!shown));
+    } catch {
+      // Storage can be unavailable; the choice still applies for this visit.
+    }
   };
-
-  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "ArrowLeft") apply(width + DETAIL_KEY_STEP);
-    else if (e.key === "ArrowRight") apply(width - DETAIL_KEY_STEP);
-    else return;
-    e.preventDefault();
-  };
-
-  return { areaRef, width, onPointerDown, onKeyDown };
+  return [shown, toggle];
 }
 
 /** The line above the list: how many commits show, and why no more load. */

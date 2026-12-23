@@ -19,6 +19,7 @@ import {
   type TagInfo,
 } from "./gitTypes";
 import { useGitWrite } from "./useGitWrite";
+import { switchBlock, useSwitchBranch, type SwitchChoice } from "./useSwitchBranch";
 import { ActionButton, ConfirmPanel, NameForm, OptionBox, RowMenu, SubmitButton, useCopy } from "./writeParts";
 import { hasChanges, LOCAL_PUSH_REASON, localNameFor, pushBlockText } from "./writeLogic";
 import { byRemote, groupByPrefix, isoAgo, shortHash, trackText, withoutRemote, type BranchListEntry, type ListedBranch } from "./logic";
@@ -113,13 +114,13 @@ type BranchPanel = { kind: "rename" } | { kind: "delete" } | { kind: "switch" } 
 
 function BranchLists({ projectKey, branches, status, links, remotes }: { projectKey: string; branches: Branches; status: GitStatus; links: GitLinks; remotes: RemoteChoice[] }) {
   const write = useGitWrite();
+  const switchBranch = useSwitchBranch();
   const now = Date.now();
   const [creating, setCreating] = useState(false);
   const localNames = new Set(branches.local.map((b) => b.name));
   const [asking, setAsking] = useState<RemoteBranch | null>(null);
   const checkout = async (branch: RemoteBranch, changes: SwitchChoice) => {
-    const result = await write.run(`Checking out ${branch.name}`, "git_checkout_remote", { remoteRef: branch.fullRef, local: localNameFor(branch), changes }, parseNothing);
-    if (result.ok) setAsking(null);
+    if (await switchBranch({ kind: "remote", branch }, changes)) setAsking(null);
   };
   const askCheckout = (branch: RemoteBranch) => (write.dirty ? setAsking(branch) : void checkout(branch, "bring"));
   const groups = useOpenGroups("automatic.git.openBranchGroups", projectKey);
@@ -164,7 +165,7 @@ function BranchLists({ projectKey, branches, status, links, remotes }: { project
               groups={groups}
               row={({ branch, label }, nested) => {
                 const local = localNameFor(branch);
-                const exists = localNames.has(local);
+                const block = switchBlock({ kind: "remote", branch }, localNames);
                 return (
                   <li key={branch.fullRef} title={nested ? branch.name : undefined} className="border-b border-border-strong/40 last:border-b-0">
                     <div className={`flex items-center gap-2 py-2 pr-3 text-[12px] ${nested ? "pl-8" : "pl-3"}`}>
@@ -174,9 +175,9 @@ function BranchLists({ projectKey, branches, status, links, remotes }: { project
                       {!local.endsWith("HEAD") && (
                         <ActionButton
                           onClick={() => askCheckout(branch)}
-                          disabled={exists}
+                          disabled={block !== null}
                           label={`Check out ${branch.name}`}
-                          title={exists ? `A local branch named ${local} exists. Switch to it instead.` : `Makes a local branch ${local} that tracks it`}
+                          title={block ?? `Makes a local branch ${local} that tracks it`}
                         >
                           Check out
                         </ActionButton>
@@ -218,14 +219,14 @@ function LocalBranchRow({
   remotes: RemoteChoice[];
 }) {
   const write = useGitWrite();
+  const switchBranch = useSwitchBranch();
   const flow = usePushFlow();
   const { copied, copy } = useCopy();
   const [panel, setPanel] = useState<BranchPanel>(null);
   const elsewhere = branch.worktree !== null;
   const done = (ok: boolean) => ok && setPanel(null);
 
-  const switchTo = async (changes: "bring" | "stash") =>
-    done((await write.run(`Switching to ${branch.name}`, "git_switch_branch", { name: branch.name, changes }, parseNothing)).ok);
+  const switchTo = async (changes: SwitchChoice) => done(await switchBranch({ kind: "local", branch }, changes));
   const askSwitch = () => (hasChanges(status) ? setPanel({ kind: "switch" }) : void switchTo("bring"));
   const remove = async (force: boolean) => {
     const result = await write.run(`Deleting ${branch.name}`, "git_delete_branch", { name: branch.name, force }, parseDeleteOutcome);
@@ -305,8 +306,6 @@ function LocalBranchRow({
     </li>
   );
 }
-
-export type SwitchChoice = "bring" | "stash";
 
 /** The question before a switch with uncommitted changes: bring them, stash them, or cancel. */
 export function SwitchQuestion({ target, onChoose, onCancel }: { target: string; onChoose: (changes: SwitchChoice) => void; onCancel: () => void }) {

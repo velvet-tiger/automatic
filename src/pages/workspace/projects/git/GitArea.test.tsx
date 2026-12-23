@@ -165,59 +165,85 @@ describe("GitArea", () => {
     localStorage.clear();
   });
 
-  it("puts the History filter's branches in folders, kept apart from the Branches list", async () => {
+  it("puts the History panel's branches in folders, kept apart from the Branches list", async () => {
     localStorage.clear();
     const reply = branchesReply();
     const [main, session] = reply.local as Record<string, unknown>[];
     const agent = (name: string) => ({ ...session, name, fullRef: `refs/heads/${name}`, worktree: null, sessionWorktree: false });
     routes({ git_branches: { ...reply, local: [main, agent("claude/one"), agent("claude/two"), session] } });
-    const { unmount } = render(<GitArea projectKey="key-a" />);
+    render(<GitArea projectKey="key-a" />);
     fireEvent.click(await screen.findByRole("tab", { name: "History" }));
     await screen.findByRole("list", { name: "Commits" });
 
-    const picker = screen.getByRole("button", { name: "Branches shown" });
-    fireEvent.click(picker);
     const tree = screen.getByRole("tree", { name: "Branches shown" });
     const folder = within(tree).getByRole("treeitem", { name: "claude/, 2 branches" });
     expect(folder).toHaveAttribute("aria-expanded", "false");
     expect(within(tree).queryByRole("treeitem", { name: "one" })).toBeNull();
+    expect(within(tree).getByRole("treeitem", { name: /^main/ })).toHaveTextContent("current");
+
+    // Only the shown row is a Tab stop until another takes focus.
+    const all = within(tree).getByRole("treeitem", { name: "All branches" });
+    expect(all).toHaveAttribute("tabindex", "0");
+    expect(folder).toHaveAttribute("tabindex", "-1");
+    fireEvent.keyDown(all, { key: "ArrowDown" });
+    expect(within(tree).getByRole("treeitem", { name: "Current branch" })).toHaveFocus();
+    expect(all).toHaveAttribute("tabindex", "-1");
 
     // Arrow Right opens a folder; a branch inside it is a choice.
     fireEvent.keyDown(folder, { key: "ArrowRight" });
     expect(folder).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(within(tree).getByRole("treeitem", { name: "two" }));
+    const two = within(tree).getByRole("treeitem", { name: "two" });
+    fireEvent.click(two);
     await waitFor(() => expect(lastCall("git_log")).toMatchObject({ scope: "branch", branch: "refs/heads/claude/two" }));
-    expect(picker).toHaveTextContent("claude/two and main");
+    expect(two).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("claude/two and main")).toBeInTheDocument();
 
-    // The Branches list keeps its own folders closed.
+    // Arrow Left on a branch moves to its folder, then closes it.
+    fireEvent.keyDown(two, { key: "ArrowLeft" });
+    expect(folder).toHaveFocus();
+
+    // The Branches list keeps its own folders closed; the panel's stay open.
     fireEvent.click(screen.getByRole("tab", { name: "Branches" }));
     const local = await screen.findByRole("list", { name: "Local branches" });
     expect(within(local).getByRole("button", { name: /^claude\// })).toHaveAttribute("aria-expanded", "false");
-
-    // Reopening the list opens the folder that holds the current choice.
-    unmount();
+    fireEvent.click(screen.getByRole("tab", { name: "History" }));
+    const again = await screen.findByRole("treeitem", { name: "claude/, 2 branches" });
+    expect(again).toHaveAttribute("aria-expanded", "true");
+    fireEvent.keyDown(again, { key: "ArrowLeft" });
+    expect(again).toHaveAttribute("aria-expanded", "false");
     localStorage.clear();
+  });
+
+  it("hides the History panel, remembers that, and resizes it", async () => {
+    localStorage.clear();
+    const { unmount } = render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    await screen.findByRole("tree", { name: "Branches shown" });
+    const divider = screen.getByRole("separator", { name: "Resize branches" });
+    vi.spyOn(divider.parentElement!, "clientWidth", "get").mockReturnValue(1000);
+    fireEvent.keyDown(divider, { key: "ArrowRight" });
+    expect(divider).toHaveAttribute("aria-valuenow", "246");
+    fireEvent.keyDown(divider, { key: "ArrowLeft" });
+    expect(divider).toHaveAttribute("aria-valuenow", "230");
+
+    fireEvent.click(screen.getByRole("button", { name: "Branch list" }));
+    expect(screen.queryByRole("tree", { name: "Branches shown" })).toBeNull();
+    unmount();
     render(<GitArea projectKey="key-a" />);
     fireEvent.click(await screen.findByRole("tab", { name: "History" }));
     await screen.findByRole("list", { name: "Commits" });
-    fireEvent.click(screen.getByRole("button", { name: "Branches shown" }));
-    const closed = screen.getByRole("treeitem", { name: "claude/, 2 branches" });
-    expect(closed).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(closed);
-    const one = screen.getByRole("treeitem", { name: "one" });
-    fireEvent.click(one);
-    await waitFor(() => expect(lastCall("git_log")).toMatchObject({ branch: "refs/heads/claude/one" }));
-    fireEvent.click(screen.getByRole("button", { name: "Branches shown" }));
-    fireEvent.click(screen.getByRole("treeitem", { name: "claude/, 2 branches" }));
-    fireEvent.click(screen.getByRole("button", { name: "Branches shown" }));
-    fireEvent.click(screen.getByRole("button", { name: "Branches shown" }));
-    expect(screen.getByRole("treeitem", { name: "claude/, 2 branches" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("treeitem", { name: "one" })).toHaveAttribute("aria-selected", "true");
-
-    // Arrow Left on a branch moves to its folder.
-    fireEvent.keyDown(screen.getByRole("treeitem", { name: "one" }), { key: "ArrowLeft" });
-    expect(screen.getByRole("treeitem", { name: "claude/, 2 branches" })).toHaveFocus();
+    expect(screen.queryByRole("tree", { name: "Branches shown" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Branch list" }));
+    expect(screen.getByRole("tree", { name: "Branches shown" })).toBeInTheDocument();
     localStorage.clear();
+  });
+
+  it("says when the History panel's branches cannot be read", async () => {
+    routes({ git_branches: () => Promise.reject(new Error("boom")) });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    expect(await screen.findByText("Could not read the branches: boom")).toBeInTheDocument();
+    expect(await screen.findByRole("list", { name: "Commits" })).toBeInTheDocument();
   });
 
   it("shows remotes, stashes and tags", async () => {
@@ -246,11 +272,11 @@ describe("GitArea", () => {
     fireEvent.click(screen.getByRole("button", { name: "List" }));
     expect(screen.getByRole("list", { name: "Commits" }).querySelectorAll("svg")).toHaveLength(0);
 
-    // The branch filter is Automatic's own list.
-    fireEvent.click(screen.getByRole("button", { name: "Branches shown" }));
+    // Choosing a branch shows its history and switches nothing.
     fireEvent.click(screen.getByRole("treeitem", { name: "session/1" }));
     await waitFor(() => expect(lastCall("git_log")).toMatchObject({ scope: "branch", branch: "refs/heads/session/1" }));
-    expect(screen.getByRole("button", { name: "Branches shown" })).toHaveTextContent("session/1 and main");
+    expect(screen.getByText("session/1 and main")).toBeInTheDocument();
+    expect(calls("git_switch_branch")).toHaveLength(0);
 
     vi.useFakeTimers();
     try {
