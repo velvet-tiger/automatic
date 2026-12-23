@@ -8,6 +8,7 @@ const row = (sessionId: string, over: Record<string, unknown> = {}) => ({
   into: "main",
   waiting: null,
   merging: false,
+  archiveAfter: false,
   ...over,
 });
 
@@ -32,6 +33,7 @@ describe("parseMergeQueue", () => {
     ["no branch", [row("a", { branch: null })]],
     ["a waiting reason that is not text", [row("a", { waiting: 3 })]],
     ["no merging mark", [row("a", { merging: undefined })]],
+    ["no archive mark", [row("a", { archiveAfter: undefined })]],
   ])("rejects %s", (_what, reply) => {
     expect(() => parseMergeQueue(reply)).toThrow(/merge queue/i);
   });
@@ -40,7 +42,7 @@ describe("parseMergeQueue", () => {
 describe("a session's place", () => {
   it("counts from 1, and is null for a session that is not queued", () => {
     const queue = parseMergeQueue([row("a", { merging: true }), row("b", { waiting: "Busy." })]);
-    expect(placeInQueue(queue, "b")).toEqual({ position: 2, waiting: "Busy.", merging: false });
+    expect(placeInQueue(queue, "b")).toEqual({ position: 2, waiting: "Busy.", merging: false, archiveAfter: false });
     expect(placeInQueue(queue, "c")).toBeNull();
   });
 
@@ -48,8 +50,11 @@ describe("a session's place", () => {
     expect([1, 2, 3, 4, 11, 12, 13, 21, 22, 111].map(ordinal)).toEqual([
       "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "111th",
     ]);
-    expect(placeText({ position: 2, waiting: null, merging: false })).toBe("In merge queue · 2nd");
-    expect(placeText({ position: 1, waiting: null, merging: true })).toBe("Merging now");
+    expect(placeText({ position: 2, waiting: null, merging: false, archiveAfter: false })).toBe("In merge queue · 2nd");
+    expect(placeText({ position: 1, waiting: null, merging: true, archiveAfter: false })).toBe("Merging now");
+    expect(placeText({ position: 2, waiting: null, merging: false, archiveAfter: true })).toBe(
+      "In merge queue · 2nd · Archives after merge",
+    );
   });
 });
 

@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::events::{is_format_or_separator, SessionEvent};
+use super::events::{is_format_or_separator, GitStopReason, SessionEvent, SessionGitAction};
 use super::queued_merge::{conflict_event, MergeWait, QueueStep, QueuedBranch, WaitScope};
 use crate::orchestrators::untrusted::fence_as;
 
@@ -41,6 +41,10 @@ pub struct QueueItem {
     /// place in the queue holds it up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
+    /// Archive the session once all of its branch is merged. A queue saved
+    /// before this existed has none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archive_after: bool,
 }
 
 impl QueueItem {
@@ -202,12 +206,13 @@ impl SessionMergeQueue {
     }
 
     /// Add `item` at the end of `project`'s queue. A session that is in it
-    /// already keeps its place: the same work changes nothing, and new work
-    /// replaces the old. Returns whether the queue changed.
+    /// already keeps its place: the same work, with the same choice to
+    /// archive, changes nothing, and anything else replaces the old. Returns
+    /// whether the queue changed.
     pub fn add(&self, project: &str, item: QueueItem) -> Result<bool, String> {
         let _guard = self.lock();
         self.change(project, |items| match items.iter_mut().find(|i| i.session_id == item.session_id) {
-            Some(queued) if queued.same_work(&item) => {}
+            Some(queued) if queued.same_work(&item) && queued.archive_after == item.archive_after => {}
             Some(queued) => *queued = item,
             None => items.push(item),
         })
@@ -373,6 +378,11 @@ pub trait QueueWork: Send + Sync + 'static {
     /// `conflict`. One that cannot be sent is not tried again.
     fn send_back(&self, conflict: &UnsentConflict) -> impl Future<Output = ()> + Send;
 
+    /// Archive session `session_id`, whose branch is merged, unless the
+    /// user went on with it or set it aside meanwhile. A failure goes in its
+    /// chat: the merge stands either way.
+    fn archive(&self, session_id: &str) -> impl Future<Output = ()> + Send;
+
     /// Tell the windows the project's queue changed.
     fn changed(&self);
 }
@@ -484,11 +494,25 @@ fn claim_for<W: QueueWork>(
     }
 }
 
+/// Whether `step` left nothing of the session's branch to merge. Not so when
+/// only the queued commit is merged and the branch has newer ones, which the
+/// record of an earlier merge says by naming no commit. Pure.
+fn all_merged(step: &QueueStep) -> bool {
+    matches!(
+        step,
+        QueueStep::Settled(
+            SessionEvent::GitActed { action: SessionGitAction::Merge, commit: Some(_), .. }
+                | SessionEvent::GitStopped { action: SessionGitAction::Merge, reason: GitStopReason::NothingToDo, .. }
+        )
+    )
+}
+
 /// Record what became of `item` in its chat, then take it out of the queue.
 /// In that order, so a crash between the two repeats a line in the chat
 /// instead of losing it. An item removed or queued again before its merge
 /// started is left alone. A conflict goes to the agent last, and the save
-/// that takes the item out notes that it still has to.
+/// that takes the item out notes that it still has to. A session queued to
+/// be archived is archived last, unless it was queued again meanwhile.
 async fn finish_step<W: QueueWork>(
     queue: &SessionMergeQueue,
     project: &str,
@@ -496,6 +520,7 @@ async fn finish_step<W: QueueWork>(
     item: &QueueItem,
     step: QueueStep,
 ) -> Result<(), String> {
+    let archive = item.archive_after && all_merged(&step);
     let (events, conflicts) = match step {
         QueueStep::Settled(event) => (vec![event], Vec::new()),
         QueueStep::Conflicts(files) => (vec![conflict_event(&item.work, files.len(), true)], files),
@@ -511,6 +536,9 @@ async fn finish_step<W: QueueWork>(
     let settled = queue.settle(project, item, conflicts);
     work.changed();
     settled?;
+    if archive && !queue.holds(project, &item.session_id)? {
+        work.archive(&item.session_id).await;
+    }
     send_conflicts(queue, project, work).await
 }
 

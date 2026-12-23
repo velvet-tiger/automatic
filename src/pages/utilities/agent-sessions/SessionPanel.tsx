@@ -548,7 +548,7 @@ export default function SessionPanel({
         onArchive();
         return;
       case "mergeQueue":
-        if (!mergeQueue.busy) mergeQueue.add();
+        if (!mergeQueue.busy) mergeQueue.add(action.archiveAfter);
         return;
       case "commitBox":
       case "mergePreview":

@@ -877,7 +877,7 @@ export type SessionEvent =
   | { type: "worktreeCleanedUp"; branchName: string; worktree: WorktreeRemoval; branch: BranchRemoval; problem?: string; keptFiles?: string[]; keptFileCount?: number; otherBranch?: string };
 
 /** What archived or unarchived a session. Mirrors `ArchiveSource` in `agent_sessions/events.rs`. */
-export type ArchiveSource = "chat" | "sessionList" | "finished" | "orchestrator" | "resume";
+export type ArchiveSource = "chat" | "sessionList" | "finished" | "orchestrator" | "mergeQueue" | "resume";
 
 /** Where in the window the user archives or unarchives a session. Mirrors `ArchiveFrom`. */
 export type ArchiveFrom = "chat" | "sessionList";
@@ -4099,6 +4099,8 @@ export function archiveChangedText(archived: boolean, by: ArchiveSource): string
       return "Archived by Automatic, because its work was finished.";
     case "orchestrator":
       return "Archived by an orchestrator.";
+    case "mergeQueue":
+      return "Archived by the merge queue, after its branch merged.";
     case "resume":
       return "Archived.";
   }

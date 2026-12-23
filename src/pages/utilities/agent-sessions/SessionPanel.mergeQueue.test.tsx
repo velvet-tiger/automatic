@@ -58,6 +58,7 @@ const row = (sessionId: string, over: Record<string, unknown> = {}) => ({
   into: "main",
   waiting: null,
   merging: false,
+  archiveAfter: false,
   ...over,
 });
 const ahead = row("other");
@@ -168,11 +169,27 @@ describe("Add to merge queue", () => {
     });
     fireEvent.click(await screen.findByRole("button", { name: "Add to merge queue" }));
     expect(await screen.findByText("In merge queue · 2nd")).toBeInTheDocument();
-    expect(calls("session_merge_queue_add")).toEqual([{ project: PROJECT_KEY, session: SESSION_ID }]);
+    expect(calls("session_merge_queue_add")).toEqual([{ project: PROJECT_KEY, session: SESSION_ID, archiveAfter: false }]);
     expect(addButton()).toBeNull();
     expect(mergeButton()).toBeNull();
     expect(screen.getByRole("button", { name: "Explain changes" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Archive chat" })).toBeInTheDocument();
+  });
+
+  it("adds the session to be archived after its merge, from the button's menu", async () => {
+    let queue = [ahead];
+    await renderPanel(2, {
+      session_merge_queue_list: () => queue,
+      session_merge_queue_add: () => {
+        queue = [ahead, row(SESSION_ID, { archiveAfter: true })];
+        return null;
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Other ways to add to merge queue" }));
+    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Add to merge queue", "Add to queue and archive"]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add to queue and archive" }));
+    expect(await screen.findByText("In merge queue · 2nd · Archives after merge")).toBeInTheDocument();
+    expect(calls("session_merge_queue_add")).toEqual([{ project: PROJECT_KEY, session: SESSION_ID, archiveAfter: true }]);
   });
 
   it("shows why it could not be added", async () => {

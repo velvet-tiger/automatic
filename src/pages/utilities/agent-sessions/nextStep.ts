@@ -72,11 +72,21 @@ export interface NextStepGit {
   choices?: NextStepChoice[];
 }
 
+/** A button that adds the session to the project's merge queue. See `mergeQueue.ts`. */
+export interface NextStepQueue {
+  id: string;
+  label: string;
+  kind: "mergeQueue";
+  /** Archive the chat once its branch is merged. */
+  archiveAfter: boolean;
+  /** Other ways to do the same step, in a menu beside the button. */
+  choices?: NextStepQueue[];
+}
+
 export type NextStepAction =
   | NextStepSend
   | NextStepGit
-  /** Adds the session to the project's merge queue. See `mergeQueue.ts`. */
-  | { id: string; label: string; kind: "mergeQueue" }
+  | NextStepQueue
   /** Archives the chat. */
   | { id: string; label: string; kind: "archive" };
 

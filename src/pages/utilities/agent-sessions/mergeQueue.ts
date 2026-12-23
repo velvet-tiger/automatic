@@ -5,7 +5,7 @@
  *
  * An orchestrator's "mergeQueue" work stage is a separate feature.
  */
-import type { NextStepAction, NextStepActions, NextStepState } from "./nextStep";
+import type { NextStepActions, NextStepQueue, NextStepState } from "./nextStep";
 
 /** The event the backend sends when a project's queue changed. */
 export const MERGE_QUEUE_EVENT = "session-merge-queue-changed";
@@ -19,6 +19,8 @@ export interface QueuedSession {
   waiting: string | null;
   /** Its merge runs now. */
   merging: boolean;
+  /** Its chat is archived once it is merged. */
+  archiveAfter: boolean;
 }
 
 /** Where one session is in its project's queue. */
@@ -27,11 +29,12 @@ export interface QueuePlace {
   position: number;
   waiting: string | null;
   merging: boolean;
+  archiveAfter: boolean;
 }
 
 function parseQueuedSession(value: unknown): QueuedSession {
   if (typeof value !== "object" || value === null) throw new Error("A session in the merge queue is not an object.");
-  const { sessionId, branch, into, waiting, merging } = value as Record<string, unknown>;
+  const { sessionId, branch, into, waiting, merging, archiveAfter } = value as Record<string, unknown>;
   if (typeof sessionId !== "string" || typeof branch !== "string" || typeof into !== "string") {
     throw new Error("A session in the merge queue has no id or no branches.");
   }
@@ -39,7 +42,8 @@ function parseQueuedSession(value: unknown): QueuedSession {
     throw new Error("A waiting reason in the merge queue is not text.");
   }
   if (typeof merging !== "boolean") throw new Error("A session in the merge queue does not say whether it is merging.");
-  return { sessionId, branch, into, waiting: waiting ?? null, merging };
+  if (typeof archiveAfter !== "boolean") throw new Error("A session in the merge queue does not say whether it is archived after.");
+  return { sessionId, branch, into, waiting: waiting ?? null, merging, archiveAfter };
 }
 
 /** `session_merge_queue_list`'s reply, checked. Throws with what was wrong. */
@@ -52,7 +56,7 @@ export function parseMergeQueue(value: unknown): QueuedSession[] {
 export function placeInQueue(queue: readonly QueuedSession[], sessionId: string): QueuePlace | null {
   const index = queue.findIndex((q) => q.sessionId === sessionId);
   if (index < 0) return null;
-  return { position: index + 1, waiting: queue[index].waiting, merging: queue[index].merging };
+  return { position: index + 1, waiting: queue[index].waiting, merging: queue[index].merging, archiveAfter: queue[index].archiveAfter };
 }
 
 /** `n` as an ordinal, such as "2nd". */
@@ -64,7 +68,8 @@ export function ordinal(n: number): string {
 
 /** The bar's line for a queued session, such as "In merge queue · 2nd". */
 export function placeText(place: QueuePlace): string {
-  return place.merging ? "Merging now" : `In merge queue · ${ordinal(place.position)}`;
+  const text = place.merging ? "Merging now" : `In merge queue · ${ordinal(place.position)}`;
+  return place.archiveAfter ? `${text} · Archives after merge` : text;
 }
 
 /**
@@ -76,7 +81,12 @@ export function offersMergeQueue(state: NextStepState, directGit: boolean, openS
   return state === "unmerged" && directGit && openSessions > 1;
 }
 
-const ADD_TO_QUEUE: NextStepAction = { id: "mergeQueue", label: "Add to merge queue", kind: "mergeQueue" };
+const ADD_ONLY: NextStepQueue = { id: "mergeQueue", label: "Add to merge queue", kind: "mergeQueue", archiveAfter: false };
+
+const ADD_TO_QUEUE: NextStepQueue = {
+  ...ADD_ONLY,
+  choices: [ADD_ONLY, { id: "mergeQueueArchive", label: "Add to queue and archive", kind: "mergeQueue", archiveAfter: true }],
+};
 
 /** `actions` with "Add to merge queue" after the merge button. */
 export function withMergeQueue(actions: NextStepActions): NextStepActions {

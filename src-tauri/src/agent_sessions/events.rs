@@ -626,6 +626,9 @@ pub enum ArchiveSource {
     Finished,
     /// An orchestrator.
     Orchestrator,
+    /// The merge queue, after it merged the session's branch, because the
+    /// user queued the session to be archived then.
+    MergeQueue,
     /// The user resumed the archived session, which unarchives it.
     Resume,
 }
@@ -1311,6 +1314,10 @@ mod tests {
             (
                 SessionEvent::ArchiveChanged { archived: true, by: ArchiveSource::SessionList },
                 json!({ "type": "archiveChanged", "archived": true, "by": "sessionList" }),
+            ),
+            (
+                SessionEvent::ArchiveChanged { archived: true, by: ArchiveSource::MergeQueue },
+                json!({ "type": "archiveChanged", "archived": true, "by": "mergeQueue" }),
             ),
             (
                 SessionEvent::CompleteMarked { complete: None },

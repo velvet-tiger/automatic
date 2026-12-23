@@ -13,7 +13,8 @@ export interface SessionMergeQueue {
   error: string | null;
   /** An add or a remove is running. */
   busy: boolean;
-  add: () => void;
+  /** Adds the session. With `archiveAfter`, its chat is archived once its branch is merged. */
+  add: (archiveAfter: boolean) => void;
   remove: () => void;
 }
 
@@ -82,21 +83,28 @@ export function useMergeQueue(project: string, sessionId: string, enabled: boole
   useEffect(() => setActionError(null), [placeKey]);
 
   const change = useCallback(
-    async (command: "session_merge_queue_add" | "session_merge_queue_remove") => {
+    async (request: () => Promise<unknown>) => {
       setBusy(true);
       setActionError(null);
       try {
-        await invoke(command, { project, session: sessionId });
+        await request();
       } catch (e: unknown) {
         setActionError(String(e));
       }
       await read();
       setBusy(false);
     },
-    [project, sessionId, read],
+    [read],
   );
-  const add = useCallback(() => void change("session_merge_queue_add"), [change]);
-  const remove = useCallback(() => void change("session_merge_queue_remove"), [change]);
+  const add = useCallback(
+    (archiveAfter: boolean) =>
+      void change(() => invoke("session_merge_queue_add", { project, session: sessionId, archiveAfter })),
+    [change, project, sessionId],
+  );
+  const remove = useCallback(
+    () => void change(() => invoke("session_merge_queue_remove", { project, session: sessionId })),
+    [change, project, sessionId],
+  );
 
   return { place, known: queue !== null, error: actionError ?? readError, busy, add, remove };
 }

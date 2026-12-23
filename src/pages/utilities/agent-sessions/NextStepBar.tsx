@@ -11,6 +11,7 @@ import {
   type NextStepAction,
   type NextStepActions,
   type NextStepGit,
+  type NextStepQueue,
   type NextStepSend,
   type NextStepSummary,
   type NextStepTone,
@@ -65,7 +66,9 @@ function describe(action: NextStepAction): string {
     case "mergePreview":
       return "Shows the commits that come in and any conflicts, then merges.";
     case "mergeQueue":
-      return "Merges this branch in the background, after the sessions queued before it. A conflict comes back to this chat.";
+      return action.archiveAfter
+        ? "Merges this branch in the background, then archives this chat. After a conflict or a failed merge the chat stays open."
+        : "Merges this branch in the background, after the sessions queued before it. A conflict comes back to this chat.";
     case "archive":
       return "Archives this chat. Removes its worktree if it has no changes and the setting is on. You can unarchive it from the session list.";
   }
@@ -83,7 +86,7 @@ const ACTION_BUTTON_CLASS = `${ACTION_BUTTON_BASE} px-2 rounded-md`;
  * and the arrow beside it opens a menu of all the choices. Escape or a
  * press outside closes the menu.
  */
-function SplitActionButton({ action, onRun }: { action: NextStepSend | NextStepGit; onRun: (action: NextStepAction) => void }) {
+function SplitActionButton({ action, onRun }: { action: NextStepSend | NextStepGit | NextStepQueue; onRun: (action: NextStepAction) => void }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);

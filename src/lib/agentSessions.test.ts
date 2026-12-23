@@ -424,6 +424,7 @@ describe("applyEvent", () => {
     expect(archiveChangedText(true, "chat")).toBe("Archived from this chat.");
     expect(archiveChangedText(true, "finished")).toBe("Archived by Automatic, because its work was finished.");
     expect(archiveChangedText(true, "orchestrator")).toBe("Archived by an orchestrator.");
+    expect(archiveChangedText(true, "mergeQueue")).toBe("Archived by the merge queue, after its branch merged.");
     expect(archiveChangedText(false, "sessionList")).toBe("Unarchived from the session list.");
   });
 

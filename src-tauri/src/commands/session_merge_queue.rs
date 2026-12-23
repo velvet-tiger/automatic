@@ -10,10 +10,10 @@ use std::sync::{Arc, OnceLock};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use super::agent_sessions::{blocking, record_in_session, send_automatic_text};
+use super::agent_sessions::{announce_sessions_changed, archive_and_clean, blocking, record_in_session, send_automatic_text};
 use super::git::{project_checkout, run_write_unless_busy, with_undo};
 use crate::agent_sessions::activity::SessionActivity;
-use crate::agent_sessions::events::{PromptOrigin, SessionEvent, SessionGitAction, SubagentStatus};
+use crate::agent_sessions::events::{ArchiveSource, PromptOrigin, SessionEvent, SessionGitAction, SubagentStatus};
 use crate::agent_sessions::queued_merge::{branch_to_queue, check_queued, merge_checked, Checked, MergeWait, QueueStep, QueuedBranch};
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session_git::failed_event;
@@ -130,6 +130,8 @@ pub struct QueuedSession {
     waiting: Option<String>,
     /// Its merge runs now.
     merging: bool,
+    /// It is archived once it is merged.
+    archive_after: bool,
 }
 
 /// `queue` as the windows show it. A pass that failed holds up every
@@ -144,6 +146,7 @@ fn shown(queue: QueueSnapshot) -> Vec<QueuedSession> {
             branch: item.work.branch,
             into: item.work.into,
             waiting: problem.clone().or(item.waiting),
+            archive_after: item.archive_after,
         })
         .collect()
 }
@@ -186,18 +189,21 @@ fn read_work(project: &str, session: &str) -> Result<(String, QueuedBranch), Str
 
 /// Add `session` to `project`'s merge queue, at the commit its branch is at
 /// now, and start merging if nothing is ahead of it. A session already
-/// there keeps its place and takes its branch's new commits.
+/// there keeps its place and takes its branch's new commits. With
+/// `archive_after`, the session is archived once its branch is merged.
 #[tauri::command]
 pub async fn session_merge_queue_add(
     app: AppHandle,
     queues: State<'_, SessionMergeQueues>,
     project: String,
     session: String,
+    archive_after: bool,
 ) -> Result<(), String> {
     let queue = queues.queue()?;
     let (ident, changed) = blocking(move || {
         let (ident, work) = read_work(&project, &session)?;
-        let item = QueueItem { session_id: session, work, added_at: chrono::Utc::now().to_rfc3339(), waiting: None };
+        let added_at = chrono::Utc::now().to_rfc3339();
+        let item = QueueItem { session_id: session, work, added_at, waiting: None, archive_after };
         let changed = queue.add(&ident, item)?;
         Ok((ident, changed))
     })
@@ -260,6 +266,13 @@ fn standing_of(record: Option<&SessionRecord>, activity: Option<SessionActivity>
     }
 }
 
+/// Whether the session of `record` may be archived now that its branch is
+/// merged. Not one the user paused, put on hold or gave other work since. A
+/// stopped session may. `activity` is as for [`standing_of`]. Pure.
+fn may_archive(record: &SessionRecord, activity: Option<SessionActivity>) -> bool {
+    !record.archived && !record.paused && !record.on_hold && activity.is_none_or(|a| a == SessionActivity::Waiting)
+}
+
 /// Whether the agent of the session of `record` is told about a conflict.
 /// Never one that is stopped, paused or on hold: a message would set it
 /// going again. Nor one that began other work since its merge was tried.
@@ -299,6 +312,19 @@ fn after_failed_send(record: Option<&SessionRecord>, error: String) -> Result<()
 async fn find_saved_record(id: &str) -> Result<Option<SessionRecord>, String> {
     let id = id.to_string();
     blocking(move || TranscriptStore::default_location()?.find_record(&id)).await
+}
+
+/// Archive the merged session `id` as archiving by hand does, worktree
+/// included, when [`may_archive`] allows it now.
+async fn archive_merged(app: &AppHandle, id: &str) -> Result<(), String> {
+    let Some(record) = find_saved_record(id).await? else { return Ok(()) };
+    if !may_archive(&record, app.state::<SessionRegistry>().agent_activity(id)) {
+        return Ok(());
+    }
+    let archived = archive_and_clean(app, id, true, ArchiveSource::MergeQueue).await;
+    // The session's end refreshed the list before the archive was saved.
+    announce_sessions_changed(app);
+    archived.map(|_| ())
 }
 
 /// What a try to merge as the project's one git write came to. `None`:
@@ -388,6 +414,13 @@ impl QueueWork for AppQueueWork {
         }
     }
 
+    async fn archive(&self, session_id: &str) {
+        if let Err(e) = archive_merged(&self.app, session_id).await {
+            let message = format!("The branch is merged, but Automatic could not archive this session: {}", e);
+            record_in_session(&self.app, session_id, SessionEvent::Error { message }).await;
+        }
+    }
+
     fn changed(&self) {
         announce(&self.app, &self.project);
     }
@@ -434,6 +467,19 @@ mod tests {
     }
 
     #[test]
+    fn a_merged_session_is_archived_unless_the_user_went_on_or_set_it_aside() {
+        let idle = Some(SessionActivity::Waiting);
+        assert!(may_archive(&record(), idle));
+        assert!(may_archive(&record(), None), "stopped");
+        for busy in [SessionActivity::Working, SessionActivity::Question, SessionActivity::NeedsApproval] {
+            assert!(!may_archive(&record(), Some(busy)), "{busy:?}");
+        }
+        assert!(!may_archive(&SessionRecord { paused: true, ..record() }, idle), "paused");
+        assert!(!may_archive(&SessionRecord { on_hold: true, ..record() }, None), "on hold");
+        assert!(!may_archive(&SessionRecord { archived: true, ..record() }, None), "archived already");
+    }
+
+    #[test]
     fn archived_sessions_and_orchestrator_runs_are_refused() {
         assert_eq!(refuse_to_queue(&record()), Ok(()));
         assert!(refuse_to_queue(&SessionRecord { archived: true, ..record() }).unwrap_err().contains("archived"));
@@ -445,14 +491,14 @@ mod tests {
     #[test]
     fn a_shown_queue_marks_the_merge_that_runs() {
         let queue = |problem| QueueSnapshot {
-            items: vec![QueueItem { waiting: Some("why".into()), ..item("a") }, item("b")],
+            items: vec![QueueItem { waiting: Some("why".into()), ..item("a") }, QueueItem { archive_after: true, ..item("b") }],
             merging: Some("b".into()),
             problem,
         };
         // The page reads these names.
         let expected = serde_json::json!([
-            { "sessionId": "a", "branch": "session/a", "into": "main", "waiting": "why", "merging": false },
-            { "sessionId": "b", "branch": "session/b", "into": "main", "waiting": null, "merging": true },
+            { "sessionId": "a", "branch": "session/a", "into": "main", "waiting": "why", "merging": false, "archiveAfter": false },
+            { "sessionId": "b", "branch": "session/b", "into": "main", "waiting": null, "merging": true, "archiveAfter": true },
         ]);
         assert_eq!(serde_json::to_value(shown(queue(None))).unwrap(), expected);
         let rows = shown(queue(Some("disk full".into())));
@@ -465,6 +511,7 @@ mod tests {
             work: QueuedBranch { branch: format!("session/{id}"), head: "h".into(), into: "main".into() },
             added_at: "t".into(),
             waiting: None,
+            archive_after: false,
         }
     }
 
@@ -535,7 +582,7 @@ mod tests {
         let record = SessionRecord::new(&id, AgentKind::Claude, &project, &folder, &choice, PermissionMode::default(), "t");
         let record = SessionRecord { worktree_branch: Some(work.branch.clone()), ..record };
         TranscriptStore::default_location().unwrap().save_record(&record).unwrap();
-        let queued = QueueItem { session_id: id.clone(), work: work.clone(), added_at: "t".into(), waiting: None };
+        let queued = QueueItem { session_id: id.clone(), work: work.clone(), added_at: "t".into(), waiting: None, archive_after: false };
         let before = repo.main_state();
 
         crate::core::set_project_archived(&project, true).unwrap();

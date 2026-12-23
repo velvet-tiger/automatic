@@ -1924,21 +1924,32 @@ pub(crate) async fn stop_before_change(sessions: &SessionRegistry, session_id: &
 #[tauri::command]
 pub async fn agent_session_set_archived(
     app: AppHandle,
-    sessions: State<'_, SessionRegistry>,
-    hub: State<'_, Hub>,
     session_id: String,
     archived: bool,
     from: ArchiveFrom,
 ) -> Result<Option<ArchiveCleanup>, String> {
-    set_archived(&app, &sessions, &session_id, archived, from.source()).await?;
-    hub.refresh_work(&session_id);
+    archive_and_clean(&app, &session_id, archived, from.source()).await
+}
+
+/// The whole of [`agent_session_set_archived`], for the merge queue too:
+/// the archive change `by` made, the work stage, then the worktree, with
+/// what happened to it recorded in the transcript.
+pub(super) async fn archive_and_clean(
+    app: &AppHandle,
+    session_id: &str,
+    archived: bool,
+    by: ArchiveSource,
+) -> Result<Option<ArchiveCleanup>, String> {
+    let sessions = app.state::<SessionRegistry>();
+    set_archived(app, &sessions, session_id, archived, by).await?;
+    app.state::<Hub>().refresh_work(session_id);
     let live = sessions.inner().clone();
-    let id = session_id.clone();
+    let id = session_id.to_string();
     let cleanup = tauri::async_runtime::spawn_blocking(move || archive_cleanup(&live, &id, archived))
         .await
         .map_err(|e| format!("could not remove the worktree: {}", e))?;
     if let Some(cleanup) = &cleanup {
-        record_in_session(&app, &session_id, cleanup.event()).await;
+        record_in_session(app, session_id, cleanup.event()).await;
     }
     Ok(cleanup)
 }

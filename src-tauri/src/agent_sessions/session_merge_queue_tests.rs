@@ -19,6 +19,7 @@ struct TestWork {
     off: AtomicBool,
     events: Mutex<Vec<(String, SessionEvent)>>,
     sent: Mutex<Vec<(String, Vec<String>)>>,
+    archived: Mutex<Vec<String>>,
 }
 
 impl TestWork {
@@ -68,11 +69,15 @@ impl QueueWork for TestWork {
         self.sent.lock().unwrap().push((conflict.session_id.clone(), conflict.files.clone()));
     }
 
+    async fn archive(&self, session_id: &str) {
+        self.archived.lock().unwrap().push(session_id.into());
+    }
+
     fn changed(&self) {}
 }
 
 fn item(session: &str, work: QueuedBranch) -> QueueItem {
-    QueueItem { session_id: session.into(), work, added_at: "2026-12-23T00:00:00Z".into(), waiting: None }
+    QueueItem { session_id: session.into(), work, added_at: "2026-12-23T00:00:00Z".into(), waiting: None, archive_after: false }
 }
 
 fn plain(session: &str, head: &str) -> QueueItem {
@@ -100,6 +105,7 @@ fn setup(sessions: &[(&str, &str, &str)]) -> (tempfile::TempDir, Arc<SessionMerg
         off: AtomicBool::new(false),
         events: Mutex::default(),
         sent: Mutex::default(),
+        archived: Mutex::default(),
     };
     (dir, queue, Arc::new(work))
 }
@@ -200,6 +206,46 @@ async fn a_restart_goes_on_with_the_saved_queue_and_settles_what_was_merged() {
     assert!(drain_pass(&queue, PROJECT, &work).await.unwrap());
     assert_eq!(work.log(), ["one: nothing to do", "two: merged"]);
     assert!(queue.projects().unwrap().is_empty());
+}
+
+/// Queue every session again, to be archived once merged.
+fn archive_all_after(queue: &SessionMergeQueue) {
+    for item in queue.items(PROJECT).unwrap() {
+        assert!(queue.add(PROJECT, QueueItem { archive_after: true, ..item }).unwrap(), "the choice changes the queue");
+    }
+}
+
+#[tokio::test]
+async fn only_a_merged_session_queued_to_be_archived_is_archived() {
+    let (_dir, queue, work) = setup(&[("one", "a.txt", "one's\n"), ("two", "a.txt", "two's\n"), ("moved", "c.txt", "c\n")]);
+    archive_all_after(&queue);
+    let keep = work.repo.session("keep", "d.txt", "d\n");
+    queue.add(PROJECT, item("keep", keep)).unwrap();
+    std::fs::write(work.repo.worktree("moved").join("e.txt"), "e\n").unwrap();
+    commit(&work.repo.worktree("moved"), "more");
+    work.busy.store(true, Ordering::SeqCst);
+    assert!(!drain_pass(&queue, PROJECT, &work).await.unwrap());
+    assert!(work.archived.lock().unwrap().is_empty(), "nothing is archived while it waits");
+
+    work.busy.store(false, Ordering::SeqCst);
+    assert!(drain_pass(&queue, PROJECT, &work).await.unwrap());
+    let log = work.log();
+    assert_eq!((log[0].as_str(), log[1].as_str(), log[3].as_str()), ("one: merged", "two: 1 conflicts", "keep: merged"));
+    assert_eq!(*work.archived.lock().unwrap(), ["one"]);
+}
+
+#[tokio::test]
+async fn a_merge_cut_off_by_a_restart_archives_only_when_the_branch_has_nothing_newer() {
+    let (_dir, queue, work) = setup(&[("one", "b.txt", "b\n"), ("two", "c.txt", "c\n")]);
+    archive_all_after(&queue);
+    for item in queue.items(PROJECT).unwrap() {
+        work.repo.merge_when(&item.session_id, &item.work, || true);
+    }
+    std::fs::write(work.repo.worktree("two").join("d.txt"), "d\n").unwrap();
+    commit(&work.repo.worktree("two"), "more");
+    assert!(drain_pass(&queue, PROJECT, &work).await.unwrap());
+    assert_eq!(work.log(), ["one: nothing to do", "two: merged"]);
+    assert_eq!(*work.archived.lock().unwrap(), ["one"]);
 }
 
 #[tokio::test]
@@ -363,6 +409,8 @@ impl QueueWork for ReleaseBlocked {
         self.0.send_back(conflict).await;
     }
 
+    async fn archive(&self, _: &str) {}
+
     fn changed(&self) {}
 }
 
@@ -457,14 +505,14 @@ fn a_saved_queue_keeps_its_form() {
     let dir = tempfile::tempdir().unwrap();
     let queue = queue_in(&dir);
     queue.add(PROJECT, plain("one", "h1")).unwrap();
-    queue.add(PROJECT, QueueItem { waiting: Some("why".into()), ..plain("two", "h2") }).unwrap();
+    queue.add(PROJECT, QueueItem { waiting: Some("why".into()), archive_after: true, ..plain("two", "h2") }).unwrap();
     queue.settle(PROJECT, &plain("one", "h1"), vec!["a.txt".into()]).unwrap();
     let file = dir.path().join("agent-sessions").join("merge-queue.json");
     let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     let expected = serde_json::json!({
         "projects": { "project-key": [{
             "sessionId": "two", "branch": "session/two", "head": "h2", "into": "main",
-            "addedAt": "2026-12-23T00:00:00Z", "waiting": "why",
+            "addedAt": "2026-12-23T00:00:00Z", "waiting": "why", "archiveAfter": true,
         }] },
         "unsentConflicts": { "project-key": [{
             "sessionId": "one", "branch": "session/one", "head": "h1", "into": "main", "files": ["a.txt"],
@@ -472,9 +520,10 @@ fn a_saved_queue_keeps_its_form() {
     });
     assert_eq!(saved, expected);
 
-    // A file saved before conflicts were kept still loads.
+    // A file saved before conflicts and the archive choice were kept still loads.
     fs::write(&file, r#"{"projects":{"project-key":[{"sessionId":"one","branch":"b","head":"h","into":"main","addedAt":"t"}]}}"#).unwrap();
     assert_eq!(queue.items(PROJECT).unwrap()[0].waiting, None);
+    assert!(!queue.items(PROJECT).unwrap()[0].archive_after);
 }
 
 #[cfg(unix)]
