@@ -299,6 +299,20 @@ describe("Git area branches, stashes and tags", () => {
     expect(screen.getByRole("treeitem", { name: "All branches" })).toHaveAttribute("aria-selected", "true");
   });
 
+  it("leaves focus where the user moved it while a switch ran", async () => {
+    let finish: (value: null) => void = () => {};
+    routes({ git_branches: branches(), git_switch_branch: () => new Promise((resolve) => (finish = resolve)) });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Switch to feature/x" }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Bring them" }));
+    const find = screen.getByRole("searchbox", { name: "Find a commit, author or file" });
+    act(() => find.focus());
+    await act(async () => finish(null));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(find).toHaveFocus();
+  });
+
   it("switches at once from the History panel when there are no changes, and shows a refusal", async () => {
     routes({ git_branches: branches(), git_status: statusReply({ staged: [], unstaged: [], untracked: [] }), git_switch_branch: reject("refused") });
     render(<GitArea projectKey="key-a" />);
@@ -306,6 +320,7 @@ describe("Git area branches, stashes and tags", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Switch to feature/x" }));
     await waitFor(() => expect(calls("git_switch_branch")[0]).toMatchObject({ name: "feature/x", changes: "bring" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("refused");
+    expect(screen.getByRole("treeitem", { name: "feature/x" })).toHaveFocus();
   });
 
   it("checks out a remote branch from the History panel and says why other rows cannot switch", async () => {

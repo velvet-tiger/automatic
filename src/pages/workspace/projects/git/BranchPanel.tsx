@@ -95,7 +95,13 @@ export function BranchPanel({
     focusRow(target.branch.fullRef);
   };
   const answer = async (target: SwitchTarget, changes: SwitchChoice) => {
-    if (await switchBranch(target, changes)) closeQuestion(target);
+    const switched = await switchBranch(target, changes);
+    // A switch can be slow. Leave focus alone if the user has moved it elsewhere since.
+    const active = document.activeElement;
+    const focusHere = active === null || active === document.body || questionRef.current?.contains(active) === true;
+    if (switched) setAsking(null);
+    if (!focusHere) return;
+    if (switched) focusRow(target.branch.fullRef);
     else questionRef.current?.focus();
   };
   const askSwitch = (target: SwitchTarget) => {
