@@ -10,7 +10,7 @@ import type { Element, ElementContent } from "hast";
 import type { Html } from "mdast";
 import { FileRef } from "./FileRef";
 import { HighlightedCode } from "./HighlightedCode";
-import { hasDeepLine, rehypeNestingLimit, rehypeSizeLimit } from "../lib/renderLimits";
+import { hasDeepLine, rehypeNestingLimit, rehypeSizeLimit, remarkTableLimit } from "../lib/renderLimits";
 import { rehypeShieldFormatting, rehypeUnshieldFormatting } from "../lib/shieldFormatting";
 import { handleExternalLinkClick, isOpenableExternalUrl } from "../lib/externalLinks";
 import { isExactFileName, isKnownFileName } from "../lib/fileIcons";
@@ -147,7 +147,7 @@ const InsideLinkContext = createContext(false);
 
 const REMARK_PLUGINS = [remarkGfm];
 
-const GITHUB_REMARK_PLUGINS = [remarkGfm, remarkBreaks];
+const GITHUB_REMARK_PLUGINS = [remarkGfm, remarkTableLimit, remarkBreaks];
 
 // The library's default schema follows GitHub's allow-list. `picture` and
 // `source` only choose which image to load, and no image is loaded here.

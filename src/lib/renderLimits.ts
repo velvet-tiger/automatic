@@ -1,4 +1,5 @@
 import type { Root, RootContent } from "hast";
+import type { Root as MarkdownRoot, RootContent as MarkdownContent } from "mdast";
 
 // Deep nesting overflows the call stack in the parsers and in React, and some
 // of those overflows happen where no error boundary can catch them. Written
@@ -11,8 +12,13 @@ const MAX_DEPTH = 200;
  */
 const MAX_NODES = 50_000;
 
-/** `MAX_DEPTH` quote or list markers at the start of one line. */
-const DEEP_LINE = new RegExp(`^(?:[ \\t]*(?:>|(?:[-*+]|\\d{1,9}[.)])(?=[ \\t]))){${MAX_DEPTH}}`, "m");
+/**
+ * `MAX_DEPTH` quote, list or footnote markers in a row. It is not tied to the
+ * start of the line, so text the parser skips first cannot hide the markers.
+ */
+const DEEP_LINE = new RegExp(
+  `(?:(?:>|(?:[-*+]|\\d{1,9}[.)])(?=[ \\t])|\\[\\^(?:\\\\.|[^\\]\\\\\\s]){1,999}\\]:)[ \\t]*){${MAX_DEPTH}}`,
+);
 
 /**
  * Whether one line of markdown opens too many quotes or lists. The markdown
@@ -30,6 +36,26 @@ export function rehypeNestingLimit() {
       const { node, depth } = next;
       if (depth > MAX_DEPTH) throw new RangeError(`The text is nested more than ${MAX_DEPTH} levels deep.`);
       if (node.type === "element") for (const child of node.children) pending.push({ node: child, depth: depth + 1 });
+    }
+  };
+}
+
+/**
+ * Remark plugin, for use after `remark-gfm`: throw a `RangeError` when the
+ * tables would fill more than `MAX_NODES` cells. The step to HTML creates the
+ * padded cells, and a 31 KB table can use all memory there.
+ */
+export function remarkTableLimit() {
+  return (tree: MarkdownRoot) => {
+    const pending: MarkdownContent[] = [...tree.children];
+    let cells = 0;
+    for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+      if (node.type === "table") {
+        cells += (node.children[0]?.children.length ?? 0) * node.children.length;
+        if (cells > MAX_NODES) throw new RangeError(`The tables have more than ${MAX_NODES} cells.`);
+      } else if ("children" in node) {
+        for (const child of node.children) pending.push(child);
+      }
     }
   };
 }

@@ -493,8 +493,11 @@ describe("GitHubMarkdown", () => {
     ["13,000 open divs", "<div>".repeat(13_000)],
     ["1,500 quote markers", "> ".repeat(1_500)],
     ["32,000 quote markers", ">".repeat(32_000)],
+    ["quote markers after a footnote label", `[^1]: ${">".repeat(32_000)}`],
+    ["footnote labels between quote markers", `${">".repeat(150)}[^a\\]b]: `.repeat(200)],
     ["1,500 list markers", "- ".repeat(1_500)],
     ["a table padded to 160,000 cells", `${"|a".repeat(400)}\n${"|-".repeat(400)}\n${"|x\n".repeat(400)}\n`],
+    ["a table padded to 40 million cells", `${"|".repeat(5_001)}\n${"-|".repeat(5_000)}\n${"x\n".repeat(8_000)}\n`],
   ])("shows the source for %s", (_name, markup) => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const { container } = render(<GitHubMarkdown content={`${markup}deep`} />);
