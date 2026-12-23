@@ -107,6 +107,8 @@ pub struct LiveActivity {
     pub since: String,
     /// Open background tasks that are not subagents, such as shells.
     pub background_tasks: usize,
+    /// Whether a failed turn waits to be retried.
+    pub retry_pending: bool,
     /// The ids of the subagents running now, sorted.
     pub running_subagents: Vec<String>,
 }
@@ -214,6 +216,7 @@ impl SessionRegistry {
             }
         };
         let pid = child.id();
+        let paused = spec.paused;
 
         let session_id = session_id.to_string();
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
@@ -224,7 +227,7 @@ impl SessionRegistry {
                 kind,
                 commands,
                 pid,
-                activity: Activity::new(&now()),
+                activity: Activity::new(&now()).starting_paused(paused),
                 ended,
             },
         );
@@ -242,7 +245,7 @@ impl SessionRegistry {
             let tracked = Arc::clone(&sessions);
             // The activity changes before the GUI hears of the event, so a
             // list read on that event already shows the new state.
-            let session = run_session(protocol, stdout, stdin, receiver, move |event| {
+            let emit = move |event: SessionEvent| {
                 let attention = tracked
                     .lock()
                     .unwrap()
@@ -252,7 +255,8 @@ impl SessionRegistry {
                 if let Some(attention) = attention {
                     on_attention(&emit_id, attention);
                 }
-            });
+            };
+            let session = run_session(protocol, stdout, stdin, receiver, emit, paused);
             // The CLI can exit while a process it started still holds its
             // output open, so its exit ends the session too.
             let end = tokio::select! {
@@ -326,11 +330,18 @@ impl SessionRegistry {
                     state: handle.activity.state(),
                     since: handle.activity.since().to_string(),
                     background_tasks: handle.activity.background_tasks(),
+                    retry_pending: handle.activity.retry_pending(),
                     running_subagents: handle.activity.running_subagents(),
                 };
                 (id.clone(), activity)
             })
             .collect()
+    }
+
+    /// Whether session `session_id` has work a pause can stop (see
+    /// [`Activity::has_work`]). `None` when it is not running.
+    pub fn has_work(&self, session_id: &str) -> Option<bool> {
+        self.sessions.lock().unwrap().get(session_id).map(|h| h.activity.has_work())
     }
 
     /// Queue `command` for a session.
@@ -629,6 +640,7 @@ mod tests {
             instructions: String::new(),
             acp_mcp_servers: Default::default(),
             auto_allow_servers: Vec::new(),
+            paused: false,
         };
         let sink: EventSink = Arc::new(|_: &str, _: SessionEvent| {});
         let registry = SessionRegistry::default();
@@ -659,6 +671,7 @@ mod tests {
             instructions: String::new(),
             acp_mcp_servers: Default::default(),
             auto_allow_servers: Vec::new(),
+            paused: false,
         }
     }
 
@@ -669,6 +682,20 @@ mod tests {
         let sink: EventSink = Arc::new(move |_: &str, event: SessionEvent| seen.lock().unwrap().push(event));
         registry.start(AgentKind::Claude, &cat_spec(dir), S1, sink, quiet()).unwrap();
         events
+    }
+
+    #[tokio::test]
+    async fn a_session_launched_paused_refuses_its_orchestrator() {
+        use crate::agent_sessions::events::PromptOrigin;
+        let dir = tempfile::tempdir().unwrap();
+        let registry = SessionRegistry::default();
+        let spec = LaunchSpec { paused: true, ..cat_spec(dir.path()) };
+        registry.start(AgentKind::Claude, &spec, S1, Arc::new(|_: &str, _: SessionEvent| {}), quiet()).unwrap();
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let origin = Some(PromptOrigin::Orchestrator { name: "Dispatcher".into() });
+        registry.send(S1, SessionCommand::Prompt { text: "go on".into(), attachments: Vec::new(), reply: Some(reply), origin }).unwrap();
+        assert!(answer.await.unwrap().unwrap_err().contains("paused"));
+        registry.send(S1, SessionCommand::Stop).unwrap();
     }
 
     async fn wait_until_gone(registry: &SessionRegistry) {

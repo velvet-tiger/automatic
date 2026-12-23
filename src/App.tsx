@@ -318,8 +318,8 @@ function App() {
   const sessionsColumnShown = sessionsAreaShown || allSessionsShown;
   sessionsColumnShownRef.current = sessionsColumnShown;
   /**
-   * Every saved session, read once here: the project tree's dots, the front
-   * page strip, the cards and the switcher dot all use it.
+   * Every saved session, read once here: the project tree's dots, the
+   * cards and the switcher dot all use it.
    */
   const { sessions: sessionList } = useSessionList(agentSessionsEnabled === true);
   const sidebarHidden = sidebarCollapsed || activeTab === "settings" || activeTab === "sync";
@@ -568,16 +568,6 @@ function App() {
   const leaveAllSessions = () => {
     projectsPageKeyRef.current = null;
     setActiveTab("projects");
-  };
-
-  /**
-   * All sessions for every project, from the front page strip with no group
-   * filter, or from a strip row whose project is no longer registered. A
-   * group's strip opens the group's view through `onShowScopeSessions`.
-   */
-  const showEverySession = () => {
-    setActiveGroupFilter(null);
-    setActiveTabWithSection(ALL_SESSIONS_TAB);
   };
 
   /**
@@ -1057,7 +1047,6 @@ function App() {
                 onNavigateToContexts={() => setActiveTabWithSection("contexts")}
                 projectArea={projectArea}
                 onOpenProjectArea={openProjectArea}
-                onShowAllSessions={showEverySession}
                 onShowScopeSessions={() => setActiveTabWithSection(ALL_SESSIONS_TAB)}
                 onShowScopeMap={showScopeMap}
                 onShowScopePulls={githubPrsEnabled ? () => setActiveTabWithSection(ALL_PULLS_TAB) : undefined}

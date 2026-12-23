@@ -5,6 +5,7 @@ const ACTIVITIES: readonly { activity: MapActivity; label: string }[] = [
   { activity: "waiting", label: "Waiting" },
   { activity: "needsYou", label: "Needs you" },
   { activity: "onHold", label: "On hold" },
+  { activity: "paused", label: "Paused" },
   { activity: "ended", label: "Ended" },
 ];
 

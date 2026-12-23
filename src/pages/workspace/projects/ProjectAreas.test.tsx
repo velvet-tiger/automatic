@@ -228,6 +228,14 @@ describe("ProjectAreas", () => {
     expect(button.querySelector("[data-session-state]")).toHaveAttribute("data-session-state", "needsYou");
   });
 
+  it("leaves a paused session out of the Sessions button's state", async () => {
+    sessions = [running({ id: "s1", activity: "working" }), running({ id: "s2", activity: "waiting", paused: true })];
+    await setAgents(true);
+    renderAreas();
+    const button = await screen.findByRole("button", { name: /Sessions Working/ });
+    expect(button.querySelector("[data-session-state]")).toHaveAttribute("data-session-state", "working");
+  });
+
   it("says why a project without a folder cannot take a session", async () => {
     await setAgents(true);
     renderAreas({ area: "sessions", hasFolder: false });

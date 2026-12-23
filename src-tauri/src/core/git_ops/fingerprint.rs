@@ -99,6 +99,11 @@ const GIT_BRANCH_VARIABLES: [&str; 6] = ["remote", "pushremote", "merge", "merge
 /// still ask for trust again. `remotes` are the remotes this config
 /// defines. Every other setting is fingerprinted.
 pub(crate) fn needs_no_trust(key: &str, value: &str, remotes: &std::collections::BTreeSet<String>) -> bool {
+    needs_no_trust_in(FINGERPRINT_FORM, key, value, remotes)
+}
+
+/// [`needs_no_trust`] by the rules of fingerprint form `form`, 2 or later.
+fn needs_no_trust_in(form: u32, key: &str, value: &str, remotes: &std::collections::BTreeSet<String>) -> bool {
     if PLAIN_KEYS.contains(&key) {
         return !value.chars().any(char::is_control);
     }
@@ -110,14 +115,14 @@ pub(crate) fn needs_no_trust(key: &str, value: &str, remotes: &std::collections:
             "remote" => remotes.contains(value),
             "merge" => value.strip_prefix("refs/heads/").is_some_and(|b| super::validate::check_branch(b).is_ok()),
             "rebase" => matches!(value, "true" | "false" | "merges"),
-            other => !GIT_BRANCH_VARIABLES.contains(&other),
+            other => form >= 3 && !GIT_BRANCH_VARIABLES.contains(&other),
         };
     }
     if let Some((name, "fetch")) = key.strip_prefix("remote.").and_then(|r| r.rsplit_once('.')) {
         return value == format!("+refs/heads/*:refs/remotes/{name}/*");
     }
     if let Some((_, "active")) = key.strip_prefix("submodule.").and_then(|r| r.rsplit_once('.')) {
-        return matches!(value, "true" | "false");
+        return form >= 4 && matches!(value, "true" | "false");
     }
     false
 }
@@ -202,6 +207,11 @@ fn scope_group(scope: &str) -> &str {
 /// The repository-scope settings of `all` that the fingerprint covers:
 /// every one except those that [`needs_no_trust`].
 pub(crate) fn fingerprinted(all: Vec<ScopedSetting>) -> Vec<ScopedSetting> {
+    fingerprinted_in(FINGERPRINT_FORM, all)
+}
+
+/// [`fingerprinted`] by the rules of fingerprint form `form`, 2 or later.
+fn fingerprinted_in(form: u32, all: Vec<ScopedSetting>) -> Vec<ScopedSetting> {
     let all: Vec<ScopedSetting> = all.into_iter().filter(from_repository).collect();
     let mut groups: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = Default::default();
     for s in &all {
@@ -212,7 +222,7 @@ pub(crate) fn fingerprinted(all: Vec<ScopedSetting>) -> Vec<ScopedSetting> {
         }
     }
     all.into_iter()
-        .filter(|s| !needs_no_trust(&s.key, &s.value, &groups[scope_group(&s.scope)]))
+        .filter(|s| !needs_no_trust_in(form, &s.key, &s.value, &groups[scope_group(&s.scope)]))
         .collect()
 }
 
@@ -269,9 +279,6 @@ pub const MAX_HOOK_FILES: usize = 200;
 /// The largest hook file a trusted folder may hold. Each hook is hashed in
 /// full, so a larger one makes the folder one that cannot be trusted.
 pub const MAX_HOOK_BYTES: u64 = 4 * 1024 * 1024;
-/// Changes when the fingerprint's form changes, so an old record never
-/// matches a new form by chance.
-const FINGERPRINT_VERSION: &[u8] = b"automatic-git-trust-v4";
 /// The fingerprint form as a number, kept in each trust record. A record
 /// of an older form means Automatic's check changed, not the repository.
 /// Version 1 covered only the known risky settings; version 2 covers every
@@ -280,7 +287,16 @@ const FINGERPRINT_VERSION: &[u8] = b"automatic-git-trust-v4";
 /// out `submodule.<name>.active`, and `submodule.<name>.url` when it
 /// repeats the submodule's own address
 /// ([`without_repeated_submodule_addresses`]).
+///
+/// Raising this must not ask the user again about a repository that did not
+/// change. Add the form it replaces to [`CARRIED_FORMS`], and keep that
+/// form's rules in [`needs_no_trust_in`] and [`older_fingerprints`].
 pub const FINGERPRINT_FORM: u32 = 4;
+/// The older forms a scan still computes, so a record of one is carried to
+/// [`FINGERPRINT_FORM`] when it matches exactly. Form 1 is left out: it did
+/// not cover every setting, so its match cannot show that nothing else
+/// changed.
+pub const CARRIED_FORMS: [u32; 2] = [2, 3];
 
 /// One thing the repository would run or redirect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -332,6 +348,10 @@ pub struct GitTrustScan {
     pub(crate) gitlinks: usize,
     /// Sent back to trust the folder, and kept in its trust record.
     pub fingerprint: String,
+    /// The fingerprint by the rules of each of [`CARRIED_FORMS`], by form.
+    /// Used only to carry an older trust record over.
+    #[serde(skip)]
+    pub older_fingerprints: std::collections::BTreeMap<u32, String>,
     /// In a linked worktree, the fingerprint its repository's main
     /// checkout would have, when the worktree adds nothing to it. Running
     /// `git submodule update` in a worktree gives it a submodule git folder
@@ -487,6 +507,12 @@ pub(crate) fn fingerprint(
     hooks: &[HookFile],
     hooks_truncated: bool,
 ) -> String {
+    fingerprint_in(FINGERPRINT_FORM, settings, hooks, hooks_truncated)
+}
+
+/// [`fingerprint`] marked as form `form`, so a record of one form never
+/// matches another by chance. `settings` are those that form covers.
+fn fingerprint_in(form: u32, settings: &[ScopedSetting], hooks: &[HookFile], hooks_truncated: bool) -> String {
     let mut records: Vec<String> = settings
         .iter()
         .filter(|s| from_repository(s))
@@ -503,13 +529,35 @@ pub(crate) fn fingerprint(
     }));
     records.sort();
     let mut hash = Sha256::new();
-    hash.update(FINGERPRINT_VERSION);
+    hash.update(format!("automatic-git-trust-v{form}"));
     for record in &records {
         hash.update(record.as_bytes());
         hash.update([0xff]);
     }
     hash.update(if hooks_truncated { b"more" } else { b"done" });
     hex::encode(hash.finalize())
+}
+
+/// The fingerprint by the rules of each of [`CARRIED_FORMS`]. `own` holds
+/// every setting git listed for the repository, and `submodules` every one
+/// of each submodule, before any rule left some out. `hooks` are all the
+/// hooks the scan read.
+fn older_fingerprints(
+    own: &[ScopedSetting],
+    submodules: &[ScannedSubmodule],
+    hooks: &[HookFile],
+    hooks_truncated: bool,
+) -> std::collections::BTreeMap<u32, String> {
+    CARRIED_FORMS
+        .into_iter()
+        .map(|form| {
+            let mut settings = fingerprinted_in(form, own.to_vec());
+            for sub in submodules {
+                settings.extend(fingerprinted_in(form, sub.all_settings.clone()));
+            }
+            (form, fingerprint_in(form, &settings, hooks, hooks_truncated))
+        })
+        .collect()
 }
 
 /// The items the GUI lists: known risky settings first, then hooks, then
@@ -770,7 +818,7 @@ impl GitRepo {
         let all = parse_scoped_settings(&out);
         // Filters the user's own config defines count as theirs.
         let own_filters: std::collections::BTreeSet<String> = all.iter().filter_map(|s| filter_name(&s.key)).collect();
-        let mut settings = fingerprinted(all);
+        let mut settings = fingerprinted(all.clone());
         // The value git uses, from any scope, with `~` expanded.
         let configured = self.output_allowing(
             &["config", "--type=path", "--get", "core.hooksPath"],
@@ -792,7 +840,8 @@ impl GitRepo {
         let mut submodule_only_filters = std::collections::BTreeSet::new();
         let mut scanned: Vec<ScannedSubmodule> = Vec::with_capacity(submodules.len());
         for sub in &submodules {
-            let (sub_settings, sub_hooks, reason) = self.scan_submodule(sub)?;
+            let (sub_all, sub_hooks, reason) = self.scan_submodule(sub)?;
+            let sub_settings = fingerprinted(sub_all.clone());
             if let Some(reason) = reason {
                 untrustable.get_or_insert(reason);
             }
@@ -805,6 +854,7 @@ impl GitRepo {
             scanned.push(ScannedSubmodule {
                 dir: sub.clone(),
                 settings: sub_settings,
+                all_settings: sub_all,
                 hooks: sub_hooks,
             });
         }
@@ -814,9 +864,9 @@ impl GitRepo {
         } else {
             main_checkout_fingerprint(&paths, &settings, &hooks, &scanned, hooks_truncated)
         };
-        for sub in scanned {
-            settings.extend(sub.settings);
-            hooks.extend(sub.hooks);
+        for sub in &scanned {
+            settings.extend(sub.settings.iter().cloned());
+            hooks.extend(sub.hooks.iter().cloned());
         }
         Ok(GitTrustScan {
             local_remotes: local_remotes(&settings),
@@ -827,6 +877,7 @@ impl GitRepo {
             submodules: submodules.len(),
             gitlinks: find.gitlinks,
             fingerprint: fingerprint(&settings, &hooks, hooks_truncated),
+            older_fingerprints: older_fingerprints(&all, &scanned, &hooks, hooks_truncated),
             main_checkout_fingerprint,
             submodule_only_filters: submodule_only_filters.into_iter().collect(),
             parts: ScanParts {
@@ -1058,7 +1109,7 @@ impl GitRepo {
                 sub.label, found.key, found.value
             ));
         }
-        let settings = fingerprinted(read(".")?);
+        let settings = read(".")?;
         let hooks_path = settings
             .iter()
             .rev()
@@ -1085,7 +1136,7 @@ impl GitRepo {
     }
 }
 
-/// One submodule's risky settings, its hooks, and why it cannot be
+/// All of one submodule's settings, its hooks, and why it cannot be
 /// trusted, if it cannot.
 type SubmoduleScan = (Vec<ScopedSetting>, Vec<HookFile>, Option<String>);
 
@@ -1122,7 +1173,10 @@ impl SubmoduleFind {
 /// One submodule git folder the scan read, and what it found there.
 struct ScannedSubmodule {
     dir: SubmoduleDir,
+    /// The settings the fingerprint covers ([`fingerprinted`]).
     settings: Vec<ScopedSetting>,
+    /// Every setting, for the older forms' rules.
+    all_settings: Vec<ScopedSetting>,
     hooks: Vec<HookFile>,
 }
 
@@ -1534,6 +1588,59 @@ mod tests {
             &[],
         );
         assert_eq!(items[0].name, "url.https://me:tok@host/.insteadof");
+    }
+
+    #[test]
+    fn every_older_form_but_the_first_is_carried_over() {
+        // Raising the form without carrying the last one over would ask
+        // every user to trust every folder again.
+        assert_eq!(CARRIED_FORMS.to_vec(), (2..FINGERPRINT_FORM).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn each_forms_fingerprint_matches_its_pinned_digest() {
+        // Saved trust records hold these. When a digest changes, the rules
+        // changed: raise the form and carry the old one over. Never edit a
+        // digest here.
+        let own = [
+            setting("local", "core.bare", "false"),
+            setting("local", "remote.origin.url", "https://h/a"),
+            setting("local", "branch.s.automaticbase", "main"),
+            setting("local", "submodule.lib.active", "true"),
+            setting("local", "submodule.lib.url", "https://h/lib"),
+        ];
+        let sub_all = vec![
+            setting("submodule lib", "remote.origin.url", "https://h/lib"),
+            setting("submodule lib", "branch.m.vscode-merge-base", "x"),
+        ];
+        let hook = |name: &str, path: &str, digest: &str, submodule: Option<&str>| HookFile {
+            name: name.into(),
+            path: path.into(),
+            digest: digest.into(),
+            submodule: submodule.map(str::to_string),
+        };
+        let hooks = [
+            hook("pre-commit", "/r/.git/hooks/pre-commit", "abc", None),
+            hook("pre-push", "/r/.git/modules/lib/hooks/pre-push", "def", Some("lib")),
+        ];
+        let scanned = ScannedSubmodule {
+            dir: SubmoduleDir {
+                label: "lib".into(),
+                git_dir: PathBuf::from("/r/.git/modules/lib"),
+                checkout: None,
+            },
+            settings: fingerprinted(sub_all.clone()),
+            all_settings: sub_all,
+            hooks: Vec::new(),
+        };
+        let shared = [("lib".to_string(), scanned.settings.as_slice())].into();
+        let mut current = without_repeated_submodule_addresses(fingerprinted(own.to_vec()), &shared);
+        current.extend(scanned.settings.iter().cloned());
+        let current = fingerprint(&current, &hooks, false);
+        let older = older_fingerprints(&own, std::slice::from_ref(&scanned), &hooks, false);
+        assert_eq!(older[&2], "36a3ba69b69e48d8900650c25d16ac30101869ad5017cab74eed500ad1cd9036");
+        assert_eq!(older[&3], "f57461557cb8b6fe8d115334c1e367d08544b29f32bb0702556f7b4ede9d7660");
+        assert_eq!(current, "57b03eb168e6bd555013dadee43a8715a369d550c16c3405d4efb47eb33c6f58");
     }
 
     #[test]

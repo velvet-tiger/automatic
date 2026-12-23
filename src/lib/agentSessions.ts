@@ -46,6 +46,9 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "sessionRequestClosed",
   // A Waiting session with open background tasks says so in the list.
   "backgroundTasksChanged",
+  // A retry that waits is work, so Pause shows for it.
+  "retryScheduled",
+  "retryCancelled",
 ]);
 
 export type AgentId = "claude" | "codex" | "cursor";
@@ -617,7 +620,8 @@ export function limitBarClass(limit: UsageLimit, now: Date = new Date()): string
  * `agent_sessions/events.rs`. "engine": Automatic's orchestrator engine
  * wrote it to a run, with what it holds in `message` (missing when not
  * recorded). "orchestrator": an orchestrator wrote it to a worker.
- * "automatic": Automatic told a session the user resumed what a hold cut off.
+ * "automatic": Automatic told a session the user resumed what a hold cut off,
+ * or to carry on after a pause. "pause": Automatic asked the agent to pause.
  * "session": the agent of another session wrote it, and the user approved it;
  * `title` is that session's title then.
  */
@@ -625,6 +629,7 @@ export type PromptOrigin =
   | { kind: "engine"; message?: EngineMessage }
   | { kind: "orchestrator"; name: string }
   | { kind: "automatic" }
+  | { kind: "pause" }
   | { kind: "session"; sessionId: string; title?: string | null };
 
 /**
@@ -938,6 +943,9 @@ export interface SessionSummary {
   /** Open background tasks that are not subagents, such as shell commands.
    * The agent starts a turn by itself when one ends. 0 when not running. */
   backgroundTasks: number;
+  /** Whether a failed turn waits to be retried. Missing from builds before
+   * the field existed. */
+  retryPending?: boolean;
   /** The ids of the subagents running now, sorted. Empty when not running.
    * Missing from builds before the field existed. */
   runningSubagents?: string[];
@@ -945,6 +953,9 @@ export interface SessionSummary {
   archived?: boolean;
   /** The user put the session On hold. Missing in records saved before holds existed. */
   onHold?: boolean;
+  /** The user paused the session: its agent was asked to finish its step and
+   * wait. Missing in records saved before pauses existed. */
+  paused?: boolean;
   /** The orchestrator that started the session. Missing or null when none did. */
   orchestratorId?: string | null;
   /** The orchestrator's reference for the work, such as a task id. */
@@ -997,6 +1008,8 @@ export interface SessionGroups {
   waiting: SessionSummary[];
   /** Held by the user, whether or not it is running. */
   onHold: SessionSummary[];
+  /** Paused by the user, whether or not it is running, with nothing open for the user. */
+  paused: SessionSummary[];
   /** Not running, not held, and complete. */
   complete: SessionSummary[];
   /** Not running, not held and not complete. */
@@ -1020,12 +1033,44 @@ export function sessionState(session: SessionSummary): SessionState | null {
 }
 
 /**
+ * Whether the session shows as paused. A hold wins over a pause, and so does
+ * an open question or approval, which the agent waits on before it can pause.
+ */
+export function isPaused(session: SessionSummary): boolean {
+  return session.paused === true && session.onHold !== true && sessionState(session) !== "needsYou";
+}
+
+/**
+ * Whether the user set the session aside, with a hold or a pause. State dots
+ * and counts for a project or a group leave such a session out.
+ */
+export function isSetAside(session: SessionSummary): boolean {
+  return session.onHold === true || isPaused(session);
+}
+
+/** What a paused session is doing: "Pausing" until its turn and subagents end, then "Paused". */
+export function pauseLabel(session: SessionSummary): "Pausing" | "Paused" {
+  return session.running && session.activity === "working" ? "Pausing" : "Paused";
+}
+
+/**
+ * Whether the session list offers Pause: the agent works on a turn, has
+ * background tasks open, or waits to retry a failed turn. The backend checks again.
+ */
+export function canPause(session: SessionSummary): boolean {
+  if (!session.running || session.onHold === true || session.paused === true) return false;
+  return session.activity === "working" || session.backgroundTasks > 0 || session.retryPending === true;
+}
+
+/**
  * The state a session's dot shows. A held session shows On hold whatever it
- * is doing, because the user set it. Otherwise this is `sessionState`. The
+ * is doing, because the user set it. A paused one shows Paused unless it
+ * needs the user (see `isPaused`). Otherwise this is `sessionState`. The
  * session row and the open session's title both use it, so their dots match.
  */
-export function sessionDotState(session: SessionSummary): SessionState | "onHold" | null {
-  return session.onHold === true ? "onHold" : sessionState(session);
+export function sessionDotState(session: SessionSummary): SessionState | "onHold" | "paused" | null {
+  if (session.onHold === true) return "onHold";
+  return isPaused(session) ? "paused" : sessionState(session);
 }
 
 /**
@@ -1040,15 +1085,20 @@ export function isCompleteSession(session: SessionSummary): boolean {
 
 /**
  * Sort sessions into groups by `sessionState`. A held session goes to On
- * hold whatever it is doing, because the user put it there. A session that is not running and
+ * hold whatever it is doing, because the user put it there. A paused session
+ * goes to Paused unless it needs the user. A session that is not running and
  * is complete goes to Complete, and the rest that are not running go to
  * Earlier. Each group keeps the order it was given.
  */
 export function groupSessions(sessions: SessionSummary[]): SessionGroups {
-  const groups: SessionGroups = { needsYou: [], working: [], waiting: [], onHold: [], complete: [], earlier: [] };
+  const groups: SessionGroups = { needsYou: [], working: [], waiting: [], onHold: [], paused: [], complete: [], earlier: [] };
   for (const session of sessions) {
     if (session.onHold === true) {
       groups.onHold.push(session);
+      continue;
+    }
+    if (isPaused(session)) {
+      groups.paused.push(session);
       continue;
     }
     const state = sessionState(session);
@@ -1097,13 +1147,13 @@ export interface SessionCounts {
 }
 
 /**
- * Count `sessions` by running state. A held session is left out of the
- * state counts, because the user set it aside. It still counts in `total`.
+ * Count `sessions` by running state. A held or paused session is left out of
+ * the state counts, because the user set it aside. It still counts in `total`.
  */
 export function countSessions(sessions: readonly SessionSummary[]): SessionCounts {
   const counts: SessionCounts = { needsYou: 0, working: 0, waiting: 0, total: sessions.length };
   for (const session of sessions) {
-    if (session.onHold === true) continue;
+    if (isSetAside(session)) continue;
     const state = sessionState(session);
     if (state !== null) counts[state] += 1;
   }
@@ -1134,6 +1184,7 @@ export const SESSION_GROUPS: readonly { key: keyof SessionGroups; title: string 
   { key: "needsYou", title: "Needs you" },
   { key: "waiting", title: "Waiting" },
   { key: "working", title: "Working" },
+  { key: "paused", title: "Paused" },
   { key: "onHold", title: "On hold" },
   { key: "complete", title: "Complete" },
   { key: "earlier", title: "Earlier" },
@@ -1186,7 +1237,7 @@ export interface ProjectSessionGroup {
   project: string;
   /** The name shown in the heading. */
   name: string;
-  /** The most urgent state among the project's sessions, or null when none runs. Orders the groups. */
+  /** The most urgent state among the project's sessions, or null when none runs. Sessions the user set aside do not count. Orders the groups. */
   state: SessionState | null;
   sessions: SessionSummary[];
 }
@@ -1209,7 +1260,7 @@ export function groupSessionsByProject(
   const groups = [...byProject].map(([project, list]) => ({
     project,
     name: projectName(project),
-    state: mostUrgentState(list.map(sessionState)),
+    state: mostUrgentState(list.filter((s) => !isSetAside(s)).map(sessionState)),
     sessions: list,
   }));
   const rank = (state: SessionState | null) => (state === null ? URGENCY_ORDER.length : URGENCY_ORDER.indexOf(state));
@@ -2847,7 +2898,7 @@ function worktreeSentence(cleanup: Pick<ArchiveCleanup, "worktree" | "keptFiles"
     case "kept_unpushed_submodule":
       return "Kept the worktree because a submodule in it has commits that are not pushed.";
     case "kept_nested_repository":
-      return "Kept the worktree because it holds another git repository in a folder git ignores.";
+      return "Kept the worktree because a git repository inside it has work that is not pushed or committed.";
     case "gone_kept_unpushed_submodule":
       return "The worktree folder was already gone. Kept git's record of it because a submodule in it has commits that are not pushed.";
     case "kept_in_use":
@@ -2892,6 +2943,19 @@ export function archiveCleanupMessage(cleanup: Omit<ArchiveCleanup, "folder"> | 
     .filter((part): part is string => part !== null)
     .join(" ");
   return text === "" ? null : text;
+}
+
+/**
+ * Pause a session: its agent is asked to finish its step and wait. Its CLI
+ * keeps running. Refused when the agent is not working on anything.
+ */
+export function pauseSession(sessionId: string): Promise<PromptStatus> {
+  return invoke<PromptStatus>("agent_session_pause", { sessionId });
+}
+
+/** Ask a paused session to carry on. A session whose CLI has ended is resumed first. */
+export function restartPausedSession(sessionId: string): Promise<PromptStatus> {
+  return invoke<PromptStatus>("agent_session_restart_paused", { sessionId });
 }
 
 /** Put a saved session On hold, or take it off hold. Holding ends a running session first. */
@@ -3165,6 +3229,9 @@ export interface SessionView {
   /** Automatic quit while a turn ran, and the user has not restarted it or
    * sent anything since. Offers to restart the turn. */
   interruptedTurn: boolean;
+  /** The last message the agent took was the pause message. The list record
+   * says whether the session is paused now: a hold ends a pause too. */
+  paused: boolean;
   /** Entries of subagents the transcript does not show yet, by subagent id.
    * The protocols report a subagent before its own events, but a subagent
    * entry that arrives late takes these when it is made. */
@@ -3184,6 +3251,7 @@ export const EMPTY_SESSION: SessionView = {
   questions: [],
   sessionRequests: [],
   interruptedTurn: false,
+  paused: false,
   unplacedSubagentEntries: {},
 };
 
@@ -3202,6 +3270,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return {
         ...view,
         interruptedTurn: false,
+        paused: event.origin?.kind === "pause",
         entries: [
           ...view.entries,
           promptEntry(event),
@@ -4143,6 +4212,7 @@ function promptEntry(event: Extract<SessionEvent, { type: "userPrompt" }>): Tran
       return { kind: "orchestrator", text: event.text, name: event.origin.name };
     // Shown as a card from Automatic, never as the user's own message.
     case "automatic":
+    case "pause":
       return { kind: "orchestrator", text: event.text, name: "Automatic" };
     // The user approved it, but another session's agent wrote it.
     case "session":

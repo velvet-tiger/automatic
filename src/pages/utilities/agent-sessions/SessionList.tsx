@@ -5,12 +5,14 @@ import {
   groupSessionsByOrchestrator,
   groupSessionsByProject,
   isArchivedSession,
+  canPause,
   isCompleteSession,
   linkedSessionIds,
   nestReviewers,
   projectPillClass,
   saveGrouping,
   savedGrouping,
+  sessionDotState,
   sessionsForProject,
   sessionsForProjects,
   SESSION_GROUPINGS,
@@ -26,6 +28,7 @@ import { useUi2 } from "../../../lib/ui2";
 import { FooterSelect } from "../../../components/FooterSelect";
 import OrchestratorList from "./OrchestratorList";
 import ContextMenu from "../../../components/ContextMenu";
+import SessionDot from "./SessionDot";
 import SessionStatus from "./SessionStatus";
 import SessionTitleInput from "./SessionTitleInput";
 import { NEW_SESSION_SHORTCUT_LABEL } from "./useNewSessionShortcut";
@@ -74,6 +77,7 @@ const HEADING_TONE: Record<keyof SessionGroups, string> = {
   waiting: "text-success",
   working: "text-brand",
   onHold: "text-on-hold",
+  paused: "text-paused",
   complete: "text-text-muted",
   earlier: "text-text-muted",
 };
@@ -155,8 +159,9 @@ function confirmNote(session: SessionSummary, action: SessionAction): string {
  * in the main pane.
  *
  * Right-clicking a session, or pressing the Menu key on it, opens a menu with
- * Rename, Mark complete or Mark not complete, Put on hold or Remove from
- * hold, and Move to project. Move to project lists the other projects; the
+ * Rename, Mark complete or Mark not complete, Pause while the agent works or
+ * Restart while it is paused, Put on hold or Remove from hold, and Move to
+ * project. Move to project lists the other projects; the
  * session then runs in the chosen project's folder (see
  * `moveSessionToProject`). Rename turns the title into a text box and never
  * stops the session.
@@ -211,6 +216,7 @@ export default function SessionList() {
     scopeFilter,
     setArchived,
     setOnHold,
+    setPaused,
     moveToProject,
     projects,
     setComplete,
@@ -367,6 +373,27 @@ export default function SessionList() {
     </div>
   );
 
+  /**
+   * `title` with the session's dot before it in UI 2.0, where the line below
+   * can be empty. Until UI 2.0 the dot stays on that line, so this is `title`.
+   * The wrapper stays when there is no dot: a state change while the user
+   * renames the session must not remount the name box and lose their typing.
+   */
+  const withDot = (session: SessionSummary, title: ReactNode) => {
+    const state = sessionDotState(session);
+    if (!ui2) return title;
+    return (
+      <div className="flex items-center gap-1.5">
+        {state !== null && (
+          <span className="flex shrink-0">
+            <SessionDot state={state} />
+          </span>
+        )}
+        <div className="min-w-0 flex-1">{title}</div>
+      </div>
+    );
+  };
+
   /** A session row. */
   const row = (session: SessionSummary, { showProject, showVia, nested = false }: RowOptions) => (
     <li
@@ -392,12 +419,15 @@ export default function SessionList() {
     >
       {renaming === session.id ? (
         <div className="px-3 py-1.5 rounded-md bg-bg-sidebar ui2:bg-selected ui2:px-2.5">
-          <SessionTitleInput
-            title={session.title}
-            onSave={(title) => void rename(session.id, title)}
-            onDone={() => setRenaming(null)}
-          />
-          <SessionStatus session={session}>
+          {withDot(
+            session,
+            <SessionTitleInput
+              title={session.title}
+              onSave={(title) => void rename(session.id, title)}
+              onDone={() => setRenaming(null)}
+            />,
+          )}
+          <SessionStatus session={session} dot={!ui2}>
             {details(session, { showProject: ui2 && showProject, showVia, nested })}
           </SessionStatus>
         </div>
@@ -412,8 +442,8 @@ export default function SessionList() {
                 : "hover:bg-bg-sidebar ui2:hover:bg-hovered"
           }`}
         >
-          {titleLine(session)}
-          <SessionStatus session={session}>
+          {withDot(session, titleLine(session))}
+          <SessionStatus session={session} dot={!ui2}>
             {details(session, { showProject, showVia, nested })}
             {stage(session)}
           </SessionStatus>
@@ -642,6 +672,27 @@ export default function SessionList() {
                     void setComplete(menuSession.id, true);
                   },
                 },
+            ...(menuSession.paused && !menuSession.onHold
+              ? [
+                  {
+                    label: "Restart",
+                    onSelect: () => {
+                      closeMenu();
+                      void setPaused(menuSession.id, false);
+                    },
+                  },
+                ]
+              : canPause(menuSession)
+                ? [
+                    {
+                      label: "Pause",
+                      onSelect: () => {
+                        closeMenu();
+                        void setPaused(menuSession.id, true);
+                      },
+                    },
+                  ]
+                : []),
             menuSession.onHold
               ? {
                   label: "Remove from hold",

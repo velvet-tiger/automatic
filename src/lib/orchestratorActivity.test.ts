@@ -99,6 +99,7 @@ describe("outcomeText", () => {
     expect(outcomeText(d("04:00", "orch_run_checks", "asked the user to approve"))).toBe("Waiting on you");
     expect(outcomeText(d("04:00", "pause", "paused; held 2 worker(s)"))).toBe("Paused, held 2");
     expect(outcomeText(d("04:00", "pause", "paused; held 0 worker(s)"))).toBe("Paused");
+    expect(outcomeText(d("04:00", "pause", "paused; held 1 worker(s); ended 2 worker(s) the user paused"))).toBe("Paused, held 1, ended 2 you paused");
     expect(outcomeText(d("04:00", "run", "ended the run; the next event starts a fresh one"))).toBe("Ended");
     expect(outcomeText(d("04:00", "run", "failed to start: no agent"))).toBe("Could not start");
     expect(outcomeText(d("04:00", "engine", "set aside: the work changed during the review"))).toBe("Waiting on you");

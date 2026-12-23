@@ -407,6 +407,43 @@ describe("SessionList linked orchestrator work", () => {
   });
 });
 
+describe("SessionList pauses", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+  });
+
+  /** Records a pause and a restart on the saved sessions, as the backend does. */
+  const pausing: Record<string, InvokeRoute> = {
+    agent_session_pause: () => {
+      saved = saved.map((s) => ({ ...s, paused: true }));
+      return "sent";
+    },
+    agent_session_restart_paused: () => {
+      saved = saved.map((s) => ({ ...s, paused: false }));
+      return "sent";
+    },
+  };
+
+  it("pauses a working session from its menu and restarts it", async () => {
+    renderList([session({ running: true, activity: "working" })], pausing);
+    fireEvent.contextMenu(await screen.findByText("Fix the build"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Pause" }));
+    await waitFor(() => expect(screen.getByText("Paused").className).toContain("text-paused"));
+    expect(argsTo("agent_session_pause")).toEqual([{ sessionId: FIX }]);
+
+    fireEvent.contextMenu(screen.getByText("Fix the build"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Restart" }));
+    await waitFor(() => expect(screen.queryByText("Paused")).toBeNull());
+    expect(argsTo("agent_session_restart_paused")).toEqual([{ sessionId: FIX }]);
+  });
+
+  it("offers no Pause for a session that waits for the user", async () => {
+    renderList([session({ running: true, activity: "waiting" })]);
+    fireEvent.contextMenu(await screen.findByText("Fix the build"));
+    expect(screen.queryByRole("menuitem", { name: "Pause" })).toBeNull();
+  });
+});
+
 describe("SessionList holds", () => {
   beforeEach(() => {
     resetInvokeMock();
@@ -696,6 +733,50 @@ describe("SessionList in UI 2.0", () => {
     await screen.findByText("Fix the build");
     expect(screen.getByText("Working", { selector: "p > span" }).parentElement).toHaveTextContent(/^Working2$/);
     expect(screen.getByText("Earlier", { selector: "p > span" }).parentElement).toHaveTextContent(/^Earlier1$/);
+  });
+
+  it.each([
+    ["a project's list", "key-app"],
+    ["the View all list", null],
+  ])("puts the dot on the title line in %s", async (_name, project) => {
+    renderList([session({ running: true, activity: "working" })], {}, project);
+    const title = await screen.findByText("Fix the build");
+    const dots = row(FIX).querySelectorAll("[data-session-state]");
+    expect(dots).toHaveLength(1);
+    expect(dots[0].parentElement?.parentElement).toContainElement(title);
+    expect(dots[0].compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("draws no second line for a row with nothing to say there", async () => {
+    renderList([session({ running: true, activity: "working" })], {}, "key-app");
+    await screen.findByText("Fix the build");
+    expect(row(FIX).querySelector("button")?.children).toHaveLength(1);
+  });
+
+  it("still says On hold to screen readers when a held row has no second line", async () => {
+    renderList([session({ onHold: true, running: true, activity: "working" })], {}, "key-app");
+    await screen.findByText("Fix the build");
+    expect(screen.getByText("On hold", { selector: "li *" })).toHaveClass("sr-only");
+    expect(row(FIX).querySelector('[data-session-state="onHold"]')).toBeInTheDocument();
+  });
+
+  it("still says Paused to screen readers when a paused row has no second line", async () => {
+    renderList([session({ paused: true, running: true, activity: "waiting" })], {}, "key-app");
+    await screen.findByText("Fix the build");
+    expect(screen.getByText("Paused", { selector: "li *" })).toHaveClass("sr-only");
+    expect(row(FIX).querySelector('[data-session-state="paused"]')).toBeInTheDocument();
+  });
+
+  it("shows a session as Pausing until its turn ends", async () => {
+    renderList([
+      session({ running: true, activity: "working", paused: true }),
+      session({ id: NOTES, title: "Write notes", running: true, activity: "waiting", paused: true }),
+    ]);
+    await screen.findByText("Fix the build");
+    expect(row(FIX)).toHaveTextContent("Pausing");
+    expect(row(NOTES)).not.toHaveTextContent("Pausing");
+    expect(row(NOTES)).toHaveTextContent("Paused:");
+    expect(row(NOTES).querySelector('[data-session-state="paused"]')).not.toBeNull();
   });
 
   it("changes the look without closing an open menu", async () => {

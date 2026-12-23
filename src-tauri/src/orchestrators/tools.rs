@@ -197,12 +197,16 @@ impl PauseLocks {
     }
 }
 
+/// Why an orchestrator leaves a worker alone that the user paused.
+const PAUSED_BY_USER: &str = "the user paused the session, so only they can restart it";
+
 /// Why a message from orchestrator `sender`, written by `origin`, may not
 /// go to `worker` now, or `None` when it may. The sender's send rules
 /// apply as [`policy::check_send_from`] reads them for `origin` (its own
 /// workers only, never one in Allow all, and `send_message.allow` unless
 /// the engine wrote the message), the sender must not be paused, the
-/// worker must be running and not open in front of the user, and waking
+/// worker must be running, not paused by the user and not open in front of
+/// the user, and waking
 /// an idle worker needs a free slot for its unit of work. `workers` is
 /// every worker, read under the start lock. Reads nothing else.
 fn why_not_send(
@@ -224,6 +228,9 @@ fn why_not_send(
     }
     if !worker.running {
         return Some("the session is not running".into());
+    }
+    if worker.paused {
+        return Some(PAUSED_BY_USER.into());
     }
     if control.user_is_viewing(&worker.id) {
         return Some("the user has the session open".into());
@@ -947,7 +954,7 @@ impl Toolbox {
             n => format!("Automatic archived {} finished session(s): {}.", n, archived.join(", ")),
         };
         if !kept.is_empty() {
-            text.push_str(&format!(" Still open (busy, held by the user, not yours, or the archive failed): {}.", kept.join(", ")));
+            text.push_str(&format!(" Still open (busy, paused or held by the user, not yours, or the archive failed): {}.", kept.join(", ")));
         }
         if archived.iter().any(|id| id == author) {
             if let Ok(Some(problem)) | Err(problem) = self.control.remove_merged_worktree(author.to_string()).await {
@@ -999,6 +1006,9 @@ impl Toolbox {
             Ok(worker) => worker,
             Err(refusal) => return Err(self.refuse_a(&scope, tool, Some(&params.session_id), Some(&params.session_id), &params.reason, refusal).await),
         };
+        if worker.paused && !worker.on_hold {
+            return Err(format!("Nothing changed: {}.", PAUSED_BY_USER));
+        }
         let already = match change {
             StateChange::Hold => worker.on_hold,
             StateChange::Resume => !worker.on_hold,
@@ -1399,6 +1409,9 @@ impl Toolbox {
         if workers.iter().any(|w| w.id == old.id && w.activity == Some(SessionActivity::Working)) {
             return Err(REVIEW_WORKING.into());
         }
+        if workers.iter().any(|w| w.id == old.id && w.paused) {
+            return Err(format!("That review was left as it is: {}.", PAUSED_BY_USER));
+        }
         // The old review is about to go, so it holds no slot in the checks.
         let others: Vec<WorkerInfo> = workers.into_iter().filter(|w| w.id != old.id).collect();
         let ledger = self.ledger_off_thread(&scope.orchestrator.id).await?;
@@ -1447,7 +1460,7 @@ impl Toolbox {
 
     /// The review `review_session_id` and the session it reviews, when the
     /// caller may restart it: a review this orchestrator started, not
-    /// archived, not working, and not held by the user or another
+    /// archived, not working, not paused, and not held by the user or another
     /// orchestrator, since only the holder takes a hold off.
     fn restartable_review(&self, scope: &CallScope, review_session_id: &str) -> Result<(WorkerInfo, String), StartRefused> {
         let old = self.controlled_worker(scope, review_session_id).map_err(StartRefused::Policy)?;
@@ -1463,6 +1476,9 @@ impl Toolbox {
         }
         if old.activity == Some(SessionActivity::Working) {
             return refuse(REVIEW_WORKING);
+        }
+        if old.paused {
+            return Err(StartRefused::Other(format!("That review was left as it is: {}.", PAUSED_BY_USER)));
         }
         if old.on_hold && old.held_by.as_deref() != Some(scope.orchestrator.id.as_str()) {
             let who = if old.held_by.is_none() { "the user" } else { "another orchestrator" };
@@ -1695,6 +1711,9 @@ impl Toolbox {
         if !worker.running {
             return Err("The session is not running, so it cannot take a message.".into());
         }
+        if worker.paused {
+            return Err(format!("The message was not sent: {}.", PAUSED_BY_USER));
+        }
         self.check_not_viewing(&worker.id)?;
         // Held to the end of the send, as a start holds it, so two calls
         // cannot both take the last slot. Waking an idle worker sets it
@@ -1703,6 +1722,10 @@ impl Toolbox {
         let _held = self.start_lock.lock().await;
         let workers = self.workers_off_thread().await?;
         let current = workers.iter().find(|w| w.id == worker.id);
+        // The user may have paused it while this call waited.
+        if current.is_some_and(|w| w.paused) {
+            return Err(format!("The message was not sent: {}.", PAUSED_BY_USER));
+        }
         let busy = current.is_some_and(WorkerInfo::holds_slot);
         if !busy {
             let load = live_load(id, &workers, current.map(|w| slot_unit(id, w, &workers)));
@@ -1764,6 +1787,9 @@ impl Toolbox {
         if !worker.running {
             return Err("The session is not running, so its questions are closed.".into());
         }
+        if worker.paused {
+            return Err(format!("Nothing was answered: {}.", PAUSED_BY_USER));
+        }
         self.check_not_viewing(&worker.id)?;
         let events = self.control.transcript(&worker.id)?;
         let questions = match question_state(&events, &params.request_id) {
@@ -1780,7 +1806,8 @@ impl Toolbox {
             check_user_session_answer(&events, &params.request_id, &questions, &params.answers)?;
         }
         self.control.notice(&worker.id, acted(&scope.orchestrator.name, OrchestratorAction::Answered, Some(params.request_id.clone())));
-        if let Err(e) = self.control.answer(&worker.id, &params.request_id, params.answers.clone()) {
+        if let Err(e) = self.control.answer(&worker.id, &params.request_id, params.answers.clone(), &scope.orchestrator.name) {
+            self.control.notice(&worker.id, SessionEvent::Error { message: format!("The orchestrator's answer did not arrive: {}", e) });
             self.decide(&scope.orchestrator.id, "orch_answer", Some(&target), &params.reason, &format!("failed: {}", e), |_| {})?;
             return Err(format!("Could not answer: {}", e));
         }
@@ -2099,11 +2126,11 @@ const MERGED_ARCHIVE_REASON: &str = "its work was merged, so Automatic archived 
 
 /// The workers to archive once `author`'s work is merged: its reviews that
 /// are not archived, then `author`. A worker that is busy (a turn, a
-/// question, an approval or a background task) or on the user's hold is
-/// left open, since archiving would cut off what it does or overrule the
+/// question, an approval or a background task), paused by the user or on the
+/// user's hold is left open, since archiving would cut off what it does or overrule the
 /// user. Pure.
 fn merged_work_to_archive<'a>(author: &str, workers: &'a [WorkerInfo]) -> Vec<&'a WorkerInfo> {
-    let free = |w: &&WorkerInfo| !w.archived && !w.holds_slot() && !(w.on_hold && w.held_by.is_none());
+    let free = |w: &&WorkerInfo| !w.archived && !w.holds_slot() && !w.paused && !(w.on_hold && w.held_by.is_none());
     let reviews = workers.iter().filter(|w| w.reviews.as_deref() == Some(author)).filter(free);
     let the_author = workers.iter().filter(|w| w.id == author).filter(free);
     reviews.chain(the_author).collect()
@@ -2510,7 +2537,9 @@ pub fn recent_blocks(events: &[SessionEvent], limit: usize) -> Vec<String> {
             SessionEvent::UserPrompt { text, origin, .. } => {
                 let who = match origin {
                     Some(crate::agent_sessions::events::PromptOrigin::Orchestrator { name }) => format!("Orchestrator {}", name),
-                    Some(crate::agent_sessions::events::PromptOrigin::Engine { .. } | crate::agent_sessions::events::PromptOrigin::Automatic) => {
+                    Some(crate::agent_sessions::events::PromptOrigin::Engine { .. }
+                        | crate::agent_sessions::events::PromptOrigin::Automatic
+                        | crate::agent_sessions::events::PromptOrigin::Pause) => {
                         "Automatic".to_string()
                     }
                     Some(crate::agent_sessions::events::PromptOrigin::Session { .. }) => "Another session".to_string(),
@@ -2918,7 +2947,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_ledger", off_thread(&self.toolbox, move |t| t.ledger(&call))).await
     }
 
-    #[tool(name = "orch_list_sessions", description = "List worker sessions in this orchestrator's scope, newest first, with what each is doing now. Status is one of working, approval, question, background (waiting on its background tasks), heldByPause, heldByOrchestrator, heldByUser, idle (turn finished), review, mergeQueue, done or ended. Filter by one of those, or by running, held or waiting; by project; by external_ref; or mine=true for the ones this orchestrator started.")]
+    #[tool(name = "orch_list_sessions", description = "List worker sessions in this orchestrator's scope, newest first, with what each is doing now. Status is one of working, approval, question, background (waiting on its background tasks), heldByPause, heldByOrchestrator, heldByUser, pausedByUser (leave it alone until the user restarts it), idle (turn finished), review, mergeQueue, done or ended. Filter by one of those, or by running, held or waiting; by project; by external_ref; or mine=true for the ones this orchestrator started.")]
     async fn orch_list_sessions(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -3024,7 +3053,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_run_checks", async move { toolbox.run_checks(&call, params.0).await }).await
     }
 
-    #[tool(name = "orch_merge", description = "Merge a worker's branch into its target in the project's main checkout. Automatic checks the policy, an approved review and passing checks on the current head (when the project has a check command), conflicts, and a clean main checkout first. Never pushes. A conflict is sent back to the author, even when this orchestrator may not send messages. The reply says whether it was sent or held, and why. \"Already merged\" is a success. After a merge, Automatic archives the author and its reviews, unless one is busy or held by the user, and the reply names them.")]
+    #[tool(name = "orch_merge", description = "Merge a worker's branch into its target in the project's main checkout. Automatic checks the policy, an approved review and passing checks on the current head (when the project has a check command), conflicts, and a clean main checkout first. Never pushes. A conflict is sent back to the author, even when this orchestrator may not send messages. The reply says whether it was sent or held, and why. \"Already merged\" is a success. After a merge, Automatic archives the author and its reviews, unless one is busy, or paused or held by the user, and the reply names them.")]
     async fn orch_merge(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -3035,7 +3064,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_merge", async move { toolbox.merge(&call, params.0).await }).await
     }
 
-    #[tool(name = "orch_hold", description = "Put a worker this orchestrator started (or was handed) on hold, ending its CLI. A turn it was working on stops, and open approvals and questions are withdrawn; orch_resume tells it to carry on. A worker with background tasks running (such as a shell command) is refused unless force is true, since the hold ends them. Holding a held worker does nothing.")]
+    #[tool(name = "orch_hold", description = "Put a worker this orchestrator started (or was handed) on hold, ending its CLI. A turn it was working on stops, and open approvals and questions are withdrawn; orch_resume tells it to carry on. A worker with background tasks running (such as a shell command) is refused unless force is true, since the hold ends them. Holding a held worker does nothing. A worker the user paused is refused.")]
     async fn orch_hold(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -3057,7 +3086,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_resume", async move { toolbox.set_state(&call, params.0, StateChange::Resume).await }).await
     }
 
-    #[tool(name = "orch_archive", description = "Archive a finished worker this orchestrator started (or was handed), ending its CLI. Its transcript is kept. Archiving an archived worker does nothing.")]
+    #[tool(name = "orch_archive", description = "Archive a finished worker this orchestrator started (or was handed), ending its CLI. Its transcript is kept. Archiving an archived worker does nothing. A worker the user paused is refused: only the user restarts or archives it.")]
     async fn orch_archive(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -3158,6 +3187,8 @@ pub(crate) mod tests {
         pub notices: Mutex<Vec<(String, SessionEvent)>>,
         pub held: Mutex<Vec<String>>,
         pub released: Mutex<Vec<String>>,
+        /// Workers the user paused whose CLI a pause ended.
+        pub ended: Mutex<Vec<String>>,
         pub runs: Mutex<Vec<RunStart>>,
         pub run_messages: Mutex<Vec<(String, String)>>,
         /// What the engine recorded beside each run message.
@@ -3224,6 +3255,7 @@ pub(crate) mod tests {
             activity: Some(SessionActivity::Waiting),
             background_tasks: 0,
             on_hold: false,
+            paused: false,
             archived: false,
             orchestrator_id: None,
             external_ref: None,
@@ -3308,7 +3340,7 @@ pub(crate) mod tests {
                 Ok(())
             })
         }
-        fn answer(&self, session_id: &str, request_id: &str, _answers: crate::agent_sessions::events::Answers) -> Result<(), String> {
+        fn answer(&self, session_id: &str, request_id: &str, _answers: crate::agent_sessions::events::Answers, _from: &str) -> Result<(), String> {
             self.answered.lock().unwrap().push((session_id.into(), request_id.into()));
             // The session records the answer as the real protocol does.
             let mut transcripts = self.transcripts.lock().unwrap();
@@ -3351,6 +3383,13 @@ pub(crate) mod tests {
                     // What the app records: the live activity and the
                     // transcript, before the CLI ends.
                     let activity = if w.running { w.activity } else { None };
+                    if w.paused {
+                        // The app ends the CLI before the record refuses.
+                        w.running = false;
+                        w.activity = None;
+                        w.background_tasks = 0;
+                        return Err("The session was paused meanwhile".into());
+                    }
                     w.held_with = Some(crate::agent_sessions::hold::held_with(activity, w.background_tasks, &events));
                     w.on_hold = true;
                     w.running = false;
@@ -3360,6 +3399,17 @@ pub(crate) mod tests {
                     w.hold_reason = Some(reason);
                 }
                 self.held.lock().unwrap().push(session_id);
+                Ok(())
+            })
+        }
+        fn end_paused_worker(&self, session_id: String) -> Pending<'_, ()> {
+            Box::pin(async move {
+                if let Some(w) = self.workers.lock().unwrap().iter_mut().find(|w| w.id == session_id) {
+                    w.running = false;
+                    w.activity = None;
+                    w.background_tasks = 0;
+                }
+                self.ended.lock().unwrap().push(session_id);
                 Ok(())
             })
         }
@@ -4859,6 +4909,72 @@ pub(crate) mod tests {
         assert!(!f.control.released.lock().unwrap().contains(&"w3".to_string()));
         let notices = f.control.notices.lock().unwrap();
         assert!(matches!(&notices[0].1, SessionEvent::OrchestratorActed { action: OrchestratorAction::Held, .. }));
+    }
+
+    #[tokio::test]
+    async fn a_worker_the_user_paused_takes_no_message_answer_or_change_of_state() {
+        let f = fixture(Preset::Custom);
+        let paused = WorkerInfo { paused: true, activity: Some(SessionActivity::Waiting), ..my_worker("w1", "p") };
+        f.control.workers.lock().unwrap().push(paused.clone());
+        for change in [StateChange::Hold, StateChange::Resume, StateChange::Archive] {
+            let err = f.toolbox.set_state(&f.grant, state_params("w1"), change).await.unwrap_err();
+            assert!(err.contains("the user paused"), "{}", err);
+        }
+        assert!(f.control.held.lock().unwrap().is_empty() && f.control.archived.lock().unwrap().is_empty());
+        let send = SendParams { session_id: "w1".into(), text: "Go on".into(), reason: "r".into(), client_id: "c1".into() };
+        let mut sender = f.records.load(ORCH).unwrap();
+        sender.policy.send_message.allow = true;
+        sender.policy.answer_question.allow = true;
+        f.records.save(&sender).unwrap();
+        let err = f.toolbox.send(&f.grant, send).await.unwrap_err();
+        assert!(err.contains("the user paused"), "{}", err);
+        let answer = AnswerParams { session_id: "w1".into(), request_id: "r1".into(), answers: answers(), reason: "r".into() };
+        let err = f.toolbox.answer(&f.grant, answer).unwrap_err();
+        assert!(err.contains("the user paused"), "{}", err);
+        for origin in [MessageOrigin::Run, MessageOrigin::Engine] {
+            let why = why_not_send(f.control.as_ref(), &sender, &paused, std::slice::from_ref(&paused), origin);
+            assert_eq!(why.as_deref(), Some(PAUSED_BY_USER));
+        }
+        assert!(f.control.sent.lock().unwrap().is_empty());
+        assert!(merged_work_to_archive("w1", std::slice::from_ref(&paused)).is_empty(), "a merge leaves it open");
+    }
+
+    /// Runs `call` until it waits for the start lock, pauses worker `id` as
+    /// the user, then lets the call go on.
+    async fn paused_while_waiting(f: &Fixture, id: &str, call: impl std::future::Future<Output = Result<String, String>> + Send + 'static) -> String {
+        let slots = f.toolbox.start_lock.lock().await;
+        let call = tokio::spawn(call);
+        // A call that has not reached the lock by then meets the first
+        // check instead, so the wait can hide a fault but not cause one.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        f.control.workers.lock().unwrap().iter_mut().find(|w| w.id == id).unwrap().paused = true;
+        drop(slots);
+        call.await.unwrap().unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn a_worker_paused_while_a_message_waits_for_a_slot_does_not_get_it() {
+        let f = fixture(Preset::Custom);
+        f.control.workers.lock().unwrap().push(my_worker("w1", "p"));
+        f.records.update(ORCH, |o| o.policy.send_message.allow = true).unwrap();
+        let (toolbox, grant) = (Arc::clone(&f.toolbox), f.grant.clone());
+        let send = SendParams { session_id: "w1".into(), text: "Go on".into(), reason: "r".into(), client_id: "c1".into() };
+        let err = paused_while_waiting(&f, "w1", async move { toolbox.send(&grant, send).await }).await;
+        assert!(err.contains("the user paused"), "{}", err);
+        assert!(f.control.sent.lock().unwrap().is_empty());
+        assert!(!f.ledgers.read(ORCH).unwrap().client_id_seen("c1"), "it can be sent after the restart");
+    }
+
+    #[tokio::test]
+    async fn a_review_paused_while_its_restart_waits_is_left_as_it_is() {
+        let f = fixture(Preset::Reviewer);
+        let Some((_tmp, _)) = author_with_work(&f) else { return };
+        let review = WorkerInfo { reviews: Some(AUTHOR_ID.into()), ..my_worker("old-review", "p") };
+        f.control.workers.lock().unwrap().extend([my_worker(AUTHOR_ID, "p"), review]);
+        let (toolbox, grant) = (Arc::clone(&f.toolbox), f.grant.clone());
+        let err = paused_while_waiting(&f, "old-review", async move { toolbox.restart_review(&grant, restart("old-review")).await }).await;
+        assert!(err.contains("the user paused"), "{}", err);
+        assert!(f.control.archived.lock().unwrap().is_empty() && f.control.started.lock().unwrap().is_empty());
     }
 
     fn hold_params(session: &str, force: Option<bool>) -> HoldParams {
