@@ -217,8 +217,12 @@ describe("storage", () => {
       github_pull_detail: (args: InvokeArgs) => ({ ...detail(args?.number as number, "Long"), body: half }),
       github_pull_files: NO_FILES,
     });
+    // Both can load within one real millisecond, which leaves no "most recent".
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (now += 1));
     await openPull("ana", "acme/web", 1, null);
     await openPull("ana", "acme/web", 2, null);
+    clock.mockRestore();
     const stored = parseStoredPulls(localStorage.getItem(PULL_STORAGE_KEY));
     expect(Object.keys(stored?.details ?? {})).toEqual([pullKey("acme/web", 2)]);
   });
