@@ -220,11 +220,10 @@ describe("GitArea", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "History" }));
     await screen.findByRole("tree", { name: "Branches shown" });
     const divider = screen.getByRole("separator", { name: "Resize branches" });
-    vi.spyOn(divider.parentElement!, "clientWidth", "get").mockReturnValue(1000);
     fireEvent.keyDown(divider, { key: "ArrowRight" });
-    expect(divider).toHaveAttribute("aria-valuenow", "246");
+    fireEvent.keyDown(divider, { key: "ArrowRight" });
     fireEvent.keyDown(divider, { key: "ArrowLeft" });
-    expect(divider).toHaveAttribute("aria-valuenow", "230");
+    expect(divider).toHaveAttribute("aria-valuenow", "246");
 
     fireEvent.click(screen.getByRole("button", { name: "Branch list" }));
     expect(screen.queryByRole("tree", { name: "Branches shown" })).toBeNull();
@@ -235,6 +234,49 @@ describe("GitArea", () => {
     expect(screen.queryByRole("tree", { name: "Branches shown" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Branch list" }));
     expect(screen.getByRole("tree", { name: "Branches shown" })).toBeInTheDocument();
+    expect(screen.getByRole("separator", { name: "Resize branches" })).toHaveAttribute("aria-valuenow", "246");
+    localStorage.clear();
+  });
+
+  it("resizes the commit details from the width on screen when the area is too narrow for the saved one", async () => {
+    localStorage.clear();
+    const area = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(750);
+    try {
+      render(<GitArea projectKey="key-a" />);
+      fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+      const divider = await screen.findByRole("separator", { name: "Resize commit details" });
+      expect(divider).toHaveAttribute("aria-valuenow", "450");
+      // Showing it narrower does not change the saved width.
+      expect(localStorage.getItem("automatic.git.historyDetailWidth")).toBe("520");
+      fireEvent.keyDown(divider, { key: "ArrowRight" });
+      expect(divider).toHaveAttribute("aria-valuenow", "434");
+      fireEvent.keyDown(divider, { key: "ArrowLeft" });
+      expect(divider).toHaveAttribute("aria-valuenow", "450");
+    } finally {
+      area.mockRestore();
+      localStorage.clear();
+    }
+  });
+
+  it("marks a closed folder that holds the current branch, and makes the shown branch's folder the Tab stop", async () => {
+    localStorage.clear();
+    const reply = branchesReply();
+    const [main, session] = reply.local as Record<string, unknown>[];
+    const agent = (name: string, current: boolean) => ({ ...session, name, fullRef: `refs/heads/${name}`, worktree: null, sessionWorktree: false, current });
+    routes({
+      git_branches: { ...reply, local: [{ ...main, current: false }, agent("claude/one", true), agent("claude/two", false)], current: "claude/one", worktreesUnavailable: "git is too old" },
+    });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    const folder = await screen.findByRole("treeitem", { name: "claude/, 2 branches, holds the current branch" });
+    expect(folder).toHaveTextContent("current");
+    expect(screen.getByRole("note")).toHaveTextContent("git is too old");
+    fireEvent.click(folder);
+    fireEvent.click(screen.getByRole("treeitem", { name: "two" }));
+    fireEvent.click(screen.getByRole("treeitem", { name: "claude/, 2 branches" }));
+    fireEvent.click(screen.getByRole("button", { name: "Branch list" }));
+    fireEvent.click(screen.getByRole("button", { name: "Branch list" }));
+    expect(screen.getByRole("treeitem", { name: /^claude\// })).toHaveAttribute("tabindex", "0");
     localStorage.clear();
   });
 

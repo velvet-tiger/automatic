@@ -311,7 +311,9 @@ function LocalBranchRow({
 export function SwitchQuestion({ target, onChoose, onCancel }: { target: string; onChoose: (changes: SwitchChoice) => void; onCancel: () => void }) {
   return (
     <div role="alertdialog" aria-label={`Switch to ${target}`} className="m-2 space-y-2 rounded-md border border-border-strong/40 bg-bg-sidebar p-3 text-[12px]">
-      <p className="text-text-base">You have changes that are not committed. What should happen to them?</p>
+      <p className="text-text-base">
+        You have changes that are not committed. What should happen to them when you switch to <span className="font-mono wrap-anywhere">{target}</span>?
+      </p>
       <div className="flex justify-end gap-2 flex-wrap">
         <button type="button" onClick={onCancel} className={LINK_BUTTON}>
           Cancel

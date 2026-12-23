@@ -279,10 +279,22 @@ describe("Git area branches, stashes and tags", () => {
     render(<GitArea projectKey="key-a" />);
     fireEvent.click(await screen.findByRole("tab", { name: "History" }));
     fireEvent.click(await screen.findByRole("button", { name: "Switch to feature/x" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Switch to feature/x" });
+    const row = screen.getByRole("treeitem", { name: "feature/x" });
+    const first = await screen.findByRole("alertdialog", { name: "Switch to feature/x" });
+    expect(first.parentElement).toHaveFocus();
+    fireEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(row).toHaveFocus();
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch to feature/x" }));
+    fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(calls("git_switch_branch")).toHaveLength(0);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Stash them" }));
-    await waitFor(() => expect(calls("git_switch_branch")[0]).toEqual({ project: "key-a", name: "feature/x", changes: "stash" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch to feature/x" }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Stash them" }));
+    await waitFor(() => expect(calls("git_switch_branch")).toEqual([{ project: "key-a", name: "feature/x", changes: "stash" }]));
+    await waitFor(() => expect(row).toHaveFocus());
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(screen.getByRole("treeitem", { name: "All branches" })).toHaveAttribute("aria-selected", "true");
   });

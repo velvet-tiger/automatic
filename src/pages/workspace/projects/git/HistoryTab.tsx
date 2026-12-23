@@ -218,7 +218,7 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
       <div ref={areaRef} className="flex flex-1 min-h-0">
         {branchesShown && (
           <>
-            <div className="min-h-0 flex shrink-0" style={{ width: branchPane.width, maxWidth: `${BRANCH_PANE.maxShare * 100}%` }}>
+            <div className="min-h-0 flex shrink-0" style={{ width: branchPane.width }}>
               <BranchPanel projectKey={projectKey} read={branchesRead} value={filter} onChange={setFilter} onNewBranch={() => setCreating(!creating)} />
             </div>
             <PaneDivider label="Resize branches" pane={branchPane} />
@@ -248,7 +248,7 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
             )}
           </Box>
           <PaneDivider label="Resize commit details" pane={detailPane} />
-          <div className="min-h-0 flex shrink-0" style={{ width: detailPane.width, maxWidth: `${DETAIL_PANE.maxShare * 100}%` }}>
+          <div className="min-h-0 flex shrink-0" style={{ width: detailPane.width }}>
             <Box className="min-h-0 flex-1 overflow-y-auto custom-scrollbar">
               {selected === null ? (
                 <EmptyLine>Choose a commit to see its details.</EmptyLine>

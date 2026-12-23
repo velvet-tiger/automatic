@@ -1,7 +1,7 @@
 // The History tab's branch panel. Branches that share a prefix sit in folders
 // that open and close, as in the Branches list.
 
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronRight } from "lucide-react";
 import { nextOptionIndex } from "../../../../components/FooterSelect";
 import type { Branches } from "./gitTypes";
@@ -37,7 +37,7 @@ function folderKey(id: string): string {
  * The branches beside the history. Choosing one shows its commits; the
  * Switch or Check out button on its row, shown on hover and focus, puts it
  * in the working tree. With uncommitted changes it asks first what happens
- * to them.
+ * to them, and focus goes to the question and back to the row.
  *
  * The list is a tree with one Tab stop. Arrow Up and Down, Home and End move
  * between rows. Arrow Right opens a folder, and Arrow Left closes it or moves
@@ -63,6 +63,12 @@ export function BranchPanel({
   const [asking, setAsking] = useState<SwitchTarget | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const treeRef = useRef<HTMLDivElement>(null);
+  const questionRef = useRef<HTMLDivElement>(null);
+
+  // The question opens away from the row that asked it, so focus goes to it.
+  useEffect(() => {
+    if (asking !== null) questionRef.current?.focus();
+  }, [asking]);
 
   const branches = readValue(read);
   const sections = useMemo(() => filterSections(branches), [branches]);
@@ -70,24 +76,36 @@ export function BranchPanel({
   const localNames = useMemo(() => new Set((branches?.local ?? []).map((b) => b.name)), [branches]);
   const currentRef = branches?.local.find((b) => b.current)?.fullRef ?? null;
   const shownFolder = folderOf(sections, value);
+  const currentFolder = currentRef === null ? null : folderOf(sections, currentRef);
 
   const rowKeys = sections.flatMap((s) => s.entries).flatMap((entry) => {
     if (entry.kind === "choice") return [entry.choice.value];
     return [folderKey(entry.id), ...(folders.isOpen(entry.id) ? entry.choices.map((c) => c.value) : [])];
   });
-  // The row Tab reaches: the last one focused, else the one shown, else the first.
-  const tabStop = [focused, value].find((key) => key !== null && rowKeys.includes(key)) ?? rowKeys[0];
+  // The row Tab reaches: the last one focused, else the one shown or its closed folder, else the first.
+  const tabStop = [focused, value, shownFolder === null ? null : folderKey(shownFolder)].find((key) => key !== null && rowKeys.includes(key)) ?? rowKeys[0];
 
-  const choose = async (target: SwitchTarget, changes: SwitchChoice) => {
-    if (await switchBranch(target, changes)) setAsking(null);
+  const focusRow = (key: string) => {
+    const row = (k: string) => treeRef.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(k)}"]`);
+    const folder = folderOf(sections, key);
+    (row(key) ?? (folder === null ? null : row(folderKey(folder))))?.focus();
+  };
+  const closeQuestion = (target: SwitchTarget) => {
+    setAsking(null);
+    focusRow(target.branch.fullRef);
+  };
+  const answer = async (target: SwitchTarget, changes: SwitchChoice) => {
+    if (await switchBranch(target, changes)) closeQuestion(target);
+    else questionRef.current?.focus();
   };
   const askSwitch = (target: SwitchTarget) => {
     if (write.dirty) {
       setAsking(target);
       return;
     }
-    setAsking(null);
-    void choose(target, "bring");
+    // The row's button goes away once its branch is current, so its row takes focus first.
+    closeQuestion(target);
+    void switchBranch(target, "bring");
   };
 
   const onTreeKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -123,6 +141,7 @@ export function BranchPanel({
           type="button"
           role="treeitem"
           aria-selected={selected}
+          data-row={choice.value}
           data-parent={parent ?? undefined}
           tabIndex={tabStop === choice.value ? 0 : -1}
           title={choice.name}
@@ -154,6 +173,7 @@ export function BranchPanel({
     const key = folderKey(entry.id);
     // A closed folder stands in for the shown branch inside it.
     const holdsShown = !isOpen && shownFolder === entry.id;
+    const holdsCurrent = !isOpen && currentFolder === entry.id;
     return (
       <div key={entry.id} role="presentation">
         <div role="presentation" className={`group flex ${holdsShown ? "bg-brand/15" : "hover:bg-surface-hover"}`}>
@@ -162,8 +182,9 @@ export function BranchPanel({
             role="treeitem"
             aria-expanded={isOpen}
             aria-selected={false}
+            data-row={key}
             data-folder={entry.id}
-            aria-label={`${entry.prefix}/, ${entry.choices.length} branches`}
+            aria-label={`${entry.prefix}/, ${entry.choices.length} branches${holdsCurrent ? ", holds the current branch" : ""}`}
             tabIndex={tabStop === key ? 0 : -1}
             title={`${entry.prefix}/`}
             onFocus={() => setFocused(key)}
@@ -172,6 +193,7 @@ export function BranchPanel({
           >
             <ChevronRight size={11} aria-hidden="true" className={`shrink-0 transition-transform ${isOpen ? "rotate-90" : ""}`} />
             <span className="min-w-0 flex-1 truncate">{entry.prefix}/</span>
+            {holdsCurrent && <Pill tone="info">current</Pill>}
             <span className="shrink-0 text-[11px] text-text-muted">{entry.choices.length}</span>
           </button>
         </div>
@@ -191,7 +213,19 @@ export function BranchPanel({
         <ActionButton onClick={onNewBranch}>New branch</ActionButton>
       </div>
       {asking !== null && (
-        <SwitchQuestion target={switchTargetName(asking)} onChoose={(changes) => void choose(asking, changes)} onCancel={() => setAsking(null)} />
+        <div
+          ref={questionRef}
+          tabIndex={-1}
+          onKeyDown={(e) => e.key === "Escape" && closeQuestion(asking)}
+          className="shrink-0 focus:outline-none"
+        >
+          <SwitchQuestion target={switchTargetName(asking)} onChoose={(changes) => void answer(asking, changes)} onCancel={() => closeQuestion(asking)} />
+        </div>
+      )}
+      {branches !== null && branches.worktreesUnavailable !== null && (
+        <p role="note" className="shrink-0 px-3 pt-2 text-[11px] text-text-muted">
+          {branches.worktreesUnavailable}
+        </p>
       )}
       {read.status === "failed" && <ErrorLine>Could not read the branches: {read.error}</ErrorLine>}
       {read.status === "loading" ? (

@@ -203,8 +203,8 @@ function filterEntries<T extends { name: string; fullRef: string }>(entries: Bra
   );
 }
 
-/** The id of the folder that holds `filter`, or null when it is not in a folder. */
-export function folderOf(sections: readonly FilterSection[], filter: HistoryFilter): string | null {
+/** The id of the folder that holds `filter`, a filter value or a full ref, or null when it is not in a folder. */
+export function folderOf(sections: readonly FilterSection[], filter: string): string | null {
   for (const section of sections) {
     for (const entry of section.entries) {
       if (entry.kind === "folder" && entry.choices.some((c) => c.value === filter)) return entry.id;
