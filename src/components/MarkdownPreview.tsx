@@ -10,6 +10,7 @@ import type { Element, ElementContent } from "hast";
 import type { Html } from "mdast";
 import { FileRef } from "./FileRef";
 import { HighlightedCode } from "./HighlightedCode";
+import { rehypeShieldFormatting, rehypeUnshieldFormatting } from "../lib/shieldFormatting";
 import { handleExternalLinkClick, isOpenableExternalUrl } from "../lib/externalLinks";
 import { isExactFileName, isKnownFileName } from "../lib/fileIcons";
 import { parseCodeSpanFileRef, parseFileLinkTarget } from "../lib/fileRefs";
@@ -154,8 +155,13 @@ const GITHUB_SCHEMA: typeof defaultSchema = {
   tagNames: defaultSchema.tagNames?.filter((tag) => tag !== "picture" && tag !== "source"),
 };
 
-// Order matters: the sanitizer must see the parsed HTML.
-const GITHUB_REHYPE_PLUGINS: Options["rehypePlugins"] = [rehypeRaw, [rehypeSanitize, GITHUB_SCHEMA]];
+// Order matters: the sanitizer must see the parsed HTML, with its real tag names.
+const GITHUB_REHYPE_PLUGINS: Options["rehypePlugins"] = [
+  rehypeShieldFormatting,
+  rehypeRaw,
+  rehypeUnshieldFormatting,
+  [rehypeSanitize, GITHUB_SCHEMA],
+];
 
 // Agents write placeholders such as `<path>` in prose, and skills carry tags
 // such as `<example>`. Raw HTML is never rendered, so show it as the text it

@@ -448,6 +448,21 @@ describe("GitHubMarkdown", () => {
     expect(container.querySelector<HTMLInputElement>("input[type=checkbox]")?.checked).toBe(true);
   });
 
+  it("does not repeat unclosed formatting tags in every later block", () => {
+    const names = ["b", "I", "code", "font", "strong"];
+    const open = Array.from({ length: 200 }, (_, i) => `<${names[i % names.length]} id=${i}>`).join("");
+    const { container } = render(<GitHubMarkdown content={`<p>${open}</p>${"<p>x".repeat(300)}`} />);
+    expect(container.querySelectorAll("*").length).toBeLessThan(1_000);
+  });
+
+  it("renders formatting tags in HTML and in markdown", () => {
+    const { container } = render(<GitHubMarkdown content={"<B>one</B> <em>two</em> **three** <code>a</code> `b`"} />);
+    expect(container.querySelector("b")?.textContent).toBe("one");
+    expect(container.querySelector("em")?.textContent).toBe("two");
+    expect(container.querySelector("strong")?.textContent).toBe("three");
+    expect(container.querySelectorAll("code")).toHaveLength(2);
+  });
+
   it("shows the source when HTML is nested too deeply to render", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { container } = render(<GitHubMarkdown content={"<div>".repeat(13_000) + "deep"} />);
