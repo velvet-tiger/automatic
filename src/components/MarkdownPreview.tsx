@@ -10,7 +10,7 @@ import type { Element, ElementContent } from "hast";
 import type { Html } from "mdast";
 import { FileRef } from "./FileRef";
 import { HighlightedCode } from "./HighlightedCode";
-import { hasDeepLine, rehypeNestingLimit, rehypeSizeLimit, remarkTableLimit } from "../lib/renderLimits";
+import { isCostlyMarkdown, rehypeNestingLimit, rehypeSizeLimit, remarkTableLimit } from "../lib/renderLimits";
 import { rehypeShieldFormatting, rehypeUnshieldFormatting } from "../lib/shieldFormatting";
 import { handleExternalLinkClick, isOpenableExternalUrl } from "../lib/externalLinks";
 import { isExactFileName, isKnownFileName } from "../lib/fileIcons";
@@ -116,7 +116,7 @@ class RenderLimit extends React.Component<{ source: string; children: React.Reac
     const { error } = this.state;
     // The limits and a parser's stack overflow are both a RangeError. Any other failure is a bug.
     if (error !== null && !(error instanceof RangeError)) throw error;
-    if (error === null && !hasDeepLine(this.props.source)) return this.props.children;
+    if (error === null && !isCostlyMarkdown(this.props.source)) return this.props.children;
     return <div className="whitespace-pre-wrap">{this.props.source}</div>;
   }
 }

@@ -20,12 +20,30 @@ const DEEP_LINE = new RegExp(
   `(?:(?:>|(?:[-*+]|\\d{1,9}[.)])(?=[ \\t])|\\[\\^(?:\\\\.|[^\\]\\\\\\s]){1,999}\\]:)[ \\t]*){${MAX_DEPTH}}`,
 );
 
+/** An unbroken run of emphasis markers, which nests one level for every one or two of them. */
+const EMPHASIS_RUN = new RegExp(`\\*{${MAX_DEPTH}}|_{${MAX_DEPTH}}`);
+
 /**
- * Whether one line of markdown opens too many quotes or lists. The markdown
- * parser itself takes many seconds on such a line, so check before parsing.
+ * The most emphasis markers in one paragraph. The parser compares each closing
+ * marker with the earlier ones, so its time grows with the square of the count.
  */
-export function hasDeepLine(markdown: string): boolean {
-  return DEEP_LINE.test(markdown);
+const MAX_EMPHASIS = 2_000;
+
+/** One emphasis marker. An underscore inside a word, as in `snake_case`, is not one. */
+const EMPHASIS = /\*+|(?<![\p{L}\p{N}_])_+|_+(?![\p{L}\p{N}_])/gu;
+
+/** Whether one paragraph has more than `MAX_EMPHASIS` emphasis markers. */
+function hasCrowdedParagraph(markdown: string): boolean {
+  return markdown.split(/\n[ \t\r]*\n/).some((paragraph) => (paragraph.match(EMPHASIS)?.length ?? 0) > MAX_EMPHASIS);
+}
+
+/**
+ * Whether the markdown parser would take many seconds on this text: a line
+ * that opens too many quotes, lists or emphasis, or a paragraph crowded with
+ * emphasis markers. Check before parsing.
+ */
+export function isCostlyMarkdown(markdown: string): boolean {
+  return DEEP_LINE.test(markdown) || EMPHASIS_RUN.test(markdown) || hasCrowdedParagraph(markdown);
 }
 
 /** Rehype plugin: throw a `RangeError` when the tree is nested deeper than `MAX_DEPTH`. */
