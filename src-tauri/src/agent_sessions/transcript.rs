@@ -215,8 +215,7 @@ pub fn is_session_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.hyphenated().to_string() == id)
 }
 
-/// What a listing does with an error from reading one record, or from the
-/// folder's entries.
+/// What a listing does with an error from reading one record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadFault {
     /// The error belongs to one record, such as damaged bytes, a bad disk
@@ -339,9 +338,9 @@ impl TranscriptStore {
     /// Every saved session, most recently used first.
     ///
     /// A record that cannot be read is logged and left out, so one bad file
-    /// does not hide the others. Only running out of a resource fails the
-    /// listing, such as file descriptors or memory. The error it returns
-    /// names neither a session nor a path. Its callers include the
+    /// does not hide the others. The listing fails when the folder cannot be
+    /// read, or when a resource such as file descriptors or memory runs out.
+    /// The error it returns names neither a session nor a path. Its callers include the
     /// orchestrator tools, which must learn nothing about sessions they
     /// cannot see. The detail goes to the log, with the ids.
     pub fn list_records(&self) -> Result<Vec<SessionRecord>, String> {
@@ -361,19 +360,12 @@ impl TranscriptStore {
         };
         let mut records = Vec::new();
         for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(e) => match classify_read_fault(&e) {
-                    ReadFault::FailListing => {
-                        eprintln!("[automatic] could not read an entry in {}: {}", self.dir.display(), e);
-                        return Err(listing_failed(&e));
-                    }
-                    ReadFault::SkipFile => {
-                        eprintln!("[automatic] skipping an entry in {}: {}", self.dir.display(), e);
-                        continue;
-                    }
-                },
-            };
+            // The folder failed, not one record, and the iterator ends after
+            // an error. Going on would return a list cut short.
+            let entry = entry.map_err(|e| {
+                eprintln!("[automatic] could not read an entry in {}: {}", self.dir.display(), e);
+                listing_failed(&e)
+            })?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
