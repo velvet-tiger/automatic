@@ -175,8 +175,8 @@ fn start(event: &SessionEvent) -> Phase {
 ///
 /// `Error` does not ask. Drivers also send it for faults the turn survives,
 /// such as a refused model, and a fatal one is followed by `TurnEnded` or
-/// `Exited`. `ResumedAfterRestart` asks: the turn it was saying is gone, so
-/// the session has stopped.
+/// `Exited`. `ResumedAfterRestart` asks once there is text, as the turn that
+/// wrote it is gone. Without text, the next turn's reply is waited for.
 fn collect(message: String, mut opening: String, event: &SessionEvent) -> (Phase, Option<NamingInput>) {
     let asks = match event {
         SessionEvent::Renamed { .. } => return (Phase::Done, None),
@@ -184,11 +184,10 @@ fn collect(message: String, mut opening: String, event: &SessionEvent) -> (Phase
             push_capped(&mut opening, text);
             opening.chars().count() >= OPENING_CHARS
         }
-        // A tool call before any text is not yet the moment: the reply says nothing.
-        SessionEvent::ToolCall { subagent_id: None, .. } => !opening.trim().is_empty(),
+        // Before any text these are not yet the moment: the reply says nothing.
+        SessionEvent::ToolCall { subagent_id: None, .. } | SessionEvent::ResumedAfterRestart { .. } => !opening.trim().is_empty(),
         SessionEvent::TurnEnded { .. }
         | SessionEvent::Exited { .. }
-        | SessionEvent::ResumedAfterRestart { .. }
         | SessionEvent::AuthRequired { .. }
         | SessionEvent::QuestionAsked { .. }
         | SessionEvent::PermissionRequested { .. } => true,
@@ -638,7 +637,6 @@ mod tests {
         let stops = vec![
             turn_ended(),
             SessionEvent::Exited { code: Some(0), requested: false },
-            SessionEvent::ResumedAfterRestart { interrupted_turn: true },
             SessionEvent::AuthRequired { hint: "sign in".into() },
             SessionEvent::QuestionAsked { request_id: "q1".into(), questions: vec![], answer_as_message: false, subagent_id: None },
             SessionEvent::PermissionRequested {
@@ -676,6 +674,9 @@ mod tests {
         let saved = vec![message("fix it"), reply("Looking at the log")];
         let restarted = SessionEvent::ResumedAfterRestart { interrupted_turn: true };
         assert_eq!(asked_after(&titled, &saved, &[restarted]), vec![input("fix it", "Looking at the log")]);
+        // Nothing was written before the restart, so the next reply is waited for.
+        let silent = [SessionEvent::ResumedAfterRestart { interrupted_turn: true }, reply("Reading CI"), tool()];
+        assert_eq!(asked_after(&titled, &saved[..1], &silent), vec![input("fix it", "Reading CI")]);
         let more = [reply(" more"), turn_ended()];
         assert_eq!(asked_after(&titled, &saved, &more), vec![input("fix it", "Looking at the log more")]);
     }
