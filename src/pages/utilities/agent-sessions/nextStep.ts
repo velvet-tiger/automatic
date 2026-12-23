@@ -75,6 +75,8 @@ export interface NextStepGit {
 export type NextStepAction =
   | NextStepSend
   | NextStepGit
+  /** Adds the session to the project's merge queue. See `mergeQueue.ts`. */
+  | { id: string; label: string; kind: "mergeQueue" }
   /** Archives the chat. */
   | { id: string; label: string; kind: "archive" };
 
@@ -538,5 +540,5 @@ function withManualCommit(action: NextStepSend): NextStepSend {
  * commit box or merge preview it opened can stay open.
  */
 export function offersKind(actions: NextStepActions, kind: NextStepGit["kind"]): boolean {
-  return actions.actions.some((a) => a.kind === kind || (a.kind !== "archive" && (a.choices ?? []).some((c) => c.kind === kind)));
+  return actions.actions.some((a) => a.kind === kind || ("choices" in a && (a.choices ?? []).some((c) => c.kind === kind)));
 }

@@ -19,6 +19,7 @@ import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../
 import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests, setOrchestratorsEnabled } from "../../lib/orchestratorsSetting";
 import { agentInPicker, choose, chooseAgent, chooseEffort, chooseModel, openModelPicker, shownChoice, shownText } from "../../test/footerPickers";
 import { agentSetup } from "../../test/agentSetup";
+import { refreshPlugins } from "../../plugins/usePlugin";
 
 const SESSION_ID = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
 const RUN_ID = "7c1d2e3f-0a1b-4c5d-8e9f-a0b1c2d3e4f5";
@@ -116,6 +117,35 @@ describe("AgentSessions", () => {
     resetInvokeMock();
     localStorage.clear();
     resetSessionDefaultsForTests();
+  });
+
+  it("offers the merge queue only while the project has another open session", async () => {
+    const OTHER_ID = "1e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c12";
+    const step = { state: "unmerged", folder: "/work/app", inWorktree: false, branch: "fix/x", mainBranch: "main", aheadOfMain: 1 };
+    const shownWith = async (other: Partial<SessionSummary>) => {
+      mockInvoke(
+        railRoutes(
+          routes({
+            list_app_plugins: [{ id: "git", enabled: true }],
+            agent_session_list: [summary({ running: true }), summary({ id: OTHER_ID, title: "Other work", ...other })],
+            agent_session_transcript: transcript.slice(0, 2),
+            agent_session_next_step: step,
+          }),
+        ),
+      );
+      await refreshPlugins();
+      const { unmount } = render(page());
+      fireEvent.click(await screen.findByText("Fix the build"));
+      await screen.findByRole("button", { name: "Explain changes" });
+      await waitFor(() => expect(callsTo("session_merge_queue_list").length).toBeGreaterThan(0));
+      await act(async () => {});
+      const found = screen.queryByRole("button", { name: "Add to merge queue" }) !== null;
+      unmount();
+      return found;
+    };
+    expect(await shownWith({})).toBe(true);
+    expect(await shownWith({ archived: true })).toBe(false);
+    expect(await shownWith({ project: "key-other" })).toBe(false);
   });
 
   it("leaves read-only projects out of the All sessions form, as a project's own area refuses them", async () => {

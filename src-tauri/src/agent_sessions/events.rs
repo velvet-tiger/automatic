@@ -40,7 +40,8 @@ pub enum PromptOrigin {
     #[serde(rename_all = "camelCase")]
     Orchestrator { name: String },
     /// Automatic wrote it to a session the user resumed after a hold, to
-    /// tell the agent what the hold cut off, or restarted after a pause.
+    /// tell the agent what the hold cut off, or restarted after a pause, or to
+    /// a session whose branch the merge queue could not merge.
     Automatic,
     /// The user pressed Pause: Automatic's message that asks the agent to
     /// finish its step and wait. See [`super::pause`].
@@ -569,6 +570,11 @@ pub enum SessionEvent {
         /// How many files have conflicts, for [`GitStopReason::Conflicts`].
         #[serde(default, skip_serializing_if = "is_zero")]
         conflicts: usize,
+        /// For [`GitStopReason::Conflicts`]: the merge was never started, or
+        /// was undone, so no checkout holds conflicts to resolve. The merge
+        /// queue stops this way.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        nothing_merged: bool,
         /// git's or Automatic's reason, for [`GitStopReason::Failed`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
@@ -638,7 +644,8 @@ pub enum SessionGitAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum GitStopReason {
-    /// A merge stopped on conflicts. Nothing is committed yet.
+    /// A merge stopped on conflicts. Nothing is committed yet. See
+    /// `nothing_merged` for one that left nothing in progress.
     Conflicts,
     /// A merge had nothing to bring in. Nothing changed.
     NothingToDo,
@@ -1335,6 +1342,7 @@ mod tests {
                     branch: Some("session/x".into()),
                     into: Some("main".into()),
                     conflicts: 2,
+                    nothing_merged: false,
                     error: None,
                 },
                 json!({ "type": "gitStopped", "action": "merge", "reason": "conflicts", "branch": "session/x", "into": "main",
@@ -1347,6 +1355,7 @@ mod tests {
                     branch: None,
                     into: None,
                     conflicts: 0,
+                    nothing_merged: false,
                     error: Some("no network".into()),
                 },
                 json!({ "type": "gitStopped", "action": "push", "reason": "failed", "error": "no network" }),

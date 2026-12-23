@@ -75,12 +75,95 @@ pub struct IntegratePreview {
     pub conflicts: Option<Vec<String>>,
     /// Why it cannot run now, or `None` when it can.
     pub blocked: Option<String>,
+    /// [`IntegratePreview::blocked`] as a kind, for code that must tell a
+    /// passing block from a lasting one. The page reads only the text.
+    #[serde(skip)]
+    pub block: Option<IntegrateBlock>,
     /// For a rebase, the other local branches whose commits it would
     /// rewrite, sorted, up to [`super::network::MAX_STRANDED_LISTED`]. They would then
     /// show as not merged into `branch`. Empty for a merge.
     pub stranded: Vec<String>,
     /// How many such branches there are in all.
     pub stranded_total: u64,
+}
+
+/// Why a merge, rebase, cherry-pick or revert cannot start in a checkout.
+/// Its text is what the user reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IntegrateBlock {
+    /// The repository's config includes another file
+    /// ([`GitRepo::config_includes_refusal`]), with the reason.
+    ConfigIncludes(String),
+    /// Another merge, rebase, cherry-pick or revert is in progress.
+    OperationInProgress,
+    /// Tracked files have changes that are not committed.
+    Uncommitted,
+    /// HEAD is not on a branch.
+    Detached,
+    /// `merge.ff` is `only`, and `current` has commits `branch` lacks.
+    FastForwardOnly { current: String, branch: String },
+    /// A branch to rebase is checked out in this worktree.
+    CheckedOut { branch: String, worktree: String },
+}
+
+impl std::fmt::Display for IntegrateBlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ConfigIncludes(reason) => f.write_str(reason),
+            Self::OperationInProgress => {
+                f.write_str("Another merge, rebase, cherry-pick or revert is in progress. Finish or abort it first.")
+            }
+            Self::Uncommitted => f.write_str("You have changes that are not committed. Commit or stash them first."),
+            Self::Detached => f.write_str("HEAD is not on a branch. Switch to a branch first."),
+            Self::FastForwardOnly { current, branch } => write!(
+                f,
+                "Your git config sets merge.ff to only, and {current} has commits {branch} lacks, so git would refuse to make a merge commit."
+            ),
+            Self::CheckedOut { branch, worktree } => {
+                write!(f, "{branch} is checked out in the worktree at {worktree}, so it cannot be rebased here.")
+            }
+        }
+    }
+}
+
+/// Why [`WriteRepo::try_merge_branch`] did not merge. Its text is what the
+/// user reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeRefusal {
+    /// The checkout cannot start a merge now.
+    Blocked(IntegrateBlock),
+    /// Another git command holds the index lock, with the message about it.
+    Locked(String),
+    /// The current branch, named here, moved since the preview.
+    CurrentMoved(String),
+    /// The branch to merge, named here, moved since the preview.
+    BranchMoved(String),
+    /// git or Automatic failed, with the reason.
+    Failed(String),
+}
+
+impl std::fmt::Display for MergeRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Blocked(block) => block.fmt(f),
+            Self::CurrentMoved(branch) | Self::BranchMoved(branch) => {
+                write!(f, "{branch} changed since the preview. Look again before you go on.")
+            }
+            Self::Locked(reason) | Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl From<String> for MergeRefusal {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
+    }
+}
+
+impl From<MergeRefusal> for String {
+    fn from(refusal: MergeRefusal) -> Self {
+        refusal.to_string()
+    }
 }
 
 /// What a merge, rebase, cherry-pick or revert did.
@@ -147,21 +230,19 @@ impl GitRepo {
     /// ([`GitRepo::config_includes_refusal`]), another operation is in
     /// progress, the working tree has tracked changes, or HEAD is not on a
     /// branch. `None` when one can.
-    pub(crate) fn integrate_blocked(&self) -> Result<Option<String>, String> {
+    pub(crate) fn integrate_blocked(&self) -> Result<Option<IntegrateBlock>, String> {
         if let Some(reason) = self.config_includes_refusal()? {
-            return Ok(Some(reason));
+            return Ok(Some(IntegrateBlock::ConfigIncludes(reason)));
         }
         let status = self.status()?;
         if status.operation.is_some() {
-            return Ok(Some(
-                "Another merge, rebase, cherry-pick or revert is in progress. Finish or abort it first.".into(),
-            ));
+            return Ok(Some(IntegrateBlock::OperationInProgress));
         }
         if !status.conflicted.is_empty() || !status.staged.is_empty() || !status.unstaged.is_empty() {
-            return Ok(Some("You have changes that are not committed. Commit or stash them first.".into()));
+            return Ok(Some(IntegrateBlock::Uncommitted));
         }
         if status.branch.is_none() {
-            return Ok(Some("HEAD is not on a branch. Switch to a branch first.".into()));
+            return Ok(Some(IntegrateBlock::Detached));
         }
         Ok(None)
     }
@@ -181,7 +262,7 @@ impl GitRepo {
         let current_head = self
             .resolve("HEAD")?
             .ok_or_else(|| "This branch has no commits yet.".to_string())?;
-        let mut blocked = self.integrate_blocked()?;
+        let mut block = self.integrate_blocked()?;
         let mut stranded = (Vec::new(), 0);
         let (commits, total, replayed, fast_forward) = match action {
             IntegrateAction::Merge => {
@@ -189,19 +270,15 @@ impl GitRepo {
                 let (ahead, _) = self.ahead_behind(&current_head, &branch_head)?;
                 let can_forward = ahead == 0 && total > 0;
                 let ff = self.merge_fast_forward()?;
-                if blocked.is_none() && ff == FastForward::Only && !can_forward && total > 0 {
-                    blocked = Some(format!(
-                        "Your git config sets merge.ff to only, and {current} has commits {branch} lacks, so git would refuse to make a merge commit."
-                    ));
+                if block.is_none() && ff == FastForward::Only && !can_forward && total > 0 {
+                    block = Some(IntegrateBlock::FastForwardOnly { current: current.clone(), branch: branch.to_string() });
                 }
                 (commits, total, 0, can_forward && ff != FastForward::Never)
             }
             IntegrateAction::Rebase => {
-                if blocked.is_none() {
+                if block.is_none() {
                     if let Some(worktree) = self.branch_worktree(branch)? {
-                        blocked = Some(format!(
-                            "{branch} is checked out in the worktree at {worktree}, so it cannot be rebased here."
-                        ));
+                        block = Some(IntegrateBlock::CheckedOut { branch: branch.to_string(), worktree });
                     }
                 }
                 let (commits, total) = self.commits_missing_from(&branch_head, &current_head)?;
@@ -228,7 +305,8 @@ impl GitRepo {
             replayed,
             fast_forward,
             conflicts,
-            blocked,
+            blocked: block.as_ref().map(IntegrateBlock::to_string),
+            block,
             stranded: stranded.0,
             stranded_total: stranded.1,
         })
@@ -261,20 +339,20 @@ impl PickAction {
 impl WriteRepo<'_> {
     /// Fail unless a merge, rebase, cherry-pick or revert can start, and
     /// the current branch is still at `expected_head`. Returns the branch.
-    fn ready_to_integrate(&self, expected_head: &str) -> Result<String, String> {
-        if let Some(reason) = self.repo.integrate_blocked()? {
-            return Err(reason);
+    fn ready_to_integrate(&self, expected_head: &str) -> Result<String, MergeRefusal> {
+        if let Some(block) = self.repo.integrate_blocked()? {
+            return Err(MergeRefusal::Blocked(block));
         }
         let current = self.repo.current_branch()?;
         let head = self.repo.resolve("HEAD")?.unwrap_or_default();
         if head != check_hash(expected_head)? {
-            return Err(format!("{current} changed since the preview. Look again before you go on."));
+            return Err(MergeRefusal::CurrentMoved(current));
         }
         Ok(current)
     }
 
     /// Fail unless the local branch `branch` is still at `expected`.
-    fn branch_at(&self, branch: &str, expected: &str) -> Result<String, String> {
+    fn branch_at(&self, branch: &str, expected: &str) -> Result<String, MergeRefusal> {
         check_existing_branch(branch)?;
         let full = format!("refs/heads/{branch}");
         let now = self
@@ -282,7 +360,7 @@ impl WriteRepo<'_> {
             .resolve(&full)?
             .ok_or_else(|| format!("There is no branch named {branch} here."))?;
         if now != check_hash(expected)? {
-            return Err(format!("{branch} changed since the preview. Look again before you go on."));
+            return Err(MergeRefusal::BranchMoved(branch.to_string()));
         }
         Ok(now)
     }
@@ -360,11 +438,20 @@ impl WriteRepo<'_> {
     /// user's config allows one, else a merge commit with the message
     /// "Merge branch '<branch>' into <current>". Stops on a conflict.
     pub fn merge_branch(&self, branch: &str, branch_head: &str, current_head: &str) -> Result<IntegrateOutcome, String> {
+        Ok(self.try_merge_branch(branch, branch_head, current_head)?)
+    }
+
+    /// [`WriteRepo::merge_branch`], with the kind of refusal, for a caller
+    /// that waits out some of them.
+    pub fn try_merge_branch(&self, branch: &str, branch_head: &str, current_head: &str) -> Result<IntegrateOutcome, MergeRefusal> {
         let current = self.ready_to_integrate(current_head)?;
         let theirs = self.branch_at(branch, branch_head)?;
         let before = check_hash(current_head)?;
         if self.repo.ahead_behind(&before, &theirs)?.1 == 0 {
             return Ok(IntegrateOutcome::UpToDate);
+        }
+        if let Some(reason) = self.index_locked() {
+            return Err(MergeRefusal::Locked(reason));
         }
         let ff = self.repo.merge_fast_forward()?;
         let message = MessageFile::new(&format!("Merge branch '{branch}' into {current}"))?;

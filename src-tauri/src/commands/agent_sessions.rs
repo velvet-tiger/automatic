@@ -2273,7 +2273,7 @@ async fn update_saved_record(
 }
 
 /// Load a saved session's record off the async thread.
-async fn load_saved_record(session_id: &str) -> Result<SessionRecord, String> {
+pub(super) async fn load_saved_record(session_id: &str) -> Result<SessionRecord, String> {
     let store = TranscriptStore::default_location()?;
     let session_id = session_id.to_string();
     tauri::async_runtime::spawn_blocking(move || store.load_record(&session_id))
@@ -2596,7 +2596,7 @@ pub async fn agent_session_restart_turn(
 
 /// Send running session `session_id` Automatic's own message `text`, shown
 /// as from `origin`. A pending handover goes with it, as with the user's.
-async fn send_automatic_text(
+pub(super) async fn send_automatic_text(
     sessions: &SessionRegistry,
     session_id: &str,
     text: &str,

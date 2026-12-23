@@ -796,8 +796,8 @@ impl WriteRepo<'_> {
         theirs: String,
         progress: &Arc<dyn ProgressSink>,
     ) -> Result<PullOutcome, String> {
-        if let Some(reason) = self.repo.integrate_blocked()? {
-            return Err(reason);
+        if let Some(block) = self.repo.integrate_blocked()? {
+            return Err(block.to_string());
         }
         let message;
         let a = match mode {

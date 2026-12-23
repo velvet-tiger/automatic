@@ -51,6 +51,7 @@ export function railRoutes(over: Record<string, InvokeRoute> = {}): Record<strin
     get_project_git_activity: null,
     list_features: [],
     list_dev_server_statuses: [],
+    session_merge_queue_list: [],
     ...over,
   };
 }

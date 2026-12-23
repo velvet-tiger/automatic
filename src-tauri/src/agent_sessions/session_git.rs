@@ -181,6 +181,31 @@ pub fn merge_target(session: &GitRepo, hints: MergeHints) -> Result<MergeTarget,
 /// [`merge_target`] from the branches already read, so the decision is
 /// tested without git.
 pub fn merge_target_in(branches: &Branches, hints: MergeHints) -> Result<MergeTarget, String> {
+    let pair = merge_pair_in(branches, hints)?;
+    let folder = pair.folder.ok_or_else(|| not_checked_out(&pair.main))?;
+    Ok(MergeTarget { branch: pair.branch, main: pair.main, folder })
+}
+
+/// Why a merge into `main` has nowhere to run while no folder has it
+/// checked out.
+fn not_checked_out(main: &str) -> String {
+    format!("{main} is not checked out in any folder. Switch the project folder to {main} first, or ask the agent instead.")
+}
+
+/// A session's branch and the branch it merges into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MergePair {
+    pub branch: String,
+    /// The branch it merges into.
+    pub main: String,
+    /// The folder `main` is checked out in. `None` when none has it now.
+    pub folder: Option<PathBuf>,
+}
+
+/// The session's branch and the branch it merges into, from the branches
+/// already read. Refused as [`merge_target`] is, except that `main` need not
+/// be checked out anywhere.
+pub(super) fn merge_pair_in(branches: &Branches, hints: MergeHints) -> Result<MergePair, String> {
     if branches.worktrees_unavailable.is_some() {
         return Err("Git 2.36 or later is needed for this. Update git, or ask the agent instead.".to_string());
     }
@@ -200,14 +225,8 @@ pub fn merge_target_in(branches: &Branches, hints: MergeHints) -> Result<MergeTa
         .iter()
         .find(|b| b.name == main)
         .and_then(|b| b.worktree.clone())
-        .ok_or_else(|| {
-            format!("{main} is not checked out in any folder. Switch the project folder to {main} first, or ask the agent instead.")
-        })?;
-    Ok(MergeTarget {
-        branch,
-        main,
-        folder: PathBuf::from(folder),
-    })
+        .map(PathBuf::from);
+    Ok(MergePair { branch, main, folder })
 }
 
 /// Refuse a merge target whose folder is not part of the project's
@@ -273,7 +292,7 @@ pub enum MainCheckoutTrust {
 /// with an older one and the folder has not changed since
 /// ([`TrustStore::carry_git_trust`]). Runs git only for a record it
 /// can compare.
-fn carry_over_git_trust(store: &TrustStore, folder: &Path) -> Result<(), String> {
+pub(super) fn carry_over_git_trust(store: &TrustStore, folder: &Path) -> Result<(), String> {
     if !store.git_record_carriable(folder)? {
         return Ok(());
     }
@@ -302,7 +321,7 @@ pub fn main_checkout_trust(store: &TrustStore, folder: &Path, scan: &GitTrustSca
 
 /// Why `trust` keeps the main checkout `folder` from taking a merge, or
 /// `None` when it does not.
-fn untrusted_reason(folder: &Path, trust: &MainCheckoutTrust) -> Option<String> {
+pub(super) fn untrusted_reason(folder: &Path, trust: &MainCheckoutTrust) -> Option<String> {
     let folder = folder.display();
     match trust {
         MainCheckoutTrust::Trusted => None,
@@ -360,6 +379,7 @@ pub fn merge_event(branch: &str, main: &str, outcome: &IntegrateOutcome) -> Sess
         branch: Some(branch.to_string()),
         into: Some(main.to_string()),
         conflicts,
+        nothing_merged: false,
         error: None,
     };
     match outcome {
@@ -394,6 +414,7 @@ pub fn pushed_event(outcome: &PushOutcome) -> Option<SessionEvent> {
             branch: Some(target.clone()),
             into: Some(remote.clone()),
             conflicts: 0,
+            nothing_merged: false,
             error: None,
         }),
         PushOutcome::ChooseRemote { .. } => None,
@@ -409,6 +430,7 @@ pub fn failed_event(action: SessionGitAction, error: &str) -> SessionEvent {
         branch: None,
         into: None,
         conflicts: 0,
+        nothing_merged: false,
         error: Some(error.to_string()),
     }
 }
@@ -426,24 +448,38 @@ pub fn committed_event(branch: Option<String>, commit: &str, amend: bool) -> Ses
     }
 }
 
+/// What keeps the main checkout from taking a session's merge for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MainCheckoutBlock {
+    /// It is no longer on the branch to merge into.
+    OtherBranch,
+    /// It has tracked changes that are not committed.
+    Uncommitted,
+}
+
 /// Why the main checkout `main_repo` cannot take the merge of `target`,
 /// in words about that folder, or `None` when it can. Checked before the
 /// engine's own checks, whose reasons speak of "your" changes.
 fn main_checkout_blocked(main_repo: &GitRepo, target: &MergeTarget) -> Result<Option<String>, String> {
+    let folder = target.folder.display();
+    let main = &target.main;
+    Ok(main_checkout_block(main_repo, target)?.map(|block| match block {
+        MainCheckoutBlock::OtherBranch => format!("{folder} is no longer on {main}. Look again before you merge."),
+        MainCheckoutBlock::Uncommitted => format!(
+            "{folder} has changes that are not committed, so {main} cannot take the merge. Commit or stash them there first, or ask the agent instead."
+        ),
+    }))
+}
+
+/// What keeps the main checkout `main_repo` from taking the merge of
+/// `target` for now, or `None` when nothing does.
+pub(super) fn main_checkout_block(main_repo: &GitRepo, target: &MergeTarget) -> Result<Option<MainCheckoutBlock>, String> {
     let status = main_repo.status()?;
     if status.branch.as_deref() != Some(target.main.as_str()) {
-        return Ok(Some(format!(
-            "{} is no longer on {}. Look again before you merge.",
-            target.folder.display(),
-            target.main
-        )));
+        return Ok(Some(MainCheckoutBlock::OtherBranch));
     }
     if !status.staged.is_empty() || !status.unstaged.is_empty() || !status.conflicted.is_empty() {
-        return Ok(Some(format!(
-            "{} has changes that are not committed, so {} cannot take the merge. Commit or stash them there first, or ask the agent instead.",
-            target.folder.display(),
-            target.main
-        )));
+        return Ok(Some(MainCheckoutBlock::Uncommitted));
     }
     Ok(None)
 }
@@ -1387,6 +1423,7 @@ mod tests {
                     branch: Some("session/x".into()),
                     into: Some("main".into()),
                     conflicts,
+                    nothing_merged: false,
                     error: None,
                 },
                 "{outcome:?}"
@@ -1451,6 +1488,7 @@ mod tests {
                 branch: Some("session/x".into()),
                 into: Some("origin".into()),
                 conflicts: 0,
+                nothing_merged: false,
                 error: None,
             })
         );
@@ -1467,6 +1505,7 @@ mod tests {
                 branch: None,
                 into: None,
                 conflicts: 0,
+                nothing_merged: false,
                 error: Some("nothing staged".into()),
             }
         );

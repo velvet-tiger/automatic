@@ -495,6 +495,20 @@ describe("applyEvent", () => {
     ]);
   });
 
+  it("says a merge queue conflict merged nothing", () => {
+    const view = replay([
+      { type: "gitStopped", action: "merge", reason: "conflicts", branch: "session/x", into: "main", conflicts: 2, nothingMerged: true },
+    ]);
+    expect(view.entries).toEqual([
+      {
+        kind: "notice",
+        topic: "gitStopped",
+        action: "merge",
+        text: "The merge of session/x into main did not happen, because 2 files would conflict. Nothing was merged. Bring main into the session's branch, resolve the conflicts and commit, then add this session to the merge queue again.",
+      },
+    ]);
+  });
+
   it("keeps what archiving did with the worktree, and shows a problem as one", () => {
     const view = replay([
       { type: "worktreeCleanedUp", branchName: "session/x", worktree: "removed", branch: "deleted" },

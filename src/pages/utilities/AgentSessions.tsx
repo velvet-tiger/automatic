@@ -18,6 +18,7 @@ import {
   setChoice,
   startingChoice,
   switchAgent,
+  sessionsForProject,
   setPermissionMode,
   trustWorktree,
   worktreeTrust,
@@ -202,6 +203,12 @@ export default function AgentSessions({
       agents={agents}
       projectName={projectName(openSession.project)}
       projectDirectory={projectDirectory(openSession.project)}
+      openSessions={
+        // An orchestrator run is not in the list and takes no place in the queue.
+        canPauseHere
+          ? sessionsForProject(sessions, openSession.project, projectName(openSession.project)).filter((s) => !s.archived).length
+          : 0
+      }
       onOpenProject={(tab) => onOpenSettings(openSession.project, tab)}
       onOpenGitArea={onOpenGit ? () => onOpenGit(openSession.project) : undefined}
       onShowInProject={showInProject}

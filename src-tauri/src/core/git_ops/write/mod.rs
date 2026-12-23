@@ -255,6 +255,20 @@ impl WriteRepo<'_> {
         }
     }
 
+    /// This writer with `cancel` in place of its flag, for clean-up that
+    /// must still run after the user stopped the write it cleans up.
+    pub(crate) fn with_cancel(mut self, cancel: CancelFlag) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    /// The message about another git command that holds the index lock now,
+    /// or `None` when none does.
+    pub(crate) fn index_locked(&self) -> Option<String> {
+        let lock = self.paths.git_dir.join("index.lock");
+        lock.exists().then(|| locked_message(&lock))
+    }
+
     /// The repository, for reads.
     pub fn repo(&self) -> &GitRepo {
         self.repo

@@ -24,6 +24,8 @@
 //!   shape.
 //! - [`activity`] tracks what each session is doing, and [`notice`] words
 //!   the system notification when a session starts to wait for the user.
+//! - [`session_merge_queue`] merges the sessions the user queued, one at a
+//!   time, and [`queued_merge`] does the git part of each.
 //! - [`session_requests`] lets an agent ask the user to start a new
 //!   session.
 //! - [`naming`] asks a small model to name a new session after its first
@@ -73,11 +75,13 @@ pub mod notice;
 // The live tests wrap the CLI in a shell script, so they run on Unix only.
 #[cfg(all(test, unix))]
 mod live_tests;
+pub mod queued_merge;
 pub mod registry;
 pub mod restart;
 pub mod retry;
 pub mod session;
 pub mod session_git;
+pub mod session_merge_queue;
 pub mod session_requests;
 pub mod setup;
 pub mod transcript;

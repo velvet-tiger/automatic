@@ -71,6 +71,7 @@ pub fn run() {
         .manage(agent_sessions::cli_updates::CliUpdateCache::default())
         .manage(agent_sessions::attachments::OfferedFiles::default())
         .manage(commands::SessionRequests::default())
+        .manage(commands::SessionMergeQueues::default())
         .manage(orchestrators::Hub::default())
         .manage(terminal::TerminalRegistry::default())
         .manage(window_fit::ScreenFit::default())
@@ -111,7 +112,7 @@ pub fn run() {
                             if let Err(e) = &orchestrators {
                                 eprintln!("[automatic] could not start orchestrators: {}", e);
                             }
-                            commands::resume_live_sessions(handle).await;
+                            commands::resume_live_sessions(handle.clone()).await;
                             if let Ok(running) = orchestrators {
                                 running.catch_up();
                             }
@@ -122,8 +123,11 @@ pub fn run() {
                                 Ok(store) => store.clear_private_files(),
                                 Err(e) => eprintln!("[automatic] could not clear orchestrator run configs: {}", e),
                             }
-                            commands::resume_live_sessions(handle).await;
+                            commands::resume_live_sessions(handle.clone()).await;
                         }
+                        // After the sessions are back, so a conflict can
+                        // reach the agent of the session it is in.
+                        commands::resume_merge_queues(&handle).await;
                     });
                 }
                 Ok(_) => {}
@@ -521,6 +525,9 @@ pub fn run() {
             git_merge_branch,
             git_session_merge_preview,
             git_session_merge,
+            session_merge_queue_add,
+            session_merge_queue_remove,
+            session_merge_queue_list,
             git_rebase_branch,
             git_cherry_pick,
             git_revert,

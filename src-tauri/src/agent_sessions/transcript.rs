@@ -255,6 +255,17 @@ impl TranscriptStore {
         serde_json::from_str(&text).map_err(|e| format!("The session record {} is damaged: {}", id, e))
     }
 
+    /// The record of session `id`, or `None` when it has none, such as one
+    /// that was deleted.
+    pub fn find_record(&self, id: &str) -> Result<Option<SessionRecord>, String> {
+        let path = self.file(id, "json")?;
+        match path.try_exists() {
+            Ok(true) => self.load_record(id).map(Some),
+            Ok(false) => Ok(None),
+            Err(e) => Err(format!("Could not look for the session {}: {}", id, e)),
+        }
+    }
+
     /// Change a saved record: load it, apply `change`, and save the result
     /// when `change` returns one. The load and the save happen under a lock,
     /// so two changes to one record cannot overwrite each other. `change`
