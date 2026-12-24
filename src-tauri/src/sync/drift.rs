@@ -42,6 +42,9 @@ pub enum ProjectProblemKind {
     /// Claude Code blocks edits outside the working folder, and folders this
     /// project should be able to edit are listed nowhere it honours.
     WritableFoldersBlocked,
+    /// An agent config file holds an MCP server's `env` or header value in
+    /// plain text. An older version wrote it, and no sync has replaced it.
+    McpValuesInPlainText,
     /// Junie reads every markdown file in `.agents/` and its subfolders,
     /// except `skills/`, as a sub-agent.  The project's commands live in
     /// `.agents/commands/`, so Junie lists each one as a sub-agent.
@@ -105,6 +108,8 @@ pub struct WritableFoldersTargetNotice {
 /// - MCP servers in the project's managed list that also exist at user scope
 ///   for an agent with project-local MCP config.  All such conflicts are
 ///   reported as one problem, with fix steps for each affected agent.
+/// - Agent config files, in the project or its worktrees, that still hold an
+///   MCP server's values in plain text.
 /// - In Silent mode, servers listed in an agent's root MCP config that the
 ///   project does not manage.
 ///
@@ -117,6 +122,7 @@ pub fn check_project_problems(project: &Project) -> Result<ProjectProblemsReport
         let dir = PathBuf::from(&project.directory);
         if dir.exists() {
             problems.extend(user_scope_conflict_problem(project));
+            problems.extend(super::plain_text_values::plain_text_values_problem(project));
             problems.extend(junie_commands_as_subagents_problem(project));
             if project.mode == ProjectMode::Silent {
                 problems.extend(silent_stale_root_mcp_problem(project, &dir));
@@ -835,7 +841,7 @@ fn display_home_path(path: &std::path::Path) -> String {
 }
 
 /// Server names as backtick-wrapped code, joined for a sentence.
-fn code_list(names: &[String]) -> String {
+pub(super) fn code_list(names: &[String]) -> String {
     let wrapped: Vec<String> = names.iter().map(|n| format!("`{}`", n)).collect();
     join_words(&wrapped)
 }

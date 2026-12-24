@@ -36,8 +36,8 @@
 //! Putting back a tracked `.gitignore` drops sync's managed ignore block, and
 //! an older branch may not have one. So the block also goes into the
 //! repository's `info/exclude`, which git applies to every worktree and never
-//! commits. Without it, an agent's `git add -A` could commit `.mcp.json` and
-//! the env values it holds.
+//! commits. Without it, an agent's `git add -A` could commit `.mcp.json`, which
+//! holds paths of this machine.
 //!
 //! Since `info/exclude` holds the block, the worktree needs no block file of
 //! its own. A `.gitignore` or `.worktreeinclude` the branch does not track is
@@ -3120,8 +3120,9 @@ fn refuse_exclude_links(info: &Path, path: &Path) -> Result<(), String> {
 /// one, that is the session worktrees of those repositories (see
 /// [`project_worktrees`]). Called after the parent's own sync succeeded, so
 /// a worktree that cannot be synced is logged and skipped: the parent's
-/// sync already happened and still reports success.
-pub(crate) fn sync_project_worktrees(project: &Project) {
+/// sync already happened and still reports success. Returns one line for each
+/// worktree that was not synced, for a caller that must know.
+pub(crate) fn sync_project_worktrees(project: &Project) -> Vec<String> {
     let (repositories, worktrees) = project_worktrees(Path::new(&project.directory));
     if !project.manage_gitignore {
         for repository in &repositories {
@@ -3137,19 +3138,20 @@ pub(crate) fn sync_project_worktrees(project: &Project) {
         }
     }
     if worktrees.is_empty() {
-        return;
+        return Vec::new();
     }
     let summaries = match core::get_project_summaries() {
         Ok(summaries) => summaries,
         Err(e) => {
-            eprintln!(
-                "[automatic] worktree sync: could not read the project registry, so no \
-                 worktree of '{}' was synced: {}",
+            let failure = format!(
+                "could not read the project registry, so no worktree of '{}' was synced: {}",
                 project.name, e
             );
-            return;
+            eprintln!("[automatic] worktree sync: {}", failure);
+            return vec![failure];
         }
     };
+    let mut failures = Vec::new();
     for worktree in worktrees {
         if registered_at(&worktree, &summaries).is_some() {
             continue;
@@ -3165,13 +3167,14 @@ pub(crate) fn sync_project_worktrees(project: &Project) {
                     );
                 }
             }
-            Err(e) => eprintln!(
-                "[automatic] worktree sync: {} was not synced: {}",
-                worktree.display(),
-                e
-            ),
+            Err(e) => {
+                let failure = format!("{} was not synced: {}", worktree.display(), e);
+                eprintln!("[automatic] worktree sync: {}", failure);
+                failures.push(failure);
+            }
         }
     }
+    failures
 }
 
 /// Finds linked worktrees the app has not synced yet, so a worktree made by
@@ -3230,6 +3233,23 @@ impl WorktreeWatch {
 /// "Trust and start" fail. The parent project's own sync still updates it.
 fn has_synced_marker(worktree: &Path) -> bool {
     worktree_git_dir(worktree).is_some_and(|dir| is_regular_file(&dir.join(SYNCED_MARKER_FILE)))
+}
+
+/// The linked worktrees that hold a copy of `project`'s config, as canonical
+/// paths. Worktrees registered as projects of their own are left out. When
+/// the registry cannot be read, nothing is known, so the list is empty.
+pub(super) fn worktrees_with_project_config(project: &Project) -> Vec<PathBuf> {
+    let (_, worktrees) = project_worktrees(Path::new(&project.directory));
+    if worktrees.is_empty() {
+        return worktrees;
+    }
+    match core::get_project_summaries() {
+        Ok(summaries) => worktrees.into_iter().filter(|dir| registered_at(dir, &summaries).is_none()).collect(),
+        Err(e) => {
+            eprintln!("[automatic] could not read the project registry to check the worktrees of '{}': {}", project.name, e);
+            Vec::new()
+        }
+    }
 }
 
 /// The paths in `current` that are not in `seen`. Afterwards `seen` holds
@@ -4338,6 +4358,40 @@ mod tests {
             Some(f.worktree.clone()),
             "a failed sync marked the worktree"
         );
+    }
+
+    #[test]
+    fn the_cleanup_of_old_mcp_values_waits_for_every_worktree() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-old-values");
+        let config = r#"{"command":"npx","env":{"DB_KEY":"PLAIN-KEY"}}"#;
+        core::save_mcp_server_config("wt-db", config).unwrap();
+        let mut project = load_project("wt-old-values");
+        project.mcp_servers = vec!["wt-db".into()];
+        core::save_project(core::project_ident(&project), &serde_json::to_string(&project).unwrap()).unwrap();
+        let old = format!(r#"{{"mcpServers":{{"wt-db":{config}}}}}"#);
+        for folder in [&f.main, &f.worktree] {
+            fs::write(folder.join(".mcp.json"), &old).unwrap();
+        }
+        // A folder where git expects a tracked file cannot be snapshotted.
+        let ignore = read(&f.worktree.join(".gitignore"));
+        fs::remove_file(f.worktree.join(".gitignore")).unwrap();
+        fs::create_dir(f.worktree.join(".gitignore")).unwrap();
+
+        let failures = super::super::replace_plain_text_values().expect("runs");
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains(f.worktree.to_str().unwrap()), "{failures:?}");
+        assert!(!read(&f.main.join(".mcp.json")).contains("PLAIN-KEY"));
+        assert_eq!(read(&f.worktree.join(".mcp.json")), old);
+        let report = super::super::check_project_problems(&project).expect("problems");
+        let problem = report.problems.iter().find(|p| p.resources == ["wt-db"]).expect("the worktree is reported");
+        assert!(problem.solution[0].contains(f.worktree.join(".mcp.json").to_str().unwrap()), "{problem:?}");
+
+        fs::remove_dir(f.worktree.join(".gitignore")).unwrap();
+        fs::write(f.worktree.join(".gitignore"), ignore).unwrap();
+        assert_eq!(super::super::replace_plain_text_values(), Ok(vec![]));
+        let copied = read(&f.worktree.join(".mcp.json"));
+        assert!(copied.contains("mcp-run") && !copied.contains("PLAIN-KEY"), "{copied}");
     }
 
     #[test]

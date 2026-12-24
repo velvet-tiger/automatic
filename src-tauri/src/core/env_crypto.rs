@@ -101,6 +101,16 @@ fn existing_key() -> Result<[u8; 32], DecryptError> {
     key_for_decrypt(Ok(TEST_KEY.with(|stored| stored.get()).map(hex::encode)))
 }
 
+/// Fail when the stored key cannot be read, as when the keychain is locked.
+/// No stored key is fine, since the first encrypted value creates one. For a
+/// caller with many values ahead of it, which would each ask again.
+pub fn check_key_is_readable() -> Result<(), String> {
+    match existing_key() {
+        Err(DecryptError::KeyUnreadable(e)) => Err(e),
+        Ok(_) | Err(DecryptError::Undecryptable(_)) => Ok(()),
+    }
+}
+
 /// Retrieve the encryption key from the keychain, creating and storing a new
 /// random key if one does not yet exist.
 ///

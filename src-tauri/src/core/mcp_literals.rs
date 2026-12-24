@@ -78,6 +78,27 @@ pub(crate) fn has_literal_value(config: &Value) -> bool {
         })
 }
 
+/// Whether an entry read back from an agent's config file still holds a value
+/// that sync would now keep out of it. Unlike [`has_literal_value`], this
+/// knows the placeholders agents write for an inherited variable, such as
+/// Cursor's `${env:NAME}`, and does not count them.
+pub(crate) fn holds_value_in_agent_file(entry: &Value) -> bool {
+    [("env", ValueField::Env), ("headers", ValueField::Header)]
+        .into_iter()
+        .flat_map(|(key, field)| entries(entry, key).map(move |(_, value)| (value, field)))
+        .any(|(value, field)| match value.as_str() {
+            Some(text) if is_literal(text, field) => match pieces(text).as_slice() {
+                [Piece::Reference { default, .. }] => default.is_some_and(|text| !text.is_empty()),
+                [Piece::Text(scheme), Piece::Reference { default: None, .. }] => {
+                    !(field == ValueField::Header && is_auth_scheme(scheme))
+                }
+                _ => true,
+            },
+            Some(_) => false,
+            None => !value.is_null(),
+        })
+}
+
 /// Whether the server is reached over the network. The declared type
 /// decides. A config with no type is remote when it has a URL and no
 /// command.
@@ -309,6 +330,23 @@ mod tests {
             (json!({"headers": {"X-Key": "x"}}), true),
         ] {
             assert_eq!(has_literal_value(&config), expected, "{config}");
+        }
+    }
+
+    #[test]
+    fn agent_placeholders_are_not_values() {
+        for (entry, expected) in [
+            (json!({"command": "npx"}), false),
+            (json!({"env": {"A": "", "B": "${B}", "C": "${env:C}", "D": "{env:D}"}}), false),
+            (json!({"headers": {"Authorization": "Bearer ${env:T}", "X": "{env:X}"}}), false),
+            (json!({"env": {"A": "${A:-}"}}), false),
+            (json!({"env": {"A": "${A:-fallback}"}}), true),
+            (json!({"env": {"A": "Bearer ${T}"}}), true),
+            (json!({"env": {"A": "key"}}), true),
+            (json!({"env": {"PORT": 1}}), true),
+            (json!({"headers": {"X-Key": "key"}}), true),
+        ] {
+            assert_eq!(holds_value_in_agent_file(&entry), expected, "{entry}");
         }
     }
 

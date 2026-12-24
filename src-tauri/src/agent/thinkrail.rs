@@ -147,6 +147,10 @@ impl Agent for ThinkRail {
         Pi.discover_global_mcp_servers()
     }
 
+    fn discover_global_mcp_entry_names(&self) -> std::collections::HashSet<String> {
+        Pi.discover_global_mcp_entry_names()
+    }
+
     // ── Cleanup ─────────────────────────────────────────────────────────
 
     fn owned_config_paths(&self, dir: &Path) -> Vec<PathBuf> {

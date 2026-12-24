@@ -221,7 +221,27 @@ pub fn save_untrusted_mcp_server_config(name: &str, config_json: &str) -> Result
 /// and is accepted, so a config that carries one back unchanged still saves.
 pub fn save_user_mcp_server_config(name: &str, data: &str) -> Result<(), String> {
     reject_undecryptable_values(data)?;
+    refuse_stub(name, data)?;
     save_mcp_server_config(name, data)
+}
+
+/// Whether `data` is the stub sync writes to an agent's config file, and not
+/// a server's own config. Text that is not JSON is not one.
+fn is_stub(name: &str, data: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(data)
+        .is_ok_and(|config| crate::agent::is_automatic_stub(name, &config))
+}
+
+/// Fail when `data` is a stub. Saved in the library, a stub would point at
+/// itself, and the real config with its values would be gone.
+fn refuse_stub(name: &str, data: &str) -> Result<(), String> {
+    if is_stub(name, data) {
+        return Err(format!(
+            "'{}' is an entry Automatic wrote to an agent's config file. It only names the server. Enter the server's own command or URL instead.",
+            name
+        ));
+    }
+    Ok(())
 }
 
 /// Fail on the first `env` or `headers` string value that carries the
@@ -279,6 +299,7 @@ pub(crate) fn create_mcp_server_config(name: &str, data: &str) -> Result<(), Str
     if !is_valid_name(name) {
         return Err("Invalid server name".into());
     }
+    refuse_stub(name, data)?;
     let mut config: serde_json::Value =
         serde_json::from_str(data).map_err(|e| format!("Invalid JSON: {}", e))?;
     env_crypto::encrypt_config_values(&mut config)?;
@@ -574,6 +595,9 @@ pub fn comparable_mcp_url(url: &str) -> Option<String> {
 /// A value that looks like Automatic's own ciphertext is stored empty,
 /// as [`blank_ciphertext_like_values`] describes.
 ///
+/// A stub that sync wrote is left out. Discovery filters stubs already, so
+/// this only guards a caller that reads agent files in another way.
+///
 /// A discovered server is always global. Two projects often hold the same
 /// server name in their own files, and a server limited to the first one
 /// would be left out of the second one's files. Any `_project` field the
@@ -581,6 +605,9 @@ pub fn comparable_mcp_url(url: &str) -> Option<String> {
 pub fn add_discovered_mcp_server_config(name: &str, config_json: &str) -> Result<(), String> {
     if !is_valid_name(name) {
         return Err("Invalid server name".into());
+    }
+    if is_stub(name, config_json) {
+        return Ok(());
     }
     if super::contains_ignore_ascii_case(&list_mcp_server_configs()?, name)
         || get_mcp_servers_dir()?.join(format!("{}.json", name)).exists()

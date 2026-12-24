@@ -333,6 +333,7 @@ export type ProjectProblemKind =
   | "mcp_server_config_invalid"
   | "agent_sync_limits"
   | "writable_folders_blocked"
+  | "mcp_values_in_plain_text"
   | "junie_commands_as_subagents";
 
 export interface ProjectProblem {

@@ -185,6 +185,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             std::thread::spawn(|| {
                 bootstrap::move_gateway_tokens();
                 bootstrap::run_startup_housekeeping();
+                bootstrap::replace_plain_text_mcp_values();
                 commands::project_sweeps::queue_owed_repair();
             });
 

@@ -201,6 +201,12 @@ impl Agent for Pi {
         discover_mcp_servers_from_json(&agent_dir.join("mcp.json"), "mcpServers", |v| v)
     }
 
+    fn discover_global_mcp_entry_names(&self) -> std::collections::HashSet<String> {
+        pi_agent_dir()
+            .map(|dir| super::read_global_mcp_entry_names_json(&dir.join("mcp.json"), "mcpServers"))
+            .unwrap_or_default()
+    }
+
     // ── Cleanup ─────────────────────────────────────────────────────────
 
     /// Pi exclusively owns `.pi/mcp.json`.  `AGENTS.md` is shared with Codex,

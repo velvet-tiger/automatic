@@ -133,7 +133,9 @@ impl Agent for Goose {
         // `type: "stdio"` or `type: "streamable_http"` maps onto Automatic's
         // canonical MCP server format.
         let path = home.join(".config").join("goose").join("config.yaml");
-        discover_goose_global_config(&path)
+        let mut servers = discover_goose_global_config(&path);
+        servers.retain(|name, config| !super::is_automatic_stub(name, config));
+        servers
     }
 }
 
@@ -546,6 +548,36 @@ extensions:
         );
 
         assert!(result.contains_key("memory"));
+    }
+
+    #[test]
+    fn stubs_are_not_offered_for_import() {
+        let home = tempdir().unwrap();
+        let dir = home.path().join(".config").join("goose");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("config.yaml"),
+            r#"extensions:
+  db:
+    type: stdio
+    cmd: /usr/local/bin/automatic
+    args: ["mcp-run", "db"]
+  linear:
+    type: stdio
+    cmd: /usr/local/bin/automatic
+    args:
+      - mcp-proxy
+      - linear
+  fetch:
+    type: stdio
+    cmd: npx
+    args: ["-y", "fetch-mcp"]
+"#,
+        )
+        .unwrap();
+        crate::core::with_test_home(home.path().to_path_buf(), || {
+            assert_eq!(Goose.discover_global_mcp_servers().keys().collect::<Vec<_>>(), vec!["fetch"]);
+        });
     }
 
     #[test]

@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use reqwest::{redirect, StatusCode, Url};
+use reqwest::{redirect, Url};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -262,7 +262,7 @@ impl Connection {
         }
         let status = response.status();
         if !status.is_success() {
-            let text = refusal(status, response).await;
+            let text = refusal(&self.server, response).await;
             self.stop_awaiting(&unanswered);
             return self.write_error(&unanswered, -i64::from(status.as_u16()), &text);
         }
@@ -325,8 +325,11 @@ fn is_event_stream(response: &reqwest::Response) -> bool {
         .is_some_and(|value| value.contains("text/event-stream"))
 }
 
-/// What to tell the agent about a response that is not a success.
-async fn refusal(status: StatusCode, response: reqwest::Response) -> String {
+/// What to tell the agent about a response that is not a success. The agent
+/// cannot sign in to a server behind the proxy itself, so a server that wants
+/// a sign-in gets a pointer to Automatic.
+async fn refusal(server: &RemoteServer, response: reqwest::Response) -> String {
+    let status = response.status();
     if status.is_redirection() {
         return format!(
             "HTTP {} from remote: the server redirected to another address. Automatic does not follow it, so the \
@@ -336,7 +339,14 @@ async fn refusal(status: StatusCode, response: reqwest::Response) -> String {
     }
     // A body that cannot be read leaves the status, which says enough.
     let body = response.text().await.unwrap_or_default();
-    format!("HTTP {} from remote: {}", status.as_u16(), body)
+    let mut text = format!("HTTP {} from remote: {}", status.as_u16(), body);
+    if is_token_expired(status.as_u16()) && server.oauth.is_none() {
+        text.push_str(&format!(
+            " (Check the headers of '{}' in Automatic, or sign in to it there.)",
+            server.name
+        ));
+    }
+    text
 }
 
 /// Every message in a JSON-RPC payload: the one, or each of a batch.
@@ -497,7 +507,7 @@ async fn open_legacy_stream(
         return Ok(None);
     }
     if !status.is_success() {
-        return Err(failed(refusal(status, response).await));
+        return Err(failed(refusal(server, response).await));
     }
     if !is_event_stream(&response) {
         return Ok(None);
@@ -813,6 +823,9 @@ mod tests {
         let (ended, sent) = relay_lines(target, Limits::default(), &[call(7)]).await;
         assert_eq!(ended, Ok(()), "one refused request does not end the relay");
         assert_eq!((sent[0]["id"].clone(), sent[0]["error"]["code"].clone()), (7.into(), (-401).into()));
+        let message = sent[0]["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("in Automatic"), "{message}");
+        assert!(!message.contains(KEY), "{message}");
         assert_eq!(server.requests().len(), 1);
     }
 

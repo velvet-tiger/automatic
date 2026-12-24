@@ -54,6 +54,23 @@ pub fn move_gateway_tokens() {
     }
 }
 
+/// Replace the MCP server values an older version wrote in plain text, in the
+/// library and in agent config files. Failures are reported to stderr, and
+/// the next launch tries again.
+///
+/// Only the GUI runs this, for the reasons [`move_gateway_tokens`] gives. It
+/// runs after the housekeeping, which can still move projects and servers.
+pub fn replace_plain_text_mcp_values() {
+    match sync::replace_plain_text_values() {
+        Ok(failures) => {
+            for failure in failures {
+                eprintln!("[automatic] plain-text MCP cleanup: {}", failure);
+            }
+        }
+        Err(e) => eprintln!("[automatic] plain-text MCP cleanup stopped: {}", e),
+    }
+}
+
 /// Run all startup housekeeping synchronously.
 ///
 /// Idempotent: every step either no-ops when already done or safely

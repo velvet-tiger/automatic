@@ -352,6 +352,10 @@ impl Agent for CodexCli {
         Map::new()
     }
 
+    fn project_mcp_servers_on_disk(&self, dir: &Path) -> Map<String, Value> {
+        discover_codex_global_config(&dir.join(".codex").join("config.toml"))
+    }
+
     fn detect_global_install(&self) -> bool {
         super::cli_available("codex")
             || super::home_dir()
@@ -372,7 +376,15 @@ impl Agent for CodexCli {
         };
         // ~/.codex/config.toml — user-level Codex CLI config
         let path = home.join(".codex").join("config.toml");
-        discover_codex_global_config(&path)
+        let mut servers = discover_codex_global_config(&path);
+        servers.retain(|name, config| !super::is_automatic_stub(name, config));
+        servers
+    }
+
+    fn discover_global_mcp_entry_names(&self) -> HashSet<String> {
+        super::home_dir()
+            .map(|home| self.global_mcp_entry_names_at(&home.join(".codex").join("config.toml")))
+            .unwrap_or_default()
     }
 
     fn agents_dir(&self, dir: &Path) -> Option<PathBuf> {
@@ -472,7 +484,8 @@ impl Agent for CodexCli {
 // ── Global config discovery ──────────────────────────────────────────────────
 
 /// Parse `~/.codex/config.toml` and return any `[mcp_servers.*]` entries as
-/// Automatic canonical MCP server configs.
+/// Automatic canonical MCP server configs. Stubs that sync wrote are included,
+/// because the callers that only compare names need them.
 fn discover_codex_global_config(path: &std::path::Path) -> Map<String, Value> {
     use serde_json::Value;
     use std::fs;

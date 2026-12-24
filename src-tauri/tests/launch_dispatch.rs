@@ -68,6 +68,8 @@ fn a_command_line_for_the_cli_never_opens_the_app() {
         (&["--json", "memory", "--help"][..], 0),
         (&["nonsense"][..], 2),
         (&["mcp-proxy"][..], 2),
+        (&["mcp-run"][..], 2),
+        (&["mcp-run", "db", "--", "/bin/sh"][..], 2),
     ] {
         assert_eq!(run(&home, args), (expected, None), "{:?}", args);
     }
@@ -79,5 +81,55 @@ fn a_second_copy_of_the_app_hands_its_arguments_over_and_exits() {
     for args in [&[][..], &["automatic://install?repo=acme/toolkit"][..]] {
         let handed_over = args.iter().map(|arg| arg.to_string()).collect();
         assert_eq!(run(&home, args), (0, Some(handed_over)));
+    }
+}
+
+/// Save an MCP server in `home`'s library the way a file made by hand is: in
+/// plain text, so the test needs no key.
+fn save_server(home: &Home, name: &str, config: &str) {
+    let dir = home.data.join("library").join("mcp_servers");
+    std::fs::create_dir_all(&dir).expect("library folder");
+    std::fs::write(dir.join(format!("{name}.json")), config).expect("server config");
+}
+
+/// Start `automatic mcp-run name` as an agent does, and wait for its end.
+fn mcp_run(home: &Home, name: &str) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_automatic"))
+        .args(["mcp-run", name])
+        .env("HOME", home.dir.path())
+        .env_remove("AUTOMATIC_KEYCHAIN")
+        .env("INHERITED", "from-the-agent")
+        .env("NOT_SET", "${NOT_SET}")
+        .current_dir(home.dir.path())
+        .stdin(Stdio::null())
+        .output()
+        .expect("the binary starts")
+}
+
+#[test]
+fn a_started_server_gets_its_library_values_and_nothing_else_is_printed() {
+    let home = home();
+    save_server(
+        &home,
+        "shown",
+        r#"{"command":"/bin/sh","args":["-c","printf '%s|%s|%s' \"$DB_KEY\" \"$INHERITED\" \"${NOT_SET-unset}\""],
+            "env":{"DB_KEY":"library-value","INHERITED":"","NOT_SET":""}}"#,
+    );
+    let output = mcp_run(&home, "shown");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "library-value|from-the-agent|unset");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn a_server_that_cannot_start_is_named_on_stderr_without_its_values() {
+    let home = home();
+    save_server(&home, "broken", r#"{"command":"no-such-command-6b74","env":{"DB_KEY":"library-value"}}"#);
+    for (name, reason) in [("broken", "no-such-command-6b74"), ("absent", "not found")] {
+        let output = mcp_run(&home, name);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(reason), "{name}: {error}");
+        assert!(!output.status.success(), "{name}");
+        assert!(output.stdout.is_empty(), "{name}: stdout carries the protocol");
+        assert!(error.contains(name) && !error.contains("library-value"), "{name}: {error}");
     }
 }
