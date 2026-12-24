@@ -228,7 +228,8 @@ export default function HistoryTab({ projectKey, status, tick, links }: { projec
           data-branch={topForm.open.branch.fullRef}
           tabIndex={-1}
           onKeyDown={(e) => e.key === "Escape" && topForm.close()}
-          className="focus:outline-none"
+          // A preview can list any number of conflicts, so it scrolls and leaves the history half the height.
+          className="max-h-1/2 shrink-0 overflow-y-auto custom-scrollbar focus:outline-none"
         >
           <BranchFormView
             projectKey={projectKey}
@@ -304,7 +305,9 @@ export default function HistoryTab({ projectKey, status, tick, links }: { projec
 /**
  * The one form open above the history. A branch's form takes focus when it
  * opens and gives it back to the branch's row when it closes, unless the
- * user has moved focus elsewhere. It closes when its branch is gone. A
+ * user has moved focus elsewhere. It closes when its branch is gone, once
+ * no action runs: a refresh can see a rename or delete before its reply
+ * arrives, and the reply decides where the filter and focus go. A
  * rename or delete moves the history's filter off the old ref at once, so
  * the history is not read for a branch that no longer exists.
  */
@@ -332,15 +335,18 @@ function useTopForm(branches: Branches | null, setFilter: Dispatch<SetStateActio
     finish(from, (r) => r.follow(from, to));
   };
 
-  // Runs only when a form opens or closes. The rename form's name field has focus already.
+  /** Focus the form's name field, or the form itself when it has none. */
+  const focusForm = () => (box.current?.querySelector<HTMLElement>('input[type="text"]') ?? box.current)?.focus();
+
+  // Runs only when a form opens, is picked again or closes. A new rename form's name field has focus already.
   useEffect(() => {
-    if (ref !== null && box.current?.contains(document.activeElement) === false && focusIsOurs(ref)) box.current.focus();
+    if (ref !== null && box.current?.contains(document.activeElement) === false && focusIsOurs(ref)) focusForm();
   }, [form]);
   // A button that git turned off while it ran can lose focus, and Escape with it.
   useEffect(() => {
-    if (running === null && focusLost()) box.current?.focus();
+    if (running === null && focusLost()) focusForm();
   }, [running]);
-  const gone = ref !== null && branch === undefined;
+  const gone = ref !== null && branch === undefined && running === null;
   useEffect(() => {
     if (gone) finish(ref, (r) => r.focus(ref));
   }, [gone, ref]);

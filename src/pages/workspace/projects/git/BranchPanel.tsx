@@ -54,9 +54,11 @@ export function focusLost(): boolean {
 /**
  * The branches beside the history. Choosing one shows its commits; the
  * Switch or Check out button on its row, shown on hover and focus, puts it
- * in the working tree. A local branch also has the Branches tab's More
- * menu there, whose forms open where `onForm` puts them. With uncommitted changes it asks first what happens
- * to them, and focus goes to the question and back to the row.
+ * in the working tree. A switch with uncommitted changes asks first what
+ * happens to them, and focus goes to the question and back to the row.
+ *
+ * A local branch's row also has the Branches tab's More menu, whose forms
+ * open where `onForm` puts them.
  *
  * The list is a tree with one Tab stop. Arrow Up and Down, Home and End move
  * between rows. Arrow Right opens a folder, and Arrow Left closes it or moves

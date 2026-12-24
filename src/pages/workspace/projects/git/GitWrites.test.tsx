@@ -580,6 +580,54 @@ describe("Git area branches, stashes and tags", () => {
       expect(screen.queryByRole("form", { name: "Rename feature/x" })).toBeNull();
     });
 
+    it("focuses the name field again when Rename is picked while its form is open", async () => {
+      await openMenu("feature/x");
+      pick("Rename…");
+      fireEvent.click(screen.getByRole("button", { name: "More for feature/x" }));
+      pick("Rename…");
+      expect(screen.getByRole("textbox", { name: "Rename feature/x: name" })).toHaveFocus();
+    });
+
+    /** Renames feature/x to topic and holds the reply, while a refresh already shows the branches with `seen`. */
+    async function heldRename(seen: string | null) {
+      let name: string | null = "feature/x";
+      let settle: { resolve: (value: null) => void; reject: (error: Error) => void } | null = null;
+      routes({
+        git_branches: () => withX(name),
+        git_rename_branch: () => new Promise((resolve, reject) => (settle = { resolve, reject })),
+      });
+      await openMenu("feature/x");
+      fireEvent.click(row("feature/x"));
+      pick("Rename…");
+      fireEvent.change(screen.getByRole("textbox", { name: "Rename feature/x: name" }), { target: { value: "topic" } });
+      fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+      await waitFor(() => expect(settle).not.toBeNull());
+      name = seen;
+      fireEvent.focus(window);
+      await waitFor(() => expect(screen.queryByRole("treeitem", { name: "feature/x" })).toBeNull());
+      return settle!;
+    }
+
+    it("follows a rename that a refresh shows before its reply arrives", async () => {
+      const reply = await heldRename("topic");
+      await act(async () => reply.resolve(null));
+      await waitFor(() => expect(row("topic")).toHaveFocus());
+      expect(row("topic")).toHaveAttribute("aria-selected", "true");
+      expect(screen.queryByRole("form", { name: "Rename feature/x" })).toBeNull();
+    });
+
+    it("closes the form of a branch that went away while its rename ran and failed", async () => {
+      const reply = await heldRename(null);
+      await act(async () => reply.reject(new Error("no such branch")));
+      expect(await screen.findByRole("alert")).toHaveTextContent("no such branch");
+      await waitFor(() => expect(row("All branches")).toHaveFocus());
+      // Closed for good, not only hidden: it stays away when the branch comes back.
+      routes({ git_branches: branches() });
+      fireEvent.focus(window);
+      await screen.findByRole("treeitem", { name: "feature/x" });
+      expect(screen.queryByRole("form", { name: "Rename feature/x" })).toBeNull();
+    });
+
     it("opens a branch's session, and offers that only where one works", async () => {
       const openSession = vi.fn();
       const sessions = [{ id: "s1", folder: "/elsewhere", worktreeBranch: "session/1", updatedAt: "2026-12-01T00:00:00Z" }];
