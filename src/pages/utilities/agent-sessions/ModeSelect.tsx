@@ -84,6 +84,8 @@ export default function ModeSelect({
       }))}
       onChange={(mode) => void pick(mode)}
       disabled={disabled}
+      // In a narrow message box the shield and its colour stand for the mode.
+      valueClassName="@max-[440px]/composer:sr-only @max-[340px]/composer:[&+svg]:hidden"
       // The mode is short and its colour carries meaning, so it never truncates.
       className={`shrink-0 ${modeToneClass(value)} ${value === "auto" ? "ui2:text-warning-text" : ""}`}
     />

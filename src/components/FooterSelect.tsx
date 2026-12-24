@@ -54,6 +54,7 @@ export function FooterSelect<T extends string>({
   iconOnly = false,
   display,
   className = "",
+  valueClassName,
   align = "start",
   size = "default",
   id,
@@ -72,6 +73,8 @@ export function FooterSelect<T extends string>({
   display?: string;
   /** Extra classes, such as a text colour. */
   className?: string;
+  /** Extra classes for the value text, such as one that hides it when narrow. Also adds a tooltip with the value. */
+  valueClassName?: string;
   /** The edge of the picker the list lines up with. */
   align?: "start" | "end";
   /** "heading" fits the picker into a line of heading text. "field" draws a form field. */
@@ -178,7 +181,7 @@ export function FooterSelect<T extends string>({
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         aria-describedby={iconOnly ? undefined : valueId}
-        title={iconOnly ? label : undefined}
+        title={iconOnly ? label : valueClassName ? `${label}: ${current}` : undefined}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={onTriggerKeyDown}
@@ -191,7 +194,7 @@ export function FooterSelect<T extends string>({
           <>
             <span
               id={valueId}
-              className={`truncate ${field ? "min-w-0 flex-1" : ""} ${heading ? "underline decoration-dotted decoration-2 decoration-text-muted/50 underline-offset-[6px]" : ""}`}
+              className={`truncate ${valueClassName ?? ""} ${field ? "min-w-0 flex-1" : ""} ${heading ? "underline decoration-dotted decoration-2 decoration-text-muted/50 underline-offset-[6px]" : ""}`}
             >
               {current}
             </span>

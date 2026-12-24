@@ -16,6 +16,9 @@ const MAX_INPUT_HEIGHT = 240;
  * button after that calls `onDictate`, when that is set. While `dictating`,
  * Escape and sending also call it, to stop dictation. UI 2.0 puts the send
  * and stop buttons at the end of the footer.
+ *
+ * The footer is a size container named `composer`. As it narrows, its controls
+ * hide text in steps and keep their icons, so they stay on one line.
  */
 export default function Composer({
   value,
@@ -216,8 +219,9 @@ export default function Composer({
         </div>
       )}
       {hasFooter && (
-        <div className="flex items-center gap-3 px-2.5 pb-2 text-[12px] text-text-muted">
-          <div className="flex items-center gap-1 min-w-0">
+        <div className="@container/composer flex items-center gap-1 px-2.5 pb-2 text-[12px] text-text-muted">
+          {/* `contents` puts every control in one row, so only those that can truncate shrink. */}
+          <div className="contents">
             {onAttach && (
               <button
                 type="button"
@@ -236,10 +240,11 @@ export default function Composer({
                 onClick={onSkills}
                 disabled={disabled}
                 title="Run one of the project's skills"
+                aria-label="Skills"
                 className="flex items-center gap-1.5 h-7 px-1.5 shrink-0 rounded-md hover:bg-surface-hover hover:text-text-base transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Sparkles size={13} />
-                Skills
+                <span className="@max-[560px]/composer:hidden">Skills</span>
               </button>
             )}
             {onDictate && (
@@ -261,18 +266,19 @@ export default function Composer({
             )}
             {left}
           </div>
-          <div className="ml-auto flex items-center gap-1 min-w-0">{right}</div>
-          {sendInFooter && <div className="-ml-1 flex shrink-0 items-center gap-1.5">{sendButtons}</div>}
+          <div aria-hidden="true" className="ml-auto" />
+          <div className="contents">{right}</div>
+          {sendInFooter && <div className="ml-1 flex shrink-0 items-center gap-1.5">{sendButtons}</div>}
         </div>
       )}
     </div>
   );
 }
 
-/** A fixed footer value, for a session whose project and agent are set. */
+/** A fixed footer value, for a session whose project and agent are set. Hidden when the message box is narrow. */
 export function FooterLabel({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
   return (
-    <span className="flex items-center gap-1.5 px-1.5 py-1 min-w-0">
+    <span className="flex items-center gap-1.5 px-1.5 py-1 min-w-0 @max-[560px]/composer:hidden">
       {icon}
       <span className="truncate">{children}</span>
     </span>

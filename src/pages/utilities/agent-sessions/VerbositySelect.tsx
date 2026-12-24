@@ -23,6 +23,7 @@ export default function VerbositySelect({
       options={VERBOSITIES.map((v) => ({ value: v, label: verbosityLabel(v) }))}
       onChange={onChange}
       iconOnly
+      className="shrink-0"
     />
   );
 }

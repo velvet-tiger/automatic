@@ -498,6 +498,7 @@ export default function ModelPicker({
         ref={triggerRef}
         type="button"
         aria-label="Model"
+        title={[modelText, effortText].filter(Boolean).join(" ")}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-describedby={valueId}
@@ -519,11 +520,11 @@ export default function ModelPicker({
         <span id={valueId} className="flex min-w-0 items-baseline gap-1.5">
           <span className="sr-only">{agentText}</span>
           <span className="truncate">{modelText}</span>
-          {effortText && <span className="shrink-0 opacity-60">{effortText}</span>}
+          {effortText && <span className="shrink-0 opacity-60 @max-[480px]/composer:sr-only">{effortText}</span>}
         </span>
         <ChevronDown
           size={12}
-          className={`shrink-0 transition-transform ${isOpen ? "rotate-180" : ""}`}
+          className={`shrink-0 transition-transform @max-[340px]/composer:hidden ${isOpen ? "rotate-180" : ""}`}
           aria-hidden="true"
         />
       </button>

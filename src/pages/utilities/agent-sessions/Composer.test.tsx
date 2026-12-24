@@ -318,3 +318,15 @@ describe("Composer in UI 2.0", () => {
     expect(onPause).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Composer in a narrow box", () => {
+  it("names the Skills button without relying on its text", () => {
+    render(<Composer value="" placeholder="Message" onChange={() => {}} onSubmit={() => {}} canSend onSkills={() => {}} />);
+    expect(screen.getByRole("button", { name: "Skills" })).toHaveAttribute("aria-label", "Skills");
+  });
+
+  it("gives a picker whose value can hide a tooltip with that value", () => {
+    render(<FooterSelect label="Mode" value="auto" options={OPTIONS} onChange={() => {}} valueClassName="sr-only" />);
+    expect(screen.getByRole("button", { name: "Mode" })).toHaveAttribute("title", "Mode: Auto");
+  });
+});
