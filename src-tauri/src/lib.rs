@@ -319,6 +319,7 @@ pub fn run() {
             check_template_dependencies,
             apply_templates_to_project,
             get_project_profiles,
+            list_codex_plugins,
             read_project_profile,
             save_project_profile,
             delete_project_profile,

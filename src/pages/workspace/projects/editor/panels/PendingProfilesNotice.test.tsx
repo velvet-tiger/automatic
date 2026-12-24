@@ -41,6 +41,14 @@ describe("PendingProfilesNotice", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows pending Codex plugin choices before accepting a profile", async () => {
+    mockInvoke({ read_project_profile: JSON.stringify({
+      name: "team", codex_plugins: { "game@local": true, "docs@local": false },
+    }) });
+    render(<PendingProfilesNotice project={project()} selectedKey="app" reloadProject={vi.fn()} />);
+    expect(await screen.findByText(/game@local: on.*docs@local: off/)).toBeInTheDocument();
+  });
+
   it("attaches through the backend and reloads", async () => {
     const reloadProject = vi.fn().mockResolvedValue(undefined);
     render(<PendingProfilesNotice project={project()} selectedKey="app" reloadProject={reloadProject} />);

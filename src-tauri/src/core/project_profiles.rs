@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -39,6 +40,8 @@ pub(super) const PROJECT_RULES_KEY: &str = "_project";
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
 pub struct ProjectProfile {
     pub name: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub codex_plugins: BTreeMap<String, bool>,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
@@ -224,6 +227,11 @@ pub fn save_project_profile(name: &str, data: &str) -> Result<(), String> {
 
     let mut profile: ProjectProfile =
         serde_json::from_str(data).map_err(|e| format!("Invalid profile data: {}", e))?;
+    for id in profile.codex_plugins.keys() {
+        if !valid_codex_plugin_id(id) {
+            return Err(format!("Invalid Codex plugin ID: {id}"));
+        }
+    }
     profile.name = name.to_string();
     let pretty = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
 
@@ -507,7 +515,10 @@ pub fn reconcile_project_profiles(project: &mut Project) -> ProfileReconcileRepo
             .get(&profile.name)
             .cloned()
             .unwrap_or_default();
-        let mut next = ProfileContribution::default();
+        let mut next = ProfileContribution {
+            codex_plugins: profile.codex_plugins.clone(),
+            ..Default::default()
+        };
 
         for kind in ProfileResourceKind::ALL {
             let wanted = kind.profile_list(profile);

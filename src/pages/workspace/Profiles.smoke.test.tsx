@@ -56,6 +56,33 @@ describe("Profiles (smoke)", () => {
     });
   });
 
+  it("saves explicit Codex plugin choices and clears inherited ones", async () => {
+    mockInvoke({
+      get_project_profiles: ["game"],
+      read_project_profile: JSON.stringify({
+        name: "game", codex_plugins: { "old@local": true }, skills: ["test"],
+      }),
+      list_codex_plugins: { "game@local": false, "docs@local": true },
+      get_projects_referencing_profile: [], get_groups_referencing_profile: [],
+    });
+    render(<Profiles />);
+    fireEvent.click(await screen.findByText("game"));
+    fireEvent.click(await screen.findByText(/Codex plugins · 1 override/));
+    expect(await screen.findByLabelText("old@local")).toHaveValue("on");
+    for (const [id, value] of [["game@local", "on"], ["docs@local", "off"], ["old@local", "inherit"]]) {
+      fireEvent.change(await screen.findByLabelText(id), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: /Save/ }));
+    await waitFor(() => {
+      const save = invokeMock.mock.calls.find(([cmd]) => cmd === "save_project_profile");
+      expect(save).toBeDefined();
+      expect(JSON.parse((save![1] as { data: string }).data)).toMatchObject({
+        codex_plugins: { "game@local": true, "docs@local": false }, skills: ["test"],
+      });
+      expect((save![1] as { data: string }).data).not.toContain("old@local");
+    });
+  });
+
   it("adds a context in the editor and saves it with the profile's other fields", async () => {
     mockInvoke({
       get_project_profiles: ["baseline"],

@@ -94,7 +94,56 @@ function summarise(p: ProjectProfile | undefined): string {
   push(p.hooks.length, "hook", "hooks");
   push(p.contexts.length, "context", "contexts");
   push(p.agents.length, "agent", "agents");
+  push(Object.keys(p.codex_plugins ?? {}).length, "Codex plugin", "Codex plugins");
   return parts.join(" · ");
+}
+
+function CodexPlugins({ choices, onChange }: {
+  choices: Record<string, boolean>;
+  onChange: (choices: Record<string, boolean>) => void;
+}) {
+  const [defaults, setDefaults] = useState<Record<string, boolean>>({});
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    invoke<Record<string, boolean>>("list_codex_plugins")
+      .then((plugins) => setDefaults(plugins ?? {}))
+      .catch((err) => setError(String(err)));
+  }, []);
+  const ids = Object.keys({ ...defaults, ...choices }).sort();
+
+  return (
+    <details className="text-[13px] text-text-base">
+      <summary className="cursor-pointer text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+        Codex plugins · {Object.keys(choices).length} overrides
+      </summary>
+      <p className="my-2 text-xs text-text-muted">
+        Applies to projects using Codex. Inherit leaves the project setting alone.
+        If profiles disagree, On wins. Start a new Codex session after syncing.
+      </p>
+      {error && <p role="alert">{error}</p>}
+      {!error && !ids.length && <p>No plugins found in your Codex config.toml.</p>}
+      {ids.map((id) => (
+        <label key={id} className="flex items-center justify-between gap-3 py-1.5">
+          <span className="min-w-0 break-all">{id}</span>
+          <select
+            aria-label={id}
+            className="rounded-md border border-border-strong bg-bg-input px-2 py-1 text-xs"
+            value={choices[id] === undefined ? "inherit" : choices[id] ? "on" : "off"}
+            onChange={(e) => {
+              const next = { ...choices };
+              if (e.target.value === "inherit") delete next[id];
+              else next[id] = e.target.value === "on";
+              onChange(next);
+            }}
+          >
+            <option value="inherit">Inherit{defaults[id] === undefined ? " (unlisted)" : defaults[id] ? " (global on)" : " (global off)"}</option>
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+      ))}
+    </details>
+  );
 }
 
 export default function Profiles({
@@ -861,6 +910,11 @@ export default function Profiles({
                     availableAgents={availableAgents}
                     onAdd={(id) => addItem("agents", id)}
                     onRemove={(idx) => removeItem("agents", idx)}
+                  />
+
+                  <CodexPlugins
+                    choices={profile.codex_plugins ?? {}}
+                    onChange={(choices) => updateField("codex_plugins", choices)}
                   />
 
                   <SubAgentSelector

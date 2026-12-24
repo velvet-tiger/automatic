@@ -4,9 +4,21 @@ A profile is the live counterpart of a project template. A template is applied o
 
 ## What a profile holds
 
-Library references only: `skills`, `mcp_servers`, `providers`, `agents`, `user_agents` (sub-agents), `user_commands`, `hooks`, and `rules`. No instruction text and no project files; those stay template-only because they cannot be kept live.
+Profiles hold library references and optional native Codex plugin settings. Instruction text and project files stay template-only.
 
 Stored at `~/.automatic/library/profiles/{name}.json` (`~/.automatic-dev/` in debug builds). The `name` field always follows the file stem.
+
+## Codex plugins
+
+1. Install the plugins you want in Codex. Automatic lists the IDs configured in the `[plugins]` tables of `$CODEX_HOME/config.toml` (normally `~/.codex/config.toml`). It reads the configured defaults without changing them.
+2. Open **Library → Profiles → Codex plugins**. Choose **On**, **Off** or **Inherit** for each plugin. Save. A saved ID stays editable if it disappears from the local inventory.
+3. Enable **Codex CLI** on the project or in a profile. Attach the profile under **Configuration → Profiles**. Confirm profiles from a new checkout before use. Open a new Codex session in the trusted project after syncing.
+
+For example, set the game plugin to **Off** in a shared base profile, then set it to **On** in a games profile. Attach both to games and only the base to other projects. **On** wins across profiles, regardless of attachment order. **Inherit** makes no request, so globally enabled plugins can still load.
+
+The optional `codex_plugins` map stores explicit choices, for example `{"game-studio@openai-api-curated":true}`. Sync writes the enabled flags in the project's `.codex/config.toml` alongside normal Automatic MCP and feature settings. Silent mode uses the existing silent output directory. Keep the `automatic:codex-plugin` comments so the last removal can restore the previous value or remove a generated field. To change a managed choice edit the profile. Inline plugin tables must be converted to standard TOML sections before management.
+
+This feature does not install plugins, change sign-in or override workspace policy. Preview the project diff before sharing local settings with a team.
 
 ## How a profile reaches a project
 

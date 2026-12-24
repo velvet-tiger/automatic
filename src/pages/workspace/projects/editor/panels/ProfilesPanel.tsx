@@ -38,6 +38,9 @@ export const KIND_LABELS: Record<(typeof PROFILE_RESOURCE_KINDS)[number], [strin
 /** "2 skills · 1 rule", or an explanation when the profile provides nothing. */
 function summariseContribution(contribution: ProfileContribution | undefined): string {
   const parts: string[] = [];
+  for (const [id, enabled] of Object.entries(contribution?.codex_plugins ?? {})) {
+    parts.push(`${id} ${enabled ? "on" : "off"}`);
+  }
   for (const kind of PROFILE_RESOURCE_KINDS) {
     const n = contribution?.[kind]?.length ?? 0;
     if (n === 0) continue;
@@ -193,7 +196,7 @@ export function ProfilesPanel({
         </div>
 
         <p className="text-[12px] text-text-muted">
-          A profile keeps its skills, MCP servers, rules, hooks, sub-agents, commands and agents in step across every project that attaches it.
+          A profile keeps its skills, MCP servers, Codex plugins, rules, hooks, sub-agents, commands and agents in step across attached projects.
           Entries a profile provides carry a badge in the other tabs and are managed from the profile.
         </p>
 

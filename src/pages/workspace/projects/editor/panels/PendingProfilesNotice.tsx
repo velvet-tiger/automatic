@@ -20,6 +20,9 @@ function projectEntries(project: Project, kind: ProfileResourceKind): string[] {
 /** One "2 skills: a, b" part per kind, for what the project does not have yet. */
 export function describeAdditions(project: Project, profile: ProjectProfile): string[] {
   const parts: string[] = [];
+  for (const [id, enabled] of Object.entries(profile.codex_plugins ?? {})) {
+    parts.push(`Codex plugin ${id}: ${enabled ? "on" : "off"}`);
+  }
   for (const kind of PROFILE_RESOURCE_KINDS) {
     const existing = projectEntries(project, kind);
     const same = (a: string, b: string) =>
