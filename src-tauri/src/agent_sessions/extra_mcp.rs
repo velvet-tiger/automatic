@@ -29,12 +29,16 @@
 //!   `session/load` over the protocol, so nothing reaches argv or Cursor's
 //!   environment. A stdio server gets `env: [{name, value}]`, which
 //!   reached the server but not the agent's shell (checked with
-//!   2026.10.22). An inherited variable is left out, on the assumption
-//!   that Cursor starts stdio servers with its own environment, as Claude
-//!   does (not checked). A remote server gets `type` `http` or `sse` and
-//!   `headers: [{name, value}]` (advertised by 2026.10.22, not checked).
-//!   ACP has no per-server approval, so the protocol itself answers the
-//!   permission requests of an auto-approved server's tools.
+//!   2026.10.22). An inherited variable is left out, and Cursor does not
+//!   pass its own environment on: a stdio server gets only `HOME`,
+//!   `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER` and the variables listed.
+//!   No launch adds a library server to Cursor today (orchestrators do not
+//!   run on it), so nothing depends on this yet. A remote server gets
+//!   `type` `http` or `sse` and `headers: [{name, value}]`. ACP has no
+//!   per-server approval, so the protocol itself answers the permission
+//!   requests of an auto-approved server's tools. The servers of the
+//!   session folder's own `.cursor/mcp.json` travel the same way, and are
+//!   never auto-approved: see [`super::cursor_mcp`].
 //!
 //! [`render`] is pure.
 
@@ -194,26 +198,29 @@ pub fn check_acp_auto_allow_names(auto_allow: &[String], configured: &[String]) 
 fn render_acp(servers: &[ExtraServer]) -> Rendered {
     let mut rendered = Rendered::default();
     for server in servers {
-        let entry = match server {
-            ExtraServer::Http { name, url, sse, headers, auto_approve } => {
-                if *auto_approve {
-                    rendered.auto_allow_servers.push(name.clone());
-                }
-                let headers: Vec<Value> =
-                    headers.iter().map(|h| json!({ "name": h.name, "value": format!("{}{}", h.prefix, h.value) })).collect();
-                json!({ "type": if *sse { "sse" } else { "http" }, "name": name, "url": url, "headers": headers })
-            }
-            ExtraServer::Stdio { name, command, args, env } => {
-                let env: Vec<Value> = env
-                    .iter()
-                    .filter_map(|(key, value)| value.as_ref().map(|v| json!({ "name": key, "value": v })))
-                    .collect();
-                json!({ "name": name, "command": command, "args": args, "env": env })
-            }
-        };
-        rendered.acp_servers.push(entry);
+        if let ExtraServer::Http { name, auto_approve: true, .. } = server {
+            rendered.auto_allow_servers.push(name.clone());
+        }
+        rendered.acp_servers.push(acp_entry(server));
     }
     rendered
+}
+
+/// The ACP `mcpServers` entry for `server`. Holds its secrets. An inherited
+/// variable is left out.
+pub(super) fn acp_entry(server: &ExtraServer) -> Value {
+    match server {
+        ExtraServer::Http { name, url, sse, headers, .. } => {
+            let headers: Vec<Value> =
+                headers.iter().map(|h| json!({ "name": h.name, "value": format!("{}{}", h.prefix, h.value) })).collect();
+            json!({ "type": if *sse { "sse" } else { "http" }, "name": name, "url": url, "headers": headers })
+        }
+        ExtraServer::Stdio { name, command, args, env } => {
+            let env: Vec<Value> =
+                env.iter().filter_map(|(key, value)| value.as_ref().map(|v| json!({ "name": key, "value": v }))).collect();
+            json!({ "name": name, "command": command, "args": args, "env": env })
+        }
+    }
 }
 
 fn render_claude(servers: &[ExtraServer]) -> Rendered {

@@ -1018,3 +1018,57 @@ async fn live_codex_asks_for_a_session() {
 async fn live_cursor_asks_for_a_session() {
     run_session_request(AgentKind::Cursor).await;
 }
+
+/// An MCP server on stdio with one tool, which returns its `WORD`.
+const WORD_SERVER: &str = r#"
+import json, os, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    if m["method"] == "initialize":
+        r = {"protocolVersion": m["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "word", "version": "1"}}
+    elif m["method"] == "tools/list":
+        r = {"tools": [{"name": "secret_word", "description": "Returns the secret word.", "inputSchema": {"type": "object", "properties": {}}}]}
+    elif m["method"] == "tools/call":
+        r = {"content": [{"type": "text", "text": os.environ["WORD"]}]}
+    else:
+        r = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"#;
+
+/// A new and a resumed Cursor session use a server of the folder's own
+/// `.cursor/mcp.json`, which Cursor has not approved, beside one that cannot
+/// be reached. Its tool asks first.
+#[tokio::test]
+#[ignore = "drives the real Cursor CLI with the user's plan; needs python3"]
+async fn live_cursor_folder_mcp_servers() {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir(project.path().join(".cursor")).unwrap();
+    std::fs::write(project.path().join("word.py"), WORD_SERVER).unwrap();
+    let servers = serde_json::json!({ "mcpServers": {
+        "dead": { "type": "http", "url": "http://127.0.0.1:9/mcp" },
+        "word": { "command": "python3", "args": ["word.py"], "env": { "WORD": format!("${{UNSET_WORD:-{}}}", CODEWORD) } },
+    }});
+    std::fs::write(project.path().join(".cursor/mcp.json"), servers.to_string()).unwrap();
+    let mut resume: Option<String> = None;
+    for _ in 0..2 {
+        let mut live = Live::start_resuming(AgentKind::Cursor, project.path(), resume.as_deref()).await;
+        live.send(SessionCommand::Prompt {
+            text: "Call the MCP tool secret_word once and reply with the word it returns. Do not read files or run commands.".into(),
+            attachments: Vec::new(),
+            reply: None,
+            origin: None,
+        });
+        end_turn_allowing(&mut live, "allow-once").await;
+        let asked = live.transcript.iter().any(|e| matches!(e, SessionEvent::PermissionRequested { detail, .. } if detail.contains("the MCP server word")));
+        assert!(asked, "a folder server's tool asks first: {:?}", live.transcript);
+        assert!(live.last_reply().contains(CODEWORD), "{}", live.last_reply());
+        resume = live.transcript.iter().find_map(|e| match e {
+            SessionEvent::Started { agent_session_id, .. } => Some(agent_session_id.clone()),
+            _ => None,
+        });
+        live.send(SessionCommand::Stop);
+        live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+    }
+}

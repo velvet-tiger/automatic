@@ -9,7 +9,10 @@
 //! 1. `initialize`, asking for Cursor's parameterized model picker
 //!    ([`acp::cursor_initialize_params`]).
 //! 2. `session/new {cwd, mcpServers}`, or `session/load {sessionId, cwd,
-//!    mcpServers}` to continue a saved session. `session/load` replays the
+//!    mcpServers}` to continue a saved session. `mcpServers` holds the
+//!    servers of the session folder's `.cursor/mcp.json`, which Cursor
+//!    itself loads only once each is approved for that folder (see
+//!    [`super::cursor_mcp`]), then Automatic's own. `session/load` replays the
 //!    whole conversation as `session/update`s before it replies. Automatic
 //!    shows its own saved transcript, so the replay is dropped. The reply
 //!    holds the current mode and the session's settings, `configOptions`:

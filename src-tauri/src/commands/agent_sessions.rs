@@ -1479,7 +1479,8 @@ async fn launch_with(
     }
     sessions.restore_session_requests(&id, open_requests);
     app.state::<Hub>().register_sink(&id, recorded);
-    for notice in notices {
+    let launch_notices = spec.notices.into_iter().map(|message| SessionEvent::Error { message });
+    for notice in notices.into_iter().chain(launch_notices) {
         sink(&id, notice);
     }
     Ok(())
@@ -3153,6 +3154,7 @@ pub(super) mod tests {
             instructions: String::new(),
             acp_mcp_servers: Default::default(),
             auto_allow_servers: Vec::new(),
+            notices: Vec::new(),
             paused: false,
         }
     }

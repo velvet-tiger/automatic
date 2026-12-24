@@ -97,6 +97,7 @@ pub(super) fn private_spec(program: PathBuf, args: Vec<String>, env: Vec<(String
         instructions: String::new(),
         acp_mcp_servers: AcpServers::default(),
         auto_allow_servers: Vec::new(),
+        notices: Vec::new(),
         paused: false,
     }
 }
