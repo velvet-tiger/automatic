@@ -412,7 +412,7 @@ pub fn cursor_configured_servers(cwd: &Path, home: Option<&Path>) -> Result<Vec<
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => return Err(unreadable()),
         };
-        let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| unreadable())?;
+        let json = super::cursor_mcp::parse_settings(&text).map_err(|_| unreadable())?;
         match json.get("mcpServers") {
             None => {}
             Some(serde_json::Value::Object(servers)) => names.extend(servers.keys().cloned()),
@@ -530,8 +530,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(project.path().join(".git")).unwrap();
         std::fs::create_dir_all(project.path().join(".cursor")).unwrap();
-        // JSON with a trailing comma, which strict JSON refuses.
-        std::fs::write(project.path().join(".cursor/mcp.json"), r#"{"mcpServers":{"automatic_orchestrator":{"command":"x"},}}"#).unwrap();
+        std::fs::write(project.path().join(".cursor/mcp.json"), r#"{"mcpServers":{"automatic_orchestrator":{"command":"x"}}"#).unwrap();
         let err = cursor_configured_servers(project.path(), None).unwrap_err();
         assert!(err.contains(".cursor/mcp.json"), "{}", err);
         let spec = || launch_spec(AgentKind::Cursor, PathBuf::from("/bin/x"), project.path(), None, &ModelChoice::default(), PermissionMode::AcceptEdits, TEXT.into()).unwrap();

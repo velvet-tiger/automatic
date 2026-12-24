@@ -150,7 +150,9 @@ vi.mock("./contexts/UpdateContext", () => ({ UpdateProvider: ({ children }: { ch
 vi.mock("./components/UpdateToast", () => ({ default: () => null }));
 vi.mock("./components/WhatsNewModal", () => ({ default: () => null }));
 vi.mock("./components/SettingsFileBanner", () => ({ default: () => null }));
-vi.mock("./components/RemoteInstallDialog", () => ({ default: () => null }));
+vi.mock("./components/RemoteInstallDialog", () => ({
+  default: ({ isOpen, repo }: { isOpen: boolean; repo: string }) => (isOpen ? <div>install {repo}</div> : null),
+}));
 vi.mock("./components/TaskLog", () => ({ default: () => null }));
 vi.mock("./components/Snowfall", () => ({ Snowfall: () => null, SnowButton: () => null }));
 vi.mock("./pages/FirstRunWizard", () => ({ default: () => null }));
@@ -237,6 +239,20 @@ describe("App Workspace navigation", () => {
     await waitFor(() => expect(provider.active).toBe(false));
     expect(treeWidth()).toBe("260");
     expect(tree.mounts).toBe(1);
+  });
+
+  it("shows an install link that arrived before the page listened", async () => {
+    let waiting: unknown = { repo: "acme/toolkit", git_ref: null, directory: null };
+    mockInvoke({
+      ...appRoutes(true, false, true),
+      take_install_link: () => {
+        const link = waiting;
+        waiting = null;
+        return link;
+      },
+    });
+    render(<App />);
+    expect(await screen.findByText("install acme/toolkit")).toBeInTheDocument();
   });
 
   it("opens the next project from the tree on Sessions while a Sessions area shows", async () => {

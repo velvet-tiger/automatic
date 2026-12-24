@@ -1497,7 +1497,7 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
 /// Folders that are not absolute are skipped, an empty entry and `.`
 /// included. A relative result would resolve against the child's working
 /// folder, and some commands run git inside the untrusted project.
-fn find_in(path_value: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
+pub(crate) fn find_in(path_value: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
     std::env::split_paths(path_value)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(name))

@@ -1524,11 +1524,14 @@ fn launch_spec_for(
         .map(|spec| (spec, None)),
         None => {
             let facts = SessionFacts { can_request_sessions: tools.is_some(), ..launch_facts(record) };
-            let spec = session_launch_spec(record, trust, resume, &facts)?;
-            Ok(match tools {
+            let (spec, server_notice) = session_launch_spec(record, trust, resume, &facts)?;
+            let (spec, tools_notice) = match tools {
                 Some(tools) => with_session_tools(spec, record, facts, tools.server(), |text| tools.write_config(text)),
                 None => (spec, None),
-            })
+            };
+            // One text, so a repeat is easy to tell.
+            let notices: Vec<String> = [server_notice, tools_notice].into_iter().flatten().collect();
+            Ok((spec, (!notices.is_empty()).then(|| notices.join(" "))))
         }
     }
 }
@@ -1568,13 +1571,14 @@ fn holding(tools: Option<Arc<SessionToolAccess>>, sink: registry::EventSink) -> 
 /// The launch of session `record`, not an orchestrator run: its agent on
 /// its plan, in its folder, with its choice and mode, continuing the CLI's
 /// session `resume` when given. A resume therefore runs on the plan the
-/// session started on, whose folder holds the CLI's own session. Blocks.
+/// session started on, whose folder holds the CLI's own session. With it
+/// comes what the user should know about the launch, if anything. Blocks.
 pub(crate) fn session_launch_spec(
     record: &SessionRecord,
     trust: &TrustStore,
     resume: Option<&str>,
     facts: &SessionFacts,
-) -> Result<LaunchSpec, String> {
+) -> Result<(LaunchSpec, Option<String>), String> {
     let spec = registry::prepare_launch(
         record.agent,
         record.plan.as_deref(),
@@ -1586,15 +1590,15 @@ pub(crate) fn session_launch_spec(
         facts,
     )?;
     if record.agent != AgentKind::Cursor {
-        return Ok(spec);
+        return Ok((spec, None));
     }
     // After the trust check above: Cursor starts this server without asking.
     let project = crate::core::canonical_project_ident(&record.project).and_then(|ident| crate::agent_sessions::rail::read_project(&ident));
     Ok(match project {
         Ok(project) => cursor_mcp::with_automatic_server(spec, &project),
         Err(e) => {
-            eprintln!("[automatic] agent session {} starts without the automatic MCP server: {}", record.id, e);
-            spec
+            let notice = format!("This session runs without Automatic's MCP server. Its project could not be read: {}", e);
+            (spec, Some(notice))
         }
     })
 }
@@ -3608,7 +3612,7 @@ esac
         record.folder = project.path().to_string_lossy().into_owned();
         record.plan = Some(plan.id.clone());
         let resume = "0b6e4b9e-2f4c-4a8e-9a57-3f1f2d1c7b10";
-        let spec = session_launch_spec(&record, &trust, Some(resume), &SessionFacts::default()).unwrap();
+        let (spec, _) = session_launch_spec(&record, &trust, Some(resume), &SessionFacts::default()).unwrap();
         assert!(spec.extra_env.iter().any(|(name, value)| name == "CLAUDE_CONFIG_DIR" && value.0 == plan.home));
         assert!(spec.args.windows(2).any(|w| w[0] == "--resume" && w[1] == resume));
 
@@ -3649,7 +3653,8 @@ esac
         trust.trust(folder, &trust.folder_trust(folder).unwrap().fingerprint).unwrap();
         let project = crate::agent_sessions::rail::read_project("proj").unwrap();
         for resume in [None, Some("c11b6e23-cb0b-4710-9c1c-be37e4f8af75")] {
-            let spec = launch(resume).unwrap();
+            let (spec, notice) = launch(resume).unwrap();
+            assert_eq!(notice, None);
             assert_eq!(
                 spec.acp_mcp_servers.0,
                 [serde_json::json!({
@@ -3662,9 +3667,9 @@ esac
             assert!(spec.auto_allow_servers.is_empty(), "its tools can read credentials, so they ask");
         }
         let off = crate::core::Project { disabled_mcp_servers: vec!["automatic".into()], ..project };
-        let mut spec = launch(None).unwrap();
+        let (mut spec, _) = launch(None).unwrap();
         spec.acp_mcp_servers.0.clear();
-        assert!(cursor_mcp::with_automatic_server(spec, &off).acp_mcp_servers.0.is_empty(), "the project turned it off");
+        assert!(cursor_mcp::with_automatic_server(spec, &off).0.acp_mcp_servers.0.is_empty(), "the project turned it off");
     }
 
     #[cfg(unix)]
@@ -3676,7 +3681,7 @@ esac
         let folder = Path::new(&record.folder);
         trust.trust(folder, &trust.folder_trust(folder).unwrap().fingerprint).unwrap();
         let facts = SessionFacts { can_request_sessions: true, ..Default::default() };
-        let spec = session_launch_spec(&record, &trust, None, &facts).unwrap();
+        let (spec, _) = session_launch_spec(&record, &trust, None, &facts).unwrap();
         let server = ExtraServer::Http { name: "automatic-sessions".into(), url: "http://127.0.0.1:1/mcp".into(), sse: false, headers: vec![], auto_approve: true };
         let (launched, notice) = with_session_tools(spec, &record, facts, server, |_| panic!("no file for Cursor"));
         assert!(launched.auto_allow_servers.is_empty(), "the folder's server is never auto-allowed");

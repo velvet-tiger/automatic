@@ -32,8 +32,16 @@ pub struct AppUpdateInfo {
 /// On macOS and Linux the user restarts to finish (`restart_app`).
 #[tauri::command]
 pub async fn install_app_update(app: AppHandle) -> Result<Option<AppUpdateInfo>, String> {
+    let exiting = app.clone();
     let updater = app
-        .updater()
+        .updater_builder()
+        // Windows only: the installer ends the process with no exit event.
+        // This replaces the plugin's own hook, which only cleans up.
+        .on_before_exit(move || {
+            crate::end_agent_processes(&exiting);
+            exiting.cleanup_before_exit();
+        })
+        .build()
         .map_err(|e| format!("Could not start the updater: {}", e))?;
     let Some(update) = updater
         .check()

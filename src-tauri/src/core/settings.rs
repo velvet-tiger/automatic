@@ -940,6 +940,17 @@ pub fn reinstall_defaults() -> Result<(), String> {
     Ok(())
 }
 
+/// Delete the file or folder at `path`. One that is already gone is fine:
+/// `mcp-serve` and other threads write and remove files of their own.
+fn remove_entry(path: &Path) -> Result<(), String> {
+    let removed = fs::symlink_metadata(path)
+        .and_then(|meta| if meta.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) });
+    match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Could not erase {}: {}", path.display(), e)),
+        _ => Ok(()),
+    }
+}
+
 /// Erase Automatic's data. Returns what stayed in Claude Code's settings.
 ///
 /// The gateway comes first, because its record is in the folder being erased.
@@ -960,9 +971,7 @@ pub fn erase_app_data() -> Result<ClearedCustomGateway, String> {
             if entry.file_name() == crate::single_copy::FOLDER {
                 continue;
             }
-            let is_dir = entry.file_type().map_err(|e| e.to_string())?.is_dir();
-            let removed = if is_dir { fs::remove_dir_all(entry.path()) } else { fs::remove_file(entry.path()) };
-            removed.map_err(|e| e.to_string())?;
+            remove_entry(&entry.path())?;
         }
     }
 

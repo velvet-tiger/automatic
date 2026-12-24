@@ -59,11 +59,33 @@ mod commands;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    use commands::*;
+    let args: Vec<String> = std::env::args().collect();
+    let outcome = match core::get_automatic_dir() {
+        Ok(dir) => single_copy::run_as_owner(&dir, &args, run_app),
+        Err(e) => single_copy::Outcome::Failed(e),
+    };
+    match outcome {
+        single_copy::Outcome::Ran => {}
+        single_copy::Outcome::HandedOver => {
+            eprintln!("[automatic] Automatic is already open, so this copy handed over to it");
+            #[cfg(target_os = "macos")]
+            pass_on_opened_link();
+            #[cfg(not(target_os = "macos"))]
+            std::process::exit(0);
+        }
+        single_copy::Outcome::Failed(message) => {
+            show_problem(&message);
+            std::process::exit(1);
+        }
+    }
+}
 
-    // Before anything reads or resumes the sessions the running copy drives.
-    // Held to the end of the process.
-    let _owner = own_the_data_folder();
+/// Runs the desktop app. Only [`single_copy::run_as_owner`] can call this,
+/// since nothing else makes an `OtherCopies`, so the sessions resumed here
+/// are driven by one copy.
+#[deny(unused_variables)]
+fn run_app(other_copies: single_copy::OtherCopies) {
+    use commands::*;
 
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -81,6 +103,7 @@ pub fn run() {
         .manage(orchestrators::Hub::default())
         .manage(terminal::TerminalRegistry::default())
         .manage(window_fit::ScreenFit::default())
+        .manage(commands::PendingInstallLink::default())
         .setup(|app| {
             // ── Deep-link handler ────────────────────────────���────────────
             // Listens for automatic:// URLs from the OS and emits a Tauri
@@ -96,7 +119,12 @@ pub fn run() {
                 });
             }
 
-            answer_other_copies(app.handle().clone());
+            // The link that started the app, on systems that pass it as an
+            // argument. macOS sends an event, handled above.
+            for link in std::env::args().skip(1).filter(|arg| cli::is_app_link(arg)) {
+                open_link(app.handle(), &link);
+            }
+            answer_other_copies(other_copies, app.handle().clone());
 
             // Resume the agent sessions that were running when the app last
             // quit or crashed. Only when the beta is on: otherwise they
@@ -548,6 +576,7 @@ pub fn run() {
             get_all_activity,
             track_event,
             restart_app,
+            take_install_link,
             install_app_update,
             read_third_party_licences,
             reveal_library_item,
@@ -733,55 +762,98 @@ pub fn run() {
             terminal_close,
             terminal_list,
         ])
-        .build(tauri::generate_context!())
+        .build(app_context())
         .expect("error while building tauri application")
         .run(handle_run_event);
 }
 
-/// Shows the install dialog for the `automatic://` link `uri`.
+fn app_context() -> tauri::Context {
+    tauri::generate_context!()
+}
+
+/// Shows the install dialog for the `automatic://` link `uri`, now or once
+/// the page has loaded.
 fn open_link(app: &tauri::AppHandle, uri: &str) {
-    use tauri::Emitter;
-    if let Ok(params) = core::remote_sources::parse_install_uri(uri) {
-        let _ = app.emit("deep-link://install", &params);
-    } else {
-        eprintln!("[automatic] ignoring unrecognised deep link: {}", uri);
+    use tauri::{Emitter, Manager};
+    match core::remote_sources::parse_install_uri(uri) {
+        Ok(params) => {
+            app.state::<commands::PendingInstallLink>().keep(params);
+            // The page also asks when it loads, so a missed event is fine.
+            let _ = app.emit("deep-link://install", ());
+        }
+        Err(_) => eprintln!("[automatic] ignoring unrecognised deep link: {}", uri),
     }
 }
 
-/// Take the lock that makes this process the one running copy. When another
-/// copy is open and has shown its window, or the lock cannot be had, this
-/// ends the process. The second case shows a message first.
-fn own_the_data_folder() -> single_copy::OwnerLock {
-    let args: Vec<String> = std::env::args().collect();
-    let message = match core::get_automatic_dir().and_then(|dir| single_copy::claim(&dir, &args)) {
-        Ok(single_copy::Claim::Owner(lock)) => return lock,
-        Ok(single_copy::Claim::HandedOver) => {
-            eprintln!("[automatic] Automatic is already open, so this copy handed over to it");
-            std::process::exit(0);
-        }
-        Err(message) => message,
-    };
+/// Shows `message` in a message box, before or without the app's window.
+fn show_problem(message: &str) {
     eprintln!("[automatic] {}", message);
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title("Automatic could not open")
         .set_description(message)
         .show();
-    std::process::exit(1);
 }
 
-/// Shows this copy's window, and opens the link, for each other copy the
-/// user starts from now on.
+/// How long a second copy waits for the link macOS started it with.
+#[cfg(target_os = "macos")]
+const LINK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Hands the link this copy was started with to the copy that is open, then
+/// exits. macOS sends a link as an event, which only an app that runs gets,
+/// so this runs one with no window for up to [`LINK_WAIT`]. Without a link
+/// it just exits.
+#[cfg(target_os = "macos")]
+fn pass_on_opened_link() -> ! {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static FOUND: AtomicBool = AtomicBool::new(false);
+
+    let mut context = app_context();
+    context.config_mut().app.windows.clear();
+    let mut app = match tauri::Builder::default().build(context) {
+        Ok(app) => app,
+        Err(e) => {
+            eprintln!("[automatic] could not look for a link to pass on: {}", e);
+            std::process::exit(0);
+        }
+    };
+    // Leave the focus with the copy that has the window.
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    app.run(|_, event| match event {
+        tauri::RunEvent::Ready => {
+            std::thread::spawn(|| {
+                std::thread::sleep(LINK_WAIT);
+                if !FOUND.load(Ordering::SeqCst) {
+                    std::process::exit(0);
+                }
+            });
+        }
+        tauri::RunEvent::Opened { urls } => {
+            FOUND.store(true, Ordering::SeqCst);
+            let mut args = vec!["automatic".to_string()];
+            args.extend(urls.iter().map(|url| url.to_string()).filter(|url| cli::is_app_link(url)));
+            match core::get_automatic_dir().and_then(|dir| single_copy::claim(&dir, &args)) {
+                Ok(single_copy::Claim::HandedOver) => std::process::exit(0),
+                // The other copy has quit since.
+                Ok(single_copy::Claim::Owner(_)) | Err(_) => {
+                    show_problem("Automatic could not open the link. Open the link again.");
+                    std::process::exit(1);
+                }
+            }
+        }
+        _ => {}
+    });
+    std::process::exit(0)
+}
+
+/// Shows this copy's window, and opens the link, for each of the
+/// `other_copies` the user starts from now on.
 ///
 /// Runs on the main thread and answers only once the window is up. A copy
 /// that is quitting or restarting therefore never answers, and the new one
 /// takes over.
-fn answer_other_copies(app: tauri::AppHandle) {
-    let dir = match core::get_automatic_dir() {
-        Ok(dir) => dir,
-        Err(e) => return eprintln!("[automatic] cannot answer other copies of the app: {}", e),
-    };
-    single_copy::watch_requests(dir, move |request| {
+fn answer_other_copies(other_copies: single_copy::OtherCopies, app: tauri::AppHandle) {
+    other_copies.answer_with(move |request| {
         let handle = app.clone();
         let shown = app.run_on_main_thread(move || {
             if !show_main_window(&handle) {
@@ -891,14 +963,20 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
     end_agent_sessions_on_exit(app_handle, &event);
 }
 
-/// Agent CLIs and terminal panel shells run in process groups of their
-/// own, so they would outlive the app. Signal them as it exits.
+/// Agent CLIs and terminal panel shells end with the app.
 fn end_agent_sessions_on_exit(app_handle: &tauri::AppHandle, event: &tauri::RunEvent) {
     if let tauri::RunEvent::Exit = event {
-        use tauri::Manager;
-        app_handle
-            .state::<agent_sessions::registry::SessionRegistry>()
-            .terminate_all();
-        app_handle.state::<terminal::TerminalRegistry>().close_all();
+        end_agent_processes(app_handle);
     }
+}
+
+/// Signal the agent CLIs and terminal panel shells. They run in process
+/// groups of their own, so they would outlive the app, and the next copy
+/// would resume sessions whose CLI still runs.
+pub(crate) fn end_agent_processes(app_handle: &tauri::AppHandle) {
+    use tauri::Manager;
+    app_handle
+        .state::<agent_sessions::registry::SessionRegistry>()
+        .terminate_all();
+    app_handle.state::<terminal::TerminalRegistry>().close_all();
 }

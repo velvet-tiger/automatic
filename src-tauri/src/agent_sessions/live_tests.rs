@@ -1032,12 +1032,12 @@ async fn live_cursor_gets_the_automatic_server() {
     let home = tempfile::tempdir().unwrap();
     let trust = TrustStore::at(state.path().join("trusted-folders.json"));
     trust.trust(folder.path(), &super::trust::settings_fingerprint(folder.path())).unwrap();
-    let project = crate::core::Project { name: "live".into(), ..Default::default() };
+    let project = crate::core::Project { name: "live".into(), directory: folder.path().to_string_lossy().into_owned(), ..Default::default() };
     let mut resume: Option<String> = None;
     for _ in 0..2 {
         let mode = PermissionMode::default_for(AgentKind::Cursor);
         let spec = prepare_launch(AgentKind::Cursor, None, folder.path(), &trust, resume.as_deref(), &ModelChoice::default(), mode, &SessionFacts::default()).unwrap();
-        let mut spec = super::cursor_mcp::with_automatic_server(spec, &project);
+        let (mut spec, _) = super::cursor_mcp::with_automatic_server(spec, &project);
         let [server] = &mut spec.acp_mcp_servers.0[..] else { panic!("only the automatic server is passed") };
         // `mcp-serve` in a home of its own, away from the user's data.
         server["command"] = serde_json::json!(binary);

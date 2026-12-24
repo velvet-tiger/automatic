@@ -401,12 +401,17 @@ function App() {
   } | null>(null);
 
   useEffect(() => {
-    const unlisten = listen<{ repo: string; git_ref: string | null; directory: string | null }>(
-      "deep-link://install",
-      (event) => {
-        setDeepLinkInstall(event.payload);
-      }
-    );
+    // The app keeps a link until this page collects it, because one can
+    // arrive before the page listens. The event only says to ask again.
+    const collect = () => {
+      invoke<{ repo: string; git_ref: string | null; directory: string | null } | null>("take_install_link")
+        .then((link) => {
+          if (link) setDeepLinkInstall(link);
+        })
+        .catch((e) => console.error("Could not read the install link:", e));
+    };
+    const unlisten = listen("deep-link://install", collect);
+    unlisten.then(collect);
     return () => {
       unlisten.then((fn) => fn());
     };
