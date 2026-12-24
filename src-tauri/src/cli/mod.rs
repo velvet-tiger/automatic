@@ -1,9 +1,10 @@
 //! Command-line interface for Automatic.
 //!
 //! This module exposes a small read-mostly CLI over the same `core::*`
-//! business logic the GUI and MCP server use. It is invoked from `main.rs`
-//! when the first argv after the program name matches a known CLI verb;
-//! otherwise the GUI launches as before.
+//! business logic the GUI and MCP server use. [`launch_for`] decides what a
+//! command line starts. Everything it does not recognise as an app launch or
+//! an MCP subcommand comes here, so a mistyped command prints an error and
+//! never opens a copy of the app.
 //!
 //! Dispatch lives here (not in `main.rs`) so that argument parsing, output
 //! formatting, and exit-code mapping are all in one place.
@@ -202,35 +203,77 @@ pub fn run(argv: Vec<String>) -> i32 {
     }
 }
 
-/// True when `args` (the full argv) run the plugin's SessionStart hook
-/// action. An agent starts it at the start of every session, with nobody
-/// there to answer a keyring prompt and with the user's PATH already set, so
-/// `main.rs` skips the login-shell PATH probe and keyring prompts for it.
-pub fn is_session_start_hook(args: &[String]) -> bool {
-    args.get(1).map(String::as_str) == Some("projects")
-        && args.get(2).map(String::as_str) == Some("session-start-hook")
+/// What a command line starts. See [`launch_for`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launch {
+    /// The desktop app.
+    Gui,
+    /// `mcp-serve`: the MCP server on stdio.
+    McpServe,
+    /// `mcp-proxy <server>`: the stdio to HTTP proxy. The server name can be
+    /// missing, which is a usage error.
+    McpProxy,
+    /// `mcp-env-exec`. See [`crate::mcp_env_exec`].
+    McpEnvExec,
+    /// The CLI, which also reports every command line it cannot parse.
+    Cli,
 }
 
-/// Returns true when `verb` is a CLI subcommand or a clap meta-flag that
-/// should be handled by the CLI rather than launching the GUI.
+/// What `args` (the full argv) start. Pure.
 ///
-/// `main.rs` checks this before falling through to `tauri::Builder` so that
-/// `automatic --help`, `automatic -V`, and any of the documented verbs are
-/// dispatched to `run`.
-pub fn is_cli_verb(verb: &str) -> bool {
+/// The app opens only for a bare launch, one `automatic:` link, and the
+/// arguments macOS adds itself. An updater restart passes on the arguments
+/// the app was started with, so it is one of these too. An agent that
+/// guesses at flags must get an error, because each extra copy of the app
+/// would resume the user's live sessions.
+pub fn launch_for(args: &[String]) -> Launch {
+    match args.get(1).map(String::as_str) {
+        Some("mcp-serve") => return Launch::McpServe,
+        Some("mcp-proxy") => return Launch::McpProxy,
+        Some("mcp-env-exec") => return Launch::McpEnvExec,
+        _ => {}
+    }
+    match without_macos_arguments(args.get(1..).unwrap_or_default()).as_slice() {
+        [] => Launch::Gui,
+        [link] if is_app_link(link) => Launch::Gui,
+        _ => Launch::Cli,
+    }
+}
+
+/// Whether `arg` is an `automatic:` link, which Windows and Linux pass as
+/// the only argument when the user opens one.
+pub fn is_app_link(arg: &str) -> bool {
+    arg.split_once(':').is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("automatic"))
+}
+
+/// `args` without what macOS adds to an app launch: a `-psn_...` process
+/// serial number, and `-NS...` or `-Apple...` defaults, each followed by its
+/// value.
+fn without_macos_arguments(args: &[String]) -> Vec<&str> {
+    let mut rest = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg.starts_with("-psn_") {
+            continue;
+        }
+        if arg.starts_with("-NS") || arg.starts_with("-Apple") {
+            args.next();
+            continue;
+        }
+        rest.push(arg.as_str());
+    }
+    rest
+}
+
+/// True when `args` (the full argv) run the plugin's SessionStart hook
+/// action, wherever the global flags are. An agent starts it at the start of
+/// every session, with nobody there to answer a keyring prompt and with the
+/// user's PATH already set, so `main.rs` skips the login-shell PATH probe and
+/// keyring prompts for it.
+pub fn is_session_start_hook(args: &[String]) -> bool {
     matches!(
-        verb,
-        "projects"
-            | "skills"
-            | "mcp"
-            | "memory"
-            | "rules"
-            | "init"
-            | "--help"
-            | "-h"
-            | "help"
-            | "--version"
-            | "-V"
+        Cli::try_parse_from(args),
+        Ok(Cli { command: Command::Projects { action: ProjectsAction::SessionStartHook }, .. })
     )
 }
 
@@ -270,37 +313,71 @@ mod skills;
 mod tests {
     use super::*;
 
-    /// `is_cli_verb` is the gate `main.rs` uses to decide whether to dispatch
-    /// to the CLI or launch the GUI. Drift here would silently break the
-    /// help / version flags and any documented verb, so pin every known
-    /// entry to a test.
+    fn argv(list: &[&str]) -> Vec<String> {
+        std::iter::once("automatic").chain(list.iter().copied()).map(str::to_string).collect()
+    }
+
     #[test]
-    fn is_cli_verb_accepts_known_verbs_and_meta_flags() {
-        for verb in [
-            "projects",
-            "skills",
-            "mcp",
-            "memory",
-            "rules",
-            "--help",
-            "-h",
-            "help",
-            "--version",
-            "-V",
+    fn only_app_launches_open_the_app() {
+        for args in [
+            &[][..],
+            &["automatic://install?repo=owner/name"],
+            &["AUTOMATIC://install?repo=owner/name"],
+            &["-psn_0_123456"],
+            &["-NSDocumentRevisionsDebugMode", "YES"],
+            &["-AppleLanguages", "(en)", "-ApplePersistenceIgnoreState", "YES"],
+            &["-psn_0_123456", "automatic://install?repo=owner/name"],
         ] {
-            assert!(is_cli_verb(verb), "expected `{}` to be a CLI verb", verb);
+            assert_eq!(launch_for(&argv(args)), Launch::Gui, "{:?}", args);
+        }
+        assert_eq!(launch_for(&[]), Launch::Gui, "no argv at all");
+    }
+
+    #[test]
+    fn every_other_command_line_goes_to_the_cli() {
+        for args in [
+            &["--json", "memory", "--help"][..],
+            &["--quiet", "projects", "list"],
+            &["--json", "--quiet", "skills", "list"],
+            &["projects", "list"],
+            &["init", "software-defaults"],
+            &["help"],
+            &["--help"],
+            &["-h"],
+            &["--version"],
+            &["-V"],
+            &["doesnotexist"],
+            &["gui"],
+            &["--doesnotexist"],
+            &["-x"],
+            &["--json"],
+            &[""],
+            &["https://example.com"],
+            &["/some/file"],
+            &["automatic://install?repo=a/b", "extra"],
+            &["--json", "automatic://install?repo=a/b"],
+            &["-NSDocumentRevisionsDebugMode", "YES", "projects", "list"],
+            &["--json", "mcp-serve"],
+            &["--json", "mcp-proxy", "linear"],
+        ] {
+            assert_eq!(launch_for(&argv(args)), Launch::Cli, "{:?}", args);
         }
     }
 
     #[test]
-    fn is_cli_verb_rejects_unknown_input() {
-        for verb in ["", "mcp-serve", "mcp-proxy", "gui", "open"] {
-            assert!(
-                !is_cli_verb(verb),
-                "expected `{}` to NOT be a CLI verb (would shadow GUI / MCP launch)",
-                verb
-            );
+    fn mcp_subcommands_never_open_the_app() {
+        assert_eq!(launch_for(&argv(&["mcp-serve"])), Launch::McpServe);
+        assert_eq!(launch_for(&argv(&["mcp-proxy", "linear"])), Launch::McpProxy);
+        assert_eq!(launch_for(&argv(&["mcp-proxy"])), Launch::McpProxy, "without a server name too");
+        assert_eq!(launch_for(&argv(&["mcp-env-exec", "--", "x"])), Launch::McpEnvExec);
+    }
+
+    #[test]
+    fn a_command_line_the_cli_cannot_parse_is_a_usage_error() {
+        for args in [&["doesnotexist"][..], &["--doesnotexist"], &["--json"], &[""]] {
+            assert_eq!(Cli::try_parse_from(argv(args)).unwrap_err().exit_code(), 2, "{:?}", args);
         }
+        assert_eq!(Cli::try_parse_from(argv(&["--json", "memory", "--help"])).unwrap_err().exit_code(), 0);
     }
 
     #[test]
@@ -325,11 +402,16 @@ mod tests {
                 action: ProjectsAction::SessionStartHook
             }
         ));
-        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(is_session_start_hook(&args(&["automatic", "projects", "session-start-hook"])));
-        assert!(!is_session_start_hook(&args(&["automatic", "projects", "sync-worktree"])));
-        assert!(!is_session_start_hook(&args(&["automatic", "session-start-hook"])));
-        assert!(!is_session_start_hook(&args(&["automatic"])));
+        for args in [
+            &["projects", "session-start-hook"][..],
+            &["--json", "projects", "session-start-hook"],
+            &["projects", "--quiet", "session-start-hook"],
+        ] {
+            assert!(is_session_start_hook(&argv(args)), "{:?}", args);
+        }
+        for args in [&["projects", "sync-worktree"][..], &["session-start-hook"], &["--json"], &[]] {
+            assert!(!is_session_start_hook(&argv(args)), "{:?}", args);
+        }
     }
 
     #[test]

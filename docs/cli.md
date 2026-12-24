@@ -42,6 +42,17 @@ The install action drops a copy of this binary on `PATH` so `automatic
 crate and the same `cli::run` entry point, so behaviour matches the
 single-binary install on macOS / Linux exactly.
 
+## What opens the desktop app
+
+On macOS and Linux the `automatic` command and the desktop app are the same
+binary. The app opens only when the command has no arguments, or has one
+`automatic://` link. Any other command line runs the CLI, including one that
+starts with a global flag. A command or flag the CLI does not know prints an
+error and exits with code 2.
+
+Only one copy of a release build runs at a time. Starting it again brings the
+open window to the front.
+
 ## Global flags
 
 | Flag | Effect |
@@ -50,6 +61,8 @@ single-binary install on macOS / Linux exactly.
 | `--quiet` | Suppress non-essential human output. No effect with `--json`. |
 | `--help`, `-h` | Show help for the current command. |
 | `--version`, `-V` | Print the Automatic version. |
+
+`--json` and `--quiet` work before or after the command.
 
 ## Exit codes
 
