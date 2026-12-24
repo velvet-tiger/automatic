@@ -544,6 +544,12 @@ export default function SessionPanel({
   useEffect(() => {
     follow();
   }, [follow, view.entries, view.permissions, view.questions, view.sessionRequests, view.turnActive, nextStep]);
+  // An error answers something the user did, and shows below the last
+  // message. Out of view, their click would seem to do nothing, so it is
+  // shown even when they were reading earlier text.
+  useEffect(() => {
+    if (error) jumpToLatest();
+  }, [error, jumpToLatest]);
   // The bar's commit box and merge preview load after they open, and a git
   // result shows after its action ends. None of that changes the transcript,
   // so the bar's own size changes keep the view at the bottom. Only the bar

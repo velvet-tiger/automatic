@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -26,7 +26,7 @@ use super::instructions::{self, SessionFacts};
 use super::launch::{self, LaunchSpec};
 use super::session::{run_session, AgentProtocol, SessionCommand, SessionEnd};
 use super::setup;
-use super::transcript::Recorder;
+use super::transcript::{Recorder, SavedEvent, TranscriptStore};
 use super::trust::TrustStore;
 use super::AgentKind;
 
@@ -122,9 +122,12 @@ pub type Emit = Arc<dyn Fn(&str, u64, SessionEvent) + Send + Sync>;
 
 /// A sink that saves each event with `recorder`, then sends it on with
 /// its sequence number. A failed save is told to the user once, as an
-/// error event, and the session goes on.
+/// error event, and the session goes on. Events are sent in the order of
+/// their numbers: the page drops one that comes after a higher number.
 pub fn recording_sink(recorder: Arc<Recorder>, emit: Emit) -> EventSink {
+    let in_order = Mutex::new(());
     Arc::new(move |session_id: &str, event: SessionEvent| {
+        let _in_order = in_order.lock().unwrap();
         let recorded = recorder.record(&event);
         emit(session_id, recorded.seq, event);
         if let Some(message) = recorded.save_error {
@@ -145,9 +148,41 @@ pub struct SessionRegistry {
     /// session that ends records no `exited` event, so its record stays
     /// live and the app resumes it on its next start.
     shutting_down: Arc<AtomicBool>,
+    /// What records each running session. The session's sink owns the
+    /// recorder, so an entry is dead once the session has ended.
+    recorders: Arc<Mutex<HashMap<String, Weak<Recorder>>>>,
 }
 
 impl SessionRegistry {
+    /// What records session `session_id`, or `None` when it is not running.
+    fn recorder(&self, session_id: &str) -> Option<Arc<Recorder>> {
+        self.recorders.lock().unwrap().get(session_id).and_then(Weak::upgrade)
+    }
+
+    /// Session `session_id`'s saved events, in order. A running session is
+    /// read through its recorder, which keeps the numbers of its later
+    /// events above the ones read here. Blocks.
+    pub fn read_events(&self, store: &TranscriptStore, session_id: &str) -> Result<Vec<SavedEvent>, String> {
+        match self.recorder(session_id) {
+            Some(recorder) => recorder.read_events(),
+            None => store.read_events(session_id),
+        }
+    }
+
+    /// [`SessionRegistry::start`] for a session whose `sink` saves its events
+    /// with `recorder`. The transcript is then read through that recorder.
+    pub fn start_recorded(
+        &self,
+        kind: AgentKind,
+        spec: &LaunchSpec,
+        session_id: &str,
+        recorder: &Arc<Recorder>,
+        sink: EventSink,
+        on_attention: AttentionSink,
+    ) -> Result<(), String> {
+        self.start_with(kind, spec, session_id, Some(recorder), sink, on_attention)
+    }
+
     /// Start the CLI described by `spec` as session `session_id`. Must run
     /// inside a tokio runtime. Refuses an id that is already running.
     /// `sink` gets every event. `on_attention` hears when the session starts
@@ -157,6 +192,18 @@ impl SessionRegistry {
         kind: AgentKind,
         spec: &LaunchSpec,
         session_id: &str,
+        sink: EventSink,
+        on_attention: AttentionSink,
+    ) -> Result<(), String> {
+        self.start_with(kind, spec, session_id, None, sink, on_attention)
+    }
+
+    fn start_with(
+        &self,
+        kind: AgentKind,
+        spec: &LaunchSpec,
+        session_id: &str,
+        recorder: Option<&Arc<Recorder>>,
         sink: EventSink,
         on_attention: AttentionSink,
     ) -> Result<(), String> {
@@ -217,6 +264,19 @@ impl SessionRegistry {
         };
         let pid = child.id();
         let paused = spec.paused;
+
+        if let Some(recorder) = recorder {
+            // Before the session's first event, and after the check above,
+            // so a start that lost a race never replaces the winner's.
+            let mut recorders = self.recorders.lock().unwrap();
+            recorders.retain(|_, recorder| recorder.strong_count() > 0);
+            recorders.insert(session_id.to_string(), Arc::downgrade(recorder));
+            drop(recorders);
+            // The session can run without this, as it can when a save fails.
+            if let Err(e) = recorder.catch_up() {
+                eprintln!("[automatic] could not read agent session {} before it started: {}", session_id, e);
+            }
+        }
 
         let session_id = session_id.to_string();
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
@@ -597,6 +657,77 @@ mod tests {
     /// Session ids are UUIDs: the attachments folder is named after one.
     const S1: &str = "6f0c1e3a-2b4d-4c8e-9a7b-1d2e3f405162";
     use super::*;
+
+    fn resumed_after_restart() -> SessionEvent {
+        SessionEvent::ResumedAfterRestart { interrupted_turn: true }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_chat_read_while_its_session_runs_gets_every_later_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().join("transcripts"));
+        let record = crate::agent_sessions::transcript::SessionRecord::new(
+            S1, AgentKind::Claude, "p", "/tmp", &ModelChoice::default(), PermissionMode::Ask, "2026-12-24T00:00:00Z",
+        );
+        store.save_record(&record).unwrap();
+        let registry = SessionRegistry::default();
+        // The first run, then a resume, whose recorder takes the place of the first.
+        for _ in 0..2 {
+            let recorder = Arc::new(Recorder::new(store.clone(), record.clone(), store.last_seq(S1).unwrap()));
+            let emitted = Arc::new(Mutex::new(Vec::new()));
+            let numbers = Arc::clone(&emitted);
+            let sink = recording_sink(Arc::clone(&recorder), Arc::new(move |_: &str, seq, _| numbers.lock().unwrap().push(seq)));
+            // Written between the numbering and the start.
+            let before = store.last_seq(S1).unwrap() + 1;
+            store.append_event(S1, &SavedEvent { seq: before, event: resumed_after_restart() }).unwrap();
+            registry.start_recorded(AgentKind::Claude, &cat_spec(dir.path()), S1, &recorder, Arc::clone(&sink), quiet()).unwrap();
+            sink(S1, SessionEvent::TurnStarted);
+            assert!(emitted.lock().unwrap().iter().all(|seq| *seq > before));
+            // A start that lost the race changes nothing.
+            let loser = Arc::new(Recorder::new(store.clone(), record.clone(), 0));
+            registry.start_recorded(AgentKind::Claude, &cat_spec(dir.path()), S1, &loser, Arc::clone(&sink), quiet()).unwrap_err();
+            assert!(Arc::ptr_eq(&registry.recorder(S1).unwrap(), &recorder));
+            // A second copy of the app writes to the same file.
+            for _ in 0..3 {
+                store.append_event(S1, &SavedEvent { seq: store.last_seq(S1).unwrap() + 1, event: resumed_after_restart() }).unwrap();
+            }
+            let shown = registry.read_events(&store, S1).unwrap().last().unwrap().seq;
+            sink(S1, SessionEvent::TurnStarted);
+            assert_eq!(emitted.lock().unwrap().last(), Some(&(shown + 1)));
+            registry.stop_and_wait(S1, Duration::from_secs(20)).await.unwrap();
+            drop((sink, recorder));
+        }
+        for _ in 0..200 {
+            if registry.recorder(S1).is_none() { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(registry.recorder(S1).is_none(), "an ended session is read from its file");
+        assert_eq!(registry.read_events(&store, S1).unwrap(), store.read_events(S1).unwrap());
+    }
+
+    #[test]
+    fn events_from_several_threads_are_sent_in_the_order_of_their_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let record = crate::agent_sessions::transcript::SessionRecord::new(
+            S1, AgentKind::Claude, "p", "/tmp", &ModelChoice::default(), PermissionMode::Ask, "2026-12-24T00:00:00Z",
+        );
+        let emitted = Arc::new(Mutex::new(Vec::new()));
+        let numbers = Arc::clone(&emitted);
+        let emit: Emit = Arc::new(move |_: &str, seq, _| {
+            // Time for another thread to get in between, if it could.
+            std::thread::sleep(Duration::from_micros(200 * (seq % 3)));
+            numbers.lock().unwrap().push(seq);
+        });
+        let sink = recording_sink(Arc::new(Recorder::new(store, record, 0)), emit);
+        std::thread::scope(|threads| {
+            for _ in 0..4 {
+                threads.spawn(|| (0..25).for_each(|_| sink(S1, SessionEvent::TurnStarted)));
+            }
+        });
+        assert_eq!(*emitted.lock().unwrap(), (1..=100).collect::<Vec<u64>>());
+    }
 
     #[test]
     fn an_untrusted_folder_is_refused_before_anything_runs() {

@@ -11,7 +11,7 @@
 //! one session's events as they happen.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -456,11 +456,7 @@ impl TranscriptStore {
     /// A session's saved events, in order. A line that cannot be read is
     /// logged and skipped.
     pub fn read_events(&self, id: &str) -> Result<Vec<SavedEvent>, String> {
-        Ok(self
-            .scan(id)?
-            .into_iter()
-            .filter_map(|(seq, event)| event.map(|event| SavedEvent { seq, event }))
-            .collect())
+        self.scan(id).map(readable)
     }
 
     /// The highest sequence number saved for a session, or 0. A line whose
@@ -474,25 +470,38 @@ impl TranscriptStore {
     /// event is `None` when the line's event cannot be read. A line with no
     /// readable number, such as one cut short by a crash, is logged and
     /// skipped. A number that does not rise is raised to one more than the
-    /// line before. An older build can repeat a number, and the frontend
-    /// ignores any event that is not past the last one it applied.
-    fn scan(&self, id: &str) -> Result<Vec<(u64, Option<SessionEvent>)>, String> {
+    /// line before, and so is one above [`MAX_SAVED_SEQ`]. An older build can
+    /// repeat a number, and the frontend ignores any event that is not past
+    /// the last one it applied.
+    fn scan(&self, id: &str) -> Result<Vec<ScannedLine>, String> {
+        Ok(self.scan_from(id, ScanEnd::default(), LastLine::Included)?.0)
+    }
+
+    /// [`TranscriptStore::scan`] of the lines after `from`, and where this
+    /// scan ended, so the next can go on from there.
+    fn scan_from(&self, id: &str, from: ScanEnd, last_line: LastLine) -> Result<(Vec<ScannedLine>, ScanEnd), String> {
         let path = self.file(id, "jsonl")?;
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(format!("Could not read {}: {}", path.display(), e)),
+        let unreadable = |e: std::io::Error| format!("Could not read {}: {}", path.display(), e);
+        let mut file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), from)),
+            Err(e) => return Err(unreadable(e)),
         };
-        let mut scanned: Vec<(u64, Option<SessionEvent>)> = Vec::new();
+        file.seek(SeekFrom::Start(from.offset)).map_err(unreadable)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(unreadable)?;
+        if last_line == LastLine::OnlyIfComplete {
+            bytes.truncate(bytes.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1));
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|e| format!("Could not read {}: {}", path.display(), e))?;
+        let mut last_seq = from.last_seq;
+        let mut scanned = Vec::new();
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
             let Ok(SavedSeq { seq }) = serde_json::from_str::<SavedSeq>(line) else {
                 eprintln!("[automatic] skipping a saved agent session line in {}: no sequence number", id);
                 continue;
             };
-            let seq = match scanned.last() {
-                Some((last, _)) if seq <= *last => *last + 1,
-                _ => seq,
-            };
+            last_seq = if seq <= last_seq || seq > MAX_SAVED_SEQ { last_seq + 1 } else { seq };
             let event = match serde_json::from_str::<SavedEvent>(line) {
                 Ok(saved) => Some(saved.event),
                 Err(e) => {
@@ -500,9 +509,9 @@ impl TranscriptStore {
                     None
                 }
             };
-            scanned.push((seq, event));
+            scanned.push((last_seq, event));
         }
-        Ok(scanned)
+        Ok((scanned, ScanEnd { offset: from.offset + bytes.len() as u64, last_seq }))
     }
 
     /// Delete a session's transcript, then its record. The record goes last,
@@ -749,6 +758,35 @@ pub(crate) fn title_from(text: &str) -> Option<String> {
     })
 }
 
+/// The highest number taken from a saved line. No session comes near it, so
+/// a higher one is damage. The frontend counts exactly up to 2^53.
+const MAX_SAVED_SEQ: u64 = 1 << 52;
+
+/// A saved line's sequence number, and its event when that can be read.
+type ScannedLine = (u64, Option<SessionEvent>);
+
+/// Where a scan of a transcript ended.
+#[derive(Clone, Copy, Default)]
+struct ScanEnd {
+    /// Bytes of the file read.
+    offset: u64,
+    /// The last line's number, or 0.
+    last_seq: u64,
+}
+
+/// What a scan does with a last line that has no line end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LastLine {
+    Included,
+    /// Leave it for the next scan: it may still be being written.
+    OnlyIfComplete,
+}
+
+/// The scanned lines whose event could be read. Pure.
+fn readable(scanned: Vec<ScannedLine>) -> Vec<SavedEvent> {
+    scanned.into_iter().filter_map(|(seq, event)| event.map(|event| SavedEvent { seq, event })).collect()
+}
+
 /// Numbers and saves one session's events as they happen.
 pub struct Recorder {
     store: TranscriptStore,
@@ -758,6 +796,8 @@ pub struct Recorder {
 struct RecorderState {
     record: SessionRecord,
     next_seq: u64,
+    /// How far the file has been read.
+    scanned: ScanEnd,
     /// A save failed already. The user is told once, not per event.
     save_failed: bool,
 }
@@ -777,9 +817,42 @@ impl Recorder {
             state: Mutex::new(RecorderState {
                 record,
                 next_seq: last_seq + 1,
+                scanned: ScanEnd::default(),
                 save_failed: false,
             }),
         }
+    }
+
+    /// The session's saved events, in order, for a page that then applies
+    /// the live ones. Moves the numbering past the highest number read, so
+    /// the page never takes a later live event for one it already has.
+    ///
+    /// The two differ when something else wrote to the transcript, such as
+    /// a second copy of the app: reading raises the repeated numbers, and
+    /// this recorder knows nothing of them. Recording waits only while the
+    /// lines added since the start of this read are read.
+    pub fn read_events(&self) -> Result<Vec<SavedEvent>, String> {
+        let id = self.state.lock().unwrap().record.id.clone();
+        let (mut scanned, end) = self.store.scan_from(&id, ScanEnd::default(), LastLine::OnlyIfComplete)?;
+        let mut state = self.state.lock().unwrap();
+        scanned.extend(self.catch_up_from(&mut state, end)?);
+        Ok(readable(scanned))
+    }
+
+    /// Move the numbering past what else was written to the transcript.
+    /// Reads only the lines added since the last read.
+    pub fn catch_up(&self) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap();
+        let from = state.scanned;
+        self.catch_up_from(&mut state, from).map(|_| ())
+    }
+
+    /// Read the lines after `from` and number the next event past them.
+    fn catch_up_from(&self, state: &mut RecorderState, from: ScanEnd) -> Result<Vec<ScannedLine>, String> {
+        let (added, end) = self.store.scan_from(&state.record.id, from, LastLine::Included)?;
+        state.scanned = end;
+        state.next_seq = state.next_seq.max(end.last_seq + 1);
+        Ok(added)
     }
 
     /// Number `event`, append it to the transcript, and update the record
@@ -1392,6 +1465,75 @@ mod tests {
         let seqs: Vec<u64> = store.read_events(ID).unwrap().iter().map(|e| e.seq).collect();
         assert_eq!(seqs, vec![1, 2, 3]);
         assert_eq!(store.last_seq(ID).unwrap(), 3);
+    }
+
+    #[test]
+    fn reading_a_running_session_moves_its_numbering_past_what_a_second_writer_added() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let running = Recorder::new(store.clone(), record(), 0);
+        running.record(&SessionEvent::TurnStarted);
+        // A second copy of the app resumes the session.
+        let second = Recorder::new(store.clone(), record(), store.last_seq(ID).unwrap());
+        for _ in 0..3 {
+            second.record(&SessionEvent::ResumedAfterRestart { interrupted_turn: true });
+        }
+        assert_eq!(running.record(&SessionEvent::TurnStarted).seq, 2, "it cannot know of the other writer yet");
+
+        let shown = running.read_events().unwrap().last().unwrap().seq;
+        assert_eq!(shown, 5);
+        assert_eq!(running.record(&SessionEvent::TurnStarted).seq, 6);
+        let seqs: Vec<u64> = store.read_events(ID).unwrap().iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4, 5, 6], "the live and the saved numbers agree again");
+    }
+
+    #[test]
+    fn catching_up_reads_on_from_the_last_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let recorder = Recorder::new(store.clone(), record(), 0);
+        recorder.record(&SessionEvent::TurnStarted);
+        recorder.catch_up().unwrap();
+        for _ in 0..2 {
+            let seq = store.last_seq(ID).unwrap() + 1;
+            store.append_event(ID, &SavedEvent { seq, event: SessionEvent::TurnStarted }).unwrap();
+            recorder.catch_up().unwrap();
+            assert_eq!(recorder.record(&SessionEvent::TurnStarted).seq, seq + 1);
+        }
+    }
+
+    #[test]
+    fn a_line_still_being_written_is_left_for_the_next_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let line = serde_json::to_string(&SavedEvent { seq: 1, event: SessionEvent::TurnStarted }).unwrap();
+        fs::write(dir.path().join(format!("{}.jsonl", ID)), format!("{}\n{}", line, &line[..9])).unwrap();
+        let (first, end) = store.scan_from(ID, ScanEnd::default(), LastLine::OnlyIfComplete).unwrap();
+        assert_eq!((first.len(), end.last_seq), (1, 1));
+        fs::write(dir.path().join(format!("{}.jsonl", ID)), format!("{}\n{}\n", line, line)).unwrap();
+        let (rest, end) = store.scan_from(ID, end, LastLine::Included).unwrap();
+        assert_eq!((rest.len(), end.last_seq), (1, 2));
+    }
+
+    #[test]
+    fn a_damaged_huge_number_is_replaced_by_the_next_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        for seq in [1, u64::MAX, 3] {
+            store.append_event(ID, &SavedEvent { seq, event: SessionEvent::TurnStarted }).unwrap();
+        }
+        let recorder = Recorder::new(store, record(), 0);
+        let seqs: Vec<u64> = recorder.read_events().unwrap().iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3]);
+        assert_eq!(recorder.record(&SessionEvent::TurnStarted).seq, 4);
+    }
+
+    #[test]
+    fn reading_a_running_session_never_lowers_its_numbering() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Recorder::new(TranscriptStore::at(dir.path().to_path_buf()), record(), 7);
+        assert_eq!(recorder.read_events().unwrap(), Vec::new());
+        assert_eq!(recorder.record(&SessionEvent::TurnStarted).seq, 8);
     }
 
     #[test]

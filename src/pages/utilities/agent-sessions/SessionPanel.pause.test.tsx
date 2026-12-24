@@ -29,6 +29,7 @@ function panel(
   view: SessionView,
   onSetPaused?: (paused: boolean) => Promise<void>,
   onSend: () => Promise<boolean> = () => Promise.resolve(true),
+  error: string | null = null,
 ) {
   const noop = () => {};
   return (
@@ -40,7 +41,7 @@ function panel(
       onOpenProject={noop}
       view={view}
       loading={false}
-      error={null}
+      error={error}
       onDismissError={() => {}}
       onSend={onSend}
       onCancel={noop}
@@ -105,6 +106,27 @@ describe("SessionPanel pause", () => {
     expect(screen.queryByRole("button", { name: "Restart turn" })).toBeNull();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Restart" })));
     expect(onSetPaused.mock.calls).toEqual([[false]]);
+  });
+
+  it("scrolls to the reason a turn could not restart, even when the user had scrolled up", () => {
+    const scrollTo = vi.fn();
+    const original = Element.prototype.scrollTo;
+    Element.prototype.scrollTo = scrollTo;
+    try {
+      const cutOff: SessionView = { ...EMPTY_SESSION, interruptedTurn: true };
+      const shown = (error: string | null) => panel({ activity: "waiting" }, cutOff, undefined, undefined, error);
+      const { container, rerender } = render(shown(null));
+      const conversation = container.querySelector<HTMLElement>(".overflow-y-auto")!;
+      Object.defineProperty(conversation, "scrollTop", { value: 100, writable: true });
+      fireEvent.wheel(conversation, { deltaY: -10 });
+      expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+      scrollTo.mockClear();
+      rerender(shown("There is no stopped turn to restart in this session"));
+      expect(scrollTo).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+    } finally {
+      Element.prototype.scrollTo = original;
+    }
   });
 
   it("offers Restart after the session has ended", () => {

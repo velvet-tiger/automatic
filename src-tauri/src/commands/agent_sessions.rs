@@ -1443,6 +1443,9 @@ async fn launch_with(
         let saved = store.save_launched(&record)?;
         let watch = naming::NamingWatch::for_launch(&saved, &events);
         let recorder = Recorder::new(store, saved.clone(), last_seq);
+        // Read here, so the start itself reads only what is added until then.
+        // The start tries again when this fails, and logs it.
+        let _ = recorder.catch_up();
         Ok::<_, String>((spec, recorder, open_requests, saved, watch))
     })
     .await
@@ -1454,12 +1457,13 @@ async fn launch_with(
             eprintln!("[automatic] could not send an agent session event: {}", e);
         }
     });
-    let recorded = registry::recording_sink(Arc::new(recorder), emit);
+    let recorder = Arc::new(recorder);
+    let recorded = registry::recording_sink(Arc::clone(&recorder), emit);
     let announcer = app.clone();
     let announce = move || announce_sessions_changed(&announcer);
     let named = named_sink(watch, sessions.clone(), naming::prepare, announce, Arc::clone(&recorded));
     let sink = holding(tools, observed_sink(app.clone(), &saved, named));
-    if let Err(e) = sessions.start(kind, &spec, &id, Arc::clone(&sink), on_attention) {
+    if let Err(e) = sessions.start_recorded(kind, &spec, &id, &recorder, Arc::clone(&sink), on_attention) {
         // Another start of this session won the race. It is running, so
         // its record must stay live.
         if sessions.is_running(&id) {
@@ -2223,8 +2227,8 @@ async fn archive_finished(
 /// transcript, and send it to the window. A live session records it
 /// through its own recorder. A stopped one gets it appended to its saved
 /// transcript. A session that starts in the same moment can number its
-/// first event the same; reading the transcript raises a repeated number,
-/// so nothing is lost. A failure is logged, not returned: the caller's
+/// first event the same. Both are saved, but an open page shows only one
+/// until it reads the transcript again. A failure is logged, not returned: the caller's
 /// action has already happened.
 pub(crate) async fn record_in_session(app: &AppHandle, session_id: &str, event: SessionEvent) {
     let Some(event) = app.state::<Hub>().record_if_live(session_id, event) else {
@@ -2469,9 +2473,13 @@ pub async fn agent_session_delete(sessions: State<'_, SessionRegistry>, session_
 /// A session's saved events, in order. A page reattaching to a running
 /// session reads these, then applies live events with a higher `seq`.
 #[tauri::command]
-pub async fn agent_session_transcript(session_id: String) -> Result<Vec<SavedEvent>, String> {
+pub async fn agent_session_transcript(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+) -> Result<Vec<SavedEvent>, String> {
     let store = TranscriptStore::default_location()?;
-    tauri::async_runtime::spawn_blocking(move || store.read_events(&session_id))
+    let sessions = sessions.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || sessions.read_events(&store, &session_id))
         .await
         .map_err(|e| format!("could not read the session: {}", e))?
 }
