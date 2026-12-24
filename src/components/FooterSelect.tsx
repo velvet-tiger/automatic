@@ -50,6 +50,7 @@ export function FooterSelect<T extends string>({
   value,
   options,
   onChange,
+  onRepick,
   disabled = false,
   iconOnly = false,
   display,
@@ -66,6 +67,8 @@ export function FooterSelect<T extends string>({
   value: T;
   options: FooterSelectOption<T>[];
   onChange: (value: T) => void;
+  /** Called instead of `onChange` when the user picks the value already shown. */
+  onRepick?: () => void;
   disabled?: boolean;
   /** Show only the icon. Needs `icon`. */
   iconOnly?: boolean;
@@ -140,6 +143,7 @@ export function FooterSelect<T extends string>({
   const pick = (next: T) => {
     close(true);
     if (next !== value) onChange(next);
+    else onRepick?.();
   };
 
   const onTriggerKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {

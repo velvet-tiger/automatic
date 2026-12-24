@@ -128,6 +128,49 @@ describe("ServersPanel form", () => {
     expect(callsTo("detect_dev_server_package_manager")).toHaveLength(1);
   });
 
+  it("keeps the runner already shown when the user picks it before detection answers", async () => {
+    let answer: (pm: PackageManager) => void = () => {};
+    mockPanel([CONFIG], {
+      detect_dev_server_package_manager: () => new Promise<PackageManager>((resolve) => (answer = resolve)),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "New Server" }));
+    pickRunner("npm");
+    await act(async () => answer("pnpm"));
+    expect(runner()).toHaveTextContent(/^npm$/);
+    expect(await screen.findByRole("button", { name: "npm-one" })).toBeInTheDocument();
+
+    fireEvent.blur(screen.getByPlaceholderText("apps/web"));
+    await waitFor(() => expect(callsTo("list_dev_server_scripts")).toHaveLength(2));
+    expect(callsTo("detect_dev_server_package_manager")).toHaveLength(1);
+  });
+
+  it("does not carry a suggestion into a custom command", async () => {
+    mockPanel([CONFIG], { detect_dev_server_package_manager: "make" });
+    fireEvent.click(await screen.findByRole("button", { name: "New Server" }));
+    fireEvent.click(await screen.findByRole("button", { name: "make-one" }));
+    // Going through another runner must not lose track of where it came from.
+    pickRunner("just");
+    expect(screen.getByDisplayValue("make-one")).toBeInTheDocument();
+    pickRunner("Custom command");
+    expect(screen.queryByDisplayValue("make-one")).toBeNull();
+  });
+
+  it("does not carry a saved script into a custom command", async () => {
+    mockPanel([CONFIG]);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit server" }));
+    expect(screen.getByDisplayValue("dev")).toBeInTheDocument();
+    pickRunner("Custom command");
+    expect(screen.queryByDisplayValue("dev")).toBeNull();
+  });
+
+  it("keeps typed text on a switch to a custom command", async () => {
+    mockPanel([CONFIG]);
+    fireEvent.click(await screen.findByRole("button", { name: "New Server" }));
+    fireEvent.change(screen.getByPlaceholderText("dev"), { target: { value: "npm start" } });
+    pickRunner("Custom command");
+    expect(screen.getByDisplayValue("npm start")).toBeInTheDocument();
+  });
+
   it("shows the suggestions of the current runner, not of a slower earlier one", async () => {
     let answerMake: (value: unknown) => void = () => {};
     mockPanel([CONFIG], {

@@ -4,7 +4,7 @@
 //! tool to ask for its targets, it bounds how much it reads, and it drops
 //! any name that a shell or a program could read as something else.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -18,11 +18,20 @@ use super::types::{PackageManager, ScriptSuggestion};
 /// The largest project file read for suggestions.
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
+/// The most suggestions returned. The form draws a button for each.
+const MAX_SUGGESTIONS: usize = 200;
+
+/// The longest name offered, in characters.
+const MAX_NAME_CHARS: usize = 100;
+
+/// The most of a command shown, in characters.
+const MAX_COMMAND_CHARS: usize = 500;
+
 /// Names mapped to what each one runs, where the file says so.
 type Found = BTreeMap<String, Option<String>>;
 
-/// What `package_manager` can run in `dir`, sorted by name. Empty for a
-/// custom command. Errors when the runner's file is missing, too large or
+/// What `package_manager` can run in `dir`, sorted by name, up to
+/// `MAX_SUGGESTIONS`. Empty for a custom command. Errors when the runner's file is missing, too large or
 /// malformed.
 pub fn list_suggestions(dir: &Path, package_manager: PackageManager) -> Result<Vec<ScriptSuggestion>, String> {
     let found = match package_manager {
@@ -44,8 +53,14 @@ pub fn list_suggestions(dir: &Path, package_manager: PackageManager) -> Result<V
     };
     Ok(found
         .into_iter()
+        .filter(|(name, _)| name.chars().count() <= MAX_NAME_CHARS)
+        .take(MAX_SUGGESTIONS)
         .map(|(name, command)| ScriptSuggestion {
-            command: command.unwrap_or_else(|| package_manager.command_line(&name)),
+            command: command
+                .unwrap_or_else(|| package_manager.command_line(&name))
+                .chars()
+                .take(MAX_COMMAND_CHARS)
+                .collect(),
             name,
         })
         .collect())
@@ -60,6 +75,15 @@ fn is_safe_name(name: &str) -> bool {
         && !name.chars().any(|c| {
             c.is_whitespace() || c.is_control() || matches!(c, '\'' | '"' | '&' | '|' | '<' | '>' | '^' | '%' | ';' | '`' | '$')
         })
+}
+
+/// Whether a name can go in the argument line of cargo, uv or poetry.
+/// Stricter than `is_safe_name`, because `uv run` also takes a URL or a path
+/// and would download or run it.
+fn is_entry_point_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['-', '.'])
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 /// A project file and its text.
@@ -173,23 +197,69 @@ fn composer_scripts(file: &ProjectFile) -> Result<Found, String> {
 
 // ── TOML files ───────────────────────────────────────────────────────────────
 
-/// `run`, and `run --bin <name>` for each `[[bin]]` when there are several.
+/// How to run each binary of a package: `run` when that is enough for cargo
+/// to pick one, and `run --bin <name>` for each when there are several.
+/// Empty when the manifest has no package or the package has no binary,
+/// because `cargo run` would fail.
 fn cargo_runs(file: &ProjectFile) -> Result<Found, String> {
     let manifest: toml::Table = toml::from_str(&file.text).map_err(|e| file.invalid(e))?;
-    let bins: Vec<&str> = match manifest.get("bin") {
-        None => Vec::new(),
-        Some(bins) => bins
-            .as_array()
-            .ok_or_else(|| file.invalid("'bin' is not a list of tables"))?
-            .iter()
-            .filter_map(|bin| bin.get("name")?.as_str())
-            .collect(),
-    };
-    let mut found = Found::from([("run".to_string(), None)]);
+    let bins = cargo_binaries(file, &manifest)?;
+    let has_default = manifest.get("package").and_then(|package| package.get("default-run")).is_some();
+    let mut found = Found::new();
+    if bins.len() == 1 || (bins.len() > 1 && has_default) {
+        found.insert("run".to_string(), None);
+    }
     if bins.len() > 1 {
-        found.extend(bins.into_iter().filter(|name| is_safe_name(name)).map(|name| (format!("run --bin {name}"), None)));
+        found.extend(bins.iter().filter(|name| is_entry_point_name(name)).map(|name| (format!("run --bin {name}"), None)));
     }
     Ok(found)
+}
+
+/// The binaries cargo would build for the package: each `[[bin]]`, plus the
+/// ones it finds by file name in `src/`. As in cargo, a found file is left
+/// out when a `[[bin]]` has its name or its path.
+fn cargo_binaries(file: &ProjectFile, manifest: &toml::Table) -> Result<BTreeSet<String>, String> {
+    let Some(package) = manifest.get("package") else { return Ok(BTreeSet::new()) };
+    let listed = match manifest.get("bin") {
+        None => &[][..],
+        Some(bins) => bins.as_array().ok_or_else(|| file.invalid("'bin' is not a list of tables"))?,
+    };
+    let text = |value: &toml::Value, key: &str| value.get(key).and_then(toml::Value::as_str).map(str::to_string);
+    let mut bins: BTreeSet<String> = listed.iter().filter_map(|bin| text(bin, "name")).collect();
+    let paths: Vec<PathBuf> = listed.iter().filter_map(|bin| text(bin, "path")).map(PathBuf::from).collect();
+
+    // In the 2015 edition, the default, listing any binary turns the search off.
+    let is_2015 = package.get("edition").is_none_or(|edition| edition.as_str() == Some("2015"));
+    let searches = package
+        .get("autobins")
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(!(is_2015 && !listed.is_empty()));
+    if searches {
+        let root = file.path.parent().unwrap_or(Path::new(""));
+        let found = found_binaries(root, text(package, "name"));
+        bins.extend(found.into_iter().filter(|(_, path)| !paths.contains(path)).map(|(name, _)| name));
+    }
+    Ok(bins)
+}
+
+/// The binaries in cargo's standard places, each with its path from `root`:
+/// `src/main.rs`, `src/bin/<name>.rs` and `src/bin/<name>/main.rs`.
+fn found_binaries(root: &Path, package_name: Option<String>) -> Vec<(String, PathBuf)> {
+    let main = PathBuf::from("src/main.rs");
+    let mut found: Vec<_> =
+        package_name.filter(|_| root.join(&main).is_file()).map(|name| (name, main)).into_iter().collect();
+    // Most packages have no `src/bin`, so a folder that cannot be listed holds none.
+    let entries = std::fs::read_dir(root.join("src/bin")).into_iter().flatten().flatten();
+    found.extend(entries.take(MAX_SUGGESTIONS).filter_map(|entry| {
+        let file_name = entry.file_name().into_string().ok().filter(|name| !name.starts_with('.'))?;
+        let path = Path::new("src/bin").join(&file_name);
+        if let Some(name) = file_name.strip_suffix(".rs").filter(|_| root.join(&path).is_file()) {
+            return Some((name.to_string(), path));
+        }
+        let main = path.join("main.rs");
+        root.join(&main).is_file().then_some((file_name, main))
+    }));
+    found
 }
 
 /// The script names in each of `tables`, given as key paths in
@@ -211,7 +281,7 @@ fn python_scripts(file: &ProjectFile, tables: &[&[&str]]) -> Result<Found, Strin
             table
                 .into_iter()
                 .flatten()
-                .filter(|(name, _)| is_safe_name(name))
+                .filter(|(name, _)| is_entry_point_name(name))
                 .map(|(name, entry)| (name.clone(), entry.as_str().map(str::to_string))),
         );
     }
@@ -290,8 +360,9 @@ fn taskfile_tasks(file: &ProjectFile) -> Result<Found, String> {
     }
     Ok(tasks
         .into_iter()
-        // A `*` is a wildcard that the caller of the task must fill in.
-        .filter(|(name, internal)| !internal && is_safe_name(name) && !name.contains('*'))
+        // A `*` is a wildcard that the caller of the task must fill in, and
+        // `task A=b` sets a variable and runs the default task.
+        .filter(|(name, internal)| !internal && is_safe_name(name) && !name.contains(['*', '=']))
         .map(|(name, _)| (name, None))
         .collect())
 }
@@ -329,7 +400,8 @@ fn make_targets(text: &str) -> Found {
             line.push(' ');
             line.push_str(next);
         }
-        match line.split_whitespace().next() {
+        // `override define` and `export define` open a block too.
+        match line.split_whitespace().find(|word| !matches!(*word, "override" | "export")) {
             Some("define") => define_depth += 1,
             Some("endef") => define_depth = define_depth.saturating_sub(1),
             // A tab starts a recipe line.
@@ -373,7 +445,23 @@ fn rule_targets(line: &str) -> Vec<String> {
     }
     words.retain(|word| !word.is_empty());
     // `x := y`, or a variable set for one target: `dev: PORT = 3000`.
-    let is_assignment = |rest: &str| rest.split([';', '#']).next().is_some_and(|rest| rest.contains('='));
+    // An `=` inside `$(...)` belongs to a function or a substitution.
+    let is_assignment = |rest: &str| {
+        let mut depth = 0usize;
+        rest.chars()
+            .map(|c| {
+                match c {
+                    '(' | '{' => depth += 1,
+                    ')' | '}' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                (c, depth)
+            })
+            .filter(|(_, depth)| *depth == 0)
+            .map(|(c, _)| c)
+            .take_while(|c| !matches!(c, ';' | '#'))
+            .any(|c| c == '=')
+    };
     let is_directive = words.len() > 1 && MAKE_DIRECTIVES.contains(&words[0].as_str());
     match rest {
         Some(rest) if !is_assignment(rest) && !is_directive => words,
@@ -396,24 +484,42 @@ fn just_recipes(text: &str) -> Found {
         if line.trim().is_empty() || line.starts_with([' ', '\t', '#']) {
             continue;
         }
-        if let Some(attributes) = line.strip_prefix('[') {
-            let attributes = attributes.split(']').next().unwrap_or_default();
-            is_private |= attributes.split(',').any(|attribute| attribute.trim() == "private");
-            continue;
-        }
-        let (colon, open_quote) = scan_just_line(line);
-        if let Some(name) = colon.and_then(|at| just_recipe_name(line, at)) {
-            if !is_private && !name.starts_with('_') {
-                found.insert(name.to_string(), None);
+        let (code, open_quote) = unquoted_just_code(line);
+        if line.starts_with('[') {
+            is_private |= has_private_attribute(line, &code);
+        } else {
+            let colon = code.iter().find(|(_, c)| *c == ':');
+            if let Some(name) = colon.and_then(|(at, _)| just_recipe_name(line, *at)) {
+                if !is_private && !name.starts_with('_') {
+                    found.insert(name.to_string(), None);
+                }
             }
+            is_private = false;
         }
-        is_private = false;
         // The rest of a string that runs over several lines is not code.
         if let Some(quote) = open_quote {
             lines.find(|line| line.contains(quote));
         }
     }
     found
+}
+
+/// Whether a line such as `[doc('text'), private]` holds `private`. `code`
+/// is the line's text outside quotes.
+fn has_private_attribute(line: &str, code: &[(usize, char)]) -> bool {
+    let mut start = 1;
+    for (at, c) in code.iter().skip(1) {
+        if matches!(c, ',' | ']') {
+            if line[start..*at].trim() == "private" {
+                return true;
+            }
+            start = at + 1;
+        }
+        if *c == ']' {
+            break;
+        }
+    }
+    false
 }
 
 /// The recipe that a line with its first `:` at `colon` starts, if any.
@@ -427,10 +533,10 @@ fn just_recipe_name(line: &str, colon: usize) -> Option<&str> {
     is_name.then_some(name)
 }
 
-/// Where the first `:` outside quotes is, and the quote still open at the end
-/// of the line. A comment ends the line.
-fn scan_just_line(line: &str) -> (Option<usize>, Option<&'static str>) {
-    let mut colon = None;
+/// The characters of a line outside quotes, each with its position, and the
+/// quote still open at the end of the line. A comment ends the line.
+fn unquoted_just_code(line: &str) -> (Vec<(usize, char)>, Option<&'static str>) {
+    let mut code = Vec::new();
     let mut open: Option<&'static str> = None;
     let mut at = 0;
     while let Some(c) = line[at..].chars().next() {
@@ -451,14 +557,14 @@ fn scan_just_line(line: &str) -> (Option<usize>, Option<&'static str>) {
                 if let Some(quote) = JUST_QUOTES.iter().find(|quote| rest.starts_with(**quote)) {
                     open = Some(quote);
                     step = quote.len();
-                } else if c == ':' && colon.is_none() {
-                    colon = Some(at);
+                } else {
+                    code.push((at, c));
                 }
             }
         }
         at += step;
     }
-    (colon, open)
+    (code, open)
 }
 
 #[cfg(test)]
@@ -534,7 +640,7 @@ mod tests {
             (PackageManager::Task, "Taskfile.yml", "- dev"),
             (PackageManager::Task, "Taskfile.yml", "tasks: [dev]"),
             (PackageManager::Cargo, "Cargo.toml", "[package"),
-            (PackageManager::Cargo, "Cargo.toml", "bin = 1"),
+            (PackageManager::Cargo, "Cargo.toml", "bin = 1\n[package]\nname = 'a'"),
             (PackageManager::Uv, "pyproject.toml", "project = 1"),
             (PackageManager::Poetry, "pyproject.toml", "[tool.poetry]\nscripts = []"),
         ] {
@@ -572,14 +678,43 @@ mod tests {
             ] {
                 assert_eq!(names(pm, file, &content), ["ok"], "{pm:?} {content}");
             }
-            let manifest = format!("[[bin]]\nname = {key}\n[[bin]]\nname = 'ok'\n");
-            assert_eq!(names(PackageManager::Cargo, "Cargo.toml", &manifest), ["run", "run --bin ok"], "{manifest}");
+            let manifest = format!("[package]\nname = 'p'\n[[bin]]\nname = {key}\n[[bin]]\nname = 'ok'\n");
+            assert_eq!(names(PackageManager::Cargo, "Cargo.toml", &manifest), ["run --bin ok"], "{manifest}");
         }
         for name in ["web:dev", "a.b", "a_b", "a-b", "a/b", "@scope", "c++"] {
             assert!(is_safe_name(name), "{name}");
         }
+        assert_eq!(names(PackageManager::Task, "Taskfile.yml", "tasks:\n  A=b: x\n  ok: x\n"), ["ok"]);
         assert_eq!(names(PackageManager::Make, "Makefile", "a&b c|d e;f ok 'g h':\n-x:\n"), ["ok"]);
         assert_eq!(names(PackageManager::Just, "justfile", "a&b:\n-x:\nok:\n"), ["ok"]);
+    }
+
+    /// `uv run` downloads and runs a URL, and runs a path.
+    #[test]
+    fn argument_runners_offer_only_plain_entry_point_names() {
+        for name in ["https://e.example/x.py", "./x.py", "bin/x", ".hidden", "a:b", "a=b", "a\\b", "@a"] {
+            let key = serde_json::to_string(name).unwrap();
+            let scripts = format!("{key} = 'app:main'\n'ok-1.2_3' = 'app:main'\n");
+            let project = format!("[project.scripts]\n{scripts}");
+            assert_eq!(names(PackageManager::Uv, "pyproject.toml", &project), ["ok-1.2_3"], "{name}");
+            let poetry = format!("[tool.poetry.scripts]\n{scripts}");
+            assert_eq!(names(PackageManager::Poetry, "pyproject.toml", &poetry), ["ok-1.2_3"], "{name}");
+            let bins = format!("[package]\nname = 'p'\n[[bin]]\nname = {key}\n[[bin]]\nname = 'ok'\n");
+            assert_eq!(names(PackageManager::Cargo, "Cargo.toml", &bins), ["run --bin ok"], "{name}");
+        }
+    }
+
+    #[test]
+    fn the_list_its_names_and_its_commands_are_bounded() {
+        let makefile: String = (0..5000).map(|i| format!("t{i}:\n")).collect();
+        assert_eq!(names(PackageManager::Make, "Makefile", &makefile).len(), MAX_SUGGESTIONS);
+
+        let longest = "n".repeat(MAX_NAME_CHARS);
+        let scripts = serde_json::json!({ "scripts": { &longest: "c".repeat(9000), format!("{longest}n"): "x" } });
+        let listed = list(PackageManager::Npm, "package.json", &scripts.to_string()).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, longest);
+        assert_eq!(listed[0].command.len(), MAX_COMMAND_CHARS);
     }
 
     #[test]
@@ -632,11 +767,23 @@ inline: ; echo a=b
 define BLOCK
 hidden: x
 endef
+override define OTHER
+hidden-too: y
+endef
+export define THIRD =
+hidden-three: z
+endef
+objects: $(SRCS:.c=.o)
+found: $(shell find . -name=x) ${A:b=c}
+found: MODE = $(X)
 help:
 ";
         assert_eq!(
             names(PackageManager::Make, "Makefile", makefile),
-            ["build", "dev", "double", "grouped", "help", "inline", "one", "other", "solo", "test", "two"]
+            [
+                "build", "dev", "double", "found", "grouped", "help", "inline", "objects", "one", "other", "solo", "test",
+                "two"
+            ]
         );
     }
 
@@ -671,7 +818,9 @@ secret:
 [no-cd, private]
 [group('x')]
 hidden-too:
-[group('x')]
+[doc('a]b, c'), private]
+hidden-by-last-attribute:
+[doc('private, ]')]
 shown:
 _internal:
 @_also:
@@ -742,7 +891,38 @@ tasks:
         let one = "[package]\nname = 'app'\n[[bin]]\nname = 'app'\n";
         assert_eq!(names(PackageManager::Cargo, "Cargo.toml", one), ["run"]);
         let two = format!("{one}[[bin]]\nname = 'api'\n");
-        assert_eq!(names(PackageManager::Cargo, "Cargo.toml", &two), ["run", "run --bin api", "run --bin app"]);
+        assert_eq!(names(PackageManager::Cargo, "Cargo.toml", &two), ["run --bin api", "run --bin app"]);
+        let default = two.replace("[package]", "[package]\ndefault-run = 'api'");
+        assert_eq!(names(PackageManager::Cargo, "Cargo.toml", &default), ["run", "run --bin api", "run --bin app"]);
+        // `cargo run` fails for a library and may for a workspace.
+        assert!(names(PackageManager::Cargo, "Cargo.toml", "[package]\nname = 'lib'\n").is_empty());
+        assert!(names(PackageManager::Cargo, "Cargo.toml", "[workspace]\nmembers = ['a']\n").is_empty());
+    }
+
+    #[test]
+    fn finds_cargo_binaries_by_file_name_as_cargo_does() {
+        let tmp = TempDir::new().unwrap();
+        let bin = tmp.path().join("src/bin");
+        std::fs::create_dir_all(bin.join("worker")).unwrap();
+        let runs = |manifest: &str| -> Vec<String> {
+            std::fs::write(tmp.path().join("Cargo.toml"), manifest).unwrap();
+            let listed = list_suggestions(tmp.path(), PackageManager::Cargo).unwrap();
+            listed.into_iter().map(|s| s.name).collect()
+        };
+        let package = "[package]\nname = 'app'\nedition = '2021'\n";
+        assert!(runs(package).is_empty(), "a folder without a main.rs is no binary");
+        std::fs::write(tmp.path().join("src/main.rs"), "").unwrap();
+        assert_eq!(runs(package), ["run"]);
+        std::fs::write(bin.join("api.rs"), "").unwrap();
+        std::fs::write(bin.join("worker/main.rs"), "").unwrap();
+        assert_eq!(runs(package), ["run --bin api", "run --bin app", "run --bin worker"]);
+
+        // A listed binary replaces the found one with the same path.
+        let renamed = format!("{package}[[bin]]\nname = 'main'\npath = 'src/main.rs'\n");
+        assert_eq!(runs(&renamed), ["run --bin api", "run --bin main", "run --bin worker"]);
+        // The search is off when asked, and in 2015 once a binary is listed.
+        assert_eq!(runs(&renamed.replace("edition = '2021'", "autobins = false")), ["run"]);
+        assert_eq!(runs(&renamed.replace("edition = '2021'\n", "")), ["run"]);
     }
 
     #[test]

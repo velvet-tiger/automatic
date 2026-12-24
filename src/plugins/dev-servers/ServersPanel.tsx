@@ -67,6 +67,11 @@ interface FormState {
   /** The user picked the runner, or it was saved. Detection must then leave it alone. */
   userChoseRunner: boolean;
   script: string;
+  /**
+   * The script text that came, or may have come, from the project's files.
+   * It must not reach the shell line of a custom command.
+   */
+  suggestedScript: string | null;
   subdirectory: string;
   port: string;
 }
@@ -77,6 +82,7 @@ const EMPTY_FORM: FormState = {
   packageManager: "npm",
   userChoseRunner: false,
   script: "",
+  suggestedScript: null,
   subdirectory: "",
   port: "",
 };
@@ -343,6 +349,8 @@ export default function ServersPanel({ projectKey, projectDirectory, onSendToAge
       packageManager: config.package_manager,
       userChoseRunner: true,
       script: config.script,
+      // A saved server does not record whether its script was typed or picked.
+      suggestedScript: config.package_manager === "command" ? null : config.script,
       subdirectory: config.subdirectory,
       port: config.port ? String(config.port) : "",
     };
@@ -364,6 +372,9 @@ export default function ServersPanel({ projectKey, projectDirectory, onSendToAge
   const handleRunnerChange = (packageManager: PackageManager) => {
     if (!form) return;
     const next: FormState = { ...form, packageManager, userChoseRunner: true };
+    if (packageManager === "command" && form.script.trim() === form.suggestedScript?.trim()) {
+      next.script = "";
+    }
     setForm(next);
     setDetectedScripts([]);
     void refreshSuggestions(next);
@@ -877,6 +888,7 @@ function ServerFormDialog({
               value={form.packageManager}
               options={RUNNER_OPTIONS}
               onChange={onRunnerChange}
+              onRepick={() => onRunnerChange(form.packageManager)}
             />
           </div>
 
@@ -901,7 +913,7 @@ function ServerFormDialog({
                   <button
                     key={s.name}
                     type="button"
-                    onClick={() => update({ script: s.name })}
+                    onClick={() => update({ script: s.name, suggestedScript: s.name })}
                     title={s.command}
                     className={`px-2 py-0.5 rounded text-[11px] border transition-colors ${
                       form.script === s.name

@@ -227,6 +227,25 @@ mod tests {
         }
     }
 
+    /// The rule must hold for the function that `start_dev_server` calls,
+    /// and not only for the helper above.
+    #[test]
+    fn selecting_a_node_nvm_does_not_have_stops_npm_but_not_make() {
+        let home = tempfile::tempdir().expect("temp home");
+        let project = tempfile::tempdir().expect("temp project");
+        std::fs::write(project.path().join(".nvmrc"), "9999\n").unwrap();
+        crate::core::with_test_home(home.path().to_path_buf(), || {
+            let mut settings = crate::core::read_settings().unwrap();
+            settings.nvm_enabled = true;
+            crate::core::write_settings(&settings).unwrap();
+
+            let dir = project.path().to_str().unwrap();
+            let make = ServerConfig { package_manager: PackageManager::Make, ..sample() };
+            assert!(matches!(select_node(dir, &make), Ok(NodeSelection::Unavailable(_))));
+            assert!(select_node(dir, &sample()).is_err());
+        });
+    }
+
     #[test]
     fn a_selected_node_is_kept_for_every_runner() {
         let selected = NodeSelection::Nvm(node_runtime::NvmNode {
