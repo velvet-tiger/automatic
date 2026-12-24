@@ -179,7 +179,16 @@ export function useReviewWithAgent(
     run("starting", async () => {
       const { made, review } = reviewRun(key);
       if (!made || !review) return;
-      await trustWorktree(made.tag.key, made.worktree.folder, review.fingerprint);
+      try {
+        // Read again after a refusal, it may have been trusted elsewhere since.
+        if (!review.trusted) await trustWorktree(made.tag.key, made.worktree.folder, review);
+      } catch (e: unknown) {
+        // Show the folder as it is now. With the old review every retry
+        // would be refused the same way.
+        const now = await stillUsable(made.tag, made.worktree);
+        if (now) set({ review: now.trust, made: { ...made, worktree: now } });
+        throw e;
+      }
       set({ review: null });
       await startIn(made.pull, made.tag, made.worktree);
     });

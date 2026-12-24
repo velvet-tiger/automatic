@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { Loader2, ShieldAlert } from "lucide-react";
 import { trustButtonLabel, type TrustFailure, type UntrustedProject } from "../../../lib/orchestrators";
-import { TrustSettingsList } from "./NewSession";
+import { reviewFingerprint } from "../../../lib/agentSessions";
+import { FolderGitList, TrustSettingsList } from "./TrustReview";
 
 /**
  * Review and trust the folders of an orchestrator's scope projects that are
  * not trusted, all at once. Each project shows its folder and what the
- * folder's own agent settings would do. Every project starts chosen. The
+ * folder's own agent settings and git repository would do. Trust covers
+ * both. Every project starts chosen. The
  * user can leave one out, then trusts the rest with one button.
  *
  * Each project also has an Ignore button. An ignored folder stays untrusted
@@ -15,11 +17,11 @@ import { TrustSettingsList } from "./NewSession";
  * Stop ignoring brings one back. They are never chosen for trust. Ignoring
  * calls `onIgnore`; the caller saves it and reads the projects again.
  *
- * The fingerprints shown when the panel opened are the ones reviewed.
- * `projects` is read again while it is open, so a project whose settings
- * changed since, or one listed later, is marked changed and left out until
+ * What showed when the panel opened is what was reviewed.
+ * `projects` is read again while it is open, so a project whose settings or
+ * git changed since, or one listed later, is marked changed and left out until
  * the user checks it again, which reviews what it shows now. A trust only
- * ever sends a fingerprint the user saw. A project whose settings changed
+ * ever sends fingerprints the user saw. A project that changed
  * on disk after that is refused by the backend and shows why, in
  * `failures`.
  */
@@ -44,18 +46,18 @@ export default function ScopeTrustPanel({
 }) {
   const [skipped, setSkipped] = useState<Set<string>>(new Set());
   const [showIgnored, setShowIgnored] = useState(false);
-  // Project key to the fingerprint the user reviewed.
+  // Project key to the fingerprint of everything the user reviewed.
   const [reviewed, setReviewed] = useState<Map<string, string>>(
-    () => new Map(projects.map((p) => [p.key, p.trust.fingerprint])),
+    () => new Map(projects.map((p) => [p.key, reviewFingerprint(p.trust)])),
   );
   const active = projects.filter((p) => !p.ignored);
   const ignored = projects.filter((p) => p.ignored);
-  const changed = (p: UntrustedProject) => reviewed.get(p.key) !== p.trust.fingerprint;
+  const changed = (p: UntrustedProject) => reviewed.get(p.key) !== reviewFingerprint(p.trust);
   const chosen = active.filter((p) => !skipped.has(p.key) && !changed(p));
   const toggle = (project: UntrustedProject) => {
     if (changed(project)) {
       // Checking a changed project reviews what it shows now.
-      setReviewed((current) => new Map(current).set(project.key, project.trust.fingerprint));
+      setReviewed((current) => new Map(current).set(project.key, reviewFingerprint(project.trust)));
       setSkipped((current) => {
         const next = new Set(current);
         next.delete(project.key);
@@ -81,8 +83,8 @@ export default function ScopeTrustPanel({
         Trust these project folders?
       </div>
       <p className="text-text-muted">
-        Workers apply each folder's own settings as soon as they start. Trust a folder only if you trust everyone who
-        can change it. Ignore leaves a folder untrusted, and the orchestrator stops asking about it.
+        Workers apply each folder's own agent settings as soon as they start. Git actions in Automatic run its git
+        hooks and settings. Trust a folder only if you trust everyone who can change it. Ignore leaves a folder untrusted, and the orchestrator stops asking about it.
       </p>
       {projects.length === 0 ? (
         <p className="text-text-base">Every project folder in scope is trusted.</p>
@@ -121,7 +123,8 @@ export default function ScopeTrustPanel({
                   </p>
                 )}
                 <p className="font-mono text-[11px] text-text-muted break-all">{project.trust.folder}</p>
-                <TrustSettingsList trust={project.trust} />
+                <TrustSettingsList settings={project.trust.settings} />
+                <FolderGitList git={project.trust.git} />
                 {failure && (
                   <p role="alert" className="text-danger break-words">
                     Not trusted: {failure.error}

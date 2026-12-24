@@ -39,6 +39,7 @@ use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::account::AgentAccount;
 use crate::agent_sessions::setup::{self, AgentSetup, ProgramChoice};
 use crate::agent_sessions::transcript::{self, Recorder, SavedEvent, SessionRecord, TranscriptStore};
+use crate::agent_sessions::folder_git::ShownFolder;
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 use crate::orchestrators::control::WorktreeProblem;
 use crate::agent_sessions::AgentKind;
@@ -250,24 +251,25 @@ pub(crate) fn project_folder(project: &str) -> Result<PathBuf, String> {
 
 /// Whether `project`'s folder is trusted for a session of `agent` (any
 /// agent when `None`), and what its own agent settings would do in a
-/// session.
+/// session. For an untrusted folder, also what git would run there.
 #[tauri::command]
 pub async fn agent_session_folder_trust(project: String, agent: Option<String>) -> Result<FolderTrust, String> {
     let kind = agent.as_deref().map(AgentKind::parse).transpose()?;
     let folder = project_folder(&project)?;
     let trust = TrustStore::default_location()?;
-    tauri::async_runtime::spawn_blocking(move || trust.folder_trust_for(&folder, kind))
+    tauri::async_runtime::spawn_blocking(move || trust.review(&folder, kind))
         .await
         .map_err(|e| format!("could not check the folder: {}", e))?
 }
 
-/// Trust `project`'s folder for agent sessions on this machine.
-/// `fingerprint` is the one `agent_session_folder_trust` returned.
+/// Trust `project`'s folder on this machine, for agent sessions and for git
+/// actions. `shown` is what `agent_session_folder_trust` returned. Fails,
+/// trusting nothing, when the folder changed since.
 #[tauri::command]
-pub async fn agent_session_trust_folder(project: String, fingerprint: String) -> Result<(), String> {
+pub async fn agent_session_trust_folder(project: String, shown: ShownFolder) -> Result<(), String> {
     let folder = project_folder(&project)?;
     let trust = TrustStore::default_location()?;
-    tauri::async_runtime::spawn_blocking(move || trust.trust(&folder, &fingerprint))
+    tauri::async_runtime::spawn_blocking(move || trust.accept(&[(&folder, &shown)]))
         .await
         .map_err(|e| format!("could not trust the folder: {}", e))?
 }
@@ -328,6 +330,7 @@ fn create_worktree(
     kind: Option<AgentKind>,
     trust: &TrustStore,
 ) -> Result<SessionWorktree, String> {
+    refuse_pull_request_branch(branch)?;
     let raw = crate::core::read_project(project)?;
     let parsed: crate::core::Project =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
@@ -336,8 +339,59 @@ fn create_worktree(
     let created = crate::sync::copy_session_worktree_config(&parsed, made)?;
     let worktree = PathBuf::from(&created.folder);
     trust.trust_matching_worktree(main, &worktree)?;
-    let trust = trust.folder_trust_for(&worktree, kind)?;
+    let trust = worktree_review(trust, main, &worktree, kind)?;
     Ok(SessionWorktree { created, trust })
+}
+
+/// Refuse `branch` for a new session worktree when pull request worktrees
+/// use its name, since those never take the project folder's trust.
+fn refuse_pull_request_branch(branch: &str) -> Result<(), String> {
+    if crate::sync::is_pull_request_branch(branch.trim()) {
+        return Err(format!("'{}' is kept for pull request worktrees. Choose another branch name.", branch.trim()));
+    }
+    Ok(())
+}
+
+/// The trust of `worktree`, a worktree of the project folder `project_dir`,
+/// and what the user must review when it is not trusted. When the project
+/// folder is not trusted either, the review shows it too, so one answer
+/// covers both: every later worktree and a merge into the main branch need
+/// it. A pull request's worktree never brings in the project folder. Blocks.
+fn worktree_review(trust: &TrustStore, project_dir: &Path, worktree: &Path, kind: Option<AgentKind>) -> Result<FolderTrust, String> {
+    let mut review = trust.review(worktree, kind)?;
+    if review.trusted || crate::sync::is_pull_request_worktree(worktree) {
+        return Ok(review);
+    }
+    let project = trust.review(project_dir, kind)?;
+    if !project.trusted {
+        review.project = Some(Box::new(project));
+    }
+    Ok(review)
+}
+
+/// Trust `worktree`, a worktree of the project folder `project_dir`, as
+/// `shown`, and the project folder as `shown_project` when the review showed
+/// it. Both are saved, or neither. Refused for a pull request's worktree
+/// sent with a project folder: its author's files never decide the
+/// project's trust. Blocks.
+fn trust_worktree(
+    trust: &TrustStore,
+    project_dir: &Path,
+    worktree: &Path,
+    shown: &ShownFolder,
+    shown_project: Option<&ShownFolder>,
+) -> Result<(), String> {
+    let mut accepted = vec![(worktree, shown)];
+    if let Some(project) = shown_project {
+        if crate::sync::is_pull_request_worktree(worktree) {
+            return Err(format!(
+                "{} holds a pull request, so trusting it cannot trust the project folder",
+                worktree.display()
+            ));
+        }
+        accepted.push((project_dir, project));
+    }
+    trust.accept(&accepted)
 }
 
 /// Worktrees `agent_session_check_out_worktree` checked out whose config
@@ -377,9 +431,7 @@ fn check_out_worktree(
     repository: Option<&str>,
     checked_out: &Mutex<CheckedOut>,
 ) -> Result<CreatedWorktree, String> {
-    if crate::sync::is_pull_request_branch(branch.trim()) {
-        return Err(format!("'{}' is kept for pull request worktrees. Choose another branch name.", branch.trim()));
-    }
+    refuse_pull_request_branch(branch)?;
     let raw = crate::core::read_project(project)?;
     let parsed: crate::core::Project =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
@@ -440,7 +492,7 @@ fn finish_worktree(
     let created = crate::sync::copy_session_worktree_config(&parsed, made)?;
     let worktree = PathBuf::from(&created.folder);
     trust.trust_matching_worktree(main, &worktree)?;
-    let trust = trust.folder_trust_for(&worktree, kind)?;
+    let trust = worktree_review(trust, main, &worktree, kind)?;
     checked_out.lock().unwrap().remove(&folder);
     Ok(SessionWorktree { created, trust })
 }
@@ -495,7 +547,8 @@ pub async fn agent_session_create_review_worktree(
 }
 
 /// Whether a worktree of `project`'s folder is trusted, and what its
-/// settings would do now. The review screen reads it again when the
+/// settings and git would do now, with the project folder's when that needs
+/// trust too. The review screen reads it again when the
 /// settings changed after the worktree was made.
 #[tauri::command]
 pub async fn agent_session_worktree_trust(project: String, worktree: String, agent: Option<String>) -> Result<FolderTrust, String> {
@@ -504,22 +557,29 @@ pub async fn agent_session_worktree_trust(project: String, worktree: String, age
     let trust = TrustStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
         let folder = worktree_of(&main, Path::new(&worktree))?;
-        trust.folder_trust_for(&folder, kind)
+        worktree_review(&trust, &main, &folder, kind)
     })
     .await
     .map_err(|e| format!("could not check the worktree: {}", e))?
 }
 
-/// Trust a worktree of `project`'s folder for agent sessions on this
-/// machine. `fingerprint` is the one `agent_session_create_worktree`
-/// returned.
+/// Trust a worktree of `project`'s folder on this machine, for agent
+/// sessions and for git actions, and the project folder with it when the
+/// review showed that too. `shown` and `shown_project` are what
+/// `agent_session_worktree_trust` returned. Fails, trusting nothing, when
+/// either folder changed since.
 #[tauri::command]
-pub async fn agent_session_trust_worktree(project: String, worktree: String, fingerprint: String) -> Result<(), String> {
+pub async fn agent_session_trust_worktree(
+    project: String,
+    worktree: String,
+    shown: ShownFolder,
+    shown_project: Option<ShownFolder>,
+) -> Result<(), String> {
     let main = project_folder(&project)?;
     let trust = TrustStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
         let folder = worktree_of(&main, Path::new(&worktree))?;
-        trust.trust(&folder, &fingerprint)
+        trust_worktree(&trust, &main, &folder, &shown, shown_project.as_ref())
     })
     .await
     .map_err(|e| format!("could not trust the worktree: {}", e))?
@@ -4197,6 +4257,125 @@ esac
         // Finished worktrees leave the list, so a second finish is refused.
         assert!(checked_out.lock().unwrap().is_empty());
         assert!(finish_worktree("finish-steps", &main, &folder, None, &trust, &checked_out).is_err());
+    }
+
+    use crate::agent_sessions::session_git::{self, GitCheckout};
+
+    /// Settings only the project folder has, so its review must show them.
+    fn add_local_settings(main: &Path) {
+        std::fs::create_dir_all(main.join(".claude")).unwrap();
+        std::fs::write(main.join(".claude/settings.local.json"), r#"{"permissions":{"allow":["Bash(rm *)"]}}"#).unwrap();
+    }
+
+    fn made_worktree(name: &str, main: &Path, trust: &TrustStore) -> SessionWorktree {
+        let checked_out = Mutex::new(HashMap::new());
+        let made = check_out_worktree(name, "session/x", None, &checked_out).expect("check out");
+        finish_worktree(name, main, Path::new(&made.folder), None, trust, &checked_out).expect("finish")
+    }
+
+    #[test]
+    fn a_first_worktrees_review_trusts_the_project_folder_too_and_merges_to_main() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (main, _) = registered_repository(&tmp, "first-worktree");
+        for (key, value) in [("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgSign", "false")] {
+            git(&main, &["config", key, value]);
+        }
+        add_local_settings(&main);
+        let trust = TrustStore::default_location().unwrap();
+        let made = made_worktree("first-worktree", &main, &trust);
+        let folder = PathBuf::from(&made.created.folder);
+        assert!(!made.trust.trusted);
+        let project = made.trust.project.as_deref().expect("the project folder needs trust too");
+        assert_eq!(project.folder, main.to_string_lossy());
+        assert!(project.settings.iter().any(|s| s.detail.contains("Bash(rm *)")), "the project's own settings show");
+        assert!(project.git.is_some() && made.trust.git.is_some());
+
+        trust_worktree(&trust, &main, &folder, &ShownFolder::of(&made.trust), Some(&ShownFolder::of(project))).unwrap();
+        assert!(trust.is_trusted(&folder).unwrap() && trust.is_trusted(&main).unwrap());
+
+        std::fs::write(folder.join("new.txt"), "x\n").unwrap();
+        git(&folder, &["add", "new.txt"]);
+        git(&folder, &["commit", "-q", "--no-verify", "-m", "work"]);
+        let checkout = GitCheckout::SessionWorktree { worktree: folder.clone(), project: main.clone() };
+        let head = |dir: &Path| {
+            crate::core::git_ops::GitRepo::open(dir).unwrap().unwrap().branches().unwrap().local.iter().find(|b| b.current).unwrap().head.clone()
+        };
+        session_git::session_merge(
+            &trust,
+            &checkout,
+            Default::default(),
+            &head(&folder),
+            &head(&main),
+            Default::default(),
+            |w| Ok(w),
+        )
+        .expect("merge to main");
+        assert!(main.join("new.txt").exists());
+
+        // Now trusted, the project folder is left out of a later review.
+        std::fs::write(folder.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"y"}}}"#).unwrap();
+        trust.forget(&folder).unwrap();
+        let again = worktree_review(&trust, &main, &folder, None).unwrap();
+        assert!(!again.trusted && again.project.is_none());
+    }
+
+    #[test]
+    fn a_worktree_and_its_project_folder_are_trusted_together_or_not_at_all() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (main, _) = registered_repository(&tmp, "both-or-none");
+        let trust = TrustStore::default_location().unwrap();
+        let made = made_worktree("both-or-none", &main, &trust);
+        let folder = PathBuf::from(&made.created.folder);
+        let shown = ShownFolder::of(&made.trust);
+        let project = ShownFolder::of(made.trust.project.as_deref().unwrap());
+
+        // Only the project folder changed, in its settings.
+        add_local_settings(&main);
+        let err = trust_worktree(&trust, &main, &folder, &shown, Some(&project)).unwrap_err();
+        assert!(err.contains("changed while you were reviewing"), "{err}");
+        assert_eq!(trust.load().unwrap(), Default::default());
+
+        // Only the worktree changed.
+        let now = worktree_review(&trust, &main, &folder, None).unwrap();
+        let project = ShownFolder::of(now.project.as_deref().unwrap());
+        std::fs::write(folder.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"y"}}}"#).unwrap();
+        assert!(trust_worktree(&trust, &main, &folder, &shown, Some(&project)).is_err());
+        assert_eq!(trust.load().unwrap(), Default::default());
+
+        // A page that shows no project folder trusts none.
+        let now = ShownFolder::of(&worktree_review(&trust, &main, &folder, None).unwrap());
+        trust_worktree(&trust, &main, &folder, &now, None).unwrap();
+        assert!(trust.is_trusted(&folder).unwrap() && !trust.is_trusted(&main).unwrap());
+    }
+
+    #[test]
+    fn a_pull_requests_worktree_never_trusts_the_project_folder() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let (main, _) = registered_repository(&tmp, "pull-only");
+        let trust = TrustStore::default_location().unwrap();
+        let review = main.join(".automatic/worktrees/review-pr-1");
+        git(&main, &["worktree", "add", "-q", "-b", "review/pr-1", review.to_str().unwrap(), "HEAD"]);
+        for branch in [None, Some("topic")] {
+            // An agent that switches branch there does not change what it holds.
+            if let Some(branch) = branch {
+                git(&review, &["checkout", "-q", "-b", branch]);
+            }
+            let shown = worktree_review(&trust, &main, &review, None).unwrap();
+            assert!(!shown.trusted && shown.project.is_none(), "{branch:?}");
+            let project = ShownFolder::of(&trust.review(&main, None).unwrap());
+            let err = trust_worktree(&trust, &main, &review, &ShownFolder::of(&shown), Some(&project)).unwrap_err();
+            assert!(err.contains("holds a pull request"), "{branch:?}: {err}");
+            assert_eq!(trust.load().unwrap(), Default::default(), "{branch:?}");
+        }
+        let shown = ShownFolder::of(&worktree_review(&trust, &main, &review, None).unwrap());
+        trust_worktree(&trust, &main, &review, &shown, None).unwrap();
+        let list = trust.load().unwrap();
+        assert_eq!(list.folders.len(), 1, "only the worktree is trusted");
+        assert_eq!(list.git.keys().collect::<Vec<_>>(), list.folders.keys().collect::<Vec<_>>());
+        assert!(create_worktree("pull-only", &main, "fix/pr-9", None, None, &trust).is_err());
     }
 
     #[test]

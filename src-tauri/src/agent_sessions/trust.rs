@@ -8,18 +8,23 @@
 //! the user to trust a folder before its first session there, and shows
 //! what the folder's settings would do.
 //!
-//! Trust is asked once per folder and kept per machine, as Claude Code does.
+//! The same review shows what the folder's git repository would run
+//! ([`super::folder_git`]), and accepting it records both, so the user is
+//! asked once per folder. Trust is kept per machine, as Claude Code does. A
+//! later change to the repository's git settings or hooks needs a new review
+//! before git actions run there again.
 //!
 //! [`scan_repo_settings`] reads files. The `*_settings` parsers are pure.
 //! [`TrustStore`] reads and writes the trusted-folder list.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::folder_git::{read_folder_git, FolderGit, ShownFolder};
 use super::launch::REMOVED_ENV;
 use super::AgentKind;
 
@@ -126,6 +131,12 @@ pub struct FolderTrust {
     pub settings: Vec<RepoSetting>,
     /// Sent back to trust the folder. See [`settings_fingerprint`].
     pub fingerprint: String,
+    /// What git would run in the folder. `None` when it was not read:
+    /// only a review of an untrusted folder reads it.
+    pub git: Option<FolderGit>,
+    /// For a session worktree under review, its project folder when that is
+    /// not trusted either. Accepting the review trusts both.
+    pub project: Option<Box<FolderTrust>>,
 }
 
 // ── Scanning ────────────────────────────────────────────────────────────────
@@ -728,11 +739,18 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
 pub struct TrustedFolders {
     /// Folder (canonical path) to when it was trusted, RFC 3339.
     pub folders: BTreeMap<String, String>,
-    /// Folder (canonical path) to its git trust, for git actions in the Git
-    /// area. Kept apart from `folders`, so adding it changed no agent
-    /// session trust. A folder's git actions need both entries.
+    /// Folder (canonical path) to its git trust, for git actions. A review
+    /// writes it with the entry in `folders`; git actions need both. It holds
+    /// a fingerprint, so a later change to the repository needs a new review
+    /// while sessions keep starting. A folder trusted before reviews covered
+    /// git has none until [`TrustStore::adopt_git_trust`] records it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub git: BTreeMap<String, GitTrustRecord>,
+    /// Folders (canonical paths) trusted by a review that had no git to
+    /// show: no repository, or one that could not be checked. Their git
+    /// trust is never adopted, because the user was told of none.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub git_not_shown: BTreeSet<String>,
     /// Folder (canonical path) to the settings scan the user was shown when
     /// they trusted it ([`SETTINGS_SCAN`]). A folder trusted before the
     /// field existed has no entry, which is scan 1: it showed no Cursor
@@ -811,8 +829,51 @@ impl TrustedFolders {
         let mut next = self.clone();
         next.folders.remove(&key);
         next.git.remove(&key);
+        next.git_not_shown.remove(&key);
         next.scans.remove(&key);
         next
+    }
+
+    /// A copy with `folder`'s git trusted at `when` with `fingerprint`, of
+    /// the current form.
+    fn with_git(&self, folder: &Path, when: &str, fingerprint: &str) -> Self {
+        let key = folder.to_string_lossy().into_owned();
+        let mut next = self.clone();
+        next.git_not_shown.remove(&key);
+        next.git.insert(
+            key,
+            GitTrustRecord { fingerprint: fingerprint.to_string(), trusted_at: when.to_string(), form: FINGERPRINT_FORM },
+        );
+        next
+    }
+
+    /// A copy with `folder` accepted in a review at `when`. `git` is the git
+    /// fingerprint the review showed, or `None` when it had no git to
+    /// trust. Entries that already say so keep their time.
+    fn with_accepted(&self, folder: &Path, when: &str, git: Option<&str>) -> Self {
+        // Trusted with an older scan: the user has now seen everything, so
+        // the record moves to the current scan.
+        let next = if self.contains(folder) && self.scan(folder) >= SETTINGS_SCAN {
+            self.clone()
+        } else {
+            self.with(folder, when)
+        };
+        match git {
+            Some(fingerprint) if next.git_trusted(folder, fingerprint) => next,
+            Some(fingerprint) => next.with_git(folder, when, fingerprint),
+            None if next.git_recorded(folder) => next,
+            None => {
+                let mut next = next;
+                next.git_not_shown.insert(folder.to_string_lossy().into_owned());
+                next
+            }
+        }
+    }
+
+    /// Whether `folder`'s git trust may be recorded without asking: it was
+    /// trusted before reviews covered git, and has no git record of any kind.
+    pub fn git_adoptable(&self, folder: &Path) -> bool {
+        self.contains(folder) && !self.git_recorded(folder) && !self.git_not_shown.contains(&folder.to_string_lossy().into_owned())
     }
 
     /// Whether `folder` is trusted, and trusted for git actions with
@@ -884,9 +945,57 @@ impl TrustStore {
         crate::core::replace_via_temp(&self.path, &text)
     }
 
-    /// Trust `folder`, if its settings still match `fingerprint`, the
-    /// [`FolderTrust::fingerprint`] the user was shown. Safe to repeat:
-    /// trusting it again keeps one entry.
+    /// Trust every folder in `accepted` for agent sessions and, where the
+    /// review showed a repository, for git actions. Each must still be what
+    /// the user was shown ([`ShownFolder::check`]). All of them are saved in
+    /// one write, or none when any changed. Safe to repeat. Runs git, before
+    /// the list's lock is taken.
+    pub fn accept(&self, accepted: &[(&Path, &ShownFolder)]) -> Result<(), String> {
+        let mut checked = Vec::with_capacity(accepted.len());
+        for (folder, shown) in accepted {
+            let folder = canonical(folder)?;
+            let git = shown.check(&settings_fingerprint(&folder), &read_folder_git(&folder))?;
+            checked.push((folder, git));
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        let _changing = lock_changes();
+        let current = self.load()?;
+        let next = checked
+            .iter()
+            .fold(current.clone(), |list, (folder, git)| list.with_accepted(folder, &now, git.as_deref()));
+        if next == current {
+            return Ok(());
+        }
+        self.save(&next)
+    }
+
+    /// Whether [`Self::adopt_git_trust`] may record `folder`'s git trust.
+    pub fn git_adoptable(&self, folder: &Path) -> Result<bool, String> {
+        Ok(self.load()?.git_adoptable(&canonical(folder)?))
+    }
+
+    /// Record `scan`, `folder`'s as it is now, as its git trust without
+    /// asking, when the user trusted the folder before reviews covered git
+    /// ([`TrustedFolders::git_adoptable`]). The caller checked that `folder`
+    /// is its repository's main checkout. Returns whether it was recorded.
+    pub fn adopt_git_trust(&self, folder: &Path, scan: &GitTrustScan) -> Result<bool, String> {
+        if scan.untrustable.is_some() {
+            return Ok(false);
+        }
+        let folder = canonical(folder)?;
+        let _changing = lock_changes();
+        let current = self.load()?;
+        if !current.git_adoptable(&folder) {
+            return Ok(false);
+        }
+        self.save(&current.with_git(&folder, &chrono::Utc::now().to_rfc3339(), &scan.fingerprint))?;
+        Ok(true)
+    }
+
+    /// Trust `folder` for agent sessions only, if its settings still match
+    /// `fingerprint`, as every review did before it covered git. For tests
+    /// that need such a record.
+    #[cfg(test)]
     pub fn trust(&self, folder: &Path, fingerprint: &str) -> Result<(), String> {
         let folder = canonical(folder)?;
         if settings_fingerprint(&folder) != fingerprint {
@@ -959,7 +1068,7 @@ impl TrustStore {
     /// even when the agent settings match. An entry already kept for this
     /// path is removed too. Trust is keyed by path, and a review worktree
     /// made again at the same path may hold new commits from the author.
-    /// The user's accept then trusts it with [`Self::trust`].
+    /// The user's accept then trusts it with [`Self::accept`].
     pub fn pull_request_worktree_trust(&self, worktree: &Path) -> Result<FolderTrust, String> {
         let folder = canonical(worktree)?;
         {
@@ -973,6 +1082,8 @@ impl TrustStore {
             trusted: false,
             settings: scan_repo_settings(&folder),
             fingerprint: settings_fingerprint(&folder),
+            git: Some(read_folder_git(&folder)),
+            project: None,
             folder: folder.to_string_lossy().into_owned(),
         })
     }
@@ -992,22 +1103,14 @@ impl TrustStore {
             return Ok(());
         }
         let now = chrono::Utc::now().to_rfc3339();
-        let mut next = if current.contains(&folder) {
+        let next = if current.contains(&folder) {
             current.clone()
         } else if settings_fingerprint_shown == Some(settings_now.as_str()) {
             current.with(&folder, &now)
         } else {
             return Err("The folder's agent settings changed while you were reviewing them. Review them again.".into());
         };
-        next.git.insert(
-            folder.to_string_lossy().into_owned(),
-            GitTrustRecord {
-                fingerprint: git_fingerprint.to_string(),
-                trusted_at: now,
-                form: FINGERPRINT_FORM,
-            },
-        );
-        self.save(&next)
+        self.save(&next.with_git(&folder, &now, git_fingerprint))
     }
 
     /// Record `after` as `folder`'s git fingerprint, but only while the
@@ -1027,16 +1130,7 @@ impl TrustStore {
         if before == after {
             return Ok(true);
         }
-        let mut next = current.clone();
-        next.git.insert(
-            folder.to_string_lossy().into_owned(),
-            GitTrustRecord {
-                fingerprint: after.to_string(),
-                trusted_at: chrono::Utc::now().to_rfc3339(),
-                form: FINGERPRINT_FORM,
-            },
-        );
-        self.save(&next)?;
+        self.save(&current.with_git(&folder, &chrono::Utc::now().to_rfc3339(), after))?;
         Ok(true)
     }
 
@@ -1133,8 +1227,20 @@ impl TrustStore {
             trusted,
             settings: scan_repo_settings(&folder),
             fingerprint: settings_fingerprint(&folder),
+            git: None,
+            project: None,
             folder: folder.to_string_lossy().into_owned(),
         })
+    }
+
+    /// [`Self::folder_trust_for`], with what git would run when the folder
+    /// is not trusted, for the user to review. Runs git only then.
+    pub fn review(&self, folder: &Path, kind: Option<AgentKind>) -> Result<FolderTrust, String> {
+        let trust = self.folder_trust_for(folder, kind)?;
+        if trust.trusted {
+            return Ok(trust);
+        }
+        Ok(FolderTrust { git: Some(read_folder_git(&canonical(folder)?)), ..trust })
     }
 }
 

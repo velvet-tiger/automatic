@@ -467,3 +467,23 @@ fn a_fast_forward_that_fails_part_way_says_what_it_left_and_how_to_clear_it() {
     assert_eq!(f.main_state(), (before, String::new(), false));
     assert!(matches!(f.merge("one", &queued), QueueStep::Settled(SessionEvent::GitActed { .. })));
 }
+
+#[test]
+fn a_folder_trusted_before_reviews_covered_git_merges_from_the_queue_and_previews() {
+    if !crate::core::git_guard::git_available() {
+        return;
+    }
+    let f = Fixture::new();
+    let trust_for_sessions_only = || {
+        f.store.forget(&f.project).unwrap();
+        f.store.trust(&f.project, &settings_fingerprint(&f.project)).unwrap();
+    };
+    let queued = f.session("one", "b.txt", "b\n");
+    trust_for_sessions_only();
+    let (_, preview) =
+        crate::agent_sessions::session_git::session_merge_preview(&f.store, &f.checkout("one"), MergeHints::default()).unwrap();
+    assert_eq!(preview.block, None);
+    trust_for_sessions_only();
+    assert!(matches!(f.merge("one", &queued), QueueStep::Settled(SessionEvent::GitActed { .. })));
+    assert!(f.project.join("b.txt").exists());
+}

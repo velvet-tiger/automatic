@@ -39,7 +39,9 @@
 //!   the Changes view. It and [`next_step`] read git through
 //!   [`guarded_git`].
 //! - [`trust`] keeps the folders the user trusts. A session starts only in
-//!   a trusted folder, because the CLIs apply a folder's own settings.
+//!   a trusted folder, because the CLIs apply a folder's own settings. The
+//!   same trust covers the folder's git repository.
+//! - [`folder_git`] reads what that repository would run, for the review.
 //!
 //! Shown only when the user turns on the beta `agent_sessions_enabled` setting. See
 //! automatic-meta/general/plans/harness/exploration.md for the findings.
@@ -60,6 +62,7 @@ pub mod changes;
 pub mod events;
 pub mod extra_mcp;
 pub mod file_refs;
+pub mod folder_git;
 pub(crate) mod guarded_git;
 pub mod handover;
 pub mod hold;

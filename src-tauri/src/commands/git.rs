@@ -227,15 +227,17 @@ pub struct GitTrustState {
     /// trust again.
     /// When set, `changed` is false: the repository may not have changed.
     pub check_changed: bool,
-    /// The folder's agent trust. Trusting for git actions trusts the folder
-    /// for agent sessions too when it is not already.
+    /// The folder's agent trust. One review covers both: trusting for git
+    /// actions trusts the folder for agent sessions too when it is not
+    /// already, as trusting it for sessions covers git.
     pub folder: FolderTrust,
     /// What git actions would run.
     pub git: GitTrustScan,
 }
 
 /// Whether git actions may run in `project`'s folder, or with `session` in
-/// the session's checkout, and what they would run there.
+/// the session's checkout, and what they would run there. A main checkout
+/// trusted before reviews covered git has its git trust recorded here.
 #[tauri::command]
 pub async fn git_trust(project: String, session: Option<String>) -> Result<Option<GitTrustState>, String> {
     let store = TrustStore::default_location()?;

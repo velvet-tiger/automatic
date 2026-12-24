@@ -8,8 +8,9 @@ import { fixMode, useReviewWithAgent } from "./useReviewWithAgent";
 import { fixKey, resetReviewStoreForTests, reviewKey } from "./reviewStore";
 import { detail, TAG } from "./fixtures";
 import { agentSetup } from "../../test/agentSetup";
+import { scannedGit, untrustedFolder } from "../../test/folderTrust";
 
-const untrusted = { folder: "/w/review-pr-1", trusted: false, settings: [], fingerprint: "fp" };
+const untrusted = untrustedFolder("/w/review-pr-1", "fp");
 
 /** A pull request 1 whose head moved on. */
 const moved = { ...detail(1, "First change"), headRefOid: "b".repeat(40) };
@@ -129,6 +130,32 @@ describe("useReviewWithAgent", () => {
     expect(prompt.text).toContain("Title: First change");
     // The review's mode is not saved as the project's last pick.
     expect(savedMode(TAG.key)).toBe("auto");
+  });
+
+  it("shows the worktree as it is now after a refused trust, so the next try can work", async () => {
+    const changed = untrustedFolder(untrusted.folder, "fp", { git: scannedGit("git-2") });
+    mockInvoke({
+      agent_session_create_review_worktree: { folder: untrusted.folder, branch: "review/pr-1", warnings: [], trust: untrusted },
+      agent_session_worktree_trust: changed,
+      agent_session_trust_worktree: () => Promise.reject("The repository's git settings or hooks changed."),
+    });
+    render(
+      <AgentSessionsProvider active={false}>
+        <Harness />
+      </AgentSessionsProvider>,
+    );
+    fireEvent.click(screen.getByText("review first"));
+    await screen.findByText("needs trust");
+    fireEvent.click(screen.getByText("trust"));
+    await screen.findByText(/git settings or hooks changed/);
+    fireEvent.click(screen.getByText("trust"));
+    const shown = () =>
+      invokeMock.mock.calls.filter(([cmd]) => cmd === "agent_session_trust_worktree").map(([, args]) => (args as Record<string, unknown>).shown);
+    await waitFor(() => expect(shown()).toHaveLength(2));
+    expect(shown()).toEqual([
+      { fingerprint: "fp", git: { state: "noRepository" } },
+      { fingerprint: "fp", git: { state: "scanned", fingerprint: "git-2" } },
+    ]);
   });
 
   /** Route a trusted review worktree and a session start, with `agents`. */

@@ -1542,6 +1542,33 @@ fn holds_pull_request(own: &str, checked_out: Option<&str>) -> bool {
     is_pull_request_branch(own) || checked_out.is_some_and(is_pull_request_branch)
 }
 
+/// Whether the worktree `folder` holds a pull request, so it must never use
+/// or give the project folder's trust: it is on a pull request's branch, or
+/// has the folder name of one, which stays when an agent switches branch in
+/// it. A worktree whose branch git cannot read counts as one, so a problem
+/// with git never widens trust.
+pub fn is_pull_request_worktree(folder: &Path) -> bool {
+    let named = folder.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+        [PullRequestPurpose::Review, PullRequestPurpose::Fix].iter().any(|purpose| {
+            let number = name.strip_prefix(purpose.word()).and_then(|rest| rest.strip_prefix("-pr-"));
+            number.is_some_and(|n| is_pull_request_branch(&format!("{}/pr-{}", purpose.word(), n)))
+        })
+    });
+    if named {
+        return true;
+    }
+    let head = git_guard::git_install()
+        .ok_or_else(|| "git is not installed".to_string())
+        .and_then(|install| read_checkout_head(install, folder));
+    match head {
+        Ok(head) => head.branch.as_deref().is_some_and(is_pull_request_branch),
+        Err(e) => {
+            eprintln!("[automatic] treating {} as a pull request's worktree, because its branch cannot be read: {}", folder.display(), e);
+            true
+        }
+    }
+}
+
 /// The git command that checks out the session's own `branch` for a
 /// restore: with hooks off when it [`holds_pull_request`], as when its
 /// worktree was first made. Another branch never runs hooks: see

