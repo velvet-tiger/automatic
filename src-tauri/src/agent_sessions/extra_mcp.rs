@@ -29,9 +29,11 @@
 //!   `session/load` over the protocol, so nothing reaches argv or Cursor's
 //!   environment. A stdio server gets `env: [{name, value}]`, which
 //!   reached the server but not the agent's shell (checked with
-//!   2026.10.22). An inherited variable is left out, on the assumption
-//!   that Cursor starts stdio servers with its own environment, as Claude
-//!   does (not checked). A remote server gets `type` `http` or `sse` and
+//!   2026.10.22). An inherited variable is left out. Cursor does not pass
+//!   its own environment on: a stdio server gets only `HOME`, `LOGNAME`,
+//!   `PATH`, `SHELL`, `TERM`, `USER` and the variables listed. No launch
+//!   adds a library server to Cursor today (orchestrators do not run on
+//!   it), so nothing depends on this yet. A remote server gets `type` `http` or `sse` and
 //!   `headers: [{name, value}]` (advertised by 2026.10.22, not checked).
 //!   ACP has no per-server approval, so the protocol itself answers the
 //!   permission requests of an auto-approved server's tools.

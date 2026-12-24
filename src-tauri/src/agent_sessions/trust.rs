@@ -188,8 +188,11 @@ fn scan_one_folder(dir: &Path, depth: usize, found: &mut Vec<RepoSetting>) {
         found.extend(cursor_cli_config(&name, &json));
     }
     let name = label(depth, CURSOR_MCP_FILE);
-    if let Some(json) = read_json(&dir.join(CURSOR_MCP_FILE), &name, found) {
-        found.extend(cursor_mcp_servers(&name, &json));
+    if let Some(text) = read_text(&dir.join(CURSOR_MCP_FILE), &name, found) {
+        match super::cursor_mcp::parse_settings(&text) {
+            Ok(json) => found.extend(cursor_mcp_servers(&name, &json)),
+            Err(_) => found.push(unreadable(&name)),
+        }
     }
     let name = label(depth, CURSOR_HOOKS_FILE);
     if let Some(json) = read_json(&dir.join(CURSOR_HOOKS_FILE), &name, found) {

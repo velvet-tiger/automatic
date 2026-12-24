@@ -2594,6 +2594,7 @@ pub fn recent_blocks(events: &[SessionEvent], limit: usize) -> Vec<String> {
                 message.as_deref().map(|m| format!(" ({})", clip(m, 200))).unwrap_or_default()
             )),
             SessionEvent::Error { message } => Some(format!("Error: {}", clip(message, 500))),
+            SessionEvent::LaunchNotice { message } => Some(format!("({})", clip(message, 500))),
             SessionEvent::Exited { .. } => Some("The session ended.".to_string()),
             _ => None,
         };

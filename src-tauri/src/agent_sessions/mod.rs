@@ -55,6 +55,7 @@ pub mod defaults;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
+pub mod cursor_mcp;
 pub mod changes;
 pub mod events;
 pub mod extra_mcp;

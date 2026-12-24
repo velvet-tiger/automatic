@@ -108,9 +108,52 @@ pub fn get_recently_added_items(asset_type: String) -> Vec<String> {
 // ── App Updates ───────────────────────────────────────────────────────────────
 
 /// Restart the application to apply a freshly-installed update.
+///
+/// `restart` on the main thread, where this runs, would skip the exit event
+/// that ends the agent CLIs.
 #[tauri::command]
 pub fn restart_app(app: tauri::AppHandle) {
-    app.restart();
+    app.request_restart();
+}
+
+// ── Install links ─────────────────────────────────────────────────────────────
+
+/// The latest `automatic://install` link the page has not collected yet. A
+/// link can arrive before the page listens for events.
+#[derive(Default)]
+pub struct PendingInstallLink(std::sync::Mutex<Option<core::remote_sources::InstallUriParams>>);
+
+impl PendingInstallLink {
+    /// Keep `link` for the page, in place of an older one.
+    pub fn keep(&self, link: core::remote_sources::InstallUriParams) {
+        *self.0.lock().unwrap() = Some(link);
+    }
+
+    fn take(&self) -> Option<core::remote_sources::InstallUriParams> {
+        self.0.lock().unwrap().take()
+    }
+}
+
+/// Hand the waiting install link to the page, once. The page asks when it
+/// has loaded and at each `deep-link://install` event.
+#[tauri::command]
+pub fn take_install_link(pending: tauri::State<'_, PendingInstallLink>) -> Option<core::remote_sources::InstallUriParams> {
+    pending.take()
+}
+
+#[cfg(test)]
+mod install_link_tests {
+    use super::*;
+
+    #[test]
+    fn a_link_waits_for_the_page_and_is_handed_over_once() {
+        let pending = PendingInstallLink::default();
+        for repo in ["acme/old", "acme/new"] {
+            pending.keep(core::remote_sources::parse_install_uri(&format!("automatic://install?repo={}", repo)).unwrap());
+        }
+        assert_eq!(pending.take().unwrap().repo, "acme/new");
+        assert!(pending.take().is_none());
+    }
 }
 
 // ── Open-Source Licences ──────────────────────────────────────────────────────

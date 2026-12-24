@@ -405,6 +405,7 @@ dependencies = [
  "rcgen",
  "regex",
  "reqwest",
+ "rfd",
  "rmcp",
  "rusqlite",
  "rustls",

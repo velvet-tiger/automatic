@@ -940,6 +940,17 @@ pub fn reinstall_defaults() -> Result<(), String> {
     Ok(())
 }
 
+/// Delete the file or folder at `path`. One that is already gone is fine:
+/// `mcp-serve` and other threads write and remove files of their own.
+fn remove_entry(path: &Path) -> Result<(), String> {
+    let removed = fs::symlink_metadata(path)
+        .and_then(|meta| if meta.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) });
+    match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Could not erase {}: {}", path.display(), e)),
+        _ => Ok(()),
+    }
+}
+
 /// Erase Automatic's data. Returns what stayed in Claude Code's settings.
 ///
 /// The gateway comes first, because its record is in the folder being erased.
@@ -954,7 +965,14 @@ pub fn erase_app_data() -> Result<ClearedCustomGateway, String> {
 
     let automatic_dir = get_automatic_dir()?;
     if automatic_dir.exists() {
-        fs::remove_dir_all(&automatic_dir).map_err(|e| e.to_string())?;
+        for entry in fs::read_dir(&automatic_dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            // This app still runs, and holds its lock in there.
+            if entry.file_name() == crate::single_copy::FOLDER {
+                continue;
+            }
+            remove_entry(&entry.path())?;
+        }
     }
 
     // Recreate a clean baseline immediately so the app still has bundled
@@ -998,6 +1016,19 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use tempfile::TempDir;
+
+    #[test]
+    fn erasing_an_entry_that_is_gone_is_fine_and_other_errors_are_not() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join("folder/inner")).unwrap();
+        fs::write(dir.path().join("file"), "").unwrap();
+        for name in ["folder", "file", "gone"] {
+            remove_entry(&dir.path().join(name)).unwrap();
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        // A path no file can have is an error of another kind.
+        assert!(remove_entry(&dir.path().join("a\0b")).unwrap_err().contains("Could not erase"));
+    }
 
     // ── Healing and atomic writes ─────────────────────────────────────────────
 

@@ -77,6 +77,11 @@ describe("NoticeLine", () => {
     expect(screen.getByRole("note")).toHaveTextContent("ErrorAPI Error: overloaded");
   });
 
+  it("shows a note about the launch as a card that is not an error", () => {
+    render(<NoticeLine entry={lastNotice({ type: "launchNotice", message: "No session tools." })} />);
+    expect(screen.getByRole("note")).toHaveTextContent("NoteNo session tools.");
+  });
+
   it("shows a change to the session as a divider with its text", () => {
     render(<NoticeLine entry={lastNotice({ type: "resumed" })} />);
     expect(screen.getByRole("note")).toHaveTextContent("Resumed this session.");

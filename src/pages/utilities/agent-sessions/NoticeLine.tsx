@@ -28,6 +28,7 @@ const TOPIC_ICON: Record<NoticeTopic, LucideIcon> = {
   gitStopped: AlertCircle,
   worktree: FolderGit2,
   problem: AlertCircle,
+  launch: AlertCircle,
   permission: ShieldCheck,
   model: Cpu,
   agent: ArrowLeftRight,
@@ -115,6 +116,8 @@ function cardLabel(entry: NoticeEntry): string {
       return GIT_STOPPED_LABEL[entry.action];
     case "problem":
       return "Error";
+    case "launch":
+      return "Note";
     case "sessionStarted":
       return "Session started";
     case "sessionKept":
@@ -131,6 +134,7 @@ function cardTone(entry: NoticeEntry): { edge: string; label: string } {
       return { edge: "border-l-danger bg-danger/5", label: "text-danger" };
     case "gitStopped":
     case "sessionKept":
+    case "launch":
       return { edge: "border-l-warning bg-warning/5", label: "text-warning" };
     case "git":
     case "sessionStarted":

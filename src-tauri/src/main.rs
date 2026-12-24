@@ -1,6 +1,8 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use automatic_lib::cli::Launch;
+
 fn main() {
     // First, before any thread or HTTPS client exists. See `automatic_lib::tls`.
     if let Err(e) = automatic_lib::tls::install_crypto_provider() {
@@ -9,12 +11,13 @@ fn main() {
     }
 
     let args: Vec<String> = std::env::args().collect();
+    let launch = automatic_lib::cli::launch_for(&args);
 
     // Handled before anything else but the TLS provider: it renames
     // variables and execs a library MCP server for a Codex orchestrator run. It reads no secret
     // store, probes no login shell, starts no GUI and runs no engine verb.
     // See `automatic_lib::mcp_env_exec`.
-    if args.get(1).map(String::as_str) == Some("mcp-env-exec") {
+    if launch == Launch::McpEnvExec {
         match automatic_lib::mcp_env_exec::run(&args[2..]) {
             Ok(code) => std::process::exit(code),
             Err(e) => {
@@ -40,11 +43,8 @@ fn main() {
     // The plugin's SessionStart hook runs in the agent's environment, which
     // already holds the user's PATH, and it delays every session it runs
     // in, so it gets the same treatment.
-    let is_stdio_subcommand = args
-        .get(1)
-        .map(|verb| verb == "mcp-serve" || verb == "mcp-proxy")
-        .unwrap_or(false)
-        || automatic_lib::cli::is_session_start_hook(&args);
+    let is_stdio_subcommand =
+        matches!(launch, Launch::McpServe | Launch::McpProxy) || automatic_lib::cli::is_session_start_hook(&args);
     // An agent starts these, and nobody may be there to answer a keyring
     // unlock prompt. A prompt nobody answers would hold the agent up, so a
     // locked keyring is an error at once.
@@ -59,7 +59,7 @@ fn main() {
         automatic_lib::path_env::fix_path_env();
     }
 
-    if args.len() > 1 && args[1] == "mcp-serve" {
+    if launch == Launch::McpServe {
         // Run the same startup housekeeping the GUI runs on launch —
         // including the check that repairs a stale `automatic` binary path
         // in a project's .mcp.json and re-syncs it. `mcp-serve` is normally
@@ -79,9 +79,13 @@ fn main() {
                 std::process::exit(1);
             }
         });
-    } else if args.len() > 2 && args[1] == "mcp-proxy" {
+    } else if launch == Launch::McpProxy {
         // Run as a transparent MCP proxy: stdio ↔ remote HTTP with keychain auth
-        let server_name = args[2].clone();
+        let Some(server_name) = args.get(2).cloned() else {
+            attach_parent_console();
+            eprintln!("error: mcp-proxy needs a server name\n\nUsage: automatic mcp-proxy <SERVER>");
+            std::process::exit(2);
+        };
         let rt = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");
         rt.block_on(async {
             if let Err(e) = automatic_lib::proxy::run_proxy(&server_name).await {
@@ -89,7 +93,7 @@ fn main() {
                 std::process::exit(1);
             }
         });
-    } else if args.len() > 1 && automatic_lib::cli::is_cli_verb(&args[1]) {
+    } else if launch == Launch::Cli {
         // CLI mode: dispatch to the structured command surface. On Windows
         // release builds the binary is linked as a windows subsystem (so the
         // GUI does not show a console); attach to the parent console first
@@ -98,7 +102,7 @@ fn main() {
         let code = automatic_lib::cli::run(args);
         std::process::exit(code);
     } else {
-        // Default: launch Tauri desktop app. The open-file limit goes up
+        // A plain launch: the Tauri desktop app. The open-file limit goes up
         // first, so the app's reads and the agent CLIs it starts inherit it.
         automatic_lib::open_files::raise_open_file_limit();
         automatic_lib::run();

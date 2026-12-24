@@ -631,7 +631,7 @@ mod live_approval {
             let start = || {
                 let store = TranscriptStore::default_location()?;
                 let trust = TrustStore::default_location()?;
-                let spec = sessions_cmd::session_launch_spec(&record, &trust, None, &SessionFacts::default())?;
+                let (spec, _) = sessions_cmd::session_launch_spec(&record, &trust, None, &SessionFacts::default())?;
                 store.save_record(&record)?;
                 let recorder = Arc::new(Recorder::new(store, record.clone(), 0));
                 let sink = recording_sink(recorder, Arc::new(|_, _, event| eprintln!("  {:?}", event)));
