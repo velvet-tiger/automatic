@@ -1017,6 +1017,19 @@ mod tests {
     use std::path::Path;
     use tempfile::TempDir;
 
+    #[test]
+    fn erasing_an_entry_that_is_gone_is_fine_and_other_errors_are_not() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join("folder/inner")).unwrap();
+        fs::write(dir.path().join("file"), "").unwrap();
+        for name in ["folder", "file", "gone"] {
+            remove_entry(&dir.path().join(name)).unwrap();
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        // A path no file can have is an error of another kind.
+        assert!(remove_entry(&dir.path().join("a\0b")).unwrap_err().contains("Could not erase"));
+    }
+
     // ── Healing and atomic writes ─────────────────────────────────────────────
 
     fn real_settings_path() -> std::path::PathBuf {
