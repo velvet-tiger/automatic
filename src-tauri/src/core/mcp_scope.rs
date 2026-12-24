@@ -375,7 +375,7 @@ fn create_in_scope(project_id: &str, name: &str, data: &str) -> Result<(), Strin
         ));
     }
     let data = scoped_to(data, project_id)?;
-    super::mcp_servers::reject_undecryptable_env_values(&data)?;
+    super::mcp_servers::reject_undecryptable_values(&data)?;
     create_mcp_server_config(name, &data)
 }
 

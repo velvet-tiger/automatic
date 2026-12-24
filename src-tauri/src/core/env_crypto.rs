@@ -1,4 +1,4 @@
-//! Encryption at rest for MCP server environment variable values.
+//! Encryption at rest for MCP server environment variable and header values.
 //!
 //! # Design
 //!
@@ -23,8 +23,14 @@
 //!
 //! # Scope
 //!
-//! Only the `env` field of stdio-type MCP server configs is encrypted.
-//! HTTP header values and all other config fields are left as-is.
+//! Two fields of an MCP server config are encrypted: every `env` value, and
+//! every `headers` value that is literal (`core::mcp_literals`). A header that
+//! only refers to the environment, such as `Bearer ${TOKEN}`, holds no secret
+//! and stays readable. All other config fields are left as they are.
+//!
+//! Every registry writer goes through [`encrypt_config_values`] and every
+//! reader that uses a value through [`decrypt_config_values`]. A reader that
+//! skips the decrypt sees ciphertext, and must not show or send it.
 
 use aes_gcm::{
     aead::{Aead, Generate, KeyInit},
@@ -33,11 +39,16 @@ use aes_gcm::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::Value;
 
+use crate::core::mcp_literals::{is_literal, ValueField};
+
 #[cfg(not(test))]
 use crate::core::secret_store;
 #[cfg(not(test))]
 const KEYCHAIN_USER: &str = "env_encryption_key";
 const SENTINEL: &str = "enc:v1:";
+
+/// The config fields whose values may be stored encrypted.
+pub const ENCRYPTED_FIELDS: [&str; 2] = ["env", "headers"];
 
 #[cfg(test)]
 thread_local! {
@@ -324,6 +335,57 @@ pub fn decrypt_env_values(env: &mut Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Encrypt the literal string values of a JSON `headers` object in place.
+///
+/// Reference-only and empty values stay readable. A value that is already
+/// encrypted is left untouched, as in [`encrypt_env_values`].
+fn encrypt_header_values(headers: &mut Value) -> Result<(), String> {
+    if let Value::Object(map) = headers {
+        for value in map.values_mut() {
+            if let Value::String(text) = value {
+                if !is_encrypted(text) && is_literal(text, ValueField::Header) {
+                    *text = encrypt_value(text)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Encrypt a server config's `env` values and literal `headers` values in
+/// place, for writing to the registry.
+pub fn encrypt_config_values(config: &mut Value) -> Result<(), String> {
+    if let Some(env) = config.get_mut("env") {
+        encrypt_env_values(env)?;
+    }
+    if let Some(headers) = config.get_mut("headers") {
+        encrypt_header_values(headers)?;
+    }
+    Ok(())
+}
+
+/// Decrypt a server config's `env` and `headers` values in place. An error
+/// never includes a value.
+pub fn decrypt_config_values(config: &mut Value) -> Result<(), String> {
+    for field in ENCRYPTED_FIELDS {
+        if let Some(values) = config.get_mut(field) {
+            decrypt_env_values(values)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the config has a `headers` value stored in plain text that
+/// [`encrypt_config_values`] would encrypt. Reads no key.
+pub fn has_plain_literal_header(config: &Value) -> bool {
+    config.get("headers").and_then(Value::as_object).is_some_and(|headers| {
+        headers
+            .values()
+            .filter_map(Value::as_str)
+            .any(|text| !is_encrypted(text) && is_literal(text, ValueField::Header))
+    })
 }
 
 #[cfg(test)]

@@ -2407,7 +2407,8 @@ pub(crate) enum HeaderValuePart {
 /// [`expand_workspace_variables`], so they are never environment references.
 const LAUNCH_VARIABLES: &[&str] = &["workspaceFolder", "userHome"];
 
-fn is_env_variable_name(name: &str) -> bool {
+/// Whether `name` can name an environment variable. A launch variable cannot.
+pub(crate) fn is_env_variable_name(name: &str) -> bool {
     let mut chars = name.chars();
     matches!(chars.next(), Some(first) if first.is_ascii_alphabetic() || first == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -2669,7 +2670,7 @@ pub(crate) fn has_oauth_client_secret(server: &Value) -> bool {
 /// still carrying `${workspaceFolder}` after preparation are meaningless at
 /// global scope; the eligibility helper [`server_uses_workspace_folder`]
 /// filters them out before they reach the writer.
-fn expand_workspace_variables(
+pub(crate) fn expand_workspace_variables(
     value: &mut Value,
     workspace_folder: Option<&Path>,
     home: Option<&Path>,

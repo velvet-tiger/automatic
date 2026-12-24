@@ -4237,7 +4237,7 @@ fn install_mcp_server(
     // cloud sync and project sync. Env values are encrypted on save, and the
     // OAuth secrets of a server this install replaces with another URL are
     // tidied.
-    let content = super::mcp_servers::blank_ciphertext_like_env_values(&content);
+    let content = super::mcp_servers::blank_ciphertext_like_values(&content);
     // A source cannot move a server into or out of a project. A new server
     // is global, and a reinstall keeps the scope the user gave it. A create
     // never replaces the stored entry, so it does not read it.

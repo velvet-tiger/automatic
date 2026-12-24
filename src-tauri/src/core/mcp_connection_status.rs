@@ -534,7 +534,7 @@ async fn close_session(
 /// URL, which can carry credentials in its userinfo or query string, and the
 /// message reaches the list and the RPC output. The server's name already
 /// says which URL it was.
-fn describe_request_error(error: reqwest::Error) -> String {
+pub(crate) fn describe_request_error(error: reqwest::Error) -> String {
     let error = error.without_url();
     if error.is_timeout() {
         "it did not answer in time".to_string()
@@ -788,7 +788,7 @@ fn unix_now() -> u64 {
 
 // ── Reading the registry ─────────────────────────────────────────────────────
 
-/// A stored server, read raw: no env value is decrypted.
+/// A stored server, read raw: no env or header value is decrypted.
 struct StoredServer {
     connection: McpServerConnection,
     has_auth_header: bool,
@@ -1038,14 +1038,14 @@ fn plan_probe(name: &str) -> Result<Option<ProbePlan>, String> {
 
     let token_present = crate::proxy::oauth_token_presence(name, &url, StoreRead::Background)
         .map_err(|e| format!("Could not check the keychain for a token: {}", e))?;
-    // With a token, sync routes the server through the OAuth proxy, which
-    // sends the bearer token and nothing else. The probe sends what the
-    // agents will send.
+    // With a token, sync routes the server through the proxy, which sends the
+    // configured headers and puts the token in `Authorization`. The probe
+    // sends what the proxy will send.
     let (auth, headers) = if token_present {
         match crate::proxy::load_oauth_token_if_present(name, &url)
             .map_err(|e| format!("Could not read the stored token: {}", e))?
         {
-            Some(token) => (ProbeAuth::Bearer, bearer_header(&token)?),
+            Some(token) => (ProbeAuth::Bearer, proxied_headers(name, &raw, &token)?),
             None => (ProbeAuth::Anonymous, HeaderMap::new()),
         }
     } else if has_configured_headers(&raw) {
@@ -1071,19 +1071,51 @@ pub fn has_configured_headers(config: &Value) -> bool {
 }
 
 /// A server's configured headers, filled in as [`fill_configured_headers`]
-/// does.
-///
-/// `raw` is the config as stored. Env values are encrypted there, so when a
-/// header references one the config is read again with its env values
-/// decrypted. That needs the env-encryption key, so it is done only then.
+/// does. `raw` is the config as stored.
 fn configured_headers(name: &str, raw: &Value) -> Result<HeaderMap, String> {
-    if !headers_reference_env(raw) {
-        return fill_configured_headers(raw);
+    fill_configured_headers(&with_readable_headers(name, raw)?)
+}
+
+/// What the proxy sends for a signed-in server: its configured headers, with
+/// the token in `Authorization`. A header that refers to a variable this
+/// process cannot see is left out, as the proxy leaves out one the agent
+/// cannot see. The token decides whether the server lets the agent in.
+fn proxied_headers(name: &str, raw: &Value, token: &str) -> Result<HeaderMap, String> {
+    let config = with_readable_headers(name, raw)?;
+    let lookup = own_env_lookup(&config);
+    let mut headers: HeaderMap =
+        text_headers(&config).filter_map(|(key, value)| filled_header(key, value, &lookup).ok()).collect();
+    headers.extend(bearer_header(token)?);
+    Ok(headers)
+}
+
+/// The config of `name` with header values that can be sent. Stored literal
+/// values, and the env values a header may refer to, are encrypted, so the
+/// config is then read again with its values decrypted. That needs the
+/// env-encryption key, so it is done only when a header needs it.
+fn with_readable_headers(name: &str, raw: &Value) -> Result<Value, String> {
+    let encrypted = text_headers(raw).any(|(_, value)| super::env_crypto::is_encrypted(value));
+    if !encrypted && !headers_reference_env(raw) {
+        return Ok(raw.clone());
     }
     let decrypted = super::read_mcp_server_config(name)?;
-    let config: Value = serde_json::from_str(&decrypted)
-        .map_err(|e| format!("Invalid config for '{}': {}", name, e))?;
-    fill_configured_headers(&config)
+    serde_json::from_str(&decrypted).map_err(|e| format!("Invalid config for '{}': {}", name, e))
+}
+
+/// Each header of `config` that has a text value.
+fn text_headers(config: &Value) -> impl Iterator<Item = (&str, &str)> {
+    config
+        .get("headers")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| Some((key.as_str(), value.as_str()?)))
+}
+
+/// Looks a name up in the config's own `env` values.
+fn own_env_lookup(config: &Value) -> impl Fn(&str) -> Option<String> + '_ {
+    let env = config.get("env").and_then(Value::as_object);
+    move |var| env.and_then(|env| env.get(var)).and_then(Value::as_str).map(str::to_string)
 }
 
 fn headers_reference_env(config: &Value) -> bool {
@@ -1109,32 +1141,28 @@ fn headers_reference_env(config: &Value) -> bool {
 /// checked": agents fill it from their own shell, which Automatic cannot
 /// see, and a half-filled header would make the server refuse it.
 pub fn fill_configured_headers(config: &Value) -> Result<HeaderMap, String> {
-    let env = config.get("env").and_then(Value::as_object);
-    let lookup = |var: &str| -> Option<String> {
-        env.and_then(|env| env.get(var))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
+    let lookup = own_env_lookup(config);
+    text_headers(config).map(|(key, value)| filled_header(key, value, &lookup)).collect()
+}
 
-    let mut headers = HeaderMap::new();
-    let Some(configured) = config.get("headers").and_then(Value::as_object) else {
-        return Ok(headers);
-    };
-    for (key, value) in configured {
-        let Some(value) = value.as_str() else { continue };
-        let filled = fill_header_value(value, &lookup).map_err(|var| {
-            format!(
-                "Not checked: the '{}' header uses ${{{}}}, which is not set in this server's env. Agents read it from your shell.",
-                key, var
-            )
-        })?;
-        let name = HeaderName::from_bytes(key.as_bytes())
-            .map_err(|e| format!("Header '{}' is not valid: {}", key, e))?;
-        let value = HeaderValue::from_str(&filled)
-            .map_err(|e| format!("The value of header '{}' is not valid: {}", key, e))?;
-        headers.insert(name, value);
-    }
-    Ok(headers)
+/// One configured header, ready to send. An error names the header and never
+/// its value.
+fn filled_header(
+    key: &str,
+    value: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<(HeaderName, HeaderValue), String> {
+    let filled = fill_header_value(value, lookup).map_err(|var| {
+        format!(
+            "Not checked: the '{}' header uses ${{{}}}, which is not set in this server's env. Agents read it from your shell.",
+            key, var
+        )
+    })?;
+    let name = HeaderName::from_bytes(key.as_bytes()).map_err(|e| format!("Header '{}' is not valid: {}", key, e))?;
+    let mut value = HeaderValue::from_str(&filled)
+        .map_err(|e| format!("The value of header '{}' is not valid: {}", key, e))?;
+    value.set_sensitive(true);
+    Ok((name, value))
 }
 
 /// `value` with each `${NAME}` reference replaced through `lookup`, or the
@@ -1314,6 +1342,28 @@ mod tests {
 
         assert!(headers_reference_env(&leaky));
         assert!(!headers_reference_env(&serde_json::json!({ "headers": { "A": "plain" } })));
+    }
+
+    #[test]
+    fn stored_headers_are_decrypted_before_they_are_sent() {
+        let home = tempfile::tempdir().expect("tempdir");
+        crate::core::with_test_home(home.path().to_path_buf(), || {
+            let config = serde_json::json!({
+                "type": "http", "url": "https://e.com/mcp",
+                "headers": { "X-Key": "plain-key", "Authorization": "Basic abc", "X-Shell": "${ONLY_IN_THE_SHELL}" }
+            });
+            crate::core::save_mcp_server_config("encrypted", &config.to_string()).expect("save");
+            let raw = crate::core::read_raw_mcp_server_config("encrypted").expect("read").expect("stored");
+            assert!(!raw.to_string().contains("plain-key"), "the literal header is encrypted at rest");
+
+            let unset = configured_headers("encrypted", &raw).expect_err("a reference to the shell");
+            assert!(unset.contains("ONLY_IN_THE_SHELL") && !unset.contains("plain-key"), "{unset}");
+
+            let headers = proxied_headers("encrypted", &raw, "token").expect("headers");
+            assert_eq!(headers["x-key"], "plain-key");
+            assert_eq!(headers["authorization"], "Bearer token", "the token wins, as in the proxy");
+            assert!(!headers.contains_key("x-shell"));
+        });
     }
 
     #[test]

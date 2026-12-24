@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { confirmMcpConfigSave } from "../lib/mcpConfigValidation";
 import { X, ClipboardPaste, Loader2, CheckCircle2, AlertTriangle, FileText, ChevronDown } from "lucide-react";
 import { trackMcpServerCreated } from "../lib/analytics";
-import { blankEncryptedPrefixEnvValues } from "../lib/encryptedEnvValues";
+import { blankEncryptedPrefixValues } from "../lib/encryptedEnvValues";
 
 /**
  * Names of MCP servers that are managed by Automatic itself and must not be
@@ -37,8 +37,8 @@ interface ParsedEntry {
   action: ConflictAction;
   /** When action === "rename", the new name the user has typed. */
   renameTo: string;
-  /** Env keys whose pasted value started with the encryption prefix and was cleared. */
-  clearedEnvKeys: string[];
+  /** Env keys and headers whose pasted value started with the encryption prefix and was cleared. */
+  clearedKeys: string[];
 }
 
 interface ParseResult {
@@ -150,9 +150,9 @@ function parseSnippet(text: string): ParseResult {
 
   // Shape 3: single bare config (no name).
   if (looksLikeBareConfig(top)) {
-    const { config, clearedKeys } = blankEncryptedPrefixEnvValues(cleanServerConfig(top));
+    const { config, clearedKeys } = blankEncryptedPrefixValues(cleanServerConfig(top));
     return {
-      entries: [{ originalName: "", config, action: "skip", renameTo: "", clearedEnvKeys: clearedKeys }],
+      entries: [{ originalName: "", config, action: "skip", renameTo: "", clearedKeys }],
       requiresName: true,
       error: null,
     };
@@ -173,11 +173,11 @@ function buildEntriesFromMap(map: Record<string, unknown>): ParseResult {
         config: {},
         action: "skip",
         renameTo: "",
-        clearedEnvKeys: [],
+        clearedKeys: [],
       });
       continue;
     }
-    const { config, clearedKeys } = blankEncryptedPrefixEnvValues(
+    const { config, clearedKeys } = blankEncryptedPrefixValues(
       cleanServerConfig(value as Record<string, unknown>),
     );
     entries.push({
@@ -185,7 +185,7 @@ function buildEntriesFromMap(map: Record<string, unknown>): ParseResult {
       config,
       action: "skip",
       renameTo: "",
-      clearedEnvKeys: clearedKeys,
+      clearedKeys,
     });
   }
   if (entries.length === 0) {
@@ -488,11 +488,12 @@ export default function McpServerImportDialog({
                           {row.error && (
                             <p className="mt-1 text-[11px] text-danger">{row.error}</p>
                           )}
-                          {entry.clearedEnvKeys.length > 0 && (
+                          {entry.clearedKeys.length > 0 && (
                             <p className="mt-1 text-[11px] text-warning">
-                              Cleared {entry.clearedEnvKeys.join(", ")}. A pasted value that starts
-                              with enc:v1: is not a value Automatic can decrypt. Empty values are
-                              read from your shell environment. Enter the real values after import.
+                              Cleared {entry.clearedKeys.join(", ")}. A pasted value that starts
+                              with enc:v1: is not a value Automatic can decrypt. Empty env values
+                              are read from your shell environment. Enter the real values after
+                              import.
                             </p>
                           )}
                         </div>
