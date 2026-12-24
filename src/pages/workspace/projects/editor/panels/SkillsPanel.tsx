@@ -32,7 +32,7 @@ interface SkillsPanelProps {
   /** Skill → providing profile, for skills an attached profile provides. */
   profileLocks: ProfileLockMap;
   addItem: (field: "skills" | "mcp_servers" | "providers" | "agents", value: string) => Promise<boolean>;
-  /** Adds several skills in one save, so a collection does not race itself. */
+  /** Adds several skills in one save, so a group does not race itself. */
   addSkills: (names: string[]) => Promise<boolean>;
   removeItem: (field: "skills" | "mcp_servers" | "providers" | "agents", index: number) => void;
   loadAvailableSkills: () => Promise<void>;

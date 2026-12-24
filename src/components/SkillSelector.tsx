@@ -42,7 +42,7 @@ interface SkillSelectorProps {
  * Renders:
  *   - A section header with an "Add from Library" trigger
  *   - The current list of skills as compact rows
- *   - A library modal (search, collections, skill details) when adding
+ *   - A library modal (search, groups, skill details) when adding
  *   - (optional) Inline skill preview with "View in library" and "Fork" actions
  */
 export function SkillSelector({

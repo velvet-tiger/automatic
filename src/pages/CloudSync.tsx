@@ -56,7 +56,7 @@ const KIND_LABELS: Record<string, string> = {
   sub_agent: "Sub-agents",
   command: "Commands",
   mcp_server: "MCP servers",
-  collection: "Collections",
+  collection: "Groups",
   project_template: "Project templates",
 };
 
@@ -168,7 +168,7 @@ export default function CloudSync() {
           </div>
           <p className="text-[13px] text-text-muted mb-6 leading-relaxed">
             Sync your skills, rules, templates, sub-agents, commands, MCP
-            configs and collections across devices via your Automatic account
+            configs and skill groups across devices via your Automatic account
             on{" "}
             <span className="font-mono text-[12px] text-text-base">
               {accountStatus?.webapp_url || "tryautomatic.app"}
