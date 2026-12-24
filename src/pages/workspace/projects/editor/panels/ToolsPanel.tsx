@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import { ProjectToolsTab, ProjectToolDetailPanel } from "../tools/ProjectToolsTab";
@@ -42,7 +43,7 @@ export function ToolsPanel({
     );
   }
   const entry = toolEntries.find((e) => e.name === toolTab);
-  if (!entry) return <p className="text-[12px] text-text-muted">Tool not found.</p>;
+  if (!entry) return <p className="text-[12px] text-text-muted">{uiText("Tool not found.")}</p>;
   return (
     <ProjectToolDetailPanel
       entry={entry}

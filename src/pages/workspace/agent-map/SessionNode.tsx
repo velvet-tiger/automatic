@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import type { KeyboardEvent } from "react";
 import {
   activityColour,
@@ -212,7 +213,7 @@ export default function SessionNode({ session, slot, dense, motion, selected, ho
           </>
         ) : (
           <text y={labelY} textAnchor="middle" fontSize={11} fontWeight={500} fill="var(--text-base)" style={LABEL_HALO}>
-            {session.reviews !== null ? "Review" : truncate(session.ref ?? session.title, DENSE_LABEL_CHARS)}
+            {session.reviews !== null ? uiText("Review") : truncate(session.ref ?? session.title, DENSE_LABEL_CHARS)}
           </text>
         )}
       </g>

@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -129,8 +130,8 @@ export function McpServerProjectsTab({
   const removeFromProject = async (project: McpServerProjectUse) => {
     if (!project.local_key) return;
     const confirmed = await ask(
-      `Remove ${serverName} from ${project.name}? Automatic removes it from the project's agent config files when it syncs.`,
-      { title: "Remove from project", kind: "warning" },
+      uiText("Remove {0} from {1}? Automatic removes it from the project's agent config files when it syncs.", serverName, project.name),
+      { title: uiText("Remove from project"), kind: "warning" },
     );
     if (!confirmed) return;
     const key = project.local_key;
@@ -148,8 +149,8 @@ export function McpServerProjectsTab({
 
   const removeFromProfile = async (profile: string) => {
     const confirmed = await ask(
-      `Remove ${serverName} from the ${profile} profile? Every project that uses the profile loses the server, unless it added the server itself.`,
-      { title: "Remove from profile", kind: "warning" },
+      uiText("Remove {0} from the {1} profile? Every project that uses the profile loses the server, unless it added the server itself.", serverName, profile),
+      { title: uiText("Remove from profile"), kind: "warning" },
     );
     if (!confirmed) return;
     await run(
@@ -177,39 +178,39 @@ export function McpServerProjectsTab({
     <div className="space-y-8">
       {/* Who may use it */}
       <section>
-        <label className={sectionLabel}>Available to</label>
+        <label className={sectionLabel}>{uiText("Available to")}</label>
         {scopeId !== undefined ? (
           <div className="flex items-center justify-between gap-3">
             <p className="text-[13px] text-text-base">
               {projectNames[scopeId] !== undefined ? (
                 <>
-                  Only <span className="font-medium">{projectNames[scopeId]}</span> can see this server.
+                  {uiText("Only")} <span className="font-medium">{projectNames[scopeId]}</span> {uiText("can see this server.")}
                 </>
               ) : (
-                "This server belongs to a project that no folder on this machine uses yet. The project may have been removed, it may live on another machine, or a folder of it can still accept it from its project page. You can also make the server available to all projects, or delete it."
+                uiText("This server belongs to a project that no folder on this machine uses yet. The project may have been removed, it may live on another machine, or a folder of it can still accept it from its project page. You can also make the server available to all projects, or delete it.")
               )}
             </p>
             <button
               onClick={() => void onChangeScope(null)}
               disabled={scopeBusy || dirty}
-              title={dirty ? "Save your changes first" : undefined}
+              title={dirty ? uiText("Save your changes first") : undefined}
               className={`flex-shrink-0 ${rowButton}`}
             >
-              Make available to all projects
+              {uiText("Make available to all projects")}
             </button>
           </div>
         ) : (
           <div className="flex items-center justify-between gap-3">
-            <p className="text-[13px] text-text-base">All projects.</p>
+            <p className="text-[13px] text-text-base">{uiText("All projects.")}</p>
             <div className="flex items-center gap-2 flex-shrink-0">
               <select
                 value={scopeTarget}
                 onChange={(e) => setScopeTarget(e.target.value)}
                 disabled={scopeBusy || dirty}
-                aria-label="Project to limit this server to"
+                aria-label={uiText("Project to limit this server to")}
                 className={smallSelectClass}
               >
-                <option value="">Limit to one project…</option>
+                <option value="">{uiText("Limit to one project…")}</option>
                 {sortedCheckouts.map((checkout) => {
                   const label = checkoutLabel(checkout, checkouts);
                   // The backend refuses a checkout that has not accepted its id while the
@@ -220,7 +221,7 @@ export function McpServerProjectsTab({
                       Object.values(acceptedIds).includes(checkout.id));
                   return (
                     <option key={checkout.local_key} value={checkout.local_key} disabled={blocked}>
-                      {blocked ? `${label}: accept its project servers first` : label}
+                      {blocked ? uiText("{0}: accept its project servers first", label) : label}
                     </option>
                   );
                 })}
@@ -228,10 +229,10 @@ export function McpServerProjectsTab({
               <button
                 onClick={() => void onChangeScope(scopeTarget).then(() => setScopeTarget(""))}
                 disabled={!scopeTarget || scopeBusy || dirty}
-                title={dirty ? "Save your changes first" : undefined}
+                title={dirty ? uiText("Save your changes first") : undefined}
                 className={rowButton}
               >
-                Limit
+                {uiText("Limit")}
               </button>
             </div>
           </div>
@@ -242,13 +243,13 @@ export function McpServerProjectsTab({
       <section>
         <label className={sectionLabel}>
           <span className="flex items-center gap-1.5">
-            <FolderGit2 size={12} /> Used in projects{usage ? ` (${usage.projects.length})` : ""}
+            <FolderGit2 size={12} /> {uiText("Used in projects")}{usage ? ` (${usage.projects.length})` : ""}
           </span>
         </label>
         {usage === null ? (
-          <p className="text-[12px] text-text-muted">Loading…</p>
+          <p className="text-[12px] text-text-muted">{uiText("Loading…")}</p>
         ) : usage.projects.length === 0 ? (
-          <p className="text-[13px] text-text-muted">No project uses this server yet.</p>
+          <p className="text-[13px] text-text-muted">{uiText("No project uses this server yet.")}</p>
         ) : (
           <ul className="rounded-lg border border-border-strong/40 bg-bg-input divide-y divide-border-strong/20">
             {usage.projects.map((project) => (
@@ -258,23 +259,23 @@ export function McpServerProjectsTab({
                     <span className="text-[13px] text-text-base truncate">{checkoutLabel(project, usage.projects)}</span>
                     {!project.enabled && (
                       <span className="shrink-0 px-1.5 py-0.5 rounded bg-surface text-text-muted text-[10px] font-medium">
-                        Disabled
+                        {uiText("Disabled")}
                       </span>
                     )}
                     {project.read_only && (
                       <span className="shrink-0 px-1.5 py-0.5 rounded bg-surface text-text-muted text-[10px] font-medium">
-                        Read-only
+                        {uiText("Read-only")}
                       </span>
                     )}
                     {project.archived === true && (
                       <span className="shrink-0 px-1.5 py-0.5 rounded bg-surface text-text-muted text-[10px] font-medium">
-                        Archived
+                        {uiText("Archived")}
                       </span>
                     )}
                   </div>
                   {project.profiles.length > 0 && (
                     <p className="text-[11px] text-text-muted truncate">
-                      From profile {project.profiles.join(", ")}
+                      {uiText("From profile")} {project.profiles.join(", ")}
                     </p>
                   )}
                 </div>
@@ -283,9 +284,9 @@ export function McpServerProjectsTab({
                     onClick={() => void removeFromProject(project)}
                     disabled={busy}
                     className={removeButton}
-                    aria-label={`Remove from ${project.name}`}
+                    aria-label={uiText("Remove from {0}", project.name)}
                   >
-                    <X size={11} /> Remove
+                    <X size={11} /> {uiText("Remove")}
                   </button>
                 )}
               </li>
@@ -297,11 +298,11 @@ export function McpServerProjectsTab({
             value={projectTarget}
             onChange={(e) => setProjectTarget(e.target.value)}
             disabled={busy || addableCheckouts.length === 0}
-            aria-label="Project to add this server to"
+            aria-label={uiText("Project to add this server to")}
             className={smallSelectClass}
           >
             <option value="">
-              {addableCheckouts.length === 0 ? "No other projects can use this server" : "Add to project…"}
+              {addableCheckouts.length === 0 ? uiText("No other projects can use this server") : uiText("Add to project…")}
             </option>
             {addableCheckouts.map((checkout) => (
               <option key={checkout.local_key} value={checkout.local_key}>
@@ -310,7 +311,7 @@ export function McpServerProjectsTab({
             ))}
           </select>
           <button onClick={() => void addToProject()} disabled={!projectTarget || busy} className={`flex items-center gap-1 ${rowButton}`}>
-            <Plus size={12} /> Add
+            <Plus size={12} /> {uiText("Add")}
           </button>
         </div>
       </section>
@@ -319,11 +320,11 @@ export function McpServerProjectsTab({
       <section>
         <label className={sectionLabel}>
           <span className="flex items-center gap-1.5">
-            <Layers size={12} /> In profiles{usage ? ` (${usage.profiles.length})` : ""}
+            <Layers size={12} /> {uiText("In profiles")}{usage ? ` (${usage.profiles.length})` : ""}
           </span>
         </label>
         {usage !== null && usage.profiles.length === 0 && (
-          <p className="text-[13px] text-text-muted">No profile includes this server.</p>
+          <p className="text-[13px] text-text-muted">{uiText("No profile includes this server.")}</p>
         )}
         {usage !== null && usage.profiles.length > 0 && (
           <ul className="rounded-lg border border-border-strong/40 bg-bg-input divide-y divide-border-strong/20">
@@ -334,9 +335,9 @@ export function McpServerProjectsTab({
                   onClick={() => void removeFromProfile(profile)}
                   disabled={busy}
                   className={removeButton}
-                  aria-label={`Remove from profile ${profile}`}
+                  aria-label={uiText("Remove from profile {0}", profile)}
                 >
-                  <X size={11} /> Remove
+                  <X size={11} /> {uiText("Remove")}
                 </button>
               </li>
             ))}
@@ -344,8 +345,7 @@ export function McpServerProjectsTab({
         )}
         {scopeId !== undefined ? (
           <p className="mt-2 text-[11px] text-text-muted">
-            Profiles are shared by every project, so a server limited to one project cannot go in a profile.
-            Make it available to all projects first.
+            {uiText("Profiles are shared by every project, so a server limited to one project cannot go in a profile. Make it available to all projects first.")}
           </p>
         ) : (
           <div className="mt-2 flex items-center gap-2">
@@ -353,11 +353,11 @@ export function McpServerProjectsTab({
               value={profileTarget}
               onChange={(e) => setProfileTarget(e.target.value)}
               disabled={busy || addableProfiles.length === 0}
-              aria-label="Profile to add this server to"
+              aria-label={uiText("Profile to add this server to")}
               className={smallSelectClass}
             >
               <option value="">
-                {addableProfiles.length === 0 ? "No other profiles" : "Add to profile…"}
+                {addableProfiles.length === 0 ? uiText("No other profiles") : uiText("Add to profile…")}
               </option>
               {addableProfiles.map((profile) => (
                 <option key={profile} value={profile}>
@@ -366,7 +366,7 @@ export function McpServerProjectsTab({
               ))}
             </select>
             <button onClick={() => void addToProfile()} disabled={!profileTarget || busy} className={`flex items-center gap-1 ${rowButton}`}>
-              <Plus size={12} /> Add
+              <Plus size={12} /> {uiText("Add")}
             </button>
           </div>
         )}

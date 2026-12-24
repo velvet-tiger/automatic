@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -36,15 +37,13 @@ async function askSafely(
 const TARGETS: { value: WritableFoldersTarget; label: string; description: string }[] = [
   {
     value: "prefer_local",
-    label: "In each project, when possible",
-    description:
-      "Only that project's sessions get its folders. Projects whose own settings can't be used ask you first.",
+    get label() { return uiText("In each project, when possible"); },
+    get description() { return uiText("Only that project's sessions get its folders. Projects whose own settings can't be used ask you first."); },
   },
   {
     value: "always_user",
-    label: "For all my Claude Code sessions",
-    description:
-      "Every session on this computer can edit every folder you have allowed. Suits you if you commit Claude Code's settings in most projects.",
+    get label() { return uiText("For all my Claude Code sessions"); },
+    get description() { return uiText("Every session on this computer can edit every folder you have allowed. Suits you if you commit Claude Code's settings in most projects."); },
   },
 ];
 
@@ -64,7 +63,7 @@ export function ClaudeFoldersSettings() {
   };
 
   useEffect(() => {
-    load().catch((err: unknown) => setError(`Could not read these settings: ${err}`));
+    load().catch((err: unknown) => setError(uiText("Could not read these settings: {0}", err)));
   }, []);
 
   const change = async (what: string, step: () => Promise<void>) => {
@@ -74,7 +73,7 @@ export function ClaudeFoldersSettings() {
       await step();
       await load();
     } catch (err) {
-      setError(`Could not ${what}: ${err}`);
+      setError(uiText("Could not {0}: {1}", what, err));
     } finally {
       setBusy(false);
     }
@@ -86,7 +85,7 @@ export function ClaudeFoldersSettings() {
     if (target === "always_user" && current && !current.consent) {
       const confirmed = await askSafely(
         "Every Claude Code session on this computer will be able to edit every folder you have allowed in any project. This also lets Automatic change your Claude Code settings.",
-        { title: "Save the folders for all your Claude Code sessions?", kind: "warning", okLabel: "Save for all sessions", cancelLabel: "Cancel" },
+        { title: uiText("Save the folders for all your Claude Code sessions?"), kind: "warning", okLabel: "Save for all sessions", cancelLabel: uiText("Cancel") },
         setError,
       );
       if (!confirmed) return;
@@ -101,7 +100,7 @@ export function ClaudeFoldersSettings() {
     if (current.consent) {
       const confirmed = await askSafely(
         "Automatic will remove the folders it saved for all your Claude Code sessions. Projects whose own settings can't be used will ask you again.",
-        { title: "Remove the folders Automatic saved for all your sessions?", kind: "warning", okLabel: "Remove", cancelLabel: "Cancel" },
+        { title: uiText("Remove the folders Automatic saved for all your sessions?"), kind: "warning", okLabel: "Remove", cancelLabel: uiText("Cancel") },
         setError,
       );
       if (!confirmed) return;
@@ -111,16 +110,16 @@ export function ClaudeFoldersSettings() {
 
   return (
     <div className="mb-8">
-      <h3 className="text-sm font-medium mb-2 text-text-base">Folders Claude Code Can Edit</h3>
+      <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("Folders Claude Code Can Edit")}</h3>
       <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
-        Where Automatic saves the folders each project&apos;s Claude Code may edit.
+        {uiText("Where Automatic saves the folders each project's Claude Code may edit.")}
       </p>
       {error && (
         <div className="mb-3 p-3 rounded-lg border border-danger bg-danger/10 text-[13px] text-danger">{error}</div>
       )}
       {current && (
         <>
-          <div className="flex flex-col gap-2" role="radiogroup" aria-label="Where to save the folders">
+          <div className="flex flex-col gap-2" role="radiogroup" aria-label={uiText("Where to save the folders")}>
             {TARGETS.map((option) => (
               <button
                 key={option.value}
@@ -143,16 +142,15 @@ export function ClaudeFoldersSettings() {
           </div>
           <div className="mt-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark flex items-center justify-between gap-4">
             <div className="min-w-0">
-              <div className="text-[13px] font-medium text-text-base">Let Automatic change my Claude Code settings</div>
+              <div className="text-[13px] font-medium text-text-base">{uiText("Let Automatic change my Claude Code settings")}</div>
               <div className="text-[12px] text-text-muted mt-0.5 leading-relaxed">
-                Needed for a project whose own settings can&apos;t be used, for example a read-only or Silent project.
-                Automatic only adds and removes the folders it saved. It never changes anything else.
+                {uiText("Needed for a project whose own settings can't be used, for example a read-only or Silent project. Automatic only adds and removes the folders it saved. It never changes anything else.")}
               </div>
             </div>
             <SettingSwitch
               checked={current.consent}
               disabled={busy}
-              label="Let Automatic change my Claude Code settings"
+              label={uiText("Let Automatic change my Claude Code settings")}
               onToggle={() => void toggleConsent()}
             />
           </div>

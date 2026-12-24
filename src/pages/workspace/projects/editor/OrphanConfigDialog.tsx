@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useEffect } from "react";
 import { X, FolderInput, Eye, Trash2 } from "lucide-react";
 import { LibraryUseList } from "../../../../components/LibraryUseList";
@@ -48,7 +49,7 @@ export function OrphanConfigDialog({
       className={readOnlyFirst ? secondaryButton : primaryButton}
     >
       <FolderInput size={13} />
-      {busy ? "Working…" : "Add normally"}
+      {busy ? uiText("Working…") : uiText("Add normally")}
     </button>
   );
   const addReadOnly = (
@@ -58,7 +59,7 @@ export function OrphanConfigDialog({
       className={readOnlyFirst ? primaryButton : secondaryButton}
     >
       <Eye size={13} />
-      {busy ? "Working…" : "Add in read-only mode"}
+      {busy ? uiText("Working…") : uiText("Add in read-only mode")}
     </button>
   );
 
@@ -77,7 +78,7 @@ export function OrphanConfigDialog({
         <div className="flex items-center justify-between px-5 py-3 border-b border-border-strong flex-shrink-0">
           <div className="flex items-center gap-3">
             <span className="text-[11px] font-medium text-warning/80 uppercase tracking-wider">
-              Existing Configuration
+              {uiText("Existing Configuration")}
             </span>
           </div>
           <button
@@ -91,19 +92,18 @@ export function OrphanConfigDialog({
 
         <div className="px-5 py-4 space-y-4 overflow-y-auto flex-1 min-h-0">
           <p className="text-[13px] text-text-base leading-relaxed">
-            This directory already has an Automatic configuration on disk, but
-            it is not registered in Automatic.
+            {uiText("This directory already has an Automatic configuration on disk, but it is not registered in Automatic.")}
           </p>
 
           <div className="rounded-lg border border-border-strong/40 bg-bg-input px-3 py-2 space-y-1">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-              Directory
+              {uiText("Directory")}
             </div>
             <div className="text-[12px] font-mono text-text-base break-all">
               {directory}
             </div>
             <div className="text-[11px] font-semibold uppercase tracking-wider text-text-muted pt-1">
-              Project name in file
+              {uiText("Project name in file")}
             </div>
             <div className="text-[12px] font-mono text-text-base break-all">
               {displayName}
@@ -113,29 +113,27 @@ export function OrphanConfigDialog({
           {libraryUse?.kind === "Readable" && <LibraryUseList groups={libraryUse.groups} />}
           {libraryUse?.kind === "Readable" && libraryUse.groups.some((g) => g.kind === "profile" && g.total > 0) && (
             <p className="text-[12px] text-text-muted leading-relaxed">
-              Profiles do not apply until you attach them in the project.
+              {uiText("Profiles do not apply until you attach them in the project.")}
             </p>
           )}
           {libraryUse?.kind === "Readable" && libraryUse.groups.some((g) => g.kind === "context" && g.total > 0) && (
             <p className="text-[12px] text-text-muted leading-relaxed">
-              Agents cannot read these contexts until you attach them in the project.
+              {uiText("Agents cannot read these contexts until you attach them in the project.")}
             </p>
           )}
           {unreadable && (
             <div className="rounded-lg border border-danger/25 bg-danger/5 px-3 py-2 text-[12px] text-danger">
-              This configuration cannot be read, so it cannot be added. Fix the file, or remove it and
-              start fresh.
+              {uiText("This configuration cannot be read, so it cannot be added. Fix the file, or remove it and start fresh.")}
             </div>
           )}
           {(libraryUse === null || libraryUse.kind === "NotChecked") && (
             <div className="rounded-lg border border-warning/25 bg-warning/5 px-3 py-2 text-[12px] text-warning">
-              Automatic could not check what this configuration uses from your library.
+              {uiText("Automatic could not check what this configuration uses from your library.")}
             </div>
           )}
 
           <p className="text-[13px] text-text-base leading-relaxed">
-            In read-only mode, Automatic reads this project's settings but does not change its files.
-            No library items are written into the folder.
+            {uiText("In read-only mode, Automatic reads this project's settings but does not change its files. No library items are written into the folder.")}
           </p>
 
           {error && (
@@ -154,14 +152,14 @@ export function OrphanConfigDialog({
             className="flex items-center justify-center gap-2 px-3 py-2 text-[12px] font-medium rounded bg-danger/10 text-danger border border-danger/25 hover:bg-danger/20 hover:border-danger/50 transition-colors disabled:opacity-50"
           >
             <Trash2 size={13} />
-            {busy ? "Working…" : "Remove and start fresh"}
+            {busy ? uiText("Working…") : uiText("Remove and start fresh")}
           </button>
           <button
             onClick={onCancel}
             disabled={busy}
             className="px-3 py-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors disabled:opacity-40"
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 /**
  * The Git area's view logic: the wording of its header and rows, the
  * History filter, and which history rows are on screen. Pure, so it is
@@ -22,13 +23,13 @@ export const REFRESH_INTERVAL_MS = 30_000;
 /** The area's tabs, in their usual order. */
 export type GitTab = "changes" | "branches" | "remotes" | "history" | "stashes" | "tags" | "tools";
 export const GIT_TABS: readonly { id: GitTab; label: string }[] = [
-  { id: "changes", label: "Changes" },
-  { id: "history", label: "History" },
-  { id: "branches", label: "Branches" },
-  { id: "remotes", label: "Remotes" },
-  { id: "stashes", label: "Stashes" },
-  { id: "tags", label: "Tags" },
-  { id: "tools", label: "Tools" },
+  { id: "changes", get label() { return uiText("Changes"); } },
+  { id: "history", get label() { return uiText("History"); } },
+  { id: "branches", get label() { return uiText("Branches"); } },
+  { id: "remotes", get label() { return uiText("Remotes"); } },
+  { id: "stashes", get label() { return uiText("Stashes"); } },
+  { id: "tags", get label() { return uiText("Tags"); } },
+  { id: "tools", get label() { return uiText("Tools"); } },
 ];
 
 /**
@@ -177,17 +178,17 @@ export interface FilterSection {
  */
 export function filterSections(branches: Branches | null): FilterSection[] {
   const fixed: FilterEntry[] = [
-    { kind: "choice", choice: { value: "all", label: "All branches", name: "All branches" } },
-    { kind: "choice", choice: { value: "current", label: "Current branch", name: "Current branch" } },
+    { kind: "choice", choice: { value: "all", label: uiText("All branches"), name: "All branches" } },
+    { kind: "choice", choice: { value: "current", label: uiText("Current branch"), name: "Current branch" } },
   ];
   const sections: FilterSection[] = [{ title: null, entries: fixed }];
   const local = branches?.local ?? [];
   if (local.length > 0) {
-    sections.push({ title: "Local branches", entries: filterEntries(groupByPrefix(local, (b) => b.name), (prefix) => `local:${prefix}`) });
+    sections.push({ title: uiText("Local branches"), entries: filterEntries(groupByPrefix(local, (b) => b.name), (prefix) => `local:${prefix}`) });
   }
   for (const [remote, list] of byRemote(branches?.remote ?? [])) {
     sections.push({
-      title: `Remote branches on ${remote}`,
+      title: uiText("Remote branches on {0}", remote),
       entries: filterEntries(groupByPrefix(list, withoutRemote), (prefix) => `remote:${remote}:${prefix}`),
     });
   }

@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { Fragment, useCallback, useState, type ReactNode } from "react";
 import { Archive, ArchiveRestore, ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
 import {
@@ -280,7 +281,7 @@ export default function SessionList() {
     return name === null ? null : (
       <span data-via-orchestrator className="text-text-muted">
         {" "}
-        · via {name}
+        {uiText("· via")} {name}
       </span>
     );
   };
@@ -312,7 +313,7 @@ export default function SessionList() {
           {session.externalRef}
         </span>
       )}
-      {session.title ?? "New session"}
+      {session.title ?? uiText("New session")}
     </div>
   );
 
@@ -395,16 +396,16 @@ export default function SessionList() {
           {session.archived ? (
             // A running archived session stays archived until it ends, so it offers no Unarchive.
             !session.running && (
-              <RowAction label="Unarchive session" onClick={() => void setArchived(session.id, false, "sessionList")}>
+              <RowAction label={uiText("Unarchive session")} onClick={() => void setArchived(session.id, false, "sessionList")}>
                 <ArchiveRestore size={13} />
               </RowAction>
             )
           ) : (
-            <RowAction label="Archive session" onClick={() => requestAction(session, "archive")}>
+            <RowAction label={uiText("Archive session")} onClick={() => requestAction(session, "archive")}>
               <Archive size={13} />
             </RowAction>
           )}
-          <RowAction label="Delete session" danger onClick={() => requestAction(session, "delete")}>
+          <RowAction label={uiText("Delete session")} danger onClick={() => requestAction(session, "delete")}>
             <Trash2 size={13} />
           </RowAction>
         </div>
@@ -422,7 +423,7 @@ export default function SessionList() {
             onClick={() => setPending(null)}
             className="px-2 py-0.5 text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors"
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
         </div>
       )}
@@ -457,20 +458,20 @@ export default function SessionList() {
         <li>
           <button
             onClick={showNew}
-            title={`New session (${NEW_SESSION_SHORTCUT_LABEL})`}
+            title={uiText("New session ({0})", NEW_SESSION_SHORTCUT_LABEL)}
             className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-md text-[13px] font-medium transition-colors ${
               newSelected ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
             }`}
           >
             <Plus size={14} className="shrink-0" />
-            <span className="flex-1 text-left">New session</span>
+            <span className="flex-1 text-left">{uiText("New session")}</span>
           </button>
         </li>
       </ul>
       {allProjects && (
         <div className="flex items-center gap-1 px-1.5 text-[11px] text-text-muted">
-          <span className="pl-1.5">Group by</span>
-          <FooterSelect label="Group by" value={shownGrouping} options={groupingOptions} onChange={chooseGrouping} />
+          <span className="pl-1.5">{uiText("Group by")}</span>
+          <FooterSelect label={uiText("Group by")} value={shownGrouping} options={groupingOptions} onChange={chooseGrouping} />
         </div>
       )}
       {byProject
@@ -532,7 +533,7 @@ export default function SessionList() {
             className="w-full flex items-center gap-1 px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted hover:text-text-base transition-colors"
           >
             {archivedShown ? <ChevronDown size={12} className="shrink-0" /> : <ChevronRight size={12} className="shrink-0" />}
-            Archived ({archivedCount})
+            {uiText("Archived (")}{archivedCount})
           </button>
           {archivedShown && (
             <ul className="space-y-0.5">
@@ -542,14 +543,14 @@ export default function SessionList() {
         </div>
       )}
       {projectFilter !== null && visible.length === 0 && (
-        <p className="px-3 text-[12px] text-text-muted">No sessions in this project</p>
+        <p className="px-3 text-[12px] text-text-muted">{uiText("No sessions in this project")}</p>
       )}
       {menu && menuSession && menu.view === "move" && (
         <ContextMenu
           key="move"
           x={menu.x}
           y={menu.y}
-          label="Move to project"
+          label={uiText("Move to project")}
           onClose={closeMenu}
           items={targets.map((target) => ({
             label: target.name,
@@ -565,11 +566,11 @@ export default function SessionList() {
           key="actions"
           x={menu.x}
           y={menu.y}
-          label="Session actions"
+          label={uiText("Session actions")}
           onClose={closeMenu}
           items={[
             {
-              label: "Rename",
+              label: uiText("Rename"),
               onSelect: () => {
                 closeMenu();
                 setRenaming(menuSession.id);
@@ -577,14 +578,14 @@ export default function SessionList() {
             },
             isCompleteSession(menuSession)
               ? {
-                  label: "Mark not complete",
+                  label: uiText("Mark not complete"),
                   onSelect: () => {
                     closeMenu();
                     void setComplete(menuSession.id, false);
                   },
                 }
               : {
-                  label: "Mark complete",
+                  label: uiText("Mark complete"),
                   onSelect: () => {
                     closeMenu();
                     void setComplete(menuSession.id, true);
@@ -592,21 +593,21 @@ export default function SessionList() {
                 },
             menuSession.onHold
               ? {
-                  label: "Remove from hold",
+                  label: uiText("Remove from hold"),
                   onSelect: () => {
                     closeMenu();
                     void setOnHold(menuSession.id, false);
                   },
                 }
               : {
-                  label: "Put on hold",
+                  label: uiText("Put on hold"),
                   onSelect: () => {
                     closeMenu();
                     requestAction(menuSession, "hold");
                   },
                 },
             ...(canMove(menuSession) && targets.length > 0
-              ? [{ label: "Move to project…", onSelect: () => setMenu({ ...menu, view: "move" as const }) }]
+              ? [{ label: uiText("Move to project…"), onSelect: () => setMenu({ ...menu, view: "move" as const }) }]
               : []),
           ]}
         />

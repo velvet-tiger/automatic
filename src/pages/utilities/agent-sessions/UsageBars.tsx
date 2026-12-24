@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import {
   contextPercent,
@@ -57,7 +58,7 @@ export default function UsageBars({ usage, selectedModel }: { usage: SessionUsag
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        aria-label="Plan limits and context use"
+        aria-label={uiText("Plan limits and context use")}
         className="flex items-center gap-3 px-2 py-1 rounded-md text-[12px] text-text-muted hover:bg-surface-hover hover:text-text-base transition-colors"
       >
         {limits.map((limit) => (
@@ -70,13 +71,13 @@ export default function UsageBars({ usage, selectedModel }: { usage: SessionUsag
           />
         ))}
         {context !== null && (
-          <Meter label="Context" percent={context} severity={severityOf(context)} barClass={severityBarClass(severityOf(context))} />
+          <Meter label={uiText("Context")} percent={context} severity={severityOf(context)} barClass={severityBarClass(severityOf(context))} />
         )}
       </button>
       {open && (
         <div
           role="dialog"
-          aria-label="Plan limits and context use"
+          aria-label={uiText("Plan limits and context use")}
           className="absolute right-0 bottom-full mb-1 z-50 w-[320px] rounded-md bg-bg-input border border-border-strong/40 shadow-lg p-3 text-[12px]"
         >
           <UsageDetails usage={usage} limits={limits} now={now} />
@@ -100,7 +101,7 @@ export function appliedLimits(usage: SessionUsage, selectedModel: string | null)
 export function UsageDetails({ usage, limits, now }: { usage: SessionUsage; limits: UsageLimit[]; now: Date }) {
   return (
     <>
-      {usage.plan && <p className="text-text-base mb-2">{usage.plan} plan</p>}
+      {usage.plan && <p className="text-text-base mb-2">{usage.plan} {uiText("plan")}</p>}
       <ul className="space-y-1.5">
         {limits.map((limit) => {
           const pace = paceReading(limit, now);
@@ -109,8 +110,8 @@ export function UsageDetails({ usage, limits, now }: { usage: SessionUsage; limi
               <div className="flex items-baseline justify-between gap-3">
                 <span className="text-text-base truncate">{limit.label}</span>
                 <span className={`shrink-0 text-right ${severityTextClass(limit.severity) || "text-text-muted"}`}>
-                  {Math.round(limit.percent)}% used
-                  {limit.resetsAt !== null ? ` · resets ${resetLabel(limit.resetsAt)}` : ""}
+                  {Math.round(limit.percent)}{uiText("% used")}
+                  {limit.resetsAt !== null ? uiText(" · resets {0}", resetLabel(limit.resetsAt)) : ""}
                 </span>
               </div>
               {pace !== null && <p className="text-right text-text-muted">{paceLabel(pace)}</p>}
@@ -121,9 +122,9 @@ export function UsageDetails({ usage, limits, now }: { usage: SessionUsage; limi
       {usage.context && (
         <div className={limits.length > 0 ? "mt-2 pt-2 border-t border-border-strong/40" : ""}>
           <div className="flex items-baseline justify-between gap-3">
-            <span className="text-text-base">Context</span>
+            <span className="text-text-base">{uiText("Context")}</span>
             <span className="text-text-muted text-right">
-              {usage.context.usedTokens.toLocaleString()} of {usage.context.maxTokens.toLocaleString()} tokens
+              {usage.context.usedTokens.toLocaleString()} {uiText("of")} {usage.context.maxTokens.toLocaleString()} {uiText("tokens")}
             </span>
           </div>
           <ContextBreakdown context={usage.context} />
@@ -193,7 +194,7 @@ function ContextBreakdown({ context }: { context: ContextUsage }) {
       )}
       {deferred.length > 0 && (
         <div>
-          <p className="text-text-muted">Not loaded</p>
+          <p className="text-text-muted">{uiText("Not loaded")}</p>
           <ul className="mt-1 space-y-1">
             {deferred.map((part, i) => (
               <li key={`${i}-${part.label}`} className="flex items-center justify-between gap-3 text-text-muted">
@@ -205,7 +206,7 @@ function ContextBreakdown({ context }: { context: ContextUsage }) {
         </div>
       )}
       {context.autoCompactAt !== null && (
-        <p className="text-text-muted">Compacts automatically at {formatTokens(context.autoCompactAt)} tokens</p>
+        <p className="text-text-muted">{uiText("Compacts automatically at")} {formatTokens(context.autoCompactAt)} {uiText("tokens")}</p>
       )}
     </div>
   );

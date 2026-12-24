@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 // Small SVG and div charts for the project Summary panel.
 
 import { useState, type ReactNode } from "react";
@@ -202,7 +203,7 @@ export function ConfigBreakdown({ items }: { items: ConfigItem[] }) {
               key={item.key}
               type="button"
               onClick={item.onView}
-              aria-label={`View ${item.countLabel}`}
+              aria-label={uiText("View {0}", item.countLabel)}
               title={item.countLabel}
               style={{ flexGrow: item.count }}
               className={`h-3.5 min-w-1 basis-0 transition-opacity first:rounded-l last:rounded-r hover:opacity-80 ${item.colorClass}`}
@@ -210,7 +211,7 @@ export function ConfigBreakdown({ items }: { items: ConfigItem[] }) {
           ))}
         </div>
       ) : (
-        <p className="mb-3 text-[12px] text-text-muted">Nothing added yet.</p>
+        <p className="mb-3 text-[12px] text-text-muted">{uiText("Nothing added yet.")}</p>
       )}
       <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
         {items.map((item) => (
@@ -218,7 +219,7 @@ export function ConfigBreakdown({ items }: { items: ConfigItem[] }) {
             key={item.key}
             type="button"
             onClick={item.onView}
-            aria-label={item.count > 0 ? `View ${item.countLabel}` : `Add ${item.emptyLabel}`}
+            aria-label={item.count > 0 ? uiText("View {0}", item.countLabel) : uiText("Add {0}", item.emptyLabel)}
             className={`flex min-w-0 items-center gap-1.5 text-left text-[12px] tabular-nums transition-colors hover:text-text-base ${
               item.count > 0 ? "text-text-base" : "text-text-muted"
             }`}

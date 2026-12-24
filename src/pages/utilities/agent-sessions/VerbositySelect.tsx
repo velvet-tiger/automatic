@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { Eye } from "lucide-react";
 import { VERBOSITIES, verbosityLabel, type Verbosity } from "../../../lib/agentSessions";
 import { FooterSelect } from "../../../components/FooterSelect";
@@ -16,7 +17,7 @@ export default function VerbositySelect({
 }) {
   return (
     <FooterSelect
-      label="Verbosity"
+      label={uiText("Verbosity")}
       align="end"
       icon={<Eye size={13} className="shrink-0" />}
       value={value}

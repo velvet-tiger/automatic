@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useState } from "react";
 import { Loader2, ShieldAlert } from "lucide-react";
 import { trustButtonLabel, type TrustFailure, type UntrustedProject } from "../../../lib/orchestrators";
@@ -73,21 +74,20 @@ export default function ScopeTrustPanel({
 
   return (
     <section
-      aria-label="Trust project folders"
+      aria-label={uiText("Trust project folders")}
       className="rounded-lg border border-border-strong/40 bg-bg-input p-4 space-y-3 text-[12px]"
     >
       <div className="flex items-center gap-2 text-[13px] font-medium text-text-base">
         <ShieldAlert size={15} className="text-warning" aria-hidden="true" />
-        Trust these project folders?
+        {uiText("Trust these project folders?")}
       </div>
       <p className="text-text-muted">
-        Workers apply each folder's own settings as soon as they start. Trust a folder only if you trust everyone who
-        can change it. Ignore leaves a folder untrusted, and the orchestrator stops asking about it.
+        {uiText("Workers apply each folder's own settings as soon as they start. Trust a folder only if you trust everyone who can change it. Ignore leaves a folder untrusted, and the orchestrator stops asking about it.")}
       </p>
       {projects.length === 0 ? (
-        <p className="text-text-base">Every project folder in scope is trusted.</p>
+        <p className="text-text-base">{uiText("Every project folder in scope is trusted.")}</p>
       ) : active.length === 0 ? (
-        <p className="text-text-base">Every untrusted folder here is ignored. Workers will not start in them.</p>
+        <p className="text-text-base">{uiText("Every untrusted folder here is ignored. Workers will not start in them.")}</p>
       ) : (
         <ul className="space-y-3 max-h-[50vh] overflow-y-auto custom-scrollbar">
           {active.map((project) => {
@@ -112,19 +112,19 @@ export default function ScopeTrustPanel({
                     disabled={busy}
                     className="shrink-0 px-2 py-1 rounded-md text-[11px] border border-border-strong/40 text-text-base hover:bg-surface-hover disabled:opacity-40"
                   >
-                    Ignore
+                    {uiText("Ignore")}
                   </button>
                 </div>
                 {isChanged && (
                   <p className="text-warning">
-                    Its settings changed after you opened this list. Check them again, then tick it to trust it.
+                    {uiText("Its settings changed after you opened this list. Check them again, then tick it to trust it.")}
                   </p>
                 )}
                 <p className="font-mono text-[11px] text-text-muted break-all">{project.trust.folder}</p>
                 <TrustSettingsList trust={project.trust} />
                 {failure && (
                   <p role="alert" className="text-danger break-words">
-                    Not trusted: {failure.error}
+                    {uiText("Not trusted:")} {failure.error}
                   </p>
                 )}
               </li>
@@ -140,7 +140,7 @@ export default function ScopeTrustPanel({
             onClick={() => setShowIgnored((open) => !open)}
             className="text-[12px] text-text-muted hover:text-text-base"
           >
-            Ignored ({ignored.length})
+            {uiText("Ignored (")}{ignored.length})
           </button>
           {showIgnored && (
             <ul className="space-y-2">
@@ -154,7 +154,7 @@ export default function ScopeTrustPanel({
                       disabled={busy}
                       className="shrink-0 px-2 py-1 rounded-md text-[11px] border border-border-strong/40 text-text-base hover:bg-surface-hover disabled:opacity-40"
                     >
-                      Stop ignoring
+                      {uiText("Stop ignoring")}
                     </button>
                   </div>
                   <p className="font-mono text-[11px] text-text-muted break-all">{project.trust.folder}</p>
@@ -171,7 +171,7 @@ export default function ScopeTrustPanel({
           disabled={busy}
           className="px-3 py-1.5 rounded-md text-[12px] border border-border-strong/40 text-text-base hover:bg-surface-hover"
         >
-          Close
+          {uiText("Close")}
         </button>
         {active.length > 0 && (
           <button

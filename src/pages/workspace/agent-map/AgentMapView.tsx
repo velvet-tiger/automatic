@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePanZoom } from "../../../lib/usePanZoom";
 import { chainOf, layoutMap, needsYouItems, nodePoint, type MapLayout, type MapModel } from "../../../lib/agentMap";
@@ -88,7 +89,7 @@ export default function AgentMapView({ model, motion, onOpenSession, onOpenOrche
         ref={panZoom.ref}
         role="region"
         tabIndex={empty ? -1 : 0}
-        aria-label="Agent map view. Drag or scroll to move, pinch or Cmd and scroll to zoom, plus and minus keys to zoom, 0 to reset"
+        aria-label={uiText("Agent map view. Drag or scroll to move, pinch or Cmd and scroll to zoom, plus and minus keys to zoom, 0 to reset")}
         className="h-full w-full cursor-grab touch-none select-none outline-none active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/50"
         {...panZoom.handlers}
         onPointerDownCapture={() => {
@@ -123,7 +124,7 @@ export default function AgentMapView({ model, motion, onOpenSession, onOpenOrche
       </div>
       {empty ? (
         <div className="absolute inset-0 flex items-center justify-center p-8 text-center text-[13px] text-text-muted">
-          Nothing is running here. Sessions and orchestrators show on the map while they work.
+          {uiText("Nothing is running here. Sessions and orchestrators show on the map while they work.")}
         </div>
       ) : (
         <>

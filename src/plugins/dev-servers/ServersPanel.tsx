@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -227,8 +228,8 @@ export default function ServersPanel({ projectKey, projectDirectory }: ServersPa
   };
 
   const handleDelete = async (config: ServerConfig) => {
-    const confirmed = await ask(`Delete "${serverDisplayName(config)}"? This cannot be undone.`, {
-      title: "Delete server",
+    const confirmed = await ask(uiText("Delete \"{0}\"? This cannot be undone.", serverDisplayName(config)), {
+      title: uiText("Delete server"),
       kind: "warning",
     });
     if (!confirmed) return;
@@ -310,14 +311,14 @@ export default function ServersPanel({ projectKey, projectDirectory }: ServersPa
     const name = form.name.trim();
     const script = form.script.trim();
     if (!script) {
-      setFormError(form.packageManager === "command" ? "Command is required." : "Script is required.");
+      setFormError(form.packageManager === "command" ? uiText("Command is required.") : uiText("Script is required."));
       return;
     }
     let port: number | null = null;
     if (form.port.trim()) {
       const parsed = Number(form.port.trim());
       if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 65535) {
-        setFormError("Port must be a whole number between 1 and 65535.");
+        setFormError(uiText("Port must be a whole number between 1 and 65535."));
         return;
       }
       port = parsed;
@@ -362,9 +363,9 @@ export default function ServersPanel({ projectKey, projectDirectory }: ServersPa
             <ServerIcon size={18} className="text-brand" />
           </div>
           <div>
-            <h2 className="text-[15px] font-semibold text-text-base">Servers</h2>
+            <h2 className="text-[15px] font-semibold text-text-base">{uiText("Servers")}</h2>
             <p className="text-[12px] text-text-muted mt-0.5 max-w-xl">
-              Start, stop, and monitor npm, pnpm, and yarn dev servers for this project.
+              {uiText("Start, stop, and monitor npm, pnpm, and yarn dev servers for this project.")}
             </p>
           </div>
         </div>
@@ -373,7 +374,7 @@ export default function ServersPanel({ projectKey, projectDirectory }: ServersPa
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand text-white hover:bg-brand/90 transition-colors shrink-0"
         >
           <Plus size={13} />
-          New Server
+          {uiText("New Server")}
         </button>
       </div>
 
@@ -393,19 +394,19 @@ export default function ServersPanel({ projectKey, projectDirectory }: ServersPa
         {loading ? (
           <div className="flex items-center justify-center py-16 text-text-muted text-[12px]">
             <Loader2 size={16} className="animate-spin mr-2" />
-            Loading servers…
+            {uiText("Loading servers…")}
           </div>
         ) : rows.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-center">
             <ServerIcon size={24} className="text-text-muted mb-3" />
-            <p className="text-[13px] text-text-base font-medium mb-1">No servers configured</p>
+            <p className="text-[13px] text-text-base font-medium mb-1">{uiText("No servers configured")}</p>
             <p className="text-[12px] text-text-muted max-w-sm">
-              Add a server to run an npm, pnpm, or yarn script, or any command such as make serve, for this project and monitor its output here.
+              {uiText("Add a server to run an npm, pnpm, or yarn script, or any command such as make serve, for this project and monitor its output here.")}
             </p>
             {suggestedScripts.length > 0 && (
               <div className="mt-5 w-full max-w-sm">
                 <p className="text-[11px] text-text-muted mb-2">
-                  Detected in package.json — add as a server:
+                  {uiText("Detected in package.json — add as a server:")}
                 </p>
                 <div className="flex flex-wrap justify-center gap-1.5">
                   {suggestedScripts.map((s) => (
@@ -556,7 +557,7 @@ function ServerRow({
         <button
           onClick={onToggleExpand}
           className="text-text-muted hover:text-text-base transition-colors shrink-0"
-          aria-label={expanded ? "Collapse log" : "Expand log"}
+          aria-label={expanded ? uiText("Collapse log") : uiText("Expand log")}
         >
           {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
@@ -588,7 +589,7 @@ function ServerRow({
             crashed ? "text-warning" : running ? "text-success" : "text-text-muted"
           }`}
         >
-          {crashed ? "Crashed" : running ? "Running" : "Stopped"}
+          {crashed ? uiText("Crashed") : running ? uiText("Running") : uiText("Stopped")}
         </span>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -600,8 +601,8 @@ function ServerRow({
             <button
               onClick={onStop}
               className="w-[26px] h-[26px] flex items-center justify-center rounded-md text-text-muted hover:bg-red-500/10 hover:text-red-400 transition-colors"
-              title="Stop"
-              aria-label="Stop server"
+              title={uiText("Stop")}
+              aria-label={uiText("Stop server")}
             >
               <Square size={13} />
             </button>
@@ -609,8 +610,8 @@ function ServerRow({
             <button
               onClick={onStart}
               className="w-[26px] h-[26px] flex items-center justify-center rounded-md text-text-muted hover:bg-green-500/10 hover:text-green-400 transition-colors"
-              title="Start"
-              aria-label="Start server"
+              title={uiText("Start")}
+              aria-label={uiText("Start server")}
             >
               <Play size={13} />
             </button>
@@ -619,8 +620,8 @@ function ServerRow({
             onClick={onEdit}
             disabled={running}
             className="w-[26px] h-[26px] flex items-center justify-center rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base transition-colors disabled:opacity-30 disabled:pointer-events-none"
-            title={running ? "Stop the server to edit it" : "Edit"}
-            aria-label="Edit server"
+            title={running ? uiText("Stop the server to edit it") : uiText("Edit")}
+            aria-label={uiText("Edit server")}
           >
             <Pencil size={12} />
           </button>
@@ -628,8 +629,8 @@ function ServerRow({
             onClick={onDelete}
             disabled={running || busy}
             className="w-[26px] h-[26px] flex items-center justify-center rounded-md text-text-muted hover:bg-red-500/10 hover:text-red-400 transition-colors disabled:opacity-30 disabled:pointer-events-none"
-            title={running ? "Stop the server to delete it" : "Delete"}
-            aria-label="Delete server"
+            title={running ? uiText("Stop the server to delete it") : uiText("Delete")}
+            aria-label={uiText("Delete server")}
           >
             <Trash2 size={12} />
           </button>
@@ -655,7 +656,7 @@ function ServerRow({
                 <button
                   onClick={() => void openExternalUrl(url)}
                   className="flex items-center gap-1.5 min-w-0 flex-1 text-left text-[12px] text-brand hover:underline"
-                  title={`Open ${url}`}
+                  title={uiText("Open {0}", url)}
                 >
                   <ExternalLink size={11} className="shrink-0" />
                   <span className="truncate">{formatServerUrlLabel(url)}</span>
@@ -664,8 +665,8 @@ function ServerRow({
                   onClick={onStop}
                   disabled={busy}
                   className="w-[24px] h-[24px] flex items-center justify-center rounded-md text-text-muted hover:bg-red-500/10 hover:text-red-400 transition-colors shrink-0 disabled:opacity-40 disabled:pointer-events-none"
-                  title="Stop server"
-                  aria-label="Stop server"
+                  title={uiText("Stop server")}
+                  aria-label={uiText("Stop server")}
                 >
                   {busy ? <Loader2 size={12} className="animate-spin" /> : <Square size={12} />}
                 </button>
@@ -681,11 +682,11 @@ function ServerRow({
             onClick={handleCopy}
             disabled={logLines.length === 0}
             className="absolute top-2 right-2 z-10 flex items-center gap-1 px-2 py-1 rounded-md text-[11px] bg-bg-input/90 border border-border-strong/50 text-text-muted hover:text-text-base hover:border-brand/60 transition-colors disabled:opacity-40 disabled:pointer-events-none"
-            title="Copy output"
-            aria-label="Copy output"
+            title={uiText("Copy output")}
+            aria-label={uiText("Copy output")}
           >
             {copied ? <Check size={11} /> : <Copy size={11} />}
-            {copied ? "Copied" : "Copy"}
+            {copied ? uiText("Copied") : uiText("Copy")}
           </button>
           <div
             ref={logScrollRef}
@@ -693,7 +694,7 @@ function ServerRow({
             className="max-h-64 overflow-y-auto custom-scrollbar px-4 py-3 font-mono text-[11px] leading-relaxed"
           >
             {logLines.length === 0 ? (
-              <p className="text-text-muted">No output captured yet.</p>
+              <p className="text-text-muted">{uiText("No output captured yet.")}</p>
             ) : (
               logLines.map((line, idx) => (
                 <div
@@ -750,7 +751,7 @@ function ServerFormDialog({
       <div className="w-full max-w-md rounded-xl border border-border-strong/40 bg-bg-input shadow-xl">
         <div className="flex items-center justify-between px-5 py-4 border-b border-border-strong/40">
           <h3 className="text-[14px] font-semibold text-text-base">
-            {isEditing ? "Edit Server" : "New Server"}
+            {isEditing ? uiText("Edit Server") : uiText("New Server")}
           </h3>
           <button onClick={onCancel} className="text-text-muted hover:text-text-base transition-colors">
             <X size={15} />
@@ -766,7 +767,7 @@ function ServerFormDialog({
 
           <div>
             <label className="block text-[11px] font-medium text-text-muted mb-1">
-              Name <span className="text-text-muted/60">(optional, defaults to the command)</span>
+              {uiText("Name")} <span className="text-text-muted/60">{uiText("(optional, defaults to the command)")}</span>
             </label>
             <input
               type="text"
@@ -781,7 +782,7 @@ function ServerFormDialog({
           </div>
 
           <div>
-            <label className="block text-[11px] font-medium text-text-muted mb-1">Run with</label>
+            <label className="block text-[11px] font-medium text-text-muted mb-1">{uiText("Run with")}</label>
             <div className="relative">
               <select
                 value={form.packageManager}
@@ -800,8 +801,8 @@ function ServerFormDialog({
 
           <div>
             <label className="block text-[11px] font-medium text-text-muted mb-1">
-              {isCommand ? "Command" : "Script"}
-              {isCommand && <span className="text-text-muted/60"> (runs in your shell from the server's folder)</span>}
+              {isCommand ? uiText("Command") : uiText("Script")}
+              {isCommand && <span className="text-text-muted/60"> {uiText("(runs in your shell from the server's folder)")}</span>}
             </label>
             <input
               type="text"
@@ -836,7 +837,7 @@ function ServerFormDialog({
 
           <div>
             <label className="block text-[11px] font-medium text-text-muted mb-1">
-              Subdirectory <span className="text-text-muted/60">(optional, for monorepos)</span>
+              {uiText("Subdirectory")} <span className="text-text-muted/60">{uiText("(optional, for monorepos)")}</span>
             </label>
             <input
               type="text"
@@ -853,9 +854,9 @@ function ServerFormDialog({
 
           <div>
             <label className="block text-[11px] font-medium text-text-muted mb-1">
-              Port{" "}
+              {uiText("Port")}{" "}
               <span className="text-text-muted/60">
-                (optional — fallback Open link, only used if a URL can't be detected from the server's output)
+                {uiText("(optional — fallback Open link, only used if a URL can't be detected from the server's output)")}
               </span>
             </label>
             <input
@@ -877,7 +878,7 @@ function ServerFormDialog({
             onClick={onCancel}
             className="px-3 py-1.5 rounded-md text-[12px] font-medium text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors"
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button
             onClick={onSave}
@@ -885,7 +886,7 @@ function ServerFormDialog({
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-60"
           >
             {saving && <Loader2 size={12} className="animate-spin" />}
-            Save
+            {uiText("Save")}
           </button>
         </div>
       </div>

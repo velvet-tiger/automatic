@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useEffect } from "react";
 import { X } from "lucide-react";
 import { SideBySideDiff, DiffColumnAction } from "../SideBySideDiff";
@@ -82,12 +83,12 @@ export function ContentConflictModal({
           <p className="text-[13px] text-text-base">
             <span className="font-mono text-warning">{subject}</span>
             {" "}
-            {modifiedMessage ?? "has been modified outside Automatic."}
+            {modifiedMessage ?? uiText("has been modified outside Automatic.")}
           </p>
 
           <SideBySideDiff
             leftLabel="Automatic"
-            rightLabel="On Disk"
+            rightLabel={uiText("On Disk")}
             leftContent={automaticContent}
             rightContent={diskContent}
             favoured="right"
@@ -114,7 +115,7 @@ export function ContentConflictModal({
             onClick={onClose}
             className="px-3 py-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors"
           >
-            Dismiss
+            {uiText("Dismiss")}
           </button>
         </div>
       </div>

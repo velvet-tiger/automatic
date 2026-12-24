@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useEffect } from "react";
 import { ChevronRight, Pin, PinOff } from "lucide-react";
 import type { RailChipId } from "../../../../lib/contextRail";
@@ -29,11 +30,11 @@ export function RailPopover({ id, left, onClose }: { id: RailChipId; left: numbe
             onClose();
           }}
           disabled={pinned}
-          title={pinned ? "Pinned in the sidebar" : "Keep this panel in the sidebar"}
+          title={pinned ? uiText("Pinned in the sidebar") : uiText("Keep this panel in the sidebar")}
           className="ml-auto flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-normal normal-case tracking-normal hover:bg-surface-hover hover:text-text-base disabled:opacity-50 disabled:hover:bg-transparent"
         >
           <Pin size={11} aria-hidden="true" />
-          {pinned ? "Pinned" : "Pin"}
+          {pinned ? uiText("Pinned") : uiText("Pin")}
         </button>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-1.5 pb-1.5">
@@ -49,7 +50,7 @@ export function RailPopover({ id, left, onClose }: { id: RailChipId; left: numbe
           }}
           className="shrink-0 flex items-center gap-0.5 hover:text-text-base"
         >
-          Open in project
+          {uiText("Open in project")}
           <ChevronRight size={11} aria-hidden="true" />
         </button>
       </div>
@@ -86,12 +87,12 @@ export function PinnedPanels() {
               <button
                 type="button"
                 onClick={() => rail.unpin(id)}
-                aria-label={`Unpin ${spec.title}`}
-                title="Unpin"
+                aria-label={uiText("Unpin {0}", spec.title)}
+                title={uiText("Unpin")}
                 className="ml-auto flex items-center gap-1 px-1 rounded font-normal normal-case tracking-normal text-[11px] hover:text-text-base"
               >
                 <PinOff size={11} aria-hidden="true" />
-                Unpin
+                {uiText("Unpin")}
               </button>
             </h2>
             <spec.Body />

@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useState } from "react";
 import { Bot, ChevronDown, Plus, Search, Trash2, X } from "lucide-react";
 import { AgentIcon } from "./AgentIcon";
@@ -58,7 +59,7 @@ const AGENT_OPTION_DEFS: Record<string, OptionDef[]> = {
     },
     {
       key: "claude_md_imports_agents_md",
-      label: "Point CLAUDE.md at AGENTS.md",
+      get label() { return uiText("Point CLAUDE.md at AGENTS.md"); },
       description:
         "Write CLAUDE.md as one line, @AGENTS.md, so Claude Code reads the same " +
         "instructions as your other agents. Automatic replaces the text in CLAUDE.md. " +
@@ -186,7 +187,7 @@ export function AgentSelector({
           onClick={(e) => { e.stopPropagation(); setAdding(true); }}
           className="text-[11px] text-brand hover:text-text-base flex items-center gap-1 px-2 py-1 rounded border border-brand/50 hover:border-brand hover:bg-brand/15 transition-all"
         >
-          <Plus size={11} /> Add
+          <Plus size={11} /> {uiText("Add")}
         </button>
       </div>
 
@@ -299,7 +300,7 @@ export function AgentSelector({
                 if (e.key === "Escape") handleCancel();
                 if (e.key === "Enter" && filteredAgents.length === 1) handleAdd(filteredAgents[0]!.id);
               }}
-              placeholder="Search agents..."
+              placeholder={uiText("Search agents...")}
               autoFocus
               className="flex-1 bg-transparent outline-none text-[13px] text-text-base placeholder-text-muted/50"
             />
@@ -333,7 +334,7 @@ export function AgentSelector({
               ))
             ) : (
               <p className="text-[12px] text-text-muted italic px-3 py-3">
-                {unaddedAgents.length === 0 ? "All agents already added." : "No agents match."}
+                {unaddedAgents.length === 0 ? uiText("All agents already added.") : uiText("No agents match.")}
               </p>
             )}
           </div>
@@ -341,13 +342,13 @@ export function AgentSelector({
           {/* Footer */}
           <div className="border-t border-border-strong/40 px-3 py-2 flex items-center justify-between">
             <span className="text-[11px] text-text-muted">
-              {filteredAgents.length} of {unaddedAgents.length} agent{unaddedAgents.length !== 1 ? "s" : ""}
+              {filteredAgents.length} {uiText("of")} {unaddedAgents.length} {uiText("agent")}{unaddedAgents.length !== 1 ? uiText("s") : ""}
             </span>
             <button
               onClick={handleCancel}
               className="text-[11px] text-text-muted hover:text-text-base transition-colors"
             >
-              Cancel
+              {uiText("Cancel")}
             </button>
           </div>
         </div>

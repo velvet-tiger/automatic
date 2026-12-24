@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import { ChevronLeft, ChevronRight, History, RefreshCw } from "lucide-react";
@@ -31,9 +32,9 @@ export function ActivityPanel({
       <div className="flex items-center justify-between px-1 pb-3 flex-shrink-0">
         <div className="flex items-center gap-2">
           <History size={13} className="text-text-muted" />
-          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Activity Log</span>
+          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Activity Log")}</span>
           {activityTotalCount > 0 && (
-            <span className="text-[11px] text-text-muted">({activityTotalCount} total)</span>
+            <span className="text-[11px] text-text-muted">({activityTotalCount} {uiText("total)")}</span>
           )}
         </div>
         <button
@@ -42,7 +43,7 @@ export function ActivityPanel({
           className="text-[11px] text-text-muted hover:text-text-base transition-colors flex items-center gap-1 disabled:opacity-40"
         >
           <RefreshCw size={11} className={loadingActivityPage ? "animate-spin" : ""} />
-          Refresh
+          {uiText("Refresh")}
         </button>
       </div>
 
@@ -51,11 +52,11 @@ export function ActivityPanel({
         {loadingActivityPage ? (
           <div className="py-8 text-center text-[12px] text-text-muted">
             <RefreshCw size={14} className="animate-spin mx-auto mb-2" />
-            Loading activity…
+            {uiText("Loading activity…")}
           </div>
         ) : activityPageEntries.length === 0 ? (
           <div className="py-8 text-center text-[12px] text-text-muted italic">
-            No activity recorded yet. Save or sync the project to start logging events.
+            {uiText("No activity recorded yet. Save or sync the project to start logging events.")}
           </div>
         ) : (
           activityPageEntries.map((item, i) => {
@@ -87,17 +88,17 @@ export function ActivityPanel({
             disabled={activityPage === 0 || loadingActivityPage}
             className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium text-text-muted hover:text-text-base border border-border-strong/40 rounded-md disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
           >
-            <ChevronLeft size={13} /> Previous
+            <ChevronLeft size={13} /> {uiText("Previous")}
           </button>
           <span className="text-[12px] text-text-muted">
-            Page {activityPage + 1} of {totalPages}
+            {uiText("Page")} {activityPage + 1} {uiText("of")} {totalPages}
           </span>
           <button
             onClick={() => reloadActivityPage(projectKey, activityPage + 1)}
             disabled={activityPage >= totalPages - 1 || loadingActivityPage}
             className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium text-text-muted hover:text-text-base border border-border-strong/40 rounded-md disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
           >
-            Next <ChevronRight size={13} />
+            {uiText("Next")} <ChevronRight size={13} />
           </button>
         </div>
       )}

@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useState, type ChangeEvent } from "react";
 import { parseNothing, parseRemotes, type RemoteInfo } from "./gitTypes";
 import type { GitLinks } from "./links";
@@ -21,18 +22,18 @@ export function RemotesTab({ projectKey, tick, links }: { projectKey: string; ti
     <div className="overflow-y-auto custom-scrollbar h-full pr-1">
       <div className="flex items-center gap-2 mb-1.5">
         <div className="flex-1">
-          <SectionHead label="Remotes" note={read.status === "loaded" && read.value !== null ? read.value.length : undefined} />
+          <SectionHead label={uiText("Remotes")} note={read.status === "loaded" && read.value !== null ? read.value.length : undefined} />
         </div>
-        <ActionButton onClick={() => setAdding(true)}>Add remote</ActionButton>
+        <ActionButton onClick={() => setAdding(true)}>{uiText("Add remote")}</ActionButton>
       </div>
-      {adding && <RemoteForm label="Add remote" submit="Add remote" initial={{ name: "", url: "", pushUrl: "" }} withPush={false} onSubmit={add} onCancel={() => setAdding(false)} />}
+      {adding && <RemoteForm label={uiText("Add remote")} submit="Add remote" initial={{ name: "", url: "", pushUrl: "" }} withPush={false} onSubmit={add} onCancel={() => setAdding(false)} />}
       <ReadView read={read} what="the remotes">
         {(remotes) =>
           remotes.length === 0 ? (
-            <EmptyLine>This repository has no remotes.</EmptyLine>
+            <EmptyLine>{uiText("This repository has no remotes.")}</EmptyLine>
           ) : (
             <Box>
-              <ul aria-label="Remotes">
+              <ul aria-label={uiText("Remotes")}>
                 {remotes.map((remote) => (
                   <RemoteRow key={remote.name} remote={remote} links={links} />
                 ))}
@@ -42,7 +43,7 @@ export function RemotesTab({ projectKey, tick, links }: { projectKey: string; ti
         }
       </ReadView>
       <p className="mt-2 text-[11px] text-text-muted">
-        Fetch, pull and push use your own git sign-in: SSH keys and credential helpers. Automatic never stores them. A remote whose push address differs from its fetch address shows both.
+        {uiText("Fetch, pull and push use your own git sign-in: SSH keys and credential helpers. Automatic never stores them. A remote whose push address differs from its fetch address shows both.")}
       </p>
     </div>
   );
@@ -75,31 +76,31 @@ function RemoteRow({ remote, links }: { remote: RemoteInfo; links: GitLinks }) {
             <span className="font-mono text-text-base">{remote.name}</span>
             {remote.fetchUrl !== null && <span className="text-text-muted"> · {remote.fetchUrl}</span>}
           </span>
-          {remote.pushUrl !== null && <span className="block truncate text-[11px] text-text-muted">Pushes to {remote.pushUrl}</span>}
+          {remote.pushUrl !== null && <span className="block truncate text-[11px] text-text-muted">{uiText("Pushes to")} {remote.pushUrl}</span>}
         </span>
         {remote.github !== null && (
-          <Pill tone="info" title={`${remote.github.owner}/${remote.github.name} on GitHub`}>
+          <Pill tone="info" title={uiText("{0}/{1} on GitHub", remote.github.owner, remote.github.name)}>
             GitHub
           </Pill>
         )}
         {remote.github !== null && links.openPulls !== undefined && (
           <button type="button" onClick={links.openPulls} className={LINK_BUTTON}>
-            Pull requests
+            {uiText("Pull requests")}
           </button>
         )}
-        <ActionButton onClick={fetch} label={`Fetch ${remote.name}`}>
-          Fetch
+        <ActionButton onClick={fetch} label={uiText("Fetch {0}", remote.name)}>
+          {uiText("Fetch")}
         </ActionButton>
-        <ActionButton onClick={() => setPanel("edit")} label={`Edit ${remote.name}`}>
-          Edit
+        <ActionButton onClick={() => setPanel("edit")} label={uiText("Edit {0}", remote.name)}>
+          {uiText("Edit")}
         </ActionButton>
-        <ActionButton tone="danger" onClick={() => setPanel("remove")} label={`Remove ${remote.name}`}>
-          Remove
+        <ActionButton tone="danger" onClick={() => setPanel("remove")} label={uiText("Remove {0}", remote.name)}>
+          {uiText("Remove")}
         </ActionButton>
       </div>
       {panel === "edit" && (
         <RemoteForm
-          label={`Edit ${remote.name}`}
+          label={uiText("Edit {0}", remote.name)}
           submit="Save"
           initial={{ name: remote.name, url: remote.fetchUrl ?? "", pushUrl: remote.pushUrl ?? "" }}
           withPush
@@ -108,9 +109,9 @@ function RemoteRow({ remote, links }: { remote: RemoteInfo; links: GitLinks }) {
         />
       )}
       {panel === "remove" && (
-        <ConfirmPanel label={`Remove ${remote.name}`} confirm="Remove remote" onConfirm={remove} onCancel={() => setPanel(null)}>
+        <ConfirmPanel label={uiText("Remove {0}", remote.name)} confirm="Remove remote" onConfirm={remove} onCancel={() => setPanel(null)}>
           <p className="text-text-base">
-            Remove the remote <span className="font-mono">{remote.name}</span>? Its remote branches here go too, and branches that track it lose their upstream. Nothing changes on the remote.
+            {uiText("Remove the remote")} <span className="font-mono">{remote.name}</span>{uiText("? Its remote branches here go too, and branches that track it lose their upstream. Nothing changes on the remote.")}
           </p>
         </ConfirmPanel>
       )}
@@ -157,13 +158,13 @@ function RemoteForm({
       }}
       className="m-2 space-y-2 rounded-md border border-border-strong/40 bg-bg-sidebar p-3 text-[12px]"
     >
-      <input type="text" value={form.name} autoFocus onChange={set("name")} placeholder="upstream" aria-label="Remote name" className={FIELD} />
-      <input type="text" value={form.url} onChange={set("url")} placeholder="git@github.com:owner/repo.git" aria-label="Address" className={FIELD} />
-      {withPush && <input type="text" value={form.pushUrl} onChange={set("pushUrl")} placeholder="Push address, if it differs (optional)" aria-label="Push address" className={FIELD} />}
+      <input type="text" value={form.name} autoFocus onChange={set("name")} placeholder={uiText("upstream")} aria-label={uiText("Remote name")} className={FIELD} />
+      <input type="text" value={form.url} onChange={set("url")} placeholder="git@github.com:owner/repo.git" aria-label={uiText("Address")} className={FIELD} />
+      {withPush && <input type="text" value={form.pushUrl} onChange={set("pushUrl")} placeholder={uiText("Push address, if it differs (optional)")} aria-label={uiText("Push address")} className={FIELD} />}
       {(form.name !== "" || form.url !== "") && problem !== null && <p className="text-[11px] text-warning">{problem}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onCancel} className={LINK_BUTTON}>
-          Cancel
+          {uiText("Cancel")}
         </button>
         <SubmitButton disabled={problem !== null || !changed}>{submit}</SubmitButton>
       </div>

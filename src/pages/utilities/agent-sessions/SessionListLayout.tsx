@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import type { ReactNode } from "react";
 import { TerminalDock } from "../../../components/terminal/TerminalDock";
 import ColumnResizeHandle from "../../../components/ColumnResizeHandle";
@@ -32,7 +33,7 @@ export default function SessionListLayout({ children }: { children: ReactNode })
         <SessionList />
       </div>
       <ColumnResizeHandle
-        label="Resize the session list"
+        label={uiText("Resize the session list")}
         width={listWidth}
         clamp={clampList}
         onChange={(sessions) => setWidths((prev) => ({ ...prev, sessions }))}

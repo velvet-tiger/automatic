@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -59,7 +60,7 @@ function EstimateRow({ estimate }: { estimate: TokenEstimate }) {
             {estimate.method === "approximate" && (
               <span
                 className="text-[10px] text-text-muted bg-bg-sidebar border border-border-strong/30 rounded px-1.5 py-0.5"
-                title="Token count is an approximation based on character ratios. No public tokeniser is available for this provider."
+                title={uiText("Token count is an approximation based on character ratios. No public tokeniser is available for this provider.")}
               >
                 ~approx
               </span>
@@ -73,7 +74,7 @@ function EstimateRow({ estimate }: { estimate: TokenEstimate }) {
         <div className="flex items-center gap-6 shrink-0">
           {/* Token count */}
           <div className="text-right">
-            <div className="text-[11px] text-text-muted mb-0.5">Tokens</div>
+            <div className="text-[11px] text-text-muted mb-0.5">{uiText("Tokens")}</div>
             <div className="text-[14px] font-semibold text-text-base font-mono">
               {formatTokens(estimate.tokens)}
             </div>
@@ -81,7 +82,7 @@ function EstimateRow({ estimate }: { estimate: TokenEstimate }) {
 
           {/* Input cost */}
           <div className="text-right min-w-[80px]">
-            <div className="text-[11px] text-text-muted mb-0.5">Input cost</div>
+            <div className="text-[11px] text-text-muted mb-0.5">{uiText("Input cost")}</div>
             <div className="text-[14px] font-semibold text-text-base font-mono">
               {formatCost(estimate.estimated_input_cost)}
             </div>
@@ -89,12 +90,12 @@ function EstimateRow({ estimate }: { estimate: TokenEstimate }) {
 
           {/* Rate */}
           <div className="text-right min-w-[90px] hidden sm:block">
-            <div className="text-[11px] text-text-muted mb-0.5">Per 1M tokens</div>
+            <div className="text-[11px] text-text-muted mb-0.5">{uiText("Per 1M tokens")}</div>
             <div className="text-[12px] text-text-muted font-mono">
-              ${estimate.cost_per_million_input.toFixed(2)} in
+              ${estimate.cost_per_million_input.toFixed(2)} {uiText("in")}
             </div>
             <div className="text-[12px] text-text-muted font-mono">
-              ${estimate.cost_per_million_output.toFixed(2)} out
+              ${estimate.cost_per_million_output.toFixed(2)} {uiText("out")}
             </div>
           </div>
         </div>
@@ -149,7 +150,7 @@ export default function TokenEstimator() {
         setError(null);
       }
     } catch (e) {
-      setError(`Failed to open file: ${e}`);
+      setError(uiText("Failed to open file: {0}", e));
     }
   }, []);
 
@@ -177,20 +178,19 @@ export default function TokenEstimator() {
         <div className="flex items-start gap-3 px-4 py-3 rounded-md bg-bg-sidebar border border-border-strong/30 text-[12px] text-text-muted">
           <Info size={14} className="shrink-0 mt-0.5 text-text-muted" />
           <span>
-            OpenAI models use <strong className="text-text-base">exact</strong> BPE counting via tiktoken.
-            Claude and Gemini use <strong className="text-text-base">character-ratio approximations</strong> (~5–10% variance) since no public tokenisers exist for those providers.
+            {uiText("OpenAI models use")} <strong className="text-text-base">{uiText("exact")}</strong> {uiText("BPE counting via tiktoken. Claude and Gemini use")} <strong className="text-text-base">{uiText("character-ratio approximations")}</strong> {uiText("(~5–10% variance) since no public tokenisers exist for those providers.")}
           </span>
         </div>
 
         {/* Input section */}
         <div className="space-y-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-[13px] font-semibold text-text-base">Input</h2>
+            <h2 className="text-[13px] font-semibold text-text-base">{uiText("Input")}</h2>
             <div className="flex items-center gap-2">
               {/* Stats */}
               {!filePath && text.length > 0 && (
                 <span className="text-[11px] text-text-muted">
-                  {charCount.toLocaleString()} chars · {wordCount.toLocaleString()} words
+                  {charCount.toLocaleString()} {uiText("chars ·")} {wordCount.toLocaleString()} {uiText("words")}
                 </span>
               )}
               {/* File picker */}
@@ -199,7 +199,7 @@ export default function TokenEstimator() {
                 className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium text-text-muted bg-bg-sidebar border border-border-strong/30 hover:border-border-strong/60 hover:text-text-base transition-colors"
               >
                 <FolderOpen size={12} />
-                Open file
+                {uiText("Open file")}
               </button>
             </div>
           </div>
@@ -212,7 +212,7 @@ export default function TokenEstimator() {
               <button
                 onClick={handleClearFile}
                 className="text-text-muted hover:text-text-base transition-colors"
-                title="Remove file"
+                title={uiText("Remove file")}
               >
                 <X size={13} />
               </button>
@@ -223,7 +223,7 @@ export default function TokenEstimator() {
           {!filePath && (
             <textarea
               className="w-full h-48 px-4 py-3 rounded-md bg-bg-input border border-border-strong/40 text-[13px] text-text-base placeholder:text-text-muted focus:outline-none focus:border-brand/50 resize-none font-mono custom-scrollbar"
-              placeholder="Paste text here to estimate token counts…"
+              placeholder={uiText("Paste text here to estimate token counts…")}
               value={text}
               onChange={handleTextChange}
               spellCheck={false}
@@ -238,7 +238,7 @@ export default function TokenEstimator() {
           className="flex items-center gap-2 px-4 py-2 rounded-md text-[13px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <Hash size={14} />
-          {loading ? "Estimating…" : "Estimate tokens"}
+          {loading ? uiText("Estimating…") : uiText("Estimate tokens")}
         </button>
 
         {/* Error */}
@@ -254,7 +254,7 @@ export default function TokenEstimator() {
           <div className="space-y-3">
             <div className="flex items-center gap-2">
               <DollarSign size={14} className="text-text-muted" />
-              <h2 className="text-[13px] font-semibold text-text-base">Estimates</h2>
+              <h2 className="text-[13px] font-semibold text-text-base">{uiText("Estimates")}</h2>
             </div>
 
             {/* Group by provider */}
@@ -275,14 +275,14 @@ export default function TokenEstimator() {
 
             {/* Prices footer */}
             <p className="text-[11px] text-text-muted pt-1">
-              Prices are indicative as of early 2025 and may have changed. Always verify with each provider's pricing page.
+              {uiText("Prices are indicative as of early 2025 and may have changed. Always verify with each provider's pricing page.")}
             </p>
           </div>
         )}
 
         {estimates && estimates.length === 0 && (
           <div className="text-[13px] text-text-muted text-center py-6">
-            No content to estimate — the input was empty.
+            {uiText("No content to estimate — the input was empty.")}
           </div>
         )}
       </div>

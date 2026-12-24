@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 /** Section header rendered at the top of a library list when recently-added
  *  items are present. */
 export function RecentlyAddedSectionLabel() {
@@ -5,7 +6,7 @@ export function RecentlyAddedSectionLabel() {
     <li className="list-none px-3 pt-2 pb-1 select-none">
       <span className="text-[10px] font-semibold uppercase tracking-wider text-text-muted/60 flex items-center gap-1.5">
         <span className="w-1.5 h-1.5 rounded-full bg-success shrink-0" />
-        Recently added
+        {uiText("Recently added")}
       </span>
     </li>
   );

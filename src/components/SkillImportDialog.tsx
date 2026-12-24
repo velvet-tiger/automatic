@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -200,7 +201,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
     const selected = await open({
       multiple: false,
       directory: true,
-      title: "Select a skill folder or an Agent Plugin package folder",
+      title: uiText("Select a skill folder or an Agent Plugin package folder"),
     });
     if (typeof selected !== "string") return;
     await importLocalPath(selected);
@@ -213,7 +214,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
         { name: "Skill Files", extensions: ["skill", "md", "json"] },
         { name: "All Files", extensions: ["*"] },
       ],
-      title: "Select SKILL.md, .skill package, or plugin.json",
+      title: uiText("Select SKILL.md, .skill package, or plugin.json"),
     });
 
     if (typeof selected !== "string") return;
@@ -247,7 +248,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
       const result = parseInvokeResult<ImportedSkill[]>(rawResult);
 
       if (result.length === 0) {
-        setError("No skills found at the selected path.");
+        setError(uiText("No skills found at the selected path."));
         setStatus("error");
         return;
       }
@@ -264,7 +265,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
 
   const handleRepositoryImport = async () => {
     if (!repoUrl.trim()) {
-      setError("Please enter a repository URL.");
+      setError(uiText("Please enter a repository URL."));
       return;
     }
 
@@ -278,7 +279,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
       const result = parseInvokeResult<ImportedSkillFromRepo[]>(rawResult);
 
       if (result.length === 0) {
-        setError("No skills found in the repository.");
+        setError(uiText("No skills found in the repository."));
         setStatus("error");
         return;
       }
@@ -312,7 +313,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
       <div className="relative bg-bg-input border border-border-strong rounded-xl shadow-2xl w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-border-strong/40">
-          <h2 className="text-[15px] font-semibold text-text-base">Import Skill</h2>
+          <h2 className="text-[15px] font-semibold text-text-base">{uiText("Import Skill")}</h2>
           <button
             onClick={handleClose}
             className="p-1 text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded transition-colors"
@@ -333,7 +334,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
               }`}
             >
               <FolderOpen size={14} />
-              Local File
+              {uiText("Local File")}
             </button>
             <button
               onClick={() => setMode("repository")}
@@ -344,7 +345,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
               }`}
             >
               <GithubMark size={14} />
-              Repository URL
+              {uiText("Repository URL")}
             </button>
           </div>
         </div>
@@ -354,28 +355,28 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
           {mode === "local" ? (
             <div className="space-y-4">
               <p className="text-[13px] text-text-muted leading-relaxed">
-                Import a skill from your local filesystem. You can select:
+                {uiText("Import a skill from your local filesystem. You can select:")}
               </p>
               <ul className="text-[13px] text-text-muted space-y-1.5 ml-4">
                 <li className="flex items-start gap-2">
                   <span className="text-brand">•</span>
-                  <span>A <code className="font-mono text-[11px] bg-bg-sidebar px-1 rounded">.skill</code> package file (Claude skill format)</span>
+                  <span>A <code className="font-mono text-[11px] bg-bg-sidebar px-1 rounded">.skill</code> {uiText("package file (Claude skill format)")}</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="text-brand">•</span>
-                  <span>A <code className="font-mono text-[11px] bg-bg-sidebar px-1 rounded">SKILL.md</code> file to import directly</span>
+                  <span>A <code className="font-mono text-[11px] bg-bg-sidebar px-1 rounded">SKILL.md</code> {uiText("file to import directly")}</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="text-brand">•</span>
-                  <span>A folder with <code className="font-mono text-[11px] bg-bg-sidebar px-1 rounded">skill.json</code> at root</span>
+                  <span>{uiText("A folder with")} <code className="font-mono text-[11px] bg-bg-sidebar px-1 rounded">skill.json</code> {uiText("at root")}</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="text-brand">•</span>
-                  <span>A folder to scan for <code className="font-mono text-[11px] bg-bg-sidebar px-1 rounded">SKILL.md</code> files (up to 3 levels deep)</span>
+                  <span>{uiText("A folder to scan for")} <code className="font-mono text-[11px] bg-bg-sidebar px-1 rounded">SKILL.md</code> {uiText("files (up to 3 levels deep)")}</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="text-brand">•</span>
-                  <span>An Agent Plugin package folder, with <code className="font-mono text-[11px] bg-bg-sidebar px-1 rounded">plugin.json</code> at root. Its skills and MCP servers are added.</span>
+                  <span>{uiText("An Agent Plugin package folder, with")} <code className="font-mono text-[11px] bg-bg-sidebar px-1 rounded">plugin.json</code> {uiText("at root. Its skills and MCP servers are added.")}</span>
                 </li>
               </ul>
 
@@ -387,12 +388,12 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
                 {status === "importing" ? (
                   <>
                     <Loader2 size={16} className="animate-spin" />
-                    Importing...
+                    {uiText("Importing...")}
                   </>
                 ) : (
                   <>
                     <Download size={16} />
-                    Select File
+                    {uiText("Select File")}
                   </>
                 )}
               </button>
@@ -402,13 +403,13 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
                 className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-bg-sidebar hover:bg-bg-base border border-border-strong/40 text-text-base rounded-lg text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <FolderOpen size={16} />
-                Select Folder
+                {uiText("Select Folder")}
               </button>
 
               {installedPackages && (installedPackages.packages.length > 0 || installedPackages.errors.length > 0) && (
                 <div>
                   <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1.5">
-                    Agent Plugin packages in ~/.agents/plugins
+                    {uiText("Agent Plugin packages in ~/.agents/plugins")}
                   </div>
                   <ul className="bg-bg-sidebar border border-border-strong/40 rounded-lg overflow-hidden divide-y divide-border-strong/40">
                     {installedPackages.packages.map((pkg) => (
@@ -420,7 +421,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
                             {pkg.version ? <span className="text-text-muted"> {pkg.version}</span> : null}
                           </div>
                           <div className="text-text-muted truncate">
-                            {pkg.skill_count} skill{pkg.skill_count === 1 ? "" : "s"}, {pkg.mcp_server_count} MCP server{pkg.mcp_server_count === 1 ? "" : "s"}
+                            {pkg.skill_count} {uiText("skill")}{pkg.skill_count === 1 ? "" : uiText("s")}, {pkg.mcp_server_count} {uiText("MCP server")}{pkg.mcp_server_count === 1 ? "" : uiText("s")}
                           </div>
                         </div>
                         <button
@@ -428,7 +429,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
                           disabled={status === "importing"}
                           className="px-2.5 py-1 rounded-md text-[12px] font-medium text-brand hover:bg-brand/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          Import
+                          {uiText("Import")}
                         </button>
                       </li>
                     ))}
@@ -444,13 +445,13 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
           ) : (
             <div className="space-y-4">
               <p className="text-[13px] text-text-muted leading-relaxed">
-                Import a skill from a GitHub repository. Enter the repository URL or owner/repo shorthand.
+                {uiText("Import a skill from a GitHub repository. Enter the repository URL or owner/repo shorthand.")}
               </p>
 
               <div className="space-y-3">
                 <div>
                   <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1.5">
-                    Repository URL <span className="text-red-400">*</span>
+                    {uiText("Repository URL")} <span className="text-red-400">*</span>
                   </label>
                   <input
                     type="text"
@@ -464,13 +465,13 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
 
                 <div>
                   <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1.5">
-                    Skill Name <span className="text-text-muted/60">(optional)</span>
+                    {uiText("Skill Name")} <span className="text-text-muted/60">{uiText("(optional)")}</span>
                   </label>
                   <input
                     type="text"
                     value={skillName}
                     onChange={(e) => setSkillName(e.target.value)}
-                    placeholder="Auto-detected from repository"
+                    placeholder={uiText("Auto-detected from repository")}
                     className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 hover:border-border-strong focus:border-brand outline-none text-[13px] text-text-base placeholder-text-muted/40"
                     spellCheck={false}
                   />
@@ -485,12 +486,12 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
                 {status === "importing" ? (
                   <>
                     <Loader2 size={16} className="animate-spin" />
-                    Importing...
+                    {uiText("Importing...")}
                   </>
                 ) : (
                   <>
                     <GithubMark size={16} />
-                    Import from Repository
+                    {uiText("Import from Repository")}
                   </>
                 )}
               </button>
@@ -518,7 +519,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
                 <div className="flex items-center gap-2 mb-2">
                   <CheckCircle2 size={14} className="text-success" />
                   <span className="text-[12px] font-medium text-success">
-                    Imported {total} skill{total > 1 ? "s" : ""}
+                    {uiText("Imported")} {total} {uiText("skill")}{total > 1 ? uiText("s") : ""}
                     {breakdown ? ` (${breakdown})` : ""}
                   </span>
                 </div>
@@ -534,7 +535,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
                             : "bg-success/15 text-success"
                         }`}
                       >
-                        {skill.wasUpdated ? "Updated" : "New"}
+                        {skill.wasUpdated ? uiText("Updated") : uiText("New")}
                       </span>
                     </li>
                   ))}
@@ -563,7 +564,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
             onClick={handleClose}
             className="px-4 py-2 text-[13px] font-medium text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded-lg transition-colors"
           >
-            {status === "success" ? "Done" : "Cancel"}
+            {status === "success" ? uiText("Done") : uiText("Cancel")}
           </button>
         </div>
       </div>
@@ -579,7 +580,7 @@ function AgentPackageResultPanel({ result }: { result: AgentPackageImportResult 
       {importedCount === 0 ? (
         <div className="p-3 rounded-lg bg-bg-sidebar border border-border-strong/40">
           <span className="text-[12px] font-medium text-text-base">
-            Nothing was imported from {result.package_name}.
+            {uiText("Nothing was imported from")} {result.package_name}.
           </span>
         </div>
       ) : (
@@ -587,7 +588,7 @@ function AgentPackageResultPanel({ result }: { result: AgentPackageImportResult 
         <div className="flex items-center gap-2 mb-2">
           <CheckCircle2 size={14} className="text-success" />
           <span className="text-[12px] font-medium text-success">
-            Imported {importedCount} item{importedCount === 1 ? "" : "s"} from {result.package_name}
+            {uiText("Imported")} {importedCount} {uiText("item")}{importedCount === 1 ? "" : uiText("s")} {uiText("from")} {result.package_name}
           </span>
         </div>
         <ul className="space-y-1">
@@ -595,20 +596,20 @@ function AgentPackageResultPanel({ result }: { result: AgentPackageImportResult 
             <li key={`skill-${name}`} className="flex items-center gap-2 text-[12px] text-text-muted">
               <FileText size={12} className="text-success" />
               <span className="font-mono">{name}</span>
-              <span className="ml-auto text-[10px] uppercase tracking-wider">Skill</span>
+              <span className="ml-auto text-[10px] uppercase tracking-wider">{uiText("Skill")}</span>
             </li>
           ))}
           {result.imported_mcp_servers.map((name) => (
             <li key={`mcp-${name}`} className="flex items-center gap-2 text-[12px] text-text-muted">
               <Server size={12} className="text-success" />
               <span className="font-mono">{name}</span>
-              <span className="ml-auto text-[10px] uppercase tracking-wider">MCP server</span>
+              <span className="ml-auto text-[10px] uppercase tracking-wider">{uiText("MCP server")}</span>
             </li>
           ))}
         </ul>
         {result.imported_mcp_servers.length > 0 && (
           <p className="mt-2 text-[12px] text-text-muted leading-relaxed">
-            Local MCP servers run from the package folder. Keep it at{" "}
+            {uiText("Local MCP servers run from the package folder. Keep it at")}{" "}
             <span className="font-mono break-all">{result.package_root}</span>.
           </p>
         )}
@@ -619,13 +620,13 @@ function AgentPackageResultPanel({ result }: { result: AgentPackageImportResult 
         <div className="p-3 rounded-lg bg-warning/10 border border-warning/20">
           <div className="flex items-center gap-2 mb-2">
             <AlertTriangle size={14} className="text-warning" />
-            <span className="text-[12px] font-medium text-warning">Not imported</span>
+            <span className="text-[12px] font-medium text-warning">{uiText("Not imported")}</span>
           </div>
           <ul className="space-y-1 text-[12px] text-text-muted">
             {skipped.map((item) => (
               <li key={`${item.kind}-${item.name}`}>
                 <span className="font-mono">{item.name}</span>
-                {" "}({item.kind === "skill" ? "skill" : "MCP server"}): {item.reason}
+                {" "}({item.kind === "skill" ? uiText("skill") : uiText("MCP server")}): {item.reason}
               </li>
             ))}
             {result.warnings.map((warning) => (
@@ -678,13 +679,13 @@ function AgentPackagePreviewPanel({
 
         {plan.skills.length > 0 && (
           <div>
-            <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1">Skills</div>
+            <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1">{uiText("Skills")}</div>
             <ul className="space-y-1 text-[12px] text-text-muted">
               {plan.skills.map((skill) => (
                 <li key={skill.name}>
                   <span className="font-mono text-text-base">{skill.name}</span>
                   {skill.projects.length > 0 && (
-                    <span className="text-warning"> · will be added to projects: {skill.projects.join(", ")}</span>
+                    <span className="text-warning"> {uiText("· will be added to projects:")} {skill.projects.join(", ")}</span>
                   )}
                 </li>
               ))}
@@ -694,7 +695,7 @@ function AgentPackagePreviewPanel({
 
         {plannedServers.length > 0 && (
           <div>
-            <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1">MCP servers</div>
+            <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1">{uiText("MCP servers")}</div>
             <ul className="space-y-2 text-[12px] text-text-muted">
               {plannedServers.map(({ server, projects }) => {
                 const envKeys = Object.keys(server.config.env ?? {});
@@ -706,10 +707,10 @@ function AgentPackagePreviewPanel({
                       <span> ({server.config.type})</span>
                     </div>
                     <div className="font-mono break-all">{describeServer(server.config)}</div>
-                    {server.config.cwd && <div>Runs in: <span className="font-mono break-all">{server.config.cwd}</span></div>}
-                    {envKeys.length > 0 && <div>Environment: <span className="font-mono">{envKeys.join(", ")}</span></div>}
-                    {headerKeys.length > 0 && <div>Headers: <span className="font-mono">{headerKeys.join(", ")}</span></div>}
-                    {projects.length > 0 && <div className="text-warning">Will be added to projects: {projects.join(", ")}</div>}
+                    {server.config.cwd && <div>{uiText("Runs in:")} <span className="font-mono break-all">{server.config.cwd}</span></div>}
+                    {envKeys.length > 0 && <div>{uiText("Environment:")} <span className="font-mono">{envKeys.join(", ")}</span></div>}
+                    {headerKeys.length > 0 && <div>{uiText("Headers:")} <span className="font-mono">{headerKeys.join(", ")}</span></div>}
+                    {projects.length > 0 && <div className="text-warning">{uiText("Will be added to projects:")} {projects.join(", ")}</div>}
                   </li>
                 );
               })}
@@ -719,7 +720,7 @@ function AgentPackagePreviewPanel({
 
         {(skipped.length > 0 || pkg.warnings.length > 0) && (
           <div>
-            <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1">Will not be imported</div>
+            <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1">{uiText("Will not be imported")}</div>
             <ul className="space-y-1 text-[12px] text-text-muted">
               {skipped.map((item) => (
                 <li key={`${item.kind}-${item.name}`}>
@@ -740,7 +741,7 @@ function AgentPackagePreviewPanel({
           disabled={busy}
           className="px-4 py-2 text-[13px] font-medium text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded-lg transition-colors disabled:opacity-50"
         >
-          Cancel
+          {uiText("Cancel")}
         </button>
         <button
           onClick={onConfirm}
@@ -748,7 +749,7 @@ function AgentPackagePreviewPanel({
           className="flex items-center gap-2 px-4 py-2 bg-brand hover:bg-brand-hover text-white rounded-lg text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
-          Import
+          {uiText("Import")}
         </button>
       </div>
     </div>

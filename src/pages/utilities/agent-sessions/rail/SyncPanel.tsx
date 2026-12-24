@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -68,7 +69,7 @@ export function SyncPanel({ onDone }: { onDone?: () => void }) {
         ) : rail.syncPending ? (
           <Note>{SYNC_PENDING_NOTE}</Note>
         ) : (
-          <Muted>The project and its agent files are in step.</Muted>
+          <Muted>{uiText("The project and its agent files are in step.")}</Muted>
         )}
         {outcome && <Note tone={outcome.tone}>{outcome.text}</Note>}
       </>
@@ -77,7 +78,7 @@ export function SyncPanel({ onDone }: { onDone?: () => void }) {
 
   return (
     <>
-      <List label="Sync problems">
+      <List label={uiText("Sync problems")}>
         {items.map((notice) =>
           notice.source.kind === "drift" && split ? (
             <DriftRows key={notice.id} notice={notice} split={split} onReview={() => rail.openProject("summary")} />
@@ -88,20 +89,20 @@ export function SyncPanel({ onDone }: { onDone?: () => void }) {
       </List>
       {split && split.needsChoice.length > 0 && (
         <Muted>
-          A sync does not change files edited outside Automatic. Review them in the project to keep or replace them.
+          {uiText("A sync does not change files edited outside Automatic. Review them in the project to keep or replace them.")}
         </Muted>
       )}
       {split && split.syncable.length > 0 && (
         <>
           <Note>{CONFIG_APPLIES_NOTE}</Note>
           {readOnly ? (
-            <Muted>This project is read-only on this computer, so Automatic does not write its files.</Muted>
+            <Muted>{uiText("This project is read-only on this computer, so Automatic does not write its files.")}</Muted>
           ) : archived ? (
             <Muted>{ARCHIVED_NOTE}</Muted>
           ) : (
             <Actions>
               <Act primary onClick={() => void sync()} disabled={syncing}>
-                {syncing ? "Syncing" : "Sync now"}
+                {syncing ? uiText("Syncing") : uiText("Sync now")}
               </Act>
             </Actions>
           )}
@@ -117,7 +118,7 @@ function NoticeRow({ notice, onReview }: { notice: ProjectNotice; onReview: () =
   const { title, detail } = noticeSummary(notice);
   return (
     <Item title={title} detail={detail}>
-      <Act onClick={onReview}>Review</Act>
+      <Act onClick={onReview}>{uiText("Review")}</Act>
     </Item>
   );
 }
@@ -139,11 +140,11 @@ function DriftRows({
   return (
     <>
       {split.syncable.length > 0 && (
-        <Item title="Agent files differ from the project" detail={listNames(split.syncable)} />
+        <Item title={uiText("Agent files differ from the project")} detail={listNames(split.syncable)} />
       )}
       {split.needsChoice.length > 0 && (
-        <Item title="Changed outside Automatic" detail={listNames(split.needsChoice)}>
-          <Act onClick={onReview}>Review</Act>
+        <Item title={uiText("Changed outside Automatic")} detail={listNames(split.needsChoice)}>
+          <Act onClick={onReview}>{uiText("Review")}</Act>
         </Item>
       )}
     </>

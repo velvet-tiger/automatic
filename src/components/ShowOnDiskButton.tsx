@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen } from "lucide-react";
 
@@ -42,7 +43,7 @@ export function ShowOnDiskButton({ kind, name, onError }: ShowOnDiskButtonProps)
       type="button"
       onClick={() => void reveal()}
       className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
-      title={`${label}: open the file manager at this item`}
+      title={uiText("{0}: open the file manager at this item", label)}
     >
       <FolderOpen size={12} /> {label}
     </button>

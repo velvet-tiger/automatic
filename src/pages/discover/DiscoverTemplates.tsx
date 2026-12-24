@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -134,7 +135,7 @@ function DependencyPanel({ report }: { report: TemplateDependencyReport }) {
     return (
       <div className="flex items-center gap-2 px-3 py-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[12px] text-emerald-400">
         <CheckCircle2 size={13} className="flex-shrink-0" />
-        All dependencies installed
+        {uiText("All dependencies installed")}
       </div>
     );
   }
@@ -150,10 +151,10 @@ function DependencyPanel({ report }: { report: TemplateDependencyReport }) {
       <div className="flex items-center gap-2 px-3 py-2 border-b border-brand/20">
         <PackagePlus size={12} className="text-brand flex-shrink-0" />
         <span className="text-[11px] font-semibold text-brand tracking-wider uppercase">
-          Skills not yet installed
+          {uiText("Skills not yet installed")}
         </span>
         <span className="ml-auto text-[10px] text-brand/60">
-          {missingSkills.length} missing
+          {missingSkills.length} {uiText("missing")}
         </span>
       </div>
 
@@ -165,11 +166,11 @@ function DependencyPanel({ report }: { report: TemplateDependencyReport }) {
             {s.bundled ? (
               <span className="text-[10px] text-brand/70 ml-auto flex-shrink-0 flex items-center gap-1">
                 <PackagePlus size={9} />
-                bundled
+                {uiText("bundled")}
               </span>
             ) : (
               <span className="text-[10px] text-text-muted ml-auto flex-shrink-0 italic">
-                install manually
+                {uiText("install manually")}
               </span>
             )}
           </div>
@@ -180,7 +181,7 @@ function DependencyPanel({ report }: { report: TemplateDependencyReport }) {
             <Server size={10} className="text-amber-400/70 flex-shrink-0" />
             <span className="font-mono text-text-base">{s}</span>
             <span className="text-[10px] text-text-muted ml-auto flex-shrink-0 italic">
-              add manually
+              {uiText("add manually")}
             </span>
           </div>
         ))}
@@ -188,8 +189,8 @@ function DependencyPanel({ report }: { report: TemplateDependencyReport }) {
 
       {willAutoInstall.length > 0 && (
         <div className="px-3 pb-2.5 text-[10px] text-brand/70">
-          {willAutoInstall.length} bundled skill{willAutoInstall.length !== 1 ? "s" : ""} will be installed automatically when you import this template.
-          {needsManual.length > 0 && ` ${needsManual.length} must be installed manually.`}
+          {willAutoInstall.length} {uiText("bundled skill")}{willAutoInstall.length !== 1 ? uiText("s") : ""} {uiText("will be installed automatically when you import this template.")}
+          {needsManual.length > 0 && uiText(" {0} must be installed manually.", needsManual.length)}
         </div>
       )}
     </div>
@@ -232,7 +233,7 @@ function TemplateCard({
           {imported && (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-brand/10 border border-brand/20 text-[10px] font-medium text-brand">
               <CheckCircle2 size={10} />
-              Imported
+              {uiText("Imported")}
             </span>
           )}
           <ArrowRight size={13} className="text-surface group-hover:text-text-muted transition-colors" />
@@ -251,7 +252,7 @@ function TemplateCard({
         {template.skills.length > 0 && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[10px] text-text-muted">
             <Code size={10} />
-            {template.skills.length} skill{template.skills.length !== 1 ? "s" : ""}
+            {template.skills.length} {uiText("skill")}{template.skills.length !== 1 ? uiText("s") : ""}
           </span>
         )}
         {template.mcp_servers.length > 0 && (
@@ -263,7 +264,7 @@ function TemplateCard({
         {hasInstruction && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[10px] text-text-muted">
             <FileText size={10} />
-            Instructions
+            {uiText("Instructions")}
           </span>
         )}
       </div>
@@ -345,7 +346,7 @@ function TemplateDetail({
             className="flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors"
           >
             <ArrowLeft size={13} />
-            Back
+            {uiText("Back")}
           </button>
           <span className="text-surface">/</span>
           <div className="flex items-center gap-2.5">
@@ -362,7 +363,7 @@ function TemplateDetail({
             <div className="flex items-center gap-2">
               <div className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-brand">
                 <CheckCircle2 size={12} />
-                Imported
+                {uiText("Imported")}
               </div>
               {onGoToTemplate && (
                 <button
@@ -370,7 +371,7 @@ function TemplateDetail({
                   className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors shadow-sm border border-transparent"
                 >
                   <ArrowRight size={12} />
-                  Go to template
+                  {uiText("Go to template")}
                 </button>
               )}
             </div>
@@ -381,9 +382,9 @@ function TemplateDetail({
               className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm border border-transparent"
             >
               {importing ? (
-                <><Loader2 size={12} className="animate-spin" /> Importing…</>
+                <><Loader2 size={12} className="animate-spin" /> {uiText("Importing…")}</>
               ) : (
-                <><Download size={12} /> Import Template</>
+                <><Download size={12} /> {uiText("Import Template")}</>
               )}
             </button>
           )}
@@ -406,7 +407,7 @@ function TemplateDetail({
               <div className="flex items-center gap-2 mb-3">
                 <FileText size={13} className="text-brand" />
                 <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                  Project Instructions
+                  {uiText("Project Instructions")}
                 </span>
               </div>
               {instruction ? (
@@ -416,7 +417,7 @@ function TemplateDetail({
                   </pre>
                 </div>
               ) : (
-                <p className="text-[12px] text-text-muted italic">No instructions included.</p>
+                <p className="text-[12px] text-text-muted italic">{uiText("No instructions included.")}</p>
               )}
             </div>
 
@@ -431,12 +432,12 @@ function TemplateDetail({
                 <div>
                   <div className="flex items-center gap-2 mb-2.5">
                     <PackagePlus size={12} className="text-text-muted" />
-                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Dependencies</span>
+                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Dependencies")}</span>
                   </div>
                   {depLoading ? (
                     <div className="flex items-center gap-2 text-[11px] text-text-muted">
                       <Loader2 size={11} className="animate-spin" />
-                      Checking…
+                      {uiText("Checking…")}
                     </div>
                   ) : depReport ? (
                     <DependencyPanel report={depReport} />
@@ -449,7 +450,7 @@ function TemplateDetail({
                 <div>
                   <div className="flex items-center gap-2 mb-2.5">
                     <Code size={12} className="text-brand" />
-                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Skills</span>
+                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Skills")}</span>
                     <span className="text-[10px] bg-brand/15 text-brand px-1.5 py-0.5 rounded">
                       {template.skills.length}
                     </span>
@@ -480,7 +481,7 @@ function TemplateDetail({
                 <div>
                   <div className="flex items-center gap-2 mb-2.5">
                     <Server size={12} className="text-warning" />
-                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">MCP Servers</span>
+                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("MCP Servers")}</span>
                     <span className="text-[10px] bg-warning/15 text-warning px-1.5 py-0.5 rounded">
                       {template.mcp_servers.length}
                     </span>
@@ -510,7 +511,7 @@ function TemplateDetail({
                 <div>
                   <div className="flex items-center gap-2 mb-2.5">
                     <Tag size={12} className="text-text-muted" />
-                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Tags</span>
+                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Tags")}</span>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {template.tags.map((tag) => (
@@ -525,28 +526,28 @@ function TemplateDetail({
               {/* What import does */}
               <div className="p-3.5 rounded-lg bg-bg-input border border-border-strong/40">
                 <div className="text-[10px] font-semibold text-text-muted tracking-wider uppercase mb-2">
-                  What Import Does
+                  {uiText("What Import Does")}
                 </div>
                 <ul className="space-y-1.5 text-[11px] text-text-muted">
                   <li className="flex items-start gap-1.5">
                     <FolderOpen size={10} className="text-brand flex-shrink-0 mt-0.5" />
-                    Adds an editable copy to your Project Templates
+                    {uiText("Adds an editable copy to your Project Templates")}
                   </li>
                   {instruction && (
                     <li className="flex items-start gap-1.5">
                       <FileText size={10} className="text-brand flex-shrink-0 mt-0.5" />
-                      Includes unified project instructions
+                      {uiText("Includes unified project instructions")}
                     </li>
                   )}
                   {template.skills.length > 0 && (
                     <li className="flex items-start gap-1.5">
                       <Code size={10} className="text-brand flex-shrink-0 mt-0.5" />
-                      Pre-configures {template.skills.length} skill{template.skills.length !== 1 ? "s" : ""}
+                      {uiText("Pre-configures")} {template.skills.length} {uiText("skill")}{template.skills.length !== 1 ? uiText("s") : ""}
                     </li>
                   )}
                   <li className="flex items-start gap-1.5">
                     <span className="text-brand flex-shrink-0 mt-0.5">·</span>
-                    You choose which agents to use
+                    {uiText("You choose which agents to use")}
                   </li>
                 </ul>
               </div>
@@ -644,7 +645,7 @@ export default function DiscoverTemplates({ resetKey, onNavigateToTemplate, init
       await invoke("import_bundled_template", { name: selected.name });
       setImportedNames((prev) => new Set([...prev, selected.name]));
     } catch (err: any) {
-      setImportError(`Import failed: ${err}`);
+      setImportError(uiText("Import failed: {0}", err));
     } finally {
       setImporting(false);
     }
@@ -676,10 +677,9 @@ export default function DiscoverTemplates({ resetKey, onNavigateToTemplate, init
             <div className="w-12 h-12 mx-auto mb-4 rounded-2xl bg-brand/10 border border-brand/20 flex items-center justify-center">
               <FolderOpen size={20} className="text-brand" strokeWidth={1.5} />
             </div>
-            <h2 className="text-[18px] font-semibold text-text-base mb-1.5">Discover Templates</h2>
+            <h2 className="text-[18px] font-semibold text-text-base mb-1.5">{uiText("Discover Templates")}</h2>
             <p className="text-[13px] text-text-muted leading-relaxed">
-              Pre-built project configurations for common stacks. Import a template to add it to
-              your Project Templates library, then apply it to any project.
+              {uiText("Pre-built project configurations for common stacks. Import a template to add it to your Project Templates library, then apply it to any project.")}
             </p>
           </div>
 
@@ -691,7 +691,7 @@ export default function DiscoverTemplates({ resetKey, onNavigateToTemplate, init
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search by name, category, or tag…"
+                placeholder={uiText("Search by name, category, or tag…")}
                 autoFocus
                 className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-xl pl-11 pr-10 py-3 text-[14px] text-text-base placeholder-text-muted/60 outline-none transition-colors shadow-sm"
               />
@@ -716,20 +716,20 @@ export default function DiscoverTemplates({ resetKey, onNavigateToTemplate, init
               <div className="w-12 h-12 rounded-full border-2 border-dashed border-border-strong/40 flex items-center justify-center mx-auto mb-4">
                 <Search size={18} className="text-text-muted" />
               </div>
-              <h3 className="text-[14px] font-medium text-text-base mb-1">No templates found</h3>
-              <p className="text-[13px] text-text-muted">Try a different search term</p>
+              <h3 className="text-[14px] font-medium text-text-base mb-1">{uiText("No templates found")}</h3>
+              <p className="text-[13px] text-text-muted">{uiText("Try a different search term")}</p>
                <button onClick={() => setQuery("")} className="mt-4 text-[12px] text-brand hover:text-brand-hover transition-colors">
-                 Clear search
+                 {uiText("Clear search")}
                </button>
             </div>
           ) : (
             <>
               <div className="flex items-center justify-between mb-4">
                 <h3 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                  {query.trim() ? `${results.length} result${results.length !== 1 ? "s" : ""}` : "Featured Templates"}
+                  {query.trim() ? uiText("{0} result{1}", results.length, results.length !== 1 ? uiText("s") : "") : uiText("Featured Templates")}
                 </h3>
                 {!query.trim() && importedNames.size > 0 && (
-                  <span className="text-[11px] text-brand">{importedNames.size} imported</span>
+                  <span className="text-[11px] text-brand">{importedNames.size} {uiText("imported")}</span>
                 )}
               </div>
               <div className="grid grid-cols-3 2xl:grid-cols-4 gap-4">

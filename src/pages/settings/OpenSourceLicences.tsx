@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -76,7 +77,7 @@ export default function OpenSourceLicences({ onClose }: OpenSourceLicencesProps)
     try {
       await revealItemInDir(folder);
     } catch (err: unknown) {
-      setRevealError(`Could not show the files: ${String(err)}`);
+      setRevealError(uiText("Could not show the files: {0}", String(err)));
     }
   };
 
@@ -100,11 +101,11 @@ export default function OpenSourceLicences({ onClose }: OpenSourceLicencesProps)
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-border-strong/40">
           <h3 id="open-source-licences-title" className="text-[14px] font-semibold text-text-base">
-            Open-source licences
+            {uiText("Open-source licences")}
           </h3>
           <button
             onClick={onClose}
-            aria-label="Close"
+            aria-label={uiText("Close")}
             className="p-1 rounded text-text-muted hover:text-text-base transition-colors"
           >
             <X size={16} />
@@ -112,27 +113,27 @@ export default function OpenSourceLicences({ onClose }: OpenSourceLicencesProps)
         </div>
 
         <div className="px-5 pt-4 text-[13px] text-text-muted leading-relaxed">
-          Automatic is built with open-source software. These files list each component and its licence.
+          {uiText("Automatic is built with open-source software. These files list each component and its licence.")}
         </div>
 
         {state.kind === "loading" && (
-          <p className="px-5 py-5 text-[13px] text-text-muted">Loading licences...</p>
+          <p className="px-5 py-5 text-[13px] text-text-muted">{uiText("Loading licences...")}</p>
         )}
 
         {state.kind === "error" && (
-          <p className="px-5 py-5 text-[13px] text-danger">Could not read the licence files: {state.message}</p>
+          <p className="px-5 py-5 text-[13px] text-danger">{uiText("Could not read the licence files:")} {state.message}</p>
         )}
 
         {licences !== null && licences.files.length === 0 && (
           <p className="px-5 py-5 text-[13px] text-text-muted">
-            This build does not include licence files. Release builds include them.
+            {uiText("This build does not include licence files. Release builds include them.")}
           </p>
         )}
 
         {licences !== null && licences.files.length > 0 && (
           <>
             <div className="flex items-center justify-between gap-4 px-5 pt-4">
-              <div role="tablist" aria-label="Licence files" className="flex flex-wrap gap-1">
+              <div role="tablist" aria-label={uiText("Licence files")} className="flex flex-wrap gap-1">
                 {licences.files.map((file) => {
                   const selected = file.file_name === activeFile;
                   return (
@@ -162,7 +163,7 @@ export default function OpenSourceLicences({ onClose }: OpenSourceLicencesProps)
                   className="flex items-center gap-1.5 text-[13px] text-text-muted hover:text-text-base transition-colors shrink-0"
                 >
                   <FolderOpen size={14} />
-                  Show files
+                  {uiText("Show files")}
                 </button>
               )}
             </div>

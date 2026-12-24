@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useState, useRef, useEffect } from "react";
 import { DropdownMenu } from "../../components/DropdownMenu";
 import { invoke } from "@tauri-apps/api/core";
@@ -110,7 +111,7 @@ function ProjectPicker({
     return (
       <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] text-text-muted bg-bg-input border border-border-strong/40 italic">
         <FolderOpen size={11} />
-        No projects
+        {uiText("No projects")}
       </span>
     );
   }
@@ -122,7 +123,7 @@ function ProjectPicker({
         className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] text-text-base bg-bg-input border border-border-strong/40 hover:border-border-strong/70 transition-colors max-w-[200px]"
       >
         <FolderOpen size={11} className="text-text-muted shrink-0" />
-        <span className="truncate">{selected?.name ?? "Select project…"}</span>
+        <span className="truncate">{selected?.name ?? uiText("Select project…")}</span>
         <ChevronDown size={11} className={`text-text-muted transition-transform shrink-0 ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
@@ -238,7 +239,7 @@ export default function AiPlayground() {
       let response: string;
       if (toolsEnabled) {
         if (!workingDir) {
-          setError("Select a project directory before using file tools.");
+          setError(uiText("Select a project directory before using file tools."));
           setLoading(false);
           setMessages((prev) => prev.slice(0, -1)); // remove the optimistic user msg
           setInput(text);
@@ -289,7 +290,7 @@ export default function AiPlayground() {
       {/* ── Header bar ── */}
       <div className="border-b border-border-strong/40 px-5 py-3 flex items-center gap-3 bg-bg-base shrink-0">
         <Bot size={15} className="text-brand" />
-        <span className="text-[13px] font-medium text-text-base">AI Playground</span>
+        <span className="text-[13px] font-medium text-text-base">{uiText("AI Playground")}</span>
 
         <ModelPicker value={model} onChange={setModel} models={models} />
 
@@ -319,7 +320,7 @@ export default function AiPlayground() {
               className="flex items-center gap-1 text-[11px] text-text-muted hover:text-red-400 transition-colors"
             >
               <Trash2 size={12} />
-              Clear
+              {uiText("Clear")}
             </button>
           )}
         </div>
@@ -332,14 +333,14 @@ export default function AiPlayground() {
           className="w-full flex items-center gap-2 px-5 py-2 text-[12px] text-text-muted hover:text-text-base transition-colors"
         >
           {showSystem ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-          System prompt {system.trim() ? `(${system.trim().slice(0, 40)}${system.length > 40 ? "…" : ""})` : "(none)"}
+          {uiText("System prompt")} {system.trim() ? `(${system.trim().slice(0, 40)}${system.length > 40 ? "…" : ""})` : uiText("(none)")}
         </button>
         {showSystem && (
           <div className="px-5 pb-3">
             <textarea
               value={system}
               onChange={(e) => setSystem(e.target.value)}
-              placeholder="You are a helpful assistant..."
+              placeholder={uiText("You are a helpful assistant...")}
               rows={3}
               className="w-full bg-bg-input border border-border-strong/40 rounded-md text-[12px] text-text-base px-3 py-2 resize-none focus:outline-none focus:ring-1 focus:ring-brand placeholder:text-text-muted/50 custom-scrollbar"
             />
@@ -352,9 +353,9 @@ export default function AiPlayground() {
         {messages.length === 0 && (
           <div className="flex flex-col items-center justify-center h-full text-center text-text-muted select-none">
             <Bot size={32} className="mb-3 opacity-30" />
-            <p className="text-[13px] font-medium mb-1">AI Playground</p>
-            <p className="text-[12px] opacity-70">Send a message to test the Anthropic integration.</p>
-            <p className="text-[11px] mt-3 opacity-50">Cmd+Enter to send</p>
+            <p className="text-[13px] font-medium mb-1">{uiText("AI Playground")}</p>
+            <p className="text-[12px] opacity-70">{uiText("Send a message to test the Anthropic integration.")}</p>
+            <p className="text-[11px] mt-3 opacity-50">{uiText("Cmd+Enter to send")}</p>
           </div>
         )}
 
@@ -364,7 +365,7 @@ export default function AiPlayground() {
             className={`flex flex-col gap-1 ${msg.role === "user" ? "items-end" : "items-start"}`}
           >
             <span className="text-[10px] text-text-muted uppercase tracking-wider px-1">
-              {msg.role === "user" ? "You" : "Assistant"}
+              {msg.role === "user" ? uiText("You") : uiText("Assistant")}
             </span>
             <div
               className={`max-w-[80%] rounded-lg px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
@@ -380,7 +381,7 @@ export default function AiPlayground() {
 
         {loading && (
           <div className="flex flex-col gap-1 items-start">
-            <span className="text-[10px] text-text-muted uppercase tracking-wider px-1">Assistant</span>
+            <span className="text-[10px] text-text-muted uppercase tracking-wider px-1">{uiText("Assistant")}</span>
             <div className="bg-bg-input border border-border-strong/40 rounded-lg px-3.5 py-2.5">
               <span className="flex gap-1">
                 {[0, 1, 2].map((i) => (
@@ -412,7 +413,7 @@ export default function AiPlayground() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Type a message… (Cmd+Enter to send)"
+            placeholder={uiText("Type a message… (Cmd+Enter to send)")}
             rows={3}
             className="flex-1 bg-bg-input border border-border-strong/40 rounded-lg text-[13px] text-text-base px-3 py-2 resize-none focus:outline-none focus:ring-1 focus:ring-brand placeholder:text-text-muted/50 custom-scrollbar"
           />
@@ -426,7 +427,7 @@ export default function AiPlayground() {
             </button>
             {!agentFeaturesEnabled && (
               <span className="pointer-events-none absolute bottom-full right-0 mb-1.5 whitespace-nowrap rounded bg-bg-input-dark border border-border-strong/40 px-2 py-1 text-[11px] text-text-base shadow-md opacity-0 group-hover/keytip:opacity-100 transition-opacity z-10">
-                Enable Agent features to access
+                {uiText("Enable Agent features to access")}
               </span>
             )}
           </span>

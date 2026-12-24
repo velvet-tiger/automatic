@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 // Pure helper functions for the Projects workspace feature.
 //
 // Extracted verbatim from Projects.tsx as part of a behavior-preserving refactor.
@@ -69,14 +70,14 @@ export function checkFailureNotices(
   problemsError: string | null,
 ): CheckFailureNotice[] {
   if (driftError !== null && driftError === problemsError) {
-    return [{ title: "Could not check this project for changes or problems.", error: driftError }];
+    return [{ title: uiText("Could not check this project for changes or problems."), error: driftError }];
   }
   const notices: CheckFailureNotice[] = [];
   if (driftError !== null) {
-    notices.push({ title: "Could not check this project for changes.", error: driftError });
+    notices.push({ title: uiText("Could not check this project for changes."), error: driftError });
   }
   if (problemsError !== null) {
-    notices.push({ title: "Could not check this project for problems.", error: problemsError });
+    notices.push({ title: uiText("Could not check this project for problems."), error: problemsError });
   }
   return notices;
 }

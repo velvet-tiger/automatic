@@ -1,3 +1,4 @@
+import { uiText } from "./i18n";
 import featuredMcpServers from "../../src-tauri/assets/discover/featured-mcp-servers.json";
 import { resolveLocalCommand, type DiscoverMcpSource } from "./discoverMcpConfig";
 import { fillUrlTemplate, readUrlTemplateValues } from "./urlTemplate";
@@ -88,7 +89,7 @@ export function tokenLinksFor(
   for (const key of Object.keys(env)) {
     const meta = vars.find((v) => v.name === key);
     if (meta?.token_url) {
-      out.push({ name: key, url: meta.token_url, label: meta.token_url_label || "Get token" });
+      out.push({ name: key, url: meta.token_url, label: meta.token_url_label || uiText("Get token") });
     }
   }
   return out;

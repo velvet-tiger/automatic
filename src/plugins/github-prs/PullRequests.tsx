@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Circle, FolderGit2, GitPullRequest, Loader2, RefreshCw, XCircle } from "lucide-react";
 import { FooterSelect } from "../../components/FooterSelect";
@@ -223,7 +224,7 @@ export default function PullRequests({
           ) : (
             <>
               <Loader2 size={14} className="animate-spin mr-2" />
-              Checking your GitHub sign-in…
+              {uiText("Checking your GitHub sign-in…")}
             </>
           )}
         </div>
@@ -238,7 +239,7 @@ export default function PullRequests({
         <div className="px-4 pt-4 pb-3 space-y-3 border-b border-border-strong/40">
           <div className="flex items-center gap-2">
             <GitPullRequest size={15} className="text-text-muted" />
-            <h1 className="text-[14px] font-semibold text-text-base flex-1">Pull Requests</h1>
+            <h1 className="text-[14px] font-semibold text-text-base flex-1">{uiText("Pull Requests")}</h1>
             <UpdatedAge refreshedAt={inbox !== null ? stored.refreshedAt : null} />
             <button
               onClick={() => {
@@ -246,8 +247,8 @@ export default function PullRequests({
                 refresh();
               }}
               disabled={loading}
-              aria-label="Refresh"
-              title="Refresh"
+              aria-label={uiText("Refresh")}
+              title={uiText("Refresh")}
               className="w-[26px] h-[26px] flex items-center justify-center rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base"
             >
               <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
@@ -259,7 +260,7 @@ export default function PullRequests({
             statusError === null && (
               <div className="flex items-center text-[11px] text-text-muted">
                 <Loader2 size={11} className="animate-spin mr-1.5" />
-                Checking your GitHub sign-in…
+                {uiText("Checking your GitHub sign-in…")}
               </div>
             )
           )}
@@ -284,7 +285,7 @@ export default function PullRequests({
           </div>
           {scope?.kind !== "project" && (
             <FooterSelect
-              label="Project"
+              label={uiText("Project")}
               icon={<FolderGit2 size={12} />}
               value={pickValid ? pickedValue : ""}
               options={projectOptions}
@@ -298,14 +299,14 @@ export default function PullRequests({
           <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-warning border-b border-border-strong/40">
             <AlertCircle size={13} className="mt-0.5 shrink-0" />
             <span className="break-words">
-              Could not check your GitHub sign-in, so this is the last list that loaded. {status?.problem}
+              {uiText("Could not check your GitHub sign-in, so this is the last list that loaded.")} {status?.problem}
             </span>
           </div>
         )}
         {statusError && (
           <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-danger border-b border-border-strong/40">
             <AlertCircle size={13} className="mt-0.5 shrink-0" />
-            <span className="break-words">Could not check your GitHub sign-in. {statusError}</span>
+            <span className="break-words">{uiText("Could not check your GitHub sign-in.")} {statusError}</span>
           </div>
         )}
         {error && (
@@ -316,7 +317,7 @@ export default function PullRequests({
         )}
         {inbox?.truncated && (
           <p className="px-4 py-2 text-[11px] text-text-muted border-b border-border-strong/40">
-            Only the most recent pull requests are shown.
+            {uiText("Only the most recent pull requests are shown.")}
           </p>
         )}
 
@@ -324,7 +325,7 @@ export default function PullRequests({
           {scopeNotice?.kind === "loading" && (
             <li className="flex items-center justify-center py-10 text-[12px] text-text-muted">
               <Loader2 size={14} className="animate-spin mr-2" />
-              Reading the projects…
+              {uiText("Reading the projects…")}
             </li>
           )}
           {scopeNotice?.kind === "error" && (
@@ -336,11 +337,11 @@ export default function PullRequests({
           {scopeNotice === undefined && inbox === null && loading && (
             <li className="flex items-center justify-center py-10 text-[12px] text-text-muted">
               <Loader2 size={14} className="animate-spin mr-2" />
-              Loading pull requests…
+              {uiText("Loading pull requests…")}
             </li>
           )}
           {scopeNotice === undefined && inbox !== null && shown.length === 0 && (
-            <li className="py-10 text-center text-[12px] text-text-muted">No pull requests match.</li>
+            <li className="py-10 text-center text-[12px] text-text-muted">{uiText("No pull requests match.")}</li>
           )}
           {scopeNotice === undefined && shown.map((pull) => (
             <PullRow
@@ -370,7 +371,7 @@ export default function PullRequests({
         />
       ) : (
         <div className="flex-1 flex items-center justify-center text-[12px] text-text-muted">
-          Choose a pull request to see it here.
+          {uiText("Choose a pull request to see it here.")}
         </div>
       )}
     </div>
@@ -384,7 +385,7 @@ export default function PullRequests({
  * is nothing to group.
  */
 function pickerOptions(groups: readonly OwnerGroup[]): { value: string; label: string; group?: boolean; indent?: boolean }[] {
-  const all = { value: pickValue(ALL_PULLS), label: "All projects" };
+  const all = { value: pickValue(ALL_PULLS), label: uiText("All projects") };
   const project = (key: string, name: string, indent: boolean) => ({
     value: pickValue({ kind: "project", key }),
     label: name,
@@ -415,16 +416,16 @@ function UpdatedAge({ refreshedAt }: { refreshedAt: number | null }) {
   const when = new Date(refreshedAt);
   const age = shortAge(when.toISOString(), now);
   return (
-    <span className="text-[11px] text-text-muted" title={`Updated ${when.toLocaleString()}`}>
-      {age === "0m" ? "Updated just now" : `Updated ${age} ago`}
+    <span className="text-[11px] text-text-muted" title={uiText("Updated {0}", when.toLocaleString())}>
+      {age === "0m" ? uiText("Updated just now") : uiText("Updated {0} ago", age)}
     </span>
   );
 }
 
 function ChecksIcon({ state }: { state: ChecksState | null }) {
-  if (state === "SUCCESS") return <CheckCircle2 size={12} className="text-success" aria-label="Checks passed" />;
-  if (state === "FAILURE" || state === "ERROR") return <XCircle size={12} className="text-danger" aria-label="Checks failed" />;
-  if (state === "PENDING" || state === "EXPECTED") return <Circle size={12} className="text-warning" aria-label="Checks running" />;
+  if (state === "SUCCESS") return <CheckCircle2 size={12} className="text-success" aria-label={uiText("Checks passed")} />;
+  if (state === "FAILURE" || state === "ERROR") return <XCircle size={12} className="text-danger" aria-label={uiText("Checks failed")} />;
+  if (state === "PENDING" || state === "EXPECTED") return <Circle size={12} className="text-warning" aria-label={uiText("Checks running")} />;
   return null;
 }
 
@@ -473,7 +474,7 @@ function PullRow({
           <span className="text-[12.5px] text-text-base leading-snug">{pull.title}</span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-          {pull.isDraft && <span className="px-1.5 rounded bg-bg-input text-text-muted">Draft</span>}
+          {pull.isDraft && <span className="px-1.5 rounded bg-bg-input text-text-muted">{uiText("Draft")}</span>}
           {decision && <span className="px-1.5 rounded bg-bg-input text-text-muted">{decision}</span>}
           {author && (
             <span data-author-session title={author.title ?? undefined} className="px-1.5 rounded bg-bg-input text-text-muted">
@@ -482,7 +483,7 @@ function PullRow({
                   <SessionDot state={authorState} />
                 </span>
               )}
-              Opened by session
+              {uiText("Opened by session")}
             </span>
           )}
           {reviews.length > 0 && (
@@ -492,7 +493,7 @@ function PullRow({
                   <SessionDot state={reviewState} />
                 </span>
               )}
-              Agent review
+              {uiText("Agent review")}
             </span>
           )}
           {pull.projects.map((p) => (
@@ -524,10 +525,10 @@ function Account({ status, onChanged }: { status: GitHubStatus; onChanged: (s: G
   };
   return (
     <div className="text-[11px] text-text-muted">
-      Signed in as <span className="text-text-base">{status.login}</span> through the {SOURCE_LABEL[status.source]}.
+      {uiText("Signed in as")} <span className="text-text-base">{status.login}</span> {uiText("through the")} {SOURCE_LABEL[status.source]}.
       {status.source === "token" && (
         <button onClick={() => void disconnect()} disabled={busy} className="ml-2 text-brand hover:underline">
-          Disconnect
+          {uiText("Disconnect")}
         </button>
       )}
       {error && <p className="text-danger">{error}</p>}
@@ -582,9 +583,9 @@ function SignIn({
             <GitPullRequest size={20} className="text-brand" />
           </div>
           <div>
-            <h1 className="text-2xl font-semibold text-text-base mb-2">Pull Requests</h1>
+            <h1 className="text-2xl font-semibold text-text-base mb-2">{uiText("Pull Requests")}</h1>
             <p className="text-text-muted text-[13px] leading-relaxed">
-              Connect to GitHub to see the open pull requests that involve you.
+              {uiText("Connect to GitHub to see the open pull requests that involve you.")}
             </p>
           </div>
         </div>
@@ -597,11 +598,11 @@ function SignIn({
         )}
 
         <div className="bg-bg-input border border-border-strong/40 rounded-lg p-4 space-y-2">
-          <p className="text-[13px] text-text-base font-medium">Use the GitHub CLI</p>
+          <p className="text-[13px] text-text-base font-medium">{uiText("Use the GitHub CLI")}</p>
           <p className="text-[12px] text-text-muted">
             {status.ghInstalled
-              ? "Sign in to the GitHub CLI in a terminal, then choose Check again."
-              : "Install the GitHub CLI and sign in from a terminal, then choose Check again."}
+              ? uiText("Sign in to the GitHub CLI in a terminal, then choose Check again.")
+              : uiText("Install the GitHub CLI and sign in from a terminal, then choose Check again.")}
           </p>
           <div className="flex items-center gap-2">
             <code className="inline-block text-[12px] px-3 py-1.5 rounded-md bg-bg-base border border-border-strong/40 text-text-base font-mono">
@@ -612,21 +613,20 @@ function SignIn({
               disabled={busy}
               className="px-3 py-1.5 rounded-md text-[12px] border border-border-strong/40 text-text-base hover:bg-surface-hover disabled:opacity-40"
             >
-              Check again
+              {uiText("Check again")}
             </button>
           </div>
         </div>
 
         <div className="bg-bg-input border border-border-strong/40 rounded-lg p-4 space-y-2">
-          <p className="text-[13px] text-text-base font-medium">Or use a personal access token</p>
+          <p className="text-[13px] text-text-base font-medium">{uiText("Or use a personal access token")}</p>
           <p className="text-[12px] text-text-muted">
-            The token needs read access to pull requests. To review and merge, it also needs write access. Automatic
-            keeps it in your system keychain.
+            {uiText("The token needs read access to pull requests. To review and merge, it also needs write access. Automatic keeps it in your system keychain.")}
           </p>
           <div className="flex gap-2">
             <input
               type="password"
-              aria-label="Personal access token"
+              aria-label={uiText("Personal access token")}
               autoComplete="off"
               value={token}
               onChange={(e) => setToken(e.target.value)}
@@ -639,7 +639,7 @@ function SignIn({
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white disabled:opacity-40"
             >
               {busy && <Loader2 size={12} className="animate-spin" />}
-              Save
+              {uiText("Save")}
             </button>
           </div>
           {error && <p className="text-[12px] text-danger">{error}</p>}

@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 // Extracted from Templates.tsx so the Templates and Profiles pages share one picker.
 
 import { useState } from "react";
@@ -51,20 +52,20 @@ export function SubAgentSelector({
         <div className="flex items-center gap-2">
           <Bot size={13} className="text-icon-agent" />
           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-            Sub-Agents
+            {uiText("Sub-Agents")}
           </span>
         </div>
         <button
           onClick={(e) => { e.stopPropagation(); setAdding(true); }}
           className="text-[11px] text-brand hover:text-text-base flex items-center gap-1 px-2 py-1 rounded border border-brand/50 hover:border-brand hover:bg-brand/15 transition-all"
         >
-          <Plus size={11} /> Add
+          <Plus size={11} /> {uiText("Add")}
         </button>
       </div>
 
       {/* Empty state */}
       {agentIds.length === 0 && !adding && (
-        <p className="text-[12px] text-text-muted italic pl-1">No sub-agents configured.</p>
+        <p className="text-[12px] text-text-muted italic pl-1">{uiText("No sub-agents configured.")}</p>
       )}
 
       {/* Current list */}
@@ -109,7 +110,7 @@ export function SubAgentSelector({
                 if (e.key === "Escape") handleCancel();
                 if (e.key === "Enter" && filtered.length === 1) handleAdd(filtered[0]!.id);
               }}
-              placeholder="Search sub-agents..."
+              placeholder={uiText("Search sub-agents...")}
               autoFocus
               className="flex-1 bg-transparent outline-none text-[13px] text-text-base placeholder-text-muted/50"
             />
@@ -133,16 +134,16 @@ export function SubAgentSelector({
               ))
             ) : (
               <p className="text-[12px] text-text-muted italic px-3 py-3">
-                {unadded.length === 0 ? "All sub-agents already added." : "No sub-agents match."}
+                {unadded.length === 0 ? uiText("All sub-agents already added.") : uiText("No sub-agents match.")}
               </p>
             )}
           </div>
           <div className="border-t border-border-strong/40 px-3 py-2 flex items-center justify-between">
             <span className="text-[11px] text-text-muted">
-              {filtered.length} of {unadded.length} sub-agent{unadded.length !== 1 ? "s" : ""}
+              {filtered.length} {uiText("of")} {unadded.length} {uiText("sub-agent")}{unadded.length !== 1 ? uiText("s") : ""}
             </span>
             <button onClick={handleCancel} className="text-[11px] text-text-muted hover:text-text-base transition-colors">
-              Cancel
+              {uiText("Cancel")}
             </button>
           </div>
         </div>

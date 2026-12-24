@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useState, type ReactNode } from "react";
 import { AlertTriangle, Ban, CircleCheck, CircleDot, Dot, MessageCircleQuestionMark, NotebookPen } from "lucide-react";
 import {
@@ -19,11 +20,11 @@ import { plainText, type Decision, type WorkItem } from "../../../lib/orchestrat
 type Filter = "all" | "refused" | "asked" | "done" | "note";
 
 const FILTERS: { id: Filter; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "refused", label: "Refused" },
-  { id: "asked", label: "Asked you" },
-  { id: "done", label: "Started and merged" },
-  { id: "note", label: "Notes" },
+  { id: "all", get label() { return uiText("All"); } },
+  { id: "refused", get label() { return uiText("Refused"); } },
+  { id: "asked", get label() { return uiText("Asked you"); } },
+  { id: "done", get label() { return uiText("Started and merged"); } },
+  { id: "note", get label() { return uiText("Notes"); } },
 ];
 
 /** The kinds each filter chip shows. Refused also holds what failed. */
@@ -78,7 +79,7 @@ export default function OrchestratorActivity({
   const [filter, setFilter] = useState<Filter>("all");
   const [showRoutine, setShowRoutine] = useState(false);
   if (decisions.length === 0) {
-    return <p className="px-6 py-5 text-[13px] text-text-muted">Nothing yet. What the orchestrator does shows here.</p>;
+    return <p className="px-6 py-5 text-[13px] text-text-muted">{uiText("Nothing yet. What the orchestrator does shows here.")}</p>;
   }
   const kinds = decisions.map(activityKind);
   const inFilter = (f: Filter, kind: ActivityKind) => (f === "all" ? kind !== "routine" : FILTER_KINDS[f].includes(kind));
@@ -112,11 +113,11 @@ export default function OrchestratorActivity({
         ))}
         <label className="ml-auto inline-flex items-center gap-1.5 text-[12px] text-text-muted">
           <input type="checkbox" checked={showRoutine} onChange={(e) => setShowRoutine(e.target.checked)} />
-          Show run starts, stops and pauses
+          {uiText("Show run starts, stops and pauses")}
         </label>
       </div>
       {groups.length === 0 ? (
-        <p className="px-6 py-5 text-[13px] text-text-muted">Nothing matches this filter.</p>
+        <p className="px-6 py-5 text-[13px] text-text-muted">{uiText("Nothing matches this filter.")}</p>
       ) : (
         groups.map(({ group, rows }, index) => (
           <section
@@ -125,7 +126,7 @@ export default function OrchestratorActivity({
             className="px-6 pt-1.5 pb-2.5"
           >
             <h2 className="flex flex-wrap items-baseline gap-2.5 pt-3 pb-1.5 text-[11px] text-text-muted">
-              <span className="font-semibold uppercase tracking-wider">{group.runId === null ? "Between runs" : "Run"}</span>
+              <span className="font-semibold uppercase tracking-wider">{group.runId === null ? uiText("Between runs") : uiText("Run")}</span>
               <span>
                 {groupSpan(group)} · {summaryText(group.summary)}
               </span>

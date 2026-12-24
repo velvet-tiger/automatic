@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useEffect, type ReactNode } from "react";
 import { X } from "lucide-react";
 
@@ -57,8 +58,8 @@ export function AssetDrawer({
         <button
           onClick={onClose}
           className={`absolute ${closeButtonTopClassName} right-2 z-10 p-1.5 rounded-md text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors`}
-          aria-label="Close"
-          title="Close (Esc)"
+          aria-label={uiText("Close")}
+          title={uiText("Close (Esc)")}
         >
           <X size={14} />
         </button>

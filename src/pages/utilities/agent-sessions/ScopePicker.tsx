@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { FolderOpen, Plus, Users, X } from "lucide-react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
@@ -99,17 +100,17 @@ export default function ScopePicker({
   return (
     <div className="space-y-1.5">
       {nothingChosen ? (
-        <p className="text-[12px] text-text-muted">Choose projects or groups</p>
+        <p className="text-[12px] text-text-muted">{uiText("Choose projects or groups")}</p>
       ) : (
-        <ul aria-label="Projects and groups it works in" className="flex flex-wrap gap-1.5">
+        <ul aria-label={uiText("Projects and groups it works in")} className="flex flex-wrap gap-1.5">
           {chosenProjects.map((p) => (
             <li key={`project:${p.value}`} className={chipClass}>
               <FolderOpen size={11} className="shrink-0 text-text-muted" aria-hidden="true" />
               <span className="truncate">{p.label}</span>
               <button
                 type="button"
-                aria-label={`Remove ${p.label}`}
-                title="Remove"
+                aria-label={uiText("Remove {0}", p.label)}
+                title={uiText("Remove")}
                 onClick={() => onChange(selectedProjects.filter((v) => v !== p.value), selectedGroups)}
                 className={removeClass}
               >
@@ -123,8 +124,8 @@ export default function ScopePicker({
               <span className="truncate">{g}</span>
               <button
                 type="button"
-                aria-label={`Remove ${g}`}
-                title="Remove"
+                aria-label={uiText("Remove {0}", g)}
+                title={uiText("Remove")}
                 onClick={() => onChange(selectedProjects, selectedGroups.filter((v) => v !== g))}
                 className={removeClass}
               >
@@ -146,14 +147,14 @@ export default function ScopePicker({
           onKeyDown={onTriggerKeyDown}
           className="flex items-center gap-1 text-[12px] font-medium text-brand hover:text-brand-hover disabled:text-text-muted disabled:cursor-default"
         >
-          <Plus size={12} aria-hidden="true" /> Add a project or group
+          <Plus size={12} aria-hidden="true" /> {uiText("Add a project or group")}
         </button>
         {open && (
           <DropdownMenu className="absolute left-0 w-64 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-60 overflow-y-auto">
-            <div ref={listRef} role="listbox" aria-label="Projects and groups" onKeyDown={onListKeyDown} className="py-1">
+            <div ref={listRef} role="listbox" aria-label={uiText("Projects and groups")} onKeyDown={onListKeyDown} className="py-1">
               {restGroups.length > 0 && (
-                <div role="group" aria-label="Groups">
-                  <p className={headingClass}>Groups</p>
+                <div role="group" aria-label={uiText("Groups")}>
+                  <p className={headingClass}>{uiText("Groups")}</p>
                   {restGroups.map((g) => (
                     <button
                       key={`group:${g}`}
@@ -174,8 +175,8 @@ export default function ScopePicker({
                 </div>
               )}
               {restProjects.length > 0 && (
-                <div role="group" aria-label="Projects">
-                  <p className={headingClass}>Projects</p>
+                <div role="group" aria-label={uiText("Projects")}>
+                  <p className={headingClass}>{uiText("Projects")}</p>
                   {restProjects.map((p) => (
                     <button
                       key={`project:${p.value}`}

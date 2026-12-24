@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { Plus, Workflow } from "lucide-react";
 import { orchestratorSummaryLine, orchestratorsForView } from "../../../lib/orchestrators";
 import { useAgentSessions } from "./AgentSessionsProvider";
@@ -27,14 +28,14 @@ export default function OrchestratorList() {
   const shown = orchestratorsForView(orchestrators, projectFilter, scopeFilter);
 
   return (
-    <section aria-label="Orchestrators">
+    <section aria-label={uiText("Orchestrators")}>
       <div className="flex items-center px-3 mb-1">
-        <h2 className="flex-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">Orchestrators</h2>
+        <h2 className="flex-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">{uiText("Orchestrators")}</h2>
         <button
           type="button"
           onClick={showNewOrchestrator}
-          aria-label="New orchestrator"
-          title="New orchestrator"
+          aria-label={uiText("New orchestrator")}
+          title={uiText("New orchestrator")}
           className={`p-0.5 rounded transition-colors ${
             creatingOrchestrator ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
           }`}
@@ -43,7 +44,7 @@ export default function OrchestratorList() {
         </button>
       </div>
       {shown.length === 0 ? (
-        <p className="px-3 text-[11px] text-text-muted">An orchestrator can answer routine questions for you.</p>
+        <p className="px-3 text-[11px] text-text-muted">{uiText("An orchestrator can answer routine questions for you.")}</p>
       ) : (
         <ul className="space-y-0.5">
           {shown.map((o) => (
@@ -64,8 +65,8 @@ export default function OrchestratorList() {
                 <span className="max-w-[55%] truncate text-[11px] text-text-muted">{orchestratorSummaryLine(o)}</span>
                 {o.needsYou > 0 && (
                   <span
-                    aria-label={`${o.needsYou} need you`}
-                    title={o.paused ? "Waiting on you. Resume the orchestrator to answer." : "Waiting on you"}
+                    aria-label={uiText("{0} need you", o.needsYou)}
+                    title={o.paused ? uiText("Waiting on you. Resume the orchestrator to answer.") : uiText("Waiting on you")}
                     className={`shrink-0 min-w-[18px] px-1 rounded-full text-[10px] font-semibold leading-[18px] text-center ${
                       o.paused ? "bg-bg-sidebar text-text-muted" : "bg-warning/15 text-warning"
                     }`}

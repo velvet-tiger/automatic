@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ExternalLink, HardDrive, User } from "lucide-react";
@@ -293,7 +294,7 @@ export function AuthorSection({ descriptor }: AuthorPanelProps) {
   return (
     <div>
       <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase block mb-2">
-        Author
+        {uiText("Author")}
       </span>
       <AuthorPanel descriptor={descriptor} />
     </div>

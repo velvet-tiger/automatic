@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
 
@@ -31,7 +32,7 @@ export function ContextDialog({
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-border-strong/40">
           <h2 className="text-[15px] font-semibold text-text-base">{title}</h2>
-          <button onClick={onClose} aria-label="Close" className="p-1 text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded transition-colors">
+          <button onClick={onClose} aria-label={uiText("Close")} className="p-1 text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded transition-colors">
             <X size={16} />
           </button>
         </div>

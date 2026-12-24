@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 /**
  * The start-up steps of a new session, as the new session screen shows them
  * while the session starts. Pure state changes, so the screen only times
@@ -40,12 +41,12 @@ export interface StartProgress {
 
 /** Each step's name, and the words the header uses while it runs. */
 export const START_STEPS: readonly { id: StartStepId; label: string; doing: string }[] = [
-  { id: "files", label: "Check attached files", doing: "Checking attached files" },
-  { id: "checkout", label: "Check out files", doing: "Checking out files" },
-  { id: "config", label: "Copy agent config", doing: "Copying agent config" },
-  { id: "trust", label: "Check folder trust", doing: "Checking folder trust" },
-  { id: "start", label: "Start agent", doing: "Starting agent" },
-  { id: "send", label: "Send message", doing: "Sending message" },
+  { id: "files", get label() { return uiText("Check attached files"); }, doing: "Checking attached files" },
+  { id: "checkout", get label() { return uiText("Check out files"); }, doing: "Checking out files" },
+  { id: "config", get label() { return uiText("Copy agent config"); }, doing: "Copying agent config" },
+  { id: "trust", get label() { return uiText("Check folder trust"); }, doing: "Checking folder trust" },
+  { id: "start", get label() { return uiText("Start agent"); }, doing: "Starting agent" },
+  { id: "send", get label() { return uiText("Send message"); }, doing: "Sending message" },
 ];
 
 /** A start with every step pending, begun at `now`. */

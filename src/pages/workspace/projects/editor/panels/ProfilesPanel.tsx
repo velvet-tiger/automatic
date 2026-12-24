@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 import { useState } from "react";
 import { DropdownMenu } from "../../../../../components/DropdownMenu";
 import { invoke } from "@tauri-apps/api/core";
@@ -39,15 +40,15 @@ export const KIND_LABELS: Record<(typeof PROFILE_RESOURCE_KINDS)[number], [strin
 function summariseContribution(contribution: ProfileContribution | undefined): string {
   const parts: string[] = [];
   for (const [id, enabled] of Object.entries(contribution?.codex_plugins ?? {})) {
-    parts.push(`${id} ${enabled ? "on" : "off"}`);
+    parts.push(`${id} ${uiText(enabled ? "on" : "off")}`);
   }
   for (const kind of PROFILE_RESOURCE_KINDS) {
     const n = contribution?.[kind]?.length ?? 0;
     if (n === 0) continue;
     const [one, many] = KIND_LABELS[kind];
-    parts.push(`${n} ${n === 1 ? one : many}`);
+    parts.push(`${n} ${uiText(n === 1 ? one : many)}`);
   }
-  return parts.length > 0 ? parts.join(" · ") : "Adds nothing this project did not already have";
+  return parts.length > 0 ? parts.join(" · ") : uiText("Adds nothing this project did not already have");
 }
 
 /**
@@ -93,7 +94,7 @@ export function ProfilesPanel({
       await invoke("attach_profile_to_project", { projectName: selectedKey, profileName });
       await reloadProject(selectedKey!);
     } catch (err) {
-      setError(`Failed to attach profile "${profileName}": ${err}`);
+      setError(uiText("Failed to attach profile \"{0}\": {1}", profileName, err));
     } finally {
       setBusy(null);
     }
@@ -106,7 +107,7 @@ export function ProfilesPanel({
       await invoke("ignore_project_profile", { projectName: selectedKey, profileName });
       await reloadProject(selectedKey!);
     } catch (err) {
-      setError(`Failed to ignore profile "${profileName}": ${err}`);
+      setError(uiText("Failed to ignore profile \"{0}\": {1}", profileName, err));
     } finally {
       setBusy(null);
     }
@@ -124,7 +125,7 @@ export function ProfilesPanel({
       await invoke("detach_profile_from_project", { projectName: selectedKey, profileName });
       await reloadProject(selectedKey!);
     } catch (err) {
-      setError(`Failed to detach profile "${profileName}": ${err}`);
+      setError(uiText("Failed to detach profile \"{0}\": {1}", profileName, err));
     } finally {
       setBusy(null);
     }
@@ -136,7 +137,7 @@ export function ProfilesPanel({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Layers size={13} className="text-text-muted" />
-            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Profiles</span>
+            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Profiles")}</span>
             {attached.length > 0 && (
               <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-bg-sidebar text-text-muted border border-border-strong/30 leading-none">
                 {attached.length}
@@ -149,7 +150,7 @@ export function ProfilesPanel({
               disabled={busy !== null}
               className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium disabled:opacity-50"
             >
-              <Plus size={12} /> Attach from Library
+              <Plus size={12} /> {uiText("Attach from Library")}
             </button>
             {adding && (
               <DropdownMenu className="absolute right-0 w-72 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-72 overflow-y-auto">
@@ -163,7 +164,7 @@ export function ProfilesPanel({
                       if (e.key === "Escape") { setAdding(false); setSearch(""); }
                       if (e.key === "Enter" && filtered.length === 1) attach(filtered[0]!);
                     }}
-                    placeholder="Search profiles..."
+                    placeholder={uiText("Search profiles...")}
                     autoFocus
                     className="flex-1 bg-bg-input border border-border-strong/40 focus:border-brand rounded px-2 py-1 text-[12px] text-text-base placeholder-text-muted/50 outline-none"
                   />
@@ -172,10 +173,10 @@ export function ProfilesPanel({
                   {filtered.length === 0 ? (
                     <div className="px-3 py-2 text-[12px] text-text-muted italic">
                       {availableProfiles.length === 0
-                        ? "No profiles in the library yet."
+                        ? uiText("No profiles in the library yet.")
                         : unattached.length === 0
-                          ? "All profiles already attached."
-                          : "No profiles match."}
+                          ? uiText("All profiles already attached.")
+                          : uiText("No profiles match.")}
                     </div>
                   ) : (
                     filtered.map((name) => (
@@ -196,8 +197,7 @@ export function ProfilesPanel({
         </div>
 
         <p className="text-[12px] text-text-muted">
-          A profile keeps its skills, MCP servers, Codex plugins, rules, hooks, sub-agents, commands and agents in step across attached projects.
-          Entries a profile provides carry a badge in the other tabs and are managed from the profile.
+          {uiText("A profile keeps its skills, MCP servers, Codex plugins, rules, hooks, sub-agents, commands and agents in step across attached projects. Entries a profile provides carry a badge in the other tabs and are managed from the profile.")}
         </p>
 
         {error && (
@@ -211,8 +211,8 @@ export function ProfilesPanel({
         {attached.length === 0 ? (
           <div className="px-4 py-6 bg-bg-input border border-border-strong/40 rounded-lg text-center">
             <Layers size={18} className="mx-auto mb-2 text-text-muted" strokeWidth={1.5} />
-            <p className="text-[13px] text-text-muted mb-1">No profiles attached.</p>
-            <p className="text-[12px] text-text-muted/70">Create profiles in the Profiles section of the Library, then attach them here.</p>
+            <p className="text-[13px] text-text-muted mb-1">{uiText("No profiles attached.")}</p>
+            <p className="text-[12px] text-text-muted/70">{uiText("Create profiles in the Profiles section of the Library, then attach them here.")}</p>
           </div>
         ) : (
           <div className="space-y-2">
@@ -240,12 +240,12 @@ export function ProfilesPanel({
                       {name}
                       {missing && (
                         <span className="text-[10px] text-warning bg-warning/10 border border-warning/30 rounded px-1.5 py-0.5">
-                          Missing from library
+                          {uiText("Missing from library")}
                         </span>
                       )}
                     </div>
                     <div className="text-[11px] text-text-muted truncate">
-                      {persisted ? summary : "Applied when the project is saved"}
+                      {persisted ? summary : uiText("Applied when the project is saved")}
                     </div>
                   </div>
                   {isPending ? (
@@ -256,7 +256,7 @@ export function ProfilesPanel({
                           disabled={busy !== null}
                           className="text-[12px] font-medium text-brand hover:text-brand-hover transition-colors disabled:opacity-50"
                         >
-                          Attach
+                          {uiText("Attach")}
                         </button>
                       )}
                       {!isIgnored && (
@@ -265,7 +265,7 @@ export function ProfilesPanel({
                           disabled={busy !== null}
                           className="text-[12px] text-text-muted hover:text-text-base transition-colors disabled:opacity-50"
                         >
-                          Ignore
+                          {uiText("Ignore")}
                         </button>
                       )}
                     </div>
@@ -273,17 +273,17 @@ export function ProfilesPanel({
                     <button
                       onClick={() => onNavigateToGroup?.(group)}
                       className="flex items-center gap-1 text-[11px] text-text-muted bg-bg-sidebar border border-border-strong/30 rounded px-1.5 py-0.5 hover:text-brand transition-colors flex-shrink-0"
-                      title="This group provides it. Detach it from the group to take it off this project."
+                      title={uiText("This group provides it. Detach it from the group to take it off this project.")}
                     >
-                      <Layers size={10} /> From group: {group}
+                      <Layers size={10} /> {uiText("From group:")} {group}
                     </button>
                   ) : (
                     <button
                       onClick={() => detach(name)}
                       disabled={busy !== null}
                       className="p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors flex-shrink-0 opacity-0 group-hover:opacity-100 disabled:opacity-50"
-                      title="Detach profile"
-                      aria-label={`Detach ${name}`}
+                      title={uiText("Detach profile")}
+                      aria-label={uiText("Detach {0}", name)}
                     >
                       <X size={12} />
                     </button>
@@ -298,13 +298,12 @@ export function ProfilesPanel({
       <div className="w-52 flex-shrink-0">
         <div className="rounded-md bg-bg-input border border-border-strong/30 px-3 py-2.5 text-[11px] text-text-muted space-y-2.5 sticky top-0">
           <div>
-            <p className="font-medium text-text-base text-[12px]">How profiles work</p>
+            <p className="font-medium text-text-base text-[12px]">{uiText("How profiles work")}</p>
             <p className="leading-relaxed mt-1">
-              Save a profile and every attached project is updated and re-synced.
-              Detaching removes every entry the profile provides, including any this project had before attaching it. Entries no profile lists stay.
+              {uiText("Save a profile and every attached project is updated and re-synced. Detaching removes every entry the profile provides, including any this project had before attaching it. Entries no profile lists stay.")}
             </p>
             <p className="leading-relaxed mt-1">
-              A project group can provide profiles too. Those show the group and are detached from the group.
+              {uiText("A project group can provide profiles too. Those show the group and are detached from the group.")}
             </p>
           </div>
         </div>

@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useState, type ReactNode } from "react";
 import { PushPanel, usePushFlow } from "../../../workspace/projects/git/NetworkActions";
 import { useGitWrite } from "../../../workspace/projects/git/useGitWrite";
@@ -68,17 +69,17 @@ export function SessionGitActions({
         <SessionTrustNotice git={git} />
       </div>
       <Actions>
-        <Act primary={primary === "commit"} onClick={ask} disabled={askBlock !== null} title={askBlock ?? "Asks the agent to commit this session's changes"}>
-          Commit
+        <Act primary={primary === "commit"} onClick={ask} disabled={askBlock !== null} title={askBlock ?? uiText("Asks the agent to commit this session's changes")}>
+          {uiText("Commit")}
         </Act>
         <Act onClick={() => toggle("commit")} disabled={blocks.commit !== null} title={blocks.commit ?? undefined} aria-expanded={open === "commit"}>
-          Commit manually…
+          {uiText("Commit manually…")}
         </Act>
         <Act primary={primary === "merge"} onClick={() => toggle("merge")} disabled={blocks.merge !== null} title={blocks.merge ?? undefined} aria-expanded={open === "merge"}>
-          Merge to {main}…
+          {uiText("Merge to")} {main}…
         </Act>
         <Act primary={primary === "push"} onClick={push} disabled={blocks.push !== null} title={blocks.push ?? undefined}>
-          {status === null ? "Push" : pushLabel(status)}
+          {status === null ? uiText("Push") : pushLabel(status)}
         </Act>
         {extra}
       </Actions>

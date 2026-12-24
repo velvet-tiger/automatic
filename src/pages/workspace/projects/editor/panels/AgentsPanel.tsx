@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import { AgentSelector, defaultAgentOptions } from "../../../../../components/AgentSelector";
@@ -24,7 +25,7 @@ export function AgentsPanel({ project, setProject, setDirty, availableAgents, pr
         onAdd={(id) => addItem("agents", id)}
         onRemove={(i) => handleRemoveAgent(i)}
         lockedLabel={(id) => profileLocks.agents[id]}
-        emptyMessage="No agent tools selected. Add tools to enable config sync."
+        emptyMessage={uiText("No agent tools selected. Add tools to enable config sync.")}
         agentOptions={project.agent_options}
         onOptionChange={(agentId, patch) => {
           const current: AgentOptions = {

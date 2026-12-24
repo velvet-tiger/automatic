@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import type { ProjectEditorTab } from "../../lib/contextRail";
 import { mostUrgentState, sessionState, sessionsForProjects } from "../../lib/agentSessions";
 import { UNGROUPED_SCOPE, type SessionScope } from "../../lib/sessionScope";
@@ -62,7 +63,7 @@ export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePro
     <div className="flex h-full flex-col bg-bg-base">
       <div className="h-11 px-4 border-b border-border-strong/40 flex items-center flex-shrink-0">
         <AreaSwitcher
-          label={groupScope ? "Group area" : "Workspace area"}
+          label={groupScope ? uiText("Group area") : uiText("Workspace area")}
           area="sessions"
           areas={areas}
           sessionState={state}

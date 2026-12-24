@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import type { ReactNode } from "react";
 import {
   AlertCircle,
@@ -78,7 +79,7 @@ function GitBody({ git }: { git: GitNoticeDetail }) {
   if (git.action === "merge") {
     return (
       <>
-        {branch} into {git.into === null ? "the main branch" : <GitChip>{git.into}</GitChip>}
+        {branch} {uiText("into")} {git.into === null ? uiText("the main branch") : <GitChip>{git.into}</GitChip>}
       </>
     );
   }
@@ -87,7 +88,7 @@ function GitBody({ git }: { git: GitNoticeDetail }) {
       branch
     ) : (
       <>
-        {branch} to <GitChip>{git.into}</GitChip>
+        {branch} {uiText("to")} <GitChip>{git.into}</GitChip>
       </>
     );
   }
@@ -95,7 +96,7 @@ function GitBody({ git }: { git: GitNoticeDetail }) {
   if (git.branch === null) return <>{what}</>;
   return (
     <>
-      {what === null ? "on" : `${what} on`} <GitChip>{git.branch}</GitChip>
+      {what === null ? uiText("on") : uiText("{0} on", what)} <GitChip>{git.branch}</GitChip>
     </>
   );
 }

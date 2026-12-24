@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -216,7 +217,7 @@ export default function Hooks() {
       setHooks(result.sort((a, b) => a.id.localeCompare(b.id)));
       setError(null);
     } catch (err) {
-      setError(`Failed to load hooks: ${err}`);
+      setError(uiText("Failed to load hooks: {0}", err));
     }
   }
 
@@ -243,7 +244,7 @@ export default function Hooks() {
       setIsEditing(false);
       setError(null);
     } catch (err) {
-      setError(`Failed to read hook: ${err}`);
+      setError(uiText("Failed to read hook: {0}", err));
     }
   }
 
@@ -285,24 +286,24 @@ export default function Hooks() {
   async function handleSave() {
     const id = isCreating ? toMachineName(editorMachineName) : selectedId;
     if (!id) {
-      setError("Provide a machine name (lowercase letters, digits, hyphens).");
+      setError(uiText("Provide a machine name (lowercase letters, digits, hyphens)."));
       return;
     }
     const payload = buildPayloadFromEditor(editor);
     if (!payload.name) {
-      setError("Display name is required.");
+      setError(uiText("Display name is required."));
       return;
     }
     if (payload.handler.kind === "command" && !payload.handler.command.trim()) {
-      setError("Command is required.");
+      setError(uiText("Command is required."));
       return;
     }
     if (payload.handler.kind === "script" && !payload.handler.script.trim()) {
-      setError("Script body is required.");
+      setError(uiText("Script body is required."));
       return;
     }
     if (payload.handler.kind === "path" && !payload.handler.path.trim()) {
-      setError("Script file path is required.");
+      setError(uiText("Script file path is required."));
       return;
     }
 
@@ -327,14 +328,14 @@ export default function Hooks() {
         setRecentRefresh(prev => prev + 1);
       }
     } catch (err) {
-      setError(`Failed to save hook: ${err}`);
+      setError(uiText("Failed to save hook: {0}", err));
     }
   }
 
   async function handleDelete(id: string, e: React.MouseEvent) {
     e.stopPropagation();
-    const confirmed = await ask(`Delete hook "${id}"?`, {
-      title: "Delete Hook",
+    const confirmed = await ask(uiText("Delete hook \"{0}\"?", id), {
+      title: uiText("Delete Hook"),
       kind: "warning",
     });
     if (!confirmed) return;
@@ -344,7 +345,7 @@ export default function Hooks() {
       if (selectedId === id) closeDrawer();
       await loadHooks();
     } catch (err) {
-      setError(`Failed to delete hook: ${err}`);
+      setError(uiText("Failed to delete hook: {0}", err));
     }
   }
 
@@ -355,7 +356,7 @@ export default function Hooks() {
     const preview = targets.slice(0, 10).map(t => `• ${t.name}`).join("\n");
     const overflow = targets.length > 10 ? `\n…and ${targets.length - 10} more.` : "";
     const message = `Delete ${targets.length} hook${targets.length === 1 ? "" : "s"}?\n\n${preview}${overflow}\n\nThis cannot be undone.`;
-    const confirmed = await ask(message, { title: "Delete Hooks", kind: "warning" });
+    const confirmed = await ask(message, { title: uiText("Delete Hooks"), kind: "warning" });
     if (!confirmed) return;
 
     setBulkDeleting(true);
@@ -382,7 +383,7 @@ export default function Hooks() {
     if (failed.length > 0) {
       const detail = failed.slice(0, 5).map(f => `${f.id}: ${f.error}`).join("\n");
       const more = failed.length > 5 ? `\n…and ${failed.length - 5} more.` : "";
-      setError(`Failed to delete ${failed.length} hook${failed.length === 1 ? "" : "s"}:\n${detail}${more}`);
+      setError(uiText("Failed to delete {0} hook{1}:\n{2}{3}", failed.length, failed.length === 1 ? "" : uiText("s"), detail, more));
     } else {
       setError(null);
     }
@@ -420,11 +421,11 @@ export default function Hooks() {
               type="checkbox"
               checked={isRowSelected}
               onChange={() => selection.toggleSelected(entry.id)}
-              aria-label={`Select ${entry.name}`}
+              aria-label={uiText("Select {0}", entry.name)}
               className="cursor-pointer accent-brand"
             />
           ) : (
-            <LockCell tooltip={`Provided by plugin ${entry.plugin_id} — cannot be deleted.`} />
+            <LockCell tooltip={uiText("Provided by plugin {0} — cannot be deleted.", entry.plugin_id)} />
           )}
         </td>
         <td className="px-3 py-2 w-11">
@@ -439,7 +440,7 @@ export default function Hooks() {
               <div className="text-[11px] text-text-muted truncate mt-0.5">{entry.agent} · {entry.event}</div>
             </div>
             {recentIds.has(entry.id) && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">New</span>
+              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">{uiText("New")}</span>
             )}
           </div>
         </td>
@@ -448,7 +449,7 @@ export default function Hooks() {
             <button
               onClick={(e) => void handleDelete(entry.id, e)}
               className="opacity-0 group-hover:opacity-100 p-1 text-text-muted hover:text-danger rounded transition-all"
-              title="Delete hook"
+              title={uiText("Delete hook")}
             >
               <X size={13} />
             </button>
@@ -465,7 +466,7 @@ export default function Hooks() {
       <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
         <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-            Hooks
+            {uiText("Hooks")}
           </span>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -473,7 +474,7 @@ export default function Hooks() {
               <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
               <input
                 type="text"
-                placeholder="Search hooks…"
+                placeholder={uiText("Search hooks…")}
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
@@ -491,9 +492,9 @@ export default function Hooks() {
             <button
               onClick={startCreate}
               className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors"
-              title="New Hook"
+              title={uiText("New Hook")}
             >
-              <Plus size={12} /> New Hook
+              <Plus size={12} /> {uiText("New Hook")}
             </button>
           </div>
         </div>
@@ -502,10 +503,10 @@ export default function Hooks() {
         {selection.totalSelected > 0 && (
           <div className="flex items-center justify-between px-4 py-2 border-t border-border-strong/30 bg-brand/5">
             <span className="text-[12px] text-text-base">
-              {selection.totalSelected} hook{selection.totalSelected === 1 ? "" : "s"} selected
+              {selection.totalSelected} {uiText("hook")}{selection.totalSelected === 1 ? "" : uiText("s")} {uiText("selected")}
               {bulkProgress && (
                 <span className="ml-2 text-text-muted">
-                  · Deleting {bulkProgress.done}/{bulkProgress.total}…
+                  {uiText("· Deleting")} {bulkProgress.done}/{bulkProgress.total}…
                 </span>
               )}
             </span>
@@ -515,14 +516,14 @@ export default function Hooks() {
                 disabled={bulkDeleting}
                 className="h-7 px-2.5 rounded-md text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors disabled:opacity-50"
               >
-                Clear selection
+                {uiText("Clear selection")}
               </button>
               <button
                 onClick={() => void handleBulkDelete()}
                 disabled={bulkDeleting}
                 className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-danger/90 hover:bg-danger text-white text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-wait"
               >
-                <X size={12} /> Delete selected
+                <X size={12} /> {uiText("Delete selected")}
               </button>
             </div>
           </div>
@@ -552,26 +553,26 @@ export default function Hooks() {
             <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-skill/12 border border-icon-skill/20 flex items-center justify-center">
               <Webhook size={22} className="text-icon-skill" strokeWidth={1.5} />
             </div>
-            <h2 className="text-[15px] font-medium text-text-base mb-2">No hooks yet</h2>
+            <h2 className="text-[15px] font-medium text-text-base mb-2">{uiText("No hooks yet")}</h2>
             <p className="text-[13px] text-text-muted leading-relaxed max-w-xs mb-6">
-              Hooks run shell commands or scripts on agent lifecycle events. Create one to react to session starts, tool use, prompt submission, and more.
+              {uiText("Hooks run shell commands or scripts on agent lifecycle events. Create one to react to session starts, tool use, prompt submission, and more.")}
             </p>
             <button
               onClick={startCreate}
               className="flex items-center gap-2 px-4 py-2 bg-brand hover:bg-brand-hover text-white rounded-lg text-[13px] font-medium transition-colors"
             >
-              <Plus size={14} /> New Hook
+              <Plus size={14} /> {uiText("New Hook")}
             </button>
           </>
         }
         noMatchState={
           <p className="text-[13px] text-text-muted">
-            {searchLower ? `No hooks match "${search}".` : "No hooks yet."}
+            {searchLower ? uiText("No hooks match \"{0}\".", search) : uiText("No hooks yet.")}
           </p>
         }
         columns={[
           { key: "icon", header: "", className: "w-11" },
-          { key: "name", header: "Name" },
+          { key: "name", header: uiText("Name") },
           { key: "actions", header: "", className: "w-16" },
         ]}
         renderRow={renderTableRow}
@@ -580,7 +581,7 @@ export default function Hooks() {
           someSelected: selection.someSelected,
           disabled: selection.deletableItems.length === 0,
           onToggleAll: selection.toggleSelectAllVisible,
-          ariaLabel: "Select all visible deletable hooks",
+          ariaLabel: uiText("Select all visible deletable hooks"),
         }}
         recentIds={recentIds}
       />
@@ -594,11 +595,11 @@ export default function Hooks() {
             </div>
             <div className="min-w-0">
               <div className="text-[15px] font-semibold text-text-base truncate">
-                {isCreating ? "New hook" : selectedEntry?.name}
+                {isCreating ? uiText("New hook") : selectedEntry?.name}
               </div>
               <div className="text-[11px] text-text-muted">
                 {isCreating
-                  ? "Define the event and handler"
+                  ? uiText("Define the event and handler")
                   : `${selectedEntry?.agent} · ${selectedEntry?.event}`}
               </div>
             </div>
@@ -609,7 +610,7 @@ export default function Hooks() {
                 onClick={() => setIsEditing(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong/50 text-[12px] text-text-base hover:bg-bg-sidebar transition-colors"
               >
-                <Edit2 size={12} /> Edit
+                <Edit2 size={12} /> {uiText("Edit")}
               </button>
             )}
             {isEditing && (
@@ -618,13 +619,13 @@ export default function Hooks() {
                   onClick={cancelEdit}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong/50 text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors"
                 >
-                  <X size={12} /> Cancel
+                  <X size={12} /> {uiText("Cancel")}
                 </button>
                 <button
                   onClick={() => void handleSave()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-brand text-white text-[12px] hover:bg-brand-hover transition-colors"
                 >
-                  <Check size={12} /> Save
+                  <Check size={12} /> {uiText("Save")}
                 </button>
               </>
             )}
@@ -634,13 +635,12 @@ export default function Hooks() {
         <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-6 space-y-5">
           {isPluginOwned && (
             <div className="rounded-lg border border-border-strong/40 bg-bg-input px-4 py-3 text-[12px] text-text-muted">
-              This hook is provided by a plugin and cannot be edited from
-              here. Remove it by uninstalling the owning plugin.
+              {uiText("This hook is provided by a plugin and cannot be edited from here. Remove it by uninstalling the owning plugin.")}
             </div>
           )}
 
           {/* Display name */}
-          <Field label="Display name" required>
+          <Field label={uiText("Display name")} required>
             <input
               type="text"
               value={editor.name}
@@ -648,14 +648,14 @@ export default function Hooks() {
                 setEditor((prev) => ({ ...prev, name: e.target.value }))
               }
               readOnly={!isEditing}
-              placeholder="e.g. Log session start"
+              placeholder={uiText("e.g. Log session start")}
               className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 focus:border-brand transition-colors"
             />
           </Field>
 
           {/* Machine name (creation only) */}
           {isCreating && (
-            <Field label="Machine name" required>
+            <Field label={uiText("Machine name")} required>
               <input
                 type="text"
                 value={editorMachineName}
@@ -666,14 +666,13 @@ export default function Hooks() {
                 className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 focus:border-brand font-mono transition-colors"
               />
               <p className="mt-1 text-[11px] text-text-muted">
-                Lowercase letters, digits and hyphens. Cannot be changed
-                later.
+                {uiText("Lowercase letters, digits and hyphens. Cannot be changed later.")}
               </p>
             </Field>
           )}
 
           {/* Target agent */}
-          <Field label="Target agent" required>
+          <Field label={uiText("Target agent")} required>
             <Dropdown
               value={editor.agent}
               disabled={!isEditing}
@@ -691,12 +690,12 @@ export default function Hooks() {
                 value: a.id,
                 label: a.label,
               }))}
-              ariaLabel="Target agent"
+              ariaLabel={uiText("Target agent")}
             />
           </Field>
 
           {/* Event */}
-          <Field label="Event" required>
+          <Field label={uiText("Event")} required>
             <Dropdown
               value={editor.event}
               disabled={!isEditing}
@@ -707,12 +706,12 @@ export default function Hooks() {
                 value: e,
                 label: e,
               }))}
-              ariaLabel="Event"
+              ariaLabel={uiText("Event")}
             />
           </Field>
 
           {/* Matcher (optional) */}
-          <Field label="Matcher (optional)">
+          <Field label={uiText("Matcher (optional)")}>
             <input
               type="text"
               value={editor.matcher}
@@ -720,23 +719,22 @@ export default function Hooks() {
                 setEditor((prev) => ({ ...prev, matcher: e.target.value }))
               }
               readOnly={!isEditing}
-              placeholder='e.g. Bash or "Bash|Edit" for PreToolUse'
+              placeholder={uiText("e.g. Bash or \"Bash|Edit\" for PreToolUse")}
               className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 focus:border-brand font-mono transition-colors"
             />
             <p className="mt-1 text-[11px] text-text-muted">
-              Only used by events that support filtering (e.g.
-              PreToolUse/PostToolUse).
+              {uiText("Only used by events that support filtering (e.g. PreToolUse/PostToolUse).")}
             </p>
           </Field>
 
           {/* Handler kind */}
-          <Field label="Handler" required>
+          <Field label={uiText("Handler")} required>
             <div className="inline-flex rounded-md border border-border-strong/40 overflow-hidden">
               {(
                 [
-                  { kind: "command", label: "Inline command" },
-                  { kind: "script", label: "Inline script" },
-                  { kind: "path", label: "Script file" },
+                  { kind: "command", label: uiText("Inline command") },
+                  { kind: "script", label: uiText("Inline script") },
+                  { kind: "path", label: uiText("Script file") },
                 ] as const
               ).map(({ kind, label }) => {
                 const active = editor.handlerKind === kind;
@@ -761,17 +759,17 @@ export default function Hooks() {
             </div>
             <p className="mt-1.5 text-[11px] text-text-muted">
               {editor.handlerKind === "command" &&
-                "Run a single shell snippet directly."}
+                uiText("Run a single shell snippet directly.")}
               {editor.handlerKind === "script" &&
                 "Write a script body here — Automatic writes it to .claude/hooks/ (or the agent's equivalent) and the hook references that file."}
               {editor.handlerKind === "path" &&
-                "Point at a script file you already have on disk. Automatic does not write or own the file. You can use placeholders like ${CLAUDE_PROJECT_DIR}."}
+                uiText("Point at a script file you already have on disk. Automatic does not write or own the file. You can use placeholders like ${CLAUDE_PROJECT_DIR}.")}
             </p>
           </Field>
 
           {/* Handler body */}
           {editor.handlerKind === "command" && (
-            <Field label="Command" required>
+            <Field label={uiText("Command")} required>
               <textarea
                 value={editor.command}
                 onChange={(e) =>
@@ -786,7 +784,7 @@ export default function Hooks() {
           )}
           {editor.handlerKind === "script" && (
             <>
-              <Field label="Interpreter" required>
+              <Field label={uiText("Interpreter")} required>
                 <input
                   type="text"
                   value={editor.interpreter}
@@ -801,11 +799,10 @@ export default function Hooks() {
                   className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 font-mono focus:border-brand transition-colors"
                 />
                 <p className="mt-1 text-[11px] text-text-muted">
-                  Used to generate the shebang line on disk if your script
-                  doesn't already have one.
+                  {uiText("Used to generate the shebang line on disk if your script doesn't already have one.")}
                 </p>
               </Field>
-              <Field label="Script" required>
+              <Field label={uiText("Script")} required>
                 <LineNumberedTextarea
                   value={editor.script}
                   onChange={(value) =>
@@ -820,7 +817,7 @@ export default function Hooks() {
           )}
           {editor.handlerKind === "path" && (
             <>
-              <Field label="Script file path" required>
+              <Field label={uiText("Script file path")} required>
                 <input
                   type="text"
                   value={editor.scriptPath}
@@ -835,12 +832,11 @@ export default function Hooks() {
                   className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 font-mono focus:border-brand transition-colors"
                 />
                 <p className="mt-1 text-[11px] text-text-muted">
-                  Absolute path, or a vendor placeholder like
-                  <code className="px-1">${"{CLAUDE_PROJECT_DIR}"}</code>.
-                  The file must be executable.
+                  {uiText("Absolute path, or a vendor placeholder like")}
+                  <code className="px-1">${"{CLAUDE_PROJECT_DIR}"}</code>{uiText(". The file must be executable.")}
                 </p>
               </Field>
-              <Field label="Interpreter (optional)">
+              <Field label={uiText("Interpreter (optional)")}>
                 <input
                   type="text"
                   value={editor.interpreter}
@@ -851,7 +847,7 @@ export default function Hooks() {
                     }))
                   }
                   readOnly={!isEditing}
-                  placeholder="leave blank to use the file's shebang"
+                  placeholder={uiText("leave blank to use the file's shebang")}
                   className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 outline-none text-[13px] text-text-base placeholder-text-muted/40 font-mono focus:border-brand transition-colors"
                 />
               </Field>
@@ -859,7 +855,7 @@ export default function Hooks() {
           )}
 
           {/* Timeout */}
-          <Field label="Timeout (seconds, optional)">
+          <Field label={uiText("Timeout (seconds, optional)")}>
             <input
               type="number"
               min={1}

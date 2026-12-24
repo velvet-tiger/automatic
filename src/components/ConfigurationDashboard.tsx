@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -79,7 +80,7 @@ export default function ConfigurationDashboard({ onNavigate }: ConfigurationDash
       });
       setError(null);
     } catch (err: any) {
-      setError(`Failed to load configuration data: ${err}`);
+      setError(uiText("Failed to load configuration data: {0}", err));
     } finally {
       setLoading(false);
     }
@@ -88,8 +89,8 @@ export default function ConfigurationDashboard({ onNavigate }: ConfigurationDash
   const SECTIONS: ConfigSection[] = [
     {
       id: "agents",
-      label: "Providers",
-      description: "Connected AI providers and their project associations.",
+      label: uiText("Providers"),
+      description: uiText("Connected AI providers and their project associations."),
       helpText:
         "Providers are AI tools like Claude Code, Cursor, or custom bots linked to your projects. Automatic syncs configuration to each provider's expected directory.",
       icon: Bot,
@@ -98,13 +99,13 @@ export default function ConfigurationDashboard({ onNavigate }: ConfigurationDash
       borderHoverClass: "hover:border-icon-agent/50",
       count: counts.agents ?? null,
       countLabel: "configured",
-      primaryAction: { label: "View Providers", tab: "agents" },
+      primaryAction: { label: uiText("View Providers"), tab: "agents" },
       secondaryActions: [],
     },
     {
       id: "skills",
-      label: "Skills",
-      description: "Reusable instructions and capabilities for your agents.",
+      label: uiText("Skills"),
+      description: uiText("Reusable instructions and capabilities for your agents."),
       helpText:
         "Skills are markdown documents containing instructions, workflows, or domain knowledge loaded into agent context. Install community skills or write your own.",
       icon: Code,
@@ -113,15 +114,15 @@ export default function ConfigurationDashboard({ onNavigate }: ConfigurationDash
       borderHoverClass: "hover:border-icon-skill/50",
       count: counts.skills ?? null,
       countLabel: "installed",
-      primaryAction: { label: "Manage Skills", tab: "skills" },
+      primaryAction: { label: uiText("Manage Skills"), tab: "skills" },
       secondaryActions: [
-        { label: "Browse Skill Store", tab: "skill-store", icon: Store },
+        { label: uiText("Browse Skill Store"), tab: "skill-store", icon: Store },
       ],
     },
     {
       id: "mcp",
-      label: "MCP Servers",
-      description: "Model Context Protocol server connections for your agents.",
+      label: uiText("MCP Servers"),
+      description: uiText("Model Context Protocol server connections for your agents."),
       helpText:
         "MCP servers extend agent capabilities with tools like GitHub, databases, web search, and more. Automatic manages and syncs server configs across projects.",
       icon: Server,
@@ -130,15 +131,15 @@ export default function ConfigurationDashboard({ onNavigate }: ConfigurationDash
       borderHoverClass: "hover:border-icon-mcp/50",
       count: counts.mcp ?? null,
       countLabel: "connected",
-      primaryAction: { label: "Manage MCP Servers", tab: "mcp" },
+      primaryAction: { label: uiText("Manage MCP Servers"), tab: "mcp" },
       secondaryActions: [
-        { label: "Discover MCP Servers", tab: "discover-mcp", icon: Store },
+        { label: uiText("Discover MCP Servers"), tab: "discover-mcp", icon: Store },
       ],
     },
     {
       id: "rules",
-      label: "Rules",
-      description: "Persistent instructions injected into every agent session.",
+      label: uiText("Rules"),
+      description: uiText("Persistent instructions injected into every agent session."),
       helpText:
         "Rules are always-on instructions automatically prepended to agent context. Use them for team conventions, style guides, or project-wide constraints.",
       icon: ScrollText,
@@ -147,13 +148,13 @@ export default function ConfigurationDashboard({ onNavigate }: ConfigurationDash
       borderHoverClass: "hover:border-icon-rule/50",
       count: counts.rules ?? null,
       countLabel: "active",
-      primaryAction: { label: "Manage Rules", tab: "rules" },
+      primaryAction: { label: uiText("Manage Rules"), tab: "rules" },
       secondaryActions: [],
     },
     {
       id: "templates",
-      label: "Instructions",
-      description: "Reusable instruction templates for agent prompts and tasks.",
+      label: uiText("Instructions"),
+      description: uiText("Reusable instruction templates for agent prompts and tasks."),
       helpText:
         "Instruction templates are reusable text blocks you can reference in agent sessions. Great for recurring workflows, review checklists, or structured prompts.",
       icon: LayoutTemplate,
@@ -162,13 +163,13 @@ export default function ConfigurationDashboard({ onNavigate }: ConfigurationDash
       borderHoverClass: "hover:border-icon-file-template/50",
       count: counts.templates ?? null,
       countLabel: "saved",
-      primaryAction: { label: "Manage Instructions", tab: "instructions" },
+      primaryAction: { label: uiText("Manage Instructions"), tab: "instructions" },
       secondaryActions: [],
     },
     {
       id: "templates",
-      label: "Project Templates",
-      description: "Scaffold new projects from pre-built configuration bundles.",
+      label: uiText("Project Templates"),
+      description: uiText("Scaffold new projects from pre-built configuration bundles."),
       helpText:
         "Project templates bundle skills, MCP servers, rules, and instructions into a reusable starting point. Create new projects in seconds with the right tools pre-configured.",
       icon: Layers,
@@ -177,9 +178,9 @@ export default function ConfigurationDashboard({ onNavigate }: ConfigurationDash
       borderHoverClass: "hover:border-icon-file-template/50",
       count: counts.projectTemplates ?? null,
       countLabel: "templates",
-      primaryAction: { label: "Manage Templates", tab: "templates" },
+      primaryAction: { label: uiText("Manage Templates"), tab: "templates" },
       secondaryActions: [
-        { label: "Discover Templates", tab: "discover-templates", icon: Store },
+        { label: uiText("Discover Templates"), tab: "discover-templates", icon: Store },
       ],
     },
   ];
@@ -189,7 +190,7 @@ export default function ConfigurationDashboard({ onNavigate }: ConfigurationDash
       <div className="flex-1 flex items-center justify-center h-full bg-bg-base">
         <div className="flex items-center gap-2 text-text-muted">
           <RefreshCw size={16} className="animate-spin" />
-          <span>Loading configuration...</span>
+          <span>{uiText("Loading configuration...")}</span>
         </div>
       </div>
     );
@@ -208,20 +209,20 @@ export default function ConfigurationDashboard({ onNavigate }: ConfigurationDash
 
         {/* Header */}
         <div>
-          <h1 className="text-2xl font-semibold text-text-base mb-2">Configuration</h1>
+          <h1 className="text-2xl font-semibold text-text-base mb-2">{uiText("Configuration")}</h1>
           <p className="text-text-muted text-sm">
-            Your local set of capabilities — skills, instructions, rules, MCP servers, and templates that power your AI agents.
+            {uiText("Your local set of capabilities — skills, instructions, rules, MCP servers, and templates that power your AI agents.")}
           </p>
         </div>
 
         {/* Quick-add strip */}
         <div className="flex flex-wrap gap-2">
           {[
-            { label: "New Skill", tab: "skills", icon: Code },
-            { label: "New Rule", tab: "rules", icon: ScrollText },
-            { label: "New Instruction", tab: "instructions", icon: LayoutTemplate },
-            { label: "Add MCP Server", tab: "mcp", icon: Server },
-            { label: "New Project Template", tab: "templates", icon: Layers },
+            { label: uiText("New Skill"), tab: "skills", icon: Code },
+            { label: uiText("New Rule"), tab: "rules", icon: ScrollText },
+            { label: uiText("New Instruction"), tab: "instructions", icon: LayoutTemplate },
+            { label: uiText("Add MCP Server"), tab: "mcp", icon: Server },
+            { label: uiText("New Project Template"), tab: "templates", icon: Layers },
           ].map(({ label, tab }) => (
             <button
               key={tab}
@@ -299,16 +300,16 @@ export default function ConfigurationDashboard({ onNavigate }: ConfigurationDash
               <Puzzle size={20} className="text-brand" />
             </div>
             <div className="flex-1 min-w-0">
-              <h3 className="text-[14px] font-semibold text-text-base mb-1">Extend your configuration</h3>
+              <h3 className="text-[14px] font-semibold text-text-base mb-1">{uiText("Extend your configuration")}</h3>
               <p className="text-[13px] text-text-muted leading-relaxed mb-4">
-                Discover community-built skills, project templates, and MCP server configs you can install with one click.
+                {uiText("Discover community-built skills, project templates, and MCP server configs you can install with one click.")}
               </p>
               <div className="flex flex-wrap gap-2">
                 {[
-                  { label: "Browse Skills", tab: "skill-store", icon: Code },
-                  { label: "Browse Templates", tab: "discover-templates", icon: Layers },
-                  { label: "Browse MCP Servers", tab: "discover-mcp", icon: Server },
-                  { label: "Collections", tab: "discover-collections", icon: Store },
+                  { label: uiText("Browse Skills"), tab: "skill-store", icon: Code },
+                  { label: uiText("Browse Templates"), tab: "discover-templates", icon: Layers },
+                  { label: uiText("Browse MCP Servers"), tab: "discover-mcp", icon: Server },
+                  { label: uiText("Collections"), tab: "discover-collections", icon: Store },
                 ].map(({ label, tab, icon: Icon }) => (
                   <button
                     key={tab}

@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useState } from "react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
 import { invoke } from "@tauri-apps/api/core";
@@ -32,7 +33,7 @@ export function GroupProfilesSection({ groupName, profiles, onChanged }: GroupPr
       setLibrary([...names].sort((a, b) => a.localeCompare(b)));
       setLibraryLoaded(true);
     } catch (err) {
-      setError(`Failed to load profiles: ${err}`);
+      setError(uiText("Failed to load profiles: {0}", err));
     }
   };
 
@@ -57,7 +58,7 @@ export function GroupProfilesSection({ groupName, profiles, onChanged }: GroupPr
       onChanged();
     } catch (err) {
       const verb = command === "attach_profile_to_group" ? "attach" : "detach";
-      setError(`Failed to ${verb} profile "${profileName}": ${err}`);
+      setError(uiText("Failed to {0} profile \"{1}\": {2}", verb, profileName, err));
     } finally {
       setBusy(false);
     }
@@ -67,7 +68,7 @@ export function GroupProfilesSection({ groupName, profiles, onChanged }: GroupPr
     <div>
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
-          <span className="text-[12px] font-semibold text-text-muted uppercase tracking-wider">Profiles</span>
+          <span className="text-[12px] font-semibold text-text-muted uppercase tracking-wider">{uiText("Profiles")}</span>
           <span className="text-[11px] text-text-muted bg-bg-sidebar px-1.5 rounded">{profiles.length}</span>
         </div>
         <div className="relative">
@@ -76,7 +77,7 @@ export function GroupProfilesSection({ groupName, profiles, onChanged }: GroupPr
             disabled={busy}
             className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium disabled:opacity-50"
           >
-            <Plus size={12} /> Attach profile
+            <Plus size={12} /> {uiText("Attach profile")}
           </button>
           {adding && (
             <DropdownMenu className="absolute right-0 w-72 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-72 overflow-y-auto">
@@ -90,8 +91,8 @@ export function GroupProfilesSection({ groupName, profiles, onChanged }: GroupPr
                     if (e.key === "Escape") { setAdding(false); setSearch(""); }
                     if (e.key === "Enter" && filtered.length === 1) void change(filtered[0]!, "attach_profile_to_group");
                   }}
-                  placeholder="Search profiles..."
-                  aria-label="Search profiles"
+                  placeholder={uiText("Search profiles...")}
+                  aria-label={uiText("Search profiles")}
                   autoFocus
                   className="flex-1 bg-bg-input border border-border-strong/40 focus:border-brand rounded px-2 py-1 text-[12px] text-text-base placeholder-text-muted/50 outline-none"
                 />
@@ -100,10 +101,10 @@ export function GroupProfilesSection({ groupName, profiles, onChanged }: GroupPr
                 {filtered.length === 0 ? (
                   <div className="px-3 py-2 text-[12px] text-text-muted italic">
                     {library.length === 0
-                      ? "No profiles in the library yet."
+                      ? uiText("No profiles in the library yet.")
                       : unattached.length === 0
-                        ? "All profiles already attached."
-                        : "No profiles match."}
+                        ? uiText("All profiles already attached.")
+                        : uiText("No profiles match.")}
                   </div>
                 ) : (
                   filtered.map((name) => (
@@ -127,13 +128,13 @@ export function GroupProfilesSection({ groupName, profiles, onChanged }: GroupPr
         <div className="mb-2 flex items-start gap-2 px-3 py-2 bg-danger/10 border border-danger/30 rounded-lg text-[12px] text-danger">
           <AlertTriangle size={13} className="flex-shrink-0 mt-0.5" />
           <span className="flex-1 break-words">{error}</span>
-          <button onClick={() => setError(null)} className="text-danger/70 hover:text-danger" aria-label="Dismiss"><X size={12} /></button>
+          <button onClick={() => setError(null)} className="text-danger/70 hover:text-danger" aria-label={uiText("Dismiss")}><X size={12} /></button>
         </div>
       )}
 
       {profiles.length === 0 ? (
         <p className="text-[13px] text-text-muted italic opacity-60">
-          No profiles attached. Every project in the group receives the profiles you attach here. They can only be removed here.
+          {uiText("No profiles attached. Every project in the group receives the profiles you attach here. They can only be removed here.")}
         </p>
       ) : (
         <ul className="space-y-1.5">
@@ -148,14 +149,14 @@ export function GroupProfilesSection({ groupName, profiles, onChanged }: GroupPr
                 <Layers size={13} className="text-text-muted shrink-0" />
                 <span className="flex-1 min-w-0 text-[13px] text-text-base truncate">
                   {name}
-                  {missing && <span className="ml-2 text-[11px] text-text-muted">Missing from library</span>}
+                  {missing && <span className="ml-2 text-[11px] text-text-muted">{uiText("Missing from library")}</span>}
                 </span>
                 <button
                   onClick={() => void change(name, "detach_profile_from_group")}
                   disabled={busy}
                   className="flex items-center justify-center w-[20px] h-[20px] rounded text-text-muted hover:bg-red-500/10 hover:text-red-400 transition-colors shrink-0 disabled:opacity-50"
-                  title={`Detach ${name} from the group`}
-                  aria-label={`Detach ${name} from the group`}
+                  title={uiText("Detach {0} from the group", name)}
+                  aria-label={uiText("Detach {0} from the group", name)}
                 >
                   <X size={11} />
                 </button>

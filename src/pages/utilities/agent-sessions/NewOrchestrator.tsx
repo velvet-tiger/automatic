@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, Workflow } from "lucide-react";
 import { FooterSelect } from "../../../components/FooterSelect";
@@ -69,15 +70,15 @@ function scheduleHint(schedule: ScheduleForm): string {
 }
 
 const PRESETS: { value: OrchestratorPreset; label: string; blurb: string }[] = [
-  { value: "triage", label: "Triage", blurb: "Answers routine questions from sessions and sends the rest to you." },
+  { value: "triage", get label() { return uiText("Triage"); }, blurb: "Answers routine questions from sessions and sends the rest to you." },
   {
     value: "dispatcher",
-    label: "Dispatcher",
+    get label() { return uiText("Dispatcher"); },
     blurb: "Reads ready tasks from your task manager through its MCP servers and starts a session for each.",
   },
-  { value: "reviewer", label: "Reviewer", blurb: "Starts a review session for finished work and runs your checks." },
-  { value: "mergeQueue", label: "Merge queue", blurb: "Merges approved work with passing checks, in order. Never pushes." },
-  { value: "custom", label: "Custom", blurb: "Your own instructions. Every session event wakes it." },
+  { value: "reviewer", get label() { return uiText("Reviewer"); }, blurb: "Starts a review session for finished work and runs your checks." },
+  { value: "mergeQueue", get label() { return uiText("Merge queue"); }, blurb: "Merges approved work with passing checks, in order. Never pushes." },
+  { value: "custom", get label() { return uiText("Custom"); }, blurb: "Your own instructions. Every session event wakes it." },
 ];
 
 /** The projects a form starts with: the saved scope's. A new orchestrator starts with none. */
@@ -156,7 +157,7 @@ export default function NewOrchestrator({
   const agentOptions = [
     // Orchestrators run on Claude Code or Codex only; the backend refuses Cursor.
     ...agentChoices(agents, (a) => a.agent !== "cursor" && (a.enabled || (a.agent === agent && a.plan === plan))),
-    ...(planRemoved && plan !== null ? [{ agent, plan, label: `${agents.find((a) => a.agent === agent)?.label ?? providerLabel(agent)} · Removed plan` }] : []),
+    ...(planRemoved && plan !== null ? [{ agent, plan, label: uiText("{0} · Removed plan", agents.find((a) => a.agent === agent)?.label ?? providerLabel(agent)) }] : []),
   ];
   const [choice, setChoice] = useState<ModelChoice>({ model: initial?.model ?? null, effort: initial?.effort ?? null });
   const [mcpServers, setMcpServers] = useState<string[]>(initial?.mcpServers ?? []);
@@ -176,10 +177,10 @@ export default function NewOrchestrator({
   useEffect(() => {
     listGroupNames()
       .then(setGroups)
-      .catch((e: unknown) => setError(`Could not list the groups: ${String(e)}`));
+      .catch((e: unknown) => setError(uiText("Could not list the groups: {0}", String(e))));
     listLibraryMcpServers()
       .then(setLibraryServers)
-      .catch((e: unknown) => setError(`Could not list the MCP servers: ${String(e)}`));
+      .catch((e: unknown) => setError(uiText("Could not list the MCP servers: {0}", String(e))));
   }, []);
 
   // Both lists are in the key, so a change to either one reloads the scope.
@@ -199,7 +200,7 @@ export default function NewOrchestrator({
       .then((list) => {
         if (current) setInScope(list);
       })
-      .catch((e: unknown) => setError(`Could not read the projects in scope: ${String(e)}`))
+      .catch((e: unknown) => setError(uiText("Could not read the projects in scope: {0}", String(e))))
       .finally(() => setScopeLoading((n) => n - 1));
     return () => {
       current = false;
@@ -218,7 +219,7 @@ export default function NewOrchestrator({
       .then((servers) => {
         if (current) setMcpServers(startingMcpServers(servers, addedMcp.current, removedMcp.current));
       })
-      .catch((e: unknown) => setError(`Could not read the project's MCP servers: ${String(e)}`))
+      .catch((e: unknown) => setError(uiText("Could not read the project's MCP servers: {0}", String(e))))
       .finally(() => setScopeLoading((n) => n - 1));
     return () => {
       current = false;
@@ -248,7 +249,7 @@ export default function NewOrchestrator({
       setPlaybook(defaults.playbook);
       setPolicy(defaults.policy);
     } catch (e: unknown) {
-      setError(`Could not load the playbook: ${String(e)}`);
+      setError(uiText("Could not load the playbook: {0}", String(e)));
     }
   }
 
@@ -317,7 +318,7 @@ export default function NewOrchestrator({
 
   return (
     <form
-      aria-label={initial ? "Edit orchestrator" : "New orchestrator"}
+      aria-label={initial ? uiText("Edit orchestrator") : uiText("New orchestrator")}
       className="flex-1 overflow-y-auto custom-scrollbar px-6 py-5"
       onSubmit={(e) => {
         e.preventDefault();
@@ -327,24 +328,23 @@ export default function NewOrchestrator({
       <div className="max-w-2xl space-y-5">
         <h1 className="flex items-center gap-2 text-[15px] font-semibold text-text-base">
           <Workflow size={16} className="text-brand" aria-hidden="true" />
-          {initial ? `Edit ${initial.name}` : "New orchestrator"}
+          {initial ? uiText("Edit {0}", initial.name) : uiText("New orchestrator")}
         </h1>
         <p className="text-[12px] text-text-muted">
-          An orchestrator is an agent that looks after your other sessions. It works only through Automatic, and only
-          within the rules you set here.
+          {uiText("An orchestrator is an agent that looks after your other sessions. It works only through Automatic, and only within the rules you set here.")}
         </p>
 
-        <Field label="Name">
+        <Field label={uiText("Name")}>
           <input
             value={name}
             maxLength={ORCHESTRATOR_NAME_MAX}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Question helper"
+            placeholder={uiText("Question helper")}
             className="w-full px-3 py-1.5 rounded-md bg-bg-input border border-border-strong/40 text-[13px] text-text-base focus:outline-none focus:border-brand"
           />
         </Field>
 
-        <Field label="Works in">
+        <Field label={uiText("Works in")}>
           <ScopePicker
             projects={projectOptions}
             groups={groups}
@@ -357,16 +357,16 @@ export default function NewOrchestrator({
           />
         </Field>
 
-        <Field label="Playbook">
+        <Field label={uiText("Playbook")}>
           <Segmented
-            label="Playbook"
+            label={uiText("Playbook")}
             value={preset}
             options={PRESETS.map(({ value, label }) => ({ value, label }))}
             onChange={(next) => void choosePreset(next as OrchestratorPreset)}
           />
           <p className="mt-1.5 text-[12px] text-text-muted">{PRESETS.find((p) => p.value === preset)?.blurb}</p>
           <textarea
-            aria-label="Playbook instructions"
+            aria-label={uiText("Playbook instructions")}
             value={playbook}
             onChange={(e) => setPlaybook(e.target.value)}
             rows={9}
@@ -374,7 +374,7 @@ export default function NewOrchestrator({
           />
         </Field>
 
-        <Field label="Agent">
+        <Field label={uiText("Agent")}>
           <div className="inline-flex rounded-md border border-border-strong/40 bg-bg-input text-[12px] text-text-muted">
             <ModelPicker
               agents={agentOptions}
@@ -391,45 +391,44 @@ export default function NewOrchestrator({
           </div>
           {planRemoved && (
             <p role="alert" className="mt-1.5 text-[12px] text-danger">
-              The plan this orchestrator runs on was removed in Settings &gt; Coding agents, so its runs cannot start.
-              Pick another plan and save.
+              {uiText("The plan this orchestrator runs on was removed in Settings > Coding agents, so its runs cannot start. Pick another plan and save.")}
             </p>
           )}
         </Field>
 
         {policy && (
-          <Field label="What it may do">
+          <Field label={uiText("What it may do")}>
             <div className="space-y-2 text-[13px] text-text-base">
               <Toggle
-                label="Answer questions from sessions"
+                label={uiText("Answer questions from sessions")}
                 checked={policy.answerQuestion.allow}
                 onChange={(allow) => setPolicy({ ...policy, answerQuestion: { allow } })}
               />
               <Toggle
-                label="Interact with sessions that the Orchestrator didn't start"
+                label={uiText("Interact with sessions that the Orchestrator didn't start")}
                 checked={policy.actOnUserSessions.allow}
                 onChange={(allow) => setPolicy({ ...policy, actOnUserSessions: { allow } })}
               />
               <Toggle
-                label="Start new sessions"
+                label={uiText("Start new sessions")}
                 checked={policy.startSession.allow}
                 onChange={(allow) => setPolicy({ ...policy, startSession: { ...policy.startSession, allow } })}
               />
               <Toggle
-                label="Send messages to the sessions it started"
+                label={uiText("Send messages to the sessions it started")}
                 checked={policy.sendMessage.allow}
                 onChange={(allow) => setPolicy({ ...policy, sendMessage: { allow } })}
               />
               <Toggle
-                label="Merge approved work with passing checks, without asking"
+                label={uiText("Merge approved work with passing checks, without asking")}
                 checked={policy.merge.allow}
                 onChange={(allow) => setPolicy({ ...policy, merge: { ...policy.merge, allow } })}
               />
               {policy.merge.allow && (
                 <label className="flex items-center gap-2 pl-6 text-[12px] text-text-muted">
-                  <span>Into branches</span>
+                  <span>{uiText("Into branches")}</span>
                   <input
-                    aria-label="Branches it may merge into"
+                    aria-label={uiText("Branches it may merge into")}
                     value={targetsText}
                     onChange={(e) => setTargetsText(e.target.value)}
                     onBlur={() => setTargetsText(parseTargets(targetsText).join(", "))}
@@ -439,31 +438,30 @@ export default function NewOrchestrator({
                 </label>
               )}
               <Toggle
-                label="Let sessions it starts work in the project's main checkout"
+                label={uiText("Let sessions it starts work in the project's main checkout")}
                 checked={policy.workersInMainCheckout.allow}
                 onChange={(allow) => setPolicy({ ...policy, workersInMainCheckout: { allow } })}
               />
               <p className="pl-6 text-[12px] text-text-muted">
-                Off: each session gets a worktree of its own, and its work reaches the main checkout only through review and merge.
+                {uiText("Off: each session gets a worktree of its own, and its work reaches the main checkout only through review and merge.")}
               </p>
               <Toggle
-                label="Run checks without asking me first"
+                label={uiText("Run checks without asking me first")}
                 checked={policy.runChecksWithoutApproval.allow}
                 onChange={(allow) => setPolicy({ ...policy, runChecksWithoutApproval: { allow } })}
               />
               <p className="pl-6 text-[12px] text-warning">
-                Checks run commands from files the sessions wrote. A session that can edit files without asking could make a check run
-                anything on this computer.
+                {uiText("Checks run commands from files the sessions wrote. A session that can edit files without asking could make a check run anything on this computer.")}
               </p>
               <div className="flex items-center gap-2 text-[12px] text-text-muted">
                 <Toggle
-                  label="Stop starting sessions when the plan's weekly limit is"
+                  label={uiText("Stop starting sessions when the plan's weekly limit is")}
                   checked={policy.limits.maxWeeklyPlanPercent != null}
                   onChange={(on) => setPolicy({ ...policy, limits: { ...policy.limits, maxWeeklyPlanPercent: on ? 50 : null } })}
                 />
                 <input
                   type="number"
-                  aria-label="Weekly plan limit percent"
+                  aria-label={uiText("Weekly plan limit percent")}
                   min={1}
                   max={100}
                   value={policy.limits.maxWeeklyPlanPercent ?? 50}
@@ -474,11 +472,11 @@ export default function NewOrchestrator({
                   }}
                   className="w-14 px-2 py-1 rounded-md bg-bg-input border border-border-strong/40 text-text-base disabled:opacity-50"
                 />
-                <span>% used</span>
+                <span>{uiText("% used")}</span>
               </div>
               {handOffOptions.length > 0 && (
                 <div className="space-y-1 pt-1">
-                  <p className="text-[12px] text-text-muted">Let these orchestrators review, check and merge its work:</p>
+                  <p className="text-[12px] text-text-muted">{uiText("Let these orchestrators review, check and merge its work:")}</p>
                   {handOffOptions.map((o) => (
                     <Toggle
                       key={o.id}
@@ -497,8 +495,7 @@ export default function NewOrchestrator({
               {messageOptions.length > 0 && (
                 <div className="space-y-1.5 pt-1">
                   <p className="text-[12px] text-text-muted">
-                    May message these orchestrators. A message is information for them. They still act only within their own
-                    rules.
+                    {uiText("May message these orchestrators. A message is information for them. They still act only within their own rules.")}
                   </p>
                   <MayMessagePicker
                     options={messageOptions}
@@ -508,7 +505,7 @@ export default function NewOrchestrator({
                   {policy.messageOrchestrators.length > 0 && (
                     <div className="text-[12px] text-text-muted">
                       <NumberField
-                        label="Messages to orchestrators per hour, at most"
+                        label={uiText("Messages to orchestrators per hour, at most")}
                         value={policy.limits.maxMessagesPerHour}
                         onChange={(v) => setLimit("maxMessagesPerHour", v)}
                       />
@@ -517,10 +514,10 @@ export default function NewOrchestrator({
                 </div>
               )}
               <div className="flex items-center gap-2 text-[12px] text-text-muted">
-                <span>It and the sessions it starts use</span>
+                <span>{uiText("It and the sessions it starts use")}</span>
                 <div className="rounded-md border border-border-strong/40 bg-bg-input text-text-base">
                   <FooterSelect
-                    label="Permission mode for it and its sessions"
+                    label={uiText("Permission mode for it and its sessions")}
                     value={policy.workerPermissionMode}
                     options={WORKER_MODES}
                     onChange={(mode: PermissionMode) => setPolicy({ ...policy, workerPermissionMode: mode })}
@@ -529,12 +526,12 @@ export default function NewOrchestrator({
               </div>
               <div className="flex flex-wrap gap-4 pt-1 text-[12px] text-text-muted">
                 <NumberField
-                  label="Sessions working at once, at most"
+                  label={uiText("Sessions working at once, at most")}
                   value={policy.limits.maxLiveWorkers}
                   onChange={(v) => setLimit("maxLiveWorkers", v)}
                 />
                 <NumberField
-                  label="Minutes idle before a session counts as stalled"
+                  label={uiText("Minutes idle before a session counts as stalled")}
                   value={policy.limits.stallMinutes}
                   max={STALL_MINUTES_MAX}
                   onChange={(v) => setLimit("stallMinutes", v, STALL_MINUTES_MAX)}
@@ -544,13 +541,13 @@ export default function NewOrchestrator({
           </Field>
         )}
 
-        <Field label="Schedule">
+        <Field label={uiText("Schedule")}>
           <div className="flex flex-wrap items-center gap-2 text-[13px] text-text-base">
-            <Toggle label="Wake on a schedule, every" checked={schedule !== null} onChange={(on) => setSchedule(on ? newSchedule() : null)} />
+            <Toggle label={uiText("Wake on a schedule, every")} checked={schedule !== null} onChange={(on) => setSchedule(on ? newSchedule() : null)} />
             {(schedule === null || schedule.unit === "minutes") && (
               <input
                 type="number"
-                aria-label="Minutes between wakes"
+                aria-label={uiText("Minutes between wakes")}
                 min={1}
                 max={SCHEDULE_MINUTES_FORM_MAX}
                 value={schedule?.minutes ?? 30}
@@ -562,7 +559,7 @@ export default function NewOrchestrator({
               />
             )}
             <FooterSelect
-              label="Schedule unit"
+              label={uiText("Schedule unit")}
               value={schedule?.unit ?? "minutes"}
               options={SCHEDULE_UNITS}
               disabled={schedule === null}
@@ -570,9 +567,9 @@ export default function NewOrchestrator({
             />
             {schedule?.unit === "week" && (
               <>
-                <span>on</span>
+                <span>{uiText("on")}</span>
                 <FooterSelect
-                  label="Weekday"
+                  label={uiText("Weekday")}
                   value={String(schedule.weekday)}
                   options={WEEKDAY_OPTIONS}
                   onChange={(day: string) => setSchedule((s) => s && { ...s, weekday: Number(day) })}
@@ -581,10 +578,10 @@ export default function NewOrchestrator({
             )}
             {schedule !== null && scheduleUnitTakesTime(schedule.unit) && (
               <>
-                <span>at</span>
+                <span>{uiText("at")}</span>
                 <input
                   type="time"
-                  aria-label="Time to wake"
+                  aria-label={uiText("Time to wake")}
                   value={schedule.time}
                   onChange={(e) => setSchedule((s) => s && { ...s, time: e.target.value })}
                   className="px-2 py-1 rounded-md bg-bg-input border border-border-strong/40 text-text-base"
@@ -595,7 +592,7 @@ export default function NewOrchestrator({
                     onClick={() => setSchedule((s) => s && { ...s, time: "" })}
                     className="text-[12px] text-text-muted hover:text-text-base"
                   >
-                    Clear time
+                    {uiText("Clear time")}
                   </button>
                 )}
               </>
@@ -604,21 +601,20 @@ export default function NewOrchestrator({
           {schedule !== null && scheduleUnitTakesTime(schedule.unit) && (
             <p className="mt-1 text-[12px] text-text-muted">{scheduleHint(schedule)}</p>
           )}
-          <p className="mt-1 text-[12px] text-text-muted">If the computer sleeps through a wake, Automatic runs one wake after it wakes up. It does not catch up on each missed wake.</p>
+          <p className="mt-1 text-[12px] text-text-muted">{uiText("If the computer sleeps through a wake, Automatic runs one wake after it wakes up. It does not catch up on each missed wake.")}</p>
         </Field>
 
         {inScope.length > 0 && (
-          <Field label="Checks">
+          <Field label={uiText("Checks")}>
             <p className="mb-2 text-[12px] text-text-muted">
-              The command that checks a project's work, such as <code>make check</code>. It runs in the session's
-              worktree when the orchestrator asks. Leave it empty to skip checks.
+              {uiText("The command that checks a project's work, such as")} <code>make check</code>{uiText(". It runs in the session's worktree when the orchestrator asks. Leave it empty to skip checks.")}
             </p>
             <div className="space-y-1.5">
               {inScope.map((p) => (
                 <label key={p.key} className="flex items-center gap-2 text-[12px] text-text-muted">
                   <span className="w-32 truncate text-text-base">{p.name}</span>
                   <input
-                    aria-label={`Check command for ${p.name}`}
+                    aria-label={uiText("Check command for {0}", p.name)}
                     value={checkCommands[p.key] ?? ""}
                     onChange={(e) => setCheckCommands((all) => ({ ...all, [p.key]: e.target.value }))}
                     placeholder="make check"
@@ -631,8 +627,8 @@ export default function NewOrchestrator({
         )}
 
         <McpSelector
-          label="MCP servers for its runs"
-          emptyMessage="No MCP servers. Add one, such as your task manager, for the orchestrator to use."
+          label={uiText("MCP servers for its runs")}
+          emptyMessage={uiText("No MCP servers. Add one, such as your task manager, for the orchestrator to use.")}
           servers={mcpServers}
           availableServers={libraryServers}
           onAdd={(server) => {
@@ -664,7 +660,7 @@ export default function NewOrchestrator({
             disabled={!ready}
             className="px-3 py-1.5 rounded-md bg-brand text-white text-[13px] font-medium hover:bg-brand-hover disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {initial ? "Save" : "Create orchestrator"}
+            {initial ? uiText("Save") : uiText("Create orchestrator")}
           </button>
           {onCancel && (
             <button
@@ -672,7 +668,7 @@ export default function NewOrchestrator({
               onClick={onCancel}
               className="px-3 py-1.5 rounded-md text-[13px] text-text-muted hover:text-text-base hover:bg-bg-sidebar"
             >
-              Cancel
+              {uiText("Cancel")}
             </button>
           )}
         </div>

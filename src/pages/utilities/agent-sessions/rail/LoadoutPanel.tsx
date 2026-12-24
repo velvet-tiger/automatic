@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { McpConnectionBadge } from "../../../../components/McpConnectionBadge";
 import { loadoutCounts, loadoutLine } from "../../../../lib/contextRail";
 import { useRail } from "./RailContext";
@@ -12,7 +13,7 @@ import { Act, Item, List, Muted, Note, Sub } from "./ui";
 export function LoadoutPanel({ onDone }: { onDone?: () => void }) {
   const rail = useRail();
   const { project } = rail.project;
-  if (!project) return <Muted>Loading the project</Muted>;
+  if (!project) return <Muted>{uiText("Loading the project")}</Muted>;
 
   const disabled = project.disabled_mcp_servers ?? [];
   const servers = [...project.mcp_servers, ...disabled.filter((s) => !project.mcp_servers.includes(s))];
@@ -20,15 +21,15 @@ export function LoadoutPanel({ onDone }: { onDone?: () => void }) {
 
   return (
     <>
-      <Sub>MCP servers</Sub>
+      <Sub>{uiText("MCP servers")}</Sub>
       {servers.length === 0 ? (
-        <Muted>The project has no MCP servers.</Muted>
+        <Muted>{uiText("The project has no MCP servers.")}</Muted>
       ) : (
-        <List label="MCP servers">
+        <List label={uiText("MCP servers")}>
           {servers.map((name) => (
             <Item key={name} title={name}>
               {disabled.includes(name) ? (
-                <span className="shrink-0 text-[10px] font-medium text-text-muted">Off</span>
+                <span className="shrink-0 text-[10px] font-medium text-text-muted">{uiText("Off")}</span>
               ) : (
                 <McpConnectionBadge status={status[name]} />
               )}
@@ -37,11 +38,11 @@ export function LoadoutPanel({ onDone }: { onDone?: () => void }) {
         </List>
       )}
       {rail.mcpStatus.status === "failed" && (
-        <Note tone="error">Could not read the connection status: {rail.mcpStatus.error}</Note>
+        <Note tone="error">{uiText("Could not read the connection status:")} {rail.mcpStatus.error}</Note>
       )}
-      <Note>MCP server changes apply to the next session or on resume. Turn servers on or off in the project.</Note>
-      <Sub>Loaded</Sub>
-      <List label="Loaded">
+      <Note>{uiText("MCP server changes apply to the next session or on resume. Turn servers on or off in the project.")}</Note>
+      <Sub>{uiText("Loaded")}</Sub>
+      <List label={uiText("Loaded")}>
         <Item title={loadoutLine(loadoutCounts(project))}>
           <Act
             onClick={() => {
@@ -49,7 +50,7 @@ export function LoadoutPanel({ onDone }: { onDone?: () => void }) {
               onDone?.();
             }}
           >
-            Run a skill
+            {uiText("Run a skill")}
           </Act>
         </Item>
       </List>

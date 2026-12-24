@@ -1,3 +1,4 @@
+import { uiText } from "./i18n";
 import { useEffect, useState } from "react";
 // Open-licence (OFL-1.1) fonts that ship with the app, so these choices work
 // on machines that do not have them installed. Each file registers a
@@ -27,7 +28,7 @@ export const INTERFACE_FONTS: readonly FontOption[] = [
   { id: "inter", label: "Inter", stack: DEFAULT_SANS },
   {
     id: "system",
-    label: "System",
+    get label() { return uiText("System"); },
     stack: `system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Ubuntu, ${DEFAULT_SANS}`,
   },
   // WebKit only exposes SF Pro through the system font keywords, not by name.
@@ -40,7 +41,7 @@ export const INTERFACE_FONTS: readonly FontOption[] = [
 
 /** Monospace fonts. The first entry is the default. */
 export const MONOSPACE_FONTS: readonly FontOption[] = [
-  { id: "default", label: "System monospace", stack: DEFAULT_MONO },
+  { id: "default", get label() { return uiText("System monospace"); }, stack: DEFAULT_MONO },
   // WebKit only exposes SF Mono through `ui-monospace`, not by name.
   { id: "sf-mono", label: "SF Mono", stack: `ui-monospace, "SF Mono", ${DEFAULT_MONO}` },
   { id: "menlo", label: "Menlo", stack: `Menlo, ${DEFAULT_MONO}` },

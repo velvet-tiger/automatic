@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { attachedContexts, contextInstruction, contextProvenance } from "../../../../lib/contextRail";
 import { summariseContext } from "../../../workspace/contexts/types";
 import { useRail } from "./RailContext";
@@ -11,7 +12,7 @@ import { Act, Item, List, Muted, Note } from "./ui";
 export function ContextsPanel({ onDone }: { onDone?: () => void }) {
   const rail = useRail();
   const { project, library, pageCounts } = rail.project;
-  if (!project) return <Muted>Loading the project</Muted>;
+  if (!project) return <Muted>{uiText("Loading the project")}</Muted>;
 
   const pending = new Set(project.pending_contexts ?? []);
   const attached = attachedContexts(project);
@@ -20,9 +21,9 @@ export function ContextsPanel({ onDone }: { onDone?: () => void }) {
   return (
     <>
       {attached.length === 0 ? (
-        <Muted>No contexts are attached to this project.</Muted>
+        <Muted>{uiText("No contexts are attached to this project.")}</Muted>
       ) : (
-        <List label="Attached contexts">
+        <List label={uiText("Attached contexts")}>
           {attached.map((slug) => {
             const context = bySlug.get(slug);
             const name = context?.display_name || slug;
@@ -36,13 +37,13 @@ export function ContextsPanel({ onDone }: { onDone?: () => void }) {
             return (
               <Item key={slug} title={name} detail={detail || undefined}>
                 <Act
-                  aria-label={`Tell the agent about ${name}`}
+                  aria-label={uiText("Tell the agent about {0}", name)}
                   onClick={() => {
                     rail.insert(contextInstruction(name, slug));
                     onDone?.();
                   }}
                 >
-                  Tell the agent
+                  {uiText("Tell the agent")}
                 </Act>
               </Item>
             );
@@ -51,11 +52,10 @@ export function ContextsPanel({ onDone }: { onDone?: () => void }) {
       )}
       {pending.size > 0 && (
         <Note tone="warn">
-          {pending.size === 1 ? "One context waits" : `${pending.size} contexts wait`} for approval in the project. Agents
-          cannot read {pending.size === 1 ? "it" : "them"} until you attach {pending.size === 1 ? "it" : "them"}.
+          {pending.size === 1 ? uiText("One context waits") : uiText("{0} contexts wait", pending.size)} {uiText("for approval in the project. Agents cannot read")} {pending.size === 1 ? uiText("it") : uiText("them")} {uiText("until you attach")} {pending.size === 1 ? uiText("it") : uiText("them")}.
         </Note>
       )}
-      <Note>The agent reads contexts through the Automatic MCP server. "Tell the agent" adds a short instruction, not the page text.</Note>
+      <Note>{uiText("The agent reads contexts through the Automatic MCP server. \"Tell the agent\" adds a short instruction, not the page text.")}</Note>
     </>
   );
 }

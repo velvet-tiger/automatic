@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -43,9 +44,9 @@ export function NewContextDialog({
 
   const submit = async () => {
     const display = name.trim();
-    if (!display) return setError("Give the context a name.");
+    if (!display) return setError(uiText("Give the context a name."));
     if (mode === "cloud" && !/^ctx_[A-Za-z0-9_-]+$/.test(cloudId)) {
-      return setError("Enter the cloud context id. It starts with ctx_.");
+      return setError(uiText("Enter the cloud context id. It starts with ctx_."));
     }
     const base = { slug: uniqueContextSlug(display, existingSlugs), display_name: display, description: "", created_at: "", updated_at: "" };
     const context: Context =
@@ -65,33 +66,33 @@ export function NewContextDialog({
 
   return (
     <ContextDialog
-      title={mode === "cloud" ? "Link a cloud context" : "New context"}
+      title={mode === "cloud" ? uiText("Link a cloud context") : uiText("New context")}
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>Cancel</button>
+          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>{uiText("Cancel")}</button>
           <button onClick={() => void submit()} disabled={busy} className={PRIMARY_BUTTON_CLASS}>
-            {mode === "cloud" ? "Link context" : "Create context"}
+            {mode === "cloud" ? uiText("Link context") : uiText("Create context")}
           </button>
         </>
       }
     >
       <div>
-        <label className={LABEL_CLASS} htmlFor="new-context-name">Name</label>
+        <label className={LABEL_CLASS} htmlFor="new-context-name">{uiText("Name")}</label>
         <input
           id="new-context-name"
           value={name}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && mode === "local") void submit(); }}
-          placeholder="Coding standards"
+          placeholder={uiText("Coding standards")}
           autoFocus
           className={FIELD_CLASS}
         />
-        {mode === "local" && <p className={HINT_CLASS}>You can add pages, folders and web pages next.</p>}
+        {mode === "local" && <p className={HINT_CLASS}>{uiText("You can add pages, folders and web pages next.")}</p>}
       </div>
       {mode === "cloud" && (
         <div>
-          <label className={LABEL_CLASS} htmlFor="new-context-cloud">Cloud context id</label>
+          <label className={LABEL_CLASS} htmlFor="new-context-cloud">{uiText("Cloud context id")}</label>
           <input
             id="new-context-cloud"
             value={cloudId}
@@ -100,7 +101,7 @@ export function NewContextDialog({
             placeholder="ctx_…"
             className={`${FIELD_CLASS} font-mono`}
           />
-          <p className={HINT_CLASS}>Shown on the context's page in the Automatic web app. You need to be signed in.</p>
+          <p className={HINT_CLASS}>{uiText("Shown on the context's page in the Automatic web app. You need to be signed in.")}</p>
         </div>
       )}
       <DialogError message={error} />

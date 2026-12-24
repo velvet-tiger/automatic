@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
@@ -525,10 +526,10 @@ export default function SessionPanel({
           ) : (
             <span
               onDoubleClick={() => setRenaming(true)}
-              title="Double-click to rename"
+              title={uiText("Double-click to rename")}
               className="truncate font-medium text-text-base cursor-text"
             >
-              {session.title ?? "New session"}
+              {session.title ?? uiText("New session")}
             </span>
           )}
           {session.worktreeBranch && <WorktreeLabel branch={session.worktreeBranch} folder={session.folder} />}
@@ -543,15 +544,15 @@ export default function SessionPanel({
                 className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40"
               >
                 {resuming ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />}
-                Resume
+                {uiText("Resume")}
               </button>
             )}
             {onShowInProject && (
               <button
                 type="button"
                 onClick={onShowInProject}
-                aria-label={`Show in ${projectName}`}
-                title={`Show in ${projectName}`}
+                aria-label={uiText("Show in {0}", projectName)}
+                title={uiText("Show in {0}", projectName)}
                 className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted transition-colors hover:bg-surface-hover hover:text-text-base"
               >
                 <FolderOpen size={14} />
@@ -561,8 +562,8 @@ export default function SessionPanel({
               type="button"
               onClick={toggleSidebar}
               aria-pressed={sidebarOpen}
-              aria-label={sidebarOpen ? "Hide session details" : "Show session details"}
-              title={sidebarOpen ? "Hide session details" : "Show session details"}
+              aria-label={sidebarOpen ? uiText("Hide session details") : uiText("Show session details")}
+              title={sidebarOpen ? uiText("Hide session details") : uiText("Show session details")}
               className={`flex items-center justify-center w-[26px] h-[26px] rounded-md transition-colors hover:bg-surface-hover hover:text-text-base ${
                 sidebarOpen ? "text-text-base" : "text-text-muted"
               }`}
@@ -586,7 +587,7 @@ export default function SessionPanel({
               {loading && (
                 <p className="flex items-center gap-2 text-[12px] text-text-muted">
                   <Loader2 size={12} className="animate-spin" />
-                  Loading the conversation
+                  {uiText("Loading the conversation")}
                 </p>
               )}
               {/* Keys stay the full-list index, so changing the verbosity keeps
@@ -627,7 +628,7 @@ export default function SessionPanel({
               {working && (
                 <p className="flex items-center gap-2 text-[13px] text-text-muted">
                   <Loader2 size={13} className="animate-spin" />
-                  Working
+                  {uiText("Working")}
                 </p>
               )}
               {backgroundWait && (
@@ -663,7 +664,7 @@ export default function SessionPanel({
               className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1 rounded-full border border-border-strong/40 bg-bg-input text-[12px] text-text-muted hover:text-text-base shadow-sm transition-colors"
             >
               <ArrowDown size={12} />
-              Jump to latest
+              {uiText("Jump to latest")}
             </button>
           )}
         </div>
@@ -674,28 +675,28 @@ export default function SessionPanel({
             {aboveComposer}
             {running && view.interruptedTurn && !view.turnActive && (
               <div className="mb-2 flex items-center gap-3 rounded-md border border-border-strong/40 bg-bg-input px-3 py-2 text-[12px] text-text-muted">
-                <span className="flex-1">The agent's last turn stopped when Automatic restarted.</span>
+                <span className="flex-1">{uiText("The agent's last turn stopped when Automatic restarted.")}</span>
                 <button
                   type="button"
                   onClick={onRestartTurn}
                   className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white transition-colors"
                 >
                   <RotateCcw size={11} />
-                  Restart turn
+                  {uiText("Restart turn")}
                 </button>
               </div>
             )}
             {queued && (
               <div
                 role="status"
-                aria-label="Message waiting"
+                aria-label={uiText("Message waiting")}
                 className="mb-2 flex items-start gap-3 rounded-md border border-border-strong/40 bg-bg-input px-3 py-2 text-[12px] text-text-muted"
               >
                 <span className="flex-1 min-w-0">
                   <span className="block text-text-base">
-                    Your message waits until the agent finishes.
+                    {uiText("Your message waits until the agent finishes.")}
                     {queued.attachments.length > 0 &&
-                      ` ${queued.attachments.length} file${queued.attachments.length === 1 ? "" : "s"} attached.`}
+                      uiText(" {0} file{1} attached.", queued.attachments.length, queued.attachments.length === 1 ? "" : uiText("s"))}
                   </span>
                   <span className="block truncate">{queued.text}</span>
                 </span>
@@ -704,15 +705,15 @@ export default function SessionPanel({
                   onClick={editQueued}
                   className="shrink-0 px-2.5 py-1 rounded-md border border-border-strong/40 text-text-base hover:bg-surface-hover transition-colors"
                 >
-                  Edit
+                  {uiText("Edit")}
                 </button>
                 <button
                   type="button"
                   onClick={sendQueuedNow}
-                  title="Stops what the agent is doing and sends your message"
+                  title={uiText("Stops what the agent is doing and sends your message")}
                   className="shrink-0 px-2.5 py-1 rounded-md bg-brand hover:bg-brand-hover text-white transition-colors"
                 >
-                  Send now
+                  {uiText("Send now")}
                 </button>
               </div>
             )}
@@ -734,14 +735,14 @@ export default function SessionPanel({
               onStop={turnRunning ? onCancel : undefined}
               placeholder={
                 canSteer
-                  ? "Add to what the agent is doing"
+                  ? uiText("Add to what the agent is doing")
                   : holding
-                    ? "Your message waits until the agent finishes"
+                    ? uiText("Your message waits until the agent finishes")
                   : running
-                    ? "Reply to the agent"
+                    ? uiText("Reply to the agent")
                     : canResume
-                      ? "This session has ended. Resume it to continue."
-                      : "This session has ended."
+                      ? uiText("This session has ended. Resume it to continue.")
+                      : uiText("This session has ended.")
               }
               left={<FooterLabel icon={<Folder size={13} className="shrink-0" />}>{projectName}</FooterLabel>}
               right={
@@ -782,7 +783,7 @@ export default function SessionPanel({
       </div>
       {sidebarOpen && (
         <ColumnResizeHandle
-          label="Resize the session details"
+          label={uiText("Resize the session details")}
           width={sidebarWidth}
           grows="left"
           clamp={(width) => clampDetailsSidebarWidth(width, layoutRef.current?.clientWidth ?? Infinity)}
@@ -881,7 +882,7 @@ function WorktreeLabel({ branch, folder }: { branch: string; folder: string }) {
   const rail = useOptionalRail();
   if (rail?.gitInRail) return null;
   return (
-    <span className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono" title={`Worktree: ${folder}`}>
+    <span className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono" title={uiText("Worktree: {0}", folder)}>
       <GitBranch size={11} className="shrink-0" />
       <span className="truncate">{branch}</span>
     </span>
@@ -1064,11 +1065,11 @@ function SubagentDetail({ subagent, verbosity, onRunCommand, requests, liveGitCa
             className="flex items-center gap-1 text-text-muted hover:text-text-base transition-colors"
           >
             <ChevronRight size={12} className={`transition-transform ${open ? "rotate-90" : ""}`} />
-            {open ? "Hide transcript" : "Show transcript"}
+            {open ? uiText("Hide transcript") : uiText("Show transcript")}
           </button>
           {open && (
             <div
-              aria-label={`Transcript of ${subagent.title}`}
+              aria-label={uiText("Transcript of {0}", subagent.title)}
               className="space-y-3 border-l border-border-strong/40 pl-3 text-[13px]"
             >
               <EntryList entries={subagent.entries} verbosity={verbosity} onRunCommand={onRunCommand} liveGitCard={liveGitCard} />
@@ -1142,7 +1143,7 @@ function EntryView({ entry, engineLinks, onRunCommand, renderDetail, waiting, li
         <details className="text-[12px] text-text-muted">
           <summary className="flex items-center gap-1.5 cursor-pointer select-none hover:text-text-base">
             <Brain size={12} />
-            Thinking
+            {uiText("Thinking")}
           </summary>
           <p className="mt-1 pl-5 whitespace-pre-wrap break-words">{entry.text}</p>
         </details>
@@ -1199,9 +1200,9 @@ function AnswersEntry({ entry }: { entry: Extract<TranscriptEntry, { kind: "answ
               </dt>
               <dd className="whitespace-pre-wrap">
                 {entry.skipped ? (
-                  <span className="text-text-muted">Skipped</span>
+                  <span className="text-text-muted">{uiText("Skipped")}</span>
                 ) : question.secret ? (
-                  <span className="text-text-muted">Hidden</span>
+                  <span className="text-text-muted">{uiText("Hidden")}</span>
                 ) : (
                   question.answers.join(", ")
                 )}
@@ -1256,11 +1257,11 @@ function PermissionCard({
       </pre>
       {permission.reason && (
         <p className="text-[12px] text-text-muted">
-          <span className="font-medium">The agent says:</span> {permission.reason}
+          <span className="font-medium">{uiText("The agent says:")}</span> {permission.reason}
         </p>
       )}
       {!permission.complete && (
-        <p className="text-[12px] text-danger">This action is too long to show in full, so it can only be denied.</p>
+        <p className="text-[12px] text-danger">{uiText("This action is too long to show in full, so it can only be denied.")}</p>
       )}
       <div className="flex flex-wrap gap-2">
         {answerableOptions(permission).map((option) => (
@@ -1309,13 +1310,13 @@ function QuestionCard({
       {asker && <AskerLine label={asker} />}
       <p className="flex items-center gap-1.5 text-[13px] font-medium text-text-base">
         <CircleHelp size={14} className="text-warning shrink-0" />
-        {pending.questions.length === 1 ? "The agent has a question" : "The agent has some questions"}
+        {pending.questions.length === 1 ? uiText("The agent has a question") : uiText("The agent has some questions")}
       </p>
       {summary && (
         <details open className="group rounded-md border border-border-strong/40 bg-bg-base">
           <summary className="flex items-center gap-1 cursor-pointer select-none px-3 py-1.5 text-[11px] uppercase tracking-wide text-text-muted hover:text-text-base">
             <ChevronRight size={12} className="shrink-0 transition-transform group-open:rotate-90" />
-            Plan summary
+            {uiText("Plan summary")}
           </summary>
           <div className="max-h-64 overflow-y-auto px-3 pb-2">
             <MarkdownPreview
@@ -1363,18 +1364,18 @@ function QuestionCard({
                 type={question.secret ? "password" : "text"}
                 value={draft.other}
                 onChange={(e) => update(question.id, typeOther(question, draft, e.target.value))}
-                placeholder={question.options.length > 0 ? "Or type your own answer" : "Type your answer"}
-                aria-label={`Answer to: ${question.question}`}
+                placeholder={question.options.length > 0 ? uiText("Or type your own answer") : uiText("Type your answer")}
+                aria-label={uiText("Answer to: {0}", question.question)}
                 autoComplete="off"
                 className="w-full px-3 py-1.5 rounded-md border border-border-strong/40 bg-bg-base text-[12px] text-text-base placeholder:text-text-muted focus:outline-none focus:border-brand"
               />
             )}
-            {question.multiSelect && <p className="text-[11px] text-text-muted">Pick one or more.</p>}
+            {question.multiSelect && <p className="text-[11px] text-text-muted">{uiText("Pick one or more.")}</p>}
           </fieldset>
         );
       })}
       {pending.answerAsMessage && (
-        <p className="text-[11px] text-text-muted">Your answer is sent to the agent as your reply.</p>
+        <p className="text-[11px] text-text-muted">{uiText("Your answer is sent to the agent as your reply.")}</p>
       )}
       <div className="flex flex-wrap gap-2">
         <button
@@ -1382,13 +1383,13 @@ function QuestionCard({
           disabled={answers === null}
           className="px-3 py-1.5 rounded-md bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40"
         >
-          Submit
+          {uiText("Submit")}
         </button>
         <button
           onClick={() => onAnswer(null)}
           className="px-3 py-1.5 rounded-md border border-border-strong/40 text-text-base hover:bg-surface-hover transition-colors"
         >
-          Skip
+          {uiText("Skip")}
         </button>
       </div>
     </div>

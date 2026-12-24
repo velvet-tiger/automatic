@@ -1,3 +1,4 @@
+import { uiText } from "./i18n";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
@@ -23,68 +24,68 @@ export const THEMES: ThemeDefinition[] = [
   {
     id: "dark",
     name: "Dark",
-    description: "The default Automatic dark mode with subtle Indigo highlights.",
+    get description() { return uiText("The default Automatic dark mode with subtle Indigo highlights."); },
     colors: { primary: "#6366f1", surface: "#18181b" }
   },
   {
     id: "light",
     name: "Light",
-    description: "The default Automatic light mode with crisp Indigo highlights.",
+    get description() { return uiText("The default Automatic light mode with crisp Indigo highlights."); },
     colors: { primary: "#4f46e5", surface: "#ffffff" }
   },
   {
     id: "corporate-dark",
     name: "Corporate Dark",
-    description: "Pure monochrome — black, dark grey, and white. No colour.",
+    get description() { return uiText("Pure monochrome — black, dark grey, and white. No colour."); },
     colors: { primary: "#2a2a2a", surface: "#1a1a1a" }
   },
   {
     id: "corporate-light",
     name: "Corporate Light",
-    description: "Pure monochrome light — white, light grey, and near-black. No colour.",
+    get description() { return uiText("Pure monochrome light — white, light grey, and near-black. No colour."); },
     colors: { primary: "#2a2a2a", surface: "#ffffff" }
   },
   {
     id: "accessible",
     name: "Accessible",
-    description: "WCAG AA+, CVD-safe. High contrast blue on white — readable for all vision types.",
+    get description() { return uiText("WCAG AA+, CVD-safe. High contrast blue on white — readable for all vision types."); },
     colors: { primary: "#1d4ed8", surface: "#ffffff" }
   },
   {
     id: "cyberpunk",
     name: "Cyberpunk",
-    description: "Deep dark backgrounds with vibrant Cyan and Electric Purple.",
+    get description() { return uiText("Deep dark backgrounds with vibrant Cyan and Electric Purple."); },
     colors: { primary: "#00f0ff", surface: "#18181b" }
   },
   {
     id: "synthwave-glow",
     name: "Synthwave Glow",
-    description: "Rich dark purples with glowing Magenta and Amber.",
+    get description() { return uiText("Rich dark purples with glowing Magenta and Amber."); },
     colors: { primary: "#ec4899", surface: "#4c1d95" }
   },
   {
     id: "coral",
     name: "Coral",
-    description: "Stark dark mode with vibrant Coral and minimal Slate accents.",
+    get description() { return uiText("Stark dark mode with vibrant Coral and minimal Slate accents."); },
     colors: { primary: "#f97316", surface: "#27272a" }
   },
   {
     id: "arctic-light",
     name: "Arctic Light",
-    description: "Clean, crisp light mode with cool Blue and Teal highlights.",
+    get description() { return uiText("Clean, crisp light mode with cool Blue and Teal highlights."); },
     colors: { primary: "#0ea5e9", surface: "#ffffff" }
   },
   {
     id: "christmas",
     name: "Christmas",
-    description: "December only. Pine green with Cranberry red and Gold.",
+    get description() { return uiText("December only. Pine green with Cranberry red and Gold."); },
     colors: { primary: "#dc2626", surface: "#0f2a1d" },
     months: [DECEMBER]
   },
   {
     id: "christmas-light",
     name: "Christmas Light",
-    description: "December only. Warm snow white with Cranberry red and Pine green.",
+    get description() { return uiText("December only. Warm snow white with Cranberry red and Pine green."); },
     colors: { primary: "#b91c1c", surface: "#fffdf7" },
     months: [DECEMBER]
   }

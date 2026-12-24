@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // The project's "Merge into" setting: the branch agent sessions start from
 // and merge back into. Saved in `.automatic.json` as `merge_branch`, so
 // everyone on the repository uses the same branch.
@@ -36,9 +37,9 @@ type BranchList =
  * show it.
  */
 export function mergeBranchOptions(names: readonly string[], value: string | undefined): FooterSelectOption<string>[] {
-  const options: FooterSelectOption<string>[] = [{ value: DETECT, label: "Detect automatically" }];
+  const options: FooterSelectOption<string>[] = [{ value: DETECT, label: uiText("Detect automatically") }];
   for (const name of names) options.push({ value: name, label: name });
-  if (value !== undefined && !names.includes(value)) options.push({ value, label: `${value} (missing)` });
+  if (value !== undefined && !names.includes(value)) options.push({ value, label: uiText("{0} (missing)", value) });
   return options;
 }
 
@@ -76,11 +77,10 @@ export function MergeBranchCard({ projectKey, value, disabled = false, onChange 
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[13px] font-medium text-text-base">
             <GitMerge size={12} className="text-text-muted" />
-            Merge into
+            {uiText("Merge into")}
           </div>
           <div className="text-[11px] text-text-muted mt-0.5 leading-relaxed">
-            Sessions start from this branch and merge back into it. Detect automatically uses the branch
-            the project folder was on when the session started. Saved in{" "}
+            {uiText("Sessions start from this branch and merge back into it. Detect automatically uses the branch the project folder was on when the session started. Saved in")}{" "}
             <code className="bg-bg-sidebar px-1 rounded text-[10px]">.automatic.json</code>.
           </div>
         </div>
@@ -97,12 +97,11 @@ export function MergeBranchCard({ projectKey, value, disabled = false, onChange 
       </div>
       {missing && (
         <p className="px-4 pb-3 text-[11px] text-danger">
-          This repository has no branch named {value}. Sessions cannot start in a new worktree or merge
-          until you create the branch or choose another one.
+          {uiText("This repository has no branch named")} {value}{uiText(". Sessions cannot start in a new worktree or merge until you create the branch or choose another one.")}
         </p>
       )}
       {branches.kind === "error" && (
-        <p className="px-4 pb-3 text-[11px] text-danger">Automatic could not list the branches. {branches.message}</p>
+        <p className="px-4 pb-3 text-[11px] text-danger">{uiText("Automatic could not list the branches.")} {branches.message}</p>
       )}
     </div>
   );

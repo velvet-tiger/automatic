@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useCallback, useState } from "react";
 import { Check, Copy, Puzzle } from "lucide-react";
 
@@ -89,7 +90,7 @@ function CopyButton({ text }: { text: string }) {
     <button
       onClick={handleCopy}
       className="flex-shrink-0 p-1.5 rounded hover:bg-surface transition-colors"
-      title="Copy to clipboard"
+      title={uiText("Copy to clipboard")}
     >
       {copied ? (
         <Check size={12} className="text-success" />
@@ -132,24 +133,21 @@ export default function McpSetup() {
             <Puzzle size={20} className="text-icon-mcp" />
           </div>
           <div>
-            <h1 className="text-2xl font-semibold text-text-base mb-2">MCP Setup</h1>
+            <h1 className="text-2xl font-semibold text-text-base mb-2">{uiText("MCP Setup")}</h1>
             <p className="text-text-muted text-[13px] leading-relaxed max-w-2xl">
-              Add Automatic's MCP server to any MCP-compatible tool. Projects registered
-              in Automatic get this configured on every sync. Use these snippets for tools
-              Automatic does not manage.
+              {uiText("Add Automatic's MCP server to any MCP-compatible tool. Projects registered in Automatic get this configured on every sync. Use these snippets for tools Automatic does not manage.")}
             </p>
           </div>
         </div>
 
         {/* How it runs */}
         <div className="bg-bg-input border border-border-strong/40 rounded-xl p-4">
-          <h2 className="text-[13px] font-semibold text-text-base mb-2">The command</h2>
+          <h2 className="text-[13px] font-semibold text-text-base mb-2">{uiText("The command")}</h2>
           <p className="text-[12px] text-text-muted leading-relaxed mb-3">
-            The server runs over stdio from the same binary as the app. The{" "}
-            <code className="text-text-base">automatic</code> CLI is installed at{" "}
-            <code className="text-text-base">/usr/local/bin/automatic</code> on macOS and
-            Linux. If a tool cannot find <code className="text-text-base">automatic</code>{" "}
-            on its PATH, use the full path as the command.
+            {uiText("The server runs over stdio from the same binary as the app. The")}{" "}
+            <code className="text-text-base">automatic</code> {uiText("CLI is installed at")}{" "}
+            <code className="text-text-base">/usr/local/bin/automatic</code> {uiText("on macOS and Linux. If a tool cannot find")} <code className="text-text-base">automatic</code>{" "}
+            {uiText("on its PATH, use the full path as the command.")}
           </p>
           <pre className="px-3 py-2 rounded-md bg-bg-sidebar text-[12px] font-mono text-text-base overflow-x-auto">
             <code>automatic mcp-serve</code>
@@ -158,7 +156,7 @@ export default function McpSetup() {
 
         {/* Per-tool configs */}
         <div className="space-y-4">
-          <h2 className="text-[13px] font-semibold text-text-base">Tool configurations</h2>
+          <h2 className="text-[13px] font-semibold text-text-base">{uiText("Tool configurations")}</h2>
           {SNIPPETS.map((snippet) => (
             <ConfigCard key={snippet.title} snippet={snippet} />
           ))}

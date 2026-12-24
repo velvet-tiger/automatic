@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Eye, X } from "lucide-react";
@@ -75,26 +76,26 @@ export function InstructionPreviewModal({ projectKey, hasUnsavedEdits, onClose }
     >
       <div
         role="dialog"
-        aria-label="Preview instruction files"
+        aria-label={uiText("Preview instruction files")}
         className="flex flex-col bg-bg-sidebar border border-border-strong/40 rounded-xl shadow-2xl overflow-hidden"
         style={{ width: "min(900px, 92vw)", height: "85vh" }}
       >
         <div className="flex items-center justify-between px-5 py-3 border-b border-border-strong flex-shrink-0">
           <div className="flex items-center gap-2">
             <Eye size={14} className="text-text-muted" />
-            <span className="text-[13px] font-medium text-text-base">What the next sync writes</span>
+            <span className="text-[13px] font-medium text-text-base">{uiText("What the next sync writes")}</span>
           </div>
-          <button onClick={onClose} aria-label="Close" className="text-text-muted hover:text-text-base transition-colors">
+          <button onClick={onClose} aria-label={uiText("Close")} className="text-text-muted hover:text-text-base transition-colors">
             <X size={16} />
           </button>
         </div>
 
         {state.kind === "loading" && (
-          <p className="px-5 py-4 text-[13px] text-text-muted">Building the preview…</p>
+          <p className="px-5 py-4 text-[13px] text-text-muted">{uiText("Building the preview…")}</p>
         )}
         {state.kind === "error" && (
           <p role="alert" className="px-5 py-4 text-[13px] text-danger">
-            The preview could not be built: {state.message}
+            {uiText("The preview could not be built:")} {state.message}
           </p>
         )}
 
@@ -102,14 +103,14 @@ export function InstructionPreviewModal({ projectKey, hasUnsavedEdits, onClose }
           <>
             <div className="px-5 py-2.5 border-b border-border-strong/40 space-y-1 flex-shrink-0">
               <p className="text-[12px] text-text-muted">
-                This shows your saved instructions with every rule added. Nothing is written until you sync.
+                {uiText("This shows your saved instructions with every rule added. Nothing is written until you sync.")}
               </p>
               {hasUnsavedEdits && (
-                <p className="text-[12px] text-warning">Save your edits to see them here.</p>
+                <p className="text-[12px] text-warning">{uiText("Save your edits to see them here.")}</p>
               )}
               {preview.silent && (
                 <p className="text-[12px] text-text-muted">
-                  Silent mode is on, so sync writes these files inside .automatic/silent, not the project folder.
+                  {uiText("Silent mode is on, so sync writes these files inside .automatic/silent, not the project folder.")}
                 </p>
               )}
               {preview.notes.map((note) => (
@@ -119,14 +120,14 @@ export function InstructionPreviewModal({ projectKey, hasUnsavedEdits, onClose }
 
             {preview.files.length === 0 ? (
               <p className="px-5 py-4 text-[13px] text-text-muted italic">
-                No instruction files to write. Add agent tools on the Agents tab first.
+                {uiText("No instruction files to write. Add agent tools on the Agents tab first.")}
               </p>
             ) : (
               <>
                 <div className="flex items-center justify-between gap-3 px-5 py-2 border-b border-border-strong/40 flex-shrink-0">
                   {preview.files.length > 1 ? (
                     <label className="flex items-center gap-2 text-[12px] text-text-muted">
-                      File
+                      {uiText("File")}
                       <select
                         value={selected ?? ""}
                         onChange={(e) => setSelected(e.target.value)}
@@ -146,16 +147,16 @@ export function InstructionPreviewModal({ projectKey, hasUnsavedEdits, onClose }
                   )}
                   <label className="flex items-center gap-1.5 text-[12px] text-text-muted">
                     <input type="checkbox" checked={plainText} onChange={(e) => setPlainText(e.target.checked)} />
-                    Show plain text
+                    {uiText("Show plain text")}
                   </label>
                 </div>
 
                 <div className="flex-1 overflow-y-auto custom-scrollbar bg-bg-base min-h-0">
                   {file && file.content === null && (
-                    <p className="p-4 text-[13px] text-text-muted">{file.reason ?? "Sync leaves this file unchanged."}</p>
+                    <p className="p-4 text-[13px] text-text-muted">{file.reason ?? uiText("Sync leaves this file unchanged.")}</p>
                   )}
                   {file && file.content !== null && file.content.trim() === "" && (
-                    <p className="p-4 text-[13px] text-text-muted italic">Sync writes this file empty.</p>
+                    <p className="p-4 text-[13px] text-text-muted italic">{uiText("Sync writes this file empty.")}</p>
                   )}
                   {file && file.content !== null && file.content.trim() !== "" && (
                     plainText

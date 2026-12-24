@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { FoldVertical } from "lucide-react";
 import { FULL_USAGE_SUPPORT, type SessionUsage, type UsageSupport } from "../../../../lib/agentSessions";
 import { appliedLimits, UsageDetails } from "../UsageBars";
@@ -30,12 +31,12 @@ export function UsageBody({
   return (
     <div className="px-1.5">
       {!support.reportsUsage ? (
-        <p className="text-text-muted">{support.label} does not report plan limits or context use.</p>
+        <p className="text-text-muted">{support.label} {uiText("does not report plan limits or context use.")}</p>
       ) : running && usage && hasReading ? (
         <UsageDetails usage={usage} limits={limits} now={new Date()} />
       ) : (
         <p className="text-text-muted">
-          {running ? "The agent has not reported usage yet." : "Usage shows while the session runs."}
+          {running ? uiText("The agent has not reported usage yet.") : uiText("Usage shows while the session runs.")}
         </p>
       )}
       {running && support.compacts && (
@@ -45,13 +46,13 @@ export function UsageBody({
           disabled={!onCompact}
           title={
             onCompact
-              ? "Replace the conversation so far with a summary, to free context"
-              : "You can compact once the current turn ends"
+              ? uiText("Replace the conversation so far with a summary, to free context")
+              : uiText("You can compact once the current turn ends")
           }
           className="mt-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border-strong/40 text-[12px] text-text-base hover:bg-surface-hover disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
         >
           <FoldVertical size={12} aria-hidden="true" />
-          Compact now
+          {uiText("Compact now")}
         </button>
       )}
     </div>

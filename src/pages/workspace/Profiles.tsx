@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useProjectSweepFinished } from "../../lib/projectSweeps";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -86,7 +87,7 @@ function summarise(p: ProjectProfile | undefined): string {
   if (!p) return "";
   const parts: string[] = [];
   const push = (n: number, one: string, many: string) => {
-    if (n > 0) parts.push(`${n} ${n === 1 ? one : many}`);
+    if (n > 0) parts.push(`${n} ${uiText(n === 1 ? one : many)}`);
   };
   push(p.skills.length, "skill", "skills");
   push(p.mcp_servers.length, "server", "servers");
@@ -114,14 +115,13 @@ function CodexPlugins({ choices, onChange }: {
   return (
     <details className="text-[13px] text-text-base">
       <summary className="cursor-pointer text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-        Codex plugins · {Object.keys(choices).length} overrides
+        {uiText("Codex plugins ·")} {Object.keys(choices).length} {uiText("overrides")}
       </summary>
       <p className="my-2 text-xs text-text-muted">
-        Applies to projects using Codex. Inherit leaves the project setting alone.
-        If profiles disagree, On wins. Start a new Codex session after syncing.
+        {uiText("Applies to projects using Codex. Inherit leaves the project setting alone. If profiles disagree, On wins. Start a new Codex session after syncing.")}
       </p>
       {error && <p role="alert">{error}</p>}
-      {!error && !ids.length && <p>No plugins found in your Codex config.toml.</p>}
+      {!error && !ids.length && <p>{uiText("No plugins found in your Codex config.toml.")}</p>}
       {ids.map((id) => (
         <label key={id} className="flex items-center justify-between gap-3 py-1.5">
           <span className="min-w-0 break-all">{id}</span>
@@ -136,9 +136,9 @@ function CodexPlugins({ choices, onChange }: {
               onChange(next);
             }}
           >
-            <option value="inherit">Inherit{defaults[id] === undefined ? " (unlisted)" : defaults[id] ? " (global on)" : " (global off)"}</option>
-            <option value="on">On</option>
-            <option value="off">Off</option>
+            <option value="inherit">{uiText("Inherit")}{defaults[id] === undefined ? uiText(" (unlisted)") : defaults[id] ? uiText(" (global on)") : uiText(" (global off)")}</option>
+            <option value="on">{uiText("On")}</option>
+            <option value="off">{uiText("Off")}</option>
           </select>
         </label>
       ))}
@@ -219,7 +219,7 @@ export default function Profiles({
       );
       setProfileData(Object.fromEntries(entries));
     } catch (err) {
-      setError(`Failed to load profiles: ${err}`);
+      setError(uiText("Failed to load profiles: {0}", err));
     }
   };
 
@@ -309,7 +309,7 @@ export default function Profiles({
       setConfirmDelete(null);
       await loadReferencingProjects(name);
     } catch (err) {
-      setError(`Failed to read profile: ${err}`);
+      setError(uiText("Failed to read profile: {0}", err));
     }
   };
 
@@ -333,8 +333,8 @@ export default function Profiles({
     if (agentsChanged && referencingProjects.length > 0) {
       const n = referencingProjects.length;
       const confirmed = await ask(
-        `This profile's agents changed. Saving will add or remove agent configuration files in ${n} attached project${n === 1 ? "" : "s"}. Continue?`,
-        { title: "Update attached projects", kind: "warning" },
+        uiText("This profile's agents changed. Saving will add or remove agent configuration files in {0} attached project{1}. Continue?", n, n === 1 ? "" : uiText("s")),
+        { title: uiText("Update attached projects"), kind: "warning" },
       );
       if (!confirmed) return;
     }
@@ -358,12 +358,12 @@ export default function Profiles({
       notifyProfilesUpdated();
       const attached = referencingProjects.length;
       setSaveStatus(
-        attached > 0 ? `Saved. Updating ${attached} project${attached === 1 ? "" : "s"}` : "Saved",
+        attached > 0 ? uiText("Saved. Updating {0} project{1}", attached, attached === 1 ? "" : uiText("s")) : uiText("Saved"),
       );
       setTimeout(() => setSaveStatus(null), 3000);
     } catch (err) {
       setSaveStatus(null);
-      setError(`Failed to save profile: ${err}`);
+      setError(uiText("Failed to save profile: {0}", err));
     }
   };
 
@@ -381,13 +381,13 @@ export default function Profiles({
       setError(null);
       notifyProfilesUpdated();
     } catch (err) {
-      setError(`Failed to delete profile: ${err}`);
+      setError(uiText("Failed to delete profile: {0}", err));
     }
   };
 
   const attachedCountWarning = (count: number) =>
     count > 0
-      ? `\n\nIt is attached to ${count} project${count === 1 ? "" : "s"}. Each one will lose every entry this profile provides and be re-synced.`
+      ? uiText("\n\nIt is attached to {0} project{1}. Each one will lose every entry this profile provides and be re-synced.", count, count === 1 ? "" : uiText("s"))
       : "";
 
   const handleDelete = async (name: string) => {
@@ -406,8 +406,8 @@ export default function Profiles({
       const refs: ProjectRef[] = await invoke("get_projects_referencing_profile", { profileName: name });
       count = refs.length;
     } catch { /* fall through with no count */ }
-    const confirmed = await ask(`Delete profile "${name}"?${attachedCountWarning(count)}`, {
-      title: "Delete Profile",
+    const confirmed = await ask(uiText("Delete profile \"{0}\"?{1}", name, attachedCountWarning(count)), {
+      title: uiText("Delete Profile"),
       kind: "warning",
     });
     if (!confirmed) return;
@@ -419,9 +419,9 @@ export default function Profiles({
     if (targets.length === 0) return;
 
     const preview = targets.slice(0, 10).map((t) => `• ${t}`).join("\n");
-    const overflow = targets.length > 10 ? `\n…and ${targets.length - 10} more.` : "";
-    const message = `Delete ${targets.length} profile${targets.length === 1 ? "" : "s"}?\n\n${preview}${overflow}\n\nAttached projects lose every entry each profile provides and are re-synced. This cannot be undone.`;
-    const confirmed = await ask(message, { title: "Delete Profiles", kind: "warning" });
+    const overflow = targets.length > 10 ? uiText("\n…and {0} more.", targets.length - 10) : "";
+    const message = uiText("Delete {0} profile{1}?\n\n{2}{3}\n\nAttached projects lose every entry each profile provides and are re-synced. This cannot be undone.", targets.length, targets.length === 1 ? "" : uiText("s"), preview, overflow);
+    const confirmed = await ask(message, { title: uiText("Delete Profiles"), kind: "warning" });
     if (!confirmed) return;
 
     setBulkDeleting(true);
@@ -451,8 +451,8 @@ export default function Profiles({
     notifyProfilesUpdated();
     if (failed.length > 0) {
       const detail = failed.slice(0, 5).map((f) => `${f.name}: ${f.error}`).join("\n");
-      const more = failed.length > 5 ? `\n…and ${failed.length - 5} more.` : "";
-      setError(`Failed to delete ${failed.length} profile${failed.length === 1 ? "" : "s"}:\n${detail}${more}`);
+      const more = failed.length > 5 ? uiText("\n…and {0} more.", failed.length - 5) : "";
+      setError(uiText("Failed to delete {0} profile{1}:\n{2}{3}", failed.length, failed.length === 1 ? "" : uiText("s"), detail, more));
     } else {
       setError(null);
     }
@@ -471,7 +471,7 @@ export default function Profiles({
       await selectProfile(candidate);
       setError(null);
     } catch (err) {
-      setError(`Failed to duplicate profile: ${err}`);
+      setError(uiText("Failed to duplicate profile: {0}", err));
     }
   };
 
@@ -494,11 +494,11 @@ export default function Profiles({
       await loadReferencingProjects(selectedName);
       notifyProfilesUpdated();
       setAttachStatus(
-        attached.length === 1 ? `Attached to "${labelOfKey(attached[0])}"` : `Attached to ${attached.length} projects`,
+        attached.length === 1 ? uiText('Attached to "{0}"', labelOfKey(attached[0])) : uiText("Attached to {0} projects", attached.length),
       );
       setTimeout(() => setAttachStatus(null), 3000);
     }
-    setError(failures.length > 0 ? `Failed to attach profile to ${failures.join(", ")}` : null);
+    setError(failures.length > 0 ? uiText("Failed to attach profile to {0}", failures.join(", ")) : null);
   };
 
   const startCreate = () => {
@@ -534,7 +534,7 @@ export default function Profiles({
       await selectProfile(trimmed);
       notifyProfilesUpdated();
     } catch (err) {
-      setError(`Failed to rename profile: ${err}`);
+      setError(uiText("Failed to rename profile: {0}", err));
       setIsRenaming(false);
     }
   };
@@ -592,7 +592,7 @@ export default function Profiles({
             type="checkbox"
             checked={isRowSelected}
             onChange={() => selection.toggleSelected(name)}
-            aria-label={`Select ${name}`}
+            aria-label={uiText("Select {0}", name)}
             className="cursor-pointer accent-brand"
           />
         </td>
@@ -605,7 +605,7 @@ export default function Profiles({
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[13px] font-medium text-text-base truncate">{name}</span>
             {recentIds.has(name) && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">New</span>
+              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">{uiText("New")}</span>
             )}
           </div>
           {data?.description && (
@@ -619,7 +619,7 @@ export default function Profiles({
           <button
             onClick={(e) => handleRowDelete(name, e)}
             className="opacity-0 group-hover:opacity-100 p-1 text-text-muted hover:text-danger rounded transition-all"
-            title="Delete profile"
+            title={uiText("Delete profile")}
           >
             <X size={13} />
           </button>
@@ -636,7 +636,7 @@ export default function Profiles({
       <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
         <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-            Profiles
+            {uiText("Profiles")}
           </span>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -644,7 +644,7 @@ export default function Profiles({
               <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
               <input
                 type="text"
-                placeholder="Search profiles…"
+                placeholder={uiText("Search profiles…")}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
@@ -662,9 +662,9 @@ export default function Profiles({
             <button
               onClick={startCreate}
               className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors"
-              title="New Profile"
+              title={uiText("New Profile")}
             >
-              <Plus size={12} /> New Profile
+              <Plus size={12} /> {uiText("New Profile")}
             </button>
           </div>
         </div>
@@ -672,10 +672,10 @@ export default function Profiles({
         {selection.totalSelected > 0 && (
           <div className="flex items-center justify-between px-4 py-2 border-t border-border-strong/30 bg-brand/5">
             <span className="text-[12px] text-text-base">
-              {selection.totalSelected} profile{selection.totalSelected === 1 ? "" : "s"} selected
+              {selection.totalSelected} {uiText("profile")}{selection.totalSelected === 1 ? "" : uiText("s")} {uiText("selected")}
               {bulkProgress && (
                 <span className="ml-2 text-text-muted">
-                  · Deleting {bulkProgress.done}/{bulkProgress.total}…
+                  {uiText("· Deleting")} {bulkProgress.done}/{bulkProgress.total}…
                 </span>
               )}
             </span>
@@ -685,14 +685,14 @@ export default function Profiles({
                 disabled={bulkDeleting}
                 className="h-7 px-2.5 rounded-md text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors disabled:opacity-50"
               >
-                Clear selection
+                {uiText("Clear selection")}
               </button>
               <button
                 onClick={handleBulkDelete}
                 disabled={bulkDeleting}
                 className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-danger/90 hover:bg-danger text-white text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-wait"
               >
-                <X size={12} /> Delete selected
+                <X size={12} /> {uiText("Delete selected")}
               </button>
             </div>
           </div>
@@ -716,27 +716,26 @@ export default function Profiles({
             <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-brand/12 border border-brand/20 flex items-center justify-center">
               <Layers size={22} className="text-brand" strokeWidth={1.5} />
             </div>
-            <h2 className="text-[15px] font-medium text-text-base mb-2">No profiles yet</h2>
+            <h2 className="text-[15px] font-medium text-text-base mb-2">{uiText("No profiles yet")}</h2>
             <p className="text-[13px] text-text-muted leading-relaxed max-w-xs mb-6">
-              A profile bundles skills, MCP servers, rules, contexts, hooks, sub-agents, commands and
-              agents, and keeps every project that attaches it in step.
+              {uiText("A profile bundles skills, MCP servers, rules, contexts, hooks, sub-agents, commands and agents, and keeps every project that attaches it in step.")}
             </p>
             <button
               onClick={startCreate}
               className="flex items-center gap-2 px-4 py-2 bg-brand hover:bg-brand-hover text-white rounded-lg text-[13px] font-medium transition-colors"
             >
-              <Plus size={14} /> New Profile
+              <Plus size={14} /> {uiText("New Profile")}
             </button>
           </>
         }
         noMatchState={
           <p className="text-[13px] text-text-muted">
-            {searchLower ? `No profiles match "${search}".` : "No profiles yet."}
+            {searchLower ? uiText("No profiles match \"{0}\".", search) : uiText("No profiles yet.")}
           </p>
         }
         columns={[
           { key: "icon", header: "", className: "w-11" },
-          { key: "name", header: "Name" },
+          { key: "name", header: uiText("Name") },
           { key: "summary", header: "" },
           { key: "actions", header: "", className: "w-16" },
         ]}
@@ -746,7 +745,7 @@ export default function Profiles({
           someSelected: selection.someSelected,
           disabled: selection.deletableItems.length === 0,
           onToggleAll: selection.toggleSelectAllVisible,
-          ariaLabel: "Select all visible profiles",
+          ariaLabel: uiText("Select all visible profiles"),
         }}
         recentIds={recentIds}
       />
@@ -783,7 +782,7 @@ export default function Profiles({
                   <h3
                     className="text-[14px] font-medium text-text-base cursor-text"
                     onDoubleClick={startRename}
-                    title="Double-click to rename"
+                    title={uiText("Double-click to rename")}
                   >
                     {selectedName}
                   </h3>
@@ -793,7 +792,7 @@ export default function Profiles({
               <div className="flex items-center gap-2">
                 {saveStatus && (
                   <span className={`text-[12px] ${saveStatus === "saving" ? "text-text-muted" : "text-icon-skill"}`}>
-                    {saveStatus === "saving" ? "Saving..." : saveStatus}
+                    {saveStatus === "saving" ? uiText("Saving...") : saveStatus}
                   </span>
                 )}
                 {attachStatus && (
@@ -805,7 +804,7 @@ export default function Profiles({
                       onClick={handleDuplicate}
                       className="flex h-[26px] items-center gap-1.5 px-2.5 bg-bg-input hover:bg-surface-hover text-text-base rounded text-[11px] font-medium border border-border-strong transition-colors shadow-sm"
                     >
-                      <Copy size={12} /> Duplicate
+                      <Copy size={12} /> {uiText("Duplicate")}
                     </button>
                     <button
                       onClick={() => {
@@ -814,7 +813,7 @@ export default function Profiles({
                       }}
                       className="flex h-[26px] items-center gap-1.5 px-2.5 bg-brand hover:bg-brand-hover text-white rounded text-[11px] font-medium transition-colors shadow-sm"
                     >
-                      Attach to project...
+                      {uiText("Attach to project...")}
                     </button>
                   </>
                 )}
@@ -824,7 +823,7 @@ export default function Profiles({
                     disabled={isCreating && !newName.trim()}
                     className="flex h-[26px] items-center gap-1.5 px-2.5 bg-brand hover:bg-brand-hover text-white rounded text-[11px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm border border-transparent"
                   >
-                    <Check size={12} /> Save
+                    <Check size={12} /> {uiText("Save")}
                   </button>
                 )}
               </div>
@@ -839,7 +838,7 @@ export default function Profiles({
                         <div className="flex items-center gap-2 mb-3">
                           <Layers size={13} className="text-text-muted" />
                           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                            Used in {referencingGroups.length} {referencingGroups.length === 1 ? "group" : "groups"}
+                            {uiText("Used in")} {referencingGroups.length} {referencingGroups.length === 1 ? uiText("group") : uiText("groups")}
                           </span>
                         </div>
                         <ul className="space-y-1.5 max-h-[72px] @[1024px]:max-h-none overflow-y-auto custom-scrollbar">
@@ -848,7 +847,7 @@ export default function Profiles({
                               <button
                                 onClick={() => onNavigateToGroup?.(groupName)}
                                 className="flex items-center gap-2 min-w-0 text-left hover:text-brand transition-colors"
-                                title="Every project in this group receives the profile."
+                                title={uiText("Every project in this group receives the profile.")}
                               >
                                 <Layers size={12} className="text-text-muted flex-shrink-0" />
                                 <span className="text-[13px] text-text-base truncate">{groupName}</span>
@@ -863,7 +862,7 @@ export default function Profiles({
                         <div className="flex items-center gap-2 mb-3">
                           <FolderGit2 size={13} className="text-text-muted" />
                           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                            Used in {referencingProjects.length} {referencingProjects.length === 1 ? "project" : "projects"}
+                            {uiText("Used in")} {referencingProjects.length} {referencingProjects.length === 1 ? uiText("project") : uiText("projects")}
                           </span>
                         </div>
                         <ul className="space-y-1.5 max-h-[108px] @[1024px]:max-h-none overflow-y-auto custom-scrollbar">
@@ -894,12 +893,12 @@ export default function Profiles({
 
                   <div>
                     <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
-                      Description
+                      {uiText("Description")}
                     </label>
                     <textarea
                       value={profile.description}
                       onChange={(e) => updateField("description", e.target.value)}
-                      placeholder="What is this profile for? Which projects should attach it?"
+                      placeholder={uiText("What is this profile for? Which projects should attach it?")}
                       rows={2}
                       className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none resize-none transition-colors"
                     />
@@ -942,7 +941,7 @@ export default function Profiles({
                   <div>
                     <div className="flex items-center gap-2 mb-2">
                       <ScrollText size={12} className="text-accent-hover" />
-                      <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Rules</span>
+                      <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Rules")}</span>
                       {profile.rules.length > 0 && (
                         <span className="text-[10px] text-accent-hover bg-accent-hover/10 px-1.5 py-0.5 rounded">
                           {profile.rules.length}
@@ -977,7 +976,7 @@ export default function Profiles({
                       </div>
                     ) : (
                       <p className="text-[11px] text-text-muted italic">
-                        No rules created yet. Create rules in the Rules section to attach them here.
+                        {uiText("No rules created yet. Create rules in the Rules section to attach them here.")}
                       </p>
                     )}
                   </div>
@@ -1009,23 +1008,23 @@ export default function Profiles({
                     <div className="pt-2 border-t border-border-strong/40 flex items-center justify-between">
                       <p className="text-[11px] text-text-muted">
                         {referencingProjects.length > 0
-                          ? `Deleting this profile removes what it added from ${referencingProjects.length} project${referencingProjects.length === 1 ? "" : "s"}.`
-                          : "This profile is not attached to any project."}
+                          ? uiText("Deleting this profile removes what it added from {0} project{1}.", referencingProjects.length, referencingProjects.length === 1 ? "" : uiText("s"))
+                          : uiText("This profile is not attached to any project.")}
                       </p>
                       {confirmDelete === selectedName ? (
                         <div className="flex items-center gap-2">
-                          <span className="text-[11px] text-text-muted">Are you sure?</span>
+                          <span className="text-[11px] text-text-muted">{uiText("Are you sure?")}</span>
                           <button
                             onClick={() => handleDelete(selectedName)}
                             className="px-2.5 py-1 text-[12px] font-medium text-white bg-danger hover:bg-danger-hover rounded transition-colors"
                           >
-                            Delete
+                            {uiText("Delete")}
                           </button>
                           <button
                             onClick={() => setConfirmDelete(null)}
                             className="px-2.5 py-1 text-[12px] text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors"
                           >
-                            Cancel
+                            {uiText("Cancel")}
                           </button>
                         </div>
                       ) : (
@@ -1033,7 +1032,7 @@ export default function Profiles({
                           onClick={(e) => { e.stopPropagation(); handleDelete(selectedName); }}
                           className="flex items-center gap-1.5 px-3 py-1.5 text-text-muted hover:text-danger text-[12px] transition-colors"
                         >
-                          <Trash2 size={12} /> Delete
+                          <Trash2 size={12} /> {uiText("Delete")}
                         </button>
                       )}
                     </div>
@@ -1110,7 +1109,7 @@ function AttachToProjectModal({
       <div className="absolute inset-0 bg-black/50" onClick={onCancel} />
       <div className="relative bg-bg-input border border-border-strong rounded-xl shadow-2xl w-full max-w-md mx-4 flex flex-col max-h-[80vh]">
         <div className="flex items-center justify-between px-5 py-4 border-b border-border-strong/40 flex-shrink-0">
-          <h2 className="text-[15px] font-semibold text-text-base">Attach Profile to Project</h2>
+          <h2 className="text-[15px] font-semibold text-text-base">{uiText("Attach Profile to Project")}</h2>
           <button
             onClick={onCancel}
             className="p-1 text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded transition-colors"
@@ -1121,8 +1120,7 @@ function AttachToProjectModal({
 
         <div className="px-5 pt-3 pb-2 flex-shrink-0">
           <p className="text-[12px] text-text-muted leading-relaxed mb-3">
-            Select one or more projects. The profile's entries are added now and kept in step whenever the profile is
-            saved. Anything a project already has stays its own.
+            {uiText("Select one or more projects. The profile's entries are added now and kept in step whenever the profile is saved. Anything a project already has stays its own.")}
           </p>
           {projects.length > 0 && (
             <div className="flex items-center gap-2 px-3 py-2 bg-bg-base border border-border-strong/40 rounded-md">
@@ -1131,7 +1129,7 @@ function AttachToProjectModal({
                 type="text"
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
-                placeholder="Filter projects..."
+                placeholder={uiText("Filter projects...")}
                 autoFocus
                 className="flex-1 bg-transparent outline-none text-[13px] text-text-base placeholder-text-muted/50"
               />
@@ -1144,12 +1142,12 @@ function AttachToProjectModal({
           )}
           {visibleSelectableKeys.length > 0 && (
             <div className="flex items-center justify-between mt-2 text-[11px] text-text-muted">
-              <span>{selected.length} selected</span>
+              <span>{selected.length} {uiText("selected")}</span>
               <button
                 onClick={allVisibleSelected ? clearVisible : selectAllVisible}
                 className="hover:text-text-base transition-colors"
               >
-                {allVisibleSelected ? "Clear" : "Select all"}
+                {allVisibleSelected ? uiText("Clear") : uiText("Select all")}
               </button>
             </div>
           )}
@@ -1158,11 +1156,11 @@ function AttachToProjectModal({
         <div className="flex-1 overflow-y-auto custom-scrollbar px-3 pb-3 min-h-0">
           {projects.length === 0 ? (
             <div className="px-3 py-8 text-[12px] text-text-muted text-center">
-              No projects yet. Create a project first.
+              {uiText("No projects yet. Create a project first.")}
             </div>
           ) : visible.length === 0 ? (
             <div className="px-3 py-8 text-[12px] text-text-muted text-center">
-              No projects match.
+              {uiText("No projects match.")}
             </div>
           ) : (
             <ul className="space-y-1">
@@ -1199,7 +1197,7 @@ function AttachToProjectModal({
                       </div>
                       {alreadyAttached && (
                         <span className="flex items-center gap-1 text-[10px] text-icon-skill flex-shrink-0">
-                          <Check size={11} /> Attached
+                          <Check size={11} /> {uiText("Attached")}
                         </span>
                       )}
                     </button>
@@ -1215,14 +1213,14 @@ function AttachToProjectModal({
             onClick={onCancel}
             className="flex h-[28px] items-center px-3 text-[12px] text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors"
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button
             onClick={onConfirm}
             disabled={selected.length === 0}
             className="flex h-[28px] items-center gap-1.5 px-3 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
           >
-            <Check size={12} /> {selected.length > 1 ? `Attach (${selected.length})` : "Attach"}
+            <Check size={12} /> {selected.length > 1 ? uiText("Attach ({0})", selected.length) : uiText("Attach")}
           </button>
         </div>
       </div>

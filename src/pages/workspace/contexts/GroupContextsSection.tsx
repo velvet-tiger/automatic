@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useState } from "react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
 import { invoke } from "@tauri-apps/api/core";
@@ -27,7 +28,7 @@ export function GroupContextsSection({ groupName, contexts, onChanged }: GroupCo
       const result: Context[] = await invoke("list_contexts");
       setLibrary([...result].sort((a, b) => a.slug.localeCompare(b.slug)));
     } catch (err) {
-      setError(`Failed to load contexts: ${err}`);
+      setError(uiText("Failed to load contexts: {0}", err));
     }
   };
 
@@ -55,7 +56,7 @@ export function GroupContextsSection({ groupName, contexts, onChanged }: GroupCo
       await invoke(command, { target, slug });
       onChanged();
     } catch (err) {
-      setError(`Failed to ${command === "attach_context" ? "attach" : "detach"} context "${slug}": ${err}`);
+      setError(uiText("Failed to {0} context \"{1}\": {2}", command === "attach_context" ? "attach" : "detach", slug, err));
     } finally {
       setBusy(false);
     }
@@ -65,7 +66,7 @@ export function GroupContextsSection({ groupName, contexts, onChanged }: GroupCo
     <div>
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
-          <span className="text-[12px] font-semibold text-text-muted uppercase tracking-wider">Contexts</span>
+          <span className="text-[12px] font-semibold text-text-muted uppercase tracking-wider">{uiText("Contexts")}</span>
           <span className="text-[11px] text-text-muted bg-bg-sidebar px-1.5 rounded">{contexts.length}</span>
         </div>
         <div className="relative">
@@ -74,7 +75,7 @@ export function GroupContextsSection({ groupName, contexts, onChanged }: GroupCo
             disabled={busy}
             className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium disabled:opacity-50"
           >
-            <Plus size={12} /> Attach context
+            <Plus size={12} /> {uiText("Attach context")}
           </button>
           {adding && (
             <DropdownMenu className="absolute right-0 w-72 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-72 overflow-y-auto">
@@ -88,7 +89,7 @@ export function GroupContextsSection({ groupName, contexts, onChanged }: GroupCo
                     if (e.key === "Escape") { setAdding(false); setSearch(""); }
                     if (e.key === "Enter" && filtered.length === 1) void change(filtered[0]!.slug, "attach_context");
                   }}
-                  placeholder="Search contexts..."
+                  placeholder={uiText("Search contexts...")}
                   autoFocus
                   className="flex-1 bg-bg-input border border-border-strong/40 focus:border-brand rounded px-2 py-1 text-[12px] text-text-base placeholder-text-muted/50 outline-none"
                 />
@@ -97,10 +98,10 @@ export function GroupContextsSection({ groupName, contexts, onChanged }: GroupCo
                 {filtered.length === 0 ? (
                   <div className="px-3 py-2 text-[12px] text-text-muted italic">
                     {library.length === 0
-                      ? "No contexts in the library yet."
+                      ? uiText("No contexts in the library yet.")
                       : unattached.length === 0
-                        ? "All contexts already attached."
-                        : "No contexts match."}
+                        ? uiText("All contexts already attached.")
+                        : uiText("No contexts match.")}
                   </div>
                 ) : (
                   filtered.map((c) => (
@@ -134,7 +135,7 @@ export function GroupContextsSection({ groupName, contexts, onChanged }: GroupCo
 
       {contexts.length === 0 ? (
         <p className="text-[13px] text-text-muted italic opacity-60">
-          No contexts attached. Every project in the group receives the contexts you attach here.
+          {uiText("No contexts attached. Every project in the group receives the contexts you attach here.")}
         </p>
       ) : (
         <ul className="space-y-1.5">
@@ -153,14 +154,14 @@ export function GroupContextsSection({ groupName, contexts, onChanged }: GroupCo
                 <span className="flex-1 min-w-0 text-[13px] text-text-base truncate">
                   {context?.display_name || slug}
                   <span className="ml-2 text-[11px] text-text-muted">
-                    {context ? summariseContext(context) : library.length > 0 ? "Missing from library" : ""}
+                    {context ? summariseContext(context) : library.length > 0 ? uiText("Missing from library") : ""}
                   </span>
                 </span>
                 <button
                   onClick={() => void change(slug, "detach_context")}
                   disabled={busy}
                   className="flex items-center justify-center w-[20px] h-[20px] rounded text-text-muted hover:bg-red-500/10 hover:text-red-400 transition-colors shrink-0 disabled:opacity-50"
-                  title={`Detach ${slug} from the group`}
+                  title={uiText("Detach {0} from the group", slug)}
                 >
                   <X size={11} />
                 </button>

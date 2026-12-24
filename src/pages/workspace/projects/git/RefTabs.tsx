@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { FooterSelect } from "../../../../components/FooterSelect";
@@ -93,10 +94,10 @@ function GroupedList<T>({
             >
               <ChevronRight size={13} aria-hidden="true" className={`shrink-0 text-text-muted transition-transform ${open ? "rotate-90" : ""}`} />
               <span className="min-w-0 flex-1 truncate font-mono text-text-base">{entry.prefix}/</span>
-              <Sub>{`${entry.items.length} branches`}</Sub>
+              <Sub>{uiText("{0} branches", entry.items.length)}</Sub>
             </button>
             {open && (
-              <ul aria-label={`${entry.prefix}/ branches`} className="border-t border-border-strong/40">
+              <ul aria-label={uiText("{0}/ branches", entry.prefix)} className="border-t border-border-strong/40">
                 {entry.items.map((item) => row(item, true))}
               </ul>
             )}
@@ -126,9 +127,9 @@ function BranchLists({ projectKey, branches, status, links, remotes }: { project
     <div className="overflow-y-auto custom-scrollbar h-full pr-1">
       <div className="flex items-center gap-2 mb-1.5">
         <div className="flex-1">
-          <SectionHead label="Local branches" note={branches.local.length} />
+          <SectionHead label={uiText("Local branches")} note={branches.local.length} />
         </div>
-        <ActionButton onClick={() => setCreating(true)}>New branch</ActionButton>
+        <ActionButton onClick={() => setCreating(true)}>{uiText("New branch")}</ActionButton>
       </div>
       {creating && <NewBranchForm branches={branches} start={null} onDone={() => setCreating(false)} />}
       {branches.worktreesUnavailable !== null && (
@@ -137,11 +138,11 @@ function BranchLists({ projectKey, branches, status, links, remotes }: { project
         </p>
       )}
       {branches.local.length === 0 ? (
-        <EmptyLine>No branches yet. The first commit makes one.</EmptyLine>
+        <EmptyLine>{uiText("No branches yet. The first commit makes one.")}</EmptyLine>
       ) : (
         <Box>
           <GroupedList
-            label="Local branches"
+            label={uiText("Local branches")}
             entries={groupByPrefix(branches.local, (b) => b.name)}
             groupId={(prefix) => `local:${prefix}`}
             groups={groups}
@@ -151,13 +152,13 @@ function BranchLists({ projectKey, branches, status, links, remotes }: { project
           />
         </Box>
       )}
-      <p className="mt-2 text-[11px] text-text-muted">A branch checked out in another worktree cannot be switched to here.</p>
+      <p className="mt-2 text-[11px] text-text-muted">{uiText("A branch checked out in another worktree cannot be switched to here.")}</p>
       {byRemote(branches.remote).map(([remote, list]) => (
         <div key={remote}>
-          <SectionHead label="Remote branches" note={remote} />
+          <SectionHead label={uiText("Remote branches")} note={remote} />
           <Box>
             <GroupedList
-              label={`Remote branches on ${remote}`}
+              label={uiText("Remote branches on {0}", remote)}
               entries={groupByPrefix(list, (b) => withoutRemote(b))}
               groupId={(prefix) => `remote:${remote}:${prefix}`}
               groups={groups}
@@ -174,10 +175,10 @@ function BranchLists({ projectKey, branches, status, links, remotes }: { project
                         <ActionButton
                           onClick={() => askCheckout(branch)}
                           disabled={exists}
-                          label={`Check out ${branch.name}`}
-                          title={exists ? `A local branch named ${local} exists. Switch to it instead.` : `Makes a local branch ${local} that tracks it`}
+                          label={uiText("Check out {0}", branch.name)}
+                          title={exists ? uiText("A local branch named {0} exists. Switch to it instead.", local) : uiText("Makes a local branch {0} that tracks it", local)}
                         >
-                          Check out
+                          {uiText("Check out")}
                         </ActionButton>
                       )}
                     </div>
@@ -241,26 +242,26 @@ function LocalBranchRow({
     branch.current || current === null
       ? []
       : [
-          { label: `Merge into ${current}`, onSelect: () => setPanel({ kind: "integrate", action: "merge" }), write: true },
+          { label: uiText("Merge into {0}", current), onSelect: () => setPanel({ kind: "integrate", action: "merge" }), write: true },
           {
-            label: `Rebase onto ${current} (switches to ${branch.name})`,
+            label: uiText("Rebase onto {0} (switches to {1})", current, branch.name),
             onSelect: () => setPanel({ kind: "integrate", action: "rebase" }),
             write: true,
             disabledReason: elsewhere ? `${branch.name} is checked out in another worktree, so it cannot be rebased here.` : undefined,
           },
         ];
   const items = [
-    ...(!branch.current && !elsewhere ? [{ label: "Switch to this branch", onSelect: askSwitch, write: true }] : []),
+    ...(!branch.current && !elsewhere ? [{ label: uiText("Switch to this branch"), onSelect: askSwitch, write: true }] : []),
     ...integrate,
     ...remotes.map(({ name: remote, blocked }) => ({
-      label: `Push and track ${remote}`,
-      onSelect: () => flow.push({ branch: branch.name, remote, track: true, label: `Pushing ${branch.name} to ${remote}` }),
+      label: uiText("Push and track {0}", remote),
+      onSelect: () => flow.push({ branch: branch.name, remote, track: true, label: uiText("Pushing {0} to {1}", branch.name, remote) }),
       write: true,
       disabledReason: blocked ?? undefined,
     })),
-    ...(!elsewhere ? [{ label: "Rename…", onSelect: () => setPanel({ kind: "rename" }), write: true }] : []),
-    { label: copied === branch.name ? "Copied" : "Copy name", onSelect: () => copy(branch.name) },
-    ...(!branch.current && !elsewhere ? [{ label: branch.merged ? "Delete" : "Delete…", onSelect: askDelete, write: true, danger: true }] : []),
+    ...(!elsewhere ? [{ label: uiText("Rename…"), onSelect: () => setPanel({ kind: "rename" }), write: true }] : []),
+    { label: copied === branch.name ? uiText("Copied") : uiText("Copy name"), onSelect: () => copy(branch.name) },
+    ...(!branch.current && !elsewhere ? [{ label: branch.merged ? uiText("Delete") : uiText("Delete…"), onSelect: askDelete, write: true, danger: true }] : []),
   ];
 
   return (
@@ -268,26 +269,26 @@ function LocalBranchRow({
       <div className={`flex items-center gap-2 py-2 pr-3 text-[12px] ${nested ? "pl-8" : "pl-3"}`}>
         <span className="min-w-0 flex-1 flex items-center gap-1.5">
           <span className="truncate font-mono text-text-base">{label}</span>
-          {branch.current && <Pill tone="info">current</Pill>}
-          {branch.sessionWorktree && <Pill tone="info">session worktree</Pill>}
-          {elsewhere && !branch.sessionWorktree && <Pill tone="muted">in another worktree</Pill>}
-          {branch.merged && !branch.current && <Pill tone="ok">merged</Pill>}
+          {branch.current && <Pill tone="info">{uiText("current")}</Pill>}
+          {branch.sessionWorktree && <Pill tone="info">{uiText("session worktree")}</Pill>}
+          {elsewhere && !branch.sessionWorktree && <Pill tone="muted">{uiText("in another worktree")}</Pill>}
+          {branch.merged && !branch.current && <Pill tone="ok">{uiText("merged")}</Pill>}
         </span>
         <Sub>{trackText(branch)}</Sub>
         <Sub>{isoAgo(branch.date, now)}</Sub>
         <OpenSessionButton branch={branch.name} worktree={branch.worktree} links={links} />
         {!branch.current && !elsewhere && (
-          <ActionButton onClick={askSwitch} label={`Switch to ${branch.name}`}>
-            Switch
+          <ActionButton onClick={askSwitch} label={uiText("Switch to {0}", branch.name)}>
+            {uiText("Switch")}
           </ActionButton>
         )}
-        <RowMenu label={`More for ${branch.name}`} items={items} />
+        <RowMenu label={uiText("More for {0}", branch.name)} items={items} />
       </div>
       {panel?.kind === "integrate" && <IntegratePanel projectKey={projectKey} action={panel.action} branch={branch.name} onDone={() => setPanel(null)} />}
       {panel?.kind === "switch" && <SwitchQuestion target={branch.name} onChoose={(changes) => void switchTo(changes)} onCancel={() => setPanel(null)} />}
       {panel?.kind === "rename" && (
         <NameForm
-          label={`Rename ${branch.name}`}
+          label={uiText("Rename {0}", branch.name)}
           submit="Rename"
           initial={branch.name}
           onCancel={() => setPanel(null)}
@@ -295,9 +296,9 @@ function LocalBranchRow({
         />
       )}
       {panel?.kind === "delete" && (
-        <ConfirmPanel label={`Delete ${branch.name}`} confirm="Delete anyway" onConfirm={() => void remove(true)} onCancel={() => setPanel(null)}>
+        <ConfirmPanel label={uiText("Delete {0}", branch.name)} confirm="Delete anyway" onConfirm={() => void remove(true)} onCancel={() => setPanel(null)}>
           <p className="text-text-base">
-            <span className="font-mono">{branch.name}</span> has commits that are not merged. Deleting it loses them unless another branch has them.
+            <span className="font-mono">{branch.name}</span> {uiText("has commits that are not merged. Deleting it loses them unless another branch has them.")}
           </p>
         </ConfirmPanel>
       )}
@@ -310,17 +311,17 @@ export type SwitchChoice = "bring" | "stash";
 /** The question before a switch with uncommitted changes: bring them, stash them, or cancel. */
 export function SwitchQuestion({ target, onChoose, onCancel }: { target: string; onChoose: (changes: SwitchChoice) => void; onCancel: () => void }) {
   return (
-    <div role="alertdialog" aria-label={`Switch to ${target}`} className="m-2 space-y-2 rounded-md border border-border-strong/40 bg-bg-sidebar p-3 text-[12px]">
-      <p className="text-text-base">You have changes that are not committed. What should happen to them?</p>
+    <div role="alertdialog" aria-label={uiText("Switch to {0}", target)} className="m-2 space-y-2 rounded-md border border-border-strong/40 bg-bg-sidebar p-3 text-[12px]">
+      <p className="text-text-base">{uiText("You have changes that are not committed. What should happen to them?")}</p>
       <div className="flex justify-end gap-2 flex-wrap">
         <button type="button" onClick={onCancel} className={LINK_BUTTON}>
-          Cancel
+          {uiText("Cancel")}
         </button>
-        <ActionButton onClick={() => onChoose("stash")} title="Saves them in a stash, so the branch starts clean">
-          Stash them
+        <ActionButton onClick={() => onChoose("stash")} title={uiText("Saves them in a stash, so the branch starts clean")}>
+          {uiText("Stash them")}
         </ActionButton>
-        <ActionButton tone="primary" onClick={() => onChoose("bring")} title="git refuses if a change would be overwritten">
-          Bring them
+        <ActionButton tone="primary" onClick={() => onChoose("bring")} title={uiText("git refuses if a change would be overwritten")}>
+          {uiText("Bring them")}
         </ActionButton>
       </div>
     </div>
@@ -338,7 +339,7 @@ export function NewBranchForm({ branches, start, onDone }: { branches: Branches 
   const [switchTo, setSwitchTo] = useState(true);
   const [pending, setPending] = useState<string | null>(null);
   const options = [
-    { value: "HEAD", label: "The current commit" },
+    { value: "HEAD", label: uiText("The current commit") },
     ...(branches?.local ?? []).map((b) => ({ value: b.fullRef, label: b.name })),
     ...(branches?.remote ?? []).filter((b) => !b.name.endsWith("/HEAD")).map((b) => ({ value: b.fullRef, label: b.name })),
   ];
@@ -353,7 +354,7 @@ export function NewBranchForm({ branches, start, onDone }: { branches: Branches 
   }
   return (
     <NameForm
-      label="New branch"
+      label={uiText("New branch")}
       submit="Create branch"
       placeholder="feature/name"
       onCancel={onDone}
@@ -361,9 +362,9 @@ export function NewBranchForm({ branches, start, onDone }: { branches: Branches 
         <div className="flex items-center gap-3 flex-wrap">
           {start === null ? (
             <span className="flex items-center gap-1.5 text-[12px] text-text-muted">
-              Start from
+              {uiText("Start from")}
               <FooterSelect
-                label="Start from"
+                label={uiText("Start from")}
                 value={from}
                 options={options}
                 onChange={setFrom}
@@ -372,10 +373,10 @@ export function NewBranchForm({ branches, start, onDone }: { branches: Branches 
             </span>
           ) : (
             <span className="text-[12px] text-text-muted">
-              Starts at <span className="font-mono text-text-base">{shortHash(start)}</span>
+              {uiText("Starts at")} <span className="font-mono text-text-base">{shortHash(start)}</span>
             </span>
           )}
-          <OptionBox label="Switch to it" checked={switchTo} onChange={setSwitchTo} />
+          <OptionBox label={uiText("Switch to it")} checked={switchTo} onChange={setSwitchTo} />
         </div>
       }
       onSubmit={(name) => (switchTo && write.dirty ? setPending(name) : create(name, switchTo ? "bring" : null))}
@@ -391,7 +392,7 @@ function OpenSessionButton({ branch, worktree, links }: { branch: string; worktr
   if (session === null) return null;
   return (
     <button type="button" onClick={() => openSession(session.id)} className={LINK_BUTTON}>
-      Open session
+      {uiText("Open session")}
     </button>
   );
 }
@@ -404,28 +405,28 @@ export function StashesTab({ projectKey, status, tick }: { projectKey: string; s
     <div className="overflow-y-auto custom-scrollbar h-full pr-1">
       <div className="flex items-center gap-2 mb-1.5">
         <div className="flex-1">
-          <SectionHead label="Stashes" note={read.status === "loaded" && read.value !== null ? read.value.length : undefined} />
+          <SectionHead label={uiText("Stashes")} note={read.status === "loaded" && read.value !== null ? read.value.length : undefined} />
         </div>
-        <ActionButton onClick={() => setCreating(true)} disabled={!hasChanges(status)} title={hasChanges(status) ? undefined : "There are no changes to stash"}>
-          Stash changes…
+        <ActionButton onClick={() => setCreating(true)} disabled={!hasChanges(status)} title={hasChanges(status) ? undefined : uiText("There are no changes to stash")}>
+          {uiText("Stash changes…")}
         </ActionButton>
       </div>
       {creating && <StashForm onDone={() => setCreating(false)} />}
       <ReadView read={read} what="the stashes">
         {(stashes) =>
           stashes.length === 0 ? (
-            <EmptyLine>No stashes.</EmptyLine>
+            <EmptyLine>{uiText("No stashes.")}</EmptyLine>
           ) : (
             <>
               <Box>
-                <ul aria-label="Stashes">
+                <ul aria-label={uiText("Stashes")}>
                   {stashes.map((stash) => (
                     <StashRow key={stash.hash} stash={stash} />
                   ))}
                 </ul>
               </Box>
               <p className="mt-2 text-[11px] text-text-muted">
-                Every worktree and agent session shares this list. Actions use each stash's hash, so another session cannot change which stash you act on.
+                {uiText("Every worktree and agent session shares this list. Actions use each stash's hash, so another session cannot change which stash you act on.")}
               </p>
             </>
           )
@@ -441,7 +442,7 @@ function StashForm({ onDone }: { onDone: () => void }) {
   const [untracked, setUntracked] = useState(true);
   return (
     <form
-      aria-label="Stash changes"
+      aria-label={uiText("Stash changes")}
       onSubmit={(e) => {
         e.preventDefault();
         void write
@@ -457,17 +458,17 @@ function StashForm({ onDone }: { onDone: () => void }) {
         maxLength={200}
         onChange={(e) => setMessage(e.target.value)}
         onKeyDown={(e) => e.key === "Escape" && onDone()}
-        placeholder="What these changes are (optional)"
-        aria-label="Stash message"
+        placeholder={uiText("What these changes are (optional)")}
+        aria-label={uiText("Stash message")}
         className="w-full h-7 px-2 rounded-md border border-border-strong/50 bg-bg-input text-[12px] text-text-base focus:outline-none focus:border-brand/60"
       />
       <div className="flex items-center gap-2">
-        <OptionBox label="Include new files" checked={untracked} onChange={setUntracked} />
+        <OptionBox label={uiText("Include new files")} checked={untracked} onChange={setUntracked} />
         <span className="flex-1" />
         <button type="button" onClick={onDone} className={LINK_BUTTON}>
-          Cancel
+          {uiText("Cancel")}
         </button>
-        <SubmitButton>Stash</SubmitButton>
+        <SubmitButton>{uiText("Stash")}</SubmitButton>
       </div>
     </form>
   );
@@ -484,29 +485,29 @@ function StashRow({ stash }: { stash: StashEntry }) {
       <div className="flex items-center gap-2 px-3 py-2 text-[12px]">
         <span className="min-w-0 flex-1 truncate text-text-base">{stash.message}</span>
         <Sub>
-          {stash.branch !== null ? `on ${stash.branch} · ` : ""}
-          {isoAgo(stash.timestamp, now)} · {stash.files === 1 ? "1 file" : `${stash.files} files`}
+          {stash.branch !== null ? uiText("on {0} · ", stash.branch) : ""}
+          {isoAgo(stash.timestamp, now)} · {stash.files === 1 ? uiText("1 file") : uiText("{0} files", stash.files)}
         </Sub>
         <span className="font-mono text-[11px] text-text-muted">{short}</span>
-        <ActionButton onClick={() => void act("Applying", "git_stash_apply")} label={`Apply ${stash.message}`}>
-          Apply
+        <ActionButton onClick={() => void act("Applying", "git_stash_apply")} label={uiText("Apply {0}", stash.message)}>
+          {uiText("Apply")}
         </ActionButton>
-        <ActionButton onClick={() => void act("Applying and dropping", "git_stash_pop")} label={`Apply and drop ${stash.message}`}>
-          Apply and drop
+        <ActionButton onClick={() => void act("Applying and dropping", "git_stash_pop")} label={uiText("Apply and drop {0}", stash.message)}>
+          {uiText("Apply and drop")}
         </ActionButton>
-        <ActionButton tone="danger" onClick={() => setDropping(true)} label={`Drop ${stash.message}`}>
-          Drop
+        <ActionButton tone="danger" onClick={() => setDropping(true)} label={uiText("Drop {0}", stash.message)}>
+          {uiText("Drop")}
         </ActionButton>
       </div>
       {dropping && (
         <ConfirmPanel
-          label={`Drop ${stash.message}`}
+          label={uiText("Drop {0}", stash.message)}
           confirm="Drop stash"
           onCancel={() => setDropping(false)}
           onConfirm={() => void act("Dropping", "git_stash_drop").then((r) => r.ok && setDropping(false))}
         >
           <p className="text-text-base">
-            Drop the stash "{stash.message}"? Its {stash.files === 1 ? "1 file" : `${stash.files} files`} of changes cannot easily be brought back.
+            {uiText("Drop the stash \"")}{stash.message}{uiText("\"? Its")} {stash.files === 1 ? uiText("1 file") : uiText("{0} files", stash.files)} {uiText("of changes cannot easily be brought back.")}
           </p>
         </ConfirmPanel>
       )}
@@ -523,18 +524,18 @@ export function TagsTab({ projectKey, tick }: { projectKey: string; tick: number
     <div className="overflow-y-auto custom-scrollbar h-full pr-1">
       <div className="flex items-center gap-2 mb-1.5">
         <div className="flex-1">
-          <SectionHead label="Tags" note={read.status === "loaded" && read.value !== null ? read.value.length : undefined} />
+          <SectionHead label={uiText("Tags")} note={read.status === "loaded" && read.value !== null ? read.value.length : undefined} />
         </div>
-        <ActionButton onClick={() => setCreating(true)}>New tag</ActionButton>
+        <ActionButton onClick={() => setCreating(true)}>{uiText("New tag")}</ActionButton>
       </div>
       {creating && <NewTagForm target={null} onDone={() => setCreating(false)} />}
       <ReadView read={read} what="the tags">
         {(tags) =>
           tags.length === 0 ? (
-            <EmptyLine>No tags.</EmptyLine>
+            <EmptyLine>{uiText("No tags.")}</EmptyLine>
           ) : (
             <Box>
-              <ul aria-label="Tags">
+              <ul aria-label={uiText("Tags")}>
                 {tags.map((tag) => (
                   <TagRow key={tag.name} tag={tag} remotes={remotes} />
                 ))}
@@ -555,26 +556,26 @@ export function NewTagForm({ target, onDone }: { target: string | null; onDone: 
   const needsMessage = annotated && message.trim() === "";
   return (
     <NameForm
-      label="New tag"
+      label={uiText("New tag")}
       submit="Create tag"
       placeholder="v1.0.0"
       onCancel={onDone}
       extra={
         <div className="space-y-2">
           <p className="text-[12px] text-text-muted">
-            Tags {target === null ? "the current commit" : <span className="font-mono text-text-base">{shortHash(target)}</span>}.
+            {uiText("Tags")} {target === null ? uiText("the current commit") : <span className="font-mono text-text-base">{shortHash(target)}</span>}.
           </p>
-          <OptionBox label="Annotated, with a message" checked={annotated} onChange={setAnnotated} />
+          <OptionBox label={uiText("Annotated, with a message")} checked={annotated} onChange={setAnnotated} />
           {annotated && (
             <textarea
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              placeholder="What this release or point is"
-              aria-label="Tag message"
+              placeholder={uiText("What this release or point is")}
+              aria-label={uiText("Tag message")}
               className="w-full min-h-[52px] resize-y rounded-md border border-border-strong/50 bg-bg-input p-2 text-[12px] text-text-base focus:outline-none focus:border-brand/60"
             />
           )}
-          {needsMessage && <p className="text-[11px] text-text-muted">An annotated tag needs a message.</p>}
+          {needsMessage && <p className="text-[11px] text-text-muted">{uiText("An annotated tag needs a message.")}</p>}
         </div>
       }
       onSubmit={(name) => {
@@ -620,11 +621,11 @@ function TagRow({ tag, remotes }: { tag: TagInfo; remotes: RemoteChoice[] }) {
   const pushBlocked = pushable.length === 0 || (tagDefault !== null && !pushable.includes(tagDefault)) ? LOCAL_PUSH_REASON : null;
   const defaultRemote = pushable.includes("origin") ? "origin" : (pushable[0] ?? "");
   const items = [
-    { label: copied === tag.name ? "Copied" : "Copy name", onSelect: () => copy(tag.name) },
+    { label: copied === tag.name ? uiText("Copied") : uiText("Copy name"), onSelect: () => copy(tag.name) },
     ...(remotes.length > 0
       ? [
           {
-            label: "Delete on remote…",
+            label: uiText("Delete on remote…"),
             onSelect: () => setPanel({ kind: "deleteRemote", remote: defaultRemote }),
             write: true,
             danger: true,
@@ -639,49 +640,48 @@ function TagRow({ tag, remotes }: { tag: TagInfo; remotes: RemoteChoice[] }) {
         <span className="font-mono text-text-base">{tag.name}</span>
         <span className="min-w-0 flex-1 truncate text-[11px] text-text-muted">{tag.subject}</span>
         <Sub>
-          {tag.annotated ? "annotated" : "lightweight"} · {isoAgo(tag.date, now)}
+          {tag.annotated ? uiText("annotated") : uiText("lightweight")} · {isoAgo(tag.date, now)}
         </Sub>
         <span className="font-mono text-[11px] text-text-muted">{shortHash(tag.target)}</span>
         {remotes.length > 0 && (
-          <ActionButton onClick={() => push(null)} label={`Push tag ${tag.name}`} disabled={pushBlocked !== null} title={pushBlocked ?? undefined}>
-            Push tag
+          <ActionButton onClick={() => push(null)} label={uiText("Push tag {0}", tag.name)} disabled={pushBlocked !== null} title={pushBlocked ?? undefined}>
+            {uiText("Push tag")}
           </ActionButton>
         )}
-        <ActionButton tone="danger" onClick={() => setPanel({ kind: "delete" })} label={`Delete tag ${tag.name}`}>
-          Delete…
+        <ActionButton tone="danger" onClick={() => setPanel({ kind: "delete" })} label={uiText("Delete tag {0}", tag.name)}>
+          {uiText("Delete…")}
         </ActionButton>
-        <RowMenu label={`More for tag ${tag.name}`} items={items} />
+        <RowMenu label={uiText("More for tag {0}", tag.name)} items={items} />
       </div>
       {panel?.kind === "push" && (
-        <div role="alertdialog" aria-label={`Push tag ${tag.name}`} className="m-2 flex items-center gap-2 flex-wrap rounded-md border border-border-strong/40 bg-bg-sidebar p-3 text-[12px]">
-          <span className="flex-1 text-text-base">Which remote should the tag go to?</span>
+        <div role="alertdialog" aria-label={uiText("Push tag {0}", tag.name)} className="m-2 flex items-center gap-2 flex-wrap rounded-md border border-border-strong/40 bg-bg-sidebar p-3 text-[12px]">
+          <span className="flex-1 text-text-base">{uiText("Which remote should the tag go to?")}</span>
           <RemotePicker remotes={panel.remotes} value={panel.remote} onChange={(remote) => setPanel({ ...panel, remote })} />
           <button type="button" onClick={() => setPanel(null)} className={LINK_BUTTON}>
-            Cancel
+            {uiText("Cancel")}
           </button>
           <ActionButton tone="primary" onClick={() => push(panel.remote)} disabled={panel.remote === ""}>
-            Push tag
+            {uiText("Push tag")}
           </ActionButton>
         </div>
       )}
       {panel?.kind === "delete" && (
         <ConfirmPanel
-          label={`Delete tag ${tag.name}`}
+          label={uiText("Delete tag {0}", tag.name)}
           confirm="Delete tag"
           onCancel={() => setPanel(null)}
           onConfirm={() => void write.run(`Deleting tag ${tag.name}`, "git_delete_tag", { name: tag.name }, parseNothing).then((r) => r.ok && setPanel(null))}
         >
           <p className="text-text-base">
-            Delete the tag <span className="font-mono">{tag.name}</span> here? A copy already pushed to a remote stays there.
+            {uiText("Delete the tag")} <span className="font-mono">{tag.name}</span> {uiText("here? A copy already pushed to a remote stays there.")}
           </p>
         </ConfirmPanel>
       )}
       {panel?.kind === "deleteRemote" && (
-        <ConfirmPanel label={`Delete tag ${tag.name} on a remote`} confirm={`Delete on ${panel.remote}`} onCancel={() => setPanel(null)} onConfirm={() => deleteRemote(panel.remote)}>
+        <ConfirmPanel label={uiText("Delete tag {0} on a remote", tag.name)} confirm={`Delete on ${panel.remote}`} onCancel={() => setPanel(null)} onConfirm={() => deleteRemote(panel.remote)}>
           <div className="text-text-base">
-            Delete the tag <span className="font-mono">{tag.name}</span> on{" "}
-            {pushable.length > 1 ? <RemotePicker remotes={pushable} value={panel.remote} onChange={(remote) => setPanel({ kind: "deleteRemote", remote })} /> : <span className="font-mono">{panel.remote}</span>}? Anyone who already fetched it keeps their copy.
-            The tag here stays.
+            {uiText("Delete the tag")} <span className="font-mono">{tag.name}</span> {uiText("on")}{" "}
+            {pushable.length > 1 ? <RemotePicker remotes={pushable} value={panel.remote} onChange={(remote) => setPanel({ kind: "deleteRemote", remote })} /> : <span className="font-mono">{panel.remote}</span>}{uiText("? Anyone who already fetched it keeps their copy. The tag here stays.")}
           </div>
         </ConfirmPanel>
       )}

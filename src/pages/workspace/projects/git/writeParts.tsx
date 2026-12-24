@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, MoreHorizontal } from "lucide-react";
@@ -76,7 +77,7 @@ export function ConfirmPanel({
       {children}
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onCancel} className="h-6 px-2 rounded-md border border-border-strong/50 text-[11px] text-text-base hover:bg-surface-hover">
-          Cancel
+          {uiText("Cancel")}
         </button>
         <ActionButton tone={tone} onClick={onConfirm}>
           {write.running !== null && <Loader2 size={11} className="animate-spin" aria-hidden="true" />}
@@ -128,14 +129,14 @@ export function NameForm({
         onChange={(e) => setName(e.target.value)}
         onKeyDown={(e) => e.key === "Escape" && onCancel()}
         placeholder={placeholder}
-        aria-label={`${label}: name`}
+        aria-label={uiText("{0}: name", label)}
         className="w-full h-7 px-2 rounded-md border border-border-strong/50 bg-bg-input font-mono text-[12px] text-text-base focus:outline-none focus:border-brand/60"
       />
       {name.trim() !== "" && problem !== null && <p className="text-[11px] text-warning">{problem}</p>}
       {extra}
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onCancel} className="h-6 px-2 rounded-md border border-border-strong/50 text-[11px] text-text-base hover:bg-surface-hover">
-          Cancel
+          {uiText("Cancel")}
         </button>
         <SubmitButton disabled={problem !== null || !changed}>{submit}</SubmitButton>
       </div>

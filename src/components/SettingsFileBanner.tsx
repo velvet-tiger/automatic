@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 /**
  * SettingsFileBanner — shown when Automatic cannot read its settings file.
  *
@@ -43,8 +44,8 @@ export default function SettingsFileBanner({ onReset }: SettingsFileBannerProps)
 
   async function reset() {
     const confirmed = await ask(
-      "Reset all app settings to their defaults? Automatic keeps a copy of the current file as settings.json.damaged.",
-      { title: "Reset App Settings", kind: "warning" }
+      uiText("Reset all app settings to their defaults? Automatic keeps a copy of the current file as settings.json.damaged."),
+      { title: uiText("Reset App Settings"), kind: "warning" }
     );
     if (!confirmed) return;
 
@@ -55,7 +56,7 @@ export default function SettingsFileBanner({ onReset }: SettingsFileBannerProps)
       setResetError(null);
       onReset();
     } catch (e) {
-      setResetError(`Automatic could not reset your settings. ${String(e)}`);
+      setResetError(uiText("Automatic could not reset your settings. {0}", String(e)));
     } finally {
       setResetting(false);
     }
@@ -70,7 +71,7 @@ export default function SettingsFileBanner({ onReset }: SettingsFileBannerProps)
     >
       <AlertTriangle size={13} className="text-danger flex-shrink-0 mt-0.5" />
       <div className="flex-1 min-w-0 text-text-base">
-        <p>Settings changes cannot be saved until the settings file is fixed or reset.</p>
+        <p>{uiText("Settings changes cannot be saved until the settings file is fixed or reset.")}</p>
         <p className="text-text-muted break-words">{readError}</p>
         {resetError !== null && <p className="text-danger break-words">{resetError}</p>}
       </div>
@@ -79,7 +80,7 @@ export default function SettingsFileBanner({ onReset }: SettingsFileBannerProps)
         disabled={resetting}
         className="flex-shrink-0 px-3 py-1 rounded text-[12px] font-medium bg-danger text-white hover:bg-danger-hover transition-colors disabled:opacity-50"
       >
-        Reset Settings
+        {uiText("Reset Settings")}
       </button>
     </div>
   );

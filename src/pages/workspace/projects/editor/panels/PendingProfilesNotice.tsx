@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Project, ProjectProfile, ProfileResourceKind } from "../../types";
@@ -21,7 +22,7 @@ function projectEntries(project: Project, kind: ProfileResourceKind): string[] {
 export function describeAdditions(project: Project, profile: ProjectProfile): string[] {
   const parts: string[] = [];
   for (const [id, enabled] of Object.entries(profile.codex_plugins ?? {})) {
-    parts.push(`Codex plugin ${id}: ${enabled ? "on" : "off"}`);
+    parts.push(`${uiText("Codex plugin")} ${id}: ${uiText(enabled ? "on" : "off")}`);
   }
   for (const kind of PROFILE_RESOURCE_KINDS) {
     const existing = projectEntries(project, kind);
@@ -30,7 +31,7 @@ export function describeAdditions(project: Project, profile: ProjectProfile): st
     const added = (profile[kind] ?? []).filter((item) => !existing.some((e) => same(e, item)));
     if (added.length === 0) continue;
     const [one, many] = KIND_LABELS[kind];
-    parts.push(`${added.length} ${added.length === 1 ? one : many}: ${added.join(", ")}`);
+    parts.push(`${added.length} ${uiText(added.length === 1 ? one : many)}: ${added.join(", ")}`);
   }
   return parts;
 }
@@ -56,7 +57,7 @@ export function PendingProfilesNotice({ project, selectedKey, reloadProject }: P
           const raw: string = await invoke("read_project_profile", { name });
           return [name, JSON.parse(raw) as ProjectProfile] as const;
         } catch (err) {
-          setError(`Could not read the profile "${name}": ${err}`);
+          setError(uiText("Could not read the profile \"{0}\": {1}", name, err));
           return null;
         }
       }),
@@ -79,7 +80,7 @@ export function PendingProfilesNotice({ project, selectedKey, reloadProject }: P
       await reloadProject(selectedKey);
     } catch (err) {
       const verb = command === "attach_profile_to_project" ? "attach" : "ignore";
-      setError(`Could not ${verb} the profile "${name}": ${err}`);
+      setError(uiText("Could not {0} the profile \"{1}\": {2}", verb, name, err));
     } finally {
       setBusy(false);
     }
@@ -95,23 +96,23 @@ export function PendingProfilesNotice({ project, selectedKey, reloadProject }: P
           <NoticeRow
             key={name}
             severity="warning"
-            title={`This project's shared settings include the profile "${name}".`}
+            title={uiText("This project's shared settings include the profile \"{0}\".", name)}
             actions={
               <>
                 <button onClick={() => void act("attach_profile_to_project", name)} disabled={busy} className={NOTICE_PRIMARY_BUTTON}>
-                  Attach
+                  {uiText("Attach")}
                 </button>
                 <button onClick={() => void act("ignore_project_profile", name)} disabled={busy} className={NOTICE_SECONDARY_BUTTON}>
-                  Ignore
+                  {uiText("Ignore")}
                 </button>
               </>
             }
           >
-            It is not turned on for this computer yet.
+            {uiText("It is not turned on for this computer yet.")}
             {profile &&
               (additions.length > 0
-                ? ` Attaching it adds ${additions.join(" · ")}.`
-                : " Attaching it adds nothing this project does not already have.")}
+                ? uiText(" Attaching it adds {0}.", additions.join(" · "))
+                : uiText(" Attaching it adds nothing this project does not already have."))}
           </NoticeRow>
         );
       })}

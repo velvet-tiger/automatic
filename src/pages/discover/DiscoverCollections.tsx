@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AuthorSection, type AuthorDescriptor } from "../../components/AuthorPanel";
@@ -79,10 +80,10 @@ function SourceBadge({ repo }: { repo: string }) {
   return (
     <span
       className="inline-flex max-w-full items-center gap-1 px-2 py-0.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[10px] font-medium text-text-muted"
-      title={`Installed by the source ${repo}`}
+      title={uiText("Installed by the source {0}", repo)}
     >
       <GithubMark size={10} className="flex-shrink-0" />
-      <span className="truncate">From {repo}</span>
+      <span className="truncate">{uiText("From")} {repo}</span>
     </span>
   );
 }
@@ -185,7 +186,7 @@ function SkillRow({
         {installed ? (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-icon-skill/10 border border-icon-skill/20 text-[10px] font-medium text-icon-skill">
             <CheckCircle2 size={10} />
-            Installed
+            {uiText("Installed")}
           </span>
         ) : (
           <button
@@ -198,7 +199,7 @@ function SkillRow({
             ) : (
               <Download size={10} />
             )}
-            Import
+            {uiText("Import")}
           </button>
         )}
       </div>
@@ -327,11 +328,11 @@ function CollectionDetail({
     setImportingAll(false);
     if (warnedSkills.length > 0) {
       setImportAllNotice(
-        `${warnedSkills.length} imported skill${warnedSkills.length !== 1 ? "s" : ""} had security warnings: ${warnedSkills.join(", ")}.`,
+        uiText("{0} imported skill{1} had security warnings: {2}.", warnedSkills.length, warnedSkills.length !== 1 ? uiText("s") : "", warnedSkills.join(", ")),
       );
     }
     if (failed > 0) {
-      setImportAllError(`${failed} skill${failed !== 1 ? "s" : ""} could not be imported.`);
+      setImportAllError(uiText("{0} skill{1} could not be imported.", failed, failed !== 1 ? uiText("s") : ""));
     } else {
       setImportAllDone(true);
     }
@@ -352,7 +353,7 @@ function CollectionDetail({
             className="flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors"
           >
             <ArrowLeft size={13} />
-            Collections
+            {uiText("Collections")}
           </button>
           <span className="text-surface">/</span>
           <div className="flex items-center gap-2.5">
@@ -375,7 +376,7 @@ function CollectionDetail({
           {allSkillsInstalled || importAllDone ? (
             <div className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-icon-skill">
               <CheckCircle2 size={12} />
-              All installed
+              {uiText("All installed")}
             </div>
           ) : (
             <button
@@ -384,9 +385,9 @@ function CollectionDetail({
               className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm border border-transparent"
             >
               {importingAll ? (
-                <><Loader2 size={12} className="animate-spin" /> Importing…</>
+                <><Loader2 size={12} className="animate-spin" /> {uiText("Importing…")}</>
               ) : (
-                <><Download size={12} /> Import All</>
+                <><Download size={12} /> {uiText("Import All")}</>
               )}
             </button>
           )}
@@ -413,7 +414,7 @@ function CollectionDetail({
                   <div className="flex items-center gap-2 mb-3">
                     <Code size={13} className="text-icon-skill" />
                     <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                      Skills
+                      {uiText("Skills")}
                     </span>
                     <span className="text-[10px] bg-icon-skill/15 text-icon-skill px-1.5 py-0.5 rounded">
                       {collection.skills.length}
@@ -450,7 +451,7 @@ function CollectionDetail({
                   <div className="flex items-center gap-2 mb-3">
                     <Server size={13} className="text-icon-mcp" />
                     <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                      MCP Servers
+                      {uiText("MCP Servers")}
                     </span>
                     <span className="text-[10px] bg-icon-mcp/15 text-icon-mcp px-1.5 py-0.5 rounded">
                       {collection.mcp_servers.length}
@@ -479,11 +480,11 @@ function CollectionDetail({
                             {isInstalled ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success/10 border border-success/20 text-[10px] font-medium text-success">
                                 <CheckCircle2 size={10} />
-                                Added
+                                {uiText("Added")}
                               </span>
                             ) : (
                               <span className="text-[10px] text-text-muted italic">
-                                see Discover MCP Servers
+                                {uiText("see Discover MCP Servers")}
                               </span>
                             )}
                           </div>
@@ -500,7 +501,7 @@ function CollectionDetail({
                   <div className="flex items-center gap-2 mb-3">
                     <LayoutTemplate size={13} className={ACCENT_TEXT} />
                     <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                      Templates
+                      {uiText("Templates")}
                     </span>
                     <span className={`text-[10px] ${ACCENT_BG} ${ACCENT_TEXT} px-1.5 py-0.5 rounded`}>
                       {collection.templates.length}
@@ -546,7 +547,7 @@ function CollectionDetail({
                     <div className="flex items-center justify-between text-[12px]">
                       <span className="flex items-center gap-1.5 text-text-muted">
                         <Code size={11} className="text-icon-skill" />
-                        Skills
+                        {uiText("Skills")}
                       </span>
                       <span className="font-medium text-text-base">{collection.skills.length}</span>
                     </div>
@@ -555,7 +556,7 @@ function CollectionDetail({
                     <div className="flex items-center justify-between text-[12px]">
                       <span className="flex items-center gap-1.5 text-text-muted">
                         <Server size={11} className="text-icon-mcp" />
-                        MCP Servers
+                        {uiText("MCP Servers")}
                       </span>
                       <span className="font-medium text-text-base">{collection.mcp_servers.length}</span>
                     </div>
@@ -564,13 +565,13 @@ function CollectionDetail({
                     <div className="flex items-center justify-between text-[12px]">
                       <span className="flex items-center gap-1.5 text-text-muted">
                         <LayoutTemplate size={11} className={ACCENT_TEXT} />
-                        Templates
+                        {uiText("Templates")}
                       </span>
                       <span className="font-medium text-text-base">{collection.templates.length}</span>
                     </div>
                   )}
                   <div className="pt-1 border-t border-border-strong/40 flex items-center justify-between text-[12px]">
-                    <span className="text-text-muted">Total</span>
+                    <span className="text-text-muted">{uiText("Total")}</span>
                     <span className="font-semibold text-text-base">{totalItems}</span>
                   </div>
                 </div>
@@ -580,7 +581,7 @@ function CollectionDetail({
               {collection.tags.length > 0 && (
                 <div>
                   <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-2.5">
-                    Tags
+                    {uiText("Tags")}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {collection.tags.map((tag) => (
@@ -599,7 +600,7 @@ function CollectionDetail({
               {collection.author.type === "github" && "repo" in collection.author && (
                 <div>
                   <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-2">
-                    Repository
+                    {uiText("Repository")}
                   </div>
                   <a
                     href={`https://github.com/${(collection.author as any).repo}`}
@@ -617,24 +618,24 @@ function CollectionDetail({
               {/* What Import All does */}
               <div className="p-3.5 rounded-lg bg-bg-input border border-border-strong/40">
                 <div className="text-[10px] font-semibold text-text-muted tracking-wider uppercase mb-2">
-                  Import All installs
+                  {uiText("Import All installs")}
                 </div>
                 <ul className="space-y-1.5 text-[11px] text-text-muted">
                   {collection.skills.length > 0 && (
                     <li className="flex items-start gap-1.5">
                       <Code size={10} className={`${ACCENT_TEXT} flex-shrink-0 mt-0.5`} />
-                      {collection.skills.length} skill{collection.skills.length !== 1 ? "s" : ""} to your Skills library
+                      {collection.skills.length} {uiText("skill")}{collection.skills.length !== 1 ? uiText("s") : ""} {uiText("to your Skills library")}
                     </li>
                   )}
                   {collection.mcp_servers.length > 0 && (
                     <li className="flex items-start gap-1.5">
                       <Server size={10} className={`${ACCENT_TEXT} flex-shrink-0 mt-0.5`} />
-                      {collection.mcp_servers.length} MCP server config{collection.mcp_servers.length !== 1 ? "s" : ""}
+                      {collection.mcp_servers.length} {uiText("MCP server config")}{collection.mcp_servers.length !== 1 ? uiText("s") : ""}
                     </li>
                   )}
                   <li className="flex items-start gap-1.5">
                     <Package size={10} className={`${ACCENT_TEXT} flex-shrink-0 mt-0.5`} />
-                    You can also import items one at a time
+                    {uiText("You can also import items one at a time")}
                   </li>
                 </ul>
               </div>
@@ -674,7 +675,7 @@ function CollectionCard({
               {collection.name}
             </div>
             <span className={`text-[10px] font-medium ${ACCENT_TEXT}`}>
-              {total} item{total !== 1 ? "s" : ""}
+              {total} {uiText("item")}{total !== 1 ? uiText("s") : ""}
             </span>
             {collection.installed_by && (
               <div className="mt-1">
@@ -687,7 +688,7 @@ function CollectionCard({
           {allInstalled && (
             <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full ${ACCENT_BG} border ${ACCENT_BORDER} text-[10px] font-medium ${ACCENT_TEXT}`}>
               <CheckCircle2 size={10} />
-              Installed
+              {uiText("Installed")}
             </span>
           )}
           <ArrowRight size={13} className="text-surface group-hover:text-text-muted transition-colors" />
@@ -706,7 +707,7 @@ function CollectionCard({
         {collection.skills.length > 0 && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[10px] text-text-muted">
             <Code size={10} />
-            {collection.skills.length} skill{collection.skills.length !== 1 ? "s" : ""}
+            {collection.skills.length} {uiText("skill")}{collection.skills.length !== 1 ? uiText("s") : ""}
           </span>
         )}
         {collection.mcp_servers.length > 0 && (
@@ -718,7 +719,7 @@ function CollectionCard({
         {collection.templates.length > 0 && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[10px] text-text-muted">
             <LayoutTemplate size={10} />
-            {collection.templates.length} template{collection.templates.length !== 1 ? "s" : ""}
+            {collection.templates.length} {uiText("template")}{collection.templates.length !== 1 ? uiText("s") : ""}
           </span>
         )}
       </div>
@@ -739,7 +740,7 @@ function CollectionCard({
       <div className="flex items-center justify-between gap-2 mt-2.5 pt-2.5 border-t border-border-strong/40">
         {installedCount > 0 && (
           <span className="text-[10px] text-icon-skill">
-            {installedCount} of {collection.skills.length} skill{collection.skills.length !== 1 ? "s" : ""} installed
+            {installedCount} {uiText("of")} {collection.skills.length} {uiText("skill")}{collection.skills.length !== 1 ? uiText("s") : ""} {uiText("installed")}
           </span>
         )}
       </div>
@@ -883,11 +884,10 @@ export default function DiscoverCollections({
               <Layers size={20} className={ACCENT_TEXT} strokeWidth={1.5} />
             </div>
             <h2 className="text-[18px] font-semibold text-text-base mb-1.5">
-              Collections
+              {uiText("Collections")}
             </h2>
             <p className="text-[13px] text-text-muted leading-relaxed">
-              Curated bundles of skills, MCP servers, and templates grouped by theme.
-              Import an entire collection at once, or pick individual items.
+              {uiText("Curated bundles of skills, MCP servers, and templates grouped by theme. Import an entire collection at once, or pick individual items.")}
             </p>
           </div>
 
@@ -902,7 +902,7 @@ export default function DiscoverCollections({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search collections, skills, tags…"
+                placeholder={uiText("Search collections, skills, tags…")}
                 autoFocus
                 className={`w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:${ACCENT_BORDER} rounded-xl pl-11 pr-10 py-3 text-[14px] text-text-base placeholder-text-muted/60 outline-none transition-colors shadow-sm`}
               />
@@ -921,8 +921,8 @@ export default function DiscoverCollections({
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
               {query.trim()
-                ? `${filtered.length} result${filtered.length !== 1 ? "s" : ""}`
-                : `${collections.length} Collection${collections.length !== 1 ? "s" : ""}`}
+                ? uiText("{0} result{1}", filtered.length, filtered.length !== 1 ? uiText("s") : "")
+                : uiText("{0} Collection{1}", collections.length, collections.length !== 1 ? uiText("s") : "")}
             </h3>
           </div>
 
@@ -939,14 +939,14 @@ export default function DiscoverCollections({
                 <Search size={18} className="text-text-muted" />
               </div>
               <h3 className="text-[14px] font-medium text-text-base mb-1">
-                No collections found
+                {uiText("No collections found")}
               </h3>
-              <p className="text-[13px] text-text-muted">Try a different search term</p>
+              <p className="text-[13px] text-text-muted">{uiText("Try a different search term")}</p>
               <button
                 onClick={() => setQuery("")}
                 className={`mt-4 text-[12px] ${ACCENT_TEXT} hover:opacity-80 transition-opacity`}
               >
-                Clear search
+                {uiText("Clear search")}
               </button>
             </div>
           ) : (

@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import { useEffect, useState } from "react";
@@ -101,7 +102,7 @@ export function SettingsPanel({
       await invoke("set_project_auto_commit", { name: projectKey, autoCommit: value });
       await onCheckoutChanged();
     } catch (e: unknown) {
-      setAutoCommitError(`Automatic could not save this setting. ${String(e)}`);
+      setAutoCommitError(uiText("Automatic could not save this setting. {0}", String(e)));
     } finally {
       setAutoCommitBusy(false);
     }
@@ -127,7 +128,7 @@ export function SettingsPanel({
       // The flag changed. Only the follow-up refresh of the folder failed.
       if (reply.refresh_error) setArchiveError(reply.refresh_error);
     } catch (e: unknown) {
-      setArchiveError(`Automatic could not ${archived ? "unarchive" : "archive"} this project. ${String(e)}`);
+      setArchiveError(uiText("Automatic could not {0} this project. {1}", archived ? "unarchive" : "archive", String(e)));
     }
     // Reload either way, so the page shows what is stored.
     try {
@@ -143,7 +144,7 @@ export function SettingsPanel({
         {/* Section header */}
         <div className="flex items-center gap-2">
           <Layers size={13} className="text-text-muted" />
-          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Project Settings</span>
+          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Project Settings")}</span>
         </div>
 
         {/* Read only (this machine) */}
@@ -152,23 +153,21 @@ export function SettingsPanel({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-[13px] font-medium text-text-base">
                 <Lock size={12} className="text-text-muted" />
-                Read only
+                {uiText("Read only")}
               </div>
               <div className="text-[11px] text-text-muted mt-0.5 leading-relaxed">
-                Automatic reads this project&apos;s settings and still serves them to agents, but never
-                changes any file in the project folder. This applies on this computer only.
+                {uiText("Automatic reads this project's settings and still serves them to agents, but never changes any file in the project folder. This applies on this computer only.")}
                 {inheritedFrom && (
-                  <> This folder is inside &ldquo;{inheritedFrom}&rdquo;, which is read only, so this project is too.
-                  Change it on &ldquo;{inheritedFrom}&rdquo;.</>
+                  <> {uiText("This folder is inside “")}{inheritedFrom}{uiText("”, which is read only, so this project is too. Change it on “")}{inheritedFrom}&rdquo;.</>
                 )}
-                {!readOnly && !hasFolder && " Choose a folder for this project first."}
-                {!readOnly && hasFolder && hasUnsavedChanges && " Save your changes first."}
+                {!readOnly && !hasFolder && uiText(" Choose a folder for this project first.")}
+                {!readOnly && hasFolder && hasUnsavedChanges && uiText(" Save your changes first.")}
               </div>
             </div>
             <SettingSwitch
               checked={readOnly}
               disabled={readOnlyBusy || toggleDisabled}
-              label="Read only on this computer"
+              label={uiText("Read only on this computer")}
               onToggle={() => void toggleReadOnly()}
             />
           </div>
@@ -181,13 +180,13 @@ export function SettingsPanel({
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-[13px] font-medium text-text-base">
                   <Archive size={12} className="text-text-muted" />
-                  {archived ? "Archived" : "Archive"}
+                  {archived ? uiText("Archived") : uiText("Archive")}
                 </div>
                 <div className="text-[11px] text-text-muted mt-0.5 leading-relaxed">
                   {archived
-                    ? "Automatic does not sync this project, and project lists hide it. Files already in the folder stay as they are."
-                    : "Stop syncing this project and hide it from project lists. Nothing in the folder is deleted. This applies on this computer only."}
-                  {hasUnsavedChanges && " Save your changes first."}
+                    ? uiText("Automatic does not sync this project, and project lists hide it. Files already in the folder stay as they are.")
+                    : uiText("Stop syncing this project and hide it from project lists. Nothing in the folder is deleted. This applies on this computer only.")}
+                  {hasUnsavedChanges && uiText(" Save your changes first.")}
                 </div>
               </div>
               <button
@@ -196,7 +195,7 @@ export function SettingsPanel({
                 disabled={archiveBusy || hasUnsavedChanges}
                 className="flex flex-shrink-0 items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-md border border-border-strong/40 bg-bg-input text-text-muted hover:text-text-base hover:border-border-strong/60 transition-colors disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {archived ? "Unarchive project" : "Archive project"}
+                {archived ? uiText("Unarchive project") : uiText("Archive project")}
               </button>
             </div>
             {archiveError && <p className="px-4 pb-3 text-[11px] text-danger">{archiveError}</p>}
@@ -207,19 +206,17 @@ export function SettingsPanel({
         <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden">
           <div className="px-4 py-3 flex items-center justify-between gap-4">
             <div className="min-w-0">
-              <div className="text-[13px] font-medium text-text-base">Read only for new checkouts</div>
+              <div className="text-[13px] font-medium text-text-base">{uiText("Read only for new checkouts")}</div>
               <div className="text-[11px] text-text-muted mt-0.5 leading-relaxed">
-                Saved in{" "}
-                <code className="bg-bg-sidebar px-1 rounded text-[10px]">.automatic.json</code>. Anyone
-                who adds this project from a copy of the repository starts in read-only mode. It does not
-                make this computer read only.
-                {readOnly && " Turn off read only above to change it."}
+                {uiText("Saved in")}{" "}
+                <code className="bg-bg-sidebar px-1 rounded text-[10px]">.automatic.json</code>{uiText(". Anyone who adds this project from a copy of the repository starts in read-only mode. It does not make this computer read only.")}
+                {readOnly && uiText(" Turn off read only above to change it.")}
               </div>
             </div>
             <SettingSwitch
               checked={project.read_only === true}
               disabled={readOnly}
-              label="Read only for new checkouts"
+              label={uiText("Read only for new checkouts")}
               onToggle={() => {
                 setProject({ ...project, read_only: !project.read_only, updated_at: new Date().toISOString() });
                 setDirty(true);
@@ -232,11 +229,11 @@ export function SettingsPanel({
         <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden">
           <div className="px-4 py-3 border-b border-border-strong/30 flex items-center justify-between gap-4">
             <div className="min-w-0">
-              <div className="text-[13px] font-medium text-text-base">Sync Mode</div>
+              <div className="text-[13px] font-medium text-text-base">{uiText("Sync Mode")}</div>
               <div className="text-[11px] text-text-muted mt-0.5 leading-relaxed">
                 {project.mode === 'silent'
-                  ? <>Files are written to <code className="bg-bg-sidebar px-1 rounded text-[10px]">.automatic/silent/</code> only. The exception is Claude Code&apos;s personal <code className="bg-bg-sidebar px-1 rounded text-[10px]">.claude/settings.local.json</code>, which lists the other folders it may edit.</>
-                  : "Files are written directly into the project directory (CLAUDE.md, .agents/, .claude/, etc.)."}
+                  ? <>{uiText("Files are written to")} <code className="bg-bg-sidebar px-1 rounded text-[10px]">.automatic/silent/</code> {uiText("only. The exception is Claude Code's personal")} <code className="bg-bg-sidebar px-1 rounded text-[10px]">.claude/settings.local.json</code>{uiText(", which lists the other folders it may edit.")}</>
+                  : uiText("Files are written directly into the project directory (CLAUDE.md, .agents/, .claude/, etc.).")}
               </div>
             </div>
             <div className="flex gap-1.5 flex-shrink-0">
@@ -254,7 +251,7 @@ export function SettingsPanel({
                     : 'bg-bg-sidebar border-border-strong/30 text-text-muted hover:text-text-base'
                 }`}
               >
-                Normal
+                {uiText("Normal")}
               </button>
               <button
                 disabled={readOnly}
@@ -270,20 +267,18 @@ export function SettingsPanel({
                     : 'bg-bg-sidebar border-border-strong/30 text-text-muted hover:text-text-base'
                 }`}
               >
-                Silent
+                {uiText("Silent")}
               </button>
             </div>
           </div>
           {project.mode === 'silent' && (
             <div className="px-4 py-3 bg-bg-sidebar/50 space-y-2">
               <p className="text-[11px] text-text-muted leading-relaxed">
-                Silent mode is designed for existing codebases where Automatic&apos;s normal output files
-                (instruction files, skills, agent configs) cannot be added to the project root.
-                All synced content is mirrored under{" "}
+                {uiText("Silent mode is designed for existing codebases where Automatic's normal output files (instruction files, skills, agent configs) cannot be added to the project root. All synced content is mirrored under")}{" "}
                 <code className="bg-bg-input px-1 rounded text-[10px]">.automatic/silent/</code>.
               </p>
               <p className="text-[11px] text-text-muted">
-                Use the prompt below to tell an agent where to find Automatic&apos;s output:
+                {uiText("Use the prompt below to tell an agent where to find Automatic's output:")}
               </p>
               <button
                 onClick={() => {
@@ -306,7 +301,7 @@ export function SettingsPanel({
                 className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-md border border-border-strong/40 bg-bg-input text-text-muted hover:text-text-base hover:border-border-strong/60 transition-colors"
               >
                 <Copy size={11} />
-                Copy agent prompt
+                {uiText("Copy agent prompt")}
               </button>
             </div>
           )}
@@ -316,21 +311,17 @@ export function SettingsPanel({
         <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden">
           <div className="px-4 py-3 flex items-center justify-between gap-4">
             <div className="min-w-0">
-              <div className="text-[13px] font-medium text-text-base">Manage .gitignore</div>
+              <div className="text-[13px] font-medium text-text-base">{uiText("Manage .gitignore")}</div>
               <div className="text-[11px] text-text-muted mt-0.5 leading-relaxed">
-                Keep a managed block in the project&apos;s{" "}
-                <code className="bg-bg-sidebar px-1 rounded text-[10px]">.gitignore</code> listing every
-                file Automatic writes (instruction files and agent config directories), so generated
-                config is not committed. For Claude Code, a block in{" "}
-                <code className="bg-bg-sidebar px-1 rounded text-[10px]">.worktreeinclude</code> copies
-                that config into the worktrees Claude creates. Turning this off removes both blocks on
-                the next sync.
+                {uiText("Keep a managed block in the project's")}{" "}
+                <code className="bg-bg-sidebar px-1 rounded text-[10px]">.gitignore</code> {uiText("listing every file Automatic writes (instruction files and agent config directories), so generated config is not committed. For Claude Code, a block in")}{" "}
+                <code className="bg-bg-sidebar px-1 rounded text-[10px]">.worktreeinclude</code> {uiText("copies that config into the worktrees Claude creates. Turning this off removes both blocks on the next sync.")}
               </div>
             </div>
             <SettingSwitch
               checked={!!project.manage_gitignore}
               disabled={readOnly}
-              label="Manage .gitignore for this project"
+              label={uiText("Manage .gitignore for this project")}
               onToggle={() => {
                 setProject({ ...project, manage_gitignore: !project.manage_gitignore, updated_at: new Date().toISOString() });
                 setDirty(true);
@@ -387,21 +378,17 @@ export function SettingsPanel({
       {/* Help sidebar */}
       <div className="w-52 flex-shrink-0">
         <div className="rounded-md bg-bg-input border border-border-strong/30 px-3 py-2.5 text-[11px] text-text-muted space-y-1.5 sticky top-0">
-          <p className="font-medium text-text-base text-[12px]">Read only</p>
+          <p className="font-medium text-text-base text-[12px]">{uiText("Read only")}</p>
           <p className="leading-relaxed">
-            Use this for a repository someone else set up. Automatic loads its committed settings, and
-            agents can still use the Automatic MCP service, but no file in the folder is changed.
+            {uiText("Use this for a repository someone else set up. Automatic loads its committed settings, and agents can still use the Automatic MCP service, but no file in the folder is changed.")}
           </p>
-          <p className="font-medium text-text-base text-[12px] pt-1">Sync Mode</p>
+          <p className="font-medium text-text-base text-[12px] pt-1">{uiText("Sync Mode")}</p>
           <p className="leading-relaxed">
-            <strong className="text-text-base font-medium">Normal</strong> — the default. Automatic writes
-            CLAUDE.md, .agents/, .claude/ and other config files directly into your project directory.
+            <strong className="text-text-base font-medium">{uiText("Normal")}</strong> {uiText("— the default. Automatic writes CLAUDE.md, .agents/, .claude/ and other config files directly into your project directory.")}
           </p>
           <p className="leading-relaxed">
-            <strong className="text-text-base font-medium">Silent</strong> — for codebases where you
-            can&apos;t add Automatic&apos;s files to the project root. All output is redirected to{" "}
-            <code className="bg-bg-sidebar px-1 rounded text-[10px]">.automatic/silent/</code>.
-            Copy the agent prompt to tell your agent where to look.
+            <strong className="text-text-base font-medium">{uiText("Silent")}</strong> {uiText("— for codebases where you can't add Automatic's files to the project root. All output is redirected to")}{" "}
+            <code className="bg-bg-sidebar px-1 rounded text-[10px]">.automatic/silent/</code>{uiText(". Copy the agent prompt to tell your agent where to look.")}
           </p>
         </div>
       </div>

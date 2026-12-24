@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useState } from "react";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Circle, Loader2, Minus, X } from "lucide-react";
 import {
@@ -46,7 +47,7 @@ export default function StartSteps({
   const warnings = progress.steps.flatMap((s) => s.warnings.map((w) => ({ step: s.id, text: w })));
 
   return (
-    <section aria-label="Start-up steps" className="px-1">
+    <section aria-label={uiText("Start-up steps")} className="px-1">
       <div className="flex items-baseline justify-between gap-3 px-1 pb-2 border-b border-border-strong/60">
         <p role="status" className="text-[12px] text-text-muted">
           {headline.text}
@@ -68,7 +69,7 @@ export default function StartSteps({
             title={retryBlocked ?? undefined}
             className="text-brand hover:underline disabled:opacity-40 disabled:no-underline"
           >
-            {progress.outcome === "failed" ? "Try again" : "Start again"}
+            {progress.outcome === "failed" ? uiText("Try again") : uiText("Start again")}
           </button>
         )}
         <button
@@ -78,12 +79,12 @@ export default function StartSteps({
           className="flex items-center gap-0.5 hover:text-text-base"
         >
           {detailsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-          Details
+          {uiText("Details")}
         </button>
         {canCancel(progress) && (
           <button type="button" onClick={onCancel} className="flex items-center gap-0.5 hover:text-text-base">
             <X size={12} />
-            Cancel
+            {uiText("Cancel")}
           </button>
         )}
       </div>
@@ -92,15 +93,15 @@ export default function StartSteps({
           {progress.worktree ? (
             <>
               <p>
-                Worktree: <code className="font-mono text-text-base break-all">{progress.worktree.folder}</code>
+                {uiText("Worktree:")} <code className="font-mono text-text-base break-all">{progress.worktree.folder}</code>
               </p>
               <p>
-                Branch: <code className="font-mono text-text-base">{progress.worktree.branch}</code>
+                {uiText("Branch:")} <code className="font-mono text-text-base">{progress.worktree.branch}</code>
               </p>
             </>
           ) : (
             <p>
-              {folder === null ? "No worktree yet." : "Folder: "}
+              {folder === null ? uiText("No worktree yet.") : uiText("Folder: ")}
               {folder !== null && <code className="font-mono text-text-base break-all">{folder}</code>}
             </p>
           )}

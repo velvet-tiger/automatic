@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, ChevronRight, Loader2, RefreshCw } from "lucide-react";
@@ -92,23 +93,23 @@ export default function ChangesSection({ sessionId, turnActive }: { sessionId: s
           type="button"
           onClick={load}
           disabled={refreshing}
-          aria-label="Refresh changes"
-          title="Read the changes again"
+          aria-label={uiText("Refresh changes")}
+          title={uiText("Read the changes again")}
           className="ml-auto p-0.5 rounded hover:bg-surface-hover hover:text-text-base disabled:opacity-50"
         >
           <RefreshCw size={11} className={refreshing ? "animate-spin" : undefined} aria-hidden="true" />
         </button>
       </div>
-      {changes.status === "loading" && <p className="px-1.5 text-text-muted">Reading the changes</p>}
-      {changes.status === "failed" && <p className="px-1.5 text-danger">Could not read the changes: {changes.error}</p>}
+      {changes.status === "loading" && <p className="px-1.5 text-text-muted">{uiText("Reading the changes")}</p>}
+      {changes.status === "failed" && <p className="px-1.5 text-danger">{uiText("Could not read the changes:")} {changes.error}</p>}
       {loaded && !loaded.available && (
-        <p className="px-1.5 text-text-muted">This folder is not a git repository, or git is not installed.</p>
+        <p className="px-1.5 text-text-muted">{uiText("This folder is not a git repository, or git is not installed.")}</p>
       )}
       {loaded?.available && (
         <>
           <p className="px-1.5 mb-1.5 text-[11px] text-text-muted">{baseLine(loaded)}</p>
           {loaded.files.length === 0 ? (
-            <p className="px-1.5 text-text-muted">No files changed.</p>
+            <p className="px-1.5 text-text-muted">{uiText("No files changed.")}</p>
           ) : (
             groupFiles(loaded).map((group) => (
               <section key={group.heading} aria-label={group.heading} className="mt-2 first:mt-0">
@@ -130,7 +131,7 @@ export default function ChangesSection({ sessionId, turnActive }: { sessionId: s
           )}
           {loaded.truncated && (
             <p className="px-1.5 mt-1.5 text-[11px] text-text-muted">
-              Showing the first {loaded.files.length} files. The session changed more.
+              {uiText("Showing the first")} {loaded.files.length} {uiText("files. The session changed more.")}
             </p>
           )}
         </>
@@ -166,12 +167,12 @@ function FileRow({ file, open, onToggle }: { file: ChangedFile; open: boolean; o
           title={BEFORE_SESSION_TITLE}
           className="shrink-0 px-1 rounded border border-border-strong/40 text-[10px] leading-[14px] text-text-muted"
         >
-          before session
+          {uiText("before session")}
         </span>
       )}
       <span className="shrink-0 font-mono text-[11px] tabular-nums">
         {file.insertions === null ? (
-          <span className="text-text-muted">bin</span>
+          <span className="text-text-muted">{uiText("bin")}</span>
         ) : (
           <>
             <span className="text-success">+{file.insertions}</span>{" "}
@@ -208,11 +209,11 @@ function FileDiffView({ sessionId, file }: { sessionId: string; file: ChangedFil
     return (
       <p className="flex items-center gap-1.5 px-1.5 py-1 text-[11px] text-text-muted">
         <Loader2 size={11} className="animate-spin" aria-hidden="true" />
-        Reading the diff
+        {uiText("Reading the diff")}
       </p>
     );
   }
-  if (diff.status === "failed") return <p className="px-1.5 py-1 text-[11px] text-danger">Could not read the diff: {diff.error}</p>;
+  if (diff.status === "failed") return <p className="px-1.5 py-1 text-[11px] text-danger">{uiText("Could not read the diff:")} {diff.error}</p>;
 
   return <DiffBodyView path={path} body={diff.value.body} />;
 }

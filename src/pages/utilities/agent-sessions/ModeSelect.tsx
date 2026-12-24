@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { Shield } from "lucide-react";
@@ -57,10 +58,10 @@ export default function ModeSelect({
       let ok = false;
       try {
         ok = await ask(agent === "cursor" ? CURSOR_ALLOW_ALL_WARNING : ALLOW_ALL_WARNING, {
-          title: "Allow all?",
+          title: uiText("Allow all?"),
           kind: "warning",
           okLabel: "Allow all",
-          cancelLabel: "Cancel",
+          cancelLabel: uiText("Cancel"),
         });
       } catch (e: unknown) {
         // Without an answer the mode stays as it is.
@@ -74,7 +75,7 @@ export default function ModeSelect({
 
   return (
     <FooterSelect
-      label="Permission mode"
+      label={uiText("Permission mode")}
       align="end"
       icon={<Shield size={13} className="shrink-0" />}
       value={value}

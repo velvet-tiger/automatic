@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useEffect, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -119,7 +120,7 @@ function buildResourceGroups(manifest: AutomaticManifest): ResourceGroup[] {
   if (skillEntries.length > 0) {
     groups.push({
       key: "skills",
-      label: "Skills",
+      label: uiText("Skills"),
       icon: ClipboardList,
       items: skillEntries.map((s) => ({ name: s.name, description: s.description })),
     });
@@ -131,11 +132,11 @@ function buildResourceGroups(manifest: AutomaticManifest): ResourceGroup[] {
     icon: React.ComponentType<{ size?: number; className?: string }>;
     items: ManifestResource[];
   }> = [
-    { key: "mcp_servers", label: "MCP Servers", icon: Server, items: manifest.mcp_servers ?? [] },
-    { key: "rules", label: "Rules", icon: ScrollText, items: manifest.rules ?? [] },
-    { key: "templates", label: "Templates", icon: LayoutTemplate, items: manifest.templates ?? [] },
-    { key: "commands", label: "Commands", icon: Terminal, items: manifest.commands ?? [] },
-    { key: "agents", label: "Agents", icon: Bot, items: manifest.agents ?? [] },
+    { key: "mcp_servers", label: uiText("MCP Servers"), icon: Server, items: manifest.mcp_servers ?? [] },
+    { key: "rules", label: uiText("Rules"), icon: ScrollText, items: manifest.rules ?? [] },
+    { key: "templates", label: uiText("Templates"), icon: LayoutTemplate, items: manifest.templates ?? [] },
+    { key: "commands", label: uiText("Commands"), icon: Terminal, items: manifest.commands ?? [] },
+    { key: "agents", label: uiText("Agents"), icon: Bot, items: manifest.agents ?? [] },
   ];
 
   for (const rt of resourceTypes) {
@@ -157,7 +158,7 @@ function buildResourceGroups(manifest: AutomaticManifest): ResourceGroup[] {
   if (collections.length > 0) {
     groups.push({
       key: "collections",
-      label: "Collections",
+      label: uiText("Collections"),
       icon: Layers,
       items: collections.map((c) => ({ name: c.slug, description: c.name })),
     });
@@ -288,7 +289,7 @@ export default function RemoteInstallDialog({
         setConflicts(merged);
         setSelected(withoutConflicts(selected, indexConflicts(r.conflicts)));
         setError(
-          "Nothing was installed. Some resources now match entries already in your library. Review them and install again.",
+          uiText("Nothing was installed. Some resources now match entries already in your library. Review them and install again."),
         );
         setStatus("preview");
         return;
@@ -327,7 +328,7 @@ export default function RemoteInstallDialog({
         <div className="flex items-center justify-between px-5 py-4 border-b border-border-strong/40 shrink-0">
           <div className="flex items-center gap-2.5">
             <Package size={16} className="text-brand" />
-            <h2 className="text-[15px] font-semibold text-text-base">Install Package</h2>
+            <h2 className="text-[15px] font-semibold text-text-base">{uiText("Install Package")}</h2>
           </div>
           <button
             onClick={handleClose}
@@ -354,7 +355,7 @@ export default function RemoteInstallDialog({
           {status === "loading" && (
             <div className="flex items-center justify-center py-8 gap-2 text-text-muted">
               <Loader2 size={16} className="animate-spin" />
-              <span className="text-[13px]">Fetching package manifest...</span>
+              <span className="text-[13px]">{uiText("Fetching package manifest...")}</span>
             </div>
           )}
 
@@ -365,7 +366,7 @@ export default function RemoteInstallDialog({
                 <h3 className="text-[14px] font-semibold text-text-base">{manifest.name}</h3>
                 <p className="text-[12px] text-text-muted mt-0.5">
                   v{manifest.version}
-                  {manifest.author?.name && <> by {manifest.author.name}</>}
+                  {manifest.author?.name && <> {uiText("by")} {manifest.author.name}</>}
                 </p>
                 {manifest.description && (
                   <p className="text-[13px] text-text-muted mt-2 leading-relaxed">
@@ -376,19 +377,18 @@ export default function RemoteInstallDialog({
 
               {groups.length === 0 ? (
                 <div className="p-3 rounded-lg bg-bg-sidebar text-[13px] text-text-muted">
-                  This package contains no installable resources.
+                  {uiText("This package contains no installable resources.")}
                 </div>
               ) : (
                 <div className="space-y-3">
                   <p className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                    Resources to Install
+                    {uiText("Resources to Install")}
                   </p>
                   {conflicts.size > 0 && (
                     <div className="p-3 rounded-lg bg-yellow-500/10 border border-yellow-500/20 flex gap-2">
                       <AlertTriangle size={14} className="text-yellow-400 shrink-0 mt-0.5" />
                       <p className="text-[12px] text-yellow-300 leading-relaxed">
-                        Some resources have the same name as entries already in your library.
-                        They are not selected. Select one to replace the existing entry.
+                        {uiText("Some resources have the same name as entries already in your library. They are not selected. Select one to replace the existing entry.")}
                       </p>
                     </div>
                   )}
@@ -407,7 +407,7 @@ export default function RemoteInstallDialog({
                         className="rounded-lg border border-border-strong/40 overflow-hidden"
                       >
                         <button
-                          aria-label={`Select all ${group.label}`}
+                          aria-label={uiText("Select all {0}", group.label)}
                           onClick={() => toggleGroup(group.key, group.items)}
                           className="w-full flex items-center gap-2.5 px-3 py-2 bg-bg-sidebar hover:bg-bg-sidebar/80 transition-colors"
                         >
@@ -442,7 +442,7 @@ export default function RemoteInstallDialog({
                                   type="checkbox"
                                   checked={groupSet.has(item.name)}
                                   disabled={blocked}
-                                  aria-label={`Install ${item.name}`}
+                                  aria-label={uiText("Install {0}", item.name)}
                                   onChange={() => toggleItem(group.key, item.name)}
                                   className="accent-brand mt-0.5"
                                 />
@@ -481,7 +481,7 @@ export default function RemoteInstallDialog({
           {status === "installing" && (
             <div className="flex items-center justify-center py-8 gap-2 text-text-muted">
               <Loader2 size={16} className="animate-spin" />
-              <span className="text-[13px]">Installing resources...</span>
+              <span className="text-[13px]">{uiText("Installing resources...")}</span>
             </div>
           )}
 
@@ -492,8 +492,8 @@ export default function RemoteInstallDialog({
                 <div className="flex items-center gap-2 mb-2">
                   <CheckCircle2 size={14} className="text-success" />
                   <span className="text-[12px] font-medium text-success">
-                    Successfully installed {totalInstalled} resource
-                    {totalInstalled !== 1 ? "s" : ""}
+                    {uiText("Successfully installed")} {totalInstalled} {uiText("resource")}
+                    {totalInstalled !== 1 ? uiText("s") : ""}
                   </span>
                 </div>
                 {Object.entries(result.installed).map(([type, names]) =>
@@ -517,7 +517,7 @@ export default function RemoteInstallDialog({
                 <div className="p-3 rounded-lg bg-yellow-500/10 border border-yellow-500/20">
                   <div className="flex items-center gap-2 mb-1">
                     <AlertTriangle size={14} className="text-yellow-400" />
-                    <span className="text-[12px] font-medium text-yellow-400">Warnings</span>
+                    <span className="text-[12px] font-medium text-yellow-400">{uiText("Warnings")}</span>
                   </div>
                   {result.warnings.map((w, i) => (
                     <p key={i} className="text-[11px] text-yellow-300 ml-5">
@@ -546,14 +546,14 @@ export default function RemoteInstallDialog({
               className="flex items-center gap-2 px-4 py-2 bg-brand hover:bg-brand-hover text-white rounded-lg text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Download size={14} />
-              Install {totalSelected > 0 ? `(${totalSelected})` : ""}
+              {uiText("Install")} {totalSelected > 0 ? `(${totalSelected})` : ""}
             </button>
           )}
           <button
             onClick={handleClose}
             className="px-4 py-2 text-[13px] font-medium text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded-lg transition-colors"
           >
-            {status === "success" ? "Done" : "Cancel"}
+            {status === "success" ? uiText("Done") : uiText("Cancel")}
           </button>
         </div>
       </div>

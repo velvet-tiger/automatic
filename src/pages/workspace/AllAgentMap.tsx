@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { buildMapModel, orchestratorsInScope, projectGroupOf, type MapProject } from "../../lib/agentMap";
 import { mostUrgentState, sessionState, sessionsForProjects } from "../../lib/agentSessions";
@@ -87,7 +88,7 @@ export default function AllAgentMap({ scope, onShowScopeSessions, onOpenScopeSet
     <div className="flex h-full flex-col bg-bg-base">
       <div className="h-11 px-4 border-b border-border-strong/40 flex items-center flex-shrink-0">
         <AreaSwitcher
-          label={groupScope ? "Group area" : "Workspace area"}
+          label={groupScope ? uiText("Group area") : uiText("Workspace area")}
           area="map"
           areas={areas}
           sessionState={state}

@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useEffect } from "react";
 import { File, Folder, X } from "lucide-react";
 import {
@@ -89,7 +90,7 @@ export function RemoveAgentModal({
     if (!hasDirectory) {
       return (
         <p className="text-[13px] leading-relaxed text-text-base">
-          This project has no folder yet, so no files will change.
+          {uiText("This project has no folder yet, so no files will change.")}
         </p>
       );
     }
@@ -101,28 +102,27 @@ export function RemoveAgentModal({
       );
     }
     if (preview === null) {
-      return <p className="text-[12px] text-text-muted">Checking {agentLabel}'s files…</p>;
+      return <p className="text-[12px] text-text-muted">{uiText("Checking")} {agentLabel}{uiText("'s files…")}</p>;
     }
     return (
       <div className="space-y-4">
         {hasChanges ? (
           <p className="text-[13px] leading-relaxed text-text-base">
-            <span className="font-medium">Remove</span> deletes these files, including any you added inside
-            these folders. This cannot be undone.
+            <span className="font-medium">{uiText("Remove")}</span> {uiText("deletes these files, including any you added inside these folders. This cannot be undone.")}
           </p>
         ) : (
           <p className="text-[13px] leading-relaxed text-text-base">
-            Automatic found no {agentLabel} files to delete in this project.
+            {uiText("Automatic found no")} {agentLabel} {uiText("files to delete in this project.")}
           </p>
         )}
-        <EntryList title="Deleted" entries={groups.deleted} note={deletedNote} />
+        <EntryList title={uiText("Deleted")} entries={groups.deleted} note={deletedNote} />
         <EntryList
-          title="Automatic's settings taken out, rest of the file kept"
+          title={uiText("Automatic's settings taken out, rest of the file kept")}
           entries={groups.stripped}
           note={() => null}
         />
         <EntryList
-          title="Left in place for other agents"
+          title={uiText("Left in place for other agents")}
           entries={groups.kept}
           note={(entry) => `Used by ${entry.shared_with.join(", ")}`}
         />
@@ -141,16 +141,16 @@ export function RemoveAgentModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={`Remove ${agentLabel}`}
+        aria-label={uiText("Remove {0}", agentLabel)}
         className="flex flex-col overflow-hidden rounded-xl border border-border-strong/40 bg-bg-sidebar shadow-2xl"
         style={{ width: "min(620px, 92vw)", maxHeight: "85vh" }}
       >
         <div className="flex flex-shrink-0 items-center justify-between border-b border-border-strong px-5 py-3">
-          <span className="text-[13px] font-medium text-text-base">Remove {agentLabel} from this project</span>
+          <span className="text-[13px] font-medium text-text-base">{uiText("Remove")} {agentLabel} {uiText("from this project")}</span>
           <button
             onClick={onClose}
             disabled={busy}
-            aria-label="Close"
+            aria-label={uiText("Close")}
             className="text-text-muted transition-colors hover:text-text-base disabled:opacity-40"
           >
             <X size={16} />
@@ -161,8 +161,7 @@ export function RemoveAgentModal({
           {renderBody()}
           {hasDirectory && (
             <p className="text-[12px] text-text-muted">
-              <span className="font-medium text-text-base">Keep</span> stops syncing {agentLabel} and leaves all
-              its files as they are.
+              <span className="font-medium text-text-base">{uiText("Keep")}</span> {uiText("stops syncing")} {agentLabel} {uiText("and leaves all its files as they are.")}
             </p>
           )}
         </div>
@@ -173,7 +172,7 @@ export function RemoveAgentModal({
             disabled={busy}
             className="px-3 py-1.5 text-[12px] text-text-muted transition-colors hover:text-text-base disabled:opacity-40"
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
           {hasDirectory && (
             <button
@@ -181,7 +180,7 @@ export function RemoveAgentModal({
               disabled={busy}
               className="rounded border border-border-strong/50 bg-bg-sidebar px-3 py-1.5 text-[12px] font-medium text-text-base transition-colors hover:border-border-strong disabled:opacity-50"
             >
-              Keep
+              {uiText("Keep")}
             </button>
           )}
           <button
@@ -189,7 +188,7 @@ export function RemoveAgentModal({
             disabled={removeDisabled}
             className="rounded border border-danger/30 bg-danger/15 px-3 py-1.5 text-[12px] font-medium text-danger transition-colors hover:border-danger/50 hover:bg-danger/25 disabled:opacity-50"
           >
-            {busy ? "Working…" : "Remove"}
+            {busy ? uiText("Working…") : uiText("Remove")}
           </button>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle } from "lucide-react";
 import {
@@ -87,7 +88,7 @@ export default function ContextRail() {
     return (
       <div className="flex items-center gap-2 px-5 h-[34px] shrink-0 border-y border-border-strong/30 bg-bg-sidebar/50 text-[12px] text-danger">
         <AlertCircle size={12} aria-hidden="true" />
-        <span className="truncate">Could not read the project: {rail.project.projectError}</span>
+        <span className="truncate">{uiText("Could not read the project:")} {rail.project.projectError}</span>
       </div>
     );
   }
@@ -102,7 +103,7 @@ export default function ContextRail() {
   return (
     <div ref={refs.root} className="relative shrink-0">
       <nav
-        aria-label="Project context"
+        aria-label={uiText("Project context")}
         className="flex items-center gap-1 px-5 h-[34px] border-y border-border-strong/30 bg-bg-sidebar/50 overflow-hidden"
       >
         <div ref={refs.box} className="flex-1 min-w-0 flex items-center gap-1 overflow-hidden">
@@ -127,7 +128,7 @@ export default function ContextRail() {
             className="shrink-0 flex items-center gap-1 text-[11px] text-danger truncate max-w-[40%]"
           >
             <AlertCircle size={11} aria-hidden="true" />
-            Could not refresh the project
+            {uiText("Could not refresh the project")}
           </span>
         )}
         {rail.notice && (
@@ -137,7 +138,7 @@ export default function ContextRail() {
         )}
         <button
           type="button"
-          aria-label={overflowed.length > 0 ? `${overflowed.length} more chips` : "Rail chips"}
+          aria-label={overflowed.length > 0 ? uiText("{0} more chips", overflowed.length) : uiText("Rail chips")}
           aria-expanded={open?.id === "more"}
           onClick={(e) => toggleOpen("more", e.currentTarget)}
           className={`${MORE_CLASS} hover:bg-surface-hover hover:text-text-base ${

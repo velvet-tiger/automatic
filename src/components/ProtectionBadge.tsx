@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { Layers, Lock, Trash2 } from "lucide-react";
 
 /** Pill shown in a drawer header for a built-in item that ships with Automatic. */
@@ -67,10 +68,10 @@ export function InheritedBadge({ profile }: { profile: string }) {
   return (
     <span
       className="inline-flex items-center gap-1 text-[10px] text-text-muted bg-bg-sidebar border border-border-strong/40 rounded px-1.5 py-0.5 whitespace-nowrap flex-shrink-0"
-      title={`Provided by profile ${profile}. Edit the profile to change it.`}
+      title={uiText("Provided by profile {0}. Edit the profile to change it.", profile)}
     >
       <Layers size={10} className="shrink-0" />
-      <span>Profile: {profile}</span>
+      <span>{uiText("Profile:")} {profile}</span>
     </span>
   );
 }

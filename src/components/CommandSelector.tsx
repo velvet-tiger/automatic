@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 // Extracted from Templates.tsx so the Templates and Profiles pages share one picker.
 
 import { useState } from "react";
@@ -52,20 +53,20 @@ export function CommandSelector({
         <div className="flex items-center gap-2">
           <Terminal size={13} className="text-icon-agent" />
           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-            Commands
+            {uiText("Commands")}
           </span>
         </div>
         <button
           onClick={(e) => { e.stopPropagation(); setAdding(true); }}
           className="text-[11px] text-brand hover:text-text-base flex items-center gap-1 px-2 py-1 rounded border border-brand/50 hover:border-brand hover:bg-brand/15 transition-all"
         >
-          <Plus size={11} /> Add
+          <Plus size={11} /> {uiText("Add")}
         </button>
       </div>
 
       {/* Empty state */}
       {commandIds.length === 0 && !adding && (
-        <p className="text-[12px] text-text-muted italic pl-1">No commands configured.</p>
+        <p className="text-[12px] text-text-muted italic pl-1">{uiText("No commands configured.")}</p>
       )}
 
       {/* Current list */}
@@ -113,7 +114,7 @@ export function CommandSelector({
                 if (e.key === "Escape") handleCancel();
                 if (e.key === "Enter" && filtered.length === 1) handleAdd(filtered[0]!.id);
               }}
-              placeholder="Search commands..."
+              placeholder={uiText("Search commands...")}
               autoFocus
               className="flex-1 bg-transparent outline-none text-[13px] text-text-base placeholder-text-muted/50"
             />
@@ -142,16 +143,16 @@ export function CommandSelector({
               ))
             ) : (
               <p className="text-[12px] text-text-muted italic px-3 py-3">
-                {unadded.length === 0 ? "All commands already added." : "No commands match."}
+                {unadded.length === 0 ? uiText("All commands already added.") : uiText("No commands match.")}
               </p>
             )}
           </div>
           <div className="border-t border-border-strong/40 px-3 py-2 flex items-center justify-between">
             <span className="text-[11px] text-text-muted">
-              {filtered.length} of {unadded.length} command{unadded.length !== 1 ? "s" : ""}
+              {filtered.length} {uiText("of")} {unadded.length} {uiText("command")}{unadded.length !== 1 ? uiText("s") : ""}
             </span>
             <button onClick={handleCancel} className="text-[11px] text-text-muted hover:text-text-base transition-colors">
-              Cancel
+              {uiText("Cancel")}
             </button>
           </div>
         </div>

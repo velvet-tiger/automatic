@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 interface SettingSwitchProps {
   checked: boolean;
   disabled?: boolean;
@@ -18,7 +19,7 @@ export function SettingSwitch({ checked, disabled = false, label, onToggle }: Se
         checked ? "bg-brand/10 text-brand" : "bg-bg-sidebar text-text-muted"
       }`}
     >
-      <span className="text-[11px] font-medium">{checked ? "Enabled" : "Disabled"}</span>
+      <span className="text-[11px] font-medium">{checked ? uiText("Enabled") : uiText("Disabled")}</span>
       <span
         className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors flex-shrink-0 ${
           checked ? "bg-brand" : "bg-border-strong/60"

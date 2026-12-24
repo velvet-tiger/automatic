@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { BookOpen, Compass, ExternalLink } from "lucide-react";
 import { McpServerIcon } from "../../../components/McpServerIcon";
 import { handleExternalLinkClick } from "../../../lib/externalLinks";
@@ -32,7 +33,7 @@ export function McpCatalogueCard({ entry, onViewInDiscover }: McpCatalogueCardPr
             {entry.classification}
           </span>
         </div>
-        <p className="text-[12px] text-text-muted">By {entry.provider}</p>
+        <p className="text-[12px] text-text-muted">{uiText("By")} {entry.provider}</p>
         <p className="mt-2 text-[12px] text-text-muted leading-relaxed">{entry.description}</p>
         <div className="mt-2 flex items-center gap-4">
           {onViewInDiscover && (
@@ -40,7 +41,7 @@ export function McpCatalogueCard({ entry, onViewInDiscover }: McpCatalogueCardPr
               onClick={() => onViewInDiscover(entry.slug)}
               className="inline-flex items-center gap-1 text-[11px] text-brand hover:text-brand-hover"
             >
-              <Compass size={11} /> View in Discover
+              <Compass size={11} /> {uiText("View in Discover")}
             </button>
           )}
           {entry.docs_url && (
@@ -51,7 +52,7 @@ export function McpCatalogueCard({ entry, onViewInDiscover }: McpCatalogueCardPr
               onClick={handleExternalLinkClick(entry.docs_url)}
               className="inline-flex items-center gap-1 text-[11px] text-brand hover:text-brand-hover"
             >
-              <BookOpen size={11} /> Documentation <ExternalLink size={10} />
+              <BookOpen size={11} /> {uiText("Documentation")} <ExternalLink size={10} />
             </a>
           )}
         </div>

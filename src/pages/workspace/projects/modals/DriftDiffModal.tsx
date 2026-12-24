@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 // Extracted verbatim from Projects.tsx (behavior-preserving refactor).
 
 import { useState, useEffect } from "react";
@@ -112,7 +113,7 @@ export function DriftDiffModal({ file, agentLabel, projectKey, onClose, onResolv
             <div className="px-5 py-4 space-y-4 font-sans">
               <SideBySideDiff
                 leftLabel="Automatic"
-                rightLabel="On Disk"
+                rightLabel={uiText("On Disk")}
                 leftContent={file.expected ?? ""}
                 rightContent={file.actual ?? ""}
                 favoured="left"
@@ -121,8 +122,8 @@ export function DriftDiffModal({ file, agentLabel, projectKey, onClose, onResolv
                 <div className="grid grid-cols-2 gap-2">
                   <DiffColumnAction
                     tone="success"
-                    title={actionInProgress === "overwrite" ? "Syncing..." : "Overwrite with Automatic (re-sync)"}
-                    description="Sync the project so this file matches Automatic's content."
+                    title={actionInProgress === "overwrite" ? uiText("Syncing...") : uiText("Overwrite with Automatic (re-sync)")}
+                    description={uiText("Sync the project so this file matches Automatic's content.")}
                     onClick={handleSyncOverwrite}
                     disabled={actionInProgress !== null}
                   />
@@ -133,16 +134,16 @@ export function DriftDiffModal({ file, agentLabel, projectKey, onClose, onResolv
             /* Stale skill with on-disk content: show a header + content preview */
             <div className="flex flex-col h-full">
               <div className="flex flex-col items-center py-4 text-text-muted border-b border-border-strong flex-shrink-0">
-                <p className="text-[13px] font-medium text-text-base mb-1">Stale directory</p>
+                <p className="text-[13px] font-medium text-text-base mb-1">{uiText("Stale directory")}</p>
                 <p className="text-[12px]">
-                  This skill exists on disk but is not in the project config.
+                  {uiText("This skill exists on disk but is not in the project config.")}
                   {staleSkillName && (
-                    <> Choose how to resolve <span className="font-mono font-medium text-text-base">{staleSkillName}</span>.</>
+                    <> {uiText("Choose how to resolve")} <span className="font-mono font-medium text-text-base">{staleSkillName}</span>.</>
                   )}
                 </p>
               </div>
               <div className="flex items-center gap-2 px-5 py-1.5 border-b border-border-strong bg-bg-input flex-shrink-0">
-                <span className="text-[11px] text-text-muted">Content on disk (SKILL.md)</span>
+                <span className="text-[11px] text-text-muted">{uiText("Content on disk (SKILL.md)")}</span>
               </div>
               <table className="w-full border-collapse">
                 <tbody>
@@ -164,31 +165,31 @@ export function DriftDiffModal({ file, agentLabel, projectKey, onClose, onResolv
             <div className="flex flex-col items-center justify-center h-full py-16 text-text-muted">
               {file.reason === "missing" && (
                 <>
-                  <p className="text-[13px] font-medium text-text-base mb-2">File is missing on disk</p>
-                  <p className="text-[12px]">Automatic would create this file. Sync the project to resolve.</p>
+                  <p className="text-[13px] font-medium text-text-base mb-2">{uiText("File is missing on disk")}</p>
+                  <p className="text-[12px]">{uiText("Automatic would create this file. Sync the project to resolve.")}</p>
                 </>
               )}
               {file.reason === "stale" && (
                 <>
-                  <p className="text-[13px] font-medium text-text-base mb-2">Stale directory</p>
-                  <p className="text-[12px]">This skill directory exists on disk but is no longer in the project config.</p>
+                  <p className="text-[13px] font-medium text-text-base mb-2">{uiText("Stale directory")}</p>
+                  <p className="text-[12px]">{uiText("This skill directory exists on disk but is no longer in the project config.")}</p>
                   {staleSkillName && (
                     <p className="text-[12px] mt-3 text-text-base">
-                      Choose how to resolve <span className="font-mono font-medium">{staleSkillName}</span>:
+                      {uiText("Choose how to resolve")} <span className="font-mono font-medium">{staleSkillName}</span>:
                     </p>
                   )}
                 </>
               )}
               {file.reason === "refused" && (
                 <>
-                  <p className="text-[13px] font-medium text-text-base mb-2">Automatic cannot read this file</p>
-                  <p className="text-[12px]">It is no longer in the project, but Automatic will not delete a file it cannot read. Delete it yourself if you no longer need it.</p>
+                  <p className="text-[13px] font-medium text-text-base mb-2">{uiText("Automatic cannot read this file")}</p>
+                  <p className="text-[12px]">{uiText("It is no longer in the project, but Automatic will not delete a file it cannot read. Delete it yourself if you no longer need it.")}</p>
                 </>
               )}
               {file.reason === "unreadable" && (
                 <>
-                  <p className="text-[13px] font-medium text-text-base mb-2">File could not be read or edited</p>
-                  <p className="text-[12px]">Check file permissions and try again. For .gitignore, sync the project to see why.</p>
+                  <p className="text-[13px] font-medium text-text-base mb-2">{uiText("File could not be read or edited")}</p>
+                  <p className="text-[12px]">{uiText("Check file permissions and try again. For .gitignore, sync the project to see why.")}</p>
                 </>
               )}
             </div>
@@ -206,28 +207,28 @@ export function DriftDiffModal({ file, agentLabel, projectKey, onClose, onResolv
                   disabled={actionInProgress !== null}
                   className="px-3 py-1.5 text-[12px] font-medium rounded bg-success/15 text-success border border-success/30 hover:bg-success/25 hover:border-success/50 transition-colors disabled:opacity-50"
                 >
-                  {actionInProgress === "adopt" ? "Adding..." : "Add to project"}
+                  {actionInProgress === "adopt" ? uiText("Adding...") : uiText("Add to project")}
                 </button>
                 <button
                   onClick={handleSyncOverwrite}
                   disabled={actionInProgress !== null}
                   className="px-3 py-1.5 text-[12px] font-medium rounded bg-warning/15 text-warning border border-warning/30 hover:bg-warning/25 hover:border-warning/50 transition-colors disabled:opacity-50"
                 >
-                  {actionInProgress === "overwrite" ? "Syncing..." : "Overwrite (re-sync)"}
+                  {actionInProgress === "overwrite" ? uiText("Syncing...") : uiText("Overwrite (re-sync)")}
                 </button>
                 <button
                   onClick={handleRemoveSkill}
                   disabled={actionInProgress !== null}
                   className="px-3 py-1.5 text-[12px] font-medium rounded bg-danger/15 text-danger border border-danger/30 hover:bg-danger/25 hover:border-danger/50 transition-colors disabled:opacity-50"
                 >
-                  {actionInProgress === "remove" ? "Removing..." : "Remove from disk"}
+                  {actionInProgress === "remove" ? uiText("Removing...") : uiText("Remove from disk")}
                 </button>
               </div>
               <button
                 onClick={onClose}
                 className="px-3 py-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors"
               >
-                Close
+                {uiText("Close")}
               </button>
             </>
           ) : (
@@ -236,7 +237,7 @@ export function DriftDiffModal({ file, agentLabel, projectKey, onClose, onResolv
                 onClick={onClose}
                 className="px-3 py-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors"
               >
-                Close
+                {uiText("Close")}
               </button>
             </div>
           )}

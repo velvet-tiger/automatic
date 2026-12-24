@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { GitBranch, RefreshCw } from "lucide-react";
@@ -51,7 +52,7 @@ export default function SettingsWorkspace() {
     try {
       await setAgentSessionsEnabled(value);
     } catch (e: unknown) {
-      setError(`Could not save the setting: ${String(e)}`);
+      setError(uiText("Could not save the setting: {0}", String(e)));
     } finally {
       setSaving(false);
     }
@@ -59,9 +60,9 @@ export default function SettingsWorkspace() {
 
   return (
     <div>
-      <h2 className="text-lg font-medium mb-1 text-text-base">Workspace</h2>
+      <h2 className="text-lg font-medium mb-1 text-text-base">{uiText("Workspace")}</h2>
       <p className="text-[13px] text-text-muted mb-6">
-        Chat with coding agents in your projects, from inside Automatic.
+        {uiText("Chat with coding agents in your projects, from inside Automatic.")}
       </p>
 
       <label className="flex items-start gap-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input cursor-pointer">
@@ -74,21 +75,19 @@ export default function SettingsWorkspace() {
         />
         <span className="flex-1 min-w-0">
           <span className="flex flex-wrap items-center gap-2">
-            <span className="text-[13px] font-medium text-text-base">Enable agents</span>
+            <span className="text-[13px] font-medium text-text-base">{uiText("Enable agents")}</span>
             <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-brand/15 text-brand border border-brand/30">
-              Beta
+              {uiText("Beta")}
             </span>
             <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/30">
-              Experimental
+              {uiText("Experimental")}
             </span>
           </span>
           <span className="block text-[12px] text-text-muted mt-1 leading-relaxed">
-            Adds a Sessions area to each project in Workspace, where you can chat with Claude Code or Codex in the project's folder. Sessions run
-            through the CLI you installed and signed in to, so they use your own Claude or ChatGPT plan. This feature is
-            still changing and may not work as expected.
+            {uiText("Adds a Sessions area to each project in Workspace, where you can chat with Claude Code or Codex in the project's folder. Sessions run through the CLI you installed and signed in to, so they use your own Claude or ChatGPT plan. This feature is still changing and may not work as expected.")}
           </span>
           <span className="block text-[12px] text-text-muted mt-1 leading-relaxed">
-            Turning it off hides the Sessions areas. Your saved sessions are kept.
+            {uiText("Turning it off hides the Sessions areas. Your saved sessions are kept.")}
           </span>
         </span>
       </label>
@@ -122,7 +121,7 @@ function AgentMapToggle() {
     try {
       await setAgentMapEnabled(value);
     } catch (e: unknown) {
-      setError(`Could not save the setting: ${String(e)}`);
+      setError(uiText("Could not save the setting: {0}", String(e)));
     } finally {
       setSaving(false);
     }
@@ -140,14 +139,13 @@ function AgentMapToggle() {
         />
         <span className="flex-1 min-w-0">
           <span className="flex flex-wrap items-center gap-2">
-            <span className="text-[13px] font-medium text-text-base">Enable agent map</span>
+            <span className="text-[13px] font-medium text-text-base">{uiText("Enable agent map")}</span>
             <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-brand/15 text-brand border border-brand/30">
-              Beta
+              {uiText("Beta")}
             </span>
           </span>
           <span className="block text-[12px] text-text-muted mt-1 leading-relaxed">
-            Adds a Map area to the Workspace's All and group pages. It shows your projects, orchestrators, sessions and
-            their subagents as a live map.
+            {uiText("Adds a Map area to the Workspace's All and group pages. It shows your projects, orchestrators, sessions and their subagents as a live map.")}
           </span>
         </span>
       </label>
@@ -172,7 +170,7 @@ function OrchestratorsToggle() {
     try {
       await setOrchestratorsEnabled(value);
     } catch (e: unknown) {
-      setError(`Could not save the setting: ${String(e)}`);
+      setError(uiText("Could not save the setting: {0}", String(e)));
     } finally {
       setSaving(false);
     }
@@ -190,20 +188,19 @@ function OrchestratorsToggle() {
         />
         <span className="flex-1 min-w-0">
           <span className="flex flex-wrap items-center gap-2">
-            <span className="text-[13px] font-medium text-text-base">Enable orchestrators</span>
+            <span className="text-[13px] font-medium text-text-base">{uiText("Enable orchestrators")}</span>
             <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-brand/15 text-brand border border-brand/30">
-              Beta
+              {uiText("Beta")}
             </span>
             <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/30">
-              Experimental
+              {uiText("Experimental")}
             </span>
           </span>
           <span className="block text-[12px] text-text-muted mt-1 leading-relaxed">
-            Adds Orchestrators to the Sessions area. An orchestrator is an agent that watches your other sessions and
-            answers routine questions for them. This feature is still changing and may not work as expected.
+            {uiText("Adds Orchestrators to the Sessions area. An orchestrator is an agent that watches your other sessions and answers routine questions for them. This feature is still changing and may not work as expected.")}
           </span>
           <span className="block text-[12px] text-text-muted mt-1 leading-relaxed">
-            Turning it off stops every orchestrator. Your orchestrators are kept.
+            {uiText("Turning it off stops every orchestrator. Your orchestrators are kept.")}
           </span>
         </span>
       </label>
@@ -222,8 +219,8 @@ function SessionNotificationsToggle() {
       <SettingToggle
         field={NOTIFICATIONS_FIELD}
         defaultOn
-        title="Notify me when a session needs me"
-        description="Shows a system notification when an agent finishes, asks a question or needs your approval, while Automatic is in the background. The first one may ask you to allow notifications from Automatic."
+        title={uiText("Notify me when a session needs me")}
+        description={uiText("Shows a system notification when an agent finishes, asks a question or needs your approval, while Automatic is in the background. The first one may ask you to allow notifications from Automatic.")}
       />
       <NotificationPermissionNotice />
     </>
@@ -239,8 +236,8 @@ function ArchiveFinishedToggle() {
     <SettingToggle
       field={ARCHIVE_FINISHED_FIELD}
       defaultOn={false}
-      title="Archive finished sessions"
-      description="When a session's worktree and branch have both been removed, move the session to Archived."
+      title={uiText("Archive finished sessions")}
+      description={uiText("When a session's worktree and branch have both been removed, move the session to Archived.")}
     />
   );
 }
@@ -254,8 +251,8 @@ function ArchiveRemovesWorktreeToggle() {
     <SettingToggle
       field={ARCHIVE_REMOVES_WORKTREE_FIELD}
       defaultOn
-      title="Remove the worktree when archiving"
-      description="Archiving a session removes the worktree Automatic made for it, if it has no changes. Its branch is deleted if merged."
+      title={uiText("Remove the worktree when archiving")}
+      description={uiText("Archiving a session removes the worktree Automatic made for it, if it has no changes. Its branch is deleted if merged.")}
     />
   );
 }
@@ -283,7 +280,7 @@ function SettingToggle({ field, defaultOn, title, description }: {
         if (!cancelled) setOn(typeof saved === "boolean" ? saved : defaultOn);
       })
       .catch((e: unknown) => {
-        if (!cancelled) setError(`Could not read the setting: ${String(e)}`);
+        if (!cancelled) setError(uiText("Could not read the setting: {0}", String(e)));
       });
     return () => {
       cancelled = true;
@@ -298,7 +295,7 @@ function SettingToggle({ field, defaultOn, title, description }: {
       await invoke("write_settings", { settings: { ...current, [field]: value } });
       setOn(value);
     } catch (e: unknown) {
-      setError(`Could not save the setting: ${String(e)}`);
+      setError(uiText("Could not save the setting: {0}", String(e)));
     } finally {
       setSaving(false);
     }
@@ -347,7 +344,7 @@ function NotificationPermissionNotice() {
           }
         })
         .catch((e: unknown) => {
-          if (!cancelled) setPermissionError(`Could not check macOS notifications: ${String(e)}`);
+          if (!cancelled) setPermissionError(uiText("Could not check macOS notifications: {0}", String(e)));
         });
     };
     checkPermission();
@@ -363,7 +360,7 @@ function NotificationPermissionNotice() {
     try {
       await invoke("agent_session_open_notification_settings");
     } catch (e: unknown) {
-      setOpenError(`Could not open System Settings: ${String(e)}`);
+      setOpenError(uiText("Could not open System Settings: {0}", String(e)));
     }
   };
 
@@ -375,15 +372,14 @@ function NotificationPermissionNotice() {
           className="mt-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark flex items-center justify-between gap-4"
         >
           <span className="text-[12px] text-text-muted leading-relaxed">
-            macOS does not let Automatic show notifications. Turn on Allow notifications for Automatic in System
-            Settings.
+            {uiText("macOS does not let Automatic show notifications. Turn on Allow notifications for Automatic in System Settings.")}
           </span>
           <button
             type="button"
             onClick={() => void openSettings()}
             className="shrink-0 h-7 px-3 text-[12px] rounded-md bg-brand text-white hover:bg-brand/90"
           >
-            Open Notification settings
+            {uiText("Open Notification settings")}
           </button>
         </div>
       )}
@@ -405,8 +401,8 @@ const SESSION_AGENTS: AgentChoice[] = [
 
 /** Where a new session runs, as the new-session screen names it. */
 const WHERE_OPTIONS: { value: "project" | "worktree"; label: string }[] = [
-  { value: "project", label: "Project folder" },
-  { value: "worktree", label: "New worktree" },
+  { value: "project", get label() { return uiText("Project folder"); } },
+  { value: "worktree", get label() { return uiText("New worktree"); } },
 ];
 
 /**
@@ -431,7 +427,7 @@ function SessionDefaultsCard() {
   useEffect(() => {
     let cancelled = false;
     loadSessionDefaults().catch((e: unknown) => {
-      if (!cancelled) setError(`Could not read the setting: ${String(e)}`);
+      if (!cancelled) setError(uiText("Could not read the setting: {0}", String(e)));
     });
     invoke<Record<string, unknown>>("read_settings")
       .then((settings) => {
@@ -440,7 +436,7 @@ function SessionDefaultsCard() {
         if (!cancelled) setOffered(on.length > 0 ? on : SESSION_AGENTS);
       })
       .catch((e: unknown) => {
-        if (!cancelled) setError(`Could not read the setting: ${String(e)}`);
+        if (!cancelled) setError(uiText("Could not read the setting: {0}", String(e)));
       });
     return () => {
       cancelled = true;
@@ -458,7 +454,7 @@ function SessionDefaultsCard() {
         await saveSessionDefaults(next);
         if (request === latest.current) setDraft(null);
       } catch (e: unknown) {
-        setError(`Could not save the setting: ${String(e)}`);
+        setError(uiText("Could not save the setting: {0}", String(e)));
         if (request === latest.current) setDraft(null);
       }
     });
@@ -478,15 +474,14 @@ function SessionDefaultsCard() {
         className="mt-4 p-4 rounded-lg border border-border-strong/40 bg-bg-input"
       >
         <h3 id="session-defaults-heading" className="text-[13px] font-medium text-text-base">
-          New session defaults
+          {uiText("New session defaults")}
         </h3>
         <p className="text-[12px] text-text-muted mt-1 leading-relaxed">
-          What a new chat starts with. Each project remembers the model and permission mode you last picked there, and
-          that wins over these defaults.
+          {uiText("What a new chat starts with. Each project remembers the model and permission mode you last picked there, and that wins over these defaults.")}
         </p>
 
         <div className="mt-3 divide-y divide-border-strong/40 text-[12px] text-text-muted">
-          <DefaultsRow label="Agent and model">
+          <DefaultsRow label={uiText("Agent and model")}>
             <ModelPicker
               agents={offered}
               agent={agent}
@@ -499,7 +494,7 @@ function SessionDefaultsCard() {
               defaults="edited"
             />
           </DefaultsRow>
-          <DefaultsRow label="Permission mode">
+          <DefaultsRow label={uiText("Permission mode")}>
             <ModeSelect
               value={shown?.permission_mode ?? FALLBACK_SESSION_DEFAULTS.permission_mode}
               onChange={(mode) => change({ permission_mode: mode })}
@@ -507,9 +502,9 @@ function SessionDefaultsCard() {
               offerAllowAll={false}
             />
           </DefaultsRow>
-          <DefaultsRow label="Where">
+          <DefaultsRow label={uiText("Where")}>
             <FooterSelect
-              label="Where"
+              label={uiText("Where")}
               align="end"
               icon={<GitBranch size={13} className="shrink-0" />}
               value={shown?.worktree ? "worktree" : "project"}
@@ -537,11 +532,11 @@ function DefaultsRow({ label, children }: { label: string; children: ReactNode }
 
 /** The refresh rates offered, in minutes. "none" is No refresh. */
 const REFRESH_CHOICES: { value: string; label: string }[] = [
-  { value: "none", label: "No refresh" },
-  { value: "5", label: "5 minutes" },
-  { value: "15", label: "15 minutes" },
-  { value: "30", label: "30 minutes" },
-  { value: "60", label: "1 hour" },
+  { value: "none", get label() { return uiText("No refresh"); } },
+  { value: "5", get label() { return uiText("5 minutes"); } },
+  { value: "15", get label() { return uiText("15 minutes"); } },
+  { value: "30", get label() { return uiText("30 minutes"); } },
+  { value: "60", get label() { return uiText("1 hour"); } },
 ];
 
 function refreshChoiceValue(minutes: RefreshMinutes): string {
@@ -556,7 +551,7 @@ function refreshChoiceValue(minutes: RefreshMinutes): string {
 function refreshChoices(minutes: RefreshMinutes): { value: string; label: string }[] {
   const value = refreshChoiceValue(minutes);
   if (REFRESH_CHOICES.some((c) => c.value === value)) return REFRESH_CHOICES;
-  return [...REFRESH_CHOICES, { value, label: `Every ${minutes} minutes` }];
+  return [...REFRESH_CHOICES, { value, label: uiText("Every {0} minutes", minutes) }];
 }
 
 /**
@@ -577,7 +572,7 @@ function PullRequestRefreshCard() {
       try {
         await setPullRequestRefreshMinutes(when, minutes);
       } catch (e: unknown) {
-        setError(`Could not save the setting: ${String(e)}`);
+        setError(uiText("Could not save the setting: {0}", String(e)));
       }
     });
   };
@@ -606,11 +601,10 @@ function PullRequestRefreshCard() {
         className="mt-4 p-4 rounded-lg border border-border-strong/40 bg-bg-input"
       >
         <h3 id="pull-requests-refresh-heading" className="text-[13px] font-medium text-text-base">
-          Pull Requests
+          {uiText("Pull Requests")}
         </h3>
         <p className="text-[12px] text-text-muted mt-1 leading-relaxed">
-          How often Automatic checks GitHub for changes to your pull requests. Opening the page shows the last list at
-          once. The refresh button on the page checks now.
+          {uiText("How often Automatic checks GitHub for changes to your pull requests. Opening the page shows the last list at once. The refresh button on the page checks now.")}
         </p>
 
         <div className="mt-3 divide-y divide-border-strong/40 text-[12px] text-text-muted">

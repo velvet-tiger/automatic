@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useCallback, useEffect, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -32,7 +33,7 @@ export function useSessionList(enabled: boolean): SessionListState {
       setSessions(await listSessions());
       setError(null);
     } catch (e: unknown) {
-      setError(`Could not list the sessions: ${String(e)}`);
+      setError(uiText("Could not list the sessions: {0}", String(e)));
     }
   }, []);
 
@@ -48,7 +49,7 @@ export function useSessionList(enabled: boolean): SessionListState {
         if (subscribed) unlisten = fn;
         else fn();
       })
-      .catch((e: unknown) => setError(`Could not listen for session events: ${String(e)}`));
+      .catch((e: unknown) => setError(uiText("Could not listen for session events: {0}", String(e))));
     return () => {
       subscribed = false;
       unlisten?.();
@@ -65,7 +66,7 @@ export function useSessionList(enabled: boolean): SessionListState {
         if (subscribed) unlisten = fn;
         else fn();
       })
-      .catch((e: unknown) => setError(`Could not listen for session changes: ${String(e)}`));
+      .catch((e: unknown) => setError(uiText("Could not listen for session changes: {0}", String(e))));
     return () => {
       subscribed = false;
       unlisten?.();

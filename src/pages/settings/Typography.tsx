@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { DropdownMenu } from "../../components/DropdownMenu";
@@ -108,20 +109,20 @@ function FontRow({
 export default function SettingsTypography() {
   return (
     <div className="mt-10">
-      <h3 className="text-sm font-medium mb-2 text-text-base">Typography</h3>
+      <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("Typography")}</h3>
       <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
-        Fonts you do not have installed fall back to the default.
+        {uiText("Fonts you do not have installed fall back to the default.")}
       </p>
       <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden divide-y divide-border-strong/40">
-        <FontRow slot="interface" title="Interface font" description="Everything outside code.">
+        <FontRow slot="interface" title={uiText("Interface font")} description={uiText("Everything outside code.")}>
           <p className="px-3 py-2 rounded-md bg-bg-input-dark border border-border-strong/40 text-[13px] text-text-base leading-relaxed">
-            Sync the frontend-design skill to every project, then check the Summary tab for drift.
+            {uiText("Sync the frontend-design skill to every project, then check the Summary tab for drift.")}
           </p>
         </FontRow>
         <FontRow
           slot="monospace"
-          title="Monospace font"
-          description="Code blocks, file previews, editors and identifiers."
+          title={uiText("Monospace font")}
+          description={uiText("Code blocks, file previews, editors and identifiers.")}
         >
           <pre className="px-3 py-2 rounded-md bg-bg-input-dark border border-border-strong/40 font-mono text-[12px] text-text-base leading-relaxed overflow-x-auto whitespace-pre">
             <HighlightedCode code={PREVIEW_CODE} lang="ts" />

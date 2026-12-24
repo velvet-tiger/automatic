@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { reviewChangesInstruction } from "../../../../lib/contextRail";
 import { PushFlowProvider } from "../../../workspace/projects/git/NetworkActions";
 import { useOptionalSessionGit } from "../git/SessionGit";
@@ -28,31 +29,31 @@ export function GitPanel({ onDone }: { onDone?: () => void }) {
     <>
       {worktree && (
         <Note>
-          This session runs in the worktree <span className="font-mono">{worktree.folder}</span> on{" "}
+          {uiText("This session runs in the worktree")} <span className="font-mono">{worktree.folder}</span> {uiText("on")}{" "}
           <span className="font-mono">{worktree.branch}</span>.
         </Note>
       )}
-      {git.status === "loading" && <Muted>Reading the git history</Muted>}
-      {git.status === "none" && <Muted>This folder is not a git repository, or git is not installed.</Muted>}
-      {git.status === "failed" && <Note tone="error">Could not read the git history: {git.error}</Note>}
+      {git.status === "loading" && <Muted>{uiText("Reading the git history")}</Muted>}
+      {git.status === "none" && <Muted>{uiText("This folder is not a git repository, or git is not installed.")}</Muted>}
+      {git.status === "failed" && <Note tone="error">{uiText("Could not read the git history:")} {git.error}</Note>}
       {git.status === "loaded" && (
         <>
-          <List label="Repository">
-            <Item title={git.activity.repo.branch ?? "Detached HEAD"} mono detail={repoLine(git.activity.repo)} />
+          <List label={uiText("Repository")}>
+            <Item title={git.activity.repo.branch ?? uiText("Detached HEAD")} mono detail={repoLine(git.activity.repo)} />
           </List>
           {sessionGit === null ? (
             <Actions>
-              <Act onClick={askReview}>Ask the agent to review these changes</Act>
+              <Act onClick={askReview}>{uiText("Ask the agent to review these changes")}</Act>
             </Actions>
           ) : (
             <PushFlowProvider>
-              <SessionGitActions git={sessionGit} origin="rail" extra={<Act onClick={askReview}>Ask the agent to review</Act>} />
+              <SessionGitActions git={sessionGit} origin="rail" extra={<Act onClick={askReview}>{uiText("Ask the agent to review")}</Act>} />
             </PushFlowProvider>
           )}
           {git.activity.commits.length > 0 && (
             <>
-              <Sub>Recent commits</Sub>
-              <List label="Recent commits">
+              <Sub>{uiText("Recent commits")}</Sub>
+              <List label={uiText("Recent commits")}>
                 {git.activity.commits.slice(0, COMMITS_SHOWN).map((c) => (
                   <Item key={c.hash} title={c.subject} detail={`${c.author} · ${new Date(c.timestamp).toLocaleString()}`} />
                 ))}
@@ -71,7 +72,7 @@ export function GitPanel({ onDone }: { onDone?: () => void }) {
             }}
             className="text-[11px] text-brand hover:underline"
           >
-            Open the Git area →
+            {uiText("Open the Git area →")}
           </button>
         </Actions>
       )}

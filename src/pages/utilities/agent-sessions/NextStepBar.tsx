@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, CircleCheck, FolderGit2, GitBranch, X } from "lucide-react";
@@ -124,7 +125,7 @@ function SplitActionButton({ action, onRun }: { action: NextStepSend | NextStepG
         ref={triggerRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
-        aria-label={`Other ways to ${action.label.toLowerCase()}`}
+        aria-label={uiText("Other ways to {0}", action.label.toLowerCase())}
         aria-haspopup="menu"
         aria-expanded={open}
         className={`${ACTION_BUTTON_BASE} -ml-px px-1 rounded-r-md flex items-center`}
@@ -176,7 +177,7 @@ function SummaryText({ summary, onOpenChanges }: { summary: NextStepSummary; onO
       <button
         type="button"
         onClick={onOpenChanges}
-        title="Open Changes"
+        title={uiText("Open Changes")}
         className="underline decoration-dotted underline-offset-[3px] hover:text-text-base transition-colors"
       >
         {summary.files}
@@ -204,7 +205,7 @@ function SummaryDetail({ summary, folder }: { summary: NextStepSummary; folder: 
           {detail.head && (
             <>
               <GitChip muted>{detail.head}</GitChip>
-              on
+              {uiText("on")}
             </>
           )}
           <GitChip>{detail.branch}</GitChip>
@@ -273,7 +274,7 @@ export default function NextStepBar({
   const ToneIcon = summary.tone === "done" ? CircleCheck : GitBranch;
   const card = (
     <section
-      aria-label="Next step"
+      aria-label={uiText("Next step")}
       className={`rounded-md border border-border-strong/40 border-l-[3px] ${tone.edge} bg-bg-input px-3 py-2 text-[12px] text-text-muted`}
     >
       <div className="flex items-start gap-2">
@@ -288,8 +289,8 @@ export default function NextStepBar({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Hide until the next reply"
-            title="Hide until the next reply"
+            aria-label={uiText("Hide until the next reply")}
+            title={uiText("Hide until the next reply")}
             className="shrink-0 -mr-1 flex items-center justify-center w-[20px] h-[20px] rounded-md hover:bg-surface-hover hover:text-text-base transition-colors"
           >
             <X size={11} />

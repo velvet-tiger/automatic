@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import {
   attentionLabel,
   backgroundTasksLabel,
@@ -39,7 +40,7 @@ export default function SessionStatus({ session, children }: { session: SessionS
           <SessionDot state={state} />
         </span>
       )}
-      {held && <span className="sr-only">On hold: </span>}
+      {held && <span className="sr-only">{uiText("On hold:")} </span>}
       {attention && <span className="font-medium text-warning">{attention} · </span>}
       {background && <span>{background} · </span>}
       {children}

@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { confirmMcpConfigSave } from "../lib/mcpConfigValidation";
@@ -387,7 +388,7 @@ export default function McpServerImportDialog({
         <div className="flex items-center justify-between px-5 py-4 border-b border-border-strong/40">
           <div className="flex items-center gap-2">
             <ClipboardPaste size={16} className="text-text-muted" />
-            <h2 className="text-[15px] font-semibold text-text-base">Import MCP Server From JSON</h2>
+            <h2 className="text-[15px] font-semibold text-text-base">{uiText("Import MCP Server From JSON")}</h2>
           </div>
           <button
             onClick={handleClose}
@@ -401,8 +402,7 @@ export default function McpServerImportDialog({
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
           <p className="text-[13px] text-text-muted leading-relaxed">
-            Paste an MCP configuration snippet. Standard <code className="font-mono text-[11px] bg-bg-sidebar px-1 rounded">mcpServers</code> wrappers,
-            bare name → config maps, and single server configs are all accepted.
+            {uiText("Paste an MCP configuration snippet. Standard")} <code className="font-mono text-[11px] bg-bg-sidebar px-1 rounded">mcpServers</code> {uiText("wrappers, bare name → config maps, and single server configs are all accepted.")}
           </p>
 
           <textarea
@@ -423,18 +423,18 @@ export default function McpServerImportDialog({
           {requiresName && entries.length === 1 && (
             <div>
               <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1.5">
-                Server Name <span className="text-danger">*</span>
+                {uiText("Server Name")} <span className="text-danger">*</span>
               </label>
               <input
                 type="text"
                 value={singleBareName}
                 onChange={(e) => setSingleBareName(e.target.value)}
-                placeholder="e.g. endor-cli-tools"
+                placeholder={uiText("e.g. endor-cli-tools")}
                 spellCheck={false}
                 className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 hover:border-border-strong focus:border-brand outline-none text-[13px] text-text-base placeholder-text-muted/40 font-mono"
               />
               <p className="mt-1 text-[11px] text-text-muted">
-                Snippet did not include a name — give the server one before importing.
+                {uiText("Snippet did not include a name — give the server one before importing.")}
               </p>
             </div>
           )}
@@ -442,7 +442,7 @@ export default function McpServerImportDialog({
           {entries.length > 0 && !outcome && (
             <div className="space-y-2">
               <p className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                {entries.length === 1 ? "Detected server" : `Detected ${entries.length} servers`}
+                {entries.length === 1 ? uiText("Detected server") : uiText("Detected {0} servers", entries.length)}
               </p>
               <ul className="space-y-2">
                 {entries.map((entry, i) => {
@@ -467,7 +467,7 @@ export default function McpServerImportDialog({
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-mono text-[12px] text-text-base">
-                              {row.effectiveName || entry.originalName || "(unnamed)"}
+                              {row.effectiveName || entry.originalName || uiText("(unnamed)")}
                             </span>
                             <span className="text-[10px] uppercase tracking-wider text-text-muted bg-bg-base/40 px-1.5 py-0.5 rounded">
                               {transport}
@@ -475,8 +475,8 @@ export default function McpServerImportDialog({
                             {row.conflicts && (
                               <span className="text-[10px] uppercase tracking-wider text-warning bg-warning/10 px-1.5 py-0.5 rounded">
                                 {row.matchedExistingName && row.matchedExistingName !== entry.originalName
-                                  ? `Exists as ${row.matchedExistingName}`
-                                  : "Exists"}
+                                  ? uiText("Exists as {0}", row.matchedExistingName)
+                                  : uiText("Exists")}
                               </span>
                             )}
                           </div>
@@ -490,9 +490,7 @@ export default function McpServerImportDialog({
                           )}
                           {entry.clearedEnvKeys.length > 0 && (
                             <p className="mt-1 text-[11px] text-warning">
-                              Cleared {entry.clearedEnvKeys.join(", ")}. A pasted value that starts
-                              with enc:v1: is not a value Automatic can decrypt. Empty values are
-                              read from your shell environment. Enter the real values after import.
+                              {uiText("Cleared")} {entry.clearedEnvKeys.join(", ")}{uiText(". A pasted value that starts with enc:v1: is not a value Automatic can decrypt. Empty values are read from your shell environment. Enter the real values after import.")}
                             </p>
                           )}
                         </div>
@@ -509,9 +507,9 @@ export default function McpServerImportDialog({
                                 onChange={(e) => updateEntry(i, { action: e.target.value as ConflictAction })}
                                 className="h-7 min-w-[110px] appearance-none rounded-md border border-border-strong/50 bg-bg-input px-2.5 pr-7 text-[12px] text-text-base shadow-none focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60"
                               >
-                                <option value="skip">Skip</option>
-                                {exactMatch && <option value="overwrite">Overwrite</option>}
-                                <option value="rename">Rename…</option>
+                                <option value="skip">{uiText("Skip")}</option>
+                                {exactMatch && <option value="overwrite">{uiText("Overwrite")}</option>}
+                                <option value="rename">{uiText("Rename…")}</option>
                               </select>
                               <ChevronDown
                                 size={12}
@@ -546,7 +544,7 @@ export default function McpServerImportDialog({
                   <div className="flex items-center gap-2">
                     <CheckCircle2 size={14} className="text-success" />
                     <span className="text-[12px] font-medium text-success">
-                      Imported {outcome.imported.length} server{outcome.imported.length === 1 ? "" : "s"}
+                      {uiText("Imported")} {outcome.imported.length} {uiText("server")}{outcome.imported.length === 1 ? "" : uiText("s")}
                     </span>
                   </div>
                   <ul className="mt-1 space-y-1">
@@ -564,7 +562,7 @@ export default function McpServerImportDialog({
                   <div className="flex items-center gap-2 mb-1">
                     <AlertTriangle size={14} className="text-danger" />
                     <span className="text-[12px] font-medium text-danger">
-                      {outcome.failed.length} failed
+                      {outcome.failed.length} {uiText("failed")}
                     </span>
                   </div>
                   <ul className="space-y-1">
@@ -587,7 +585,7 @@ export default function McpServerImportDialog({
             disabled={importing}
             className="px-4 py-2 text-[13px] font-medium text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded-lg transition-colors disabled:opacity-50"
           >
-            {outcome && outcome.imported.length > 0 && outcome.failed.length === 0 ? "Done" : "Cancel"}
+            {outcome && outcome.imported.length > 0 && outcome.failed.length === 0 ? uiText("Done") : uiText("Cancel")}
           </button>
           <button
             onClick={handleImport}
@@ -597,10 +595,10 @@ export default function McpServerImportDialog({
             {importing ? (
               <>
                 <Loader2 size={14} className="animate-spin" />
-                Importing…
+                {uiText("Importing…")}
               </>
             ) : (
-              <>Import {importableCount > 0 ? `${importableCount} server${importableCount === 1 ? "" : "s"}` : ""}</>
+              <>{uiText("Import")} {importableCount > 0 ? uiText("{0} server{1}", importableCount, importableCount === 1 ? "" : uiText("s")) : ""}</>
             )}
           </button>
         </div>

@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { SettingSwitch } from "./editor/SettingSwitch";
@@ -33,7 +34,7 @@ export function GroupEditAcrossSection({ groupName, enabled, onChanged }: GroupE
       onChanged();
     } catch (err) {
       setShown(!next);
-      setError(`Could not change "Allow agents to edit across this group": ${err}`);
+      setError(uiText("Could not change \"Allow agents to edit across this group\": {0}", err));
     } finally {
       setBusy(false);
     }
@@ -43,9 +44,9 @@ export function GroupEditAcrossSection({ groupName, enabled, onChanged }: GroupE
     <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden">
       <div className="px-4 py-3 flex items-center justify-between gap-4">
         <div className="min-w-0">
-          <div className="text-[13px] font-medium text-text-base">Allow agents to edit across this group</div>
+          <div className="text-[13px] font-medium text-text-base">{uiText("Allow agents to edit across this group")}</div>
           <div className="text-[11px] text-text-muted mt-0.5 leading-relaxed">
-            Agents in any project in this group can edit every other project in it. Applies on this computer.
+            {uiText("Agents in any project in this group can edit every other project in it. Applies on this computer.")}
           </div>
           <div className="text-[10px] text-text-muted opacity-75 mt-1">{supportedAgentsText()}</div>
           {error && <p className="mt-1 text-[11px] text-danger">{error}</p>}
@@ -53,7 +54,7 @@ export function GroupEditAcrossSection({ groupName, enabled, onChanged }: GroupE
         <SettingSwitch
           checked={shown}
           disabled={busy}
-          label="Allow agents to edit across this group"
+          label={uiText("Allow agents to edit across this group")}
           onToggle={() => void toggle()}
         />
       </div>

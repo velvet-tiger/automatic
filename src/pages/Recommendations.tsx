@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { loadProjectSummaries, projectLabelFor, projectLabels, rowProjectKey } from "../lib/projectIdentity";
@@ -52,7 +53,7 @@ function RecRow({ icon, title, badge, body, linkLabel, onLinkClick, secondaryLin
           <button
             onClick={onDismiss}
             className="flex-shrink-0 p-0.5 text-text-muted hover:text-text-base transition-colors opacity-0 group-hover/row:opacity-100"
-            title="Dismiss"
+            title={uiText("Dismiss")}
           >
             <X size={12} />
           </button>
@@ -95,10 +96,10 @@ const AI_SUGGESTION_SOURCES = new Set(["automatic-ai-skills", "automatic-ai-mcp"
 
 /** Display metadata for each recommendation kind. */
 const KIND_META: Record<string, { label: string; plural: string; icon: React.ReactNode }> = {
-  skill: { label: "Skill", plural: "Skills", icon: <Code size={13} className="text-text-muted" /> },
-  mcp_server: { label: "MCP server", plural: "MCP servers", icon: <Server size={13} className="text-text-muted" /> },
-  template: { label: "Template", plural: "Templates", icon: <FileText size={13} className="text-text-muted" /> },
-  collection: { label: "Collection", plural: "Collections", icon: <Layers size={13} className="text-text-muted" /> },
+  skill: { get label() { return uiText("Skill"); }, plural: "Skills", icon: <Code size={13} className="text-text-muted" /> },
+  mcp_server: { get label() { return uiText("MCP server"); }, plural: "MCP servers", icon: <Server size={13} className="text-text-muted" /> },
+  template: { get label() { return uiText("Template"); }, plural: "Templates", icon: <FileText size={13} className="text-text-muted" /> },
+  collection: { get label() { return uiText("Collection"); }, plural: "Collections", icon: <Layers size={13} className="text-text-muted" /> },
 };
 
 function kindLabel(kind: string, count: number): string {
@@ -202,7 +203,7 @@ export default function Recommendations({
       {/* Top bar */}
       <div className="h-11 px-6 border-b border-border-strong/40 flex items-center justify-between bg-bg-base/50 flex-shrink-0">
         <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-          Recommendations
+          {uiText("Recommendations")}
         </span>
         <div className="flex items-center gap-2">
           {totalCount > 0 && (
@@ -216,7 +217,7 @@ export default function Recommendations({
             className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium text-text-muted hover:text-text-base border border-border-strong/50 rounded-md disabled:opacity-40 transition-colors"
           >
             <RefreshCw size={11} className={loading ? "animate-spin" : ""} />
-            Refresh
+            {uiText("Refresh")}
           </button>
         </div>
       </div>
@@ -225,16 +226,16 @@ export default function Recommendations({
         {loading ? (
           <div className="flex items-center justify-center py-24 text-text-muted">
             <RefreshCw size={16} className="animate-spin mr-2" />
-            <span className="text-[13px]">Loading recommendations…</span>
+            <span className="text-[13px]">{uiText("Loading recommendations…")}</span>
           </div>
         ) : allProjects.size === 0 ? (
           <div className="flex flex-col items-center justify-center py-24 text-center">
             <div className="w-16 h-16 rounded-2xl border border-dashed border-border-strong flex items-center justify-center mb-5">
               <Lightbulb size={24} className="text-text-muted" />
             </div>
-            <h2 className="text-[16px] font-semibold text-text-base mb-2">No recommendations at this time</h2>
+            <h2 className="text-[16px] font-semibold text-text-base mb-2">{uiText("No recommendations at this time")}</h2>
             <p className="text-[13px] text-text-muted leading-relaxed max-w-xs">
-              Open a project to evaluate its configuration. Recommendations will appear here when improvements are found.
+              {uiText("Open a project to evaluate its configuration. Recommendations will appear here when improvements are found.")}
             </p>
           </div>
         ) : (
@@ -264,10 +265,10 @@ export default function Recommendations({
                     {aiRollup && aiRollup.skillCount > 0 && (
                       <RecRow
                         icon={<Sparkles size={13} className="text-brand" />}
-                        title={`${aiRollup.skillCount} skill${aiRollup.skillCount !== 1 ? "s" : ""} recommended`}
+                        title={uiText("{0} skill{1} recommended", aiRollup.skillCount, aiRollup.skillCount !== 1 ? uiText("s") : "")}
                         badge={<span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-brand/10 text-brand border border-brand/20 leading-none flex items-center gap-1"><Sparkles size={8} /> AI</span>}
                         body={`The AI has identified ${aiRollup.skillCount} skill${aiRollup.skillCount !== 1 ? "s" : ""} that may benefit this project. Open the project and go to the Skills tab to review and add them.`}
-                        linkLabel={<><Code size={10} /> Open project → Skills tab</>}
+                        linkLabel={<><Code size={10} /> {uiText("Open project → Skills tab")}</>}
                         onLinkClick={() => handleProjectClick(projectKey, "skills")}
                       />
                     )}
@@ -276,10 +277,10 @@ export default function Recommendations({
                     {aiRollup && aiRollup.mcpCount > 0 && (
                       <RecRow
                         icon={<Sparkles size={13} className="text-brand" />}
-                        title={`${aiRollup.mcpCount} MCP server${aiRollup.mcpCount !== 1 ? "s" : ""} recommended`}
+                        title={uiText("{0} MCP server{1} recommended", aiRollup.mcpCount, aiRollup.mcpCount !== 1 ? uiText("s") : "")}
                         badge={<span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-brand/10 text-brand border border-brand/20 leading-none flex items-center gap-1"><Sparkles size={8} /> AI</span>}
                         body={`The AI has identified ${aiRollup.mcpCount} MCP server${aiRollup.mcpCount !== 1 ? "s" : ""} that may benefit this project. Open the project and go to the MCP Servers tab to review and add them.`}
-                        linkLabel={<><Server size={10} /> Open project → MCP Servers tab</>}
+                        linkLabel={<><Server size={10} /> {uiText("Open project → MCP Servers tab")}</>}
                         onLinkClick={() => handleProjectClick(projectKey, "mcp_servers")}
                       />
                     )}
@@ -293,10 +294,10 @@ export default function Recommendations({
                           icon={kindIcon(kind)}
                           title={kindLabel(kind, recs.length)}
                           badge={hasHighPriority ? (
-                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/20 leading-none shrink-0">Important</span>
+                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/20 leading-none shrink-0">{uiText("Important")}</span>
                           ) : undefined}
                           body={recs.map((r) => r.title).join(", ")}
-                          linkLabel={<>Open project <ArrowRight size={10} /></>}
+                          linkLabel={<>{uiText("Open project")} <ArrowRight size={10} /></>}
                           onLinkClick={() => handleProjectClick(projectKey, "recommendations")}
                         />
                       );

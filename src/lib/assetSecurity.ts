@@ -1,3 +1,4 @@
+import { uiText } from "./i18n";
 import { invoke } from "@tauri-apps/api/core";
 
 export type AssetScanKind =
@@ -133,27 +134,27 @@ export function getAssetSecurityStatus(
 ): { label: string; className: string } {
   if (!result) {
     return {
-      label: "Unknown",
+      label: uiText("Unknown"),
       className: "bg-bg-sidebar border-border-strong/40 text-text-muted",
     };
   }
 
   if (result.blocked) {
     return {
-      label: options.blockedLabel ?? "Blocked",
+      label: options.blockedLabel ?? uiText("Blocked"),
       className: "bg-red-100 border-red-300/70 text-red-900",
     };
   }
 
   if (result.findings.length > 0) {
     return {
-      label: "Warnings",
+      label: uiText("Warnings"),
       className: "bg-amber-100 border-amber-400/70 text-amber-950",
     };
   }
 
   return {
-    label: "Clean",
+    label: uiText("Clean"),
     className: "bg-emerald-100 border-emerald-300/70 text-emerald-900",
   };
 }

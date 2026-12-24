@@ -3,6 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../test/tauriMock";
 import FirstRunWizard from "./FirstRunWizard";
+import { setLanguage } from "../lib/i18n";
 
 vi.mock("@tauri-apps/api/path", () => ({
   homeDir: vi.fn().mockResolvedValue("/Users/me"),
@@ -65,6 +66,22 @@ async function openProjectsStep(user: ReturnType<typeof userEvent.setup>) {
 describe("FirstRunWizard projects step", () => {
   beforeEach(() => {
     resetInvokeMock();
+  });
+
+  it("uses the preferred language without a separate onboarding selector", async () => {
+    const user = userEvent.setup();
+    mockInvoke(baseRoutes);
+    setLanguage("zh-CN");
+    const view = render(<FirstRunWizard onComplete={() => {}} />);
+    try {
+      await user.click(await screen.findByText("全栈开发者"));
+      expect(screen.queryByRole("combobox", { name: /Language|界面语言/ })).toBeNull();
+      await user.click(screen.getByRole("button", { name: /继续/ }));
+      expect(screen.getByText("AI 工作流")).toBeInTheDocument();
+    } finally {
+      view.unmount();
+      setLanguage("en");
+    }
   });
 
   it("adds the ticked projects and moves on", async () => {

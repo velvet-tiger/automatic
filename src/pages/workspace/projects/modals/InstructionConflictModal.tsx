@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import type { InstructionFileConflict } from "../types";
 import { ContentConflictModal } from "./ContentConflictModal";
 
@@ -18,7 +19,7 @@ export function InstructionConflictModal({
 }: InstructionConflictModalProps) {
   return (
     <ContentConflictModal
-      kindLabel="Instruction File Conflict"
+      kindLabel={uiText("Instruction File Conflict")}
       subject={conflict.filename}
       diskContent={conflict.disk_content}
       automaticContent={conflict.automatic_content}

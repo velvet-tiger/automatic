@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { memo, useEffect, useState, type ReactNode } from "react";
 import { Bot, ChevronDown, ChevronRight } from "lucide-react";
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
@@ -156,7 +157,7 @@ function SubagentRow({
             </span>
             {subagent.activity && <span className="block truncate font-mono text-text-muted">{subagent.activity}</span>}
           </span>
-          {needsYou && <span className="shrink-0 font-medium text-warning">Needs you</span>}
+          {needsYou && <span className="shrink-0 font-medium text-warning">{uiText("Needs you")}</span>}
           <span className="shrink-0 text-text-muted">{STATUS_LABEL[subagent.status]}</span>
           {subagent.usage && (
             <span className="text-text-muted tabular-nums shrink-0">{formatSubagentUsage(subagent.usage)}</span>
@@ -168,7 +169,7 @@ function SubagentRow({
         </summary>
         <div className="px-3 pb-3 pl-12">
           {subagent.model && (
-            <p className="mb-1 text-[11px] text-text-muted">{`Model: ${modelShortLabel(subagent.model)}`}</p>
+            <p className="mb-1 text-[11px] text-text-muted">{uiText("Model: {0}", modelShortLabel(subagent.model))}</p>
           )}
           {subagent.report.trim() !== "" ? (
             <MarkdownPreview
@@ -177,7 +178,7 @@ function SubagentRow({
             />
           ) : (
             <p className="text-text-muted">
-              {subagent.status === "running" ? "No reply yet." : "The subagent sent no reply."}
+              {subagent.status === "running" ? uiText("No reply yet.") : uiText("The subagent sent no reply.")}
             </p>
           )}
           {detail}

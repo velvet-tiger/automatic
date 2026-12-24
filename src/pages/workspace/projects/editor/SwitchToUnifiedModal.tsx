@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 // Extracted verbatim from Projects.tsx (behavior-preserving refactor).
 
 import { useState, useEffect, useMemo } from "react";
@@ -80,11 +81,11 @@ export function SwitchToUnifiedModal({
         <div className="flex items-center justify-between px-5 py-3 border-b border-border-strong flex-shrink-0">
           <div className="flex items-center gap-3">
             <span className="text-[11px] font-medium text-warning/70 uppercase tracking-wider">
-              Switch To Unified Mode
+              {uiText("Switch To Unified Mode")}
             </span>
             <span className="text-border-strong">/</span>
             <span className="text-[13px] text-text-base">
-              {stage === "pick" ? "Choose A Source File" : "Confirm Overwrite"}
+              {stage === "pick" ? uiText("Choose A Source File") : uiText("Confirm Overwrite")}
             </span>
           </div>
           <button
@@ -99,9 +100,7 @@ export function SwitchToUnifiedModal({
         {stage === "pick" ? (
           <div className="px-5 py-4 space-y-4 overflow-y-auto flex-1 min-h-0">
             <p className="text-[12px] text-text-muted leading-relaxed">
-              Unified mode keeps a single shared body of instructions for every agent. Pick the
-              file whose content should become the unified source. On the next step you will see
-              exactly which other files will be replaced.
+              {uiText("Unified mode keeps a single shared body of instructions for every agent. Pick the file whose content should become the unified source. On the next step you will see exactly which other files will be replaced.")}
             </p>
 
             <div className="space-y-2">
@@ -142,18 +141,18 @@ export function SwitchToUnifiedModal({
                         )}
                         {!c.exists && (
                           <span className="text-[10px] text-text-subtle uppercase tracking-wider px-1.5 py-0.5 rounded bg-bg-input border border-border-strong/40">
-                            Not on disk
+                            {uiText("Not on disk")}
                           </span>
                         )}
                         {isNewest && c.exists && candidates.filter((x) => x.exists).length > 1 && (
                           <span className="text-[10px] text-success uppercase tracking-wider px-1.5 py-0.5 rounded bg-success/10 border border-success/30">
-                            Newest
+                            {uiText("Newest")}
                           </span>
                         )}
                       </div>
                       <div className="flex items-center gap-3 flex-shrink-0">
                         <span className="text-[11px] text-text-muted">
-                          {lineCount} line{lineCount !== 1 ? "s" : ""}
+                          {lineCount} {uiText("line")}{lineCount !== 1 ? uiText("s") : ""}
                         </span>
                         {c.modified_ms != null && (
                           <span className="text-[11px] text-text-subtle">
@@ -164,7 +163,7 @@ export function SwitchToUnifiedModal({
                     </div>
                     <pre className="max-h-48 overflow-y-auto bg-bg-base p-3 text-[12px] font-mono whitespace-pre-wrap leading-relaxed text-text-muted">
                       {trimmed || (
-                        <em className="not-italic text-text-subtle">empty</em>
+                        <em className="not-italic text-text-subtle">{uiText("empty")}</em>
                       )}
                     </pre>
                   </button>
@@ -179,12 +178,11 @@ export function SwitchToUnifiedModal({
                 <AlertCircle size={14} className="text-warning mt-0.5 flex-shrink-0" />
                 <div className="text-[12px] text-text-base leading-relaxed">
                   <p className="font-medium text-warning mb-1">
-                    This will overwrite all instruction files with the same content.
+                    {uiText("This will overwrite all instruction files with the same content.")}
                   </p>
                   <p className="text-text-muted">
-                    Switching to unified mode will replace the files below with the content of{" "}
-                    <span className="font-mono text-text-base">{selected}</span>. This action cannot
-                    be undone from inside Automatic.
+                    {uiText("Switching to unified mode will replace the files below with the content of")}{" "}
+                    <span className="font-mono text-text-base">{selected}</span>{uiText(". This action cannot be undone from inside Automatic.")}
                   </p>
                 </div>
               </div>
@@ -192,13 +190,13 @@ export function SwitchToUnifiedModal({
 
             <div className="rounded-lg border border-border-strong/40 bg-bg-base/40 overflow-hidden">
               <div className="px-3 py-2 bg-bg-input/60 border-b border-border-strong/30 text-[11px] font-semibold text-text-muted uppercase tracking-wider">
-                Files To Be Replaced
+                {uiText("Files To Be Replaced")}
               </div>
               <ul className="px-3 py-2 space-y-1">
                 {targetFilenames.length === 0 ? (
                   <li className="text-[12px] text-text-subtle italic">
-                    No other files — only{" "}
-                    <span className="font-mono">{selected}</span> will be re-saved.
+                    {uiText("No other files — only")}{" "}
+                    <span className="font-mono">{selected}</span> {uiText("will be re-saved.")}
                   </li>
                 ) : (
                   targetFilenames.map((f) => (
@@ -214,11 +212,11 @@ export function SwitchToUnifiedModal({
             {selectedCandidate && (
               <div className="rounded-lg border border-border-strong/40 bg-bg-base/40 overflow-hidden">
                 <div className="px-3 py-2 bg-bg-input/60 border-b border-border-strong/30 text-[11px] font-semibold text-text-muted uppercase tracking-wider">
-                  Source Content Preview · <span className="font-mono normal-case">{selected}</span>
+                  {uiText("Source Content Preview ·")} <span className="font-mono normal-case">{selected}</span>
                 </div>
                 <pre className="max-h-48 overflow-y-auto bg-bg-base p-3 text-[12px] font-mono whitespace-pre-wrap leading-relaxed text-text-muted">
                   {selectedCandidate.user_content.trim() || (
-                    <em className="not-italic text-text-subtle">empty</em>
+                    <em className="not-italic text-text-subtle">{uiText("empty")}</em>
                   )}
                 </pre>
               </div>
@@ -233,7 +231,7 @@ export function SwitchToUnifiedModal({
               disabled={busy}
               className="px-3 py-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors disabled:opacity-50"
             >
-              Back
+              {uiText("Back")}
             </button>
           )}
           <button
@@ -241,7 +239,7 @@ export function SwitchToUnifiedModal({
             disabled={busy}
             className="px-3 py-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors disabled:opacity-50"
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
           {stage === "pick" ? (
             <button
@@ -249,7 +247,7 @@ export function SwitchToUnifiedModal({
               disabled={busy || !selected}
               className="px-3 py-1.5 text-[12px] font-medium rounded border border-brand/60 bg-brand/10 hover:bg-brand/20 text-brand transition-colors disabled:opacity-50"
             >
-              Continue
+              {uiText("Continue")}
             </button>
           ) : (
             <button
@@ -257,7 +255,7 @@ export function SwitchToUnifiedModal({
               disabled={busy || !selected}
               className="px-3 py-1.5 text-[12px] font-medium rounded border border-danger/60 bg-danger/10 hover:bg-danger/20 text-danger transition-colors disabled:opacity-50"
             >
-              {busy ? "Switching…" : "Confirm overwrite"}
+              {busy ? uiText("Switching…") : uiText("Confirm overwrite")}
             </button>
           )}
         </div>

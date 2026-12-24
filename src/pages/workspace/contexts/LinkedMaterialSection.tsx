@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useState } from "react";
 import { open as openDialog, ask } from "@tauri-apps/plugin-dialog";
 import { Bot, Check, ChevronDown, Cloud, Eye, FilePlus, FolderOpen, FolderPlus, Globe, Link, Pencil, X } from "lucide-react";
@@ -23,11 +24,11 @@ import {
 // How long a downloaded copy is reused before the next read downloads the
 // page again. Nothing is fetched in the background.
 const COPY_LIFETIME_OPTIONS: { value: number; label: string }[] = [
-  { value: 0, label: "Don't keep a copy" },
-  { value: 900, label: "15 minutes" },
-  { value: 3600, label: "1 hour" },
-  { value: 86400, label: "1 day" },
-  { value: 604800, label: "1 week" },
+  { value: 0, get label() { return uiText("Don't keep a copy"); } },
+  { value: 900, get label() { return uiText("15 minutes"); } },
+  { value: 3600, get label() { return uiText("1 hour"); } },
+  { value: 86400, get label() { return uiText("1 day"); } },
+  { value: 604800, get label() { return uiText("1 week"); } },
 ];
 
 function copyLifetimeLabel(ttl: number): string {
@@ -106,8 +107,8 @@ export function LinkedMaterialSection({ contextSlug, sources, saveSources }: Lin
   };
 
   const remove = async (source: LinkedSource) => {
-    const confirmed = await ask(`Remove "${source.display_name || source.id}" from this context? The material itself isn't touched.`, {
-      title: "Remove linked material",
+    const confirmed = await ask(uiText("Remove \"{0}\" from this context? The material itself isn't touched.", source.display_name || source.id), {
+      title: uiText("Remove linked material"),
       kind: "warning",
     });
     if (!confirmed) return;
@@ -115,7 +116,7 @@ export function LinkedMaterialSection({ contextSlug, sources, saveSources }: Lin
       await saveSources(sources.filter((s) => s.id !== source.id));
       setError(null);
     } catch (err) {
-      setError(`Couldn't remove it: ${err}`);
+      setError(uiText("Couldn't remove it: {0}", err));
     }
   };
 
@@ -126,7 +127,7 @@ export function LinkedMaterialSection({ contextSlug, sources, saveSources }: Lin
       await saveSources(sources.map((s) => (s.id === source.id ? { ...s, added_by_agent: false } : s)));
       setError(null);
     } catch (err) {
-      setError(`Couldn't keep it: ${err}`);
+      setError(uiText("Couldn't keep it: {0}", err));
     }
   };
 
@@ -143,8 +144,8 @@ export function LinkedMaterialSection({ contextSlug, sources, saveSources }: Lin
 
   return (
     <section>
-      <h3 className="text-[14px] font-medium text-text-base">Linked material</h3>
-      <p className="text-[12px] text-text-muted mt-0.5 mb-2">Agents read these where they are. Nothing is copied.</p>
+      <h3 className="text-[14px] font-medium text-text-base">{uiText("Linked material")}</h3>
+      <p className="text-[12px] text-text-muted mt-0.5 mb-2">{uiText("Agents read these where they are. Nothing is copied.")}</p>
 
       {error && <p className="mb-2 text-[12px] text-danger">{error}</p>}
 
@@ -162,11 +163,11 @@ export function LinkedMaterialSection({ contextSlug, sources, saveSources }: Lin
                         className="flex-shrink-0 inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-1.5 py-px text-[10px] font-medium text-warning"
                         title={
                           source.kind === "url"
-                            ? "An agent added this. Until you keep it, it can only reach public web addresses."
-                            : "An agent added this. Check it and keep it, or remove it."
+                            ? uiText("An agent added this. Until you keep it, it can only reach public web addresses.")
+                            : uiText("An agent added this. Check it and keep it, or remove it.")
                         }
                       >
-                        <Bot size={10} /> Added by an agent
+                        <Bot size={10} /> {uiText("Added by an agent")}
                       </span>
                     )}
                   </div>
@@ -176,9 +177,9 @@ export function LinkedMaterialSection({ contextSlug, sources, saveSources }: Lin
                   <button
                     onClick={() => void keep(source)}
                     className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors"
-                    aria-label={`Keep ${source.display_name || source.id}`}
+                    aria-label={uiText("Keep {0}", source.display_name || source.id)}
                   >
-                    <Check size={12} /> Keep
+                    <Check size={12} /> {uiText("Keep")}
                   </button>
                 )}
                 <button
@@ -186,12 +187,12 @@ export function LinkedMaterialSection({ contextSlug, sources, saveSources }: Lin
                   className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors"
                   aria-expanded={previewId === source.id}
                 >
-                  <Eye size={12} /> {previewId === source.id ? "Hide preview" : "Preview"}
+                  <Eye size={12} /> {previewId === source.id ? uiText("Hide preview") : uiText("Preview")}
                 </button>
-                <button onClick={() => setEditing({ source, isNew: false })} className="p-1 text-text-muted hover:text-text-base transition-colors" aria-label={`Edit ${source.display_name || source.id}`}>
+                <button onClick={() => setEditing({ source, isNew: false })} className="p-1 text-text-muted hover:text-text-base transition-colors" aria-label={uiText("Edit {0}", source.display_name || source.id)}>
                   <Pencil size={12} />
                 </button>
-                <button onClick={() => void remove(source)} className="p-1 text-text-muted hover:text-danger transition-colors" aria-label={`Remove ${source.display_name || source.id}`}>
+                <button onClick={() => void remove(source)} className="p-1 text-text-muted hover:text-danger transition-colors" aria-label={uiText("Remove {0}", source.display_name || source.id)}>
                   <X size={13} />
                 </button>
               </div>
@@ -207,13 +208,13 @@ export function LinkedMaterialSection({ contextSlug, sources, saveSources }: Lin
 
       <div className="flex flex-wrap gap-2">
         <button onClick={() => void startLocal()} className={SECONDARY_BUTTON_CLASS}>
-          <FolderPlus size={12} /> Add a folder or file
+          <FolderPlus size={12} /> {uiText("Add a folder or file")}
         </button>
         <button onClick={() => startNew("url")} className={SECONDARY_BUTTON_CLASS}>
-          <Link size={12} /> Add a web page
+          <Link size={12} /> {uiText("Add a web page")}
         </button>
         <button onClick={() => startNew("cloud")} className={SECONDARY_BUTTON_CLASS}>
-          <Cloud size={12} /> Add from Automatic cloud
+          <Cloud size={12} /> {uiText("Add from Automatic cloud")}
         </button>
       </div>
 
@@ -258,7 +259,7 @@ function LinkedSourceDialog({
     const named: LinkedSource = source.display_name.trim()
       ? { ...source, display_name: source.display_name.trim() }
       : { ...source, display_name: source.kind === "url" ? nameFromUrl(source.config.url) : source.display_name };
-    if (!named.display_name) return setError("Give it a name.");
+    if (!named.display_name) return setError(uiText("Give it a name."));
     // Ids are generated and never shown, so check only what the user entered.
     const problem = sourceProblem({ ...named, id: "probe" }, []);
     if (problem) return setError(problem);
@@ -289,25 +290,25 @@ function LinkedSourceDialog({
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>Cancel</button>
-          <button onClick={() => void submit()} disabled={busy} className={PRIMARY_BUTTON_CLASS}>{isNew ? "Add" : "Save"}</button>
+          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>{uiText("Cancel")}</button>
+          <button onClick={() => void submit()} disabled={busy} className={PRIMARY_BUTTON_CLASS}>{isNew ? uiText("Add") : uiText("Save")}</button>
         </>
       }
     >
       {source.kind === "local" && (
         <>
           <div>
-            <label className={LABEL_CLASS}>Location</label>
+            <label className={LABEL_CLASS}>{uiText("Location")}</label>
             <div className="text-[12px] text-text-base font-mono break-all bg-bg-base border border-border-strong/40 rounded-md px-3 py-2">
-              {source.config.path || "Nothing chosen yet"}
+              {source.config.path || uiText("Nothing chosen yet")}
             </div>
             <div className="flex gap-2 mt-2">
-              <button onClick={() => void pick(true)} className={SECONDARY_BUTTON_CLASS}><FolderOpen size={12} /> Choose folder</button>
-              <button onClick={() => void pick(false)} className={SECONDARY_BUTTON_CLASS}><FilePlus size={12} /> Choose file</button>
+              <button onClick={() => void pick(true)} className={SECONDARY_BUTTON_CLASS}><FolderOpen size={12} /> {uiText("Choose folder")}</button>
+              <button onClick={() => void pick(false)} className={SECONDARY_BUTTON_CLASS}><FilePlus size={12} /> {uiText("Choose file")}</button>
             </div>
           </div>
           <div>
-            <label className={LABEL_CLASS}>Which files</label>
+            <label className={LABEL_CLASS}>{uiText("Which files")}</label>
             <div className="relative">
               <select
                 value={customFiles ? "custom" : "default"}
@@ -316,11 +317,11 @@ function LinkedSourceDialog({
                   setCustomFiles(custom);
                   if (!custom && source.kind === "local") setSource({ ...source, config: { ...source.config, include: [] } });
                 }}
-                aria-label="Which files"
+                aria-label={uiText("Which files")}
                 className="w-full appearance-none text-[13px] text-text-base bg-bg-input border border-border-strong/50 rounded-md px-2.5 pr-7 py-2 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors"
               >
-                <option value="default">Markdown and text files</option>
-                <option value="custom">Only files matching patterns…</option>
+                <option value="default">{uiText("Markdown and text files")}</option>
+                <option value="custom">{uiText("Only files matching patterns…")}</option>
               </select>
               <ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />
             </div>
@@ -337,10 +338,10 @@ function LinkedSourceDialog({
                   }
                   placeholder={DEFAULT_LOCAL_INCLUDE.join("\n")}
                   rows={3}
-                  aria-label="File patterns"
+                  aria-label={uiText("File patterns")}
                   className={`${FIELD_CLASS} mt-2 font-mono text-[12px] resize-none`}
                 />
-                <p className={HINT_CLASS}>One pattern per line, such as **/*.md. Hidden files are never shared.</p>
+                <p className={HINT_CLASS}>{uiText("One pattern per line, such as **/*.md. Hidden files are never shared.")}</p>
               </>
             )}
           </div>
@@ -350,7 +351,7 @@ function LinkedSourceDialog({
       {source.kind === "url" && (
         <>
           <div>
-            <label className={LABEL_CLASS} htmlFor="linked-url">Web address</label>
+            <label className={LABEL_CLASS} htmlFor="linked-url">{uiText("Web address")}</label>
             <input
               id="linked-url"
               type="url"
@@ -362,12 +363,12 @@ function LinkedSourceDialog({
             />
           </div>
           <div>
-            <label className={LABEL_CLASS}>Keep a downloaded copy for</label>
+            <label className={LABEL_CLASS}>{uiText("Keep a downloaded copy for")}</label>
             <div className="relative">
               <select
                 value={source.config.ttl_secs}
                 onChange={(e) => source.kind === "url" && setSource({ ...source, config: { ...source.config, ttl_secs: Number(e.target.value) } })}
-                aria-label="Keep a downloaded copy for"
+                aria-label={uiText("Keep a downloaded copy for")}
                 className="w-full appearance-none text-[13px] text-text-base bg-bg-input border border-border-strong/50 rounded-md px-2.5 pr-7 py-2 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors"
               >
                 {COPY_LIFETIME_OPTIONS.map((o) => (
@@ -377,8 +378,7 @@ function LinkedSourceDialog({
               <ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />
             </div>
             <p className={HINT_CLASS}>
-              The page is downloaded when an agent first reads it. Later reads use the copy until this time is up, then
-              the next read downloads it again.
+              {uiText("The page is downloaded when an agent first reads it. Later reads use the copy until this time is up, then the next read downloads it again.")}
             </p>
           </div>
         </>
@@ -386,7 +386,7 @@ function LinkedSourceDialog({
 
       {source.kind === "cloud" && (
         <div>
-          <label className={LABEL_CLASS} htmlFor="linked-cloud">Cloud source id</label>
+          <label className={LABEL_CLASS} htmlFor="linked-cloud">{uiText("Cloud source id")}</label>
           <input
             id="linked-cloud"
             value={source.config.source_id}
@@ -395,27 +395,27 @@ function LinkedSourceDialog({
             autoFocus
             className={`${FIELD_CLASS} font-mono`}
           />
-          <p className={HINT_CLASS}>Shown on the source's page in the Automatic web app. You need to be signed in.</p>
+          <p className={HINT_CLASS}>{uiText("Shown on the source's page in the Automatic web app. You need to be signed in.")}</p>
         </div>
       )}
 
       <div>
-        <label className={LABEL_CLASS} htmlFor="linked-name">Name</label>
+        <label className={LABEL_CLASS} htmlFor="linked-name">{uiText("Name")}</label>
         <input
           id="linked-name"
           value={source.display_name}
           onChange={(e) => setSource({ ...source, display_name: e.target.value })}
-          placeholder={source.kind === "url" ? nameFromUrl(source.config.url) || "Public API reference" : "Architecture decisions"}
+          placeholder={source.kind === "url" ? nameFromUrl(source.config.url) || uiText("Public API reference") : uiText("Architecture decisions")}
           className={FIELD_CLASS}
         />
       </div>
       <div>
-        <label className={LABEL_CLASS} htmlFor="linked-note">Note for agents <span className="text-text-muted font-normal">(optional)</span></label>
+        <label className={LABEL_CLASS} htmlFor="linked-note">{uiText("Note for agents")} <span className="text-text-muted font-normal">{uiText("(optional)")}</span></label>
         <input
           id="linked-note"
           value={source.description}
           onChange={(e) => setSource({ ...source, description: e.target.value })}
-          placeholder="When should an agent look here?"
+          placeholder={uiText("When should an agent look here?")}
           className={FIELD_CLASS}
         />
       </div>

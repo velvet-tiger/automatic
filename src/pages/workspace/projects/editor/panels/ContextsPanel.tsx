@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 import { useEffect, useState, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, BookMarked, Check, Cloud, Layers, Plus, Search, X } from "lucide-react";
@@ -79,7 +80,7 @@ export function ContextsPanel({
       const result: Context[] = await invoke("list_contexts");
       setLibrary([...result].sort((a, b) => (a.display_name || a.slug).localeCompare(b.display_name || b.slug)));
     } catch (err) {
-      setError(`Couldn't load contexts: ${err}`);
+      setError(uiText("Couldn't load contexts: {0}", err));
     }
   };
 
@@ -127,7 +128,7 @@ export function ContextsPanel({
         local_ignored_contexts: ignored.filter((c) => c !== slug),
       });
     } catch (err) {
-      setError(`Couldn't attach "${bySlug.get(slug)?.display_name || slug}": ${err}`);
+      setError(uiText("Couldn't attach \"{0}\": {1}", bySlug.get(slug)?.display_name || slug, err));
     } finally {
       setBusy(false);
     }
@@ -157,7 +158,7 @@ export function ContextsPanel({
     try {
       await change(slug, "detach_context");
     } catch (err) {
-      setError(`Couldn't remove "${bySlug.get(slug)?.display_name || slug}": ${err}`);
+      setError(uiText("Couldn't remove \"{0}\": {1}", bySlug.get(slug)?.display_name || slug, err));
     }
   };
 
@@ -165,14 +166,13 @@ export function ContextsPanel({
     <section className="max-w-3xl space-y-4">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h3 className="text-[14px] font-medium text-text-base">Contexts</h3>
+          <h3 className="text-[14px] font-medium text-text-base">{uiText("Contexts")}</h3>
           <p className="text-[12px] text-text-muted mt-0.5">
-            Reference material for this project. Agents can read a context once you attach it here, or a group this
-            project joined or a profile it uses provides it. Nothing is copied into the project.
+            {uiText("Reference material for this project. Agents can read a context once you attach it here, or a group this project joined or a profile it uses provides it. Nothing is copied into the project.")}
           </p>
         </div>
         <button onClick={() => setPicking(true)} disabled={busy} className={`${PRIMARY_BUTTON_CLASS} flex-shrink-0`}>
-          <Plus size={12} /> Attach a context
+          <Plus size={12} /> {uiText("Attach a context")}
         </button>
       </div>
 
@@ -180,24 +180,24 @@ export function ContextsPanel({
         <div className="flex items-start gap-2 px-3 py-2 bg-danger/10 border border-danger/30 rounded-lg text-[12px] text-danger">
           <AlertTriangle size={13} className="flex-shrink-0 mt-0.5" />
           <span className="flex-1 break-words">{error}</span>
-          <button onClick={() => setError(null)} className="text-danger/70 hover:text-danger" aria-label="Dismiss"><X size={12} /></button>
+          <button onClick={() => setError(null)} className="text-danger/70 hover:text-danger" aria-label={uiText("Dismiss")}><X size={12} /></button>
         </div>
       )}
 
       {attached.length === 0 ? (
         <div className="px-4 py-8 bg-bg-input border border-border-strong/40 rounded-lg text-center">
           <BookMarked size={20} className="mx-auto mb-2 text-text-muted" strokeWidth={1.5} />
-          <p className="text-[13px] text-text-base mb-1">No contexts yet</p>
+          <p className="text-[13px] text-text-base mb-1">{uiText("No contexts yet")}</p>
           <p className="text-[12px] text-text-muted mb-4">
-            Attach coding standards, docs, or anything else agents should know about this project.
+            {uiText("Attach coding standards, docs, or anything else agents should know about this project.")}
           </p>
           <div className="flex items-center justify-center gap-2">
             <button onClick={() => setPicking(true)} className={PRIMARY_BUTTON_CLASS}>
-              <Plus size={12} /> Attach a context
+              <Plus size={12} /> {uiText("Attach a context")}
             </button>
             {onNavigateToContexts && (
               <button onClick={onNavigateToContexts} className={SECONDARY_BUTTON_CLASS}>
-                Create one in the Library
+                {uiText("Create one in the Library")}
               </button>
             )}
           </div>
@@ -218,7 +218,7 @@ export function ContextsPanel({
                   <div className="text-[13px] text-text-base truncate">{context?.display_name || slug}</div>
                   <div className="text-[11px] text-text-muted truncate">
                     {missing
-                      ? "This context no longer exists in the Library."
+                      ? uiText("This context no longer exists in the Library.")
                       : [context?.description, context ? summariseContext(context) : ""].filter(Boolean).join(" · ")}
                   </div>
                 </div>
@@ -226,16 +226,16 @@ export function ContextsPanel({
                   <>
                     <span
                       className="text-[11px] text-warning bg-warning/10 border border-warning/30 rounded px-1.5 py-0.5 flex-shrink-0"
-                      title="This project's shared settings include this context. It is not turned on for this computer yet, so agents cannot read it until you attach it."
+                      title={uiText("This project's shared settings include this context. It is not turned on for this computer yet, so agents cannot read it until you attach it.")}
                     >
-                      {isIgnored ? "Ignored" : "Pending"}
+                      {isIgnored ? uiText("Ignored") : uiText("Pending")}
                     </span>
                     <button
                       onClick={() => void accept(slug)}
                       disabled={busy}
                       className="px-2 py-0.5 text-[11px] font-medium text-brand hover:text-brand-hover hover:bg-brand/10 rounded transition-colors flex-shrink-0 disabled:opacity-50"
                     >
-                      Attach
+                      {uiText("Attach")}
                     </button>
                   </>
                 )}
@@ -244,9 +244,9 @@ export function ContextsPanel({
                   <button
                     onClick={() => onNavigateToGroup?.(group)}
                     className="flex items-center gap-1 text-[11px] text-text-muted bg-bg-sidebar border border-border-strong/30 rounded px-1.5 py-0.5 hover:text-brand transition-colors flex-shrink-0"
-                    title="This group provides it. Remove it from the group to take it off this project."
+                    title={uiText("This group provides it. Remove it from the group to take it off this project.")}
                   >
-                    <Layers size={10} /> From group: {group}
+                    <Layers size={10} /> {uiText("From group:")} {group}
                   </button>
                 ) : profile ? (
                   <LockedRemoveButton profile={profile} padding="p-1" />
@@ -255,8 +255,8 @@ export function ContextsPanel({
                     onClick={() => void detach(slug)}
                     disabled={busy}
                     className="p-1 text-text-muted hover:text-danger transition-colors flex-shrink-0 disabled:opacity-50"
-                    aria-label={`Remove ${context?.display_name || slug}`}
-                    title="Remove from this project"
+                    aria-label={uiText("Remove {0}", context?.display_name || slug)}
+                    title={uiText("Remove from this project")}
                   >
                     <X size={13} />
                   </button>
@@ -320,23 +320,23 @@ function AttachContextDialog({
 
   return (
     <ContextDialog
-      title="Attach a context"
+      title={uiText("Attach a context")}
       onClose={onClose}
       footer={
         <>
           {onCreateNew && (
             <button onClick={onCreateNew} className={`${SECONDARY_BUTTON_CLASS} mr-auto`}>
-              <Plus size={12} /> New context
+              <Plus size={12} /> {uiText("New context")}
             </button>
           )}
-          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>Cancel</button>
-          <button onClick={() => void attach()} disabled={!selected || busy} className={PRIMARY_BUTTON_CLASS}>Attach</button>
+          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>{uiText("Cancel")}</button>
+          <button onClick={() => void attach()} disabled={!selected || busy} className={PRIMARY_BUTTON_CLASS}>{uiText("Attach")}</button>
         </>
       }
     >
       {library.length === 0 ? (
         <p className="text-[13px] text-text-muted">
-          There are no contexts in the Library yet. Create one first, then attach it here.
+          {uiText("There are no contexts in the Library yet. Create one first, then attach it here.")}
         </p>
       ) : (
         <>
@@ -345,14 +345,14 @@ function AttachContextDialog({
             <input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter contexts"
-              aria-label="Filter contexts"
+              placeholder={uiText("Filter contexts")}
+              aria-label={uiText("Filter contexts")}
               autoFocus
               className="flex-1 bg-transparent outline-none text-[13px] text-text-base placeholder-text-muted/50"
             />
           </div>
           {visible.length === 0 ? (
-            <p className="text-[12px] text-text-muted">Nothing matches.</p>
+            <p className="text-[12px] text-text-muted">{uiText("Nothing matches.")}</p>
           ) : (
             <ul className="space-y-0.5">
               {visible.map((c) => {
@@ -374,7 +374,7 @@ function AttachContextDialog({
                         <div className="text-[11px] text-text-muted truncate">{c.description || summariseContext(c)}</div>
                       </div>
                       {isAttached && (
-                        <span className="flex items-center gap-1 text-[11px] text-text-muted"><Check size={11} /> Attached</span>
+                        <span className="flex items-center gap-1 text-[11px] text-text-muted"><Check size={11} /> {uiText("Attached")}</span>
                       )}
                     </button>
                   </li>

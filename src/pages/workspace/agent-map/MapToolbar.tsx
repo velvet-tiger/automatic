@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useId, useRef, useState } from "react";
 import { Info, Maximize, Minus, Plus } from "lucide-react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
@@ -43,25 +44,25 @@ export default function MapToolbar({ zoom, onZoomIn, onZoomOut, onReset, onFit }
   return (
     <div
       role="toolbar"
-      aria-label="Map view"
+      aria-label={uiText("Map view")}
       className="flex items-center gap-0.5 rounded-lg border border-border-strong/40 bg-bg-input p-0.5 shadow-lg"
     >
-      <button type="button" className={iconButton} aria-label="Zoom out" title="Zoom out (-)" onClick={onZoomOut}>
+      <button type="button" className={iconButton} aria-label={uiText("Zoom out")} title={uiText("Zoom out (-)")} onClick={onZoomOut}>
         <Minus size={14} />
       </button>
       <button
         type="button"
         className="h-7 min-w-[3.25rem] rounded px-1.5 text-[11.5px] tabular-nums text-text-muted hover:bg-surface-hover hover:text-text-base focus:outline-hidden focus-visible:ring-2 focus-visible:ring-brand/50"
-        aria-label={`Zoom ${Math.round(zoom * 100)}%. Reset to 100%`}
-        title="Reset to 100% (0)"
+        aria-label={uiText("Zoom {0}%. Reset to 100%", Math.round(zoom * 100))}
+        title={uiText("Reset to 100% (0)")}
         onClick={onReset}
       >
         {Math.round(zoom * 100)}%
       </button>
-      <button type="button" className={iconButton} aria-label="Zoom in" title="Zoom in (+)" onClick={onZoomIn}>
+      <button type="button" className={iconButton} aria-label={uiText("Zoom in")} title={uiText("Zoom in (+)")} onClick={onZoomIn}>
         <Plus size={14} />
       </button>
-      <button type="button" className={iconButton} aria-label="Fit" title="Fit the whole map" onClick={onFit}>
+      <button type="button" className={iconButton} aria-label={uiText("Fit")} title={uiText("Fit the whole map")} onClick={onFit}>
         <Maximize size={14} />
       </button>
       <span className="mx-0.5 h-4 w-px bg-border-strong/60" aria-hidden="true" />
@@ -75,7 +76,7 @@ export default function MapToolbar({ zoom, onZoomIn, onZoomOut, onReset, onFit }
             legendOpen ? "bg-surface-hover text-text-base" : "text-text-muted"
           }`}
         >
-          <Info size={13} /> Legend
+          <Info size={13} /> {uiText("Legend")}
         </button>
         {legendOpen && (
           <DropdownMenu className="absolute bottom-full right-0 mb-1 w-56 rounded-lg border border-border-strong bg-bg-sidebar shadow-xl z-50">

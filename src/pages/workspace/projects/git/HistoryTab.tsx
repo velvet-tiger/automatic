@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, Search } from "lucide-react";
@@ -174,7 +175,7 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
   return (
     <div className="flex flex-col min-h-0 h-full gap-3">
       <div className="flex items-center gap-2 flex-wrap">
-        <div role="group" aria-label="History view" className="flex h-7 items-stretch rounded-md border border-border-strong/50 bg-bg-input p-0.5">
+        <div role="group" aria-label={uiText("History view")} className="flex h-7 items-stretch rounded-md border border-border-strong/50 bg-bg-input p-0.5">
           {(["list", "tree"] as const).map((m) => (
             <button
               key={m}
@@ -183,7 +184,7 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
               onClick={() => setMode(m)}
               className={`rounded px-2.5 text-[11.5px] font-medium ${mode === m ? "bg-bg-sidebar text-text-base shadow-sm" : "text-text-muted hover:text-text-base"}`}
             >
-              {m === "list" ? "List" : "Tree"}
+              {m === "list" ? uiText("List") : uiText("Tree")}
             </button>
           ))}
         </div>
@@ -200,25 +201,25 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
             type="search"
             value={findInput}
             onChange={(e) => setFindInput(e.target.value)}
-            placeholder="Find a commit, author or file"
-            aria-label="Find a commit, author or file"
+            placeholder={uiText("Find a commit, author or file")}
+            aria-label={uiText("Find a commit, author or file")}
             maxLength={200}
             className="flex-1 min-w-0 bg-transparent text-[12px] text-text-base placeholder:text-text-muted focus:outline-none"
           />
         </label>
-        <ActionButton onClick={() => setCreating(!creating)}>New branch</ActionButton>
+        <ActionButton onClick={() => setCreating(!creating)}>{uiText("New branch")}</ActionButton>
         <span className="flex-1" />
         <span className="text-[11px] text-text-muted">{countText(history, mode === "tree" && find !== null)}</span>
       </div>
       {creating && <NewBranchForm branches={branches} start={null} onDone={() => setCreating(false)} />}
-      {history.error !== null && <ErrorLine>Could not read the history: {history.error}</ErrorLine>}
+      {history.error !== null && <ErrorLine>{uiText("Could not read the history:")} {history.error}</ErrorLine>}
       <div ref={pane.areaRef} className="flex flex-1 min-h-0">
         <Box className="min-h-0 min-w-0 flex-1 flex flex-col">
           {history.commits.length === 0 ? (
             history.loading ? (
-              <LoadingLine>Reading the history</LoadingLine>
+              <LoadingLine>{uiText("Reading the history")}</LoadingLine>
             ) : (
-              <EmptyLine>{find === null ? "No commits yet." : "No commits match."}</EmptyLine>
+              <EmptyLine>{find === null ? uiText("No commits yet.") : uiText("No commits match.")}</EmptyLine>
             )
           ) : (
             <CommitRows
@@ -238,7 +239,7 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize commit details"
+          aria-label={uiText("Resize commit details")}
           aria-valuenow={pane.width}
           tabIndex={0}
           onPointerDown={pane.onPointerDown}
@@ -250,7 +251,7 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
         <div className="min-h-0 flex shrink-0" style={{ width: pane.width, maxWidth: `${DETAIL_MAX_SHARE * 100}%` }}>
           <Box className="min-h-0 flex-1 overflow-y-auto custom-scrollbar">
             {selected === null ? (
-              <EmptyLine>Choose a commit to see its details.</EmptyLine>
+              <EmptyLine>{uiText("Choose a commit to see its details.")}</EmptyLine>
             ) : (
               <CommitDetailPane projectKey={projectKey} hash={selected} commits={history.commits} status={status} onSelect={selectCommit} />
             )}
@@ -395,7 +396,7 @@ function CommitRows({ commits, layout, laneWidth, head, branches, selected, onSe
   const now = Date.now();
   return (
     <div ref={box} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)} className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
-      <ul aria-label="Commits" className="relative" style={{ height: commits.length * HISTORY_ROW_HEIGHT }}>
+      <ul aria-label={uiText("Commits")} className="relative" style={{ height: commits.length * HISTORY_ROW_HEIGHT }}>
         {commits.slice(start, end).map((commit, offset) => {
           const index = start + offset;
           const isSelected = commit.hash === selected;
@@ -458,7 +459,7 @@ function RefChip({ ref_, session, onJump }: { ref_: RefLabel; session: boolean; 
     <>
       <button
         type="button"
-        title={`${ref_.fullRef}. Show this commit.`}
+        title={uiText("{0}. Show this commit.", ref_.fullRef)}
         onClick={(e) => {
           e.stopPropagation();
           onJump();
@@ -467,7 +468,7 @@ function RefChip({ ref_, session, onJump }: { ref_: RefLabel; session: boolean; 
       >
         {refText(ref_.kind, ref_.name, ref_.head)}
       </button>
-      {session && <Pill tone="info">session</Pill>}
+      {session && <Pill tone="info">{uiText("session")}</Pill>}
     </>
   );
 }
@@ -525,9 +526,9 @@ function CommitDetailPane({
   const read = useGitRead("git_commit_detail", { project: projectKey, hash }, parseCommitDetail, `${projectKey}\n${hash}`);
   const [file, setFile] = useState<string | null>(null);
   useEffect(() => setFile(null), [hash]);
-  if (read.status === "loading") return <LoadingLine>Reading the commit</LoadingLine>;
-  if (read.status === "failed") return <ErrorLine>Could not read the commit: {read.error}</ErrorLine>;
-  if (read.value === null) return <EmptyLine>This folder is not in a git repository.</EmptyLine>;
+  if (read.status === "loading") return <LoadingLine>{uiText("Reading the commit")}</LoadingLine>;
+  if (read.status === "failed") return <ErrorLine>{uiText("Could not read the commit:")} {read.error}</ErrorLine>;
+  if (read.value === null) return <EmptyLine>{uiText("This folder is not in a git repository.")}</EmptyLine>;
   return <DetailBody projectKey={projectKey} detail={read.value} commits={commits} status={status} file={file} onFile={setFile} onSelect={onSelect} />;
 }
 
@@ -571,13 +572,13 @@ function DetailBody({
       <p className="mt-1 text-[11px] text-text-muted">
         <span className="font-mono">{shortHash(detail.hash)}</span> · {detail.author} · {new Date(detail.authorDate).toLocaleString()}
       </p>
-      {detail.committer !== detail.author && <p className="text-[11px] text-text-muted">Committed by {detail.committer}</p>}
+      {detail.committer !== detail.author && <p className="text-[11px] text-text-muted">{uiText("Committed by")} {detail.committer}</p>}
       {detail.parents.length > 0 && (
         <p className="mt-1 text-[11px] text-text-muted">
-          {detail.parents.length === 1 ? "Parent " : "Parents "}
+          {detail.parents.length === 1 ? uiText("Parent ") : uiText("Parents ")}
           {detail.parents.map((parent, i) => (
             <span key={parent}>
-              {i > 0 && (i === detail.parents.length - 1 ? " and " : ", ")}
+              {i > 0 && (i === detail.parents.length - 1 ? uiText(" and ") : ", ")}
               <button type="button" onClick={() => onSelect(parent)} className="font-mono text-text-base hover:underline">
                 {parentLabel(parent, commits)}
               </button>
@@ -593,15 +594,15 @@ function DetailBody({
           className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-border-strong/50 text-[11px] text-text-muted hover:text-text-base hover:bg-surface-hover"
         >
           {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
-          {copied ? "Copied" : "Copy hash"}
+          {copied ? uiText("Copied") : uiText("Copy hash")}
         </button>
-        <ActionButton onClick={() => toggle({ kind: "branch" })}>New branch here</ActionButton>
-        <ActionButton onClick={() => toggle({ kind: "tag" })}>Tag…</ActionButton>
-        <ActionButton onClick={() => toggle({ kind: "cherryPick" })}>Cherry-pick</ActionButton>
-        <ActionButton onClick={() => toggle({ kind: "revert" })}>Revert</ActionButton>
+        <ActionButton onClick={() => toggle({ kind: "branch" })}>{uiText("New branch here")}</ActionButton>
+        <ActionButton onClick={() => toggle({ kind: "tag" })}>{uiText("Tag…")}</ActionButton>
+        <ActionButton onClick={() => toggle({ kind: "cherryPick" })}>{uiText("Cherry-pick")}</ActionButton>
+        <ActionButton onClick={() => toggle({ kind: "revert" })}>{uiText("Revert")}</ActionButton>
         {merges.map((branch) => (
           <ActionButton key={branch} onClick={() => toggle({ kind: "merge", branch })}>
-            Merge {branch} into {status.branch}
+            {uiText("Merge")} {branch} {uiText("into")} {status.branch}
           </ActionButton>
         ))}
       </div>
@@ -620,11 +621,11 @@ function DetailBody({
       {form?.kind === "branch" && <NewBranchForm branches={null} start={detail.hash} onDone={() => setForm(null)} />}
       {form?.kind === "tag" && <NewTagForm target={detail.hash} onDone={() => setForm(null)} />}
       {form?.kind === "merge" && <IntegratePanel key={form.branch} projectKey={projectKey} action="merge" branch={form.branch} onDone={() => setForm(null)} />}
-      <SectionHead label="Files" note={detail.files.length} />
+      <SectionHead label={uiText("Files")} note={detail.files.length} />
       {detail.files.length === 0 ? (
-        <EmptyLine>No files changed.</EmptyLine>
+        <EmptyLine>{uiText("No files changed.")}</EmptyLine>
       ) : (
-        <ul aria-label="Files in this commit" className="font-mono text-[11.5px]">
+        <ul aria-label={uiText("Files in this commit")} className="font-mono text-[11.5px]">
           {detail.files.map((f) => (
             <li key={f.path}>
               <button
@@ -641,15 +642,15 @@ function DetailBody({
           ))}
         </ul>
       )}
-      {detail.filesTruncated && <p className="mt-1 text-[11px] text-text-muted">Only the first 2,000 files show.</p>}
+      {detail.filesTruncated && <p className="mt-1 text-[11px] text-text-muted">{uiText("Only the first 2,000 files show.")}</p>}
     </div>
   );
 }
 
 function CommitFileDiff({ projectKey, hash, path }: { projectKey: string; hash: string; path: string }) {
   const read = useGitRead("git_file_diff", { project: projectKey, path, source: "commit", hash }, parseGitFileDiff, `${projectKey}\n${hash}\n${path}`);
-  if (read.status === "loading") return <LoadingLine>Reading the diff</LoadingLine>;
-  if (read.status === "failed") return <ErrorLine>Could not read the diff: {read.error}</ErrorLine>;
+  if (read.status === "loading") return <LoadingLine>{uiText("Reading the diff")}</LoadingLine>;
+  if (read.status === "failed") return <ErrorLine>{uiText("Could not read the diff:")} {read.error}</ErrorLine>;
   if (read.value === null) return null;
   return <DiffBodyView path={path} body={read.value.body} className="my-1 max-h-[50vh] font-mono" />;
 }

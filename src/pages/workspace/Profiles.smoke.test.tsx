@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import Profiles from "./Profiles";
+import { setLanguage, useLanguage } from "../../lib/i18n";
 
 describe("Profiles (smoke)", () => {
   beforeEach(() => {
@@ -54,6 +55,38 @@ describe("Profiles (smoke)", () => {
       expect(screen.getByText("baseline")).toBeInTheDocument();
       expect(screen.getByText("1 skill · 2 rules")).toBeInTheDocument();
     });
+  });
+
+  it("keeps a profile draft and Codex option values across language changes", async () => {
+    function Editor() {
+      useLanguage();
+      return <Profiles />;
+    }
+    mockInvoke({
+      get_project_profiles: ["Projects"],
+      read_project_profile: JSON.stringify({ name: "Projects", skills: ["test"] }),
+      list_codex_plugins: { "game@local": false },
+      get_projects_referencing_profile: [], get_groups_referencing_profile: [],
+    });
+    const view = render(<Editor />);
+    try {
+      fireEvent.click(await screen.findByText("Projects"));
+      fireEvent.click(await screen.findByText(/Codex plugins/));
+      const plugin = await screen.findByLabelText("game@local");
+      fireEvent.change(plugin, { target: { value: "on" } });
+      const description = screen.getByPlaceholderText(/What is this profile for/);
+      fireEvent.change(description, { target: { value: "Save" } });
+      act(() => setLanguage("zh-CN"));
+      expect(screen.getByLabelText("game@local")).toHaveValue("on");
+      expect(plugin).toHaveDisplayValue("开启");
+      expect(screen.getByRole("columnheader", { name: "名称" })).toBeInTheDocument();
+      expect(screen.getByPlaceholderText(/这套环境配置/)).toHaveValue("Save");
+      expect(screen.getAllByText("Projects").length).toBeGreaterThan(0);
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "save_project_profile")).toBe(false);
+    } finally {
+      view.unmount();
+      setLanguage("en");
+    }
   });
 
   it("saves explicit Codex plugin choices and clears inherited ones", async () => {

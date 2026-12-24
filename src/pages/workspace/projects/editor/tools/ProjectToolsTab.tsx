@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // Extracted verbatim from Projects.tsx (behavior-preserving refactor).
 
 import { useState } from "react";
@@ -76,7 +77,7 @@ export function ProjectToolsTab({ projectDir, projectTools, entries, loading, on
   if (loading) {
     return (
       <div className="flex items-center justify-center py-12 text-[12px] text-text-muted">
-        Loading tools…
+        {uiText("Loading tools…")}
       </div>
     );
   }
@@ -91,11 +92,11 @@ export function ProjectToolsTab({ projectDir, projectTools, entries, loading, on
         <div className="flex flex-col items-center justify-center gap-4 text-center py-12 px-6">
           <Wrench size={32} className="text-text-muted opacity-40" />
           <div>
-            <p className="text-[13px] font-medium text-text-base mb-1">No tools registered</p>
+            <p className="text-[13px] font-medium text-text-base mb-1">{uiText("No tools registered")}</p>
             <p className="text-[12px] text-text-muted leading-relaxed max-w-[320px]">
-              Tools are installed by plugins. Enable a plugin in{" "}
-              <span className="font-medium text-text-base">Settings → Plugins</span>{" "}
-              to register tools here.
+              {uiText("Tools are installed by plugins. Enable a plugin in")}{" "}
+              <span className="font-medium text-text-base">{uiText("Settings → Plugins")}</span>{" "}
+              {uiText("to register tools here.")}
             </p>
           </div>
         </div>
@@ -113,9 +114,9 @@ export function ProjectToolsTab({ projectDir, projectTools, entries, loading, on
         <div className="flex-1 flex items-start gap-2.5 px-3 py-2.5 rounded-lg bg-bg-input border border-border-strong/30 text-[12px] text-text-muted">
           <Wrench size={13} className="flex-shrink-0 mt-0.5" />
           <span>
-            Tools are registered by plugins. Add them manually or use Auto-detect to scan this project.
+            {uiText("Tools are registered by plugins. Add them manually or use Auto-detect to scan this project.")}
             {!projectDir && (
-              <span className="text-warning ml-1">Set a project directory to enable detection.</span>
+              <span className="text-warning ml-1">{uiText("Set a project directory to enable detection.")}</span>
             )}
           </span>
         </div>
@@ -123,10 +124,10 @@ export function ProjectToolsTab({ projectDir, projectTools, entries, loading, on
           onClick={handleAutoDetect}
           disabled={detecting || !projectDir}
           className="flex items-center gap-1.5 px-3 py-2 text-[12px] font-medium border border-border-strong/50 rounded-lg text-text-muted hover:text-text-base hover:bg-bg-input transition-colors disabled:opacity-40 flex-shrink-0"
-          title={!projectDir ? "Set a project directory first" : "Scan the project directory for installed tools"}
+          title={!projectDir ? uiText("Set a project directory first") : uiText("Scan the project directory for installed tools")}
         >
           <RefreshCw size={12} className={detecting ? "animate-spin" : ""} />
-          {detecting ? "Detecting…" : "Auto-detect"}
+          {detecting ? uiText("Detecting…") : uiText("Auto-detect")}
         </button>
       </div>
 
@@ -141,7 +142,7 @@ export function ProjectToolsTab({ projectDir, projectTools, entries, loading, on
           <div className="flex items-center gap-2 mb-2">
             <CheckCircle2 size={12} className="text-green-400" />
             <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-              In this project
+              {uiText("In this project")}
             </span>
           </div>
           <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden divide-y divide-border-strong/20">
@@ -163,7 +164,7 @@ export function ProjectToolsTab({ projectDir, projectTools, entries, loading, on
           <div className="flex items-center gap-2 mb-2">
             <MinusCircle size={12} className="text-text-muted" />
             <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-              Available tools
+              {uiText("Available tools")}
             </span>
           </div>
           <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden divide-y divide-border-strong/20">
@@ -213,25 +214,25 @@ export function ToolInfoSidebar({ entry, active, onAdd, onRemove }: ToolInfoSide
         {active ? (
           <>
             <span className="flex items-center justify-center gap-1 text-[11px] text-green-400">
-              <CheckCircle2 size={12} /> Active in project
+              <CheckCircle2 size={12} /> {uiText("Active in project")}
             </span>
             <button
               onClick={onRemove}
               className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg border border-danger/30 text-danger hover:bg-danger/10 transition-colors"
             >
-              <X size={12} /> Remove
+              <X size={12} /> {uiText("Remove")}
             </button>
           </>
         ) : (
           <>
             <span className="flex items-center justify-center gap-1 text-[11px] text-text-muted">
-              <MinusCircle size={12} /> Not in project
+              <MinusCircle size={12} /> {uiText("Not in project")}
             </span>
             <button
               onClick={onAdd}
               className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg border border-brand/40 text-brand hover:bg-brand/10 transition-colors"
             >
-              <Plus size={12} /> Add to project
+              <Plus size={12} /> {uiText("Add to project")}
             </button>
           </>
         )}
@@ -270,13 +271,13 @@ export function ToolInfoSidebar({ entry, active, onAdd, onRemove }: ToolInfoSide
         )}
         {entry.detect_dir && (
           <div className="flex items-center gap-1 text-text-muted font-mono">
-            <span className="text-[9px] px-1 py-0.5 rounded bg-bg-input border border-border-strong/40 uppercase tracking-wider non-mono text-[9px]">dir</span>
+            <span className="text-[9px] px-1 py-0.5 rounded bg-bg-input border border-border-strong/40 uppercase tracking-wider non-mono text-[9px]">{uiText("dir")}</span>
             {entry.detect_dir}/
           </div>
         )}
         {entry.detect_binary && (
           <div className="flex items-center gap-1 text-text-muted font-mono">
-            <span className="text-[9px] px-1 py-0.5 rounded bg-bg-input border border-border-strong/40 uppercase tracking-wider non-mono text-[9px]">bin</span>
+            <span className="text-[9px] px-1 py-0.5 rounded bg-bg-input border border-border-strong/40 uppercase tracking-wider non-mono text-[9px]">{uiText("bin")}</span>
             {entry.detect_binary}
             {entry.detected === true && <span className="non-mono text-green-400 text-[10px]">✓</span>}
             {entry.detected === false && <span className="non-mono text-text-muted text-[10px]">✗</span>}
@@ -347,7 +348,7 @@ function ProjectToolRow({ entry, active, onAdd, onRemove }: ProjectToolRowProps)
               className="flex items-center gap-1 text-[11px] text-brand hover:underline"
             >
               <ExternalLink size={10} />
-              Docs
+              {uiText("Docs")}
             </a>
           )}
         </div>
@@ -357,12 +358,12 @@ function ProjectToolRow({ entry, active, onAdd, onRemove }: ProjectToolRowProps)
           <>
             <span className="flex items-center gap-1 text-[11px] text-green-400">
               <CheckCircle2 size={11} />
-              Active
+              {uiText("Active")}
             </span>
             <button
               onClick={onRemove}
               className="opacity-0 group-hover:opacity-100 p-1 rounded text-text-muted hover:text-danger hover:bg-danger/10 transition-all"
-              title="Remove from project"
+              title={uiText("Remove from project")}
             >
               <X size={12} />
             </button>
@@ -371,10 +372,10 @@ function ProjectToolRow({ entry, active, onAdd, onRemove }: ProjectToolRowProps)
           <button
             onClick={onAdd}
             className="flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded border border-border-strong/50 text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors"
-            title="Add to project"
+            title={uiText("Add to project")}
           >
             <Plus size={11} />
-            Add
+            {uiText("Add")}
           </button>
         )}
       </div>
@@ -409,7 +410,7 @@ export function ProjectToolDetailPanel({ entry, projectDir, active, onAdd, onRem
       <section className="flex-1 min-w-0">
         <div className="flex flex-col items-center justify-center gap-3 py-16 text-center text-text-muted">
           <ProjectToolAvatar tool={entry} size={40} />
-          <p className="text-[12px]">No additional detail view for this tool.</p>
+          <p className="text-[12px]">{uiText("No additional detail view for this tool.")}</p>
         </div>
       </section>
       <ToolInfoSidebar entry={entry} active={active} onAdd={onAdd} onRemove={onRemove} />

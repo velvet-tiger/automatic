@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 /**
  * Diff layouts: how a file's hunks are laid out on screen (unified, side by
  * side, or changes only), the stored layout choice, and a parser that turns
@@ -10,9 +11,9 @@ import type { DiffLine, Hunk } from "./changes";
 export type DiffLayout = "unified" | "split" | "changes";
 
 export const DIFF_LAYOUTS: { value: DiffLayout; label: string; title: string }[] = [
-  { value: "unified", label: "Unified", title: "Old and new lines in one column" },
-  { value: "split", label: "Side by side", title: "Old lines on the left, new lines on the right" },
-  { value: "changes", label: "Changes only", title: "Only added and removed lines" },
+  { value: "unified", get label() { return uiText("Unified"); }, get title() { return uiText("Old and new lines in one column"); } },
+  { value: "split", get label() { return uiText("Side by side"); }, get title() { return uiText("Old lines on the left, new lines on the right"); } },
+  { value: "changes", get label() { return uiText("Changes only"); }, get title() { return uiText("Only added and removed lines"); } },
 ];
 
 /** localStorage key for the chosen layout, per machine. */

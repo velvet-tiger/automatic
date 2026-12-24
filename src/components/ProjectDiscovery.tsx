@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { homeDir } from "@tauri-apps/api/path";
@@ -140,7 +141,7 @@ export function useProjectDiscovery(active: boolean) {
       // and imports its MCP servers, so the user picks each one.
       setSelected(new Set());
     } catch (err) {
-      if (seq === scanSeq.current) setError(`The scan failed: ${String(err)}`);
+      if (seq === scanSeq.current) setError(uiText("The scan failed: {0}", String(err)));
     } finally {
       if (seq === scanSeq.current) setScanning(false);
     }
@@ -206,12 +207,12 @@ export function useProjectDiscovery(active: boolean) {
           const problem = await afterAdd(added);
           if (problem) setError(problem);
         } catch (err) {
-          setError(`The projects were added, but a follow-up step failed: ${String(err)}`);
+          setError(uiText("The projects were added, but a follow-up step failed: {0}", String(err)));
         }
       }
       return { added, failedCount: failed.size };
     } catch (err) {
-      setError(`Adding projects failed: ${String(err)}`);
+      setError(uiText("Adding projects failed: {0}", String(err)));
       return null;
     } finally {
       setAdding(false);
@@ -274,7 +275,7 @@ export function ProjectDiscoveryPanel({ state, scrollList = false }: { state: Pr
           onKeyDown={(e) => {
             if (e.key === "Enter" && !busy) void state.scan();
           }}
-          aria-label="Folder to search"
+          aria-label={uiText("Folder to search")}
           spellCheck={false}
           className="flex-1 min-w-0 px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 hover:border-border-strong focus:border-brand outline-none text-[12px] text-text-base font-mono"
         />
@@ -283,7 +284,7 @@ export function ProjectDiscoveryPanel({ state, scrollList = false }: { state: Pr
           disabled={busy}
           className="px-3 py-2 text-[12px] font-medium text-text-muted hover:text-text-base border border-border-strong/50 hover:bg-bg-sidebar rounded-md transition-colors disabled:opacity-50"
         >
-          Choose…
+          {uiText("Choose…")}
         </button>
         <button
           onClick={state.scan}
@@ -291,7 +292,7 @@ export function ProjectDiscoveryPanel({ state, scrollList = false }: { state: Pr
           className="px-3 py-2 text-[12px] font-medium bg-brand hover:bg-brand-hover text-white rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
         >
           {scanning && <Loader2 size={12} className="animate-spin" />}
-          {scanning ? "Searching…" : "Search"}
+          {scanning ? uiText("Searching…") : uiText("Search")}
         </button>
       </div>
 
@@ -302,7 +303,7 @@ export function ProjectDiscoveryPanel({ state, scrollList = false }: { state: Pr
         </div>
       )}
 
-      {scanning && <p className="text-[12px] text-text-muted">Searching folders. Large folders can take a minute.</p>}
+      {scanning && <p className="text-[12px] text-text-muted">{uiText("Searching folders. Large folders can take a minute.")}</p>}
 
       {report && <ScanSummary report={report} />}
 
@@ -311,7 +312,7 @@ export function ProjectDiscoveryPanel({ state, scrollList = false }: { state: Pr
           {addable.length > 0 && (
             <label className="flex items-center gap-2 px-3 py-2 border-b border-border-strong/40 text-[12px] text-text-muted cursor-pointer">
               <input type="checkbox" checked={allSelected} onChange={state.toggleAll} disabled={busy} />
-              Select all
+              {uiText("Select all")}
             </label>
           )}
           <ul className={scrollList ? "max-h-[32vh] overflow-y-auto" : undefined}>
@@ -339,18 +340,16 @@ function ScanSummary({ report }: { report: DiscoveryReport }) {
   return (
     <div className="space-y-1">
       <p className="text-[12px] text-text-muted">
-        {count === 0 ? "No projects found in this folder." : `Found ${count} project${count === 1 ? "" : "s"}.`}
+        {count === 0 ? uiText("No projects found in this folder.") : uiText("Found {0} project{1}.", count, count === 1 ? "" : uiText("s"))}
       </p>
       {report.truncated && (
         <p className="text-[12px] text-warning">
-          The search stopped after {report.visited.toLocaleString()} folders. Choose a smaller folder to see
-          everything in it.
+          {uiText("The search stopped after")} {report.visited.toLocaleString()} {uiText("folders. Choose a smaller folder to see everything in it.")}
         </p>
       )}
       {report.unreadable > 0 && (
         <p className="text-[12px] text-text-muted">
-          {report.unreadable.toLocaleString()} folder{report.unreadable === 1 ? " was" : "s were"} skipped
-          because Automatic could not open {report.unreadable === 1 ? "it" : "them"}.
+          {report.unreadable.toLocaleString()} {uiText("folder")}{report.unreadable === 1 ? uiText(" was") : uiText("s were")} {uiText("skipped because Automatic could not open")} {report.unreadable === 1 ? uiText("it") : uiText("them")}.
         </p>
       )}
     </div>
@@ -386,7 +385,7 @@ function DiscoveredRow({
         checked={available && checked}
         onChange={onToggle}
         disabled={disabled || !available}
-        aria-label={`Add ${project.name}`}
+        aria-label={uiText("Add {0}", project.name)}
       />
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
@@ -438,7 +437,7 @@ function RowLibraryUse({ project, readOnly, onToggleReadOnly, disabled }: RowLib
       {summary && <p className="text-[11px] text-warning mt-0.5 break-words">{summary}</p>}
       {groups && groups.length > 0 && (
         <details className="mt-0.5">
-          <summary className="cursor-pointer text-[11px] text-text-muted">Show what it uses</summary>
+          <summary className="cursor-pointer text-[11px] text-text-muted">{uiText("Show what it uses")}</summary>
           <div className="mt-1">
             <LibraryUseList groups={groups} />
           </div>
@@ -446,7 +445,7 @@ function RowLibraryUse({ project, readOnly, onToggleReadOnly, disabled }: RowLib
       )}
       <label className="flex items-center gap-1.5 text-[11px] text-text-muted mt-0.5">
         <input type="checkbox" checked={readOnly} onChange={onToggleReadOnly} disabled={disabled} />
-        Add {project.name} in read-only mode
+        {uiText("Add")} {project.name} {uiText("in read-only mode")}
       </label>
     </>
   );
@@ -456,7 +455,7 @@ function RowStatus({ project, outcome }: { project: DiscoveredProject; outcome: 
   if (outcome?.local_key) {
     return (
       <p className="flex items-center gap-1 text-[11px] text-success mt-0.5">
-        <CheckCircle2 size={11} /> {outcome.read_only ? "Added as read only" : "Added"}
+        <CheckCircle2 size={11} /> {outcome.read_only ? uiText("Added as read only") : uiText("Added")}
       </p>
     );
   }
@@ -464,22 +463,22 @@ function RowStatus({ project, outcome }: { project: DiscoveredProject; outcome: 
     return <p className="text-[11px] text-danger mt-0.5">{outcome.error}</p>;
   }
   if (project.check_error) {
-    return <p className="text-[11px] text-danger mt-0.5">Could not check this folder: {project.check_error}</p>;
+    return <p className="text-[11px] text-danger mt-0.5">{uiText("Could not check this folder:")} {project.check_error}</p>;
   }
   if (project.status?.kind === "RegisteredHere") {
-    return <p className="text-[11px] text-text-muted mt-0.5">Already added as {project.status.name}</p>;
+    return <p className="text-[11px] text-text-muted mt-0.5">{uiText("Already added as")} {project.status.name}</p>;
   }
   if (project.status?.kind === "OrphanConfig" && project.library_use?.kind === "Unreadable") {
     return (
       <p className="text-[11px] text-danger mt-0.5">
-        Its Automatic config cannot be read, so it cannot be added.
+        {uiText("Its Automatic config cannot be read, so it cannot be added.")}
       </p>
     );
   }
   if (project.status?.kind === "OrphanConfig") {
     return (
       <p className="text-[11px] text-text-muted mt-0.5">
-        Has an existing Automatic config. It will be imported as{" "}
+        {uiText("Has an existing Automatic config. It will be imported as")}{" "}
         <span className="text-text-base">{project.status.name}</span>.
       </p>
     );

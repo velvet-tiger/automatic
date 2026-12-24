@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 /**
  * TokenPill — a small inline token-count indicator.
  *
@@ -55,7 +56,7 @@ export function TokenPill({ text, className }: TokenPillProps) {
   return (
     <span
       className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono text-text-muted bg-bg-sidebar border border-border-strong/25 select-none tabular-nums ${className ?? ""}`}
-      title={`~${tokens.toLocaleString()} tokens (Claude approximation, 3.8 chars/token)`}
+      title={uiText("~{0} tokens (Claude approximation, 3.8 chars/token)", tokens.toLocaleString())}
     >
       ~{formatTokens(tokens)}
       <span className="text-[9px] opacity-60">tok</span>

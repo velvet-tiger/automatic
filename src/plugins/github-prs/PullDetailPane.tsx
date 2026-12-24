@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   AlertCircle,
@@ -63,11 +64,11 @@ export function pullMemorySource(repo: string, number: number): string {
 type Tab = "overview" | "files";
 
 const OUTCOME_ICON: Record<CheckOutcome, { icon: typeof Circle; className: string; label: string }> = {
-  success: { icon: CheckCircle2, className: "text-success", label: "Passed" },
-  failure: { icon: XCircle, className: "text-danger", label: "Failed" },
-  pending: { icon: Circle, className: "text-warning", label: "Running" },
-  neutral: { icon: MinusCircle, className: "text-text-muted", label: "Neutral" },
-  skipped: { icon: MinusCircle, className: "text-text-muted", label: "Skipped" },
+  success: { icon: CheckCircle2, className: "text-success", get label() { return uiText("Passed"); } },
+  failure: { icon: XCircle, className: "text-danger", get label() { return uiText("Failed"); } },
+  pending: { icon: Circle, className: "text-warning", get label() { return uiText("Running"); } },
+  neutral: { icon: MinusCircle, className: "text-text-muted", get label() { return uiText("Neutral"); } },
+  skipped: { icon: MinusCircle, className: "text-text-muted", get label() { return uiText("Skipped"); } },
 };
 
 const REVIEW_STATE_LABEL: Record<string, string> = {
@@ -202,7 +203,7 @@ export default function PullDetailPane({
     return (
       <div className="flex-1 flex items-center justify-center text-[12px] text-text-muted">
         <Loader2 size={14} className="animate-spin mr-2" />
-        Loading the pull request…
+        {uiText("Loading the pull request…")}
       </div>
     );
   }
@@ -228,8 +229,8 @@ export default function PullDetailPane({
       <div className="px-6 pt-5 pb-3 border-b border-border-strong/40 space-y-2">
         <div className="text-[12px] text-text-muted">
           {detail.repo} #{detail.number} · {detail.headRef} → {detail.baseRef}
-          {detail.isDraft && <span className="ml-2 px-1.5 rounded bg-bg-sidebar">Draft</span>}
-          {!open && <span className="ml-2 px-1.5 rounded bg-bg-sidebar">{detail.state === "MERGED" ? "Merged" : "Closed"}</span>}
+          {detail.isDraft && <span className="ml-2 px-1.5 rounded bg-bg-sidebar">{uiText("Draft")}</span>}
+          {!open && <span className="ml-2 px-1.5 rounded bg-bg-sidebar">{detail.state === "MERGED" ? uiText("Merged") : uiText("Closed")}</span>}
         </div>
         <h2 className="text-[16px] font-semibold text-text-base">{detail.title}</h2>
         <HeaderActions
@@ -245,7 +246,7 @@ export default function PullDetailPane({
         />
         {agentsEnabled && author && (
           <LinkedSessions
-            label="Opened by"
+            label={uiText("Opened by")}
             fallbackTitle="Session"
             sessions={[author]}
             projects={detail.projects}
@@ -254,7 +255,7 @@ export default function PullDetailPane({
         )}
         {agentsEnabled && reviews.length > 0 && (
           <LinkedSessions
-            label="Agent sessions"
+            label={uiText("Agent sessions")}
             fallbackTitle="Agent session"
             sessions={reviews}
             projects={detail.projects}
@@ -276,7 +277,7 @@ export default function PullDetailPane({
                 tab === t ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
               }`}
             >
-              {t === "overview" ? "Overview" : `Files (${detail.changedFiles})`}
+              {t === "overview" ? uiText("Overview") : uiText("Files ({0})", detail.changedFiles)}
             </button>
           ))}
         </div>
@@ -315,7 +316,7 @@ export default function PullDetailPane({
           text={memoryText}
           project={agentProject}
           source={pullMemorySource(detail.repo, detail.number)}
-          onSaved={(key) => setNotice(`Saved as memory in ${agentProject.name}: ${key}`)}
+          onSaved={(key) => setNotice(uiText("Saved as memory in {0}: {1}", agentProject.name, key))}
           onClose={() => setMemoryText(null)}
         />
       )}
@@ -360,7 +361,7 @@ function AgentRunStatus({ run }: { run: AgentRun }) {
             {run.notice && <p className="text-[12px] text-warning whitespace-pre-line">{run.notice}</p>}
           </div>
           <button className="text-[12px] text-text-muted hover:text-text-base" onClick={run.clearMessages}>
-            Dismiss
+            {uiText("Dismiss")}
           </button>
         </div>
       )}
@@ -410,17 +411,17 @@ function HeaderActions({
       <div className="flex flex-wrap items-center gap-2">
         <button className={button} onClick={() => void openExternalUrl(detail.url)}>
           <ExternalLink size={12} />
-          Open on GitHub
+          {uiText("Open on GitHub")}
         </button>
         {agentProject && (
           <button
             className={button}
             disabled={agent.busy}
             onClick={() => void agent.reviewWithAgent(detail, agentProject)}
-            title={`Starts an agent session in ${agentProject.name}, in a new worktree`}
+            title={uiText("Starts an agent session in {0}, in a new worktree", agentProject.name)}
           >
             {agent.step ? <Loader2 size={12} className="animate-spin" /> : <Bot size={12} />}
-            {agent.step ? reviewStepLabel(agent.step, detail.number) : "Review with agent"}
+            {agent.step ? reviewStepLabel(agent.step, detail.number) : uiText("Review with agent")}
           </button>
         )}
         {(mergeReady || fixProject) && (
@@ -430,10 +431,10 @@ function HeaderActions({
                 className={button}
                 disabled={fixer.busy}
                 onClick={() => void fixer.reviewWithAgent(detail, fixProject)}
-                title={`Starts an agent session in ${fixProject.name}, in a new worktree, that merges ${detail.baseRef} into this branch, resolves the conflicts and pushes the result`}
+                title={uiText("Starts an agent session in {0}, in a new worktree, that merges {1} into this branch, resolves the conflicts and pushes the result", fixProject.name, detail.baseRef)}
               >
                 {fixer.step ? <Loader2 size={12} className="animate-spin" /> : <Bot size={12} />}
-                {fixer.step ? reviewStepLabel(fixer.step, detail.number) : "Fix with agent"}
+                {fixer.step ? reviewStepLabel(fixer.step, detail.number) : uiText("Fix with agent")}
               </button>
             )}
             {mergeReady && <MergeButtons detail={detail} merge={mergeReady} />}
@@ -474,7 +475,7 @@ function LinkedSessions({
       await open(session.id);
       onOpenSession(projects.find((p) => p.name === session.project)?.key ?? session.project);
     } catch (e: unknown) {
-      setError(`Could not open the session: ${String(e)}`);
+      setError(uiText("Could not open the session: {0}", String(e)));
     }
   };
   return (
@@ -487,11 +488,11 @@ function LinkedSessions({
               <div className="text-[12px] text-text-base truncate">{session.title ?? fallbackTitle}</div>
               <SessionStatus session={session}>
                 {agentLabel(session.agent)}
-                {!session.running && " · Not running"}
+                {!session.running && uiText(" · Not running")}
               </SessionStatus>
             </div>
             <button className={button} onClick={() => void show(session)}>
-              Open
+              {uiText("Open")}
             </button>
           </li>
         ))}
@@ -514,23 +515,23 @@ function Overview({ detail }: { detail: PullDetail }) {
   return (
     <>
       <section className="space-y-2">
-        <div className={sectionLabel}>Description</div>
+        <div className={sectionLabel}>{uiText("Description")}</div>
         <div className={`${panel} p-4`}>
           {detail.body.trim() ? (
             <div {...{ [PULL_TEXT_ATTR]: "" }}>
               <MarkdownPreview content={detail.body} />
             </div>
           ) : (
-            <p className="text-[12px] text-text-muted">No description.</p>
+            <p className="text-[12px] text-text-muted">{uiText("No description.")}</p>
           )}
         </div>
       </section>
 
       <section className="space-y-2">
-        <div className={sectionLabel}>Checks</div>
+        <div className={sectionLabel}>{uiText("Checks")}</div>
         <div className={panel}>
           {detail.checks.length === 0 ? (
-            <p className="px-4 py-3 text-[12px] text-text-muted">No checks ran on this commit.</p>
+            <p className="px-4 py-3 text-[12px] text-text-muted">{uiText("No checks ran on this commit.")}</p>
           ) : (
             <ul className="divide-y divide-border-strong/40">
               {detail.checks.map((check, i) => {
@@ -544,7 +545,7 @@ function Overview({ detail }: { detail: PullDetail }) {
                       <button
                         className="ml-auto shrink-0 text-text-muted hover:text-text-base"
                         onClick={() => void openExternalUrl(check.url!)}
-                        aria-label={`Open ${check.name}`}
+                        aria-label={uiText("Open {0}", check.name)}
                       >
                         <ExternalLink size={11} />
                       </button>
@@ -556,17 +557,17 @@ function Overview({ detail }: { detail: PullDetail }) {
           )}
           {detail.checksTruncated && (
             <p className="px-4 py-2 text-[11px] text-text-muted border-t border-border-strong/40">
-              Some checks are not shown. Open the pull request on GitHub to see them all.
+              {uiText("Some checks are not shown. Open the pull request on GitHub to see them all.")}
             </p>
           )}
         </div>
       </section>
 
       <section className="space-y-2">
-        <div className={sectionLabel}>Reviews</div>
+        <div className={sectionLabel}>{uiText("Reviews")}</div>
         <div className={panel}>
           {detail.reviews.length === 0 ? (
-            <p className="px-4 py-3 text-[12px] text-text-muted">No reviews yet.</p>
+            <p className="px-4 py-3 text-[12px] text-text-muted">{uiText("No reviews yet.")}</p>
           ) : (
             <ul className="divide-y divide-border-strong/40">
               {detail.reviews.map((review, i) => (
@@ -575,7 +576,7 @@ function Overview({ detail }: { detail: PullDetail }) {
                     {review.author?.avatarUrl && (
                       <img src={review.author.avatarUrl} alt="" className="w-4 h-4 rounded-full" />
                     )}
-                    <span className="text-text-base">{review.author?.login ?? "Someone"}</span>
+                    <span className="text-text-base">{review.author?.login ?? uiText("Someone")}</span>
                     <span className="text-text-muted">{REVIEW_STATE_LABEL[review.state] ?? review.state}</span>
                   </div>
                   {review.body.trim() && (
@@ -594,9 +595,9 @@ function Overview({ detail }: { detail: PullDetail }) {
 }
 
 const REVIEW_OPTIONS: { value: ReviewEvent; label: string }[] = [
-  { value: "COMMENT", label: "Comment" },
-  { value: "APPROVE", label: "Approve" },
-  { value: "REQUEST_CHANGES", label: "Request changes" },
+  { value: "COMMENT", get label() { return uiText("Comment"); } },
+  { value: "APPROVE", get label() { return uiText("Approve"); } },
+  { value: "REQUEST_CHANGES", get label() { return uiText("Request changes"); } },
 ];
 
 /** The review box and submit. `body` is held by the pane, so quoted text can be added to it. */
@@ -636,21 +637,21 @@ function ReviewForm({
 
   return (
     <section className="space-y-2">
-      <div className={sectionLabel}>Review</div>
+      <div className={sectionLabel}>{uiText("Review")}</div>
       <div className={`${panel} p-3 space-y-2`}>
         <textarea
           ref={boxRef}
-          aria-label="Review comment"
+          aria-label={uiText("Review comment")}
           value={body}
           onChange={(e) => setBody(e.target.value)}
-          placeholder={needsBody ? "Write your review" : "Add a comment (optional)"}
+          placeholder={needsBody ? uiText("Write your review") : uiText("Add a comment (optional)")}
           rows={4}
           className="w-full rounded-md bg-bg-base border border-border-strong/40 px-3 py-2 text-[12px] text-text-base resize-y focus:outline-none"
         />
         {error && <ErrorLine text={error} />}
         <div className="flex items-center justify-end gap-2">
           <FooterSelect
-            label="Review type"
+            label={uiText("Review type")}
             value={event}
             options={options}
             onChange={setEvent}
@@ -663,7 +664,7 @@ function ReviewForm({
             onClick={() => void submit()}
           >
             {busy ? <Loader2 size={12} className="animate-spin" /> : <MessageSquare size={12} />}
-            Submit review
+            {uiText("Submit review")}
           </button>
         </div>
       </div>
@@ -692,7 +693,7 @@ function useMerge(detail: PullDetail, onMerged: (message: string) => void, onSta
       const outcome = await mergePull(detail.repo, detail.number, chosen, detail.headRefOid);
       setConfirming(false);
       if (outcome.merged) onMerged("Merged.");
-      else setError(outcome.message || "GitHub did not merge the pull request.");
+      else setError(outcome.message || uiText("GitHub did not merge the pull request."));
     } catch (e: unknown) {
       // Confirming again would only repeat the same refusal.
       setConfirming(false);
@@ -718,7 +719,7 @@ function MergeButtons({ detail, merge }: { detail: PullDetail; merge: MergeState
   return (
     <>
       <FooterSelect
-        label="Merge method"
+        label={uiText("Merge method")}
         value={merge.method}
         options={detail.mergeMethods.map((m) => ({ value: m, label: MERGE_LABELS[m] }))}
         onChange={merge.setMethod}
@@ -729,10 +730,10 @@ function MergeButtons({ detail, merge }: { detail: PullDetail; merge: MergeState
         className={primary}
         disabled={merge.confirming || conflicting}
         onClick={() => merge.setConfirming(true)}
-        title={conflicting ? `This branch has conflicts with ${detail.baseRef}. Resolve them before merging.` : undefined}
+        title={conflicting ? uiText("This branch has conflicts with {0}. Resolve them before merging.", detail.baseRef) : undefined}
       >
         <GitMerge size={12} />
-        Merge
+        {uiText("Merge")}
       </button>
     </>
   );
@@ -743,9 +744,9 @@ function MergeStatus({ detail, merge }: { detail: PullDetail; merge: MergeState 
   return (
     <>
       {detail.mergeable === "CONFLICTING" && (
-        <p className="text-[12px] text-warning">This branch has conflicts with {detail.baseRef}. GitHub will refuse to merge it.</p>
+        <p className="text-[12px] text-warning">{uiText("This branch has conflicts with")} {detail.baseRef}{uiText(". GitHub will refuse to merge it.")}</p>
       )}
-      {detail.isDraft && <p className="text-[12px] text-warning">This is a draft. GitHub will refuse to merge it.</p>}
+      {detail.isDraft && <p className="text-[12px] text-warning">{uiText("This is a draft. GitHub will refuse to merge it.")}</p>}
       {merge.error && <ErrorLine text={merge.error} />}
       {merge.confirming && detail.mergeable !== "CONFLICTING" && (
         <div className={`${panel} p-3`}>
@@ -780,16 +781,16 @@ export function MergeConfirm({
   onCancel: () => void;
 }) {
   return (
-    <div role="alertdialog" aria-label="Confirm merge" className="space-y-2">
+    <div role="alertdialog" aria-label={uiText("Confirm merge")} className="space-y-2">
       <p className="text-[12px] text-text-base">{mergeQuestion(repo, number, method)}</p>
-      <p className="text-[11px] text-text-muted">GitHub refuses the merge if the pull request changed since you opened it.</p>
+      <p className="text-[11px] text-text-muted">{uiText("GitHub refuses the merge if the pull request changed since you opened it.")}</p>
       <div className="flex justify-end gap-2">
         <button className={button} disabled={busy} onClick={onCancel}>
-          Cancel
+          {uiText("Cancel")}
         </button>
         <button className={primary} disabled={busy} onClick={onConfirm}>
           {busy && <Loader2 size={12} className="animate-spin" />}
-          Confirm merge
+          {uiText("Confirm merge")}
         </button>
       </div>
     </div>
@@ -803,7 +804,7 @@ function FilesView({ files, error }: { files: PullFiles | null; error: string | 
     return (
       <div className="flex items-center text-[12px] text-text-muted">
         <Loader2 size={14} className="animate-spin mr-2" />
-        Loading files…
+        {uiText("Loading files…")}
       </div>
     );
   }
@@ -812,8 +813,7 @@ function FilesView({ files, error }: { files: PullFiles | null; error: string | 
       {error && <ErrorLine text={`Could not load the latest files, so these are the last ones that loaded. ${error}`} />}
       {files.truncated && (
         <p className="text-[12px] text-warning">
-          Some files or diffs are not shown, because they are binary or too large. Open the pull request on GitHub to see
-          them.
+          {uiText("Some files or diffs are not shown, because they are binary or too large. Open the pull request on GitHub to see them.")}
         </p>
       )}
       {files.files.map((file) => (
@@ -866,7 +866,7 @@ function FilePatch({ path, patch }: { path: string; patch: string | null }) {
     }
   }, [patch]);
   if (parsed === null) {
-    return <p className="px-3 py-2 text-[11px] text-text-muted border-t border-border-strong/40">No diff to show for this file.</p>;
+    return <p className="px-3 py-2 text-[11px] text-text-muted border-t border-border-strong/40">{uiText("No diff to show for this file.")}</p>;
   }
   if (parsed.error !== null) {
     return <p className="px-3 py-2 text-[11px] text-danger border-t border-border-strong/40">{parsed.error}</p>;

@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import {
   clusterMembers,
   isLit,
@@ -62,7 +63,7 @@ export default function MapCanvas({ model, layout, view, focus, selected, hovere
   );
 
   return (
-    <svg className="block h-full w-full" role="group" aria-label="Agent map" onClick={() => onSelect(null)}>
+    <svg className="block h-full w-full" role="group" aria-label={uiText("Agent map")} onClick={() => onSelect(null)}>
       <defs>
         {/* The pattern takes the view's pan and zoom, so the dots move with the map. */}
         <pattern
@@ -103,7 +104,7 @@ export default function MapCanvas({ model, layout, view, focus, selected, hovere
               {r.name}
             </text>
             <text x={r.x + r.w - 14} y={r.y + 22} textAnchor="end" fontSize={10.5} fill="var(--text-muted)">
-              {`${r.live} live · ${r.archived} archived`}
+              {uiText("{0} live · {1} archived", r.live, r.archived)}
             </text>
             {r.canCollapse && (
               <text
@@ -114,7 +115,7 @@ export default function MapCanvas({ model, layout, view, focus, selected, hovere
                 fill="var(--brand)"
                 role="button"
                 tabIndex={0}
-                aria-label={`Collapse ${r.name}`}
+                aria-label={uiText("Collapse {0}", r.name)}
                 className="cursor-pointer outline-none"
                 onClick={(e) => {
                   e.stopPropagation();
@@ -122,7 +123,7 @@ export default function MapCanvas({ model, layout, view, focus, selected, hovere
                 }}
                 onKeyDown={(e) => activateOnKey(e, () => onCollapse(r.key))}
               >
-                Collapse
+                {uiText("Collapse")}
               </text>
             )}
           </g>

@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 // Small pieces shared by the new-session project dropdown and the full
 // project picker.
 
@@ -37,7 +38,7 @@ export function OpenSessionsBadge({ activity }: { activity: ProjectActivity }) {
         aria-hidden="true"
         className={`h-1.5 w-1.5 rounded-full ${activity.running ? "bg-success" : "bg-text-muted/50"}`}
       />
-      <span aria-hidden="true">{activity.open} open</span>
+      <span aria-hidden="true">{activity.open} {uiText("open")}</span>
     </span>
   );
 }

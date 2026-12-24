@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { projectSaveKey, saveProject, takeSaveTurn } from "../../../../lib/projectSaves";
 import { useState, useEffect, useRef, useMemo, type ReactNode } from "react";
 import { DropdownMenu } from "../../../../components/DropdownMenu";
@@ -382,7 +383,7 @@ export function ProjectEditor({
         })
         .catch((err: unknown) => {
           console.error("Failed to load groups for the wizard:", err);
-          if (!cancelled) setError(`Failed to load groups: ${err}`);
+          if (!cancelled) setError(uiText("Failed to load groups: {0}", err));
         })
         .finally(() => {
           if (!cancelled) setWizardGroupsLoading(false);
@@ -429,7 +430,7 @@ export function ProjectEditor({
       setWizardGroupProfiles((prev) => ({ ...prev, ...loaded }));
       if (unreadable.length > 0) {
         setWizardGroups((prev) => prev.filter((g) => !unreadable.includes(g)));
-        setError(`Could not read group${unreadable.length > 1 ? "s" : ""}: ${unreadable.join(", ")}`);
+        setError(uiText("Could not read group{0}: {1}", unreadable.length > 1 ? uiText("s") : "", unreadable.join(", ")));
       }
     })();
     return () => {
@@ -659,22 +660,22 @@ export function ProjectEditor({
     label: string;
     tabs: { id: ProjectTab; label: string }[];
   }[] = [
-    { id: "summary", label: "Summary", tabs: [] },
-    { id: "project_file", label: "Instructions", tabs: [{ id: "project_file", label: "Instructions" }] },
-    { id: "rules", label: "Rules", tabs: [{ id: "rules", label: "Rules" }] },
-    { id: "skills", label: "Skills", tabs: [{ id: "skills", label: "Skills" }] },
+    { id: "summary", label: uiText("Summary"), tabs: [] },
+    { id: "project_file", label: uiText("Instructions"), tabs: [{ id: "project_file", label: uiText("Instructions") }] },
+    { id: "rules", label: uiText("Rules"), tabs: [{ id: "rules", label: uiText("Rules") }] },
+    { id: "skills", label: uiText("Skills"), tabs: [{ id: "skills", label: uiText("Skills") }] },
     { id: "mcp_servers", label: "MCP", tabs: [{ id: "mcp_servers", label: "MCP" }] },
-    { id: "custom_agents", label: "Agents", tabs: [{ id: "custom_agents", label: "Agents" }] },
-    { id: "commands", label: "Commands", tabs: [{ id: "commands", label: "Commands" }] },
-    { id: "hooks", label: "Hooks", tabs: [{ id: "hooks", label: "Hooks" }] },
-    { id: "contexts", label: "Contexts", tabs: [{ id: "contexts", label: "Contexts" }] },
+    { id: "custom_agents", label: uiText("Agents"), tabs: [{ id: "custom_agents", label: uiText("Agents") }] },
+    { id: "commands", label: uiText("Commands"), tabs: [{ id: "commands", label: uiText("Commands") }] },
+    { id: "hooks", label: uiText("Hooks"), tabs: [{ id: "hooks", label: uiText("Hooks") }] },
+    { id: "contexts", label: uiText("Contexts"), tabs: [{ id: "contexts", label: uiText("Contexts") }] },
     {
       id: "documentation",
-      label: "Documentation",
+      label: uiText("Documentation"),
       tabs: [
-        { id: "docs_files", label: "Files & Dirs" },
-        { id: "docs_links", label: "Links" },
-        { id: "docs_notes", label: "Notes" },
+        { id: "docs_files", label: uiText("Files & Dirs") },
+        { id: "docs_links", label: uiText("Links") },
+        { id: "docs_notes", label: uiText("Notes") },
       ],
     },
   ];
@@ -687,18 +688,18 @@ export function ProjectEditor({
   }[] = [
     {
       id: "configuration",
-      label: "Configuration",
+      label: uiText("Configuration"),
       tabs: [
-        { id: "agents", label: "Providers" },
-        { id: "tools", label: "Tools" },
-        { id: "groups", label: "Groups" },
-        { id: "profiles", label: "Profiles" },
-        { id: "settings", label: "Settings" },
+        { id: "agents", label: uiText("Providers") },
+        { id: "tools", label: uiText("Tools") },
+        { id: "groups", label: uiText("Groups") },
+        { id: "profiles", label: uiText("Profiles") },
+        { id: "settings", label: uiText("Settings") },
       ],
     },
-    { id: "insights", label: "Insights", tabs: [{ id: "recommendations", label: "Recommendations" }] },
-    { id: "activity", label: "Activity", tabs: [{ id: "activity", label: "Activity" }] },
-    { id: "memory", label: "Memory", tabs: [{ id: "memory", label: "Memory" }] },
+    { id: "insights", label: uiText("Insights"), tabs: [{ id: "recommendations", label: uiText("Recommendations") }] },
+    { id: "activity", label: uiText("Activity"), tabs: [{ id: "activity", label: uiText("Activity") }] },
+    { id: "memory", label: uiText("Memory"), tabs: [{ id: "memory", label: uiText("Memory") }] },
   ];
 
 
@@ -831,8 +832,8 @@ export function ProjectEditor({
     <button
       type="button"
       onClick={closeSecondaryView}
-      aria-label="Close and return to previous view"
-      title="Close"
+      aria-label={uiText("Close and return to previous view")}
+      title={uiText("Close")}
       className="p-1 text-text-muted hover:text-text-base transition-colors"
     >
       <X size={14} />
@@ -1483,7 +1484,7 @@ export function ProjectEditor({
         content: rule.content,
       });
     } catch (err) {
-      alert(`Failed to promote rule: ${err}`);
+      alert(uiText("Failed to promote rule: {0}", err));
       return;
     }
 
@@ -1583,7 +1584,7 @@ export function ProjectEditor({
       setError(null);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setError(`Failed to apply template "${templateName}": ${msg}`);
+      setError(uiText("Failed to apply template \"{0}\": {1}", templateName, msg));
     }
   };
 
@@ -1607,7 +1608,7 @@ export function ProjectEditor({
       setProjectGroupMemberships(memberships.value);
     } catch (err: any) {
       console.error("Failed to load groups:", err);
-      setError(`Failed to load groups: ${err}`);
+      setError(uiText("Failed to load groups: {0}", err));
     } finally {
       setLoadingGroups(false);
     }
@@ -1726,7 +1727,7 @@ export function ProjectEditor({
         await refreshCheckoutDecisions(projectKey);
       }
     } catch (err: any) {
-      setError(`Failed to add to group: ${err}`);
+      setError(uiText("Failed to add to group: {0}", err));
     }
   };
 
@@ -1736,7 +1737,7 @@ export function ProjectEditor({
       await invoke("join_group", { groupName, projectName: projectKey });
       await refreshCheckoutDecisions(projectKey);
     } catch (err: any) {
-      setError(`Failed to join group: ${err}`);
+      setError(uiText("Failed to join group: {0}", err));
     }
   };
 
@@ -1762,15 +1763,15 @@ export function ProjectEditor({
       }
       window.dispatchEvent(new CustomEvent("groups-updated"));
     } catch (err: any) {
-      setError(`Failed to remove from group: ${err}`);
+      setError(uiText("Failed to remove from group: {0}", err));
     }
   };
 
   const handleRemoveFromAllGroups = async (projectKey: string) => {
     const projectName = project?.name ?? projectKey;
     const confirmed = await ask(
-      `Remove "${projectName}" from all ${projectGroupMemberships.length} group${projectGroupMemberships.length === 1 ? "" : "s"}?`,
-      { title: "Remove from All Groups", kind: "warning" }
+      uiText("Remove \"{0}\" from all {1} group{2}?", projectName, projectGroupMemberships.length, projectGroupMemberships.length === 1 ? "" : uiText("s")),
+      { title: uiText("Remove from All Groups"), kind: "warning" }
     );
     if (!confirmed) return;
 
@@ -2164,7 +2165,7 @@ export function ProjectEditor({
       await loadProjectFiles(selectedKey);
       notifyProjectUpdated();
     } catch (err: any) {
-      setError(`Failed to save project file: ${err}`);
+      setError(uiText("Failed to save project file: {0}", err));
     } finally {
       setProjectFileSaving(false);
     }
@@ -2178,7 +2179,7 @@ export function ProjectEditor({
       setProjectFileEditing(true);
       setShowTemplatePicker(false);
     } catch (err: any) {
-      setError(`Failed to load template: ${err}`);
+      setError(uiText("Failed to load template: {0}", err));
     }
   };
 
@@ -2366,7 +2367,7 @@ export function ProjectEditor({
       // the race against that load and wipe the top-level tool tabs (e.g. Build).
       setToolTab(null);
     } catch (err: any) {
-      setError(`Failed to read project: ${err}`);
+      setError(uiText("Failed to read project: {0}", err));
     }
   };
 
@@ -2389,7 +2390,7 @@ export function ProjectEditor({
     try {
       await invoke("set_project_read_only", { name: selectedKey, readOnly: next });
     } catch (err: unknown) {
-      setError(`Could not change read-only mode: ${err instanceof Error ? err.message : String(err)}`);
+      setError(uiText("Could not change read-only mode: {0}", err instanceof Error ? err.message : String(err)));
     }
     // Reload either way: turning it off can succeed and still report that
     // the folder's files could not be updated.
@@ -2409,7 +2410,7 @@ export function ProjectEditor({
       // The flag changed. Only the follow-up refresh of the folder failed.
       if (reply.refresh_error) setError(reply.refresh_error);
     } catch (err: unknown) {
-      setError(`Could not ${next ? "archive" : "unarchive"} the project: ${err instanceof Error ? err.message : String(err)}`);
+      setError(uiText("Could not {0} the project: {1}", next ? "archive" : "unarchive", err instanceof Error ? err.message : String(err)));
     } finally {
       setArchiveBusy(false);
     }
@@ -2508,7 +2509,7 @@ export function ProjectEditor({
         setProjectFileDirty(false);
       }
     } catch (err: any) {
-      setError(`Failed to reload project: ${err}`);
+      setError(uiText("Failed to reload project: {0}", err));
     }
   };
 
@@ -2535,7 +2536,7 @@ export function ProjectEditor({
       }
     }
     if (failures.length > 0) {
-      setError(`The project was created, but some choices could not be applied. ${failures.join("; ")}`);
+      setError(uiText("The project was created, but some choices could not be applied. {0}", failures.join("; ")));
     }
   };
 
@@ -2711,14 +2712,14 @@ export function ProjectEditor({
       setTimeout(() => setSyncStatus(null), 4000);
     } catch (err: any) {
       setSyncStatus(null);
-      setError(`Failed to save project: ${err}`);
+      setError(uiText("Failed to save project: {0}", err));
     }
   };
 
   /** Remove a project. `name` is its local_key; `displayName` is shown to the user. */
   const handleRemove = async (name: string, displayName: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    const confirmed = await ask(`Remove project "${displayName}" from Automatic?\n\n(This only removes the project from this app. Your actual project files will NOT be deleted.)`, { title: "Remove Project", kind: "warning" });
+    const confirmed = await ask(uiText("Remove project \"{0}\" from Automatic?\n\n(This only removes the project from this app. Your actual project files will NOT be deleted.)", displayName), { title: uiText("Remove Project"), kind: "warning" });
     if (!confirmed) return;
     try {
       await invoke("delete_project", { name });
@@ -2733,7 +2734,7 @@ export function ProjectEditor({
       window.dispatchEvent(new CustomEvent("project-removed", { detail: { name: displayName, local_key: name } }));
       setError(null);
     } catch (err: any) {
-      setError(`Failed to remove project: ${err}`);
+      setError(uiText("Failed to remove project: {0}", err));
     }
   };
 
@@ -2847,7 +2848,7 @@ export function ProjectEditor({
         await invoke("delete_project", { name: stub });
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        setError(`Could not remove the draft project '${stub}': ${msg}`);
+        setError(uiText("Could not remove the draft project '{0}': {1}", stub, msg));
       }
       await reloadProjects();
     }
@@ -2927,7 +2928,7 @@ export function ProjectEditor({
         msg.includes("already exists")
         || msg.includes("already used")
         || msg.includes("already registered");
-      setError(isDuplicate ? msg : `Autodetect failed: ${msg}`);
+      setError(isDuplicate ? msg : uiText("Autodetect failed: {0}", msg));
       return false;
     } finally {
       setWizardDiscovering(false);
@@ -2957,8 +2958,8 @@ export function ProjectEditor({
       window.dispatchEvent(new CustomEvent("project-added", { detail: { name: importedName, local_key: importedKey } }));
       if (imported.read_only) {
         await message(
-          `"${shownName}" was added in read-only mode. Automatic reads its settings but will not change any of its files.\n\nYou can turn this off in Configuration > Settings.`,
-          { title: "Added as read only", kind: "info" },
+          uiText("\"{0}\" was added in read-only mode. Automatic reads its settings but will not change any of its files.\n\nYou can turn this off in Configuration > Settings.", shownName),
+          { title: uiText("Added as read only"), kind: "info" },
         );
       }
     } catch (err: unknown) {
@@ -3020,7 +3021,7 @@ export function ProjectEditor({
       window.dispatchEvent(new CustomEvent("project-added", { detail: { name: trimmed, local_key: key } }));
       await selectProject(key);
     } catch (err: any) {
-      setError(`Failed to rename project: ${err}`);
+      setError(uiText("Failed to rename project: {0}", err));
       setIsRenaming(false);
     }
   };
@@ -3249,7 +3250,7 @@ export function ProjectEditor({
       await invoke("remove_agent_from_project", { name, agentId: removal.agentId, mode });
       trackProjectAgentRemoved(project?.name ?? name, removal.agentId);
     } catch (err: unknown) {
-      setError(`Failed to remove ${removal.agentLabel}: ${String(err)}`);
+      setError(uiText("Failed to remove {0}: {1}", removal.agentLabel, String(err)));
     }
     setAgentRemoval(null);
     // Reload either way: a partial failure still takes the agent off the list.
@@ -3277,7 +3278,7 @@ export function ProjectEditor({
       // the page; it does not mean the adopt failed.
       await recheckDrift(name);
     } catch (err: any) {
-      setError(`Failed to adopt instruction file: ${err}`);
+      setError(uiText("Failed to adopt instruction file: {0}", err));
     } finally {
       setInstructionConflict(null);
     }
@@ -3299,7 +3300,7 @@ export function ProjectEditor({
       // the overwrite failed.
       await recheckDrift(name);
     } catch (err: any) {
-      setError(`Failed to overwrite instruction file: ${err}`);
+      setError(uiText("Failed to overwrite instruction file: {0}", err));
     } finally {
       setInstructionConflict(null);
     }
@@ -3317,7 +3318,7 @@ export function ProjectEditor({
       const report = await recheckDrift(name);
       setCustomAssetConflict(report?.custom_conflicts?.[0] ?? null);
     } catch (err: unknown) {
-      setError(`Failed to adopt custom ${kind}: ${err}`);
+      setError(uiText("Failed to adopt custom {0}: {1}", kind, err));
       setCustomAssetConflict(null);
       // An adopt can fail after saving, when another agent's file could not
       // be written. The page must show what was saved, or its next save
@@ -3326,7 +3327,7 @@ export function ProjectEditor({
         const projRaw: string = await invoke("read_project", { name, includePending: true });
         setProject(JSON.parse(projRaw));
       } catch (reloadErr: unknown) {
-        setError(`Failed to adopt custom ${kind}: ${err}. The project could not be reloaded: ${reloadErr}`);
+        setError(uiText("Failed to adopt custom {0}: {1}. The project could not be reloaded: {2}", kind, err, reloadErr));
       }
     }
   };
@@ -3343,7 +3344,7 @@ export function ProjectEditor({
       const report = await recheckDrift(name);
       setCustomAssetConflict(report?.custom_conflicts?.[0] ?? null);
     } catch (err: unknown) {
-      setError(`Failed to overwrite custom ${kind}: ${err}`);
+      setError(uiText("Failed to overwrite custom {0}: {1}", kind, err));
       setCustomAssetConflict(null);
     }
   };
@@ -3360,7 +3361,7 @@ export function ProjectEditor({
       const projRaw: string = await invoke("read_project", { name, includePending: true });
       if (selectedKeyRef.current === name) setProject(JSON.parse(projRaw));
     } catch (err: unknown) {
-      setError(`Could not reload the project: ${checkErrorText(err)}`);
+      setError(uiText("Could not reload the project: {0}", checkErrorText(err)));
     }
   };
 
@@ -3384,7 +3385,7 @@ export function ProjectEditor({
       setTimeout(() => setSyncStatus(null), 4000);
     } catch (err: unknown) {
       setSyncStatus(null);
-      setError(`Failed to relink project: ${String(err)}`);
+      setError(uiText("Failed to relink project: {0}", String(err)));
     }
   };
 
@@ -3480,7 +3481,7 @@ export function ProjectEditor({
         await invoke("open_in_editor", { editorId, path: project.directory });
       }
     } catch (err: any) {
-      setError(`Failed to open in editor: ${err}`);
+      setError(uiText("Failed to open in editor: {0}", err));
     }
   };
 
@@ -3497,13 +3498,13 @@ export function ProjectEditor({
       <span className="relative group/keytip">
         <button
           onClick={handleRebuild}
-          aria-label="Rebuild"
+          aria-label={uiText("Rebuild")}
           className="flex items-center justify-center h-7 w-7 bg-bg-input hover:bg-surface-hover text-text-muted hover:text-text-base rounded transition-colors"
         >
           <RotateCcw size={12} />
         </button>
         <span className="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 whitespace-nowrap rounded bg-bg-input-dark border border-border-strong/40 px-2 py-1 text-[11px] text-text-base shadow-md opacity-0 group-hover/keytip:opacity-100 transition-opacity z-10">
-          Rebuild
+          {uiText("Rebuild")}
         </span>
       </span>
       <span className="relative group/keytip">
@@ -3512,13 +3513,13 @@ export function ProjectEditor({
             setTemplateApplySelection(null);
             setShowProjectTemplatePicker(true);
           }}
-          aria-label="Apply Template"
+          aria-label={uiText("Apply Template")}
           className="flex items-center justify-center h-7 w-7 bg-bg-input hover:bg-brand/10 text-text-muted hover:text-brand rounded transition-colors"
         >
           <LayoutTemplate size={12} />
         </button>
         <span className="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 whitespace-nowrap rounded bg-bg-input-dark border border-border-strong/40 px-2 py-1 text-[11px] text-text-base shadow-md opacity-0 group-hover/keytip:opacity-100 transition-opacity z-10">
-          Apply Template
+          {uiText("Apply Template")}
         </span>
       </span>
       <span className="relative group/keytip">
@@ -3527,13 +3528,13 @@ export function ProjectEditor({
             setProfileAttachSelection(null);
             setShowAttachProfilePicker(true);
           }}
-          aria-label="Attach Profile"
+          aria-label={uiText("Attach Profile")}
           className="flex items-center justify-center h-7 w-7 bg-bg-input hover:bg-brand/10 text-text-muted hover:text-brand rounded transition-colors"
         >
           <Layers size={12} />
         </button>
         <span className="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 whitespace-nowrap rounded bg-bg-input-dark border border-border-strong/40 px-2 py-1 text-[11px] text-text-base shadow-md opacity-0 group-hover/keytip:opacity-100 transition-opacity z-10">
-          Attach Profile
+          {uiText("Attach Profile")}
         </span>
       </span>
     </>
@@ -3564,7 +3565,7 @@ export function ProjectEditor({
               <div className="flex items-center gap-2">
                 {syncStatus && syncStatus !== "syncing" && (
                   <span className={`text-[12px] ${syncStatus.startsWith("Sync failed") ? "text-danger" : "text-success"}`}>
-                    {syncStatus}
+                    {uiText(syncStatus)}
                   </span>
                 )}
                 {/* Open in editor dropdown — only shown when a directory is set */}
@@ -3573,13 +3574,13 @@ export function ProjectEditor({
                     <button
                       onClick={() => setOpenInDropdownOpen((v) => !v)}
                       className="flex items-center justify-center h-7 w-7 bg-bg-input hover:bg-surface-hover text-text-base rounded transition-colors"
-                      aria-label="Open in editor"
+                      aria-label={uiText("Open in editor")}
                     >
                       <FolderOpen size={12} />
                     </button>
                     {!openInDropdownOpen && (
                       <span className="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 whitespace-nowrap rounded bg-bg-input-dark border border-border-strong/40 px-2 py-1 text-[11px] text-text-base shadow-md opacity-0 group-hover/keytip:opacity-100 transition-opacity z-10">
-                        Open in
+                        {uiText("Open in")}
                       </span>
                     )}
                     {openInDropdownOpen && (
@@ -3600,7 +3601,7 @@ export function ProjectEditor({
                           className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] text-text-muted hover:bg-bg-sidebar hover:text-text-base transition-colors text-left"
                         >
                           <Copy size={13} />
-                          Copy path
+                          {uiText("Copy path")}
                         </button>
                       </DropdownMenu>
                     )}
@@ -3611,12 +3612,12 @@ export function ProjectEditor({
                     <button
                       onClick={() => handleRemove(selectedKey, project?.name ?? selectedKey)}
                       className="flex items-center justify-center h-7 w-7 bg-bg-input hover:bg-danger/10 text-text-base hover:text-danger rounded transition-colors"
-                      aria-label="Remove project"
+                      aria-label={uiText("Remove project")}
                     >
                       <Trash2 size={12} />
                     </button>
                     <span className="pointer-events-none absolute top-full right-0 mt-1.5 whitespace-nowrap rounded bg-bg-input-dark border border-border-strong/40 px-2 py-1 text-[11px] text-text-base shadow-md opacity-0 group-hover/keytip:opacity-100 transition-opacity z-10">
-                      Remove
+                      {uiText("Remove")}
                     </span>
                   </span>
                 )}
@@ -3626,16 +3627,16 @@ export function ProjectEditor({
                     className="flex items-center gap-1.5 px-2.5 py-1 bg-bg-input text-text-muted rounded text-[12px] font-medium"
                     title={
                       project.read_only_owner
-                        ? `This folder is inside "${project.read_only_owner}", which is read only. Automatic does not change its files.`
-                        : "Automatic reads this project but does not change its files. Turn this off in Configuration > Settings."
+                        ? uiText("This folder is inside \"{0}\", which is read only. Automatic does not change its files.", project.read_only_owner)
+                        : uiText("Automatic reads this project but does not change its files. Turn this off in Configuration > Settings.")
                     }
                   >
-                    <Lock size={12} /> Read only
+                    <Lock size={12} /> {uiText("Read only")}
                     {readOnlyNotice && (
                       <span className="font-normal text-text-muted/80">
                         {project.read_only_owner
-                          ? `· turn off read only on "${project.read_only_owner}" to make changes`
-                          : "· turn off in Settings to make changes"}
+                          ? uiText("· turn off read only on \"{0}\" to make changes", project.read_only_owner)
+                          : uiText("· turn off in Settings to make changes")}
                       </span>
                     )}
                   </span>
@@ -3644,11 +3645,11 @@ export function ProjectEditor({
                 {archived && !readOnly && !dirty && (
                   <button
                     disabled
-                    aria-label="Sync Configs"
+                    aria-label={uiText("Sync Configs")}
                     className="flex items-center gap-1.5 px-3 py-1 bg-bg-input text-text-muted rounded text-[12px] font-medium opacity-60 cursor-not-allowed"
-                    title="This project is archived. Unarchive it to sync."
+                    title={uiText("This project is archived. Unarchive it to sync.")}
                   >
-                    <Archive size={12} /> Archived
+                    <Archive size={12} /> {uiText("Archived")}
                   </button>
                 )}
                 {/* Sync / in-sync indicator — shown when project has directory + agents configured */}
@@ -3657,42 +3658,42 @@ export function ProjectEditor({
                     <button
                       disabled
                       className="flex items-center gap-1.5 px-3 py-1 bg-bg-input text-brand rounded text-[12px] font-medium transition-colors opacity-80 cursor-not-allowed"
-                      title="Synchronising…"
+                      title={uiText("Synchronising…")}
                     >
-                      <RefreshCw size={12} className="animate-spin" /> Syncing…
+                      <RefreshCw size={12} className="animate-spin" /> {uiText("Syncing…")}
                     </button>
                   ) : driftReport?.drifted ? (
                     <button
                       onClick={handleSync}
                       className="flex items-center gap-1.5 px-3 py-1 bg-bg-input hover:bg-warning/10 text-warning rounded text-[12px] font-medium transition-colors"
-                      title="Configuration has drifted — click to sync"
+                      title={uiText("Configuration has drifted — click to sync")}
                     >
-                      <RefreshCw size={12} /> Sync Configs
+                      <RefreshCw size={12} /> {uiText("Sync Configs")}
                     </button>
                   ) : driftReport && !driftReport.drifted ? (
                     <button
                       onClick={handleSync}
                       className="flex items-center gap-1.5 px-3 py-1 bg-bg-input hover:bg-success/10 text-success rounded text-[12px] font-medium transition-colors"
-                      title="Configuration is up to date — click to force sync"
+                      title={uiText("Configuration is up to date — click to force sync")}
                     >
-                      <Check size={12} /> In Sync
+                      <Check size={12} /> {uiText("In Sync")}
                     </button>
                   ) : driftCheckError !== null ? (
                     <button
                       onClick={handleSync}
                       className="flex items-center gap-1.5 px-3 py-1 bg-bg-input hover:bg-danger/10 text-danger rounded text-[12px] font-medium transition-colors"
-                      title="Could not check for changes. Click to sync."
+                      title={uiText("Could not check for changes. Click to sync.")}
                     >
-                      <AlertCircle size={12} /> Check failed
+                      <AlertCircle size={12} /> {uiText("Check failed")}
                     </button>
                   ) : (
                     /* driftReport === null: not yet checked */
                     <button
                       onClick={handleSync}
                       className="flex items-center gap-1.5 px-3 py-1 bg-bg-input hover:bg-surface-hover text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
-                      title="Sync agent configurations"
+                      title={uiText("Sync agent configurations")}
                     >
-                      <RefreshCw size={12} /> Sync Configs
+                      <RefreshCw size={12} /> {uiText("Sync Configs")}
                     </button>
                   )
                 )}
@@ -3702,7 +3703,7 @@ export function ProjectEditor({
                     disabled={(isCreating && !newName.trim()) || syncStatus === "syncing"}
                     className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
                   >
-                    <Check size={12} /> {syncStatus === "syncing" ? "Saving…" : "Save"}
+                    <Check size={12} /> {syncStatus === "syncing" ? uiText("Saving…") : uiText("Save")}
                   </button>
                 )}
               </div>
@@ -3732,17 +3733,17 @@ export function ProjectEditor({
               >
                 <span className="flex min-w-0 items-center gap-1.5">
                   <Archive size={12} className="flex-shrink-0" />
-                  This project is archived. Automatic does not sync it.
+                  {uiText("This project is archived. Automatic does not sync it.")}
                 </span>
                 <button
                   type="button"
                   onClick={() => void handleArchivedChange(false)}
                   // Unarchiving reloads the project, which would drop unsaved edits.
                   disabled={archiveBusy || dirty || projectFileDirty}
-                  title={dirty || projectFileDirty ? "Save your changes first" : undefined}
+                  title={dirty || projectFileDirty ? uiText("Save your changes first") : undefined}
                   className="flex flex-shrink-0 items-center gap-1.5 rounded-md border border-border-strong/40 px-2 py-0.5 text-[11px] font-medium text-text-base transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  Unarchive
+                  {uiText("Unarchive")}
                 </button>
               </div>
             )}
@@ -3753,15 +3754,14 @@ export function ProjectEditor({
                 className="flex flex-shrink-0 items-start justify-between gap-3 border-b border-border-strong/35 bg-bg-input px-6 py-2 text-[12px] text-warning"
               >
                 <span className="min-w-0">
-                  This project uses items that are no longer in the library: {missingAfterUnarchive.join(", ")}.
-                  Remove them from the project, or add them back to the library.
+                  {uiText("This project uses items that are no longer in the library:")} {missingAfterUnarchive.join(", ")}{uiText(". Remove them from the project, or add them back to the library.")}
                 </span>
                 <button
                   type="button"
                   onClick={() => setMissingAfterUnarchive([])}
                   className="flex flex-shrink-0 items-center rounded-md border border-border-strong/40 px-2 py-0.5 text-[11px] font-medium text-text-base transition-colors hover:bg-surface-hover"
                 >
-                  Dismiss
+                  {uiText("Dismiss")}
                 </button>
               </div>
             )}
@@ -3788,7 +3788,7 @@ export function ProjectEditor({
                       <h1
                         className="min-w-0 cursor-text text-[16px] font-semibold leading-snug text-text-base"
                         onDoubleClick={startRename}
-                        title="Double-click to rename"
+                        title={uiText("Double-click to rename")}
                       >
                         {project?.name ?? ""}
                         {headerHint !== null && (
@@ -3809,12 +3809,12 @@ export function ProjectEditor({
                       if (selected) updateField("directory", selected);
                     }}
                     className="group mt-1 flex items-center gap-1.5 font-mono text-[11px] text-text-muted transition-colors hover:text-text-base"
-                    title="Click to change directory"
+                    title={uiText("Click to change directory")}
                   >
                     <FolderOpen size={11} className="flex-shrink-0 text-text-muted/50 transition-colors group-hover:text-text-muted" />
                     {project.directory
                       ? <span className="max-w-[480px] truncate">{project.directory.replace(/^\/Users\/[^/]+/, "~")}</span>
-                      : <span className="italic text-text-muted/50">No directory set — click to choose</span>
+                      : <span className="italic text-text-muted/50">{uiText("No directory set — click to choose")}</span>
                     }
                   </button>
                 </div>
@@ -3826,7 +3826,7 @@ export function ProjectEditor({
                       type="button"
                       onClick={() => selectTab("agents")}
                       className="flex items-center gap-1.5"
-                      title="Agents — click to manage"
+                      title={uiText("Agents — click to manage")}
                     >
                       {project.agents.map((agentId) => (
                         <span
@@ -3847,7 +3847,7 @@ export function ProjectEditor({
                           type="button"
                           onClick={() => onNavigateToGroup?.(groupName)}
                           className="text-[11px] text-text-muted/55 transition-colors hover:text-text-base"
-                          title={`View "${groupName}" group`}
+                          title={uiText("View \"{0}\" group", groupName)}
                         >
                           {groupName}
                         </button>
@@ -3896,9 +3896,9 @@ export function ProjectEditor({
                     <button
                       onClick={cancelCreate}
                       className="flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors"
-                      title="Cancel project creation"
+                      title={uiText("Cancel project creation")}
                     >
-                      <X size={13} /> Cancel
+                      <X size={13} /> {uiText("Cancel")}
                     </button>
                   </div>
 
@@ -3907,7 +3907,7 @@ export function ProjectEditor({
                     <div className="flex items-center justify-center gap-2 mb-5">
                       <div className="flex items-center gap-2 px-3 py-1.5 bg-brand/10 border border-brand/30 rounded-full">
                         <LayoutTemplate size={12} className="text-brand" />
-                        <span className="text-[12px] text-brand font-medium">From template{wizardSourceTemplates.length > 1 ? "s" : ""}: {wizardSourceTemplates.join(", ")}</span>
+                        <span className="text-[12px] text-brand font-medium">{uiText("From template")}{wizardSourceTemplates.length > 1 ? uiText("s") : ""}: {wizardSourceTemplates.join(", ")}</span>
                       </div>
                     </div>
                   )}
@@ -3916,7 +3916,7 @@ export function ProjectEditor({
                   <div className="flex items-center justify-center gap-1.5 mb-2">
                     {WIZARD_STEPS.map((s) => (
                       <div key={s} className="flex items-center gap-1.5">
-                        <div title={WIZARD_STEP_LABELS[s]} className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-semibold transition-colors ${
+                        <div title={uiText(WIZARD_STEP_LABELS[s])} className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-semibold transition-colors ${
                           wizardStep === s
                             ? "bg-brand text-white"
                             : wizardStep > s
@@ -3932,7 +3932,7 @@ export function ProjectEditor({
                     ))}
                   </div>
                   <p className="text-center text-[11px] text-text-muted mb-8">
-                    Step {wizardStep} of {WIZARD_STEPS.length}: {WIZARD_STEP_LABELS[wizardStep]}
+                    {uiText("Step")} {wizardStep} {uiText("of")} {WIZARD_STEPS.length}: {uiText(WIZARD_STEP_LABELS[wizardStep])}
                   </p>
 
                   {/* ── Step 1: Directory ──────────────────────────────── */}
@@ -3942,9 +3942,9 @@ export function ProjectEditor({
                         <div className="w-14 h-14 mx-auto mb-4 rounded-full bg-brand/10 border border-brand/30 flex items-center justify-center">
                           <FolderOpen size={24} className="text-brand" strokeWidth={1.5} />
                         </div>
-                        <h2 className="text-[16px] font-semibold text-text-base mb-1">Where is this project?</h2>
+                        <h2 className="text-[16px] font-semibold text-text-base mb-1">{uiText("Where is this project?")}</h2>
                         <p className="text-[13px] text-text-muted leading-relaxed">
-                          Choose an existing project directory — Automatic will scan it and detect your agents automatically.
+                          {uiText("Choose an existing project directory — Automatic will scan it and detect your agents automatically.")}
                         </p>
                       </div>
 
@@ -3971,7 +3971,7 @@ export function ProjectEditor({
                             }}
                             className="px-4 py-2 bg-brand hover:bg-brand-hover text-white text-[13px] font-medium rounded shadow-sm transition-colors whitespace-nowrap"
                           >
-                            Browse
+                            {uiText("Browse")}
                           </button>
                         </div>
 
@@ -3981,7 +3981,7 @@ export function ProjectEditor({
                               htmlFor="wizard-project-name"
                               className="block text-[12px] font-medium text-text-base mb-1.5"
                             >
-                              Project name
+                              {uiText("Project name")}
                             </label>
                             <input
                               id="wizard-project-name"
@@ -4026,12 +4026,12 @@ export function ProjectEditor({
                                 status = await invoke("inspect_project_directory", { directory: dir });
                               } catch (err: unknown) {
                                 const msg = err instanceof Error ? err.message : String(err);
-                                setError(`Failed to inspect directory: ${msg}`);
+                                setError(uiText("Failed to inspect directory: {0}", msg));
                                 setWizardDiscovering(false);
                                 return;
                               }
                               if (status && status.kind === "RegisteredHere") {
-                                setError(`This directory is already registered as project '${status.name}'.`);
+                                setError(uiText("This directory is already registered as project '{0}'.", status.name));
                                 setRegisteredHere({ directory: dir, name: status.name, local_key: status.local_key });
                                 setWizardDiscovering(false);
                                 return;
@@ -4058,9 +4058,9 @@ export function ProjectEditor({
                             className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-brand hover:bg-brand-hover disabled:opacity-50 disabled:cursor-not-allowed text-white text-[13px] font-medium rounded shadow-sm transition-colors"
                           >
                             {wizardDiscovering ? (
-                              <><RefreshCw size={13} className="animate-spin" /> Scanning…</>
+                              <><RefreshCw size={13} className="animate-spin" /> {uiText("Scanning…")}</>
                             ) : (
-                              <><ArrowRight size={13} /> Continue</>
+                              <><ArrowRight size={13} /> {uiText("Continue")}</>
                             )}
                           </button>
                         )}
@@ -4076,7 +4076,7 @@ export function ProjectEditor({
                             }}
                             className="w-full text-center text-[12px] font-medium text-brand hover:underline"
                           >
-                            Open &ldquo;{registeredHere.name}&rdquo; instead
+                            {uiText("Open “")}{registeredHere.name}{uiText("” instead")}
                           </button>
                         )}
                       </div>
@@ -4090,11 +4090,11 @@ export function ProjectEditor({
                         <div className="w-14 h-14 mx-auto mb-4 rounded-full bg-brand/10 border border-brand/30 flex items-center justify-center">
                           <Bot size={24} className="text-brand" strokeWidth={1.5} />
                         </div>
-                        <h2 className="text-[16px] font-semibold text-text-base mb-1">Which agents are you using?</h2>
+                        <h2 className="text-[16px] font-semibold text-text-base mb-1">{uiText("Which agents are you using?")}</h2>
                         <p className="text-[13px] text-text-muted leading-relaxed">
                           {wizardDiscoveredAgents.length > 0
-                            ? `We detected ${wizardDiscoveredAgents.length} agent${wizardDiscoveredAgents.length !== 1 ? "s" : ""} in this directory. Other agents below may also come from your defaults or selected templates.`
-                            : "No agents were detected. Add the ones you use."}
+                            ? uiText("We detected {0} agent{1} in this directory. Other agents below may also come from your defaults or selected templates.", wizardDiscoveredAgents.length, wizardDiscoveredAgents.length !== 1 ? uiText("s") : "")
+                            : uiText("No agents were detected. Add the ones you use.")}
                         </p>
                       </div>
 
@@ -4119,19 +4119,19 @@ export function ProjectEditor({
                                   <div className="flex flex-wrap items-center gap-1.5 mt-1">
                                     {isDiscovered && (
                                       <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-brand/10 border border-brand/20 text-[10px] font-medium text-brand">
-                                        Detected
+                                        {uiText("Detected")}
                                       </span>
                                     )}
                                     {isDefault && (
                                       <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[10px] font-medium text-text-muted">
-                                        Default
+                                        {uiText("Default")}
                                       </span>
                                     )}
                                     {templateNames.length > 0 && (
                                       <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[10px] font-medium text-text-base">
                                         {templateNames.length === 1
-                                          ? `Template: ${templateNames[0]}`
-                                          : `Templates: ${templateNames.join(", ")}`}
+                                          ? uiText("Template: {0}", templateNames[0])
+                                          : uiText("Templates: {0}", templateNames.join(", "))}
                                       </span>
                                     )}
                                   </div>
@@ -4140,7 +4140,7 @@ export function ProjectEditor({
                               <button
                                 onClick={() => removeItem("agents", idx)}
                                 className="p-1 text-text-muted hover:text-danger hover:bg-surface rounded transition-colors"
-                                title="Remove"
+                                title={uiText("Remove")}
                               >
                                 <X size={12} />
                               </button>
@@ -4148,7 +4148,7 @@ export function ProjectEditor({
                           );
                         })}
                         {project.agents.length === 0 && (
-                          <p className="text-[12px] text-text-muted italic px-1">No agents selected.</p>
+                          <p className="text-[12px] text-text-muted italic px-1">{uiText("No agents selected.")}</p>
                         )}
                       </div>
 
@@ -4157,7 +4157,7 @@ export function ProjectEditor({
                         const unaddedAgents = availableAgents.filter((a) => !project.agents.includes(a.id));
                         return unaddedAgents.length > 0 ? (
                           <div className="mt-1">
-                            <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">Add agent</div>
+                            <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">{uiText("Add agent")}</div>
                             <div className="space-y-1 max-h-36 overflow-y-auto custom-scrollbar">
                               {unaddedAgents.map((a) => (
                                 <button
@@ -4185,13 +4185,13 @@ export function ProjectEditor({
                           onClick={() => void backToDirectoryStep()}
                           className="flex-1 px-4 py-2.5 bg-bg-sidebar hover:bg-surface text-text-muted hover:text-text-base text-[13px] font-medium rounded transition-colors"
                         >
-                          Back
+                          {uiText("Back")}
                         </button>
                         <button
                           onClick={() => setWizardStep(3)}
                           className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-brand hover:bg-brand-hover text-white text-[13px] font-medium rounded shadow-sm transition-colors"
                         >
-                          <ArrowRight size={13} /> Continue
+                          <ArrowRight size={13} /> {uiText("Continue")}
                         </button>
                       </div>
                     </>
@@ -4228,9 +4228,9 @@ export function ProjectEditor({
                         <div className="w-14 h-14 mx-auto mb-4 rounded-full bg-brand/10 border border-brand/30 flex items-center justify-center">
                           <LayoutTemplate size={24} className="text-brand" strokeWidth={1.5} />
                         </div>
-                        <h2 className="text-[16px] font-semibold text-text-base mb-1">Apply templates</h2>
+                        <h2 className="text-[16px] font-semibold text-text-base mb-1">{uiText("Apply templates")}</h2>
                         <p className="text-[13px] text-text-muted leading-relaxed">
-                          Optionally select one or more templates to pre-configure skills, MCP servers, and instructions.
+                          {uiText("Optionally select one or more templates to pre-configure skills, MCP servers, and instructions.")}
                         </p>
                       </div>
 
@@ -4280,7 +4280,7 @@ export function ProjectEditor({
                         </div>
                       ) : (
                         <div className="mb-5 px-3 py-4 bg-bg-input border border-border-strong/40 rounded-md text-center">
-                          <p className="text-[12px] text-text-muted italic">No project templates configured.</p>
+                          <p className="text-[12px] text-text-muted italic">{uiText("No project templates configured.")}</p>
                         </div>
                       )}
 
@@ -4289,7 +4289,7 @@ export function ProjectEditor({
                           onClick={() => setSelectedProjectTemplates([])}
                           className="flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base mb-3 transition-colors"
                         >
-                          <X size={11} /> Clear selection ({selectedProjectTemplates.length})
+                          <X size={11} /> {uiText("Clear selection (")}{selectedProjectTemplates.length})
                         </button>
                       )}
 
@@ -5134,7 +5134,7 @@ export function ProjectEditor({
             });
             await reloadProject(selectedKey);
           } catch (err) {
-            setError(`Failed to attach profile "${profileAttachSelection}": ${err}`);
+            setError(uiText("Failed to attach profile \"{0}\": {1}", profileAttachSelection, err));
           } finally {
             setShowAttachProfilePicker(false);
             setProfileAttachSelection(null);

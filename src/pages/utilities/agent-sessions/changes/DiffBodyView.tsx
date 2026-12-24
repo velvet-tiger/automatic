@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import type { DiffBody, DiffLine, Hunk } from "./changes";
 import { changedLines, DIFF_LAYOUTS, setDiffLayout, splitRows, useDiffLayout, type DiffLayout } from "./diffLayout";
 
@@ -33,7 +34,7 @@ export default function DiffBodyView({ path, body, className = "my-1 max-h-[60vh
       <LayoutSwitch layout={layout} />
       <div
         role="region"
-        aria-label={`Diff of ${path}`}
+        aria-label={uiText("Diff of {0}", path)}
         className="flex-1 min-h-0 overflow-auto custom-scrollbar rounded-md border border-border-strong/40 bg-bg-base font-mono text-[11px] leading-[16px] select-text"
       >
         <table className="min-w-full border-collapse">
@@ -50,7 +51,7 @@ export default function DiffBodyView({ path, body, className = "my-1 max-h-[60vh
 
 function LayoutSwitch({ layout }: { layout: DiffLayout }) {
   return (
-    <div role="group" aria-label="Diff layout" className="self-end flex shrink-0 rounded-md border border-border-strong/40 overflow-hidden text-[11px]">
+    <div role="group" aria-label={uiText("Diff layout")} className="self-end flex shrink-0 rounded-md border border-border-strong/40 overflow-hidden text-[11px]">
       {DIFF_LAYOUTS.map((option) => (
         <button
           key={option.value}

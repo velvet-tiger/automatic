@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { ArrowRight, FlaskConical, Hash, Lightbulb, Mail, ServerCog, Sparkles, Wrench, Puzzle } from "lucide-react";
 import { flag } from "../../lib/flags";
 import { usePlugin } from "../../plugins/usePlugin";
@@ -25,8 +26,7 @@ const BASE_CARDS: ToolCard[] = [
   {
     tab: "library-generator",
     title: "Library Generator",
-    description:
-      "Generate a new skill, command, rule, or sub-agent from a short description, then review and save.",
+    description: "Generate a new skill, command, rule, or sub-agent from a short description, then review and save.",
     icon: Sparkles,
     classes: {
       cardHover: "hover:border-brand/50",
@@ -40,8 +40,7 @@ const BASE_CARDS: ToolCard[] = [
   {
     tab: "token-estimator",
     title: "Token Estimator",
-    description:
-      "Estimate token counts and per-call costs for files across Anthropic, OpenAI, and Google models.",
+    description: "Estimate token counts and per-call costs for files across Anthropic, OpenAI, and Google models.",
     icon: Hash,
     classes: {
       cardHover: "hover:border-icon-skill/50",
@@ -55,8 +54,7 @@ const BASE_CARDS: ToolCard[] = [
   {
     tab: "recommendations",
     title: "Insights",
-    description:
-      "Review tailored recommendations for skills, MCP servers, templates, and collections based on your projects.",
+    description: "Review tailored recommendations for skills, MCP servers, templates, and collections based on your projects.",
     icon: Lightbulb,
     classes: {
       cardHover: "hover:border-icon-rule/50",
@@ -70,8 +68,7 @@ const BASE_CARDS: ToolCard[] = [
   {
     tab: "mcp-setup",
     title: "MCP Setup",
-    description:
-      "Install Automatic's MCP server in Claude Code, Claude Desktop, Cursor, Codex, OpenCode, and other MCP-compatible tools.",
+    description: "Install Automatic's MCP server in Claude Code, Claude Desktop, Cursor, Codex, OpenCode, and other MCP-compatible tools.",
     icon: Puzzle,
     classes: {
       cardHover: "hover:border-icon-mcp/50",
@@ -87,8 +84,7 @@ const BASE_CARDS: ToolCard[] = [
 const DEV_SERVERS_CARD: ToolCard = {
   tab: "dev-servers",
   title: "Servers",
-  description:
-    "Start, stop, and monitor npm, pnpm, and yarn dev servers across all your projects.",
+  description: "Start, stop, and monitor npm, pnpm, and yarn dev servers across all your projects.",
   icon: ServerCog,
   classes: {
     cardHover: "hover:border-icon-mcp/50",
@@ -103,8 +99,7 @@ const DEV_SERVERS_CARD: ToolCard = {
 const MAILDEV_CARD: ToolCard = {
   tab: "maildev",
   title: "Maildev",
-  description:
-    "Catch outgoing SMTP mail in a local inbox during development, with a web UI and an MCP server.",
+  description: "Catch outgoing SMTP mail in a local inbox during development, with a web UI and an MCP server.",
   icon: Mail,
   classes: {
     cardHover: "hover:border-icon-mcp/50",
@@ -119,8 +114,7 @@ const MAILDEV_CARD: ToolCard = {
 const PLAYGROUND_CARD: ToolCard = {
   tab: "ai-playground",
   title: "AI Playground",
-  description:
-    "Chat directly with Anthropic, OpenAI, or Google models without leaving Automatic.",
+  description: "Chat directly with Anthropic, OpenAI, or Google models without leaving Automatic.",
   icon: FlaskConical,
   classes: {
     cardHover: "hover:border-icon-agent/50",
@@ -152,10 +146,9 @@ export default function ToolsHome({ onNavigate }: ToolsHomeProps) {
             <Wrench size={20} className="text-brand" />
           </div>
           <div>
-            <h1 className="text-2xl font-semibold text-text-base mb-2">Tools</h1>
+            <h1 className="text-2xl font-semibold text-text-base mb-2">{uiText("Tools")}</h1>
             <p className="text-text-muted text-[13px] leading-relaxed max-w-2xl">
-              Utilities that run inside Automatic — quick estimators, model chats, and
-              other helpers that don't belong to a single project.
+              {uiText("Utilities that run inside Automatic — quick estimators, model chats, and other helpers that don't belong to a single project.")}
             </p>
           </div>
         </div>
@@ -179,17 +172,17 @@ export default function ToolsHome({ onNavigate }: ToolsHomeProps) {
                   </div>
                   <div className="flex-1 min-w-0">
                     <h3 className="text-[15px] font-semibold text-text-base leading-snug pt-0.5">
-                      {card.title}
+                      {uiText(card.title)}
                     </h3>
                   </div>
                 </div>
                 <p className="text-[12px] text-text-muted leading-relaxed flex-1 mb-4">
-                  {card.description}
+                  {uiText(card.description)}
                 </p>
                 <div
                   className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[12px] font-medium transition-all group/btn bg-bg-sidebar border border-transparent hover:border-border-strong/60 hover:bg-surface-hover ${c.ctaText}`}
                 >
-                  <span className="text-text-base">Open</span>
+                  <span className="text-text-base">{uiText("Open")}</span>
                   <ArrowRight
                     size={11}
                     className={`flex-shrink-0 opacity-40 group-hover/btn:opacity-100 group-hover/btn:translate-x-0.5 transition-all ${c.ctaText}`}

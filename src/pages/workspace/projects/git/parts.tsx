@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import type { ReactNode } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
 import type { GitRead } from "./useGitRead";
@@ -64,16 +65,16 @@ export function EmptyLine({ children }: { children: ReactNode }) {
  * it. `what` names the read, as in "Could not read the branches".
  */
 export function ReadView<T>({ read, what, children }: { read: GitRead<T | null>; what: string; children: (value: T) => ReactNode }) {
-  if (read.status === "loading") return <LoadingLine>Reading {what}</LoadingLine>;
+  if (read.status === "loading") return <LoadingLine>{uiText("Reading")} {what}</LoadingLine>;
   const value = read.status === "loaded" ? read.value : read.last;
   return (
     <>
       {read.status === "failed" && (
         <ErrorLine>
-          Could not read {what}: {read.error}
+          {uiText("Could not read")} {what}: {read.error}
         </ErrorLine>
       )}
-      {value === null ? read.status === "loaded" && <EmptyLine>This folder is not in a git repository.</EmptyLine> : children(value)}
+      {value === null ? read.status === "loaded" && <EmptyLine>{uiText("This folder is not in a git repository.")}</EmptyLine> : children(value)}
     </>
   );
 }

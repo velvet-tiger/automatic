@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, ChevronRight, Eye, EyeOff } from "lucide-react";
@@ -117,7 +118,7 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
       setExpanded(false);
       const leftInPlace = cleared?.left_in_claude_code ?? [];
       if (leftInPlace.length > 0) {
-        setNotice(`Gateway cleared. ${leftInPlaceNotice(leftInPlace)}`);
+        setNotice(uiText("Gateway cleared. {0}", leftInPlaceNotice(leftInPlace)));
       }
       await onChanged();
     } catch (e) {
@@ -137,21 +138,19 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
           ? <ChevronDown size={11} className="text-text-muted flex-shrink-0" />
           : <ChevronRight size={11} className="text-text-muted flex-shrink-0" />
         }
-        <span className="text-[11px] text-text-muted flex-1">Custom gateway</span>
+        <span className="text-[11px] text-text-muted flex-1">{uiText("Custom gateway")}</span>
         {status.orphaned_token ? (
-          <span className="text-[11px] text-danger font-medium">Needs attention</span>
+          <span className="text-[11px] text-danger font-medium">{uiText("Needs attention")}</span>
         ) : status.configured ? (
-          <span className="text-[11px] text-success font-medium">Active</span>
+          <span className="text-[11px] text-success font-medium">{uiText("Active")}</span>
         ) : (
-          <span className="text-[11px] text-text-muted">Off</span>
+          <span className="text-[11px] text-text-muted">{uiText("Off")}</span>
         )}
       </button>
 
       {status.orphaned_token && (
         <p className="px-3 pb-3 text-[11px] text-danger leading-relaxed">
-          Automatic has lost its gateway record, but the token is still stored. Claude requests
-          from Automatic are blocked, and Claude Code may still use the gateway. Open this section
-          to save the gateway again or clear it.
+          {uiText("Automatic has lost its gateway record, but the token is still stored. Claude requests from Automatic are blocked, and Claude Code may still use the gateway. Open this section to save the gateway again or clear it.")}
         </p>
       )}
       {notice && !expanded && (
@@ -164,11 +163,11 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
       {expanded && (
         <div className="px-3 pb-3 space-y-2">
           <p className="text-[11px] text-text-muted leading-relaxed">
-            Sends Claude requests through your own gateway, both from Automatic and from Claude Code.
+            {uiText("Sends Claude requests through your own gateway, both from Automatic and from Claude Code.")}
           </p>
           <input
             type="text"
-            aria-label="Gateway URL"
+            aria-label={uiText("Gateway URL")}
             value={baseUrl}
             onChange={(e) => setBaseUrl(e.target.value)}
             placeholder="https://gateway.example.com"
@@ -176,20 +175,20 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
           />
           <div className="relative">
             <select
-              aria-label="Credential type"
+              aria-label={uiText("Credential type")}
               value={kind}
               onChange={(e) => setKind(e.target.value as GatewayCredentialKind)}
               className={`${inputClass} appearance-none pr-7`}
             >
-              <option value="bearer">Bearer token</option>
-              <option value="api_key">API key</option>
+              <option value="bearer">{uiText("Bearer token")}</option>
+              <option value="api_key">{uiText("API key")}</option>
             </select>
             <ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />
           </div>
           <div className="relative">
             <input
               type={revealed ? "text" : "password"}
-              aria-label="Gateway token"
+              aria-label={uiText("Gateway token")}
               value={token}
               onChange={(e) => setToken(e.target.value)}
               placeholder={tokenPlaceholder}
@@ -198,7 +197,7 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
             <button
               onClick={() => setRevealed(!revealed)}
               className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-base transition-colors"
-              title={revealed ? "Hide" : "Reveal"}
+              title={revealed ? uiText("Hide") : uiText("Reveal")}
               type="button"
             >
               {revealed ? <EyeOff size={13} /> : <Eye size={13} />}
@@ -207,23 +206,20 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
 
           <ul className="text-[11px] text-text-muted leading-relaxed list-disc pl-4 space-y-0.5">
             <li>
-              Automatic keeps the token in the OS keychain. It also writes the token in plain text
-              to ~/.claude/settings.json, because Claude Code reads it there.
+              {uiText("Automatic keeps the token in the OS keychain. It also writes the token in plain text to ~/.claude/settings.json, because Claude Code reads it there.")}
             </li>
-            <li>Claude Code will use this gateway instead of your claude.ai login.</li>
-            <li>Remote Control and voice dictation stop working until you clear the gateway.</li>
-            <li>The Claude desktop app has its own gateway settings and does not use this one.</li>
+            <li>{uiText("Claude Code will use this gateway instead of your claude.ai login.")}</li>
+            <li>{uiText("Remote Control and voice dictation stop working until you clear the gateway.")}</li>
+            <li>{uiText("The Claude desktop app has its own gateway settings and does not use this one.")}</li>
             <li>
-              With the API key type, interactive Claude Code asks you once to approve the key. If
-              you decline, it ignores the key from then on.
+              {uiText("With the API key type, interactive Claude Code asks you once to approve the key. If you decline, it ignores the key from then on.")}
             </li>
-            <li>The VS Code extension's login check does not read ~/.claude/settings.json.</li>
+            <li>{uiText("The VS Code extension's login check does not read ~/.claude/settings.json.")}</li>
             <li>
-              A ~/.claude/settings.json linked to a file outside ~/.claude cannot be used, because
-              the token could end up in a tracked repository.
+              {uiText("A ~/.claude/settings.json linked to a file outside ~/.claude cannot be used, because the token could end up in a tracked repository.")}
             </li>
             {overridesCloudflare && (
-              <li>While this gateway is on, Automatic does not use your Cloudflare AI Gateway.</li>
+              <li>{uiText("While this gateway is on, Automatic does not use your Cloudflare AI Gateway.")}</li>
             )}
           </ul>
 
@@ -233,7 +229,7 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
               disabled={!canSave}
               className="px-3 py-1.5 text-[11px] font-medium rounded bg-brand text-white hover:bg-brand-active disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             >
-              {busy ? "Saving..." : "Save"}
+              {busy ? uiText("Saving...") : uiText("Save")}
             </button>
             {(status.configured || status.orphaned_token) && (
               <button
@@ -241,14 +237,14 @@ export function CustomGatewaySection({ status, overridesCloudflare, onChanged }:
                 disabled={busy}
                 className="px-3 py-1.5 text-[11px] font-medium rounded border border-danger/50 text-danger hover:border-danger hover:bg-danger/10 transition-all"
               >
-                Clear
+                {uiText("Clear")}
               </button>
             )}
             <button
               onClick={closeForm}
               className="px-2 py-1.5 text-[11px] text-text-muted hover:text-text-base transition-colors"
             >
-              Cancel
+              {uiText("Cancel")}
             </button>
           </div>
           {error && <p className="text-[11px] text-danger leading-relaxed">{error}</p>}

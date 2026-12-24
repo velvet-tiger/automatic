@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, Copy, Folder, FolderGit2, GitBranch, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import {
@@ -88,8 +89,8 @@ import {
 type Where = "project" | "worktree";
 
 const WHERE_OPTIONS: { value: Where; label: string }[] = [
-  { value: "project", label: "Project folder" },
-  { value: "worktree", label: "New worktree" },
+  { value: "project", get label() { return uiText("Project folder"); } },
+  { value: "worktree", get label() { return uiText("New worktree"); } },
 ];
 
 const NO_CHOICE: ModelChoice = { model: null, effort: null };
@@ -722,10 +723,10 @@ export default function NewSession({
         <div className="w-full max-w-[760px] mx-auto my-auto space-y-4">
           <h1 className="flex flex-wrap items-center justify-center gap-x-1.5 px-2 pb-4 text-center text-[28px] leading-tight font-semibold tracking-tight text-text-base">
             {projects.length === 0 ? (
-              "Add a project with a folder to start a session"
+              uiText("Add a project with a folder to start a session")
             ) : (
               <>
-                <span>What should we build in</span>
+                <span>{uiText("What should we build in")}</span>
                 <span className="flex min-w-0 items-center">
                   <ProjectSelect
                     value={chosenProject}
@@ -746,7 +747,7 @@ export default function NewSession({
 
           {allOff ? (
             <Problem tone="warning">
-              Every coding agent is turned off.{" "}
+              {uiText("Every coding agent is turned off.")}{" "}
               <SettingsLink />
             </Problem>
           ) : (
@@ -762,7 +763,7 @@ export default function NewSession({
               onSubmit={() => void send()}
               // Locked while the steps run or the folder is reviewed: the message sent is the one shown.
               disabled={locked}
-              placeholder="Describe a task or ask a question"
+              placeholder={uiText("Describe a task or ask a question")}
               canSend={canSend && !busy}
               // The steps below show progress, so Send shows no spinner.
               busy={busy && progress === null}
@@ -798,7 +799,7 @@ export default function NewSession({
             <div className="flex items-center gap-2 min-w-0 px-2 pt-2 text-[12px] text-text-muted">
               <div className="flex items-center gap-1 min-w-0">
                 <FooterSelect
-                  label="Where"
+                  label={uiText("Where")}
                   icon={
                     inWorktree ? (
                       <FolderGit2 size={13} className="shrink-0" />
@@ -814,7 +815,7 @@ export default function NewSession({
                 />
                 {inWorktree && repositoryChoices !== null && chosenRepository !== null && (
                   <FooterSelect
-                    label="Repository"
+                    label={uiText("Repository")}
                     icon={<Folder size={13} className="shrink-0" />}
                     value={chosenRepository}
                     options={repositoryChoices.map((r) => ({ value: r, label: r }))}
@@ -824,7 +825,7 @@ export default function NewSession({
                 )}
                 {inWorktree && (
                   <label
-                    title={kept ? `Created at ${kept.folder}` : "The new branch the worktree is made on"}
+                    title={kept ? uiText("Created at {0}", kept.folder) : uiText("The new branch the worktree is made on")}
                     className="flex items-center gap-1.5 min-w-0 px-1.5 py-1 rounded-md hover:bg-surface-hover focus-within:bg-surface-hover"
                   >
                     <GitBranch size={13} className="shrink-0" />
@@ -833,11 +834,11 @@ export default function NewSession({
                       onChange={(e) => chooseBranch(e.target.value)}
                       disabled={locked}
                       spellCheck={false}
-                      aria-label="New branch"
+                      aria-label={uiText("New branch")}
                       size={Math.max(branch.length, 12)}
                       className="min-w-0 bg-transparent font-mono text-[12px] text-text-base outline-none disabled:opacity-60"
                     />
-                    {kept && <span className="shrink-0 text-[11px]">Created</span>}
+                    {kept && <span className="shrink-0 text-[11px]">{uiText("Created")}</span>}
                   </label>
                 )}
               </div>
@@ -870,14 +871,13 @@ export default function NewSession({
 
           {inWorktree && repositoriesError[chosenProject] && (
             <Problem tone="danger">
-              Could not check the project folder for git repositories: {repositoriesError[chosenProject]}
+              {uiText("Could not check the project folder for git repositories:")} {repositoriesError[chosenProject]}
             </Problem>
           )}
 
           {inWorktree && repositoryChoices !== null && repositoryChoices.length === 0 && (
             <Problem tone="warning">
-              This project folder is not a git repository and has none inside it, so a session cannot run in a
-              worktree. Choose Project folder instead.
+              {uiText("This project folder is not a git repository and has none inside it, so a session cannot run in a worktree. Choose Project folder instead.")}
             </Problem>
           )}
         </div>
@@ -971,14 +971,14 @@ function SetupNotice({
       <div className="flex flex-wrap items-center gap-2">
         {setup.fix && (
           <>
-            <span className="text-text-muted">Run in a terminal:</span>
+            <span className="text-text-muted">{uiText("Run in a terminal:")}</span>
             <code className="font-mono text-[11px] text-text-base bg-bg-base rounded px-1.5 py-0.5">{setup.fix}</code>
             <button
               onClick={() => void navigator.clipboard.writeText(setup.fix ?? "")}
               className="flex items-center gap-1 px-2 py-0.5 rounded-md border border-border-strong/40 text-text-base hover:bg-surface-hover"
             >
               <Copy size={11} />
-              Copy
+              {uiText("Copy")}
             </button>
           </>
         )}
@@ -987,7 +987,7 @@ function SetupNotice({
           className="flex items-center gap-1 px-2 py-0.5 rounded-md border border-border-strong/40 text-text-base hover:bg-surface-hover"
         >
           <RefreshCw size={11} className={checking ? "animate-spin" : ""} />
-          Check again
+          {uiText("Check again")}
         </button>
         <SettingsLink />
       </div>
@@ -1003,7 +1003,7 @@ function SettingsLink() {
       onClick={() => openSettingsPage("coding-agents")}
       className="text-brand hover:underline"
     >
-      Open Coding agents settings
+      {uiText("Open Coding agents settings")}
     </button>
   );
 }
@@ -1030,15 +1030,14 @@ export function TrustReview({
     <div className="rounded-lg border border-border-strong/40 bg-bg-input p-4 space-y-3">
       <div className="flex items-center gap-2 text-[13px] font-medium text-text-base">
         <ShieldAlert size={15} className="text-warning" />
-        Trust this folder?
+        {uiText("Trust this folder?")}
       </div>
       <p className="text-[12px] text-text-muted">
-        The agent applies this folder's own settings as soon as it starts. Trust it only if you trust everyone who
-        can change it.
+        {uiText("The agent applies this folder's own settings as soon as it starts. Trust it only if you trust everyone who can change it.")}
       </p>
       <p className="font-mono text-[11px] text-text-muted break-all">{trust.folder}</p>
       <TrustSettingsList trust={trust} />
-      <p className="text-[11px] text-text-muted">You are asked once per folder on this computer.</p>
+      <p className="text-[11px] text-text-muted">{uiText("You are asked once per folder on this computer.")}</p>
 
       <div className="flex justify-end gap-2">
         <button
@@ -1046,7 +1045,7 @@ export function TrustReview({
           disabled={busy}
           className="px-3 py-1.5 rounded-md text-[12px] border border-border-strong/40 text-text-base hover:bg-surface-hover"
         >
-          Cancel
+          {uiText("Cancel")}
         </button>
         <button
           onClick={onTrust}
@@ -1054,7 +1053,7 @@ export function TrustReview({
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white disabled:opacity-40"
         >
           {busy && <Loader2 size={12} className="animate-spin" />}
-          Trust and start
+          {uiText("Trust and start")}
         </button>
       </div>
     </div>
@@ -1065,7 +1064,7 @@ export function TrustReview({
 export function TrustSettingsList({ trust }: { trust: FolderTrust }) {
   const settings = sortTrustSettings(trust.settings);
   if (settings.length === 0) {
-    return <p className="text-[12px] text-text-base">This folder has no agent settings of its own.</p>;
+    return <p className="text-[12px] text-text-base">{uiText("This folder has no agent settings of its own.")}</p>;
   }
   return (
     <>
@@ -1074,7 +1073,7 @@ export function TrustSettingsList({ trust }: { trust: FolderTrust }) {
           <SettingRow key={i} setting={setting} />
         ))}
       </div>
-      <p className="text-[11px] text-text-muted">From {settingFiles(trust.settings).join(", ")}.</p>
+      <p className="text-[11px] text-text-muted">{uiText("From")} {settingFiles(trust.settings).join(", ")}.</p>
     </>
   );
 }
@@ -1087,7 +1086,7 @@ function SettingRow({ setting }: { setting: RepoSetting }) {
       <span className="font-mono text-[11px] text-text-base break-all">
         {setting.detail}
         {setting.addedByAutomatic && (
-          <span className="ml-2 font-sans text-text-muted">(marked as written by Automatic)</span>
+          <span className="ml-2 font-sans text-text-muted">{uiText("(marked as written by Automatic)")}</span>
         )}
       </span>
     </div>

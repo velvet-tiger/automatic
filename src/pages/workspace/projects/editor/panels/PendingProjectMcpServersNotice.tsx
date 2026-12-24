@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Project } from "../../types";
@@ -56,7 +57,7 @@ export function PendingProjectMcpServersNotice({
         setOthers(summaries.filter((s) => s.id === projectId && s.local_key !== selectedKey));
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(`Could not list the other folders with this project id: ${err}`);
+        if (!cancelled) setError(uiText("Could not list the other folders with this project id: {0}", err));
       });
     return () => {
       cancelled = true;
@@ -74,7 +75,7 @@ export function PendingProjectMcpServersNotice({
       await reloadProject(selectedKey);
       if (verb === "accept" && canSync) onSync();
     } catch (err) {
-      setError(`Could not ${verb} this project's MCP servers: ${err}`);
+      setError(uiText("Could not {0} this project's MCP servers: {1}", verb, err));
     } finally {
       setBusy(false);
     }
@@ -87,29 +88,28 @@ export function PendingProjectMcpServersNotice({
       {error && <p className="px-6 py-1.5 text-[12px] text-danger">{error}</p>}
       <NoticeRow
         severity="warning"
-        title={`This project id has MCP servers that this folder does not use yet: ${serverList}.`}
+        title={uiText("This project id has MCP servers that this folder does not use yet: {0}.", serverList)}
         actions={
           <>
             <button onClick={() => void act("accept")} disabled={busy} className={NOTICE_PRIMARY_BUTTON}>
-              Accept
+              {uiText("Accept")}
             </button>
             <button onClick={() => void act("ignore")} disabled={busy} className={NOTICE_SECONDARY_BUTTON}>
-              Ignore
+              {uiText("Ignore")}
             </button>
           </>
         }
       >
         <div>
-          They can hold secrets. Accept only if this folder is the same project as the one that set them up.
-          Another repository can copy a project id.
+          {uiText("They can hold secrets. Accept only if this folder is the same project as the one that set them up. Another repository can copy a project id.")}
         </div>
         {others.length > 0 && (
           <div className="mt-1">
-            Other folders with this project id:
+            {uiText("Other folders with this project id:")}
             <ul className="mt-0.5">
               {others.map((other) => (
                 <li key={other.local_key || other.name} className="font-mono truncate">
-                  {other.name}: {other.directory || "no folder"}
+                  {other.name}: {other.directory || uiText("no folder")}
                 </li>
               ))}
             </ul>

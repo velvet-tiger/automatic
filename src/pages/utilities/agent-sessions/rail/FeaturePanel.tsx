@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { featureInstruction, FEATURE_STATES, featureStateLabel } from "../../../../lib/contextRail";
@@ -20,8 +21,8 @@ export function FeaturePanel({ onDone }: { onDone?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (rail.features.status === "loading") return <Muted>Loading the features</Muted>;
-  if (rail.features.status === "failed") return <Note tone="error">Could not read the features: {rail.features.error}</Note>;
+  if (rail.features.status === "loading") return <Muted>{uiText("Loading the features")}</Muted>;
+  if (rail.features.status === "failed") return <Note tone="error">{uiText("Could not read the features:")} {rail.features.error}</Note>;
   const feature = rail.feature;
   const others = rail.features.value
     .filter((f) => f.id !== feature?.id && OPEN_STATES.has(f.state))
@@ -35,7 +36,7 @@ export function FeaturePanel({ onDone }: { onDone?: () => void }) {
       await rail.reloadFeatures();
       return true;
     } catch (e: unknown) {
-      setError(`Could not ${what}: ${checkErrorText(e)}`);
+      setError(uiText("Could not {0}: {1}", what, checkErrorText(e)));
       return false;
     } finally {
       setBusy(false);
@@ -69,7 +70,7 @@ export function FeaturePanel({ onDone }: { onDone?: () => void }) {
     <>
       {feature ? (
         <>
-          <List label="Current feature">
+          <List label={uiText("Current feature")}>
             <Item title={feature.title} detail={`${featureStateLabel(feature.state)} · ${feature.id}`} />
           </List>
           <Actions>
@@ -79,10 +80,10 @@ export function FeaturePanel({ onDone }: { onDone?: () => void }) {
                 onDone?.();
               }}
             >
-              Tell the agent
+              {uiText("Tell the agent")}
             </Act>
             <FooterSelect
-              label="Feature state"
+              label={uiText("Feature state")}
               value={feature.state}
               options={FEATURE_STATES.map((st) => ({ value: st.id, label: st.label }))}
               onChange={(state) => move(state)}
@@ -97,23 +98,23 @@ export function FeaturePanel({ onDone }: { onDone?: () => void }) {
               onKeyDown={(e) => {
                 if (e.key === "Enter") void addUpdate();
               }}
-              placeholder="Add an update"
-              aria-label="Feature update"
+              placeholder={uiText("Add an update")}
+              aria-label={uiText("Feature update")}
               className="min-w-0 flex-1 px-2 py-1 rounded-md border border-border-strong/40 bg-bg-input text-[12px] text-text-base outline-none placeholder:text-text-muted focus:border-brand"
             />
-            <Act onClick={() => void addUpdate()} disabled={busy || update.trim() === ""}>Add update</Act>
+            <Act onClick={() => void addUpdate()} disabled={busy || update.trim() === ""}>{uiText("Add update")}</Act>
           </div>
         </>
       ) : (
-        <Muted>No feature is in progress. Pick one below or start one in the project.</Muted>
+        <Muted>{uiText("No feature is in progress. Pick one below or start one in the project.")}</Muted>
       )}
       {others.length > 0 && (
         <>
-          <Sub>Other features</Sub>
-          <List label="Other features">
+          <Sub>{uiText("Other features")}</Sub>
+          <List label={uiText("Other features")}>
             {others.map((f) => (
               <Item key={f.id} title={f.title} detail={featureStateLabel(f.state)}>
-                <Act aria-label={`Switch to ${f.title}`} onClick={() => rail.chooseFeature(f.id)}>Switch</Act>
+                <Act aria-label={uiText("Switch to {0}", f.title)} onClick={() => rail.chooseFeature(f.id)}>{uiText("Switch")}</Act>
               </Item>
             ))}
           </List>

@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Folder, Layers, Plus, Search, X } from "lucide-react";
@@ -42,7 +43,7 @@ export function UsedBySection({ contextSlug, onNavigateToProject, onNavigateToGr
       const result: ContextReferences = await invoke("get_context_references", { slug: contextSlug });
       setRefs(result);
     } catch (err) {
-      setError(`Couldn't load where this is used: ${err}`);
+      setError(uiText("Couldn't load where this is used: {0}", err));
     }
   };
 
@@ -77,14 +78,14 @@ export function UsedBySection({ contextSlug, onNavigateToProject, onNavigateToGr
   return (
     <section>
       <div className="flex items-center justify-between">
-        <h3 className="text-[14px] font-medium text-text-base">Used by</h3>
+        <h3 className="text-[14px] font-medium text-text-base">{uiText("Used by")}</h3>
         <button onClick={() => setPicking(true)} className={SECONDARY_BUTTON_CLASS}>
-          <Plus size={12} /> Attach to a project or group
+          <Plus size={12} /> {uiText("Attach to a project or group")}
         </button>
       </div>
       {error && <p className="mt-2 text-[12px] text-danger">{error}</p>}
       {empty ? (
-        <p className="text-[12px] text-text-muted mt-1">Not attached yet. Agents in attached projects can read this context.</p>
+        <p className="text-[12px] text-text-muted mt-1">{uiText("Not attached yet. Agents in attached projects can read this context.")}</p>
       ) : (
         <ul className="mt-2 border border-border-strong/40 rounded-lg bg-bg-input divide-y divide-border-strong/30">
           {refs.groups.map((name) => (
@@ -92,7 +93,7 @@ export function UsedBySection({ contextSlug, onNavigateToProject, onNavigateToGr
               key={`g:${name}`}
               icon={<Layers size={13} className="text-text-muted" />}
               label={name}
-              note="Group · every project in it"
+              note={uiText("Group · every project in it")}
               onOpen={() => onNavigateToGroup?.(name)}
               onDetach={() => void detach({ type: "group", name })}
             />
@@ -102,7 +103,7 @@ export function UsedBySection({ contextSlug, onNavigateToProject, onNavigateToGr
               key={`r:${name}`}
               icon={<Layers size={13} className="text-text-muted" />}
               label={name}
-              note="Profile · every project that uses it. Edit the profile to remove it."
+              note={uiText("Profile · every project that uses it. Edit the profile to remove it.")}
             />
           ))}
           {referencedProjects(refs).map(({ key, ref }) => {
@@ -111,7 +112,7 @@ export function UsedBySection({ contextSlug, onNavigateToProject, onNavigateToGr
                 key={`p:${key}`}
                 icon={<Folder size={13} className="text-text-muted" />}
                 label={projectLabelFor(labels, key, ref.name)}
-                note="Project"
+                note={uiText("Project")}
                 onOpen={() => onNavigateToProject?.(key)}
                 onDetach={() => void detach({ type: "project", name: key })}
               />
@@ -164,7 +165,7 @@ function Row({
       )}
       <span className="text-[11px] text-text-muted">{note}</span>
       {onDetach && (
-        <button onClick={onDetach} className="p-1 text-text-muted hover:text-danger transition-colors" aria-label={`Detach from ${text}`} title="Detach">
+        <button onClick={onDetach} className="p-1 text-text-muted hover:text-danger transition-colors" aria-label={uiText("Detach from {0}", text)} title={uiText("Detach")}>
           <X size={12} />
         </button>
       )}
@@ -198,7 +199,7 @@ function AttachDialog({
         setProjects([...p].sort((a, b) => a.name.localeCompare(b.name)));
         setGroups([...g].sort((a, b) => a.localeCompare(b)));
       } catch (err) {
-        setError(`Couldn't load projects and groups: ${err}`);
+        setError(uiText("Couldn't load projects and groups: {0}", err));
       }
     })();
   }, []);
@@ -239,7 +240,7 @@ function AttachDialog({
           ) : (
             <ProjectNameLabel label={label} className="flex-1 text-[13px] text-text-base truncate" />
           )}
-          {isAttached && <span className="flex items-center gap-1 text-[11px] text-text-muted"><Check size={11} /> Attached</span>}
+          {isAttached && <span className="flex items-center gap-1 text-[11px] text-text-muted"><Check size={11} /> {uiText("Attached")}</span>}
         </button>
       </li>
     );
@@ -254,38 +255,38 @@ function AttachDialog({
 
   return (
     <ContextDialog
-      title="Attach context"
+      title={uiText("Attach context")}
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>Cancel</button>
-          <button onClick={() => void attach()} disabled={!selected || busy} className={PRIMARY_BUTTON_CLASS}>Attach</button>
+          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>{uiText("Cancel")}</button>
+          <button onClick={() => void attach()} disabled={!selected || busy} className={PRIMARY_BUTTON_CLASS}>{uiText("Attach")}</button>
         </>
       }
     >
       <p className="text-[12px] text-text-muted">
-        Attach to a group to reach every project in it, or to a single project.
+        {uiText("Attach to a group to reach every project in it, or to a single project.")}
       </p>
       <div className="flex items-center gap-2 px-3 py-2 bg-bg-base border border-border-strong/40 rounded-md">
         <Search size={12} className="text-text-muted" />
         <input
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          placeholder="Filter"
-          aria-label="Filter projects and groups"
+          placeholder={uiText("Filter")}
+          aria-label={uiText("Filter projects and groups")}
           autoFocus
           className="flex-1 bg-transparent outline-none text-[13px] text-text-base placeholder-text-muted/50"
         />
       </div>
       {visibleGroups.length > 0 && (
         <div>
-          <p className="text-[11px] font-medium text-text-muted mb-1">Groups</p>
+          <p className="text-[11px] font-medium text-text-muted mb-1">{uiText("Groups")}</p>
           <ul className="space-y-0.5">{visibleGroups.map((name) => option({ type: "group", name }, attached.groups.includes(name)))}</ul>
         </div>
       )}
       {visibleProjects.length > 0 && (
         <div>
-          <p className="text-[11px] font-medium text-text-muted mb-1">Projects</p>
+          <p className="text-[11px] font-medium text-text-muted mb-1">{uiText("Projects")}</p>
           <ul className="space-y-0.5">{visibleProjects.map((p) => {
             const key = projectKeyOf(p);
             return option({ type: "project", name: key }, attachedProjectKeys.has(key), projectLabelFor(labels, key, p.name));
@@ -293,7 +294,7 @@ function AttachDialog({
         </div>
       )}
       {visibleGroups.length === 0 && visibleProjects.length === 0 && (
-        <p className="text-[12px] text-text-muted">{needle ? "Nothing matches." : "No projects or groups yet."}</p>
+        <p className="text-[12px] text-text-muted">{needle ? uiText("Nothing matches.") : uiText("No projects or groups yet.")}</p>
       )}
       <DialogError message={error} />
     </ContextDialog>

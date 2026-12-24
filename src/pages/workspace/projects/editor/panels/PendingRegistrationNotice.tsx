@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { NOTICE_PRIMARY_BUTTON, NOTICE_SECONDARY_BUTTON, NoticeRow } from "./NoticeRow";
@@ -27,7 +28,7 @@ export function PendingRegistrationNotice({
     try {
       await action();
     } catch (err) {
-      setError(`Could not ${verb} "${projectName}": ${err}`);
+      setError(uiText("Could not {0} \"{1}\": {2}", verb, projectName, err));
     } finally {
       setBusy(false);
     }
@@ -43,19 +44,19 @@ export function PendingRegistrationNotice({
       {error && <p className="px-6 py-1.5 text-[12px] text-danger">{error}</p>}
       <NoticeRow
         severity="warning"
-        title="An agent added this project."
+        title={uiText("An agent added this project.")}
         actions={
           <>
             <button onClick={() => void run("keep", keep)} disabled={busy} className={NOTICE_PRIMARY_BUTTON}>
-              Keep
+              {uiText("Keep")}
             </button>
             <button onClick={() => void run("remove", onRemove)} disabled={busy} className={NOTICE_SECONDARY_BUTTON}>
-              Remove
+              {uiText("Remove")}
             </button>
           </>
         }
       >
-        Agents cannot read its contexts or project details until you keep it.
+        {uiText("Agents cannot read its contexts or project details until you keep it.")}
       </NoticeRow>
     </div>
   );

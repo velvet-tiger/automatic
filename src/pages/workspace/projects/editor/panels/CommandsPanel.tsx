@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import { invoke } from "@tauri-apps/api/core";
@@ -106,11 +107,11 @@ export function CommandsPanel(props: CommandsPanelProps) {
     <div className="space-y-8">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-[15px] font-semibold text-text-base">Commands</h2>
+          <h2 className="text-[15px] font-semibold text-text-base">{uiText("Commands")}</h2>
         </div>
         {((project.user_commands?.length ?? 0) + customCommands.length) > 0 && (
           <span className="text-[11px] text-brand bg-brand/10 px-2 py-0.5 rounded border border-brand/20">
-            {(project.user_commands?.length ?? 0) + customCommands.length} commands
+            {(project.user_commands?.length ?? 0) + customCommands.length} {uiText("commands")}
           </span>
         )}
       </div>
@@ -119,7 +120,7 @@ export function CommandsPanel(props: CommandsPanelProps) {
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <Terminal size={13} className="text-text-muted" />
-            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Project Commands</span>
+            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Project Commands")}</span>
             {customCommands.length > 0 && (
               <span className="text-[10px] bg-bg-sidebar border border-border-strong/40 rounded-full px-1.5 py-0.5 text-text-muted leading-none">
                 {customCommands.length}
@@ -130,7 +131,7 @@ export function CommandsPanel(props: CommandsPanelProps) {
             onClick={handleAddCustomCommand}
             className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
           >
-            <Plus size={12} /> Add Command
+            <Plus size={12} /> {uiText("Add Command")}
           </button>
         </div>
 
@@ -139,7 +140,7 @@ export function CommandsPanel(props: CommandsPanelProps) {
             onClick={handleAddCustomCommand}
             className="w-full flex items-center justify-center gap-2 px-4 py-6 border border-dashed border-border-strong/60 hover:border-brand/40 rounded-lg text-text-muted hover:text-brand transition-colors text-[13px]"
           >
-            <Plus size={14} /> Create your first project command
+            <Plus size={14} /> {uiText("Create your first project command")}
           </button>
         ) : (
           <div className="space-y-2">
@@ -166,7 +167,7 @@ export function CommandsPanel(props: CommandsPanelProps) {
                       <LineNumberedTextarea
                         value={customCommandEditContent}
                         onChange={setCustomCommandEditContent}
-                        placeholder="Write the command as Markdown with optional YAML frontmatter..."
+                        placeholder={uiText("Write the command as Markdown with optional YAML frontmatter...")}
                         variant="inline"
                         rows={12}
                         className="w-full"
@@ -176,13 +177,13 @@ export function CommandsPanel(props: CommandsPanelProps) {
                           onClick={() => setCustomCommandEditingIdx(null)}
                           className="px-3 py-1 text-[12px] text-text-muted hover:text-text-base transition-colors"
                         >
-                          Cancel
+                          {uiText("Cancel")}
                         </button>
                         <button
                           onClick={handleCommitCustomCommand}
                           className="flex items-center gap-1 px-3 py-1 bg-brand hover:bg-brand-hover text-white text-[12px] font-medium rounded transition-colors"
                         >
-                          <Check size={11} /> Save
+                          <Check size={11} /> {uiText("Save")}
                         </button>
                       </div>
                     </div>
@@ -192,7 +193,7 @@ export function CommandsPanel(props: CommandsPanelProps) {
                       <div className="flex-1 min-w-0">
                         <div className="text-[13px] font-medium text-text-base truncate">/{command.name || "untitled-command"}</div>
                         <div className="text-[11px] text-text-muted truncate mt-0.5">
-                          {command.content.trim().split("\n").find((line) => line.trim() && !line.startsWith("---"))?.slice(0, 80) || "Custom command"}
+                          {command.content.trim().split("\n").find((line) => line.trim() && !line.startsWith("---"))?.slice(0, 80) || uiText("Custom command")}
                         </div>
                       </div>
                       <TokenPill text={command.content} />
@@ -200,14 +201,14 @@ export function CommandsPanel(props: CommandsPanelProps) {
                         <button
                           onClick={() => handleStartEditCustomCommand(idx)}
                           className="p-1.5 text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded transition-colors"
-                          title="Edit"
+                          title={uiText("Edit")}
                         >
                           <Edit2 size={12} />
                         </button>
                         <button
                           onClick={() => handleDeleteCustomCommand(idx)}
                           className="p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors"
-                          title="Delete"
+                          title={uiText("Delete")}
                         >
                           <Trash2 size={12} />
                         </button>
@@ -225,7 +226,7 @@ export function CommandsPanel(props: CommandsPanelProps) {
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <div className="p-1 bg-icon-agent/10 rounded"><Globe size={12} className="text-icon-agent" /></div>
-            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Workspace Commands</span>
+            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Workspace Commands")}</span>
             {(project.user_commands?.length ?? 0) > 0 && (
               <span className="text-[10px] bg-bg-sidebar border border-border-strong/40 rounded-full px-1.5 py-0.5 text-text-muted leading-none">
                 {project.user_commands?.length ?? 0}
@@ -237,7 +238,7 @@ export function CommandsPanel(props: CommandsPanelProps) {
               onClick={() => setUserCommandAdding(!userCommandAdding)}
               className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
             >
-              <Plus size={12} /> Add from Library
+              <Plus size={12} /> {uiText("Add from Library")}
             </button>
             {userCommandAdding && (
               <DropdownMenu className="absolute right-0 w-72 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-72 overflow-y-auto">
@@ -246,7 +247,7 @@ export function CommandsPanel(props: CommandsPanelProps) {
                     type="text"
                     value={userCommandSearch}
                     onChange={(e) => setUserCommandSearch(e.target.value)}
-                    placeholder="Search commands..."
+                    placeholder={uiText("Search commands...")}
                     className="w-full bg-bg-input border border-border-strong/40 focus:border-brand rounded px-2 py-1 text-[12px] text-text-base placeholder-text-muted/50 outline-none"
                     autoFocus
                   />
@@ -264,8 +265,8 @@ export function CommandsPanel(props: CommandsPanelProps) {
                     .length === 0 ? (
                     <div className="px-3 py-2 text-[12px] text-text-muted italic">
                       {availableUserCommands.length === 0
-                        ? "No workspace commands available"
-                        : "All commands already added"}
+                        ? uiText("No workspace commands available")
+                        : uiText("All commands already added")}
                     </div>
                   ) : (
                     availableUserCommands
@@ -298,7 +299,7 @@ export function CommandsPanel(props: CommandsPanelProps) {
                               /{command.id}
                             </div>
                             <div className="text-[11px] text-text-muted truncate">
-                              {command.description || "No description"}
+                              {command.description || uiText("No description")}
                             </div>
                           </div>
                         </button>
@@ -312,7 +313,7 @@ export function CommandsPanel(props: CommandsPanelProps) {
 
         {(project.user_commands?.length ?? 0) === 0 ? (
           <div className="text-[12px] text-text-muted/60 italic py-4 text-center">
-            No workspace commands selected. Add commands from your library to include them in this project.
+            {uiText("No workspace commands selected. Add commands from your library to include them in this project.")}
           </div>
         ) : (
           <div className="space-y-2">
@@ -386,7 +387,7 @@ export function CommandsPanel(props: CommandsPanelProps) {
                           }
                         }}
                         className="p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors flex-shrink-0 opacity-0 group-hover:opacity-100"
-                        title="Remove"
+                        title={uiText("Remove")}
                       >
                         <X size={12} />
                       </button>
@@ -401,17 +402,17 @@ export function CommandsPanel(props: CommandsPanelProps) {
                           <button
                             onClick={() => onNavigateToCommand(commandId)}
                             className="flex items-center gap-1 text-[11px] text-text-muted hover:text-brand transition-colors"
-                            title="View this command in the Commands library"
+                            title={uiText("View this command in the Commands library")}
                           >
                             <ExternalLink size={11} />
-                            View in library
+                            {uiText("View in library")}
                           </button>
                         </div>
                       )}
 
                       <div className="px-4 py-3 max-h-80 overflow-y-auto custom-scrollbar">
                         {expandedCommandLoading && (
-                          <p className="text-[12px] text-text-muted italic">Loading…</p>
+                          <p className="text-[12px] text-text-muted italic">{uiText("Loading…")}</p>
                         )}
                         {expandedCommandError && (
                           <p className="text-[12px] text-danger">{expandedCommandError}</p>
@@ -436,7 +437,7 @@ export function CommandsPanel(props: CommandsPanelProps) {
             disabled={syncStatus === "syncing"}
             className="flex items-center gap-1.5 px-4 py-2 bg-brand hover:bg-brand-hover text-white text-[13px] font-medium rounded shadow-sm transition-colors disabled:opacity-50"
           >
-            <Check size={13} /> {syncStatus === "syncing" ? "Saving..." : "Save Changes"}
+            <Check size={13} /> {syncStatus === "syncing" ? uiText("Saving...") : uiText("Save Changes")}
           </button>
         </div>
       )}

@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -142,7 +143,7 @@ function PluginButton({
         className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-base hover:bg-surface-hover transition-colors"
       >
         <Puzzle size={14} />
-        View Plugin
+        {uiText("View Plugin")}
       </button>
     );
   }
@@ -153,7 +154,7 @@ function PluginButton({
       className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors"
     >
       <Download size={14} />
-      Enable Plugin
+      {uiText("Enable Plugin")}
     </button>
   );
 }
@@ -286,9 +287,9 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
     return (
       <div className="h-full flex flex-col items-center justify-center gap-3 text-center px-8">
         <Star size={32} className="text-text-muted/30" />
-        <h2 className="text-[15px] font-semibold text-text-muted">Check back soon</h2>
+        <h2 className="text-[15px] font-semibold text-text-muted">{uiText("Check back soon")}</h2>
         <p className="text-[13px] text-text-muted/60 max-w-sm">
-          Featured community items will appear here once they're available. Make sure you're connected to the internet.
+          {uiText("Featured community items will appear here once they're available. Make sure you're connected to the internet.")}
         </p>
       </div>
     );
@@ -306,7 +307,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
               className="flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors mb-6"
             >
               <ArrowLeft size={14} />
-              Back to Featured
+              {uiText("Back to Featured")}
             </button>
 
             {/* Header */}
@@ -344,7 +345,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
                     className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-muted hover:text-text-base hover:bg-surface-hover transition-colors"
                   >
                     <ExternalLink size={14} />
-                    Visit Website
+                    {uiText("Visit Website")}
                   </button>
                 )}
               </div>
@@ -358,7 +359,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
             {/* About */}
             <div className="mb-6">
               <h2 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
-                About
+                {uiText("About")}
               </h2>
               <div className="text-[13px] text-text-muted leading-relaxed space-y-3">
                 {renderAbout(selected.about)}
@@ -369,7 +370,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
             {selected.integration_highlights && selected.integration_highlights.length > 0 && (
               <div className="mb-6">
                 <h2 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
-                  Highlights
+                  {uiText("Highlights")}
                 </h2>
                 <ul className="list-disc list-inside space-y-1.5 pl-1">
                   {selected.integration_highlights.map((h, i) => (
@@ -385,7 +386,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
             {selected.usage_steps && selected.usage_steps.length > 0 && (
               <div className="mb-6">
                 <h2 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
-                  Getting Started
+                  {uiText("Getting Started")}
                 </h2>
                 <ol className="space-y-2">
                   {selected.usage_steps.map((step, i) => (
@@ -404,7 +405,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
             {(selected.links.website || selected.links.github) && (
               <div className="mb-6">
                 <h2 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
-                  Links
+                  {uiText("Links")}
                 </h2>
                 <div className="flex flex-wrap gap-2">
                   {selected.links.website && (
@@ -417,7 +418,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-bg-sidebar border border-border-strong/40 text-[12px] text-text-muted hover:text-text-base hover:border-border-strong transition-colors"
                     >
                       <Globe size={12} />
-                      Website
+                      {uiText("Website")}
                     </a>
                   )}
                   {selected.links.github && (
@@ -441,7 +442,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
             {selected.creator && (
               <div className="mb-6">
                 <h2 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
-                  Author
+                  {uiText("Author")}
                 </h2>
                 <div className="flex items-center gap-4 p-4 rounded-lg bg-bg-sidebar border border-border-strong/40">
                   {selected.creator.picture && (
@@ -486,7 +487,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
                       className="inline-flex items-center gap-1.5 text-[11px] text-brand hover:text-brand-hover transition-colors flex-shrink-0"
                     >
                       <ExternalLink size={11} />
-                      Profile
+                      {uiText("Profile")}
                     </a>
                   )}
                 </div>
@@ -497,7 +498,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
             {selected.tags.length > 0 && (
               <div>
                 <h2 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
-                  Tags
+                  {uiText("Tags")}
                 </h2>
                 <div className="flex flex-wrap gap-1.5">
                   {selected.tags.map((tag) => (
@@ -526,10 +527,10 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
           <div className="mb-8">
             <div className="flex items-center gap-2.5 mb-2">
               <Star size={18} className="text-brand" />
-              <h1 className="text-[18px] font-bold text-text-base">Featured</h1>
+              <h1 className="text-[18px] font-bold text-text-base">{uiText("Featured")}</h1>
             </div>
             <p className="text-[13px] text-text-muted">
-              Curated tools, skills, and resources from the AI coding community.
+              {uiText("Curated tools, skills, and resources from the AI coding community.")}
             </p>
           </div>
 
@@ -542,7 +543,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
                   className="w-full text-left p-6 rounded-xl border border-dashed border-border-strong/30 flex flex-col items-center justify-center min-h-[220px]"
                 >
                   <Clock size={24} className="text-text-muted/30 mb-3" />
-                  <span className="text-[14px] font-medium text-text-muted/40">Coming Soon</span>
+                  <span className="text-[14px] font-medium text-text-muted/40">{uiText("Coming Soon")}</span>
                   <span className="text-[11px] text-text-muted/25 mt-1">{typeLabel(item.type)}</span>
                 </div>
               ) : (
@@ -596,7 +597,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
                   {/* Footer */}
                   <div className="flex items-center justify-end mt-4 pt-3 border-t border-border-strong/40">
                     <span className="inline-flex items-center gap-1 text-[11px] text-brand group-hover:text-brand-hover transition-colors">
-                      More
+                      {uiText("More")}
                       <ArrowRight size={12} />
                     </span>
                   </div>

@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { FileDiff, PanelRight, PanelRightClose, Plus, SquareTerminal, type LucideIcon } from "lucide-react";
 import ColumnResizeHandle from "../ColumnResizeHandle";
@@ -26,7 +27,7 @@ const SURFACE_ICON: Record<RightPanelSurfaceId, LucideIcon> = {
  */
 export function RightPanelToggleButton() {
   const { isOpen, toggle } = useRightPanel();
-  const label = isOpen ? `Hide right panel (${RIGHT_PANEL_SHORTCUT_LABEL})` : `Show right panel (${RIGHT_PANEL_SHORTCUT_LABEL})`;
+  const label = uiText(isOpen ? "Hide right panel ({0})" : "Show right panel ({0})", RIGHT_PANEL_SHORTCUT_LABEL);
   return (
     <button
       onClick={toggle}
@@ -79,7 +80,7 @@ function Picker({ onPick, focusNonce }: { onPick: (surface: RightPanelSurface) =
   return (
     <div onKeyDown={onKeyDown} className="flex flex-1 flex-col items-center justify-center gap-3 p-4">
       <h2 id="right-panel-picker" className="text-[13px] font-medium text-text-base">
-        Open a surface
+        {uiText("Open a surface")}
       </h2>
       <ul aria-labelledby="right-panel-picker" className="flex w-full max-w-[240px] flex-col gap-0.5">
         {surfaces.map((surface, index) => {
@@ -110,7 +111,7 @@ function Picker({ onPick, focusNonce }: { onPick: (surface: RightPanelSurface) =
 function ChangesSurface() {
   const { feed, sessions } = useAgentSessions();
   if (!feed) {
-    return <p className="p-4 text-[12px] text-text-muted">Open an agent session to see its changes.</p>;
+    return <p className="p-4 text-[12px] text-text-muted">{uiText("Open an agent session to see its changes.")}</p>;
   }
   const session = sessions.find((s) => s.id === feed.sessionId);
   // The same rule as the session's own Changes section: a turn runs only while the session does.
@@ -193,7 +194,7 @@ export default function RightPanel({ besideRef }: { besideRef?: RefObject<HTMLEl
     <>
       {isOpen && (
         <ColumnResizeHandle
-          label="Resize the right panel"
+          label={uiText("Resize the right panel")}
           width={shownWidth}
           grows="left"
           // setWidth clamps against the measured room.
@@ -211,7 +212,7 @@ export default function RightPanel({ besideRef }: { besideRef?: RefObject<HTMLEl
         />
       )}
       <aside
-        aria-label="Right panel"
+        aria-label={uiText("Right panel")}
         aria-hidden={!isOpen}
         // A closed panel's buttons must leave the tab order too.
         inert={!isOpen}
@@ -227,8 +228,8 @@ export default function RightPanel({ besideRef }: { besideRef?: RefObject<HTMLEl
             <button
               onClick={backToPicker}
               className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0"
-              aria-label="Open a surface"
-              title="Open a surface"
+              aria-label={uiText("Open a surface")}
+              title={uiText("Open a surface")}
             >
               <Plus size={14} />
             </button>
@@ -236,8 +237,8 @@ export default function RightPanel({ besideRef }: { besideRef?: RefObject<HTMLEl
             <button
               onClick={hide}
               className="ml-auto flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0"
-              aria-label="Hide right panel"
-              title={`Hide right panel (${RIGHT_PANEL_SHORTCUT_LABEL})`}
+              aria-label={uiText("Hide right panel")}
+              title={uiText("Hide right panel ({0})", RIGHT_PANEL_SHORTCUT_LABEL)}
             >
               <PanelRightClose size={14} />
             </button>

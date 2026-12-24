@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { identifyOnboarding } from "../lib/analytics";
@@ -36,67 +37,66 @@ interface FirstRunWizardProps {
 const ROLES = [
   {
     id: "fullstack",
-    label: "Full-stack developer",
-    description: "Frontend and backend across the whole product",
+    get label() { return uiText("Full-stack developer"); },
+    get description() { return uiText("Frontend and backend across the whole product"); },
   },
   {
     id: "frontend",
-    label: "Frontend developer",
-    description: "UI, design systems, and browser-side code",
+    get label() { return uiText("Frontend developer"); },
+    get description() { return uiText("UI, design systems, and browser-side code"); },
   },
   {
     id: "backend",
-    label: "Backend developer",
-    description: "APIs, services, databases, and infrastructure",
+    get label() { return uiText("Backend developer"); },
+    get description() { return uiText("APIs, services, databases, and infrastructure"); },
   },
   {
     id: "mobile",
-    label: "Mobile developer",
-    description: "iOS, Android, or cross-platform apps",
+    get label() { return uiText("Mobile developer"); },
+    get description() { return uiText("iOS, Android, or cross-platform apps"); },
   },
   {
     id: "devops",
-    label: "DevOps / Platform engineer",
-    description: "CI/CD, infrastructure, and developer tooling",
+    get label() { return uiText("DevOps / Platform engineer"); },
+    get description() { return uiText("CI/CD, infrastructure, and developer tooling"); },
   },
   {
     id: "ml",
-    label: "ML / AI engineer",
-    description: "Models, pipelines, and data systems",
+    get label() { return uiText("ML / AI engineer"); },
+    get description() { return uiText("Models, pipelines, and data systems"); },
   },
   {
     id: "other",
-    label: "Something else",
-    description: "A role not listed above",
+    get label() { return uiText("Something else"); },
+    get description() { return uiText("A role not listed above"); },
   },
 ];
 
 const AI_USAGE_OPTIONS = [
   {
     id: "full_agentic",
-    label: "Fully agentic",
-    description:
-      "Agents plan, write, and iterate on code with minimal hand-holding",
+    get label() { return uiText("Fully agentic"); },
+    get description() { return uiText("Agents plan, write, and iterate on code with minimal hand-holding"); },
   },
   {
     id: "assisted",
-    label: "AI-assisted",
-    description: "I use AI for suggestions, completions, and code review",
+    get label() { return uiText("AI-assisted"); },
+    get description() { return uiText("I use AI for suggestions, completions, and code review"); },
   },
   {
     id: "occasional",
-    label: "Occasional use",
-    description: "I reach for AI when stuck or for one-off tasks",
+    get label() { return uiText("Occasional use"); },
+    get description() { return uiText("I reach for AI when stuck or for one-off tasks"); },
   },
   {
     id: "experimenting",
-    label: "Still experimenting",
-    description: "I'm working out where AI fits in my workflow",
+    get label() { return uiText("Still experimenting"); },
+    get description() { return uiText("I'm working out where AI fits in my workflow"); },
   },
   {
     id: "none",
-    label: "Not yet",
-    description: "I'm evaluating AI tooling but haven't adopted it",
+    get label() { return uiText("Not yet"); },
+    get description() { return uiText("I'm evaluating AI tooling but haven't adopted it"); },
   },
 ];
 
@@ -120,7 +120,7 @@ const AGENT_OPTIONS = [
   { id: "warp", label: "Warp" },
   { id: "zcode", label: "Z Code" },
   { id: "zed", label: "Zed" },
-  { id: "other", label: "Other" },
+  { id: "other", get label() { return uiText("Other"); } },
 ];
 
 // ── Step indicator ────────────────────────────────────────────────────────────
@@ -158,7 +158,7 @@ function StepIndicator({ current }: { current: number }) {
               {/* Only the current step is labelled: seven labels do not fit. */}
               {active && (
                 <span className="text-[12px] whitespace-nowrap hidden sm:inline text-text-base font-medium">
-                  {label}
+                  {uiText(label)}
                 </span>
               )}
             </div>
@@ -284,10 +284,10 @@ function StepRole({
   return (
     <div>
       <h2 className="text-[22px] font-semibold text-text-base mb-1">
-        What's your primary role?
+        {uiText("What's your primary role?")}
       </h2>
       <p className="text-[14px] text-text-muted mb-6 leading-relaxed">
-        This helps us surface the most relevant features and defaults for you.
+        {uiText("This helps us surface the most relevant features and defaults for you.")}
       </p>
       <div className="space-y-2">
         {ROLES.map((r) => (
@@ -314,11 +314,10 @@ function StepAiUsage({
   return (
     <div>
       <h2 className="text-[22px] font-semibold text-text-base mb-1">
-        How do you use AI in your development process?
+        {uiText("How do you use AI in your development process?")}
       </h2>
       <p className="text-[14px] text-text-muted mb-6 leading-relaxed">
-        We'll use this to tailor how Automatic presents workflows and
-        integrations.
+        {uiText("We'll use this to tailor how Automatic presents workflows and integrations.")}
       </p>
       <div className="space-y-2">
         {AI_USAGE_OPTIONS.map((o) => (
@@ -375,11 +374,10 @@ function StepAgents({
   return (
     <div>
       <h2 className="text-[22px] font-semibold text-text-base mb-1">
-        Which AI agents do you work with?
+        {uiText("Which AI agents do you work with?")}
       </h2>
       <p className="text-[14px] text-text-muted mb-6 leading-relaxed">
-        Select all that apply. Automatic can sync skills and MCP server configs
-        to each of these tools.
+        {uiText("Select all that apply. Automatic can sync skills and MCP server configs to each of these tools.")}
       </p>
       <div className="flex flex-wrap gap-2">
         {AGENT_OPTIONS.map((a) => (
@@ -395,7 +393,7 @@ function StepAgents({
       {/* Auto-detect note — shown only when agents were pre-ticked by install detection */}
       {autoDetectedIds.length > 0 && (
         <p className="mt-3 text-[12px] text-text-muted italic">
-          These agents were detected on this machine. Select the ones you'd like to use with Automatic.
+          {uiText("These agents were detected on this machine. Select the ones you'd like to use with Automatic.")}
         </p>
       )}
 
@@ -404,24 +402,24 @@ function StepAgents({
         <div className="mt-4">
           {detectingGlobal ? (
             <p className="text-[12px] text-text-muted italic">
-              Scanning for existing skills and MCP server configs...
+              {uiText("Scanning for existing skills and MCP server configs...")}
             </p>
           ) : totalDiscovered > 0 ? (
             <div className="rounded-lg border border-border-strong/40 bg-surface-hover px-4 py-3 space-y-1.5">
               <p className="text-[12px] font-medium text-text-base">
-                Found existing configs — these will be imported into Automatic automatically.
+                {uiText("Found existing configs — these will be imported into Automatic automatically.")}
               </p>
               {relevantConfigs.map(c => (
                 <div key={c.agent_id} className="text-[12px] text-text-muted space-y-0.5">
                   <span className="text-text-base font-medium">{c.agent_label}</span>
                   {c.server_count > 0 && (
                     <p>
-                      MCP servers: {c.server_names.join(", ")}
+                      {uiText("MCP servers:")} {c.server_names.join(", ")}
                     </p>
                   )}
                   {c.skill_count > 0 && (
                     <p>
-                      Skills: {c.skill_names.join(", ")}
+                      {uiText("Skills:")} {c.skill_names.join(", ")}
                     </p>
                   )}
                 </div>
@@ -429,7 +427,7 @@ function StepAgents({
             </div>
           ) : (
             <p className="text-[12px] text-text-muted italic">
-              No existing global skills or MCP server configs found for the selected agents.
+              {uiText("No existing global skills or MCP server configs found for the selected agents.")}
             </p>
           )}
         </div>
@@ -437,7 +435,7 @@ function StepAgents({
 
       {value.length === 0 && (
         <p className="mt-4 text-[12px] text-text-muted italic">
-          Select at least one agent to continue, or skip this step.
+          {uiText("Select at least one agent to continue, or skip this step.")}
         </p>
       )}
     </div>
@@ -448,12 +446,10 @@ function StepProjects({ discovery }: { discovery: ProjectDiscoveryState }) {
   return (
     <div>
       <h2 className="text-[22px] font-semibold text-text-base mb-1">
-        Add the projects you already have
+        {uiText("Add the projects you already have")}
       </h2>
       <p className="text-[14px] text-text-muted mb-6 leading-relaxed">
-        Automatic can search a folder for projects that already use your agents, then set them up for
-        you. Tick the ones to add. Adding a project writes Automatic's files into its folder. You can
-        skip this and add projects later.
+        {uiText("Automatic can search a folder for projects that already use your agents, then set them up for you. Tick the ones to add. Adding a project writes Automatic's files into its folder. You can skip this and add projects later.")}
       </p>
       <ProjectDiscoveryPanel state={discovery} scrollList />
     </div>
@@ -470,15 +466,14 @@ function StepEmail({
   return (
     <div>
       <h2 className="text-[22px] font-semibold text-text-base mb-1">
-        Stay in the loop
+        {uiText("Stay in the loop")}
       </h2>
       <p className="text-[14px] text-text-muted mb-6 leading-relaxed">
-        Get occasional updates on new features and improvements to Automatic.
-        We won't spam you — unsubscribe any time.
+        {uiText("Get occasional updates on new features and improvements to Automatic. We won't spam you — unsubscribe any time.")}
       </p>
       <div className="space-y-2">
         <label className="block text-[12px] font-medium text-text-muted">
-          Email address <span className="text-text-muted">(optional)</span>
+          {uiText("Email address")} <span className="text-text-muted">{uiText("(optional)")}</span>
         </label>
         <input
           type="email"
@@ -519,12 +514,10 @@ function StepApiKey({
   return (
     <div>
       <h2 className="text-[22px] font-semibold text-text-base mb-1">
-        Unlock AI-powered features
+        {uiText("Unlock AI-powered features")}
       </h2>
       <p className="text-[14px] text-text-muted mb-6 leading-relaxed">
-        Add your Anthropic API key to enable AI recommendations and automatic
-        project file generation. Your key is stored securely in your system
-        keychain and never leaves your machine.
+        {uiText("Add your Anthropic API key to enable AI recommendations and automatic project file generation. Your key is stored securely in your system keychain and never leaves your machine.")}
       </p>
 
       <div className="mb-5 space-y-3">
@@ -533,9 +526,9 @@ function StepApiKey({
             <div className="w-1.5 h-1.5 rounded-full bg-brand" />
           </div>
           <div>
-            <div className="text-[13px] font-medium text-text-base">AI recommendations</div>
+            <div className="text-[13px] font-medium text-text-base">{uiText("AI recommendations")}</div>
             <div className="text-[12px] text-text-muted mt-0.5 leading-relaxed">
-              Get intelligent skill and MCP server suggestions tailored to your project.
+              {uiText("Get intelligent skill and MCP server suggestions tailored to your project.")}
             </div>
           </div>
         </div>
@@ -544,9 +537,9 @@ function StepApiKey({
             <div className="w-1.5 h-1.5 rounded-full bg-brand" />
           </div>
           <div>
-            <div className="text-[13px] font-medium text-text-base">Project file generation</div>
+            <div className="text-[13px] font-medium text-text-base">{uiText("Project file generation")}</div>
             <div className="text-[12px] text-text-muted mt-0.5 leading-relaxed">
-              Automatically generate agent instruction files, rules, and context for your projects.
+              {uiText("Automatically generate agent instruction files, rules, and context for your projects.")}
             </div>
           </div>
         </div>
@@ -554,8 +547,8 @@ function StepApiKey({
 
       <div className="space-y-2">
         <label className="block text-[12px] font-medium text-text-muted">
-          Anthropic API key{" "}
-          <span className="text-text-muted font-normal">(optional — skip to add later in Settings)</span>
+          {uiText("Anthropic API key")}{" "}
+          <span className="text-text-muted font-normal">{uiText("(optional — skip to add later in Settings)")}</span>
         </label>
 
         {showingHint ? (
@@ -570,7 +563,7 @@ function StepApiKey({
               onClick={() => onChange(" ")}  /* triggers edit mode; user clears/types */
               className="px-3 py-2.5 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[12px] text-text-muted hover:border-border-strong hover:text-text-base transition-colors flex-shrink-0"
             >
-              Replace
+              {uiText("Replace")}
             </button>
           </div>
         ) : (
@@ -592,7 +585,7 @@ function StepApiKey({
                   onClick={() => onChange("")}
                   className="text-[11px] text-text-muted hover:text-text-base transition-colors select-none"
                 >
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
               )}
               <button
@@ -600,7 +593,7 @@ function StepApiKey({
                 onClick={() => setVisible((v) => !v)}
                 className="text-[11px] text-text-muted hover:text-text-base transition-colors select-none"
               >
-                {visible ? "Hide" : "Show"}
+                {visible ? uiText("Hide") : uiText("Show")}
               </button>
             </div>
           </div>
@@ -608,13 +601,12 @@ function StepApiKey({
 
         {keyReadError && (
           <p className="text-[12px] text-danger">
-            Could not check the keychain for a stored key. A key you enter here may replace one
-            that is already stored. {keyReadError}
+            {uiText("Could not check the keychain for a stored key. A key you enter here may replace one that is already stored.")} {keyReadError}
           </p>
         )}
         {value.trim() && !value.trim().startsWith("sk-ant-") && (
           <p className="text-[12px] text-warning">
-            Anthropic API keys typically start with <span className="font-mono">sk-ant-</span>
+            {uiText("Anthropic API keys typically start with")} <span className="font-mono">sk-ant-</span>
           </p>
         )}
       </div>
@@ -638,10 +630,10 @@ function StepPreferences({
   return (
     <div>
       <h2 className="text-[22px] font-semibold text-text-base mb-1">
-        A couple of quick preferences
+        {uiText("A couple of quick preferences")}
       </h2>
       <p className="text-[14px] text-text-muted mb-6 leading-relaxed">
-        You can change these at any time in Settings.
+        {uiText("You can change these at any time in Settings.")}
       </p>
 
       <div className="space-y-3">
@@ -656,12 +648,12 @@ function StepPreferences({
         >
           <div>
             <div className="text-[13px] font-medium text-text-base">
-              Follow system appearance
+              {uiText("Follow system appearance")}
             </div>
             <div className="text-[12px] text-text-muted mt-0.5 leading-relaxed">
               {followSystem
-                ? "Automatically switches between Dark and Light based on your OS setting"
-                : "Using the Dark theme by default — change it any time in Settings"}
+                ? uiText("Automatically switches between Dark and Light based on your OS setting")
+                : uiText("Using the Dark theme by default — change it any time in Settings")}
             </div>
           </div>
           <div className="ml-4">
@@ -680,11 +672,10 @@ function StepPreferences({
         >
           <div>
             <div className="text-[13px] font-medium text-text-base">
-              Share anonymous usage data
+              {uiText("Share anonymous usage data")}
             </div>
             <div className="text-[12px] text-text-muted mt-0.5 leading-relaxed">
-              Helps us understand which features matter most. No personal data,
-              file contents, or project names are ever collected.
+              {uiText("Helps us understand which features matter most. No personal data, file contents, or project names are ever collected.")}
             </div>
           </div>
           <div className="ml-4">
@@ -986,12 +977,12 @@ export default function FirstRunWizard({ onComplete, onCancel }: FirstRunWizardP
         {/* Subscription error */}
         {subscribeError && (
           <div className="mt-4 px-4 py-3 rounded-lg border border-danger/40 bg-danger/10 text-[12px] text-danger leading-relaxed">
-            <span className="font-medium">Subscription failed:</span> {subscribeError}
+            <span className="font-medium">{uiText("Subscription failed:")}</span> {subscribeError}
             <button
               onClick={() => { setSubscribeError(null); onComplete(answers); }}
               className="ml-2 underline hover:no-underline"
             >
-              Dismiss and continue
+              {uiText("Dismiss and continue")}
             </button>
           </div>
         )}
@@ -1006,14 +997,14 @@ export default function FirstRunWizard({ onComplete, onCancel }: FirstRunWizardP
                 disabled={discovery.adding}
                 className="text-[13px] text-text-muted hover:text-text-base transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                Back
+                {uiText("Back")}
               </button>
             ) : onCancel ? (
               <button
                 onClick={onCancel}
                 className="text-[13px] text-text-muted hover:text-text-base transition-colors"
               >
-                Cancel
+                {uiText("Cancel")}
               </button>
             ) : (
               <div />
@@ -1024,7 +1015,7 @@ export default function FirstRunWizard({ onComplete, onCancel }: FirstRunWizardP
                 onClick={() => setStep((s) => s + 1)}
                 className="text-[13px] text-text-muted hover:text-text-muted transition-colors"
               >
-                Skip for now
+                {uiText("Skip for now")}
               </button>
             )}
             {step === PROJECTS_STEP && (
@@ -1036,7 +1027,7 @@ export default function FirstRunWizard({ onComplete, onCancel }: FirstRunWizardP
                 disabled={discovery.adding}
                 className="text-[13px] text-text-muted hover:text-text-base transition-colors disabled:opacity-40"
               >
-                Skip for now
+                {uiText("Skip for now")}
               </button>
             )}
           </div>
@@ -1048,19 +1039,19 @@ export default function FirstRunWizard({ onComplete, onCancel }: FirstRunWizardP
             className="flex items-center gap-2 px-5 py-2.5 rounded-lg text-[13px] font-medium bg-brand hover:bg-brand-hover text-white shadow-sm transition-all disabled:opacity-40 disabled:cursor-not-allowed"
           >
             {saving ? (
-              "Saving..."
+              uiText("Saving...")
             ) : discovery.adding ? (
-              "Adding projects…"
+              uiText("Adding projects…")
             ) : step === PROJECTS_STEP && discovery.selectedAddable.length > 0 ? (
               <>
-                Add {discovery.selectedAddable.length} project{discovery.selectedAddable.length === 1 ? "" : "s"} and continue
+                {uiText("Add")} {discovery.selectedAddable.length} {uiText("project")}{discovery.selectedAddable.length === 1 ? "" : uiText("s")} {uiText("and continue")}
                 <ChevronRight size={14} />
               </>
             ) : isLast ? (
-              "Get started"
+              uiText("Get started")
             ) : (
               <>
-                Continue
+                {uiText("Continue")}
                 <ChevronRight size={14} />
               </>
             )}

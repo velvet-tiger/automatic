@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 /**
  * SkillLibraryModal — browse the skill library, search it, read each skill,
  * and add skills or whole collections to the current selection.
@@ -89,7 +90,7 @@ export function SkillLibraryModal({
         setEntries(byKey);
         setCollections(skillCollections);
       } catch (err) {
-        if (!cancelled) setLoadError(`Could not load the library: ${String(err)}`);
+        if (!cancelled) setLoadError(uiText("Could not load the library: {0}", String(err)));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -159,7 +160,7 @@ export function SkillLibraryModal({
         if (!cancelled) setPreviews((prev) => ({ ...prev, [name]: content }));
       })
       .catch((err: unknown) => {
-        if (!cancelled) setPreviewError(`Could not read ${name}: ${String(err)}`);
+        if (!cancelled) setPreviewError(uiText("Could not read {0}: {1}", name, String(err)));
       });
     return () => {
       cancelled = true;
@@ -203,9 +204,9 @@ export function SkillLibraryModal({
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-border-strong/40">
           <h2 id="skill-library-title" className="text-[14px] font-semibold text-text-base">
-            Add skills from library
+            {uiText("Add skills from library")}
           </h2>
-          <button onClick={onClose} aria-label="Close" className="text-text-muted hover:text-text-base">
+          <button onClick={onClose} aria-label={uiText("Close")} className="text-text-muted hover:text-text-base">
             <X size={16} />
           </button>
         </div>
@@ -219,7 +220,7 @@ export function SkillLibraryModal({
                 onClick={() => setTab(t)}
                 className={`text-[12px] px-2.5 py-1 rounded-md ${tab === t ? "bg-bg-input text-text-base" : "text-text-muted hover:text-text-base"}`}
               >
-                {t === "skills" ? `Skills (${libraryNames.size})` : `Collections (${collectionCount})`}
+                {t === "skills" ? uiText("Skills ({0})", libraryNames.size) : uiText("Collections ({0})", collectionCount)}
               </button>
             ))}
           </div>
@@ -229,7 +230,7 @@ export function SkillLibraryModal({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={tab === "skills" ? "Search skills by name, description or collection" : "Search collections by name or skill"}
+              placeholder={tab === "skills" ? uiText("Search skills by name, description or collection") : uiText("Search collections by name or skill")}
               className="w-full pl-7 pr-2 py-1.5 text-[12px] bg-bg-input border border-border-strong/40 rounded-md text-text-base"
             />
           </div>
@@ -239,9 +240,9 @@ export function SkillLibraryModal({
               onChange={(e) => setFilter(e.target.value as SkillFilter)}
               className="text-[12px] bg-bg-input border border-border-strong/40 rounded-md px-2 py-1.5 text-text-base"
             >
-              <option value="all">All</option>
-              <option value="not-added">Not added</option>
-              <option value="added">Added</option>
+              <option value="all">{uiText("All")}</option>
+              <option value="not-added">{uiText("Not added")}</option>
+              <option value="added">{uiText("Added")}</option>
             </select>
           )}
         </div>
@@ -254,10 +255,10 @@ export function SkillLibraryModal({
         <div className="flex flex-1 min-h-0">
           {/* List */}
           <div className="w-[360px] border-r border-border-strong/40 overflow-y-auto">
-            {loading && <p className="p-4 text-[12px] text-text-muted">Loading library…</p>}
+            {loading && <p className="p-4 text-[12px] text-text-muted">{uiText("Loading library…")}</p>}
             {!loading && tab === "skills" && skillRows.length === 0 && (
               <p className="p-4 text-[12px] text-text-muted">
-                {libraryNames.size === 0 ? "No skills in the library yet." : "No skills match."}
+                {libraryNames.size === 0 ? uiText("No skills in the library yet.") : uiText("No skills match.")}
               </p>
             )}
             {!loading && tab === "skills" &&
@@ -277,16 +278,16 @@ export function SkillLibraryModal({
                     </div>
                     {added ? (
                       <span className="flex items-center gap-1 text-[11px] text-text-muted shrink-0">
-                        <Check size={12} /> Added
+                        <Check size={12} /> {uiText("Added")}
                       </span>
                     ) : (
                       <button
                         disabled={busy}
                         onClick={(e) => { e.stopPropagation(); void addNames([name]); }}
-                        aria-label={`Add ${name}`}
+                        aria-label={uiText("Add {0}", name)}
                         className="flex items-center gap-1 text-[11px] text-brand hover:text-brand-hover shrink-0 disabled:opacity-50"
                       >
-                        <Plus size={12} /> Add
+                        <Plus size={12} /> {uiText("Add")}
                       </button>
                     )}
                   </div>
@@ -295,8 +296,8 @@ export function SkillLibraryModal({
             {!loading && tab === "collections" && collectionRows.length === 0 && (
               <p className="p-4 text-[12px] text-text-muted">
                 {needle
-                  ? "No collections match."
-                  : "No skill collections in your library. Skills imported from a repository are grouped here."}
+                  ? uiText("No collections match.")
+                  : uiText("No skill collections in your library. Skills imported from a repository are grouped here.")}
               </p>
             )}
             {!loading && tab === "collections" &&
@@ -311,8 +312,8 @@ export function SkillLibraryModal({
                     <span className="text-[12px] font-medium text-text-base truncate">{collection.name}</span>
                   </div>
                   <div className="text-[11px] text-text-muted mt-0.5">
-                    {inLibrary.length} in library
-                    {toAdd.length === 0 && inLibrary.length > 0 ? " · all added" : ""}
+                    {inLibrary.length} {uiText("in library")}
+                    {toAdd.length === 0 && inLibrary.length > 0 ? uiText(" · all added") : ""}
                   </div>
                 </div>
               ))}
@@ -321,21 +322,21 @@ export function SkillLibraryModal({
           {/* Detail */}
           <div className="flex-1 min-w-0 overflow-y-auto p-4">
             {tab === "skills" && !selectedName && (
-              <p className="text-[12px] text-text-muted">Select a skill to see its details.</p>
+              <p className="text-[12px] text-text-muted">{uiText("Select a skill to see its details.")}</p>
             )}
             {tab === "skills" && selectedName && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <h3 className="text-[14px] font-semibold text-text-base truncate">{selectedName}</h3>
                   {selectedSet.has(selectedName) ? (
-                    <span className="flex items-center gap-1 text-[12px] text-text-muted"><Check size={12} /> Added</span>
+                    <span className="flex items-center gap-1 text-[12px] text-text-muted"><Check size={12} /> {uiText("Added")}</span>
                   ) : (
                     <button
                       disabled={busy}
                       onClick={() => void addNames([selectedName])}
                       className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover disabled:opacity-50"
                     >
-                      <Plus size={12} /> Add to selection
+                      <Plus size={12} /> {uiText("Add to selection")}
                     </button>
                   )}
                 </div>
@@ -344,10 +345,10 @@ export function SkillLibraryModal({
                 )}
                 <dl className="text-[11px] text-text-muted space-y-1">
                   {activeSkill?.collection && (
-                    <div><dt className="inline font-medium">Collection: </dt><dd className="inline">{activeSkill.collection}</dd></div>
+                    <div><dt className="inline font-medium">{uiText("Collection:")} </dt><dd className="inline">{activeSkill.collection}</dd></div>
                   )}
                   {activeSkill?.license && (
-                    <div><dt className="inline font-medium">License: </dt><dd className="inline">{activeSkill.license}</dd></div>
+                    <div><dt className="inline font-medium">{uiText("License:")} </dt><dd className="inline">{activeSkill.license}</dd></div>
                   )}
                 </dl>
                 {previewError && <p className="text-[12px] text-danger">{previewError}</p>}
@@ -360,7 +361,7 @@ export function SkillLibraryModal({
             )}
 
             {tab === "collections" && !selectedCollection && (
-              <p className="text-[12px] text-text-muted">Select a collection to see its skills.</p>
+              <p className="text-[12px] text-text-muted">{uiText("Select a collection to see its skills.")}</p>
             )}
             {tab === "collections" && selectedCollection && (
               <div className="space-y-3">
@@ -369,19 +370,19 @@ export function SkillLibraryModal({
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-[12px] text-text-muted">
-                    {selectedCollection.inLibrary.length} of {selectedCollection.collection.skills.length} in library
+                    {selectedCollection.inLibrary.length} {uiText("of")} {selectedCollection.collection.skills.length} {uiText("in library")}
                   </span>
                   <button
                     disabled={busy || selectedCollection.toAdd.length === 0}
                     onClick={() => void addNames(selectedCollection.toAdd)}
                     className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover disabled:opacity-50"
                   >
-                    <Plus size={12} /> Add {selectedCollection.toAdd.length} skill{selectedCollection.toAdd.length === 1 ? "" : "s"}
+                    <Plus size={12} /> {uiText("Add")} {selectedCollection.toAdd.length} {uiText("skill")}{selectedCollection.toAdd.length === 1 ? "" : uiText("s")}
                   </button>
                 </div>
                 {selectedCollection.missing > 0 && (
                   <p className="text-[11px] text-text-muted">
-                    {selectedCollection.missing} skill{selectedCollection.missing === 1 ? " is" : "s are"} not in your library and will be skipped.
+                    {selectedCollection.missing} {uiText("skill")}{selectedCollection.missing === 1 ? uiText(" is") : uiText("s are")} {uiText("not in your library and will be skipped.")}
                   </p>
                 )}
                 <ul className="space-y-1">
@@ -396,7 +397,7 @@ export function SkillLibraryModal({
                           {description && <span className="block text-[11px] text-text-muted">{description}</span>}
                         </span>
                         <span className="text-[11px] text-text-muted shrink-0">
-                          {added ? "Added" : inLibrary ? "" : "Not in library"}
+                          {added ? uiText("Added") : inLibrary ? "" : uiText("Not in library")}
                         </span>
                       </li>
                     );

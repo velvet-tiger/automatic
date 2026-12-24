@@ -1,3 +1,4 @@
+import { uiText } from "./i18n";
 /**
  * Dictation in the agent session message box. Mirrors
  * `src-tauri/src/speech.rs` and the commands in
@@ -153,7 +154,7 @@ export function useDictation({
         if (active.current !== id) return;
         active.current = null;
         setListening(false);
-        setNotice(typeof e === "string" ? e : "Dictation could not start.");
+        setNotice(typeof e === "string" ? e : uiText("Dictation could not start."));
       },
     );
   }, [value]);

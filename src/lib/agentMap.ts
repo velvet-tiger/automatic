@@ -1,3 +1,4 @@
+import { uiText } from "./i18n";
 /**
  * The Agent Map: a live drawing of the projects in view, the orchestrators
  * that work on them, their worker sessions, reviewers and running
@@ -380,7 +381,7 @@ function toMapSession(k: KeptSession, onMap: ReadonlySet<string>, running: MapIn
     id: s.id,
     project: k.project,
     ref: s.externalRef ?? null,
-    title: s.title ?? "New session",
+    title: s.title ?? uiText("New session"),
     agent: s.agent,
     orchestratorId,
     reviews: typeof s.reviews === "string" && s.reviews !== s.id && onMap.has(s.reviews) ? s.reviews : null,
@@ -1229,10 +1230,10 @@ export interface ClusterBucket {
 /** The cluster bucket each kind of member falls in, in donut order. */
 const CLUSTER_BUCKETS: readonly { key: string; label: string; colour: string }[] = [
   { key: "working", label: "working", colour: "var(--brand)" },
-  { key: "review", label: "in review", colour: "var(--chart-agents)" },
+  { key: "review", get label() { return uiText("in review"); }, colour: "var(--chart-agents)" },
   { key: "mergeQueue", label: "ready", colour: "var(--chart-mcp)" },
   { key: "waiting", label: "waiting", colour: "var(--success)" },
-  { key: "onHold", label: "on hold", colour: "var(--on-hold)" },
+  { key: "onHold", get label() { return uiText("on hold"); }, colour: "var(--on-hold)" },
   { key: "ended", label: "ended", colour: "var(--text-muted)" },
 ];
 

@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useState } from "react";
 import { Check, Layers, Search, X } from "lucide-react";
 import type { ProjectProfile } from "../types";
@@ -34,7 +35,7 @@ export function AttachProfileModal({
       <div className="absolute inset-0 bg-black/50" onClick={onCancel} />
       <div className="relative bg-bg-input border border-border-strong rounded-xl shadow-2xl w-full max-w-md mx-4 flex flex-col max-h-[80vh]">
         <div className="flex items-center justify-between px-5 py-4 border-b border-border-strong/40 flex-shrink-0">
-          <h2 className="text-[15px] font-semibold text-text-base">Attach Profile</h2>
+          <h2 className="text-[15px] font-semibold text-text-base">{uiText("Attach Profile")}</h2>
           <button
             onClick={onCancel}
             className="p-1 text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded transition-colors"
@@ -45,8 +46,7 @@ export function AttachProfileModal({
 
         <div className="px-5 pt-3 pb-2 flex-shrink-0">
           <p className="text-[12px] text-text-muted leading-relaxed mb-3">
-            Attach a profile to this project. The profile keeps its skills, MCP servers, rules and other
-            resources in step across every project that attaches it.
+            {uiText("Attach a profile to this project. The profile keeps its skills, MCP servers, rules and other resources in step across every project that attaches it.")}
           </p>
           {available.length > 0 && (
             <div className="flex items-center gap-2 px-3 py-2 bg-bg-base border border-border-strong/40 rounded-md">
@@ -55,7 +55,7 @@ export function AttachProfileModal({
                 type="text"
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
-                placeholder="Filter profiles..."
+                placeholder={uiText("Filter profiles...")}
                 autoFocus
                 className="flex-1 bg-transparent outline-none text-[13px] text-text-base placeholder-text-muted/50"
               />
@@ -74,15 +74,15 @@ export function AttachProfileModal({
         <div className="flex-1 overflow-y-auto custom-scrollbar px-3 pb-3 min-h-0">
           {profiles.length === 0 ? (
             <div className="px-3 py-8 text-[12px] text-text-muted text-center">
-              No profiles yet. Create one in the Profiles section of the Library.
+              {uiText("No profiles yet. Create one in the Profiles section of the Library.")}
             </div>
           ) : available.length === 0 ? (
             <div className="px-3 py-8 text-[12px] text-text-muted text-center">
-              Every profile is already attached to this project.
+              {uiText("Every profile is already attached to this project.")}
             </div>
           ) : visible.length === 0 ? (
             <div className="px-3 py-8 text-[12px] text-text-muted text-center">
-              No profiles match.
+              {uiText("No profiles match.")}
             </div>
           ) : (
             <ul className="space-y-1">
@@ -141,14 +141,14 @@ export function AttachProfileModal({
             onClick={onCancel}
             className="flex h-[28px] items-center px-3 text-[12px] text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors"
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button
             onClick={onConfirm}
             disabled={!selected}
             className="flex h-[28px] items-center gap-1.5 px-3 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
           >
-            <Check size={12} /> Attach
+            <Check size={12} /> {uiText("Attach")}
           </button>
         </div>
       </div>

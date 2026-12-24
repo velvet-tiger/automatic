@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useState } from "react";
 import { Inbox, X } from "lucide-react";
 import { actionText, plainText, untrustedNotice, type Approval } from "../../../lib/orchestrators";
@@ -71,12 +72,12 @@ export default function WaitingOnYou({
 
   return (
     <section
-      aria-label="Waiting on you"
+      aria-label={uiText("Waiting on you")}
       className="mb-2 rounded-md border border-warning/40 bg-warning/5 text-[12px] overflow-hidden"
     >
       <h2 className="flex items-center gap-1.5 px-3 pt-2 text-[10px] font-semibold uppercase tracking-wider text-warning">
         <Inbox size={11} aria-hidden="true" />
-        Waiting on you
+        {uiText("Waiting on you")}
       </h2>
       <ul className="max-h-56 overflow-y-auto custom-scrollbar divide-y divide-border-strong/30">
         {trustRow && (
@@ -87,7 +88,7 @@ export default function WaitingOnYou({
               onClick={onReviewTrust}
               className="shrink-0 text-[11px] text-brand hover:underline"
             >
-              Review and trust
+              {uiText("Review and trust")}
             </button>
           </li>
         )}
@@ -106,7 +107,7 @@ export default function WaitingOnYou({
                     onClick={() => onOpenSession(sessionId)}
                     className="shrink-0 text-[11px] text-brand hover:underline"
                   >
-                    Open session
+                    {uiText("Open session")}
                   </button>
                 )}
                 {a.action && (
@@ -117,14 +118,14 @@ export default function WaitingOnYou({
                     title={actionText(a.action)}
                     className="shrink-0 px-2 py-0.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors"
                   >
-                    Approve
+                    {uiText("Approve")}
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => onDismiss(a.key)}
-                  aria-label={`Dismiss: ${a.summary}`}
-                  title="Dismiss"
+                  aria-label={uiText("Dismiss: {0}", a.summary)}
+                  title={uiText("Dismiss")}
                   className="shrink-0 p-0.5 rounded text-text-muted hover:text-text-base hover:bg-bg-sidebar"
                 >
                   <X size={12} />
@@ -133,7 +134,7 @@ export default function WaitingOnYou({
               {a.action && <p className="text-text-muted">{actionText(a.action)}</p>}
               {a.detail && (
                 <details className="text-text-muted">
-                  <summary className="cursor-pointer select-none hover:text-text-base">Details</summary>
+                  <summary className="cursor-pointer select-none hover:text-text-base">{uiText("Details")}</summary>
                   <p className="mt-1 whitespace-pre-wrap break-words">{a.detail}</p>
                 </details>
               )}
@@ -156,10 +157,10 @@ export default function WaitingOnYou({
                         {option}
                       </button>
                     ))}
-                    {picked !== null && <span className="text-text-muted">Sent</span>}
+                    {picked !== null && <span className="text-text-muted">{uiText("Sent")}</span>}
                   </div>
                   {paused && picked === null && (
-                    <p className="text-[11px] text-text-muted">Resume the orchestrator to answer.</p>
+                    <p className="text-[11px] text-text-muted">{uiText("Resume the orchestrator to answer.")}</p>
                   )}
                 </>
               )}

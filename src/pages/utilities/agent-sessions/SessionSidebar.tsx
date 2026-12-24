@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import type { ReactNode } from "react";
 import { Bot, FileDiff, Gauge } from "lucide-react";
 import type { RailChipId } from "../../../lib/contextRail";
@@ -67,33 +68,33 @@ export default function SessionSidebar({
   const sidebarEmpty = subagents.length === 0 && !sidebarShows("usage") && !sidebarShows("changes") && !pinnedShown;
   return (
     <aside
-      aria-label="Session details"
+      aria-label={uiText("Session details")}
       // The cap keeps the conversation readable when the window narrows
       // after the sidebar was widened.
       style={{ width, maxWidth: `calc(100% - ${SESSION_CONVERSATION_MIN}px)` }}
       className="shrink-0 border-l border-border-strong/40 bg-bg-input overflow-y-auto custom-scrollbar [&>section:first-child]:border-t-0"
     >
       {sidebarShows("usage") && (
-        <section aria-label="Usage" className="px-2.5 py-3 text-[12px] border-t border-border-strong/30">
+        <section aria-label={uiText("Usage")} className="px-2.5 py-3 text-[12px] border-t border-border-strong/30">
           <h2 className="flex items-center gap-1.5 px-1.5 mb-2 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
             <Gauge size={12} aria-hidden="true" />
-            Usage
+            {uiText("Usage")}
           </h2>
           <UsageBody {...usage} />
         </section>
       )}
       {subagents.length > 0 && <SubagentList subagents={subagents} onShow={onShowSubagent} />}
       {sidebarShows("changes") && (
-        <section aria-label="Changes" className="px-2.5 py-3 text-[12px] border-t border-border-strong/30">
+        <section aria-label={uiText("Changes")} className="px-2.5 py-3 text-[12px] border-t border-border-strong/30">
           <h2 className="flex items-center gap-1.5 px-1.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
             <FileDiff size={12} aria-hidden="true" />
-            Changes
+            {uiText("Changes")}
           </h2>
           <ChangesSection sessionId={changes.sessionId} turnActive={changes.turnActive} />
         </section>
       )}
       {children}
-      {sidebarEmpty && <p className="px-4 py-3 text-[12px] text-text-muted">Pin a panel from the rail to keep it here.</p>}
+      {sidebarEmpty && <p className="px-4 py-3 text-[12px] text-text-muted">{uiText("Pin a panel from the rail to keep it here.")}</p>}
     </aside>
   );
 }
@@ -113,10 +114,10 @@ function SubagentList({
   const now = useNow(anyRunning);
   const totalTokens = subagentTotalTokens(subagents);
   return (
-    <section aria-label="Subagents" className="px-2.5 py-3 text-[12px] border-t border-border-strong/30">
+    <section aria-label={uiText("Subagents")} className="px-2.5 py-3 text-[12px] border-t border-border-strong/30">
       <h2 className="flex items-center gap-1.5 px-1.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
         <Bot size={12} aria-hidden="true" />
-        Subagents
+        {uiText("Subagents")}
         <span
           className={`ml-auto font-normal normal-case tracking-normal text-[11px] ${anyRunning ? "text-brand" : "text-text-muted"}`}
         >
@@ -159,7 +160,7 @@ function SubagentList({
                 <button
                   type="button"
                   onClick={() => onShow(subagent.subagentId)}
-                  title="Show in the conversation"
+                  title={uiText("Show in the conversation")}
                   className={`${rowClass} hover:bg-surface-hover`}
                 >
                   {body}

@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { inSaveOrder } from "../../../lib/projectSaves";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -112,7 +113,7 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
     return (
       <section className="max-w-2xl">
         <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 flex items-center gap-1.5">
-          <Server size={12} className="text-text-muted" /> Global MCP
+          <Server size={12} className="text-text-muted" /> {uiText("Global MCP")}
         </label>
         <div className="flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-border-strong">
           <AlertCircle size={14} className="text-text-muted flex-shrink-0 mt-0.5" />
@@ -162,8 +163,8 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
           preview.would_skip.forEach((n) => lines.push(`  • ${n}`));
         }
         const ok = await ask(
-          `Update ${preview.target_path}?\n\n${lines.join("\n")}`,
-          { title: `${agent.label} global MCP`, kind: "warning" },
+          uiText("Update {0}?\n\n{1}", preview.target_path, lines.join("\n")),
+          { title: uiText("{0} global MCP", agent.label), kind: "warning" },
         );
         if (!ok) {
           setBusy(false);
@@ -203,13 +204,13 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
     <section className="max-w-2xl space-y-6">
       <div>
         <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 flex items-center gap-1.5">
-          <Server size={12} className="text-text-muted" /> Global MCP Target
+          <Server size={12} className="text-text-muted" /> {uiText("Global MCP Target")}
         </label>
         <div className="rounded-lg border border-border-strong/40 bg-bg-input overflow-hidden">
           <div className="flex items-center justify-between gap-3 px-3 py-2.5">
             <div className="min-w-0">
               <div className="text-[11px] text-text-muted uppercase tracking-wider">
-                {status?.target_exists ? "File" : "File (will be created)"}
+                {status?.target_exists ? uiText("File") : uiText("File (will be created)")}
               </div>
               <div className="text-[12px] font-mono text-text-base truncate mt-0.5">
                 {status?.target_path ?? "—"}
@@ -218,11 +219,11 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
             <div className="flex items-center gap-2 flex-shrink-0">
               {status?.in_sync ? (
                 <span className="flex items-center gap-1 text-[11px] text-success">
-                  <CheckCircle2 size={12} /> In sync
+                  <CheckCircle2 size={12} /> {uiText("In sync")}
                 </span>
               ) : (
                 <span className="flex items-center gap-1 text-[11px] text-warning">
-                  <AlertCircle size={12} /> Out of sync
+                  <AlertCircle size={12} /> {uiText("Out of sync")}
                 </span>
               )}
               <button
@@ -230,7 +231,7 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
                 disabled={busy}
                 className="flex items-center gap-1 px-2.5 py-1 rounded-md border border-border-strong/40 text-[11px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-colors disabled:opacity-50"
               >
-                <RefreshCw size={11} className={busy ? "animate-spin" : ""} /> Re-apply
+                <RefreshCw size={11} className={busy ? "animate-spin" : ""} /> {uiText("Re-apply")}
               </button>
             </div>
           </div>
@@ -246,8 +247,8 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
         <div className="flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-warning/40">
           <AlertCircle size={14} className="text-warning flex-shrink-0 mt-0.5" />
           <div className="text-[12px] text-text-base leading-relaxed">
-            <p className="font-medium">Some plans are out of sync.</p>
-            <p className="text-text-muted mt-1">Re-apply to bring each plan in line with the Default plan.</p>
+            <p className="font-medium">{uiText("Some plans are out of sync.")}</p>
+            <p className="text-text-muted mt-1">{uiText("Re-apply to bring each plan in line with the Default plan.")}</p>
             <ul className="mt-2 space-y-0.5 text-[11px]">
               {status.plans.map((plan) => (
                 <li key={plan.plan}>
@@ -263,10 +264,9 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
         <div className="flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-warning/40">
           <AlertCircle size={14} className="text-warning flex-shrink-0 mt-0.5" />
           <div className="text-[12px] text-text-base leading-relaxed">
-            <p className="font-medium">Skipped — foreign entries with the same name.</p>
+            <p className="font-medium">{uiText("Skipped — foreign entries with the same name.")}</p>
             <p className="text-text-muted mt-1">
-              These entries already exist in the target file and were not created by Automatic.
-              Rename one side to have Automatic manage them.
+              {uiText("These entries already exist in the target file and were not created by Automatic. Rename one side to have Automatic manage them.")}
             </p>
             <ul className="mt-2 space-y-0.5 font-mono text-[11px]">
               {view.skipped.map((name) => (
@@ -279,7 +279,7 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
 
       {ineligible.length > 0 && (
         <div className="text-[11px] text-text-muted leading-relaxed">
-          <div className="uppercase tracking-wider mb-1">Not available at global scope</div>
+          <div className="uppercase tracking-wider mb-1">{uiText("Not available at global scope")}</div>
           <ul className="space-y-0.5">
             {ineligible.map((s) => (
               <li key={s.name} className="font-mono">
@@ -300,12 +300,12 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
 
       {lastReport && !error && (lastReport.written.length > 0 || lastReport.removed.length > 0) && (
         <div className="text-[11px] text-text-muted leading-relaxed">
-          Last apply:
+          {uiText("Last apply:")}
           {lastReport.written.length > 0 && (
-            <> wrote {lastReport.written.length} {lastReport.written.length === 1 ? "entry" : "entries"}</>
+            <> {uiText("wrote")} {lastReport.written.length} {lastReport.written.length === 1 ? uiText("entry") : uiText("entries")}</>
           )}
           {lastReport.removed.length > 0 && (
-            <>{lastReport.written.length > 0 ? ", removed" : " removed"} {lastReport.removed.length} {lastReport.removed.length === 1 ? "entry" : "entries"}</>
+            <>{lastReport.written.length > 0 ? uiText(", removed") : uiText(" removed")} {lastReport.removed.length} {lastReport.removed.length === 1 ? uiText("entry") : uiText("entries")}</>
           )}
           .
         </div>
@@ -316,8 +316,8 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
         availableServers={availableServers}
         onAdd={(server) => confirmAndSet([...selected, server])}
         onRemove={(index) => confirmAndSet(selected.filter((_, i) => i !== index))}
-        label="Global MCP Servers"
-        emptyMessage="No global MCP servers assigned. Add servers from your MCP library to make them available in every chat."
+        label={uiText("Global MCP Servers")}
+        emptyMessage={uiText("No global MCP servers assigned. Add servers from your MCP library to make them available in every chat.")}
         showRemoveButtonAlways
       />
     </section>

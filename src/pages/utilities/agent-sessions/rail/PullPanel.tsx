@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { refreshInbox } from "../../../../plugins/github-prs/inboxStore";
 import { fixConflictsInstruction, pullStateParts } from "../../../../plugins/github-prs/logic";
 import { requestOpenPull } from "../../../../plugins/github-prs/openPull";
@@ -26,26 +27,26 @@ export function PullPanel({ onDone }: { onDone?: () => void }) {
 
   return (
     <>
-      {pulls.error && <Note tone="error">Could not read the pull requests: {pulls.error}</Note>}
-      {!pulls.loaded && pulls.loading && <Muted>Reading the pull requests</Muted>}
+      {pulls.error && <Note tone="error">{uiText("Could not read the pull requests:")} {pulls.error}</Note>}
+      {!pulls.loaded && pulls.loading && <Muted>{uiText("Reading the pull requests")}</Muted>}
       {!pulls.loaded && !pulls.loading && !pulls.error && (
-        <Muted>The pull request list has not loaded yet. Sign in to GitHub on the Pull Requests page, or refresh.</Muted>
+        <Muted>{uiText("The pull request list has not loaded yet. Sign in to GitHub on the Pull Requests page, or refresh.")}</Muted>
       )}
       {pulls.loaded && pulls.list.length === 0 && (
         <Muted>
-          No open pull request comes from the branch{" "}
-          <span className="font-mono">{worktree?.branch ?? "of this session"}</span>.
+          {uiText("No open pull request comes from the branch")}{" "}
+          <span className="font-mono">{worktree?.branch ?? uiText("of this session")}</span>.
         </Muted>
       )}
       {pulls.list.length > 0 && (
-        <List label="Pull requests">
+        <List label={uiText("Pull requests")}>
           {pulls.list.map((pull) => (
             <Item
               key={`${pull.repo}#${pull.number}`}
               title={`#${pull.number} ${pull.title}`}
               detail={[pull.repo, ...pullStateParts(pull)].join(" · ")}
             >
-              <Act onClick={() => open(pull)}>Open</Act>
+              <Act onClick={() => open(pull)}>{uiText("Open")}</Act>
             </Item>
           ))}
         </List>
@@ -55,11 +56,11 @@ export function PullPanel({ onDone }: { onDone?: () => void }) {
           .filter((pull) => pull.mergeable === "CONFLICTING")
           .map((pull) => (
             <Act key={`${pull.repo}#${pull.number}`} onClick={() => fixConflicts(pull)}>
-              Ask the agent to fix the conflicts{pulls.list.length > 1 ? ` in #${pull.number}` : ""}
+              {uiText("Ask the agent to fix the conflicts")}{pulls.list.length > 1 ? uiText(" in #{0}", pull.number) : ""}
             </Act>
           ))}
         <Act onClick={() => void refreshInbox({ logged: true })} disabled={pulls.loading}>
-          {pulls.loading ? "Refreshing…" : "Refresh"}
+          {pulls.loading ? uiText("Refreshing…") : uiText("Refresh")}
         </Act>
       </Actions>
     </>

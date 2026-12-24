@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { HardDrive, Globe } from "lucide-react";
 import { handleExternalLinkClick } from "../lib/externalLinks";
 
@@ -32,7 +33,7 @@ export function AuthorBadge({ author, variant = "full" }: AuthorBadgeProps) {
     return (
       <span className="inline-flex items-center gap-1 text-[11px] text-text-muted">
         <HardDrive size={10} className="shrink-0" />
-        {variant === "full" && <span>local</span>}
+        {variant === "full" && <span>{uiText("local")}</span>}
       </span>
     );
   }
@@ -97,7 +98,7 @@ export function AuthorRow({ author }: { author: AuthorInfo }) {
   return (
     <div className="flex items-center gap-2">
       <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase shrink-0">
-        Author
+        {uiText("Author")}
       </span>
       <AuthorBadge author={author} variant="full" />
     </div>

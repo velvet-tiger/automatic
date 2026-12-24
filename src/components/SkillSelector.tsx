@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { Code, Plus, Trash2, X, ExternalLink, GitFork, ChevronRight } from "lucide-react";
 import { SkillLibraryModal } from "./SkillLibraryModal";
@@ -169,7 +170,7 @@ export function SkillSelector({
           onClick={() => setLibraryOpen(true)}
           className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
         >
-          <Plus size={12} /> Add from Library
+          <Plus size={12} /> {uiText("Add from Library")}
         </button>
       </div>
 
@@ -237,7 +238,7 @@ export function SkillSelector({
                   <button
                     onClick={() => onRemove(idx)}
                     className={`p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors flex-shrink-0 ${showRemoveButtonAlways ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
-                    title="Remove"
+                    title={uiText("Remove")}
                   >
                     {showRemoveButtonAlways ? <Trash2 size={12} /> : <X size={12} />}
                   </button>
@@ -254,10 +255,10 @@ export function SkillSelector({
                       <button
                         onClick={() => onNavigateToSkill(skill)}
                         className="flex items-center gap-1 text-[11px] text-text-muted hover:text-brand transition-colors"
-                        title="View this skill in the Skills library"
+                        title={uiText("View this skill in the Skills library")}
                       >
                         <ExternalLink size={11} />
-                        View in library
+                        {uiText("View in library")}
                       </button>
                     )}
                     {onForkSkill && !expandedLoading && !expandedError && expandedContent && (
@@ -269,10 +270,10 @@ export function SkillSelector({
                           onClick={() => handleFork(skill)}
                           disabled={forkingSkill === skill}
                           className="flex items-center gap-1 text-[11px] text-text-muted hover:text-brand transition-colors disabled:opacity-50"
-                          title="Copy this skill into the project's local skills so you can customise it"
+                          title={uiText("Copy this skill into the project's local skills so you can customise it")}
                         >
                           <GitFork size={11} />
-                          {forkingSkill === skill ? "Forking…" : "Fork to local"}
+                          {forkingSkill === skill ? uiText("Forking…") : uiText("Fork to local")}
                         </button>
                       </>
                     )}
@@ -281,7 +282,7 @@ export function SkillSelector({
                   {/* Content */}
                   <div className="px-4 py-3 max-h-80 overflow-y-auto custom-scrollbar">
                     {expandedLoading && (
-                      <p className="text-[12px] text-text-muted italic">Loading…</p>
+                      <p className="text-[12px] text-text-muted italic">{uiText("Loading…")}</p>
                     )}
                     {expandedError && (
                       <p className="text-[12px] text-danger">{expandedError}</p>

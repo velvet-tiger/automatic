@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { AlertCircle, Pause, Pencil, Play, ShieldAlert, Trash2, Workflow, Zap } from "lucide-react";
@@ -44,10 +45,10 @@ export const WORK_POLL_MS = 10_000;
 export type OrchestratorTab = "conversation" | "work" | "notes" | "activity";
 
 const TABS: { id: OrchestratorTab; label: string }[] = [
-  { id: "conversation", label: "Conversation" },
-  { id: "work", label: "Work" },
-  { id: "notes", label: "Notes" },
-  { id: "activity", label: "Activity" },
+  { id: "conversation", get label() { return uiText("Conversation"); } },
+  { id: "work", get label() { return uiText("Work"); } },
+  { id: "notes", get label() { return uiText("Notes"); } },
+  { id: "activity", get label() { return uiText("Activity"); } },
 ];
 
 /**
@@ -112,7 +113,7 @@ export default function OrchestratorView({
     try {
       setUntrusted(await untrustedProjects(id));
     } catch (e: unknown) {
-      setError(`Could not check the project folders: ${plainText(String(e))}`);
+      setError(uiText("Could not check the project folders: {0}", plainText(String(e))));
     }
   }, [id]);
 
@@ -123,7 +124,7 @@ export default function OrchestratorView({
       setWork(rows);
       setLedgerError(null);
     } catch (e: unknown) {
-      setLedgerError(`Could not read the ledger: ${plainText(String(e))}`);
+      setLedgerError(uiText("Could not read the ledger: {0}", plainText(String(e))));
     }
   }, [id]);
 
@@ -158,7 +159,7 @@ export default function OrchestratorView({
             setWorkError(null);
           })
           .catch((e: unknown) => {
-            if (!cancelled) setWorkError(`Could not read the work list: ${plainText(String(e))}`);
+            if (!cancelled) setWorkError(uiText("Could not read the work list: {0}", plainText(String(e))));
           })
           .finally(() => {
             if (!cancelled) schedule();
@@ -185,7 +186,7 @@ export default function OrchestratorView({
         if (subscribed) unlisten = fn;
         else fn();
       })
-      .catch((e: unknown) => setError(`Could not listen for orchestrator changes: ${String(e)}`));
+      .catch((e: unknown) => setError(uiText("Could not listen for orchestrator changes: {0}", String(e))));
     return () => {
       subscribed = false;
       unlisten?.();
@@ -195,7 +196,7 @@ export default function OrchestratorView({
   if (orchestrator === null) {
     return (
       <div className="flex-1 flex items-center justify-center text-[13px] text-text-muted">
-        {orchestratorsLoaded ? "This orchestrator no longer exists." : "Loading…"}
+        {orchestratorsLoaded ? uiText("This orchestrator no longer exists.") : uiText("Loading…")}
       </div>
     );
   }
@@ -224,7 +225,7 @@ export default function OrchestratorView({
       // Ignored folders still wait, but the user has chosen not to be asked.
       if (failed.length === 0 && left.every((p) => p.ignored)) setTrustOpen(false);
     } catch (e: unknown) {
-      setError(`Could not trust the project folders: ${plainText(String(e))}`);
+      setError(uiText("Could not trust the project folders: {0}", plainText(String(e))));
     } finally {
       setTrusting(false);
     }
@@ -238,7 +239,7 @@ export default function OrchestratorView({
       await ignoreScopeProjects(id, keys, ignored);
       setUntrusted(await untrustedProjects(id));
     } catch (e: unknown) {
-      setError(`Could not change the ignored project folders: ${plainText(String(e))}`);
+      setError(uiText("Could not change the ignored project folders: {0}", plainText(String(e))));
     } finally {
       setIgnoring(false);
     }
@@ -324,7 +325,7 @@ export default function OrchestratorView({
         {/* Hidden while paused or pausing: Resume comes first. Disabled while a run is live. */}
         {!orchestrator.paused && switching === null && (
           <HeaderButton
-            label={starting ? "Starting…" : orchestrator.run ? "Running" : "Run"}
+            label={starting ? uiText("Starting…") : orchestrator.run ? uiText("Running") : uiText("Run")}
             disabled={starting || orchestrator.run !== null}
             onClick={runNow}
           >
@@ -332,24 +333,24 @@ export default function OrchestratorView({
           </HeaderButton>
         )}
         {switching !== null ? (
-          <HeaderButton label={switching === "pausing" ? "Pausing…" : "Resuming…"} disabled onClick={() => {}}>
+          <HeaderButton label={switching === "pausing" ? uiText("Pausing…") : uiText("Resuming…")} disabled onClick={() => {}}>
             {switching === "pausing" ? <Pause size={13} /> : <Play size={13} />}
           </HeaderButton>
         ) : orchestrator.paused ? (
-          <HeaderButton label="Resume" onClick={() => pauseOrResume(false)}>
+          <HeaderButton label={uiText("Resume")} onClick={() => pauseOrResume(false)}>
             <Play size={13} />
           </HeaderButton>
         ) : (
-          <HeaderButton label="Pause" onClick={() => pauseOrResume(true)}>
+          <HeaderButton label={uiText("Pause")} onClick={() => pauseOrResume(true)}>
             <Pause size={13} />
           </HeaderButton>
         )}
-        <HeaderButton label="Edit" onClick={() => setEditing(true)}>
+        <HeaderButton label={uiText("Edit")} onClick={() => setEditing(true)}>
           <Pencil size={13} />
         </HeaderButton>
         {confirmDelete ? (
           <span className="flex items-center gap-1.5 text-[11px]">
-            <span className="text-text-muted">Its sessions stay.</span>
+            <span className="text-text-muted">{uiText("Its sessions stay.")}</span>
             <button
               type="button"
               onClick={() => {
@@ -361,14 +362,14 @@ export default function OrchestratorView({
               }}
               className="px-2 py-0.5 font-medium text-white bg-danger hover:bg-danger-hover rounded"
             >
-              Delete
+              {uiText("Delete")}
             </button>
             <button type="button" onClick={() => setConfirmDelete(false)} className="px-2 py-0.5 text-text-muted hover:text-text-base">
-              Cancel
+              {uiText("Cancel")}
             </button>
           </span>
         ) : (
-          <HeaderButton label="Delete" danger onClick={() => setConfirmDelete(true)}>
+          <HeaderButton label={uiText("Delete")} danger onClick={() => setConfirmDelete(true)}>
             <Trash2 size={13} />
           </HeaderButton>
         )}
@@ -397,7 +398,7 @@ export default function OrchestratorView({
             <ShieldAlert size={14} className="shrink-0 text-warning" aria-hidden="true" />
             <span className="flex-1 min-w-0">{untrustedNotice(active.length)}</span>
             <button type="button" onClick={() => void openTrust()} className="shrink-0 text-[12px] text-brand hover:underline">
-              Review and trust
+              {uiText("Review and trust")}
             </button>
           </div>
         )
@@ -414,7 +415,7 @@ export default function OrchestratorView({
         {orchestrator.run ? (
           (runPanel(orchestrator.run, waiting) ?? (
             <div className="m-auto w-full max-w-lg px-6 space-y-3">
-              <p className="text-[13px] text-text-muted">Loading the conversation…</p>
+              <p className="text-[13px] text-text-muted">{uiText("Loading the conversation…")}</p>
               {waiting}
             </div>
           ))
@@ -490,7 +491,7 @@ export function OrchestratorTabs({
     activity: ledger && ledger.decisions.filter((d) => activityKind(d) !== "routine").length,
   };
   return (
-    <div role="tablist" aria-label="Orchestrator views" className="flex gap-5 px-5 border-b border-border-strong/40">
+    <div role="tablist" aria-label={uiText("Orchestrator views")} className="flex gap-5 px-5 border-b border-border-strong/40">
       {TABS.map((t) => {
         const selected = t.id === tab;
         const count = counts[t.id];
@@ -551,7 +552,7 @@ function LedgerStatus({ error }: { error: string | null }) {
       {error}
     </p>
   ) : (
-    <p className="px-6 py-5 text-[13px] text-text-muted">Loading the ledger…</p>
+    <p className="px-6 py-5 text-[13px] text-text-muted">{uiText("Loading the ledger…")}</p>
   );
 }
 
@@ -612,20 +613,20 @@ export function IdleRun({
     <div className="m-auto w-full max-w-lg px-6 space-y-3 text-[13px]">
       <p className="text-text-muted">
         {paused
-          ? "This orchestrator is paused. Resume it to let it act again."
+          ? uiText("This orchestrator is paused. Resume it to let it act again.")
           : sent
-            ? "Starting a run…"
-            : "The orchestrator is watching and wakes when something needs it. Send it a message to wake it now."}
+            ? uiText("Starting a run…")
+            : uiText("The orchestrator is watching and wakes when something needs it. Send it a message to wake it now.")}
       </p>
       {aboveComposer}
       {!paused && (
         <>
           <textarea
-            aria-label="Message to the orchestrator"
+            aria-label={uiText("Message to the orchestrator")}
             value={text}
             onChange={(e) => setText(e.target.value)}
             rows={3}
-            placeholder="Check on the sessions waiting for an answer"
+            placeholder={uiText("Check on the sessions waiting for an answer")}
             className="w-full px-3 py-2 rounded-md bg-bg-input border border-border-strong/40 text-text-base focus:outline-none focus:border-brand"
           />
           <button
@@ -634,7 +635,7 @@ export function IdleRun({
             disabled={text.trim() === ""}
             className="px-3 py-1.5 rounded-md bg-brand text-white font-medium hover:bg-brand-hover disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            Send
+            {uiText("Send")}
           </button>
         </>
       )}

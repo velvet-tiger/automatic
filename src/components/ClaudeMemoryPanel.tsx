@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useState, useEffect, useCallback, useId } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -82,7 +83,7 @@ function PromotionBadge({ status }: { status: PromotionStatus }) {
   if (status === "promoted") {
     return (
       <span className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-success/10 text-success border border-success/30 shrink-0">
-        <Check size={10} /> Promoted
+        <Check size={10} /> {uiText("Promoted")}
       </span>
     );
   }
@@ -92,11 +93,11 @@ function PromotionBadge({ status }: { status: PromotionStatus }) {
       className="text-[10px] px-1.5 py-0.5 rounded bg-warning/10 text-warning border border-warning/30 shrink-0"
       title={
         changed
-          ? "This file has changed since it was promoted. Promote it again to update the Automatic memory."
-          : "Automatic has a memory under this file's suggested key with a different value."
+          ? uiText("This file has changed since it was promoted. Promote it again to update the Automatic memory.")
+          : uiText("Automatic has a memory under this file's suggested key with a different value.")
       }
     >
-      {changed ? "Changed since promoted" : "Differs from Automatic memory"}
+      {changed ? uiText("Changed since promoted") : uiText("Differs from Automatic memory")}
     </span>
   );
 }
@@ -149,7 +150,7 @@ function PromoteModal({
       onPromoted(trimmedKey);
       onClose();
     } catch (err: unknown) {
-      setError(`Failed to promote: ${err instanceof Error ? err.message : String(err)}`);
+      setError(uiText("Failed to promote: {0}", err instanceof Error ? err.message : String(err)));
     } finally {
       setSaving(false);
     }
@@ -161,15 +162,15 @@ function PromoteModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Promote to Automatic Memory"
+      aria-label={uiText("Promote to Automatic Memory")}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
     >
       <div className="bg-bg-input border border-border-strong/40 rounded-xl shadow-xl w-full max-w-lg mx-4 p-5">
         <div className="flex items-center justify-between mb-4">
           <div>
-            <h3 className="text-[14px] font-semibold text-text-base">Promote to Automatic Memory</h3>
+            <h3 className="text-[14px] font-semibold text-text-base">{uiText("Promote to Automatic Memory")}</h3>
             <p className="text-[11px] text-text-muted mt-0.5">
-              Save this Claude learning as a structured Automatic memory entry.
+              {uiText("Save this Claude learning as a structured Automatic memory entry.")}
             </p>
           </div>
           <button
@@ -182,21 +183,21 @@ function PromoteModal({
         <div className="space-y-3">
           <div>
             <label htmlFor={keyInputId} className="text-[11px] font-medium text-text-muted uppercase tracking-wide mb-1 block">
-              Key
+              {uiText("Key")}
             </label>
             <input
               id={keyInputId}
               type="text"
               value={key}
               onChange={(e) => setKey(e.target.value)}
-              placeholder="e.g. conventions/naming"
+              placeholder={uiText("e.g. conventions/naming")}
               className="w-full text-[13px] text-text-base font-mono bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand"
               autoFocus
             />
           </div>
           <div>
             <label htmlFor={valueInputId} className="text-[11px] font-medium text-text-muted uppercase tracking-wide mb-1 block">
-              Value
+              {uiText("Value")}
             </label>
             <textarea
               id={valueInputId}
@@ -208,7 +209,7 @@ function PromoteModal({
           </div>
           {replacesExisting && (
             <p className="text-[12px] text-warning">
-              A memory with this key already exists. Promoting replaces its value.
+              {uiText("A memory with this key already exists. Promoting replaces its value.")}
             </p>
           )}
           {error && (
@@ -220,14 +221,14 @@ function PromoteModal({
             onClick={onClose}
             className="px-3 py-1.5 text-[12px] font-medium text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors"
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button
             disabled={saving || key.trim() === "" || value.trim() === ""}
             onClick={handleSave}
             className="px-3 py-1.5 text-[12px] font-medium bg-brand hover:bg-brand-hover disabled:opacity-50 disabled:cursor-not-allowed text-white rounded transition-colors"
           >
-            {saving ? "Saving…" : replacesExisting ? "Replace" : "Promote"}
+            {saving ? uiText("Saving…") : replacesExisting ? uiText("Replace") : uiText("Promote")}
           </button>
         </div>
       </div>
@@ -274,9 +275,9 @@ function TopicFileSection({ file, projectKey, storedMemories, promotion, onPromo
             setPromoteModal({ key: suggestedKey, value: file.content });
           }}
           className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-brand hover:bg-brand/10 rounded transition-colors shrink-0"
-          title="Promote this file to Automatic memory"
+          title={uiText("Promote this file to Automatic memory")}
         >
-          <Plus size={11} /> Promote
+          <Plus size={11} /> {uiText("Promote")}
         </button>
       </div>
       {expanded && (
@@ -358,7 +359,7 @@ export function ClaudeMemoryPanel({
       });
       setContent(result);
     } catch (err: unknown) {
-      setError(`Failed to read Claude auto-memory: ${err instanceof Error ? err.message : String(err)}`);
+      setError(uiText("Failed to read Claude auto-memory: {0}", err instanceof Error ? err.message : String(err)));
     } finally {
       setLoading(false);
     }
@@ -380,10 +381,10 @@ export function ClaudeMemoryPanel({
         <div className="flex items-center gap-2">
           <BookOpen size={13} className="text-text-muted shrink-0 mt-0.5" />
           <div>
-            <h3 className="text-[14px] font-medium text-text-base">Claude Auto-Memory</h3>
+            <h3 className="text-[14px] font-medium text-text-base">{uiText("Claude Auto-Memory")}</h3>
             <p className="text-[12px] text-text-muted mt-0.5">
-              Learnings Claude Code wrote itself during previous sessions.{" "}
-              <span className="text-text-muted/70">Promote entries to save them in Automatic.</span>
+              {uiText("Learnings Claude Code wrote itself during previous sessions.")}{" "}
+              <span className="text-text-muted/70">{uiText("Promote entries to save them in Automatic.")}</span>
             </p>
           </div>
         </div>
@@ -391,7 +392,7 @@ export function ClaudeMemoryPanel({
           onClick={load}
           disabled={loading}
           className="p-1.5 text-text-muted hover:text-text-base hover:bg-surface rounded transition-colors disabled:opacity-40"
-          title="Refresh"
+          title={uiText("Refresh")}
         >
           <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
         </button>
@@ -412,13 +413,13 @@ export function ClaudeMemoryPanel({
         >
           <Check size={13} className="text-success shrink-0 mt-0.5" />
           <span className="flex-1">
-            Promoted to Automatic memory as{" "}
-            <span className="font-mono">{lastPromotedKey}</span>. It is listed under Agent Memory at the top of this tab.
+            {uiText("Promoted to Automatic memory as")}{" "}
+            <span className="font-mono">{lastPromotedKey}</span>{uiText(". It is listed under Agent Memory at the top of this tab.")}
           </span>
           <button
             onClick={() => setLastPromotedKey(null)}
             className="text-text-muted hover:text-text-base p-0.5 rounded transition-colors shrink-0"
-            aria-label="Dismiss"
+            aria-label={uiText("Dismiss")}
           >
             <X size={12} />
           </button>
@@ -427,7 +428,7 @@ export function ClaudeMemoryPanel({
 
       {/* Loading */}
       {loading && (
-        <div className="text-[13px] text-text-muted text-center py-6">Loading…</div>
+        <div className="text-[13px] text-text-muted text-center py-6">{uiText("Loading…")}</div>
       )}
 
       {/* Error */}
@@ -441,9 +442,9 @@ export function ClaudeMemoryPanel({
       {!loading && !error && content && !hasAnyContent && (
         <div className="text-center py-8 bg-bg-input rounded-lg border border-border-strong/40 border-dashed">
           <BookOpen size={18} className="mx-auto text-text-muted mb-2" />
-          <p className="text-[13px] font-medium text-text-base mb-1">No auto-memory yet</p>
+          <p className="text-[13px] font-medium text-text-base mb-1">{uiText("No auto-memory yet")}</p>
           <p className="text-[12px] text-text-muted max-w-sm mx-auto">
-            Claude Code hasn't written any auto-memory for this project. It will appear here once Claude saves learnings during a session.
+            {uiText("Claude Code hasn't written any auto-memory for this project. It will appear here once Claude saves learnings during a session.")}
           </p>
         </div>
       )}
@@ -465,7 +466,7 @@ export function ClaudeMemoryPanel({
                   MEMORY.md
                 </span>
                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-bg-sidebar text-text-muted border border-border-strong/40 shrink-0">
-                  index · loaded every session
+                  {uiText("index · loaded every session")}
                 </span>
                 <PromotionBadge
                   status={
@@ -485,9 +486,9 @@ export function ClaudeMemoryPanel({
                     setPromoteMemoryMd(true);
                   }}
                   className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-brand hover:bg-brand/10 rounded transition-colors shrink-0"
-                  title="Promote MEMORY.md contents to Automatic memory"
+                  title={uiText("Promote MEMORY.md contents to Automatic memory")}
                 >
-                  <Plus size={11} /> Promote
+                  <Plus size={11} /> {uiText("Promote")}
                 </button>
               </div>
               {memoryMdExpanded && (
@@ -521,7 +522,7 @@ export function ClaudeMemoryPanel({
               onClick={handleExternalLinkClick("https://code.claude.com/docs/en/memory#auto-memory")}
               className="flex items-center gap-1 text-[11px] text-text-muted hover:text-brand transition-colors"
             >
-              About Claude auto-memory <ArrowUpRight size={11} />
+              {uiText("About Claude auto-memory")} <ArrowUpRight size={11} />
             </a>
           </div>
         </div>

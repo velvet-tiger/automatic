@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import type { ProjectLabel } from "../lib/projectIdentity";
 
 interface ProjectNameLabelProps {
@@ -21,7 +22,7 @@ export function ProjectNameLabel({ label, className }: ProjectNameLabelProps) {
     <span className={className} title={title}>
       {label.name}
       {label.hint !== null && <span className="font-normal text-text-muted"> · {label.hint}</span>}
-      {label.archived && <span className="font-normal text-text-muted/70"> · Archived</span>}
+      {label.archived && <span className="font-normal text-text-muted/70"> {uiText("· Archived")}</span>}
     </span>
   );
 }

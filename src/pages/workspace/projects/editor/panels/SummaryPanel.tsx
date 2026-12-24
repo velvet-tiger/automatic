@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, GitBranch } from "lucide-react";
@@ -80,7 +81,7 @@ function useLocalDay(): string {
 }
 
 function Placeholder({ className }: { className: string }) {
-  return <div role="status" aria-label="Loading" className={`animate-pulse rounded bg-text-muted/15 ${className}`} />;
+  return <div role="status" aria-label={uiText("Loading")} className={`animate-pulse rounded bg-text-muted/15 ${className}`} />;
 }
 
 function configItem(
@@ -128,7 +129,7 @@ function RepoLine({ repo }: { repo: GitRepoState }) {
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[12px] text-text-muted">
       <span className="flex min-w-0 items-center gap-1.5">
         <GitBranch size={12} className="flex-shrink-0" />
-        <span className="truncate">{repo.branch ?? "Detached HEAD"}</span>
+        <span className="truncate">{repo.branch ?? uiText("Detached HEAD")}</span>
       </span>
       <span>{changes}</span>
       <span>{upstream}</span>
@@ -165,8 +166,8 @@ function CopyCommandButton({ text }: { text: string }) {
       type="button"
       onClick={handleCopy}
       className="flex-shrink-0 rounded p-0.5 text-text-muted hover:text-text-base"
-      aria-label="Copy command"
-      title="Copy"
+      aria-label={uiText("Copy command")}
+      title={uiText("Copy")}
     >
       {copied ? <Check size={12} className="text-success" /> : <Copy size={12} />}
     </button>
@@ -190,9 +191,9 @@ function CommitsTile({ git, stats }: { git: ProjectGitState; stats: CommitTileSt
   if (git.status === "failed") {
     const { message, command } = splitFixCommand(git.error);
     return (
-      <SummaryCard title={`Commits, ${STAT_WINDOW_DAYS} days`}>
+      <SummaryCard title={uiText("Commits, {0} days", STAT_WINDOW_DAYS)}>
         <div title={git.error} className={`${command ? "" : "line-clamp-3 "}text-[12px] text-text-muted`}>
-          Couldn't read git history. {message}
+          {uiText("Couldn't read git history.")} {message}
         </div>
         {command && (
           <div className="mt-2 flex items-start gap-1 rounded bg-bg-input border border-border-strong/40 px-2 py-1">
@@ -205,14 +206,14 @@ function CommitsTile({ git, stats }: { git: ProjectGitState; stats: CommitTileSt
   }
   if (stats === null) {
     return (
-      <SummaryCard title={`Commits, ${STAT_WINDOW_DAYS} days`}>
+      <SummaryCard title={uiText("Commits, {0} days", STAT_WINDOW_DAYS)}>
         <Placeholder className="h-[26px] w-10" />
       </SummaryCard>
     );
   }
   const { commits, authors, insertions, deletions } = stats.window;
   return (
-    <SummaryCard title={`Commits, ${STAT_WINDOW_DAYS} days`} aside={aside}>
+    <SummaryCard title={uiText("Commits, {0} days", STAT_WINDOW_DAYS)} aside={aside}>
       <div className="text-[22px] font-medium leading-tight tabular-nums text-text-base">
         {commits.toLocaleString()}
       </div>
@@ -221,11 +222,11 @@ function CommitsTile({ git, stats }: { git: ProjectGitState; stats: CommitTileSt
           <Sparkline values={stats.sparkline} />
           <div className="mt-1 truncate text-[12px] tabular-nums text-text-muted">
             {plural(authors, "author", "authors")}
-            {stats.lineStats && `, +${insertions.toLocaleString()} −${deletions.toLocaleString()} lines`}
+            {stats.lineStats && uiText(", +{0} −{1} lines", insertions.toLocaleString(), deletions.toLocaleString())}
           </div>
         </>
       ) : (
-        <div className="mt-1 text-[12px] text-text-muted">No recent commits.</div>
+        <div className="mt-1 text-[12px] text-text-muted">{uiText("No recent commits.")}</div>
       )}
     </SummaryCard>
   );
@@ -342,9 +343,9 @@ export function SummaryPanel({
         <div className="space-y-3">
           {needsSetup && (
             <section className="rounded-lg border border-border-strong/35 bg-bg-input px-4 py-3">
-              <h3 className="mb-1 text-[13px] font-medium text-text-base">Complete Setup</h3>
+              <h3 className="mb-1 text-[13px] font-medium text-text-base">{uiText("Complete Setup")}</h3>
               <p className="mb-3 text-[12px] leading-relaxed text-text-muted">
-                To start using this project, complete these steps:
+                {uiText("To start using this project, complete these steps:")}
               </p>
               <ol className="space-y-2 text-[12px] text-text-base">
                 {!project.directory && (
@@ -364,10 +365,10 @@ export function SummaryPanel({
                         }}
                         className="font-medium text-text-base transition-colors hover:text-brand"
                       >
-                        Set project directory
+                        {uiText("Set project directory")}
                       </button>
                       <div className="mt-0.5 text-[11px] text-text-muted">
-                        Click the path below the project name, or click here
+                        {uiText("Click the path below the project name, or click here")}
                       </div>
                     </div>
                   </li>
@@ -383,10 +384,10 @@ export function SummaryPanel({
                         onClick={() => selectTab("agents")}
                         className="font-medium text-text-base transition-colors hover:text-brand"
                       >
-                        Add agent tools
+                        {uiText("Add agent tools")}
                       </button>
                       <div className="mt-0.5 text-[11px] text-text-muted">
-                        Select which agents will use this project
+                        {uiText("Select which agents will use this project")}
                       </div>
                     </div>
                   </li>
@@ -399,10 +400,10 @@ export function SummaryPanel({
                       onClick={() => selectTab("skills")}
                       className="text-text-base transition-colors hover:text-brand"
                     >
-                      Add skills (optional)
+                      {uiText("Add skills (optional)")}
                     </button>
                     <div className="mt-0.5 text-[11px] text-text-muted">
-                      Give agents specialized capabilities
+                      {uiText("Give agents specialized capabilities")}
                     </div>
                   </div>
                 </li>
@@ -414,15 +415,15 @@ export function SummaryPanel({
             <div className="flex items-center gap-2 text-[12px] text-text-muted/60">
               <span>
                 {recsDisplayCount === 1
-                  ? "1 recommendation"
-                  : `${recsDisplayCount} recommendations`}
+                  ? uiText("1 recommendation")
+                  : uiText("{0} recommendations", recsDisplayCount)}
               </span>
               <button
                 type="button"
                 onClick={() => selectTab("recommendations")}
                 className="font-medium text-text-muted transition-colors hover:text-text-base"
               >
-                Review
+                {uiText("Review")}
               </button>
             </div>
           )}
@@ -438,7 +439,7 @@ export function SummaryPanel({
       )}
 
       <div className={`grid grid-cols-1 gap-3 ${showGit ? "@[520px]:grid-cols-3" : "@[520px]:grid-cols-2"}`}>
-        <SummaryCard title="Sync status">
+        <SummaryCard title={uiText("Sync status")}>
           <div className="flex items-center gap-3">
             <SyncRing status={sync.status} share={sync.share} />
             <div className="min-w-0">
@@ -456,7 +457,7 @@ export function SummaryPanel({
 
         {showGit && <CommitsTile git={git} stats={gitStats} />}
 
-        <SummaryCard title="Memories">
+        <SummaryCard title={uiText("Memories")}>
           <div
             className={typeof memoryTotal === "string"
               ? "text-[12px] text-text-muted"
@@ -474,7 +475,7 @@ export function SummaryPanel({
 
       <div className={`grid grid-cols-1 gap-3 ${showCommitHistory(git) ? "@[520px]:grid-cols-2" : ""}`}>
         {showCommitHistory(git) && (
-          <SummaryCard title="Commits" aside={gitStats ? commitCalendarRange : undefined}>
+          <SummaryCard title={uiText("Commits")} aside={gitStats ? commitCalendarRange : undefined}>
             {gitStats === null ? (
               <Placeholder className="h-[109px] w-full" />
             ) : (
@@ -482,13 +483,13 @@ export function SummaryPanel({
                 key={project.name}
                 days={gitStats.calendar.days}
                 rangeLabel={commitCalendarRange}
-                label="Commit calendar"
+                label={uiText("Commit calendar")}
                 unit={COMMIT_UNIT}
               />
             )}
           </SummaryCard>
         )}
-        <SummaryCard title="Configuration" aside={`${configTotal} ${configTotal === 1 ? "item" : "items"}`}>
+        <SummaryCard title={uiText("Configuration")} aside={`${configTotal} ${configTotal === 1 ? "item" : "items"}`}>
           <ConfigBreakdown items={configItems} />
         </SummaryCard>
       </div>
@@ -501,14 +502,14 @@ export function SummaryPanel({
             loading={git.status === "loading"}
           />
         )}
-        <SummaryCard title="Agents">
+        <SummaryCard title={uiText("Agents")}>
           {agentRows.length === 0 ? (
             <button
               type="button"
               onClick={() => selectTab("agents")}
               className="text-[12px] text-text-muted transition-colors hover:text-text-base"
             >
-              Add agent tools
+              {uiText("Add agent tools")}
             </button>
           ) : (
             <div className="-my-1">
@@ -528,7 +529,7 @@ export function SummaryPanel({
           )}
           {projectDrift.length > 0 && (
             <p className="mt-2 border-t border-border-strong/20 pt-2 text-[11px] leading-relaxed text-warning">
-              Project files also differ: {projectDrift.join(", ")}.
+              {uiText("Project files also differ:")} {projectDrift.join(", ")}.
             </p>
           )}
         </SummaryCard>
@@ -537,8 +538,8 @@ export function SummaryPanel({
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[12px] text-text-muted">
         <FooterLink onClick={() => selectTab("project_file")}>{instructionText}</FooterLink>
         <FooterLink onClick={() => selectTab("docs_links")}>{docsText}</FooterLink>
-        <FooterLink onClick={() => selectTab("memory")}>View memory</FooterLink>
-        <FooterLink onClick={() => selectTab("activity")}>View sync log</FooterLink>
+        <FooterLink onClick={() => selectTab("memory")}>{uiText("View memory")}</FooterLink>
+        <FooterLink onClick={() => selectTab("activity")}>{uiText("View sync log")}</FooterLink>
       </div>
     </div>
   );

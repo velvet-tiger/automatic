@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { buildCommandContent, parseCommandContent } from "../../lib/commandDocument";
@@ -95,7 +96,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
       setCommands(result.sort((a, b) => a.id.localeCompare(b.id)));
       setError(null);
     } catch (err: any) {
-      setError(`Failed to load commands: ${err}`);
+      setError(uiText("Failed to load commands: {0}", err));
     }
   };
 
@@ -120,7 +121,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
           : null,
       );
     } catch (err: any) {
-      setError(`Failed to read command: ${err}`);
+      setError(uiText("Failed to read command: {0}", err));
     }
   };
 
@@ -157,7 +158,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
         setRecentRefresh(prev => prev + 1);
       }
     } catch (err: any) {
-      setError(`Failed to save command: ${err}`);
+      setError(uiText("Failed to save command: {0}", err));
     }
   };
 
@@ -176,7 +177,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
 
   const handleDelete = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const confirmed = await ask(`Delete command "${id}"?`, { title: "Delete Command", kind: "warning" });
+    const confirmed = await ask(uiText("Delete command \"{0}\"?", id), { title: uiText("Delete Command"), kind: "warning" });
     if (!confirmed) return;
 
     try {
@@ -188,7 +189,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
       setSecurityNotice(null);
       setCurrentScan(null);
     } catch (err: any) {
-      setError(`Failed to delete command: ${err}`);
+      setError(uiText("Failed to delete command: {0}", err));
     }
   };
 
@@ -199,7 +200,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
     const preview = targets.slice(0, 10).map(t => `• /${t.id}`).join("\n");
     const overflow = targets.length > 10 ? `\n…and ${targets.length - 10} more.` : "";
     const message = `Delete ${targets.length} command${targets.length === 1 ? "" : "s"}?\n\n${preview}${overflow}\n\nThis cannot be undone.`;
-    const confirmed = await ask(message, { title: "Delete Commands", kind: "warning" });
+    const confirmed = await ask(message, { title: uiText("Delete Commands"), kind: "warning" });
     if (!confirmed) return;
 
     setBulkDeleting(true);
@@ -226,7 +227,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
     if (failed.length > 0) {
       const detail = failed.slice(0, 5).map(f => `/${f.id}: ${f.error}`).join("\n");
       const more = failed.length > 5 ? `\n…and ${failed.length - 5} more.` : "";
-      setError(`Failed to delete ${failed.length} command${failed.length === 1 ? "" : "s"}:\n${detail}${more}`);
+      setError(uiText("Failed to delete {0} command{1}:\n{2}{3}", failed.length, failed.length === 1 ? "" : uiText("s"), detail, more));
     } else {
       setError(null);
     }
@@ -265,7 +266,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
       setError(null);
       setSecurityNotice(null);
     } catch (err: any) {
-      setError(`Failed to rename command: ${err}`);
+      setError(uiText("Failed to rename command: {0}", err));
     }
   };
 
@@ -297,7 +298,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
             type="checkbox"
             checked={isRowSelected}
             onChange={() => selection.toggleSelected(entry.id)}
-            aria-label={`Select ${entry.id}`}
+            aria-label={uiText("Select {0}", entry.id)}
             className="cursor-pointer accent-brand"
           />
         </td>
@@ -310,20 +311,20 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[13px] font-medium text-text-base truncate">/{entry.id}</span>
             {recentIds.has(entry.id) && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">New</span>
+              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">{uiText("New")}</span>
             )}
           </div>
         </td>
         <td className="px-3 py-2 min-w-0">
           <span className="block text-[12px] text-text-muted truncate max-w-[360px]">
-            {entry.description || <span className="italic text-text-muted/60">No description</span>}
+            {entry.description || <span className="italic text-text-muted/60">{uiText("No description")}</span>}
           </span>
         </td>
         <td className="px-3 py-2 w-16 text-right" onClick={(e) => e.stopPropagation()}>
           <button
             onClick={(e) => void handleDelete(entry.id, e)}
             className="opacity-0 group-hover:opacity-100 p-1 text-text-muted hover:text-danger rounded transition-all"
-            title="Delete command"
+            title={uiText("Delete command")}
           >
             <X size={13} />
           </button>
@@ -339,7 +340,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
       <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
         <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-            Commands
+            {uiText("Commands")}
           </span>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -347,7 +348,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
               <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
               <input
                 type="text"
-                placeholder="Search commands…"
+                placeholder={uiText("Search commands…")}
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
@@ -365,9 +366,9 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
             <button
               onClick={startCreateNew}
               className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors"
-              title="New Command"
+              title={uiText("New Command")}
             >
-              <Plus size={12} /> New Command
+              <Plus size={12} /> {uiText("New Command")}
             </button>
           </div>
         </div>
@@ -376,10 +377,10 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
         {selection.totalSelected > 0 && (
           <div className="flex items-center justify-between px-4 py-2 border-t border-border-strong/30 bg-brand/5">
             <span className="text-[12px] text-text-base">
-              {selection.totalSelected} command{selection.totalSelected === 1 ? "" : "s"} selected
+              {selection.totalSelected} {uiText("command")}{selection.totalSelected === 1 ? "" : uiText("s")} {uiText("selected")}
               {bulkProgress && (
                 <span className="ml-2 text-text-muted">
-                  · Deleting {bulkProgress.done}/{bulkProgress.total}…
+                  {uiText("· Deleting")} {bulkProgress.done}/{bulkProgress.total}…
                 </span>
               )}
             </span>
@@ -389,14 +390,14 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
                 disabled={bulkDeleting}
                 className="h-7 px-2.5 rounded-md text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors disabled:opacity-50"
               >
-                Clear selection
+                {uiText("Clear selection")}
               </button>
               <button
                 onClick={handleBulkDelete}
                 disabled={bulkDeleting}
                 className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-danger/90 hover:bg-danger text-white text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-wait"
               >
-                <X size={12} /> Delete selected
+                <X size={12} /> {uiText("Delete selected")}
               </button>
             </div>
           </div>
@@ -431,27 +432,27 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
             <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-agent/12 border border-icon-agent/20 flex items-center justify-center">
               <Terminal size={22} className={ICONS.command.iconColor} strokeWidth={1.5} />
             </div>
-            <h2 className="text-[15px] font-medium text-text-base mb-2">No commands yet</h2>
+            <h2 className="text-[15px] font-medium text-text-base mb-2">{uiText("No commands yet")}</h2>
             <p className="text-[13px] text-text-muted leading-relaxed max-w-xs mb-6">
-              Commands are reusable prompts that agents can trigger by name. Create your first command to build a library of common workflows.
+              {uiText("Commands are reusable prompts that agents can trigger by name. Create your first command to build a library of common workflows.")}
             </p>
             <button
               onClick={startCreateNew}
               className="flex items-center gap-2 px-4 py-2 bg-brand hover:bg-brand-hover text-white rounded-lg text-[13px] font-medium transition-colors"
             >
-              <Plus size={14} /> New Command
+              <Plus size={14} /> {uiText("New Command")}
             </button>
           </>
         }
         noMatchState={
           <p className="text-[13px] text-text-muted">
-            {searchLower ? `No commands match "${search}".` : "No commands yet."}
+            {searchLower ? uiText("No commands match \"{0}\".", search) : uiText("No commands yet.")}
           </p>
         }
         columns={[
           { key: "icon", header: "", className: "w-11" },
-          { key: "name", header: "Command" },
-          { key: "description", header: "Description" },
+          { key: "name", header: uiText("Command") },
+          { key: "description", header: uiText("Description") },
           { key: "actions", header: "", className: "w-16" },
         ]}
         renderRow={renderTableRow}
@@ -460,7 +461,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
           someSelected: selection.someSelected,
           disabled: selection.deletableItems.length === 0,
           onToggleAll: selection.toggleSelectAllVisible,
-          ariaLabel: "Select all visible commands",
+          ariaLabel: uiText("Select all visible commands"),
         }}
         recentIds={recentIds}
       />
@@ -500,12 +501,12 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
                   <div
                     className="text-[15px] font-semibold text-text-base truncate cursor-text"
                     onDoubleClick={startRename}
-                    title="Double-click to rename"
+                    title={uiText("Double-click to rename")}
                   >
                     /{selectedEntry?.id}
                   </div>
                 )}
-                <div className="text-[11px] text-text-muted">Workspace command library</div>
+                <div className="text-[11px] text-text-muted">{uiText("Workspace command library")}</div>
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -517,7 +518,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
                   onClick={() => setIsEditing(true)}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong/50 text-[12px] text-text-base hover:bg-bg-sidebar transition-colors"
                 >
-                  <Edit2 size={12} /> Edit
+                  <Edit2 size={12} /> {uiText("Edit")}
                 </button>
               ) : (
                 <>
@@ -530,14 +531,14 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong/50 text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors"
                     >
-                      <X size={12} /> Cancel
+                      <X size={12} /> {uiText("Cancel")}
                     </button>
                   )}
                   <button
                     onClick={() => void handleSave()}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-brand text-white text-[12px] hover:bg-brand-hover transition-colors"
                   >
-                    <Check size={12} /> Save
+                    <Check size={12} /> {uiText("Save")}
                   </button>
                 </>
               )}
@@ -561,14 +562,14 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
                   <div>
                     <div className="flex items-baseline justify-between mb-1.5">
                       <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                        Description <span className="text-red-400 ml-0.5">*</span>
+                        {uiText("Description")} <span className="text-red-400 ml-0.5">*</span>
                       </label>
                       <span className={`text-[11px] tabular-nums ${editDescription.length > 220 ? (editDescription.length > 256 ? "text-red-400" : "text-warning") : "text-text-muted"}`}>
                         {editDescription.length}/256
                       </span>
                     </div>
                     <textarea
-                      placeholder="A concise description of what this command does."
+                      placeholder={uiText("A concise description of what this command does.")}
                       value={editDescription}
                       onChange={(e) => {
                         setEditDescription(e.target.value);
@@ -591,7 +592,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
                 <div className="flex-1 min-h-0 flex flex-col">
                   <div className="px-6 pt-3 pb-2 shrink-0 flex items-center justify-between">
                     <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                      Prompt
+                      {uiText("Prompt")}
                     </label>
                     <TokenPill text={buildCommandContent(editDescription, editBody)} />
                   </div>
@@ -606,22 +607,22 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
               <div className="flex-1 overflow-y-auto custom-scrollbar p-5 space-y-4">
                 <div className="flex items-center gap-3 text-[12px] text-text-muted">
                   <TokenPill text={buildCommandContent(editDescription, editBody)} />
-                  <span>Stored as Markdown and synced into provider-specific command formats.</span>
+                  <span>{uiText("Stored as Markdown and synced into provider-specific command formats.")}</span>
                 </div>
 
                 {/* Read-only description */}
                 <div className="bg-bg-input border border-border-strong/40 rounded-lg px-4 py-3">
-                  <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1.5">Description</div>
+                  <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1.5">{uiText("Description")}</div>
                   <div className="text-[13px] text-text-base leading-relaxed">
-                    {editDescription || <span className="text-text-muted italic">No description</span>}
+                    {editDescription || <span className="text-text-muted italic">{uiText("No description")}</span>}
                   </div>
                 </div>
 
                 {/* Read-only body */}
                 <div className="bg-bg-input border border-border-strong/40 rounded-lg px-4 py-3">
-                  <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1.5">Prompt</div>
+                  <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-1.5">{uiText("Prompt")}</div>
                   <pre className="text-[12px] font-mono text-text-base leading-relaxed whitespace-pre-wrap">
-                    {editBody || <span className="text-text-muted italic">No content</span>}
+                    {editBody || <span className="text-text-muted italic">{uiText("No content")}</span>}
                   </pre>
                 </div>
               </div>

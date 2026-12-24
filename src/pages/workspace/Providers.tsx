@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useState, useEffect, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Bot, FolderOpen, AlertCircle, ArrowRight, CheckCircle2, XCircle, Settings2 } from "lucide-react";
@@ -46,7 +47,7 @@ const AGENT_OPTION_DEFS: Record<string, AgentOptionDef[]> = {
     },
     {
       key: "claude_md_imports_agents_md",
-      label: "Point CLAUDE.md at AGENTS.md",
+      get label() { return uiText("Point CLAUDE.md at AGENTS.md"); },
       description:
         "Write CLAUDE.md as one line, @AGENTS.md, so Claude Code reads the same " +
         "instructions as your other agents. Automatic replaces the text in CLAUDE.md. " +
@@ -116,10 +117,10 @@ interface ProvidersProps {
 type DetailTab = "details" | "management" | "mcp" | "projects";
 
 const DETAIL_TABS: { id: DetailTab; label: string }[] = [
-  { id: "details", label: "Details" },
-  { id: "management", label: "Management" },
+  { id: "details", get label() { return uiText("Details"); } },
+  { id: "management", get label() { return uiText("Management"); } },
   { id: "mcp", label: "MCP" },
-  { id: "projects", label: "Projects" },
+  { id: "projects", get label() { return uiText("Projects"); } },
 ];
 
 export default function Providers({ onNavigateToProject }: ProvidersProps = {}) {
@@ -181,7 +182,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
       setAgents(parsed);
       setError(null);
     } catch (err: any) {
-      setError(`Failed to load agents: ${err}`);
+      setError(uiText("Failed to load agents: {0}", err));
     }
   };
 
@@ -211,7 +212,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
       await invoke("write_settings", { settings: updated });
       setDefaultOptions(updated.default_agent_options);
     } catch (err: any) {
-      setError(`Failed to save default: ${err}`);
+      setError(uiText("Failed to save default: {0}", err));
     }
   };
 
@@ -268,7 +269,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
         <div className="text-[13px] font-medium text-text-base truncate">{agent.label}</div>
         {agent.projects.length > 0 && (
           <div className="text-[11px] text-text-muted mt-0.5">
-            {agent.projects.length} project{agent.projects.length !== 1 ? "s" : ""}
+            {agent.projects.length} {uiText("project")}{agent.projects.length !== 1 ? uiText("s") : ""}
           </div>
         )}
       </td>
@@ -282,7 +283,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
       <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
         <div className="flex items-center px-4 pt-3 pb-2">
           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-            Providers
+            {uiText("Providers")}
           </span>
         </div>
       </div>
@@ -292,7 +293,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
         <div className="bg-red-500/10 text-red-400 p-3 text-[13px] border-b border-red-500/20 flex items-center justify-between shrink-0">
           {error}
           <button onClick={() => setError(null)} className="text-red-400 hover:text-red-300">
-            &times;
+            {uiText("×")}
           </button>
         </div>
       )}
@@ -307,16 +308,16 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
             <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-brand/10 border border-brand/20 flex items-center justify-center">
               <Bot size={22} className={ICONS.agent.iconColor} strokeWidth={1.5} />
             </div>
-            <h2 className="text-[15px] font-medium text-text-base mb-2">No agents registered</h2>
+            <h2 className="text-[15px] font-medium text-text-base mb-2">{uiText("No agents registered")}</h2>
             <p className="text-[13px] text-text-muted leading-relaxed max-w-xs">
-              Providers are the coding tools that Automatic syncs configurations to.
+              {uiText("Providers are the coding tools that Automatic syncs configurations to.")}
             </p>
           </>
         }
-        noMatchState={<p className="text-[13px] text-text-muted">No agents registered.</p>}
+        noMatchState={<p className="text-[13px] text-text-muted">{uiText("No agents registered.")}</p>}
         columns={[
           { key: "icon", header: "", className: "w-11" },
-          { key: "name", header: "Name" },
+          { key: "name", header: uiText("Name") },
         ]}
         renderRow={renderTableRow}
       />
@@ -362,15 +363,15 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                     {/* Agent Info */}
                     <section>
                       <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
-                        Details
+                        {uiText("Details")}
                       </label>
                       <div className="space-y-3">
                         <div className="flex items-start gap-3 px-3 py-2.5 bg-bg-input rounded-md border border-border-strong/40">
-                          <span className="text-[11px] text-text-muted w-24 flex-shrink-0 pt-0.5">Config File</span>
+                          <span className="text-[11px] text-text-muted w-24 flex-shrink-0 pt-0.5">{uiText("Config File")}</span>
                           <span className="text-[13px] text-text-base font-mono">{selected.description}</span>
                         </div>
                         <div className="flex items-start gap-3 px-3 py-2.5 bg-bg-input rounded-md border border-border-strong/40">
-                          <span className="text-[11px] text-text-muted w-24 flex-shrink-0 pt-0.5">Project Instructions</span>
+                          <span className="text-[11px] text-text-muted w-24 flex-shrink-0 pt-0.5">{uiText("Project Instructions")}</span>
                           <span className="text-[13px] text-text-base font-mono">{selected.project_file}</span>
                         </div>
                       </div>
@@ -379,40 +380,40 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                     {/* Capabilities */}
                     <section>
                       <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
-                        Capabilities
+                        {uiText("Capabilities")}
                       </label>
                       <div className="space-y-2">
                         <CapabilityRow
-                          label="Skills"
-                          description="Automatic can sync skills to this agent"
+                          label={uiText("Skills")}
+                          description={uiText("Automatic can sync skills to this agent")}
                           supported={selected.capabilities.skills}
                         />
                         <CapabilityRow
-                          label="Instructions"
-                          description="Reads a project instructions file"
+                          label={uiText("Instructions")}
+                          description={uiText("Reads a project instructions file")}
                           supported={selected.capabilities.instructions}
                         />
                         <CapabilityRow
-                          label="MCP Servers"
-                          description="Automatic can write MCP server configuration"
+                          label={uiText("MCP Servers")}
+                          description={uiText("Automatic can write MCP server configuration")}
                           unsupportedDescription="Automatic cannot write MCP server configuration"
                           supported={selected.capabilities.mcp_servers}
                         />
                         <CapabilityRow
-                          label="Sub-Agents"
-                          description="Automatic can sync sub-agents to this agent"
+                          label={uiText("Sub-Agents")}
+                          description={uiText("Automatic can sync sub-agents to this agent")}
                           unsupportedDescription="This agent does not support sub-agents"
                           supported={selected.capabilities.agents}
                         />
                         <CapabilityRow
-                          label="Commands"
-                          description="Automatic can sync project commands to this agent"
+                          label={uiText("Commands")}
+                          description={uiText("Automatic can sync project commands to this agent")}
                           unsupportedDescription="This agent does not support project-local commands"
                           supported={selected.capabilities.commands}
                         />
                         <CapabilityRow
-                          label="Hooks"
-                          description="Automatic can sync lifecycle hooks to this agent"
+                          label={uiText("Hooks")}
+                          description={uiText("Automatic can sync lifecycle hooks to this agent")}
                           unsupportedDescription="This agent does not support lifecycle hooks"
                           supported={selected.capabilities.hooks}
                         />
@@ -434,7 +435,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                     {(AGENT_OPTION_DEFS[selected.id]?.length ?? 0) > 0 && (
                       <section>
                         <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 flex items-center gap-1.5">
-                          <Settings2 size={12} className="text-text-muted" /> Default Options
+                          <Settings2 size={12} className="text-text-muted" /> {uiText("Default Options")}
                         </label>
                         <div className="divide-y divide-border-strong/20 border border-border-strong/40 rounded-lg overflow-hidden">
                           {AGENT_OPTION_DEFS[selected.id]!.map((opt) => {
@@ -470,8 +471,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                           })}
                         </div>
                         <p className="text-[11px] text-text-muted mt-2 leading-relaxed">
-                          These defaults apply when a new project is created. Each project can
-                          override them individually in its Providers tab.
+                          {uiText("These defaults apply when a new project is created. Each project can override them individually in its Providers tab.")}
                         </p>
                       </section>
                     )}
@@ -480,24 +480,24 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                     {selected.id === "opencode" && (
                       <section>
                         <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
-                          Maintenance
+                          {uiText("Maintenance")}
                         </label>
 
                         <div className="mb-4">
-                          <div className="text-[13px] font-medium text-text-base mb-1">Archived Sessions</div>
+                          <div className="text-[13px] font-medium text-text-base mb-1">{uiText("Archived Sessions")}</div>
                           <p className="text-[12px] text-text-muted mb-3 leading-relaxed">
-                            Delete archived sessions and their messages from the OpenCode database to reclaim disk space.
+                            {uiText("Delete archived sessions and their messages from the OpenCode database to reclaim disk space.")}
                           </p>
                           {clearCacheStatus === "done" && clearCacheResult && clearCacheResult.sessions_deleted > 0 && (
                             <div className="mb-2 p-2.5 rounded-lg border border-success bg-success/10 text-[12px] text-success">
-                              Cleared {clearCacheResult.sessions_deleted} archived {clearCacheResult.sessions_deleted === 1 ? "session" : "sessions"}
-                              {clearCacheResult.storage_entries_removed > 0 && `, ${clearCacheResult.storage_entries_removed} storage ${clearCacheResult.storage_entries_removed === 1 ? "entry" : "entries"} removed`}
-                              {clearCacheResult.bytes_reclaimed > 0 && ` — ${formatBytes(clearCacheResult.bytes_reclaimed)} reclaimed`}.
+                              {uiText("Cleared")} {clearCacheResult.sessions_deleted} {uiText("archived")} {clearCacheResult.sessions_deleted === 1 ? uiText("session") : uiText("sessions")}
+                              {clearCacheResult.storage_entries_removed > 0 && uiText(", {0} storage {1} removed", clearCacheResult.storage_entries_removed, clearCacheResult.storage_entries_removed === 1 ? "entry" : "entries")}
+                              {clearCacheResult.bytes_reclaimed > 0 && uiText(" — {0} reclaimed", formatBytes(clearCacheResult.bytes_reclaimed))}.
                             </div>
                           )}
                           {clearCacheStatus === "done" && clearCacheResult?.sessions_deleted === 0 && (
                             <div className="mb-2 p-2.5 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[12px] text-text-muted">
-                              No archived sessions found.
+                              {uiText("No archived sessions found.")}
                             </div>
                           )}
                           {clearCacheStatus === "error" && clearCacheError && (
@@ -510,23 +510,23 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                             disabled={clearCacheStatus === "running"}
                             className="px-3 py-1.5 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[12px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                           >
-                            {clearCacheStatus === "running" ? "Clearing…" : "Clear Archived Sessions"}
+                            {clearCacheStatus === "running" ? uiText("Clearing…") : uiText("Clear Archived Sessions")}
                           </button>
                         </div>
 
                         <div>
-                          <div className="text-[13px] font-medium text-text-base mb-1">Snapshot Storage</div>
+                          <div className="text-[13px] font-medium text-text-base mb-1">{uiText("Snapshot Storage")}</div>
                           <p className="text-[12px] text-text-muted mb-3 leading-relaxed">
-                            Run <span className="font-mono">git gc</span> on each project snapshot repo, remove orphaned repos for deleted projects, and delete stale <span className="font-mono">tmp_pack_*</span> files.
+                            {uiText("Run")} <span className="font-mono">git gc</span> {uiText("on each project snapshot repo, remove orphaned repos for deleted projects, and delete stale")} <span className="font-mono">tmp_pack_*</span> {uiText("files.")}
                           </p>
                           {cleanSnapshotsStatus === "done" && cleanSnapshotsResult && (
                             <div className="mb-2 p-2.5 rounded-lg border border-success bg-success/10 text-[12px] text-success">
                               {cleanSnapshotsResult.repos_gced > 0
-                                ? `Compacted ${cleanSnapshotsResult.repos_gced} snapshot ${cleanSnapshotsResult.repos_gced === 1 ? "repo" : "repos"}`
-                                : "No snapshot repos to compact"}
-                              {cleanSnapshotsResult.orphans_removed > 0 && `, removed ${cleanSnapshotsResult.orphans_removed} orphaned ${cleanSnapshotsResult.orphans_removed === 1 ? "repo" : "repos"}`}
-                              {cleanSnapshotsResult.tmp_pack_files_removed > 0 && `, deleted ${cleanSnapshotsResult.tmp_pack_files_removed} tmp_pack ${cleanSnapshotsResult.tmp_pack_files_removed === 1 ? "file" : "files"}`}
-                              {cleanSnapshotsResult.bytes_freed > 0 && ` — ${formatBytes(cleanSnapshotsResult.bytes_freed)} freed`}.
+                                ? uiText("Compacted {0} snapshot {1}", cleanSnapshotsResult.repos_gced, cleanSnapshotsResult.repos_gced === 1 ? "repo" : "repos")
+                                : uiText("No snapshot repos to compact")}
+                              {cleanSnapshotsResult.orphans_removed > 0 && uiText(", removed {0} orphaned {1}", cleanSnapshotsResult.orphans_removed, cleanSnapshotsResult.orphans_removed === 1 ? "repo" : "repos")}
+                              {cleanSnapshotsResult.tmp_pack_files_removed > 0 && uiText(", deleted {0} tmp_pack {1}", cleanSnapshotsResult.tmp_pack_files_removed, cleanSnapshotsResult.tmp_pack_files_removed === 1 ? "file" : "files")}
+                              {cleanSnapshotsResult.bytes_freed > 0 && uiText(" — {0} freed", formatBytes(cleanSnapshotsResult.bytes_freed))}.
                             </div>
                           )}
                           {cleanSnapshotsStatus === "error" && cleanSnapshotsError && (
@@ -539,7 +539,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                             disabled={cleanSnapshotsStatus === "running"}
                             className="px-3 py-1.5 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[12px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                           >
-                            {cleanSnapshotsStatus === "running" ? "Cleaning…" : "Clean Snapshot Storage"}
+                            {cleanSnapshotsStatus === "running" ? uiText("Cleaning…") : uiText("Clean Snapshot Storage")}
                           </button>
                         </div>
                       </section>
@@ -554,11 +554,11 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                 {detailTab === "projects" && (
                   <section>
                     <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase flex items-center gap-1.5 mb-3">
-                      <FolderOpen size={12} className={ICONS.project.iconColor} /> Projects Using This Agent
+                      <FolderOpen size={12} className={ICONS.project.iconColor} /> {uiText("Projects Using This Agent")}
                     </label>
                     {selected.projects.length === 0 ? (
                       <p className="text-[13px] text-text-muted italic">
-                        No projects are using {selected.label} yet. Add it to a project in Workspace.
+                        {uiText("No projects are using")} {selected.label} {uiText("yet. Add it to a project in Workspace.")}
                       </p>
                     ) : (
                       <ul className="space-y-2">

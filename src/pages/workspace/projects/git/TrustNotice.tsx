@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Loader2, ShieldAlert } from "lucide-react";
@@ -54,19 +55,19 @@ export function TrustNotice({
   };
 
   return (
-    <div role="region" aria-label="Folder trust" className={`${className} rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base`}>
+    <div role="region" aria-label={uiText("Folder trust")} className={`${className} rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base`}>
       <div className="flex items-start gap-2 flex-wrap">
         <ShieldAlert size={14} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
         <p className="flex-1 min-w-[240px] leading-relaxed">
           <b>
             {trust.checkChanged
-              ? "Automatic changed how it checks git settings. Review and trust this folder again."
+              ? uiText("Automatic changed how it checks git settings. Review and trust this folder again.")
               : trust.changed
-                ? `This repository's git settings or hooks changed since you trusted it, so ${area} is read-only.`
-                : `This folder is not trusted, so ${area} is read-only.`}
+                ? uiText("This repository's git settings or hooks changed since you trusted it, so {0} is read-only.", area)
+                : uiText("This folder is not trusted, so {0} is read-only.", area)}
           </b>{" "}
-          Trusting it lets Automatic run git here the way your terminal does, with your own git settings and this repository's hooks and settings
-          {trust.git.submodules > 0 ? ", and its submodules' too" : ""}.{" "}
+          {uiText("Trusting it lets Automatic run git here the way your terminal does, with your own git settings and this repository's hooks and settings")}
+          {trust.git.submodules > 0 ? uiText(", and its submodules' too") : ""}.{" "}
           {trustSummary(trust.git.items)}
           {localRemotesText(trust.git.localRemotes) !== null && <> {localRemotesText(trust.git.localRemotes)}</>}
           {trust.git.untrustable !== null && <span className="block mt-1 text-danger">{trust.git.untrustable}</span>}
@@ -77,7 +78,7 @@ export function TrustNotice({
             onClick={() => setReviewing(true)}
             className="shrink-0 h-7 px-3 rounded-md bg-brand hover:bg-brand-hover text-[12px] text-white"
           >
-            Review and trust
+            {uiText("Review and trust")}
           </button>
         )}
       </div>
@@ -88,12 +89,12 @@ export function TrustNotice({
           {!trust.folder.trusted && (
             <div className="space-y-2">
               <p className="text-[12px] text-text-base">
-                Trusting the folder also lets agent sessions start here. The agent applies the folder's own settings:
+                {uiText("Trusting the folder also lets agent sessions start here. The agent applies the folder's own settings:")}
               </p>
               <TrustSettingsList trust={trust.folder} />
             </div>
           )}
-          <p className="text-[11px] text-text-muted">You are asked again if these settings or hooks change.</p>
+          <p className="text-[11px] text-text-muted">{uiText("You are asked again if these settings or hooks change.")}</p>
           {error !== null && <p className="text-[12px] text-danger">{error}</p>}
           <div className="flex justify-end gap-2">
             <button
@@ -102,7 +103,7 @@ export function TrustNotice({
               disabled={busy}
               className="h-7 px-3 rounded-md border border-border-strong/40 text-[12px] text-text-base hover:bg-surface-hover"
             >
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button
               type="button"
@@ -111,7 +112,7 @@ export function TrustNotice({
               className="inline-flex items-center gap-1.5 h-7 px-3 rounded-md bg-brand hover:bg-brand-hover text-[12px] text-white disabled:opacity-40"
             >
               {busy && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
-              Trust this folder
+              {uiText("Trust this folder")}
             </button>
           </div>
         </div>
@@ -125,26 +126,26 @@ function GitItemList({ items, hooksPath, truncated }: { items: GitTrustItem[]; h
   if (items.length === 0) {
     return (
       <p className="text-[12px] text-text-base">
-        Neither this repository nor its submodules set anything of their own that runs a program. Git runs with your own git settings and hooks.
+        {uiText("Neither this repository nor its submodules set anything of their own that runs a program. Git runs with your own git settings and hooks.")}
       </p>
     );
   }
   return (
     <div>
-      <ul aria-label="What git would run" className="rounded-md border border-border-strong/40 divide-y divide-border-strong/40 max-h-60 overflow-y-auto custom-scrollbar bg-bg-input">
+      <ul aria-label={uiText("What git would run")} className="rounded-md border border-border-strong/40 divide-y divide-border-strong/40 max-h-60 overflow-y-auto custom-scrollbar bg-bg-input">
         {items.map((item, i) => (
           <li key={i} className="flex gap-3 px-3 py-1.5 text-[12px]">
             <span className={`shrink-0 w-[160px] font-mono break-all ${item.risky ? "text-warning" : "text-text-base"}`}>
-              {item.kind === "hook" ? `${item.name} hook` : displayKey(item.name)}
-              {item.submodule !== null && <span className="block font-sans text-[11px] text-text-muted">in submodule {item.submodule}</span>}
+              {item.kind === "hook" ? uiText("{0} hook", item.name) : displayKey(item.name)}
+              {item.submodule !== null && <span className="block font-sans text-[11px] text-text-muted">{uiText("in submodule")} {item.submodule}</span>}
             </span>
             <span className="font-mono text-[11px] text-text-base break-all">{item.detail}</span>
           </li>
         ))}
       </ul>
       <p className="mt-1 text-[11px] text-text-muted">
-        Settings that can run a program or send traffic elsewhere show first, in orange. Hooks from {hooksPath}
-        {truncated ? ". There are more hooks than show here." : "."}
+        {uiText("Settings that can run a program or send traffic elsewhere show first, in orange. Hooks from")} {hooksPath}
+        {truncated ? uiText(". There are more hooks than show here.") : "."}
       </p>
     </div>
   );

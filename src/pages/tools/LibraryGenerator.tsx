@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { Sparkles } from "lucide-react";
 import LibraryGeneratorPanel from "../../components/LibraryGeneratorPanel";
 
@@ -10,10 +11,9 @@ export default function LibraryGenerator() {
             <Sparkles size={20} className="text-brand" />
           </div>
           <div>
-            <h1 className="text-2xl font-semibold text-text-base mb-2">Library Generator</h1>
+            <h1 className="text-2xl font-semibold text-text-base mb-2">{uiText("Library Generator")}</h1>
             <p className="text-text-muted text-[13px] leading-relaxed max-w-2xl">
-              Generate a new skill, command, rule, or sub-agent from a short description.
-              Review the result, request changes, and save it to your library when ready.
+              {uiText("Generate a new skill, command, rule, or sub-agent from a short description. Review the result, request changes, and save it to your library when ready.")}
             </p>
           </div>
         </div>

@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -114,8 +115,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "templates",
     title: "Project Templates",
-    description:
-      "Reusable project bundles — skills, MCP servers, rules, and instructions packaged together — that you can apply to new or existing projects.",
+    description: "Reusable project bundles — skills, MCP servers, rules, and instructions packaged together — that you can apply to new or existing projects.",
     icon: LayoutTemplate,
     classes: STYLE_FILE_TEMPLATE,
     countKey: "projectTemplates",
@@ -125,8 +125,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "profiles",
     title: "Profiles",
-    description:
-      "Live bundles of skills, MCP servers, rules, hooks, sub-agents, commands and agents. Save a profile and every project that attaches it is kept in step.",
+    description: "Live bundles of skills, MCP servers, rules, hooks, sub-agents, commands and agents. Save a profile and every project that attaches it is kept in step.",
     icon: Layers,
     classes: STYLE_FILE_TEMPLATE,
     countKey: "profiles",
@@ -136,8 +135,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "contexts",
     title: "Contexts",
-    description:
-      "Reference material agents read on demand: documentation pages, local folders, URLs and cloud sources. Attach a context to a project or a group.",
+    description: "Reference material agents read on demand: documentation pages, local folders, URLs and cloud sources. Attach a context to a project or a group.",
     icon: BookMarked,
     classes: STYLE_FILE_TEMPLATE,
     countKey: "contexts",
@@ -147,8 +145,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "instructions",
     title: "Instructions",
-    description:
-      "Reusable text blocks you can reference inside agent sessions for recurring prompts, checklists, and structured workflows.",
+    description: "Reusable text blocks you can reference inside agent sessions for recurring prompts, checklists, and structured workflows.",
     icon: ClipboardList,
     classes: STYLE_FILE_TEMPLATE,
     countKey: "templates",
@@ -158,8 +155,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "rules",
     title: "Rules",
-    description:
-      "Always-on instructions automatically prepended to every agent session. Use them for team conventions, style guides, and project constraints.",
+    description: "Always-on instructions automatically prepended to every agent session. Use them for team conventions, style guides, and project constraints.",
     icon: ScrollText,
     classes: STYLE_RULE,
     countKey: "rules",
@@ -169,8 +165,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "subagents",
     title: "Sub-Agents",
-    description:
-      "Specialised agent personas with their own context, tools, and instructions — invoked from primary agent sessions for focused tasks.",
+    description: "Specialised agent personas with their own context, tools, and instructions — invoked from primary agent sessions for focused tasks.",
     icon: MessagesSquare,
     classes: STYLE_AGENT,
     countKey: "userAgents",
@@ -180,8 +175,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "commands",
     title: "Commands",
-    description:
-      "Custom slash commands that automate repeatable workflows. Define once, invoke from any agent that supports user commands.",
+    description: "Custom slash commands that automate repeatable workflows. Define once, invoke from any agent that supports user commands.",
     icon: Terminal,
     classes: STYLE_SKILL,
     countKey: "commands",
@@ -191,8 +185,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "hooks",
     title: "Hooks",
-    description:
-      "Lifecycle hooks that run shell commands or scripts on agent events — session start, tool use, prompt submission. Synced per-agent into the project's settings.",
+    description: "Lifecycle hooks that run shell commands or scripts on agent events — session start, tool use, prompt submission. Synced per-agent into the project's settings.",
     icon: Webhook,
     classes: STYLE_SKILL,
     countKey: "hooks",
@@ -202,8 +195,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "skills",
     title: "Skills",
-    description:
-      "Markdown skill packs that load into agent context — instructions, prompts, and workflows the agent can pick up on demand.",
+    description: "Markdown skill packs that load into agent context — instructions, prompts, and workflows the agent can pick up on demand.",
     icon: Code,
     classes: STYLE_SKILL,
     countKey: "skills",
@@ -213,8 +205,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "mcp",
     title: "MCP Servers",
-    description:
-      "Model Context Protocol server connections that extend agent capabilities — databases, APIs, search, and more — synced to each project.",
+    description: "Model Context Protocol server connections that extend agent capabilities — databases, APIs, search, and more — synced to each project.",
     icon: Server,
     classes: STYLE_MCP,
     countKey: "mcp",
@@ -224,8 +215,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "agents",
     title: "Providers",
-    description:
-      "Connected AI providers — Claude Code, Cursor, Codex, and others — and the projects each one is wired up to.",
+    description: "Connected AI providers — Claude Code, Cursor, Codex, and others — and the projects each one is wired up to.",
     icon: Bot,
     classes: STYLE_AGENT,
     countKey: "providers",
@@ -235,8 +225,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "tools",
     title: "Tools",
-    description:
-      "Developer tools detected on this machine that agents can be connected to or invoked through — a registry of what is locally available.",
+    description: "Developer tools detected on this machine that agents can be connected to or invoked through — a registry of what is locally available.",
     icon: Wrench,
     classes: STYLE_MCP,
     countKey: "tools",
@@ -317,11 +306,9 @@ export default function Library({ onNavigate }: LibraryProps) {
             <LibraryIcon size={20} className="text-brand" />
           </div>
           <div>
-            <h1 className="text-2xl font-semibold text-text-base mb-2">Library</h1>
+            <h1 className="text-2xl font-semibold text-text-base mb-2">{uiText("Library")}</h1>
             <p className="text-text-muted text-[13px] leading-relaxed max-w-2xl">
-              Your local set of capabilities — skills, rules, instructions, sub-agents,
-              commands, MCP servers, project templates, providers, and tools. Items here
-              are the source of truth for everything Automatic syncs into your projects.
+              {uiText("Your local set of capabilities — skills, rules, instructions, sub-agents, commands, MCP servers, project templates, providers, and tools. Items here are the source of truth for everything Automatic syncs into your projects.")}
             </p>
           </div>
         </div>
@@ -346,23 +333,23 @@ export default function Library({ onNavigate }: LibraryProps) {
                   </div>
                   <div className="flex-1 min-w-0">
                     <h3 className="text-[14px] font-semibold text-text-base leading-snug pt-0.5">
-                      {card.title}
+                      {uiText(card.title)}
                     </h3>
                     {count !== null && (
                       <p className="text-[11px] text-text-muted mt-0.5">
                         <span className={`font-semibold ${c.countText}`}>{count}</span>{" "}
-                        {card.countLabel}
+                        {uiText(card.countLabel)}
                       </p>
                     )}
                   </div>
                 </div>
                 <p className="text-[12px] text-text-muted leading-relaxed flex-1 mb-4">
-                  {card.description}
+                  {uiText(card.description)}
                 </p>
                 <div
                   className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[12px] font-medium transition-all group/btn bg-bg-sidebar border border-transparent hover:border-border-strong/60 hover:bg-surface-hover ${c.ctaText}`}
                 >
-                  <span className="text-text-base">{card.ctaLabel}</span>
+                  <span className="text-text-base">{uiText(card.ctaLabel)}</span>
                   <ArrowRight
                     size={11}
                     className={`flex-shrink-0 opacity-40 group-hover/btn:opacity-100 group-hover/btn:translate-x-0.5 transition-all ${c.ctaText}`}
@@ -376,16 +363,15 @@ export default function Library({ onNavigate }: LibraryProps) {
         {/* Footer note */}
         <div className="bg-bg-input border border-border-strong/40 rounded-xl p-5">
           <p className="text-[12px] text-text-muted leading-relaxed">
-            Library items live on disk under <span className="text-text-base">~/.automatic/</span>{" "}
-            and are synced into each project's agent configuration directories. Need
-            something you don't have yet? Pick it up from the{" "}
+            {uiText("Library items live on disk under")} <span className="text-text-base">~/.automatic/</span>{" "}
+            {uiText("and are synced into each project's agent configuration directories. Need something you don't have yet? Pick it up from the")}{" "}
             <button
               onClick={() => onNavigate("discover-home")}
               className="text-brand hover:underline"
             >
-              Discover
+              {uiText("Discover")}
             </button>{" "}
-            section.
+            {uiText("section.")}
           </p>
         </div>
       </div>

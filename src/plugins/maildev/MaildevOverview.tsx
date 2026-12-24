@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertCircle, ExternalLink, Loader2, Mail, Play, Square, X } from "lucide-react";
@@ -82,8 +83,7 @@ export default function MaildevOverview() {
           <div>
             <h1 className="text-2xl font-semibold text-text-base mb-2">Maildev</h1>
             <p className="text-text-muted text-[13px] leading-relaxed max-w-2xl">
-              Catch outgoing SMTP mail in a local inbox during development, with a web UI and
-              an MCP server for inspecting captured mail.
+              {uiText("Catch outgoing SMTP mail in a local inbox during development, with a web UI and an MCP server for inspecting captured mail.")}
             </p>
           </div>
         </div>
@@ -103,9 +103,9 @@ export default function MaildevOverview() {
         {notInstalled ? (
           <div className="flex flex-col items-center justify-center py-16 text-center border border-dashed border-border-strong/40 rounded-xl">
             <Mail size={24} className="text-text-muted mb-3" />
-            <p className="text-[13px] text-text-base font-medium mb-1">Maildev isn't installed</p>
+            <p className="text-[13px] text-text-base font-medium mb-1">{uiText("Maildev isn't installed")}</p>
             <p className="text-[12px] text-text-muted max-w-sm mb-3">
-              Install it globally, then reopen this page.
+              {uiText("Install it globally, then reopen this page.")}
             </p>
             <code className="text-[12px] px-3 py-1.5 rounded-md bg-bg-input border border-border-strong/40 text-text-base font-mono">
               npm install -g maildev
@@ -115,13 +115,13 @@ export default function MaildevOverview() {
               className="mt-3 flex items-center gap-1 text-[11px] text-brand hover:underline"
             >
               <ExternalLink size={11} />
-              Maildev documentation
+              {uiText("Maildev documentation")}
             </button>
           </div>
         ) : loading ? (
           <div className="flex items-center justify-center py-16 text-text-muted text-[12px]">
             <Loader2 size={16} className="animate-spin mr-2" />
-            Loading status…
+            {uiText("Loading status…")}
           </div>
         ) : (
           <div className="rounded-xl border border-border-strong/40 bg-bg-input overflow-hidden">
@@ -134,12 +134,12 @@ export default function MaildevOverview() {
                 <div className="flex items-center gap-2">
                   <span className="text-[12.5px] font-medium text-text-base">Maildev</span>
                   <span className={`text-[11px] ${status?.running ? "text-success" : "text-text-muted"}`}>
-                    {status?.running ? "Running" : "Stopped"}
+                    {status?.running ? uiText("Running") : uiText("Stopped")}
                   </span>
                 </div>
                 {status?.running && status.pid ? (
                   <p className="text-[11px] text-text-muted mt-0.5">
-                    pid {status.pid} — started with --mcp
+                    {uiText("pid")} {status.pid} {uiText("— started with --mcp")}
                   </p>
                 ) : null}
                 {!status?.running && status?.error ? (
@@ -152,10 +152,10 @@ export default function MaildevOverview() {
                 <button
                   onClick={() => void openExternalUrl(MAILDEV_ADMIN_URL)}
                   className="flex items-center gap-1 text-[11px] text-brand hover:underline shrink-0"
-                  title={`Open ${MAILDEV_ADMIN_URL}`}
+                  title={uiText("Open {0}", MAILDEV_ADMIN_URL)}
                 >
                   <ExternalLink size={11} />
-                  Open admin UI
+                  {uiText("Open admin UI")}
                 </button>
               )}
               {busy ? (
@@ -166,8 +166,8 @@ export default function MaildevOverview() {
                 <button
                   onClick={() => void handleStop()}
                   className="w-[26px] h-[26px] flex items-center justify-center rounded-md text-text-muted hover:bg-red-500/10 hover:text-red-400 transition-colors shrink-0"
-                  title="Stop"
-                  aria-label="Stop Maildev"
+                  title={uiText("Stop")}
+                  aria-label={uiText("Stop Maildev")}
                 >
                   <Square size={13} />
                 </button>
@@ -175,8 +175,8 @@ export default function MaildevOverview() {
                 <button
                   onClick={() => void handleStart()}
                   className="w-[26px] h-[26px] flex items-center justify-center rounded-md text-text-muted hover:bg-green-500/10 hover:text-green-400 transition-colors shrink-0"
-                  title="Start"
-                  aria-label="Start Maildev"
+                  title={uiText("Start")}
+                  aria-label={uiText("Start Maildev")}
                 >
                   <Play size={13} />
                 </button>

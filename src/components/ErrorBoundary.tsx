@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { Component, ErrorInfo, ReactNode } from "react";
 
 interface Props {
@@ -56,7 +57,7 @@ class ErrorBoundary extends Component<Props, State> {
                 color: "#F8F8FA",
               }}
             >
-              Application error
+              {uiText("Application error")}
             </h1>
             <p
               style={{
@@ -76,7 +77,7 @@ class ErrorBoundary extends Component<Props, State> {
               }}
             >
               <summary style={{ cursor: "pointer", marginBottom: "0.5rem" }}>
-                Stack trace
+                {uiText("Stack trace")}
               </summary>
               <pre style={{ margin: 0 }}>
                 {this.state.error.stack}

@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useState } from "react";
 import { AlertCircle } from "lucide-react";
 import { useInstalledEditors } from "../../../../lib/useInstalledEditors";
@@ -83,40 +84,40 @@ export function ConflictBanner({ state, links }: { state: OperationState; links:
       .finally(() => setAsking(false));
   };
   return (
-    <div role="region" aria-label="Operation in progress" className="mx-4 mt-3 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-[12px] text-text-base">
+    <div role="region" aria-label={uiText("Operation in progress")} className="mx-4 mt-3 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-[12px] text-text-base">
       <div className="flex items-start gap-2 flex-wrap">
         <AlertCircle size={13} className="mt-0.5 shrink-0 text-danger" aria-hidden="true" />
         <span className="flex-1 min-w-0">
           <b className="font-medium">{bannerTitle(state)}</b> {bannerHint(state)}
           {sides !== null && <span className="block mt-1 text-text-muted">{sides}</span>}
-          {state.truncated && <span className="block mt-1 text-text-muted">Only the first 2,000 conflicted files show.</span>}
+          {state.truncated && <span className="block mt-1 text-text-muted">{uiText("Only the first 2,000 conflicted files show.")}</span>}
         </span>
         {askAgent !== undefined && state.conflicts.length > 0 && (
           <button type="button" onClick={ask} disabled={asking} className={PLAIN_BUTTON}>
-            Ask an agent to resolve
+            {uiText("Ask an agent to resolve")}
           </button>
         )}
         {state.empty && blocked === undefined && (
-          <ActionButton onClick={skip} title="Leaves this commit out and goes on">
-            Skip commit
+          <ActionButton onClick={skip} title={uiText("Leaves this commit out and goes on")}>
+            {uiText("Skip commit")}
           </ActionButton>
         )}
         <ActionButton onClick={() => setAborting(true)} disabled={blocked !== undefined} title={blocked}>
-          Abort {word}
+          {uiText("Abort")} {word}
         </ActionButton>
         <ActionButton
           tone="primary"
           onClick={proceed}
           disabled={!ready}
-          title={blocked ?? (ready ? "Makes the commit with git's prepared message" : state.empty ? "There is nothing to commit. Skip this commit or abort." : "Resolve every conflict first")}
+          title={blocked ?? (ready ? uiText("Makes the commit with git's prepared message") : state.empty ? uiText("There is nothing to commit. Skip this commit or abort.") : uiText("Resolve every conflict first"))}
         >
-          Continue {word}
+          {uiText("Continue")} {word}
         </ActionButton>
       </div>
       {aborting && (
-        <ConfirmPanel label={`Abort the ${word}`} confirm={`Abort ${word}`} onConfirm={() => void abort()} onCancel={() => setAborting(false)}>
+        <ConfirmPanel label={uiText("Abort the {0}", word)} confirm={`Abort ${word}`} onConfirm={() => void abort()} onCancel={() => setAborting(false)}>
           <p className="text-text-base">
-            Abort the {word}? {afterAbort} Conflicts you resolved are lost.
+            {uiText("Abort the")} {word}? {afterAbort} {uiText("Conflicts you resolved are lost.")}
           </p>
         </ConfirmPanel>
       )}
@@ -152,7 +153,7 @@ export function ConflictActions({ state, file }: { state: OperationState; file: 
   };
   const editorItems: MenuItem[] =
     editors.length === 0
-      ? [{ label: "No editor found", onSelect: () => {}, disabledReason: "Automatic found no editor it can open files in" }]
+      ? [{ label: uiText("No editor found"), onSelect: () => {}, disabledReason: "Automatic found no editor it can open files in" }]
       : editors.map((editor) => ({
           label: editor.label,
           write: true,
@@ -161,23 +162,22 @@ export function ConflictActions({ state, file }: { state: OperationState; file: 
   return (
     <>
       <span className="flex items-center gap-1 flex-wrap justify-end">
-        <ActionButton onClick={() => keep("ours")} label={`Keep mine for ${file.path}`} disabled={off} title={offTitle ?? sideTitle(file.ours, "my")}>
-          Keep mine
+        <ActionButton onClick={() => keep("ours")} label={uiText("Keep mine for {0}", file.path)} disabled={off} title={offTitle ?? sideTitle(file.ours, "my")}>
+          {uiText("Keep mine")}
         </ActionButton>
-        <ActionButton onClick={() => keep("theirs")} label={`Keep theirs for ${file.path}`} disabled={off} title={offTitle ?? sideTitle(file.theirs, "their")}>
-          Keep theirs
+        <ActionButton onClick={() => keep("theirs")} label={uiText("Keep theirs for {0}", file.path)} disabled={off} title={offTitle ?? sideTitle(file.theirs, "their")}>
+          {uiText("Keep theirs")}
         </ActionButton>
-        <RowMenu label={`Open ${file.path} in editor`} text="Open in editor" items={editorItems} />
-        <ActionButton onClick={() => void mark(false)} label={`Mark ${file.path} resolved`} disabled={off} title={offTitle}>
-          Mark resolved
+        <RowMenu label={uiText("Open {0} in editor", file.path)} text="Open in editor" items={editorItems} />
+        <ActionButton onClick={() => void mark(false)} label={uiText("Mark {0} resolved", file.path)} disabled={off} title={offTitle}>
+          {uiText("Mark resolved")}
         </ActionButton>
       </span>
       {markers !== null && (
         <div className="basis-full">
-        <ConfirmPanel label={`Mark ${file.path} resolved`} confirm="Mark resolved anyway" tone="primary" onConfirm={() => void mark(true)} onCancel={() => setMarkers(null)}>
+        <ConfirmPanel label={uiText("Mark {0} resolved", file.path)} confirm="Mark resolved anyway" tone="primary" onConfirm={() => void mark(true)} onCancel={() => setMarkers(null)}>
           <p className="text-text-base">
-            <span className="font-mono">{file.path}</span> still has {markers === 1 ? "1 conflict marker line" : `${markers} conflict marker lines`}, or is too
-            large to check. Mark it resolved anyway? The markers would be committed.
+            <span className="font-mono">{file.path}</span> {uiText("still has")} {markers === 1 ? uiText("1 conflict marker line") : uiText("{0} conflict marker lines", markers)}{uiText(", or is too large to check. Mark it resolved anyway? The markers would be committed.")}
           </p>
         </ConfirmPanel>
         </div>
@@ -198,13 +198,13 @@ export function IntegratePanel({ projectKey, action, branch, onDone }: { project
   const read = useGitRead("git_integrate_preview", { project: projectKey, action, branch }, parseIntegratePreview, `${projectKey}\n${action}\n${branch}`);
   const verb = action === "merge" ? "Merge" : "Rebase";
   const label = action === "merge" ? `Merge ${branch}` : `Rebase ${branch}`;
-  if (read.status === "loading") return <LoadingLine>Reading what the {verb.toLowerCase()} would do</LoadingLine>;
+  if (read.status === "loading") return <LoadingLine>{uiText("Reading what the")} {verb.toLowerCase()} {uiText("would do")}</LoadingLine>;
   if (read.status === "failed") {
     return (
       <div className="m-2">
-        <ErrorLine>Could not read what the {verb.toLowerCase()} would do: {read.error}</ErrorLine>
+        <ErrorLine>{uiText("Could not read what the")} {verb.toLowerCase()} {uiText("would do:")} {read.error}</ErrorLine>
         <button type="button" onClick={onDone} className={PLAIN_BUTTON}>
-          Close
+          {uiText("Close")}
         </button>
       </div>
     );
@@ -234,7 +234,7 @@ export function IntegratePanel({ projectKey, action, branch, onDone }: { project
         </p>
       ))}
       {preview.conflicts !== null && preview.conflicts.length > 0 && (
-        <ul aria-label="Predicted conflicts" className="font-mono text-[11px] text-danger">
+        <ul aria-label={uiText("Predicted conflicts")} className="font-mono text-[11px] text-danger">
           {preview.conflicts.map((path) => (
             <li key={path}>{path}</li>
           ))}
@@ -242,7 +242,7 @@ export function IntegratePanel({ projectKey, action, branch, onDone }: { project
       )}
       {preview.commits.length > 0 && (
         <Box>
-          <ul aria-label="Commits that come in" className="max-h-40 overflow-y-auto custom-scrollbar">
+          <ul aria-label={uiText("Commits that come in")} className="max-h-40 overflow-y-auto custom-scrollbar">
             {preview.commits.map((c) => (
               <li key={c.hash} className="flex items-center gap-2 px-2 py-1 border-b border-border-strong/40 last:border-b-0">
                 <span className="font-mono text-text-muted">{shortHash(c.hash)}</span>
@@ -253,17 +253,17 @@ export function IntegratePanel({ projectKey, action, branch, onDone }: { project
           </ul>
         </Box>
       )}
-      {more > 0 && <p className="text-[11px] text-text-muted">and {commitsText(more)} more.</p>}
+      {more > 0 && <p className="text-[11px] text-text-muted">{uiText("and")} {commitsText(more)} {uiText("more.")}</p>}
       {preview.strandedTotal > 0 && (
         <p role="note" className="text-[11px] text-warning">
           {strandText(preview.stranded, preview.strandedTotal, preview.branch)}
         </p>
       )}
       {preview.blocked !== null && <p className="text-[11px] text-warning">{preview.blocked}</p>}
-      <p className="text-[11px] text-text-muted">Hooks such as pre-merge-commit and post-rewrite do not run from the Git area. Run the {verb.toLowerCase()} from the Terminal when you need them.</p>
+      <p className="text-[11px] text-text-muted">{uiText("Hooks such as pre-merge-commit and post-rewrite do not run from the Git area. Run the")} {verb.toLowerCase()} {uiText("from the Terminal when you need them.")}</p>
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onDone} className={PLAIN_BUTTON}>
-          Cancel
+          {uiText("Cancel")}
         </button>
         <ActionButton tone="primary" onClick={run} disabled={preview.blocked !== null || nothing} title={preview.blocked ?? undefined}>
           {verb}
@@ -318,17 +318,17 @@ export function PickPanel({
     <div role="alertdialog" aria-label={`${verb} ${shortHash(hash)}`} className="mt-2 space-y-2 rounded-md border border-border-strong/40 bg-bg-sidebar p-3 text-[12px]">
       {blocked !== null ? <p className="text-warning">{blocked}</p> : <p className="text-text-base">{what}</p>}
       {blocked === null && parents.length > 1 && (
-        <p className="text-text-muted">This is a merge commit. Choose the parent its change is measured against. Parent 1 is usually the branch it was merged into.</p>
+        <p className="text-text-muted">{uiText("This is a merge commit. Choose the parent its change is measured against. Parent 1 is usually the branch it was merged into.")}</p>
       )}
       <div className="flex justify-end gap-2 flex-wrap">
         <button type="button" onClick={onDone} className={PLAIN_BUTTON}>
-          Cancel
+          {uiText("Cancel")}
         </button>
         {blocked === null &&
           (parents.length > 1 ? (
             parents.map((parent, i) => (
               <ActionButton key={parent} tone="primary" onClick={() => run(i + 1)}>
-                {verb} against parent {i + 1}, {parentName(parent)}
+                {verb} {uiText("against parent")} {i + 1}, {parentName(parent)}
               </ActionButton>
             ))
           ) : (
@@ -337,7 +337,7 @@ export function PickPanel({
             </ActionButton>
           ))}
       </div>
-      <p className="text-[11px] text-text-muted">Hooks do not run from the Git area. If it stops on conflicts, resolve them in the Changes tab.</p>
+      <p className="text-[11px] text-text-muted">{uiText("Hooks do not run from the Git area. If it stops on conflicts, resolve them in the Changes tab.")}</p>
     </div>
   );
 }

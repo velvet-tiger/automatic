@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { BookMarked, Check } from "lucide-react";
 import type { Context } from "../pages/workspace/contexts/types";
 
@@ -41,7 +42,7 @@ export function ContextSelector({
     <div>
       <div className="flex items-center gap-2 mb-2">
         <BookMarked size={12} className="text-accent-hover" />
-        <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Contexts</span>
+        <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Contexts")}</span>
         {selected.length > 0 && (
           <span className="text-[10px] text-accent-hover bg-accent-hover/10 px-1.5 py-0.5 rounded">
             {selected.length}
@@ -55,7 +56,7 @@ export function ContextSelector({
         </div>
       ) : (
         <p className="text-[11px] text-text-muted italic">
-          No contexts created yet. Create contexts in the Library to attach them here.
+          {uiText("No contexts created yet. Create contexts in the Library to attach them here.")}
         </p>
       )}
     </div>

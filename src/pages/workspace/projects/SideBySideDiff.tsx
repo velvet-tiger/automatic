@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useMemo, type ReactNode } from "react";
 import { computeLineDiff, buildSideBySideDiffRows, type DiffLine } from "./diff";
 
@@ -107,17 +108,17 @@ export function SideBySideDiff({
           {renderColumnHeader("right", rightLabel, rightLineCount)}
         </div>
         <div className="border-r border-border-strong/30 bg-bg-base px-3 py-4 text-[12px] font-mono leading-relaxed text-text-subtle italic">
-          empty
+          {uiText("empty")}
         </div>
         <pre className="min-w-0 bg-bg-base p-3 text-[12px] font-mono whitespace-pre-wrap break-words leading-relaxed text-text-muted">
-          {rightContent.trim() || <em className="not-italic text-text-subtle">empty</em>}
+          {rightContent.trim() || <em className="not-italic text-text-subtle">{uiText("empty")}</em>}
         </pre>
       </div>
     );
   } else if (noDiff) {
     body = (
       <pre className="max-h-72 overflow-y-auto bg-bg-base p-3 text-[12px] font-mono whitespace-pre-wrap leading-relaxed text-text-muted">
-        {rightContent.trim() || <em className="not-italic text-text-subtle">empty</em>}
+        {rightContent.trim() || <em className="not-italic text-text-subtle">{uiText("empty")}</em>}
       </pre>
     );
   } else {
@@ -147,14 +148,14 @@ export function SideBySideDiff({
       <div className="bg-bg-input px-3 py-2 flex items-center justify-between border-b border-border-strong/30">
         <span className="text-[11px] font-medium text-text-muted uppercase tracking-wider">
           {!hasLeftContent
-            ? "Side-By-Side Comparison"
+            ? uiText("Side-By-Side Comparison")
             : noDiff
-              ? `${leftLabel} And ${rightLabel} Match`
-              : "Side-By-Side Diff"}
+              ? uiText("{0} And {1} Match", leftLabel, rightLabel)
+              : uiText("Side-By-Side Diff")}
         </span>
         <span className="text-[11px] text-text-muted flex items-center gap-2">
           {!hasLeftContent ? (
-            <span>{leftLabel} is empty on the left</span>
+            <span>{leftLabel} {uiText("is empty on the left")}</span>
           ) : noDiff ? (
             <span>{pluralLines(rightLineCount)}</span>
           ) : (
@@ -163,7 +164,7 @@ export function SideBySideDiff({
               {replacedCount > 0 && <span className="text-danger">−{replacedCount}</span>}
               <span className="text-border-strong/60">·</span>
               <span>
-                {leftLineCount} vs {rightLineCount} lines
+                {leftLineCount} {uiText("vs")} {rightLineCount} {uiText("lines")}
               </span>
             </>
           )}

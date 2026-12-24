@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 // Extracted verbatim from Projects.tsx (behavior-preserving refactor).
 
 import { useState } from "react";
@@ -111,8 +112,8 @@ export function McpAddButton({
       className="text-[11px] font-medium text-brand hover:text-brand-hover border border-brand/40 rounded px-2 py-1 transition-colors flex items-center gap-1 disabled:opacity-40 disabled:cursor-default"
     >
       {state === "loading"
-        ? <><RefreshCw size={10} className="animate-spin" /> Adding…</>
-        : <><Plus size={10} /> {alreadyAdded ? "Added" : "Add to project"}</>
+        ? <><RefreshCw size={10} className="animate-spin" /> {uiText("Adding…")}</>
+        : <><Plus size={10} /> {alreadyAdded ? uiText("Added") : uiText("Add to project")}</>
       }
     </button>
   );

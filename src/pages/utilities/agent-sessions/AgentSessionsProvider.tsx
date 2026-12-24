@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -210,7 +211,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       setOrchestrators(list);
       setOrchestratorsLoaded(true);
     } catch (e: unknown) {
-      if (orchestratorsOnRef.current) setError(`Could not list the orchestrators: ${String(e)}`);
+      if (orchestratorsOnRef.current) setError(uiText("Could not list the orchestrators: {0}", String(e)));
     }
   }, []);
 
@@ -218,7 +219,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     try {
       setSessions(await listSessions());
     } catch (e: unknown) {
-      setError(`Could not list the sessions: ${String(e)}`);
+      setError(uiText("Could not list the sessions: {0}", String(e)));
     }
   }, []);
 
@@ -226,7 +227,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     try {
       setAgents(await listAgents());
     } catch (e: unknown) {
-      setError(`Could not check the agent CLIs: ${String(e)}`);
+      setError(uiText("Could not check the agent CLIs: {0}", String(e)));
     }
   }, []);
 
@@ -259,7 +260,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
           })),
       );
     } catch (e: unknown) {
-      setError(`Could not load projects: ${String(e)}`);
+      setError(uiText("Could not load projects: {0}", String(e)));
     }
   }, []);
 
@@ -298,7 +299,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
         if (subscribed) unlisten = fn;
         else fn();
       })
-      .catch((e: unknown) => setError(`Could not listen for session changes: ${String(e)}`));
+      .catch((e: unknown) => setError(uiText("Could not listen for session changes: {0}", String(e))));
     return () => {
       subscribed = false;
       unlisten?.();
@@ -343,7 +344,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
         if (subscribed) unlisten = fn;
         else fn();
       })
-      .catch((e: unknown) => setError(`Could not listen for session events: ${String(e)}`));
+      .catch((e: unknown) => setError(uiText("Could not listen for session events: {0}", String(e))));
     return () => {
       subscribed = false;
       unlisten?.();
@@ -363,7 +364,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
         if (subscribed) unlisten = fn;
         else fn();
       })
-      .catch((e: unknown) => setError(`Could not listen for orchestrator changes: ${String(e)}`));
+      .catch((e: unknown) => setError(uiText("Could not listen for orchestrator changes: {0}", String(e))));
     return () => {
       subscribed = false;
       unlisten?.();
@@ -381,7 +382,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       const saved = await loadTranscript(sessionId);
       setFeed((prev) => (prev && prev.sessionId === sessionId ? withTranscript(prev, saved) : prev));
     } catch (e: unknown) {
-      setSessionError(`Could not load the conversation: ${String(e)}`);
+      setSessionError(uiText("Could not load the conversation: {0}", String(e)));
       setFeed((prev) => (prev && prev.sessionId === sessionId ? withTranscript(prev, []) : prev));
     }
   }, []);
@@ -526,9 +527,9 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
         setNotice(archiveCleanupMessage(cleanup));
       } catch (e: unknown) {
         if (e instanceof ArchiveCleanupUnreadable) {
-          setNotice(`The session was ${archived ? "archived" : "unarchived"}, but Automatic could not tell what happened to its worktree.`);
+          setNotice(uiText("The session was {0}, but Automatic could not tell what happened to its worktree.", archived ? "archived" : "unarchived"));
         } else {
-          setSessionError(`Could not ${archived ? "archive" : "unarchive"} the session: ${String(e)}`);
+          setSessionError(uiText("Could not {0} the session: {1}", archived ? "archive" : "unarchive", String(e)));
         }
       }
       await refreshSessions();
@@ -557,9 +558,9 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       const name = projects.find((p) => p.key === project)?.name ?? project;
       try {
         await moveSessionToProject(sessionId, project);
-        setNotice(`The session moved to ${name}.`);
+        setNotice(uiText("The session moved to {0}.", name));
       } catch (e: unknown) {
-        setSessionError(`Could not move the session to ${name}: ${String(e)}`);
+        setSessionError(uiText("Could not move the session to {0}: {1}", name, String(e)));
       }
       await refreshSessions();
     },
@@ -572,7 +573,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       try {
         await setSessionComplete(sessionId, complete);
       } catch (e: unknown) {
-        setSessionError(`Could not change whether the session is complete: ${String(e)}`);
+        setSessionError(uiText("Could not change whether the session is complete: {0}", String(e)));
       }
       await refreshSessions();
     },
@@ -585,7 +586,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       try {
         await renameSession(sessionId, title);
       } catch (e: unknown) {
-        setSessionError(`Could not rename the session: ${String(e)}`);
+        setSessionError(uiText("Could not rename the session: {0}", String(e)));
       }
       await refreshSessions();
     },
@@ -601,7 +602,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
         forgetNextStep(sessionId);
         if (openId.current === sessionId) showNew();
       } catch (e: unknown) {
-        setSessionError(`Could not delete the session: ${String(e)}`);
+        setSessionError(uiText("Could not delete the session: {0}", String(e)));
       }
       await refreshSessions();
     },

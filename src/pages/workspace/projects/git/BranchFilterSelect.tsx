@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 // The History tab's branch filter. It looks like a FooterSelect, but branches
 // that share a prefix sit in folders that open and close, as in the Branches
 // list.
@@ -180,7 +181,7 @@ export function BranchFilterSelect({
                         aria-expanded={isOpen}
                         aria-selected={false}
                         data-folder={entry.id}
-                        aria-label={`${entry.prefix}/, ${entry.choices.length} branches`}
+                        aria-label={uiText("{0}/, {1} branches", entry.prefix, entry.choices.length)}
                         tabIndex={-1}
                         onClick={() => folders.toggle(entry.id)}
                         className={`${ROW} pl-3 ${IDLE}`}
@@ -190,7 +191,7 @@ export function BranchFilterSelect({
                         <span className="shrink-0 text-[11px] text-text-muted">{entry.choices.length}</span>
                       </button>
                       {isOpen && (
-                        <div role="group" aria-label={`${entry.prefix}/ branches`} className="flex flex-col">
+                        <div role="group" aria-label={uiText("{0}/ branches", entry.prefix)} className="flex flex-col">
                           {entry.choices.map((choice) => choiceRow(choice, entry.id))}
                         </div>
                       )}

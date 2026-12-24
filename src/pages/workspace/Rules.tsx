@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useProjectSweepFinished } from "../../lib/projectSweeps";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -72,12 +73,12 @@ const isDeletable = (entry: RuleEntry) => !isDefaultRule(entry) && !entry.plugin
 
 const originLabel = (entry: RuleEntry): { label: string; className: string; title?: string } => {
   if (isDefaultRule(entry)) {
-    return { label: "Automatic", className: "text-text-muted", title: "Default rule provided by Automatic" };
+    return { label: "Automatic", className: "text-text-muted", title: uiText("Default rule provided by Automatic") };
   }
   if (entry.plugin_id) {
-    return { label: entry.plugin_id, className: "text-text-muted", title: `Provided by plugin ${entry.plugin_id}` };
+    return { label: entry.plugin_id, className: "text-text-muted", title: uiText("Provided by plugin {0}", entry.plugin_id) };
   }
-  return { label: "Local", className: "text-text-muted", title: "Created locally" };
+  return { label: uiText("Local"), className: "text-text-muted", title: uiText("Created locally") };
 };
 
 interface RulesProps {
@@ -144,7 +145,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
       setRules(result.sort((a, b) => a.name.localeCompare(b.name)));
       setError(null);
     } catch (err: any) {
-      setError(`Failed to load rules: ${err}`);
+      setError(uiText("Failed to load rules: {0}", err));
     }
   };
 
@@ -214,7 +215,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
       );
       await loadReferencingProjects(id);
     } catch (err: any) {
-      setError(`Failed to read rule: ${err}`);
+      setError(uiText("Failed to read rule: {0}", err));
     }
   };
 
@@ -235,7 +236,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
       if (!id || !name) return;
       // Creating must never replace an existing rule, bundled ones included.
       if (rules.some(r => r.id === id)) {
-        setError(`A rule with the machine name "${id}" already exists. Choose another name.`);
+        setError(uiText("A rule with the machine name \"{0}\" already exists. Choose another name.", id));
         return;
       }
       try {
@@ -269,7 +270,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
         setSecurityNotice(warnings.length > 0 ? formatAssetScanResult(scan, "rule") : null);
         setRecentRefresh(prev => prev + 1);
       } catch (err: any) {
-        setError(`Failed to save rule: ${err}`);
+        setError(uiText("Failed to save rule: {0}", err));
       }
     } else if (selectedId) {
       try {
@@ -294,7 +295,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
         setCurrentScan(toAssetSecurityScanRecord(scan));
         setSecurityNotice(warnings.length > 0 ? formatAssetScanResult(scan, "rule") : null);
       } catch (err: any) {
-        setError(`Failed to save rule: ${err}`);
+        setError(uiText("Failed to save rule: {0}", err));
       }
     }
   };
@@ -317,7 +318,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
 
   const handleDelete = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const confirmed = await ask(`Delete rule "${id}"?`, { title: "Delete Rule", kind: "warning" });
+    const confirmed = await ask(uiText("Delete rule \"{0}\"?", id), { title: uiText("Delete Rule"), kind: "warning" });
     if (!confirmed) return;
     try {
       await invoke("delete_rule", { machineName: id });
@@ -328,7 +329,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
       setSecurityNotice(null);
       setCurrentScan(null);
     } catch (err: any) {
-      setError(`Failed to delete rule: ${err}`);
+      setError(uiText("Failed to delete rule: {0}", err));
     }
   };
 
@@ -339,7 +340,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
     const preview = targets.slice(0, 10).map(t => `• ${t.name}`).join("\n");
     const overflow = targets.length > 10 ? `\n…and ${targets.length - 10} more.` : "";
     const message = `Delete ${targets.length} rule${targets.length === 1 ? "" : "s"}?\n\n${preview}${overflow}\n\nThis cannot be undone.`;
-    const confirmed = await ask(message, { title: "Delete Rules", kind: "warning" });
+    const confirmed = await ask(message, { title: uiText("Delete Rules"), kind: "warning" });
     if (!confirmed) return;
 
     setBulkDeleting(true);
@@ -366,7 +367,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
     if (failed.length > 0) {
       const detail = failed.slice(0, 5).map(f => `${f.id}: ${f.error}`).join("\n");
       const more = failed.length > 5 ? `\n…and ${failed.length - 5} more.` : "";
-      setError(`Failed to delete ${failed.length} rule${failed.length === 1 ? "" : "s"}:\n${detail}${more}`);
+      setError(uiText("Failed to delete {0} rule{1}:\n{2}{3}", failed.length, failed.length === 1 ? "" : uiText("s"), detail, more));
     } else {
       setError(null);
     }
@@ -400,7 +401,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
       await loadReferencingProjects(selectedId, true);
     } catch (err: any) {
       setProjectSyncState(prev => ({ ...prev, [projectKey]: "error" }));
-      setError(`Failed to sync rule to project "${projectName}": ${err}`);
+      setError(uiText("Failed to sync rule to project \"{0}\": {1}", projectName, err));
     }
   };
 
@@ -423,7 +424,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
       } catch (err: any) {
         setProjectSyncState(prev => ({ ...prev, [projectKey]: "error" }));
         hadError = true;
-        setError(`Failed to sync rule to project "${projectName}": ${err}`);
+        setError(uiText("Failed to sync rule to project \"{0}\": {1}", projectName, err));
       }
     }
     if (hadError) {
@@ -464,7 +465,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
       setError(null);
       setSecurityNotice(null);
     } catch (err: any) {
-      setError(`Failed to duplicate rule: ${err}`);
+      setError(uiText("Failed to duplicate rule: {0}", err));
     }
   };
 
@@ -495,15 +496,15 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
               type="checkbox"
               checked={isRowSelected}
               onChange={() => selection.toggleSelected(entry.id)}
-              aria-label={`Select ${entry.name}`}
+              aria-label={uiText("Select {0}", entry.name)}
               className="cursor-pointer accent-brand"
             />
           ) : (
             <LockCell
               tooltip={
                 isDefaultRule(entry)
-                  ? "Default rule provided by Automatic — cannot be deleted. Duplicate to create a local copy."
-                  : `Plugin-provided (${entry.plugin_id}) — cannot be deleted.`
+                  ? uiText("Default rule provided by Automatic — cannot be deleted. Duplicate to create a local copy.")
+                  : uiText("Plugin-provided ({0}) — cannot be deleted.", entry.plugin_id)
               }
             />
           )}
@@ -520,7 +521,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
               <div className="text-[10px] text-text-muted truncate font-mono">{entry.id}</div>
             </div>
             {recentIds.has(entry.id) && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">New</span>
+              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">{uiText("New")}</span>
             )}
           </div>
         </td>
@@ -534,7 +535,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
             <button
               onClick={(e) => handleDelete(entry.id, e)}
               className="opacity-0 group-hover:opacity-100 p-1 text-text-muted hover:text-danger rounded transition-all"
-              title="Delete rule"
+              title={uiText("Delete rule")}
             >
               <X size={13} />
             </button>
@@ -551,7 +552,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
       <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
         <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-            Rules
+            {uiText("Rules")}
           </span>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -559,7 +560,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
               <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
               <input
                 type="text"
-                placeholder="Search rules…"
+                placeholder={uiText("Search rules…")}
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
@@ -577,9 +578,9 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
             <button
               onClick={startCreateNew}
               className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors"
-              title="New Rule"
+              title={uiText("New Rule")}
             >
-              <Plus size={12} /> New Rule
+              <Plus size={12} /> {uiText("New Rule")}
             </button>
           </div>
         </div>
@@ -588,10 +589,10 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
         {selection.totalSelected > 0 && (
           <div className="flex items-center justify-between px-4 py-2 border-t border-border-strong/30 bg-brand/5">
             <span className="text-[12px] text-text-base">
-              {selection.totalSelected} rule{selection.totalSelected === 1 ? "" : "s"} selected
+              {selection.totalSelected} {uiText("rule")}{selection.totalSelected === 1 ? "" : uiText("s")} {uiText("selected")}
               {bulkProgress && (
                 <span className="ml-2 text-text-muted">
-                  · Deleting {bulkProgress.done}/{bulkProgress.total}…
+                  {uiText("· Deleting")} {bulkProgress.done}/{bulkProgress.total}…
                 </span>
               )}
             </span>
@@ -601,14 +602,14 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                 disabled={bulkDeleting}
                 className="h-7 px-2.5 rounded-md text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors disabled:opacity-50"
               >
-                Clear selection
+                {uiText("Clear selection")}
               </button>
               <button
                 onClick={handleBulkDelete}
                 disabled={bulkDeleting}
                 className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-danger/90 hover:bg-danger text-white text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-wait"
               >
-                <X size={12} /> Delete selected
+                <X size={12} /> {uiText("Delete selected")}
               </button>
             </div>
           </div>
@@ -649,27 +650,27 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
             <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-rule/12 border border-icon-rule/20 flex items-center justify-center">
               <ScrollText size={22} className={ICONS.rule.iconColor} strokeWidth={1.5} />
             </div>
-            <h2 className="text-[15px] font-medium text-text-base mb-2">No rules yet</h2>
+            <h2 className="text-[15px] font-medium text-text-base mb-2">{uiText("No rules yet")}</h2>
             <p className="text-[13px] text-text-muted leading-relaxed max-w-xs mb-6">
-              Rules are reusable content blocks that can be appended to project instruction files. Add rules to share common guidelines across projects.
+              {uiText("Rules are reusable content blocks that can be appended to project instruction files. Add rules to share common guidelines across projects.")}
             </p>
             <button
               onClick={startCreateNew}
               className="flex items-center gap-2 px-4 py-2 bg-brand hover:bg-brand-hover text-white rounded-lg text-[13px] font-medium transition-colors"
             >
-              <Plus size={14} /> New Rule
+              <Plus size={14} /> {uiText("New Rule")}
             </button>
           </>
         }
         noMatchState={
           <p className="text-[13px] text-text-muted">
-            {searchLower ? `No rules match "${search}".` : "No rules yet."}
+            {searchLower ? uiText("No rules match \"{0}\".", search) : uiText("No rules yet.")}
           </p>
         }
         columns={[
           { key: "icon", header: "", className: "w-11" },
-          { key: "name", header: "Name" },
-          { key: "origin", header: "Origin" },
+          { key: "name", header: uiText("Name") },
+          { key: "origin", header: uiText("Origin") },
           { key: "actions", header: "", className: "w-16" },
         ]}
         renderRow={renderTableRow}
@@ -678,7 +679,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
           someSelected: selection.someSelected,
           disabled: selection.deletableItems.length === 0,
           onToggleAll: selection.toggleSelectAllVisible,
-          ariaLabel: "Select all visible deletable rules",
+          ariaLabel: uiText("Select all visible deletable rules"),
         }}
         recentIds={recentIds}
       />
@@ -694,7 +695,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                 <div className="flex flex-col gap-1.5 min-w-0">
                   <input
                     type="text"
-                    placeholder="Display Name"
+                    placeholder={uiText("Display Name")}
                     value={newDisplayName}
                     onChange={(e) => setNewDisplayName(e.target.value)}
                     autoFocus
@@ -703,7 +704,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                   <div className="flex items-center gap-2">
                     <input
                       type="text"
-                      placeholder="machine-name (lowercase, hyphens)"
+                      placeholder={uiText("machine-name (lowercase, hyphens)")}
                       value={newMachineName}
                       onChange={(e) => setNewMachineName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
                       className="bg-transparent border-none outline-none text-[11px] text-text-muted placeholder-text-muted/40 font-mono w-72"
@@ -717,7 +718,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     className="bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-72"
-                    placeholder="Display Name"
+                    placeholder={uiText("Display Name")}
                   />
                   <span className="text-[10px] text-text-muted font-mono">{selectedId}</span>
                 </div>
@@ -733,15 +734,15 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
               <TokenPill text={ruleContent} />
               {isDefaultRule(selectedEntry) && !isEditing && <BuiltInBadge />}
               {isDefaultRule(selectedEntry) && !isEditing && (
-                <ReadOnlyBadge tooltip="Default rule provided by Automatic — editing is disabled. Duplicate to create a local copy." />
+                <ReadOnlyBadge tooltip={uiText("Default rule provided by Automatic — editing is disabled. Duplicate to create a local copy.")} />
               )}
               {!isEditing && selectedId && (
                 <button
                   onClick={() => handleDuplicate(selectedId)}
                   className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
-                  title="Duplicate as a local, editable copy"
+                  title={uiText("Duplicate as a local, editable copy")}
                 >
-                  <Copy size={12} /> Duplicate
+                  <Copy size={12} /> {uiText("Duplicate")}
                 </button>
               )}
               {!isEditing && selectedId && !isDefaultRule(selectedEntry) && (
@@ -749,7 +750,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                   onClick={() => setIsEditing(true)}
                   className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
                 >
-                  <Edit2 size={12} /> Edit
+                  <Edit2 size={12} /> {uiText("Edit")}
                 </button>
               )}
               {isEditing && (
@@ -762,7 +763,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                       }}
                       className="px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
                     >
-                      Cancel
+                      {uiText("Cancel")}
                     </button>
                   )}
                   <button
@@ -770,7 +771,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                     disabled={isCreating ? (!newMachineName.trim() || !newDisplayName.trim()) : false}
                     className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
                   >
-                    <Check size={12} /> Save
+                    <Check size={12} /> {uiText("Save")}
                   </button>
                 </>
               )}
@@ -793,7 +794,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                 value={ruleContent}
                 onChange={setRuleContent}
                 className="flex-1"
-                placeholder="Write your rule content here in Markdown. Rules are reusable content blocks that can be appended to project instruction files..."
+                placeholder={uiText("Write your rule content here in Markdown. Rules are reusable content blocks that can be appended to project instruction files...")}
               />
             ) : (
               <DrawerSidePanes
@@ -804,12 +805,12 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                         <div className="flex items-center gap-2">
                           <FolderGit2 size={13} className="text-text-muted" />
                           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                            Used in {referencingProjects.length} {referencingProjects.length === 1 ? "project" : "projects"}
+                            {uiText("Used in")} {referencingProjects.length} {referencingProjects.length === 1 ? uiText("project") : uiText("projects")}
                           </span>
                         </div>
                         {syncAllState === "synced" ? (
                           <span className="flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium text-success">
-                            In sync
+                            {uiText("In sync")}
                           </span>
                         ) : (
                           <button
@@ -822,10 +823,10 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                                 ? "text-warning bg-warning/10 hover:bg-warning/20"
                                 : "text-text-muted hover:text-text-base hover:bg-bg-sidebar"
                             } disabled:opacity-50 disabled:cursor-not-allowed`}
-                            title="Push this rule's latest content to all referencing projects"
+                            title={uiText("Push this rule's latest content to all referencing projects")}
                           >
                             <RefreshCw size={11} className={syncAllState === "syncing" ? "animate-spin" : ""} />
-                            {syncAllState === "error" ? "Some failed" : "Update all"}
+                            {syncAllState === "error" ? uiText("Some failed") : uiText("Update all")}
                           </button>
                         )}
                       </div>
@@ -849,7 +850,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                                 <ProjectNameLabel label={label} className="text-[13px] text-text-base truncate" />
                               </div>
                               {state === "read-only" && (
-                                <span className="text-[11px] text-text-muted flex-shrink-0">Read only</span>
+                                <span className="text-[11px] text-text-muted flex-shrink-0">{uiText("Read only")}</span>
                               )}
                               {state !== "synced" && !isFrozen(state) && (
                                 <button
@@ -862,10 +863,10 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                                       ? "text-warning bg-warning/10 hover:bg-warning/20"
                                       : "text-text-muted hover:text-text-base hover:bg-bg-sidebar"
                                   } disabled:opacity-50 disabled:cursor-not-allowed`}
-                                  title={`Push rule to ${projectLabelText(label)}`}
+                                  title={uiText("Push rule to {0}", projectLabelText(label))}
                                 >
                                   <RefreshCw size={10} className={state === "syncing" ? "animate-spin" : ""} />
-                                  {state === "error" ? "Failed" : "Update"}
+                                  {state === "error" ? uiText("Failed") : uiText("Update")}
                                 </button>
                               )}
                             </li>
@@ -891,7 +892,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                     />
                   </div>
                   <div className="p-6 font-mono text-[13px] whitespace-pre-wrap text-text-base leading-relaxed">
-                    {ruleContent || <span className="text-text-muted italic">This rule is empty. Click edit to add content.</span>}
+                    {ruleContent || <span className="text-text-muted italic">{uiText("This rule is empty. Click edit to add content.")}</span>}
                   </div>
                 </div>
               </DrawerSidePanes>

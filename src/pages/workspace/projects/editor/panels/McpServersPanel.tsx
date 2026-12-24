@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import { useState } from "react";
@@ -58,7 +59,7 @@ function IgnoredProjectServersRow({
       await invoke("confirm_project_mcp_servers", { projectName: projectKey, projectId });
       await onAccepted();
     } catch (err: unknown) {
-      setError(`Could not accept this project's MCP servers: ${err}`);
+      setError(uiText("Could not accept this project's MCP servers: {0}", err));
     } finally {
       setBusy(false);
     }
@@ -68,15 +69,14 @@ function IgnoredProjectServersRow({
     <div className="mb-3 bg-bg-input border border-border-strong/40 rounded-lg px-4 py-3 space-y-1.5">
       <div className="flex items-center justify-between gap-3">
         <p className="text-[12px] text-text-muted leading-relaxed">
-          This folder does not use the project MCP servers {names.map((n) => `"${n}"`).join(", ")}.
-          You chose to ignore them. Accept only if this folder is the same project as the one that set them up.
+          {uiText("This folder does not use the project MCP servers")} {names.map((n) => `"${n}"`).join(", ")}{uiText(". You chose to ignore them. Accept only if this folder is the same project as the one that set them up.")}
         </p>
         <button
           onClick={() => void accept()}
           disabled={busy}
           className="flex-shrink-0 px-2.5 py-1 text-[12px] font-medium text-brand hover:text-brand-hover border border-brand/30 rounded transition-colors disabled:opacity-40"
         >
-          Accept
+          {uiText("Accept")}
         </button>
       </div>
       {error && (
@@ -151,15 +151,14 @@ function NewProjectServerForm({
   return (
     <div className="mb-3 bg-bg-input border border-brand/30 rounded-lg px-4 py-3 space-y-2.5">
       <p className="text-[12px] text-text-muted leading-relaxed">
-        A project server works like any library server, but only this project can see it.
-        Add environment variables and other settings in the full editor afterwards.
+        {uiText("A project server works like any library server, but only this project can see it. Add environment variables and other settings in the full editor afterwards.")}
       </p>
       <div className="flex gap-2">
         <input
           type="text"
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="Name, for example local-db"
+          placeholder={uiText("Name, for example local-db")}
           autoFocus
           className="w-48 bg-bg-sidebar border border-border-strong/40 focus:border-brand rounded px-2 py-1.5 text-[12px] text-text-base placeholder-text-muted/50 outline-none"
         />
@@ -171,7 +170,7 @@ function NewProjectServerForm({
             if (e.key === "Enter") void handleCreate();
             if (e.key === "Escape") onCancel();
           }}
-          placeholder="Command, for example npx -y my-server, or a URL"
+          placeholder={uiText("Command, for example npx -y my-server, or a URL")}
           className="flex-1 min-w-0 bg-bg-sidebar border border-border-strong/40 focus:border-brand rounded px-2 py-1.5 text-[12px] font-mono text-text-base placeholder-text-muted/50 outline-none"
         />
       </div>
@@ -185,14 +184,14 @@ function NewProjectServerForm({
           onClick={onCancel}
           className="px-2.5 py-1 text-[12px] text-text-muted hover:text-text-base transition-colors"
         >
-          {created ? "Close" : "Cancel"}
+          {created ? uiText("Close") : uiText("Cancel")}
         </button>
         <button
           onClick={() => void handleCreate()}
           disabled={!canCreate}
           className="px-2.5 py-1 text-[12px] font-medium text-white bg-brand hover:bg-brand-hover rounded disabled:opacity-40 transition-colors"
         >
-          {saving ? "Creating…" : "Create and add"}
+          {saving ? uiText("Creating…") : uiText("Create and add")}
         </button>
       </div>
     </div>
@@ -256,7 +255,7 @@ export function McpServersPanel({
         <div className="mb-4 flex items-start gap-3 px-4 py-3 bg-bg-input border border-border-strong rounded-lg">
           <AlertCircle size={15} className="text-text-muted flex-shrink-0 mt-0.5" />
           <div>
-            <p className="text-[13px] font-medium text-text-base mb-0.5">MCP not configurable via Automatic</p>
+            <p className="text-[13px] font-medium text-text-base mb-0.5">{uiText("MCP not configurable via Automatic")}</p>
             {noMcpAgents.map((a) => (
               <p key={a.id} className="text-[12px] text-text-muted leading-relaxed">{a.mcp_note}</p>
             ))}
@@ -269,7 +268,7 @@ export function McpServersPanel({
         <div className="mb-4 flex items-start gap-3 px-4 py-3 bg-warning/8 border border-warning/30 rounded-lg">
           <AlertCircle size={15} className="text-warning flex-shrink-0 mt-0.5" />
           <div>
-            <p className="text-[13px] font-medium text-warning mb-0.5">Some agents require manual MCP setup</p>
+            <p className="text-[13px] font-medium text-warning mb-0.5">{uiText("Some agents require manual MCP setup")}</p>
             {noMcpAgents.map((a) => (
               <p key={a.id} className="text-[12px] text-warning/80 leading-relaxed">
                 <span className="font-medium">{a.label}:</span> {a.mcp_note}
@@ -289,7 +288,7 @@ export function McpServersPanel({
         lockedLabel={(s) => profileLocks.mcp_servers[s]}
         showRemoveButtonAlways
         disableAdd={allNoMcp}
-        emptyMessage={allNoMcp ? "Add other agent tools to enable MCP server syncing." : "No MCP servers attached."}
+        emptyMessage={allNoMcp ? uiText("Add other agent tools to enable MCP server syncing.") : uiText("No MCP servers attached.")}
         onNavigateToMcpServer={onNavigateToMcpServer}
         projectServers={projectServers}
         headerActions={
@@ -297,9 +296,9 @@ export function McpServersPanel({
             <button
               onClick={() => setCreatingProjectServer(true)}
               className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
-              title="Create a server that only this project can see"
+              title={uiText("Create a server that only this project can see")}
             >
-              <Plus size={12} /> New project server
+              <Plus size={12} /> {uiText("New project server")}
             </button>
           ) : null
         }
@@ -329,7 +328,7 @@ export function McpServersPanel({
         <div className="mt-4 space-y-2">
           <div className="flex items-center gap-2">
             <Sparkles size={12} className="text-text-muted" />
-            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">AI Suggestions</span>
+            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("AI Suggestions")}</span>
             {aiMcpSuggestions.length > 0 && !aiMcpLoading && (
               <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-brand/10 text-brand border border-brand/20 leading-none">
                 {aiMcpSuggestions.length}
@@ -340,23 +339,23 @@ export function McpServersPanel({
               onClick={handleSuggestMcpServers}
               disabled={aiMcpLoading}
               className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-text-muted hover:text-text-base border border-border-strong/50 rounded-md disabled:opacity-40 transition-colors"
-              title="Ask AI to suggest MCP servers based on this project's configuration"
+              title={uiText("Ask AI to suggest MCP servers based on this project's configuration")}
             >
               <Sparkles size={11} className={aiMcpLoading ? "animate-pulse" : ""} />
-              {aiMcpLoading ? "Analysing…" : "Suggest MCP servers"}
+              {aiMcpLoading ? uiText("Analysing…") : uiText("Suggest MCP servers")}
             </button>
           </div>
 
           {aiMcpLoading && (
             <div className="bg-bg-input border border-border-strong/40 rounded-lg px-4 py-4 flex items-center gap-3">
               <RefreshCw size={13} className="text-brand animate-spin flex-shrink-0" />
-              <p className="text-[12px] text-text-muted">Searching the MCP server catalogue…</p>
+              <p className="text-[12px] text-text-muted">{uiText("Searching the MCP server catalogue…")}</p>
             </div>
           )}
 
           {!aiMcpLoading && aiMcpSuggestions.length === 0 && (
             <p className="text-[12px] text-text-muted">
-              Click "Suggest MCP servers" to get AI-powered recommendations based on this project.
+              {uiText("Click \"Suggest MCP servers\" to get AI-powered recommendations based on this project.")}
             </p>
           )}
 
@@ -369,7 +368,7 @@ export function McpServersPanel({
                     <div className="flex items-center gap-2 mb-0.5">
                       <span className="text-[13px] font-semibold text-text-base font-mono">{rec.title}</span>
                       {rec.priority === "high" && (
-                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/20 leading-none">High</span>
+                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/20 leading-none">{uiText("High")}</span>
                       )}
                     </div>
                     <p className="text-[12px] text-text-muted leading-relaxed">{rec.body}</p>
@@ -379,7 +378,7 @@ export function McpServersPanel({
                           onClick={() => onNavigateToDiscoverMcp(rec.title)}
                           className="text-[11px] font-medium text-text-muted hover:text-text-base border border-border-strong/50 rounded px-2 py-1 transition-colors flex items-center gap-1"
                         >
-                          <Search size={10} /> View
+                          <Search size={10} /> {uiText("View")}
                         </button>
                       )}
                       <McpAddButton
@@ -405,7 +404,7 @@ export function McpServersPanel({
                       removeRecommendation(rec.id);
                     }}
                     className="flex-shrink-0 p-1 text-text-muted hover:text-text-base transition-colors opacity-0 group-hover:opacity-100"
-                    title="Dismiss"
+                    title={uiText("Dismiss")}
                   >
                     <X size={12} />
                   </button>

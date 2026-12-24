@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useState, useEffect, useMemo } from "react";
 import { ICONS } from "../../lib/icons";
 import { useRecentlyAdded } from "../../lib/useRecentlyAdded";
@@ -219,7 +220,7 @@ export default function Templates({
       );
       setTemplateData(Object.fromEntries(entries));
     } catch (err: any) {
-      setError(`Failed to load project templates: ${err}`);
+      setError(uiText("Failed to load project templates: {0}", err));
     }
   };
 
@@ -330,7 +331,7 @@ export default function Templates({
       setApplyStatus(null);
       setConfirmDelete(null);
     } catch (err: any) {
-      setError(`Failed to read project template: ${err}`);
+      setError(uiText("Failed to read project template: {0}", err));
     }
   };
 
@@ -364,7 +365,7 @@ export default function Templates({
       setTimeout(() => setSaveStatus(null), 3000);
     } catch (err: any) {
       setSaveStatus(null);
-      setError(`Failed to save project template: ${err}`);
+      setError(uiText("Failed to save project template: {0}", err));
     }
   };
 
@@ -380,7 +381,7 @@ export default function Templates({
       await loadTemplates();
       setError(null);
     } catch (err: any) {
-      setError(`Failed to delete project template: ${err}`);
+      setError(uiText("Failed to delete project template: {0}", err));
     }
   };
 
@@ -398,7 +399,7 @@ export default function Templates({
 
   const handleRowDelete = async (name: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const confirmed = await ask(`Delete template "${name}"?`, { title: "Delete Template", kind: "warning" });
+    const confirmed = await ask(uiText("Delete template \"{0}\"?", name), { title: uiText("Delete Template"), kind: "warning" });
     if (!confirmed) return;
     await performDelete(name);
   };
@@ -410,7 +411,7 @@ export default function Templates({
     const preview = targets.slice(0, 10).map(t => `• ${t}`).join("\n");
     const overflow = targets.length > 10 ? `\n…and ${targets.length - 10} more.` : "";
     const message = `Delete ${targets.length} template${targets.length === 1 ? "" : "s"}?\n\n${preview}${overflow}\n\nThis cannot be undone.`;
-    const confirmed = await ask(message, { title: "Delete Templates", kind: "warning" });
+    const confirmed = await ask(message, { title: uiText("Delete Templates"), kind: "warning" });
     if (!confirmed) return;
 
     setBulkDeleting(true);
@@ -439,7 +440,7 @@ export default function Templates({
     if (failed.length > 0) {
       const detail = failed.slice(0, 5).map(f => `${f.name}: ${f.error}`).join("\n");
       const more = failed.length > 5 ? `\n…and ${failed.length - 5} more.` : "";
-      setError(`Failed to delete ${failed.length} template${failed.length === 1 ? "" : "s"}:\n${detail}${more}`);
+      setError(uiText("Failed to delete {0} template{1}:\n{2}{3}", failed.length, failed.length === 1 ? "" : uiText("s"), detail, more));
     } else {
       setError(null);
     }
@@ -458,7 +459,7 @@ export default function Templates({
       await selectTemplate(candidate);
       setError(null);
     } catch (err: any) {
-      setError(`Failed to duplicate template: ${err}`);
+      setError(uiText("Failed to duplicate template: {0}", err));
     }
   };
 
@@ -510,13 +511,13 @@ export default function Templates({
       setShowApplyPicker(false);
       setError(
         instructionError
-          ? `Applied to "${projectName}", but its instruction could not be written: ${instructionError}`
+          ? uiText("Applied to \"{0}\", but its instruction could not be written: {1}", projectName, instructionError)
           : null
       );
       setApplyStatus(`Applied to "${projectName}"`);
       setTimeout(() => setApplyStatus(null), 3000);
     } catch (err: any) {
-      setError(`Failed to apply template: ${err}`);
+      setError(uiText("Failed to apply template: {0}", err));
     }
   };
 
@@ -550,7 +551,7 @@ export default function Templates({
       await loadTemplates();
       await selectTemplate(trimmed);
     } catch (err: any) {
-      setError(`Failed to rename project template: ${err}`);
+      setError(uiText("Failed to rename project template: {0}", err));
       setIsRenaming(false);
     }
   };
@@ -629,7 +630,7 @@ export default function Templates({
             type="checkbox"
             checked={isRowSelected}
             onChange={() => selection.toggleSelected(name)}
-            aria-label={`Select ${name}`}
+            aria-label={uiText("Select {0}", name)}
             className="cursor-pointer accent-brand"
           />
         </td>
@@ -642,7 +643,7 @@ export default function Templates({
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[13px] font-medium text-text-base truncate">{name}</span>
             {recentIds.has(name) && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">New</span>
+              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">{uiText("New")}</span>
             )}
           </div>
         </td>
@@ -653,7 +654,7 @@ export default function Templates({
           <button
             onClick={(e) => handleRowDelete(name, e)}
             className="opacity-0 group-hover:opacity-100 p-1 text-text-muted hover:text-danger rounded transition-all"
-            title="Delete template"
+            title={uiText("Delete template")}
           >
             <X size={13} />
           </button>
@@ -671,7 +672,7 @@ export default function Templates({
       <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
         <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-            Templates
+            {uiText("Templates")}
           </span>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -679,7 +680,7 @@ export default function Templates({
               <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
               <input
                 type="text"
-                placeholder="Search templates…"
+                placeholder={uiText("Search templates…")}
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
@@ -697,9 +698,9 @@ export default function Templates({
             <button
               onClick={startCreate}
               className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors"
-              title="New Template"
+              title={uiText("New Template")}
             >
-              <Plus size={12} /> New Template
+              <Plus size={12} /> {uiText("New Template")}
             </button>
           </div>
         </div>
@@ -708,10 +709,10 @@ export default function Templates({
         {selection.totalSelected > 0 && (
           <div className="flex items-center justify-between px-4 py-2 border-t border-border-strong/30 bg-brand/5">
             <span className="text-[12px] text-text-base">
-              {selection.totalSelected} template{selection.totalSelected === 1 ? "" : "s"} selected
+              {selection.totalSelected} {uiText("template")}{selection.totalSelected === 1 ? "" : uiText("s")} {uiText("selected")}
               {bulkProgress && (
                 <span className="ml-2 text-text-muted">
-                  · Deleting {bulkProgress.done}/{bulkProgress.total}…
+                  {uiText("· Deleting")} {bulkProgress.done}/{bulkProgress.total}…
                 </span>
               )}
             </span>
@@ -721,14 +722,14 @@ export default function Templates({
                 disabled={bulkDeleting}
                 className="h-7 px-2.5 rounded-md text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors disabled:opacity-50"
               >
-                Clear selection
+                {uiText("Clear selection")}
               </button>
               <button
                 onClick={handleBulkDelete}
                 disabled={bulkDeleting}
                 className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-danger/90 hover:bg-danger text-white text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-wait"
               >
-                <X size={12} /> Delete selected
+                <X size={12} /> {uiText("Delete selected")}
               </button>
             </div>
           </div>
@@ -753,25 +754,23 @@ export default function Templates({
             <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-agent/12 border border-icon-agent/20 flex items-center justify-center">
               <LayoutTemplate size={22} className={ICONS.projectTemplate.iconColor} strokeWidth={1.5} />
             </div>
-            <h2 className="text-[15px] font-medium text-text-base mb-2">No templates yet</h2>
+            <h2 className="text-[15px] font-medium text-text-base mb-2">{uiText("No templates yet")}</h2>
             <p className="text-[13px] text-text-muted leading-relaxed max-w-xs mb-6">
-              Project Templates capture agents, skills, MCP servers, and project files
-              that can be applied to new or existing projects. Create your own or browse
-              ready-made templates in Discover.
+              {uiText("Project Templates capture agents, skills, MCP servers, and project files that can be applied to new or existing projects. Create your own or browse ready-made templates in Discover.")}
             </p>
             <div className="flex items-center gap-3">
               <button
                 onClick={startCreate}
                 className="flex items-center gap-2 px-4 py-2 bg-brand hover:bg-brand-hover text-white rounded-lg text-[13px] font-medium transition-colors"
               >
-                <Plus size={14} /> New Template
+                <Plus size={14} /> {uiText("New Template")}
               </button>
               {onBrowseDiscover && (
                 <button
                   onClick={onBrowseDiscover}
                   className="flex items-center gap-2 px-4 py-2 bg-bg-sidebar hover:bg-surface-hover border border-border-strong text-text-base rounded-lg text-[13px] font-medium transition-colors"
                 >
-                  <Compass size={14} /> Browse templates
+                  <Compass size={14} /> {uiText("Browse templates")}
                 </button>
               )}
             </div>
@@ -779,12 +778,12 @@ export default function Templates({
         }
         noMatchState={
           <p className="text-[13px] text-text-muted">
-            {searchLower ? `No templates match "${search}".` : "No templates yet."}
+            {searchLower ? uiText("No templates match \"{0}\".", search) : uiText("No templates yet.")}
           </p>
         }
         columns={[
           { key: "icon", header: "", className: "w-11" },
-          { key: "name", header: "Name" },
+          { key: "name", header: uiText("Name") },
           { key: "summary", header: "" },
           { key: "actions", header: "", className: "w-16" },
         ]}
@@ -794,7 +793,7 @@ export default function Templates({
           someSelected: selection.someSelected,
           disabled: selection.deletableItems.length === 0,
           onToggleAll: selection.toggleSelectAllVisible,
-          ariaLabel: "Select all visible templates",
+          ariaLabel: uiText("Select all visible templates"),
         }}
         recentIds={recentIds}
       />
@@ -832,7 +831,7 @@ export default function Templates({
                   <h3
                     className="text-[14px] font-medium text-text-base cursor-text"
                     onDoubleClick={startRename}
-                    title="Double-click to rename"
+                    title={uiText("Double-click to rename")}
                   >
                     {selectedName}
                   </h3>
@@ -842,7 +841,7 @@ export default function Templates({
               <div className="flex items-center gap-2">
                 {saveStatus && (
                   <span className={`text-[12px] ${saveStatus === "saving" ? "text-text-muted" : "text-icon-skill"}`}>
-                    {saveStatus === "saving" ? "Saving..." : saveStatus}
+                    {saveStatus === "saving" ? uiText("Saving...") : saveStatus}
                   </span>
                 )}
                 {applyStatus && (
@@ -854,16 +853,16 @@ export default function Templates({
                       onClick={handleDuplicate}
                       className="flex h-[26px] items-center gap-1.5 px-2.5 bg-bg-input hover:bg-surface-hover text-text-base rounded text-[11px] font-medium border border-border-strong transition-colors shadow-sm"
                     >
-                      <Copy size={12} /> Duplicate
+                      <Copy size={12} /> {uiText("Duplicate")}
                     </button>
                     {/* New project from template */}
                     {onCreateProjectFromTemplate && (
                       <button
                         onClick={() => onCreateProjectFromTemplate(selectedName)}
                         className="flex h-[26px] items-center gap-1.5 px-2.5 bg-bg-input hover:bg-surface-hover text-text-base rounded text-[11px] font-medium border border-border-strong transition-colors shadow-sm"
-                        title="Create a new project using this template"
+                        title={uiText("Create a new project using this template")}
                       >
-                        <FolderPlus size={12} /> New project...
+                        <FolderPlus size={12} /> {uiText("New project...")}
                       </button>
                     )}
                     {/* Apply to project */}
@@ -874,7 +873,7 @@ export default function Templates({
                       }}
                       className="flex h-[26px] items-center gap-1.5 px-2.5 bg-brand hover:bg-brand-hover text-white rounded text-[11px] font-medium transition-colors shadow-sm"
                     >
-                      Apply to project...
+                      {uiText("Apply to project...")}
                     </button>
                   </>
                 )}
@@ -884,7 +883,7 @@ export default function Templates({
                       disabled={isCreating && !newName.trim()}
                       className="flex h-[26px] items-center gap-1.5 px-2.5 bg-brand hover:bg-brand-hover text-white rounded text-[11px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm border border-transparent"
                     >
-                    <Check size={12} /> Save
+                    <Check size={12} /> {uiText("Save")}
                   </button>
                 )}
               </div>
@@ -903,12 +902,12 @@ export default function Templates({
                 {(template.description || isCreating || dirty) && (
                   <div>
                     <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
-                      Description
+                      {uiText("Description")}
                     </label>
                     <textarea
                       value={template.description}
                       onChange={(e) => updateField("description", e.target.value)}
-                      placeholder="What is this template for? What kind of projects should use it?"
+                      placeholder={uiText("What is this template for? What kind of projects should use it?")}
                       rows={2}
                       className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none resize-none transition-colors"
                     />
@@ -953,10 +952,10 @@ export default function Templates({
                     <div className="flex items-center gap-2">
                       <Files size={13} className="text-brand" />
                       <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                        Unified Project Instruction
+                        {uiText("Unified Project Instruction")}
                       </span>
                       {template.unified_instruction && template.unified_instruction.trim() && (
-                        <span className="text-[10px] text-brand bg-brand/10 px-1.5 py-0.5 rounded">Active</span>
+                        <span className="text-[10px] text-brand bg-brand/10 px-1.5 py-0.5 rounded">{uiText("Active")}</span>
                       )}
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -964,9 +963,9 @@ export default function Templates({
                         <button
                           onClick={(e) => { e.stopPropagation(); setShowUnifiedTemplatePicker(!showUnifiedTemplatePicker); }}
                           className="text-[11px] text-text-muted hover:text-text-base flex items-center gap-1 transition-colors px-1.5 py-0.5 hover:bg-bg-sidebar rounded"
-                          title="Load from file template"
+                          title={uiText("Load from file template")}
                         >
-                          <LayoutTemplate size={11} /> Template
+                          <LayoutTemplate size={11} /> {uiText("Template")}
                         </button>
                       )}
                       {!unifiedEditing ? (
@@ -974,14 +973,14 @@ export default function Templates({
                           onClick={() => setUnifiedEditing(true)}
                           className="text-[11px] text-brand hover:text-brand-hover flex items-center gap-1 transition-colors"
                         >
-                          <Edit2 size={11} /> Edit
+                          <Edit2 size={11} /> {uiText("Edit")}
                         </button>
                       ) : (
                         <button
                           onClick={() => setUnifiedEditing(false)}
                           className="text-[11px] text-text-muted hover:text-text-base transition-colors"
                         >
-                          Done
+                          {uiText("Done")}
                         </button>
                       )}
                     </div>
@@ -990,7 +989,7 @@ export default function Templates({
                   {/* Template picker dropdown */}
                   {showUnifiedTemplatePicker && (
                     <div className="mb-2 p-2 bg-bg-input border border-border-strong/40 rounded-lg" onClick={(e) => e.stopPropagation()}>
-                      <p className="text-[10px] text-text-muted mb-1.5 px-1">Load from file template:</p>
+                      <p className="text-[10px] text-text-muted mb-1.5 px-1">{uiText("Load from file template:")}</p>
                       <div className="space-y-0.5 max-h-32 overflow-y-auto custom-scrollbar">
                         {availableFileTemplates.map((ft) => (
                           <button
@@ -1014,7 +1013,7 @@ export default function Templates({
                         onClick={() => setShowUnifiedTemplatePicker(false)}
                         className="mt-1.5 w-full text-[11px] text-text-muted hover:text-text-base transition-colors text-left px-1"
                       >
-                        Cancel
+                        {uiText("Cancel")}
                       </button>
                     </div>
                   )}
@@ -1023,7 +1022,7 @@ export default function Templates({
                     <textarea
                       value={template.unified_instruction || ""}
                       onChange={(e) => updateField("unified_instruction", e.target.value)}
-                      placeholder="Write project instructions here. This becomes the single unified instruction file (CLAUDE.md / AGENTS.md etc.) when applied to a project."
+                      placeholder={uiText("Write project instructions here. This becomes the single unified instruction file (CLAUDE.md / AGENTS.md etc.) when applied to a project.")}
                       rows={10}
                       className="w-full bg-bg-input-dark border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[12px] text-text-base placeholder-text-muted/40 outline-none resize-y transition-colors font-mono leading-relaxed"
                       onClick={(e) => e.stopPropagation()}
@@ -1039,7 +1038,7 @@ export default function Templates({
                         </pre>
                       ) : (
                         <span className="text-[12px] text-text-muted italic">
-                          No unified instruction yet. Click Edit to write one or load from a template.
+                          {uiText("No unified instruction yet. Click Edit to write one or load from a template.")}
                         </span>
                       )}
                     </div>
@@ -1049,7 +1048,7 @@ export default function Templates({
                   <div className="mt-3 pt-3 border-t border-border-strong/40">
                     <div className="flex items-center gap-2 mb-2">
                       <ScrollText size={12} className="text-accent-hover" />
-                      <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Rules</span>
+                      <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Rules")}</span>
                       {(template.unified_rules || []).length > 0 && (
                         <span className="text-[10px] text-accent-hover bg-accent-hover/10 px-1.5 py-0.5 rounded">
                           {(template.unified_rules || []).length}
@@ -1095,19 +1094,19 @@ export default function Templates({
                                   (template.unified_rules || []).filter((r) => r !== ruleId)
                                 )
                               }
-                              title="This rule is no longer in the library. Click to remove it from the template."
+                              title={uiText("This rule is no longer in the library. Click to remove it from the template.")}
                               className="px-2.5 py-1 text-[12px] rounded border transition-colors flex items-center gap-1.5 bg-warning/10 border-warning/40 text-warning hover:bg-warning/20"
                             >
                               <AlertTriangle size={10} />
                               {ruleId}
-                              <span className="text-[10px] uppercase tracking-wide">Missing</span>
+                              <span className="text-[10px] uppercase tracking-wide">{uiText("Missing")}</span>
                               <X size={10} />
                             </button>
                           ))}
                       </div>
                     ) : (
                       <p className="text-[11px] text-text-muted italic">
-                        No rules created yet. Create rules in the Rules section to attach them here.
+                        {uiText("No rules created yet. Create rules in the Rules section to attach them here.")}
                       </p>
                     )}
                   </div>
@@ -1135,7 +1134,7 @@ export default function Templates({
                 {!isCreating && appliedProjects.length > 0 && (
                   <div>
                     <div className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
-                      Applied to
+                      {uiText("Applied to")}
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {appliedProjects.map((p) => (
@@ -1155,22 +1154,22 @@ export default function Templates({
                 {!isCreating && selectedName && !dirty && (
                   <div className="pt-2 border-t border-border-strong/40 flex items-center justify-between">
                     <p className="text-[11px] text-text-muted">
-                      Deleting this template will not affect projects that used it.
+                      {uiText("Deleting this template will not affect projects that used it.")}
                     </p>
                     {confirmDelete === selectedName ? (
                       <div className="flex items-center gap-2">
-                        <span className="text-[11px] text-text-muted">Are you sure?</span>
+                        <span className="text-[11px] text-text-muted">{uiText("Are you sure?")}</span>
                         <button
                           onClick={() => handleDelete(selectedName)}
                           className="px-2.5 py-1 text-[12px] font-medium text-white bg-danger hover:bg-danger-hover rounded transition-colors"
                         >
-                          Delete
+                          {uiText("Delete")}
                         </button>
                         <button
                           onClick={() => setConfirmDelete(null)}
                           className="px-2.5 py-1 text-[12px] text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors"
                         >
-                          Cancel
+                          {uiText("Cancel")}
                         </button>
                       </div>
                     ) : (
@@ -1178,7 +1177,7 @@ export default function Templates({
                         onClick={() => handleDelete(selectedName)}
                         className="flex items-center gap-1.5 px-3 py-1.5 text-text-muted hover:text-danger text-[12px] transition-colors"
                       >
-                        <Trash2 size={12} /> Delete
+                        <Trash2 size={12} /> {uiText("Delete")}
                       </button>
                     )}
                   </div>
@@ -1252,7 +1251,7 @@ function ApplyToProjectModal({
       <div className="absolute inset-0 bg-black/50" onClick={onCancel} />
       <div className="relative bg-bg-input border border-border-strong rounded-xl shadow-2xl w-full max-w-md mx-4 flex flex-col max-h-[80vh]">
         <div className="flex items-center justify-between px-5 py-4 border-b border-border-strong/40 flex-shrink-0">
-          <h2 className="text-[15px] font-semibold text-text-base">Apply Template to Project</h2>
+          <h2 className="text-[15px] font-semibold text-text-base">{uiText("Apply Template to Project")}</h2>
           <button
             onClick={onCancel}
             className="p-1 text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded transition-colors"
@@ -1263,8 +1262,7 @@ function ApplyToProjectModal({
 
         <div className="px-5 pt-3 pb-2 flex-shrink-0">
           <p className="text-[12px] text-text-muted leading-relaxed mb-3">
-            Select a project to apply this template to. Resources will only be added — existing
-            project configuration will not be overwritten or removed.
+            {uiText("Select a project to apply this template to. Resources will only be added — existing project configuration will not be overwritten or removed.")}
           </p>
           {projects.length > 0 && (
             <div className="flex items-center gap-2 px-3 py-2 bg-bg-base border border-border-strong/40 rounded-md">
@@ -1273,7 +1271,7 @@ function ApplyToProjectModal({
                 type="text"
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
-                placeholder="Filter projects..."
+                placeholder={uiText("Filter projects...")}
                 autoFocus
                 className="flex-1 bg-transparent outline-none text-[13px] text-text-base placeholder-text-muted/50"
               />
@@ -1292,11 +1290,11 @@ function ApplyToProjectModal({
         <div className="flex-1 overflow-y-auto custom-scrollbar px-3 pb-3 min-h-0">
           {projects.length === 0 ? (
             <div className="px-3 py-8 text-[12px] text-text-muted text-center">
-              No projects yet. Create a project first.
+              {uiText("No projects yet. Create a project first.")}
             </div>
           ) : visible.length === 0 ? (
             <div className="px-3 py-8 text-[12px] text-text-muted text-center">
-              No projects match.
+              {uiText("No projects match.")}
             </div>
           ) : (
             <ul className="space-y-1">
@@ -1324,7 +1322,7 @@ function ApplyToProjectModal({
                       </div>
                       {alreadyApplied && (
                         <span className="flex items-center gap-1 text-[10px] text-icon-skill flex-shrink-0">
-                          <Check size={11} /> Applied
+                          <Check size={11} /> {uiText("Applied")}
                         </span>
                       )}
                     </button>
@@ -1340,14 +1338,14 @@ function ApplyToProjectModal({
             onClick={onCancel}
             className="flex h-[28px] items-center px-3 text-[12px] text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors"
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button
             onClick={onConfirm}
             disabled={!selected}
             className="flex h-[28px] items-center gap-1.5 px-3 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
           >
-            <Check size={12} /> Apply
+            <Check size={12} /> {uiText("Apply")}
           </button>
         </div>
       </div>

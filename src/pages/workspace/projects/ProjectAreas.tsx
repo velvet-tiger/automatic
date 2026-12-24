@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useCallback, useMemo, type ComponentProps } from "react";
 import { mostUrgentState, sessionState, sessionsForProject, type SessionSummary } from "../../../lib/agentSessions";
 import { useAgentSessionsEnabled } from "../../../lib/agentSessionsSetting";
@@ -115,7 +116,7 @@ export default function ProjectAreas({
         {/* Screen readers only. The page shows no title row. */}
         <h1 className="sr-only">{projectName}</h1>
         {directory === null ? (
-          <p className="p-6 text-[13px] text-text-muted">This project has no folder, so it cannot run dev servers.</p>
+          <p className="p-6 text-[13px] text-text-muted">{uiText("This project has no folder, so it cannot run dev servers.")}</p>
         ) : (
           <ServersPanel projectKey={projectKey} projectDirectory={directory} />
         )}
@@ -157,7 +158,7 @@ export default function ProjectAreas({
         {/* Screen readers only. The page shows no title row. */}
         <h1 className="sr-only">{projectName}</h1>
         {directory === null ? (
-          <p className="p-6 text-[13px] text-text-muted">This project has no folder, so it has no repository to show.</p>
+          <p className="p-6 text-[13px] text-text-muted">{uiText("This project has no folder, so it has no repository to show.")}</p>
         ) : (
           <GitArea projectKey={projectKey} links={gitLinks} />
         )}

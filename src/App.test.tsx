@@ -201,6 +201,11 @@ describe("App Workspace navigation", () => {
     provider.project = null;
   });
 
+  it("keeps the language control out of the workspace toolbar", async () => {
+    await mountApp(true);
+    expect(screen.queryByRole("combobox", { name: /Language|界面语言/ })).toBeNull();
+  });
+
   it("keeps the project tree one width in every area, activates sessions only in a Sessions area, and never remounts the tree", async () => {
     localStorage.setItem("automatic.sessionColumns", JSON.stringify({ projects: 260, sessions: 300 }));
     await mountApp(true);

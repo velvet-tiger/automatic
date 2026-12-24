@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertCircle, Brain, X } from "lucide-react";
@@ -85,7 +86,7 @@ export function MemoryDialog({ text, target, onClose }: { text: string; target: 
       target.onSaved(k);
       onClose();
     } catch (e: unknown) {
-      setError(`Could not save the memory: ${checkErrorText(e)}`);
+      setError(uiText("Could not save the memory: {0}", checkErrorText(e)));
     } finally {
       setSaving(false);
     }
@@ -109,11 +110,11 @@ export function MemoryDialog({ text, target, onClose }: { text: string; target: 
       >
         <div className="flex items-center gap-2 px-5 py-3 border-b border-border-strong/40">
           <Brain size={14} className="text-text-muted" aria-hidden="true" />
-          <span id={titleId} className="text-[13px] font-medium text-text-base">Save as memory</span>
+          <span id={titleId} className="text-[13px] font-medium text-text-base">{uiText("Save as memory")}</span>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close"
+            aria-label={uiText("Close")}
             className="ml-auto flex items-center justify-center w-6 h-6 rounded-md text-text-muted hover:bg-surface-hover hover:text-text-base"
           >
             <X size={14} />
@@ -121,31 +122,30 @@ export function MemoryDialog({ text, target, onClose }: { text: string; target: 
         </div>
         <div className="px-5 py-4 space-y-3 text-[12px]">
           <label className="block space-y-1">
-            <span className="text-text-muted">Key</span>
+            <span className="text-text-muted">{uiText("Key")}</span>
             <input value={key} onChange={(e) => setKey(e.target.value)} spellCheck={false} className={`${fieldClass} font-mono`} />
           </label>
           <label className="block space-y-1">
-            <span className="text-text-muted">Memory</span>
+            <span className="text-text-muted">{uiText("Memory")}</span>
             <textarea value={value} onChange={(e) => setValue(e.target.value)} rows={5} className={`${fieldClass} resize-y`} />
           </label>
           {existing ? (
             <p role="alert" className="rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-[11px] text-warning break-words">
-              A memory with this key exists. Saving replaces it: {existing.value}
+              {uiText("A memory with this key exists. Saving replaces it:")} {existing.value}
             </p>
           ) : readError !== null ? (
             <p role="alert" className="flex items-start gap-2 rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-[11px] text-warning">
               <span className="flex-1 break-words">
-                Could not read the project's memories, so the key is not checked: {readError}. Saving replaces a memory with
-                the same key.
+                {uiText("Could not read the project's memories, so the key is not checked:")} {readError}{uiText(". Saving replaces a memory with the same key.")}
               </span>
               <button type="button" onClick={() => void target.reloadMemories()} className="shrink-0 underline hover:text-text-base">
-                Try again
+                {uiText("Try again")}
               </button>
             </p>
           ) : checking ? (
-            <p className="text-[11px] text-text-muted">Reading the project's memories, to check the key is free.</p>
+            <p className="text-[11px] text-text-muted">{uiText("Reading the project's memories, to check the key is free.")}</p>
           ) : (
-            <p className="text-[11px] text-text-muted">Agents read project memories through the Automatic MCP server.</p>
+            <p className="text-[11px] text-text-muted">{uiText("Agents read project memories through the Automatic MCP server.")}</p>
           )}
           {error && (
             <p className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-danger">
@@ -160,7 +160,7 @@ export function MemoryDialog({ text, target, onClose }: { text: string; target: 
             onClick={onClose}
             className="px-3 py-1.5 rounded-md border border-border-strong/40 text-[12px] text-text-base hover:bg-surface-hover"
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button
             type="button"
@@ -168,7 +168,7 @@ export function MemoryDialog({ text, target, onClose }: { text: string; target: 
             disabled={saving || checking || key.trim() === "" || value.trim() === ""}
             className="px-3 py-1.5 rounded-md bg-brand hover:bg-brand-hover text-[12px] text-white transition-colors disabled:opacity-40"
           >
-            {saving ? "Saving" : existing ? "Replace memory" : "Save memory"}
+            {saving ? uiText("Saving") : existing ? uiText("Replace memory") : uiText("Save memory")}
           </button>
         </div>
       </div>

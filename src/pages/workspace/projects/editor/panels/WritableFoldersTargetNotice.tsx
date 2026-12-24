@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { UserSettingsReason, WritableFoldersTargetNotice as TargetNotice } from "../../types";
@@ -53,7 +54,7 @@ export function WritableFoldersTargetNotice({
     try {
       await step();
     } catch (err) {
-      setError(`Could not ${what}: ${err}`);
+      setError(uiText("Could not {0}: {1}", what, err));
     } finally {
       setBusy(false);
     }
@@ -82,23 +83,20 @@ export function WritableFoldersTargetNotice({
       {error && <p className="px-6 py-1.5 text-[12px] text-danger">{error}</p>}
       <NoticeRow
         severity="warning"
-        title="Claude Code needs your OK to save this project's folders"
+        title={uiText("Claude Code needs your OK to save this project's folders")}
         actions={
           <>
             <button onClick={() => void save()} disabled={busy} className={NOTICE_PRIMARY_BUTTON}>
-              Save for all my sessions
+              {uiText("Save for all my sessions")}
             </button>
             <button onClick={() => void notNow()} disabled={busy} className={NOTICE_SECONDARY_BUTTON}>
-              Not now
+              {uiText("Not now")}
             </button>
           </>
         }
       >
-        This project&apos;s own Claude Code settings can&apos;t be used, {targetReasonText(notice.reason)}{" "}
-        Automatic can save {count === 1 ? "the folder" : `the ${count} folders`} for all your Claude Code
-        sessions instead. Every session on this computer could then edit {count === 1 ? "it" : "them"}. This
-        also lets Automatic do the same for any other project whose own settings can&apos;t be used, without asking
-        again. You can turn this off in Settings, under Sync.
+        {uiText("This project's own Claude Code settings can't be used,")} {targetReasonText(notice.reason)}{" "}
+        {uiText("Automatic can save")} {count === 1 ? uiText("the folder") : uiText("the {0} folders", count)} {uiText("for all your Claude Code sessions instead. Every session on this computer could then edit")} {count === 1 ? uiText("it") : uiText("them")}{uiText(". This also lets Automatic do the same for any other project whose own settings can't be used, without asking again. You can turn this off in Settings, under Sync.")}
       </NoticeRow>
     </div>
   );

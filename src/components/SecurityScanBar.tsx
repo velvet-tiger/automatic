@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { Loader2, RefreshCw, X } from "lucide-react";
 import {
@@ -51,7 +52,7 @@ export default function SecurityScanBar({
       className={`${paddingClass} py-2.5 border-b border-border-strong/40 flex items-center gap-2 shrink-0 bg-bg-input/20`}
     >
       <span className="text-[10px] font-semibold text-text-muted tracking-wider uppercase">
-        Current Security Scan
+        {uiText("Current Security Scan")}
       </span>
       <span className={`px-2 py-0.5 rounded-full border text-[11px] font-medium ${status.className}`}>
         {status.label}
@@ -66,14 +67,14 @@ export default function SecurityScanBar({
           className="flex items-center gap-1 px-2 py-1 rounded text-[11px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors disabled:opacity-50"
         >
           {rescanning ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-          Re-scan
+          {uiText("Re-scan")}
         </button>
         {scan && (
           <button
             onClick={() => setDialogOpen(true)}
             className="px-2 py-1 rounded text-[11px] text-brand hover:bg-bg-sidebar transition-colors"
           >
-            View checks
+            {uiText("View checks")}
           </button>
         )}
       </div>
@@ -114,7 +115,7 @@ function SecurityChecksDialog({
   useEffect(() => {
     listAssetSecurityChecks()
       .then(setChecks)
-      .catch((err: unknown) => setLoadError(`Could not load the check list: ${String(err)}`));
+      .catch((err: unknown) => setLoadError(uiText("Could not load the check list: {0}", String(err))));
   }, []);
 
   useEffect(() => {
@@ -132,16 +133,16 @@ function SecurityChecksDialog({
       <div className="absolute inset-0 bg-black/50" onClick={onClose} />
       <div
         role="dialog"
-        aria-label={`Security scan: ${assetName}`}
+        aria-label={uiText("Security scan: {0}", assetName)}
         className="relative bg-bg-input border border-border-strong rounded-xl shadow-2xl w-full max-w-lg mx-4 max-h-[90vh] flex flex-col"
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-border-strong/40 shrink-0">
           <h2 className="text-[15px] font-semibold text-text-base truncate">
-            Security scan: {assetName}
+            {uiText("Security scan:")} {assetName}
           </h2>
           <button
             onClick={onClose}
-            aria-label="Close"
+            aria-label={uiText("Close")}
             className="p-1 text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded transition-colors"
           >
             <X size={16} />
@@ -155,12 +156,12 @@ function SecurityChecksDialog({
                 {statusLabel}
               </span>
               <span>{new Date(scan.scanned_at).toLocaleString()}</span>
-              {checksRecorded && <span>· {scan.checks?.length} checks</span>}
+              {checksRecorded && <span>· {scan.checks?.length} {uiText("checks")}</span>}
             </div>
             {scopeNote && <p className="text-[12px] text-text-muted">{scopeNote}</p>}
             {!checksRecorded && (
               <p className="text-[12px] text-text-muted">
-                This scan did not record which checks it ran. Re-scan to see them.
+                {uiText("This scan did not record which checks it ran. Re-scan to see them.")}
               </p>
             )}
           </div>
@@ -168,7 +169,7 @@ function SecurityChecksDialog({
           {loadError && <p className="text-[12px] text-red-400">{loadError}</p>}
           {!checks && !loadError && (
             <div className="flex items-center gap-2 text-[12px] text-text-muted">
-              <Loader2 size={12} className="animate-spin" /> Loading checks
+              <Loader2 size={12} className="animate-spin" /> {uiText("Loading checks")}
             </div>
           )}
           {checks && <CheckGroups checks={checks} scan={scan} />}
@@ -179,7 +180,7 @@ function SecurityChecksDialog({
             onClick={onClose}
             className="px-4 py-2 text-[13px] font-medium text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded-lg transition-colors"
           >
-            Done
+            {uiText("Done")}
           </button>
         </div>
       </div>
@@ -203,12 +204,12 @@ function CheckGroups({ checks, scan }: { checks: AssetSecurityCheck[]; scan: Ass
 
   return (
     <>
-      <CheckGroup title="Checks that can block" rows={rows.filter((row) => row.check.can_block)} scan={scan} />
-      <CheckGroup title="Checks that only warn" rows={rows.filter((row) => !row.check.can_block)} scan={scan} />
+      <CheckGroup title={uiText("Checks that can block")} rows={rows.filter((row) => row.check.can_block)} scan={scan} />
+      <CheckGroup title={uiText("Checks that only warn")} rows={rows.filter((row) => !row.check.can_block)} scan={scan} />
       {otherFindings.length > 0 && (
         <section>
           <h3 className="text-[10px] font-semibold text-text-muted tracking-wider uppercase mb-1.5">
-            Other findings
+            {uiText("Other findings")}
           </h3>
           <ul className="space-y-1 text-[12px] text-text-base">
             {otherFindings.map((finding, index) => (
@@ -256,10 +257,10 @@ function CheckGroup({ title, rows, scan }: { title: string; rows: CheckRowData[]
 }
 
 const OUTCOME_STYLE: Record<AssetSecurityCheckOutcome, { label: string; className: string }> = {
-  passed: { label: "Passed", className: "bg-emerald-100 border-emerald-300/70 text-emerald-900" },
-  warning: { label: "Warning", className: "bg-amber-100 border-amber-400/70 text-amber-950" },
-  blocked: { label: "Blocked", className: "bg-red-100 border-red-300/70 text-red-900" },
-  not_run: { label: "Not run", className: "bg-bg-sidebar border-border-strong/40 text-text-muted" },
+  passed: { get label() { return uiText("Passed"); }, className: "bg-emerald-100 border-emerald-300/70 text-emerald-900" },
+  warning: { get label() { return uiText("Warning"); }, className: "bg-amber-100 border-amber-400/70 text-amber-950" },
+  blocked: { get label() { return uiText("Blocked"); }, className: "bg-red-100 border-red-300/70 text-red-900" },
+  not_run: { get label() { return uiText("Not run"); }, className: "bg-bg-sidebar border-border-strong/40 text-text-muted" },
 };
 
 function OutcomePill({ outcome }: { outcome: AssetSecurityCheckOutcome }) {

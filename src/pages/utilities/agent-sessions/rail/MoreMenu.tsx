@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { ChevronRight } from "lucide-react";
 import { RAIL_CHIPS, railChipLabel, type RailChipId } from "../../../../lib/contextRail";
 import { ChipContent } from "./chips";
@@ -35,22 +36,22 @@ export function MoreMenu({
   return (
     <div
       role="dialog"
-      aria-label="Rail chips"
+      aria-label={uiText("Rail chips")}
       style={{ left }}
       className="absolute top-full mt-0.5 z-40 w-[300px] max-h-[420px] overflow-y-auto custom-scrollbar rounded-[10px] bg-bg-sidebar border border-border-strong/40 shadow-lg text-[12px]"
     >
-      <div className="px-3 pt-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">Rail chips</div>
+      <div className="px-3 pt-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">{uiText("Rail chips")}</div>
       <div className="px-1.5 pb-1.5">
         {overflowed.length > 0 && (
           <>
-            <Sub>Hidden for space</Sub>
-            <ul aria-label="Hidden for space">
+            <Sub>{uiText("Hidden for space")}</Sub>
+            <ul aria-label={uiText("Hidden for space")}>
               {overflowed.map((id) => (
                 <li key={id}>
                   <button
                     type="button"
                     onClick={() => onOpen(id)}
-                    aria-label={`Open ${railChipLabel(id)}`}
+                    aria-label={uiText("Open {0}", railChipLabel(id))}
                     className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-text-base hover:bg-bg-input"
                   >
                     <span className="flex-1 min-w-0 flex items-center gap-1.5 truncate">
@@ -61,10 +62,10 @@ export function MoreMenu({
                 </li>
               ))}
             </ul>
-            <Sub>Show in the rail</Sub>
+            <Sub>{uiText("Show in the rail")}</Sub>
           </>
         )}
-        <ul aria-label="Show in the rail">
+        <ul aria-label={uiText("Show in the rail")}>
           {RAIL_CHIPS.map(({ id, label }) => (
             <li key={id}>
               <label className="flex items-center gap-2 px-2 py-1.5 rounded-md cursor-pointer hover:bg-bg-input text-text-base">
@@ -76,7 +77,7 @@ export function MoreMenu({
                   className="accent-brand"
                 />
                 {label}
-                {id === "sync" && <span className="ml-auto text-[11px] text-text-muted">Shows only on problems</span>}
+                {id === "sync" && <span className="ml-auto text-[11px] text-text-muted">{uiText("Shows only on problems")}</span>}
               </label>
             </li>
           ))}
@@ -89,11 +90,11 @@ export function MoreMenu({
               onChange={(e) => onToggleLabels(e.target.checked)}
               className="accent-brand"
             />
-            Show labels
+            {uiText("Show labels")}
           </label>
         </div>
       </div>
-      <p className="px-3.5 py-2 border-t border-border-strong/40 text-[11px] text-text-muted">Saved for every session</p>
+      <p className="px-3.5 py-2 border-t border-border-strong/40 text-[11px] text-text-muted">{uiText("Saved for every session")}</p>
     </div>
   );
 }

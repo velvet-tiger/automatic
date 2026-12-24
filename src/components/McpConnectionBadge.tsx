@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 /** Connection and sign-in status of one MCP server, as the Rust side
  *  `McpConnectionState` serialises it. */
 export type McpConnectionState =
@@ -60,15 +61,15 @@ export const MCP_CONNECTION_STATUS_DONE_EVENT = "mcp-connection-status-done";
 type Tone = "good" | "neutral" | "warning" | "danger";
 
 const STATE_DISPLAY: Record<McpConnectionState, { label: string; tone: Tone }> = {
-  signed_in: { label: "Signed in", tone: "good" },
-  sign_in_needed: { label: "Sign-in needed", tone: "warning" },
-  api_key: { label: "API key", tone: "neutral" },
-  open: { label: "Open", tone: "neutral" },
-  token_expired: { label: "Token expired", tone: "warning" },
-  token_rejected: { label: "Token rejected", tone: "danger" },
-  command_missing: { label: "Command not found", tone: "danger" },
-  unreachable: { label: "Unreachable", tone: "danger" },
-  check_failed: { label: "Check failed", tone: "warning" },
+  signed_in: { get label() { return uiText("Signed in"); }, tone: "good" },
+  sign_in_needed: { get label() { return uiText("Sign-in needed"); }, tone: "warning" },
+  api_key: { get label() { return uiText("API key"); }, tone: "neutral" },
+  open: { get label() { return uiText("Open"); }, tone: "neutral" },
+  token_expired: { get label() { return uiText("Token expired"); }, tone: "warning" },
+  token_rejected: { get label() { return uiText("Token rejected"); }, tone: "danger" },
+  command_missing: { get label() { return uiText("Command not found"); }, tone: "danger" },
+  unreachable: { get label() { return uiText("Unreachable"); }, tone: "danger" },
+  check_failed: { get label() { return uiText("Check failed"); }, tone: "warning" },
 };
 
 const DOT_CLASS: Record<Tone, string> = {
@@ -103,10 +104,10 @@ export function McpConnectionBadge({
     return (
       <span
         className="shrink-0 inline-flex items-center gap-1.5 text-[10px] font-medium text-text-muted leading-none"
-        title="Checking the connection…"
+        title={uiText("Checking the connection…")}
       >
         <span className="h-1.5 w-1.5 rounded-full bg-text-muted animate-pulse" />
-        Checking…
+        {uiText("Checking…")}
       </span>
     );
   }

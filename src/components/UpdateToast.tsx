@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 /**
  * UpdateToast — slim banner shown when a background update is ready to apply.
  *
@@ -18,14 +19,14 @@ export default function UpdateToast() {
       <RefreshCw size={13} className="text-brand flex-shrink-0" />
       <span className="text-text-base flex-1">
         {updateInfo
-          ? `Automatic ${updateInfo.version} is ready to install.`
-          : "An update is ready to install."}
+          ? uiText("Automatic {0} is ready to install.", updateInfo.version)
+          : uiText("An update is ready to install.")}
       </span>
       <button
         onClick={restartApp}
         className="flex-shrink-0 px-3 py-1 rounded text-[12px] font-medium bg-brand text-white hover:bg-brand-hover transition-colors"
       >
-        Restart Now
+        {uiText("Restart Now")}
       </button>
     </div>
   );

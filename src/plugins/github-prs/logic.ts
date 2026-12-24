@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 /**
  * Pure helpers for the Pull Requests page: the list filter, display
  * labels, the merge confirmation text, the agent review and fix prompts and diff
@@ -9,10 +10,10 @@ import type { InboxReason, MergeMethod, ProjectTag, PullDetail, PullPurpose, Pul
 
 /** Reason chips, in display order. */
 export const REASONS: { value: InboxReason; label: string }[] = [
-  { value: "reviewRequested", label: "Review requested" },
-  { value: "authored", label: "Mine" },
-  { value: "assigned", label: "Assigned" },
-  { value: "mentioned", label: "Mentioned" },
+  { value: "reviewRequested", get label() { return uiText("Review requested"); } },
+  { value: "authored", get label() { return uiText("Mine"); } },
+  { value: "assigned", get label() { return uiText("Assigned"); } },
+  { value: "mentioned", get label() { return uiText("Mentioned"); } },
 ];
 
 /** Chips that are on when the page opens: the pull requests that wait on the user, and their own. */

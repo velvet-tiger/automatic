@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 /**
  * The Changes view's data: the files a session changed and each file's
  * diff, as `agent_session_changes` and `agent_session_file_diff` report
@@ -220,9 +221,9 @@ export function groupFiles(changes: SessionChanges): FileGroup[] {
   const pending = changes.files.filter((f) => !f.committed);
   const groups: FileGroup[] = [];
   if (committed.length > 0) {
-    groups.push({ heading: changes.head ? `Committed · ${changes.head}` : "Committed", files: committed });
+    groups.push({ heading: changes.head ? uiText("Committed · {0}", changes.head) : uiText("Committed"), files: committed });
   }
-  if (pending.length > 0) groups.push({ heading: "Not committed", files: pending });
+  if (pending.length > 0) groups.push({ heading: uiText("Not committed"), files: pending });
   return groups;
 }
 

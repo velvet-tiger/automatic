@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertCircle, ArrowUpRight, ChevronDown, ExternalLink, Loader2, Play, Server as ServerIcon, Square, X } from "lucide-react";
@@ -136,10 +137,10 @@ export default function DevServersOverview({ onNavigateToProject }: DevServersOv
             <ServerIcon size={20} className="text-brand" />
           </div>
           <div className="flex-1 min-w-0">
-            <h1 className="text-2xl font-semibold text-text-base mb-2">Servers</h1>
+            <h1 className="text-2xl font-semibold text-text-base mb-2">{uiText("Servers")}</h1>
             <p className="text-text-muted text-[13px] leading-relaxed max-w-2xl">
-              Every dev server configured across your projects, with its current status.
-              {runningCount > 0 && ` ${runningCount} currently running.`}
+              {uiText("Every dev server configured across your projects, with its current status.")}
+              {runningCount > 0 && uiText(" {0} currently running.", runningCount)}
             </p>
           </div>
           <div className="relative shrink-0">
@@ -147,7 +148,7 @@ export default function DevServersOverview({ onNavigateToProject }: DevServersOv
               value={sortOrder}
               onChange={(e) => selectSortOrder(parseServerSortOrder(e.target.value))}
               className="h-7 min-w-[120px] appearance-none rounded-md border border-border-strong/50 bg-bg-input px-2.5 pr-7 text-[12px] text-text-base shadow-none focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60"
-              aria-label="Sort servers"
+              aria-label={uiText("Sort servers")}
             >
               {SERVER_SORT_ORDERS.map((option) => (
                 <option key={option.value} value={option.value}>
@@ -177,14 +178,14 @@ export default function DevServersOverview({ onNavigateToProject }: DevServersOv
         {loading ? (
           <div className="flex items-center justify-center py-16 text-text-muted text-[12px]">
             <Loader2 size={16} className="animate-spin mr-2" />
-            Loading servers…
+            {uiText("Loading servers…")}
           </div>
         ) : groups.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-center border border-dashed border-border-strong/40 rounded-xl">
             <ServerIcon size={24} className="text-text-muted mb-3" />
-            <p className="text-[13px] text-text-base font-medium mb-1">No servers configured yet</p>
+            <p className="text-[13px] text-text-base font-medium mb-1">{uiText("No servers configured yet")}</p>
             <p className="text-[12px] text-text-muted max-w-sm">
-              Open a project's Servers tab to add one.
+              {uiText("Open a project's Servers tab to add one.")}
             </p>
           </div>
         ) : (
@@ -237,7 +238,7 @@ export default function DevServersOverview({ onNavigateToProject }: DevServersOv
                           isCrashed(status) ? "text-warning" : status.running ? "text-success" : "text-text-muted"
                         }`}
                       >
-                        {isCrashed(status) ? "Crashed" : status.running ? "Running" : "Stopped"}
+                        {isCrashed(status) ? uiText("Crashed") : status.running ? uiText("Running") : uiText("Stopped")}
                       </span>
                       {status.running && !isCrashed(status) && status.urls && status.urls.length > 0 ? (
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -246,7 +247,7 @@ export default function DevServersOverview({ onNavigateToProject }: DevServersOv
                               key={url}
                               onClick={() => void openExternalUrl(url)}
                               className="flex items-center gap-1 text-[11px] text-brand hover:underline"
-                              title={`Open ${url}`}
+                              title={uiText("Open {0}", url)}
                             >
                               <ExternalLink size={11} />
                               {formatServerUrlLabel(url)}
@@ -275,8 +276,8 @@ export default function DevServersOverview({ onNavigateToProject }: DevServersOv
                         <button
                           onClick={() => handleStop(status)}
                           className="w-[26px] h-[26px] flex items-center justify-center rounded-md text-text-muted hover:bg-red-500/10 hover:text-red-400 transition-colors shrink-0"
-                          title="Stop"
-                          aria-label="Stop server"
+                          title={uiText("Stop")}
+                          aria-label={uiText("Stop server")}
                         >
                           <Square size={13} />
                         </button>
@@ -284,8 +285,8 @@ export default function DevServersOverview({ onNavigateToProject }: DevServersOv
                         <button
                           onClick={() => handleStart(status)}
                           className="w-[26px] h-[26px] flex items-center justify-center rounded-md text-text-muted hover:bg-green-500/10 hover:text-green-400 transition-colors shrink-0"
-                          title="Start"
-                          aria-label="Start server"
+                          title={uiText("Start")}
+                          aria-label={uiText("Start server")}
                         >
                           <Play size={13} />
                         </button>

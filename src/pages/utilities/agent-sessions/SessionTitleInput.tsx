@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useRef } from "react";
 import { SESSION_TITLE_MAX } from "../../../lib/agentSessions";
 
@@ -35,7 +36,7 @@ export default function SessionTitleInput({ title, className = "", onSave, onDon
   return (
     <input
       ref={input}
-      aria-label="Session name"
+      aria-label={uiText("Session name")}
       defaultValue={title ?? ""}
       maxLength={SESSION_TITLE_MAX}
       autoFocus

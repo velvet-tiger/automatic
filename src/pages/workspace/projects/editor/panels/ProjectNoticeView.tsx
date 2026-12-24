@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 import type { ReactNode } from "react";
 import { Copy, ExternalLink, Link as LinkIcon, Trash2 } from "lucide-react";
 import { handleExternalLinkClick } from "../../../../../lib/externalLinks";
@@ -89,22 +90,22 @@ export function ProjectNoticeView({ notice, ...actions }: ProjectNoticeViewProps
       return (
         <NoticeRow
           severity="problem"
-          title="Project folder not found"
+          title={uiText("Project folder not found")}
           actions={
             <>
               <button onClick={actions.onRelinkFolder} className={NOTICE_PRIMARY_BUTTON}>
                 <LinkIcon size={12} />
-                Relink folder
+                {uiText("Relink folder")}
               </button>
               <button onClick={() => void actions.onRemoveProject()} className={NOTICE_DANGER_BUTTON}>
                 <Trash2 size={12} />
-                Delete project
+                {uiText("Delete project")}
               </button>
             </>
           }
         >
           <div className="font-mono truncate">{source.directory}</div>
-          <div className="mt-0.5">This folder has been moved or deleted. Relink it to continue syncing.</div>
+          <div className="mt-0.5">{uiText("This folder has been moved or deleted. Relink it to continue syncing.")}</div>
         </NoticeRow>
       );
     case "check_failure":
@@ -145,10 +146,10 @@ export function ProjectNoticeView({ notice, ...actions }: ProjectNoticeViewProps
       return (
         <NoticeRow
           severity="notice"
-          title="Silent mode is on"
+          title={uiText("Silent mode is on")}
           actions={
             <button
-              title="Copy a prompt that tells agents where to find the config"
+              title={uiText("Copy a prompt that tells agents where to find the config")}
               onClick={() => {
                 navigator.clipboard.writeText(silentModePrompt(source.directory)).catch((err: unknown) => {
                   console.warn("Could not copy the Silent mode prompt:", err);
@@ -157,13 +158,13 @@ export function ProjectNoticeView({ notice, ...actions }: ProjectNoticeViewProps
               className={NOTICE_SECONDARY_BUTTON}
             >
               <Copy size={11} />
-              Copy prompt
+              {uiText("Copy prompt")}
             </button>
           }
         >
-          Automatic writes all files to{" "}
+          {uiText("Automatic writes all files to")}{" "}
           <code className="font-mono text-[10px] bg-bg-sidebar border border-border-strong/50 rounded px-1">.automatic/silent/</code>{" "}
-          instead of the project root, leaving existing files untouched.
+          {uiText("instead of the project root, leaving existing files untouched.")}
         </NoticeRow>
       );
     case "writable_folders_target":
@@ -177,7 +178,7 @@ export function ProjectNoticeView({ notice, ...actions }: ProjectNoticeViewProps
       );
     case "sync_notes":
       return (
-        <NoticeRow severity="notice" title="Sync notes">
+        <NoticeRow severity="notice" title={uiText("Sync notes")}>
           <ul className="mt-0.5 space-y-0.5 list-disc pl-4">
             {source.notes.map((note, j) => (
               <li key={`${j}-${note}`}>{renderInlineCode(note)}</li>
@@ -201,7 +202,7 @@ function ProblemRow({ problem }: { problem: ProjectProblem }) {
             className="flex items-center gap-1 text-[11px] text-text-muted hover:text-text-base underline decoration-border-strong transition-colors"
           >
             <ExternalLink size={10} />
-            Docs
+            {uiText("Docs")}
           </a>
         )
       }
@@ -209,7 +210,7 @@ function ProblemRow({ problem }: { problem: ProjectProblem }) {
       <div>{renderInlineCode(problem.description)}</div>
       {problem.solution && problem.solution.length > 0 && (
         <div className="mt-1.5">
-          <div className="font-semibold text-text-base">How to fix</div>
+          <div className="font-semibold text-text-base">{uiText("How to fix")}</div>
           <ul className="mt-0.5 space-y-0.5 list-disc pl-4">
             {problem.solution.map((step, j) => (
               <li key={`${j}-${step}`}>{renderInlineCode(step)}</li>
@@ -249,24 +250,24 @@ function DriftRow({ report, actions }: { report: DriftReport; actions: ProjectNo
   return (
     <NoticeRow
       severity="warning"
-      title={actions.readOnly ? "Files differ from the Automatic settings" : "Configuration has drifted"}
+      title={actions.readOnly ? uiText("Files differ from the Automatic settings") : uiText("Configuration has drifted")}
       actions={
         !actions.readOnly && (
           <button onClick={actions.onSync} disabled={actions.syncing} className={NOTICE_PRIMARY_BUTTON}>
-            {actions.syncing ? "Syncing…" : "Sync now"}
+            {actions.syncing ? uiText("Syncing…") : uiText("Sync now")}
           </button>
         )
       }
     >
       <div>
         {actions.readOnly
-          ? "Files Automatic manages in this folder differ from its settings. Read-only mode leaves them as they are."
-          : "Files Automatic manages no longer match its settings. Click a file to see the change."}
+          ? uiText("Files Automatic manages in this folder differ from its settings. Read-only mode leaves them as they are.")
+          : uiText("Files Automatic manages no longer match its settings. Click a file to see the change.")}
       </div>
       {report.agents.map((agentDrift) => (
         <DriftGroup key={agentDrift.agent_id} label={agentDrift.agent_label}>
           {agentDrift.files.map((f, i) => (
-            <NoticeChip key={i} title="View diff" onClick={() => actions.onOpenDriftFile(f, agentDrift.agent_label)}>
+            <NoticeChip key={i} title={uiText("View diff")} onClick={() => actions.onOpenDriftFile(f, agentDrift.agent_label)}>
               {f.path}
               <span className="font-sans ml-0.5 opacity-70">({f.reason})</span>
             </NoticeChip>
@@ -276,27 +277,27 @@ function DriftRow({ report, actions }: { report: DriftReport; actions: ProjectNo
       {/* It belongs to the project, not to one agent, and only the block is
           compared, never the whole file. */}
       {gitignore && (
-        <DriftGroup label="Managed .gitignore block">
-          <NoticeChip title="View diff" onClick={() => actions.onOpenDriftFile(gitignore, "Managed block")}>
+        <DriftGroup label={uiText("Managed .gitignore block")}>
+          <NoticeChip title={uiText("View diff")} onClick={() => actions.onOpenDriftFile(gitignore, "Managed block")}>
             {gitignore.path}
             <span className="font-sans ml-0.5 opacity-70">({gitignore.reason})</span>
           </NoticeChip>
         </DriftGroup>
       )}
       {instructionConflicts.length > 0 && (
-        <DriftGroup label="Instruction files">
+        <DriftGroup label={uiText("Instruction files")}>
           {instructionConflicts.map((c) => (
-            <NoticeChip key={c.filename} title="Resolve conflict" onClick={() => actions.onOpenInstructionConflict(c)}>
+            <NoticeChip key={c.filename} title={uiText("Resolve conflict")} onClick={() => actions.onOpenInstructionConflict(c)}>
               {c.filename}
-              <span className="font-sans ml-0.5 opacity-70">(conflict)</span>
+              <span className="font-sans ml-0.5 opacity-70">{uiText("(conflict)")}</span>
             </NoticeChip>
           ))}
         </DriftGroup>
       )}
       {customConflicts.length > 0 && (
-        <DriftGroup label="Project custom assets">
+        <DriftGroup label={uiText("Project custom assets")}>
           {customConflicts.map((c) => (
-            <NoticeChip key={`${c.kind}:${c.name}`} title="Resolve conflict" onClick={() => actions.onOpenCustomConflict(c)}>
+            <NoticeChip key={`${c.kind}:${c.name}`} title={uiText("Resolve conflict")} onClick={() => actions.onOpenCustomConflict(c)}>
               {c.name}
               <span className="font-sans ml-0.5 opacity-70">({c.kind})</span>
             </NoticeChip>

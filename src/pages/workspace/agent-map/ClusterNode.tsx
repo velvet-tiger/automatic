@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { arc, CLUSTER_R, clusterBuckets, type MapSession, type NodeSlot } from "../../../lib/agentMap";
 import { activateOnKey, LABEL_HALO } from "./SessionNode";
 
@@ -24,7 +25,7 @@ export default function ClusterNode({ projectKey, projectName, members, slot, ho
     <g
       role="button"
       tabIndex={0}
-      aria-label={`${members.length} sessions in ${projectName}: ${summary}. Show them all`}
+      aria-label={uiText("{0} sessions in {1}: {2}. Show them all", members.length, projectName, summary)}
       data-node-id={`cluster:${projectKey}`}
       transform={`translate(${slot.x} ${slot.y})`}
       className="cursor-pointer outline-none transition-opacity duration-200 motion-reduce:transition-none"
@@ -52,13 +53,13 @@ export default function ClusterNode({ projectKey, projectName, members, slot, ho
           {members.length}
         </text>
         <text y={13} textAnchor="middle" fontSize={10} fill="var(--text-muted)">
-          sessions
+          {uiText("sessions")}
         </text>
         <text y={56} textAnchor="middle" fontSize={10} fill="var(--text-muted)" style={LABEL_HALO}>
           {summary}
         </text>
         <text y={69} textAnchor="middle" fontSize={10} fill="var(--text-muted)" style={LABEL_HALO}>
-          {`${subagents} subagent${subagents === 1 ? "" : "s"} running · click to expand`}
+          {uiText("{0} subagent{1} running · click to expand", subagents, subagents === 1 ? "" : uiText("s"))}
         </text>
       </g>
     </g>

@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -164,22 +165,19 @@ export default function CloudSync() {
         <div className="p-8 max-w-3xl">
           <div className="flex items-center gap-2 mb-1">
             <Cloud size={18} className="text-text-base" />
-            <h1 className="text-lg font-medium text-text-base">Cloud Sync</h1>
+            <h1 className="text-lg font-medium text-text-base">{uiText("Cloud Sync")}</h1>
           </div>
           <p className="text-[13px] text-text-muted mb-6 leading-relaxed">
-            Sync your skills, rules, templates, sub-agents, commands, MCP
-            configs and collections across devices via your Automatic account
-            on{" "}
+            {uiText("Sync your skills, rules, templates, sub-agents, commands, MCP configs and collections across devices via your Automatic account on")}{" "}
             <span className="font-mono text-[12px] text-text-base">
               {accountStatus?.webapp_url || "tryautomatic.app"}
             </span>
-            . Secrets in MCP server configs stay on your machine — only the
-            key names are uploaded.
+            {uiText(". Secrets in MCP server configs stay on your machine — only the key names are uploaded.")}
           </p>
 
           {statusError && (
             <div className="p-4 rounded-lg border border-danger bg-danger/10 text-[12px] text-danger mb-6">
-              Could not check whether you are signed in. {statusError}
+              {uiText("Could not check whether you are signed in.")} {statusError}
             </div>
           )}
 
@@ -190,18 +188,17 @@ export default function CloudSync() {
                 <LogIn size={16} className="text-text-muted mt-0.5" />
                 <div className="flex-1">
                   <div className="text-[13px] font-medium text-text-base mb-1">
-                    Sign in to enable cloud sync
+                    {uiText("Sign in to enable cloud sync")}
                   </div>
                   <p className="text-[12px] text-text-muted mb-3 leading-relaxed">
-                    Cloud sync requires a signed-in Automatic account. Signing
-                    in opens your browser to authorise this device.
+                    {uiText("Cloud sync requires a signed-in Automatic account. Signing in opens your browser to authorise this device.")}
                   </p>
                   <button
                     onClick={handleSignIn}
                     disabled={signingIn}
                     className="px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {signingIn ? "Waiting for browser…" : "Sign in"}
+                    {signingIn ? uiText("Waiting for browser…") : uiText("Sign in")}
                   </button>
                   {signInError && (
                     <div className="mt-3 text-[12px] text-danger">{signInError}</div>
@@ -216,23 +213,23 @@ export default function CloudSync() {
             <div className="flex items-center justify-between mb-3">
               <div>
                 <div className="text-[13px] font-medium text-text-base">
-                  Pending changes
+                  {uiText("Pending changes")}
                 </div>
                 <div className="text-[11px] text-text-muted">
                   {preview
                     ? hasDelta
-                      ? `${preview.total_upserts} upload${preview.total_upserts === 1 ? "" : "s"}, ${preview.total_tombstones} deletion${preview.total_tombstones === 1 ? "" : "s"}`
-                      : "Up to date — no local changes since the last sync"
-                    : "Calculating…"}
+                      ? uiText("{0} upload{1}, {2} deletion{3}", preview.total_upserts, preview.total_upserts === 1 ? "" : uiText("s"), preview.total_tombstones, preview.total_tombstones === 1 ? "" : uiText("s"))
+                      : uiText("Up to date — no local changes since the last sync")
+                    : uiText("Calculating…")}
                 </div>
               </div>
               <button
                 onClick={refreshPreview}
                 className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border-strong/40 bg-bg-input-dark text-[11px] text-text-muted hover:text-text-base hover:border-border-strong transition-all"
-                title="Recalculate delta"
+                title={uiText("Recalculate delta")}
               >
                 <RefreshCw size={12} />
-                Refresh
+                {uiText("Refresh")}
               </button>
             </div>
 
@@ -259,7 +256,7 @@ export default function CloudSync() {
                         {upserts > 0 && (
                           <span
                             className="flex items-center gap-1"
-                            title={`${upserts} new or edited`}
+                            title={uiText("{0} new or edited", upserts)}
                           >
                             <ArrowUp size={11} className="text-success" />
                             {upserts}
@@ -268,7 +265,7 @@ export default function CloudSync() {
                         {tombstones > 0 && (
                           <span
                             className="flex items-center gap-1"
-                            title={`${tombstones} deleted locally`}
+                            title={uiText("{0} deleted locally", tombstones)}
                           >
                             <Trash2 size={11} className="text-danger" />
                             {tombstones}
@@ -280,12 +277,12 @@ export default function CloudSync() {
                 })}
                 {!hasDelta && (
                   <li className="text-[12px] text-text-muted">
-                    Your library matches what the server last saw.
+                    {uiText("Your library matches what the server last saw.")}
                   </li>
                 )}
               </ul>
             ) : (
-              <div className="text-[12px] text-text-muted">Calculating…</div>
+              <div className="text-[12px] text-text-muted">{uiText("Calculating…")}</div>
             )}
           </div>
 
@@ -294,11 +291,10 @@ export default function CloudSync() {
             <div className="flex items-center justify-between gap-4">
               <div className="min-w-0">
                 <div className="text-[13px] font-medium text-text-base mb-1">
-                  Sync with cloud
+                  {uiText("Sync with cloud")}
                 </div>
                 <p className="text-[12px] text-text-muted leading-relaxed">
-                  Uploads your local changes and pulls anything new from other
-                  devices. Last-writer-wins resolves any conflicts by timestamp.
+                  {uiText("Uploads your local changes and pulls anything new from other devices. Last-writer-wins resolves any conflicts by timestamp.")}
                 </p>
               </div>
               <button
@@ -307,7 +303,7 @@ export default function CloudSync() {
                 className="shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-white text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <RefreshCw size={14} className={syncing ? "animate-spin" : ""} />
-                {syncing ? "Syncing…" : "Sync now"}
+                {syncing ? uiText("Syncing…") : uiText("Sync now")}
               </button>
             </div>
             {syncError && (
@@ -324,7 +320,7 @@ export default function CloudSync() {
               <div className="flex items-center gap-2 mb-3">
                 <CheckCircle2 size={14} className="text-success" />
                 <div className="text-[13px] font-medium text-text-base">
-                  Last sync succeeded
+                  {uiText("Last sync succeeded")}
                 </div>
                 <span className="ml-auto text-[11px] text-text-muted font-mono">
                   {lastSummary.server_time}
@@ -333,32 +329,32 @@ export default function CloudSync() {
               <ul className="space-y-1 text-[12px]">
                 <SummaryRow
                   icon={<ArrowUp size={12} className="text-success" />}
-                  label="Uploaded and accepted"
+                  label={uiText("Uploaded and accepted")}
                   count={countRecords(lastSummary.accepted_upserts)}
                 />
                 <SummaryRow
                   icon={<ArrowUp size={12} className="text-text-muted" />}
-                  label="Uploaded but overwritten (server had newer)"
+                  label={uiText("Uploaded but overwritten (server had newer)")}
                   count={countRecords(lastSummary.rejected_upserts)}
                 />
                 <SummaryRow
                   icon={<Trash2 size={12} className="text-danger" />}
-                  label="Deletions applied on server"
+                  label={uiText("Deletions applied on server")}
                   count={countRecords(lastSummary.applied_tombstones)}
                 />
                 <SummaryRow
                   icon={<Trash2 size={12} className="text-text-muted" />}
-                  label="Deletions rejected (resurrected elsewhere)"
+                  label={uiText("Deletions rejected (resurrected elsewhere)")}
                   count={countRecords(lastSummary.rejected_tombstones)}
                 />
                 <SummaryRow
                   icon={<ArrowDown size={12} className="text-success" />}
-                  label="Received from other devices"
+                  label={uiText("Received from other devices")}
                   count={lastSummary.remote_upsert_count}
                 />
                 <SummaryRow
                   icon={<ArrowDown size={12} className="text-danger" />}
-                  label="Deleted by other devices"
+                  label={uiText("Deleted by other devices")}
                   count={lastSummary.remote_tombstone_count}
                 />
               </ul>

@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -53,8 +54,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "discover-collections",
     title: "Collections",
-    description:
-      "Curated bundles of skills, MCP servers, and templates grouped around a workflow or stack. Install everything in one click.",
+    description: "Curated bundles of skills, MCP servers, and templates grouped around a workflow or stack. Install everything in one click.",
     icon: PackageOpen,
     classes: {
       cardHover: "hover:border-icon-agent/50",
@@ -72,8 +72,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "discover-templates",
     title: "Project Templates",
-    description:
-      "Pre-built project configurations for common stacks. Import a template to scaffold a new project with the right tools already wired up.",
+    description: "Pre-built project configurations for common stacks. Import a template to scaffold a new project with the right tools already wired up.",
     icon: Layers,
     classes: {
       cardHover: "hover:border-icon-file-template/50",
@@ -91,8 +90,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "skill-store",
     title: "Skills",
-    description:
-      "Reusable instructions, prompts, and workflows that load directly into agent context. Searched live from the skills.sh community registry.",
+    description: "Reusable instructions, prompts, and workflows that load directly into agent context. Searched live from the skills.sh community registry.",
     icon: Puzzle,
     classes: {
       cardHover: "hover:border-icon-skill/50",
@@ -110,8 +108,7 @@ const ASSET_CARDS: AssetCard[] = [
   {
     tab: "discover-mcp",
     title: "MCP Servers",
-    description:
-      "Model Context Protocol servers that give your agents new capabilities — databases, APIs, search, and more. Add to a project in one click.",
+    description: "Model Context Protocol servers that give your agents new capabilities — databases, APIs, search, and more. Add to a project in one click.",
     icon: Server,
     classes: {
       cardHover: "hover:border-icon-mcp/50",
@@ -172,11 +169,9 @@ export default function Discover({ onNavigate }: DiscoverProps) {
             <Sparkles size={20} className="text-brand" />
           </div>
           <div>
-            <h1 className="text-2xl font-semibold text-text-base mb-2">Discover</h1>
+            <h1 className="text-2xl font-semibold text-text-base mb-2">{uiText("Discover")}</h1>
             <p className="text-text-muted text-[13px] leading-relaxed max-w-2xl">
-              Browse community-curated catalogues of skills, project templates, MCP servers,
-              and ready-made collections. Anything you install from Discover lands in your
-              local Library, where you can edit, sync to projects, or remove it at any time.
+              {uiText("Browse community-curated catalogues of skills, project templates, MCP servers, and ready-made collections. Anything you install from Discover lands in your local Library, where you can edit, sync to projects, or remove it at any time.")}
             </p>
           </div>
         </div>
@@ -201,23 +196,23 @@ export default function Discover({ onNavigate }: DiscoverProps) {
                   </div>
                   <div className="flex-1 min-w-0">
                     <h3 className="text-[15px] font-semibold text-text-base leading-snug pt-0.5">
-                      {card.title}
+                      {uiText(card.title)}
                     </h3>
                     {count !== null && (
                       <p className="text-[11px] text-text-muted mt-0.5">
                         <span className={`font-semibold ${c.countText}`}>{count}</span>{" "}
-                        {card.countLabel}
+                        {uiText(card.countLabel)}
                       </p>
                     )}
                   </div>
                 </div>
                 <p className="text-[12px] text-text-muted leading-relaxed flex-1 mb-4">
-                  {card.description}
+                  {uiText(card.description)}
                 </p>
                 <div
                   className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[12px] font-medium transition-all group/btn bg-bg-sidebar border border-transparent hover:border-border-strong/60 hover:bg-surface-hover ${c.ctaText}`}
                 >
-                  <span className="text-text-base">{card.ctaLabel}</span>
+                  <span className="text-text-base">{uiText(card.ctaLabel)}</span>
                   <ArrowRight
                     size={11}
                     className={`flex-shrink-0 opacity-40 group-hover/btn:opacity-100 group-hover/btn:translate-x-0.5 transition-all ${c.ctaText}`}
@@ -231,11 +226,7 @@ export default function Discover({ onNavigate }: DiscoverProps) {
         {/* Footer note */}
         <div className="bg-bg-input border border-border-strong/40 rounded-xl p-5">
           <p className="text-[12px] text-text-muted leading-relaxed">
-            The Collections, Templates, and MCP Servers catalogues ship with each
-            Automatic release and refresh on upgrade. Skills are searched live against
-            the <span className="text-text-base">skills.sh</span> community registry.
-            Anything you install lands in your local Library, where you can edit it,
-            sync it to projects, or remove it at any time.
+            {uiText("The Collections, Templates, and MCP Servers catalogues ship with each Automatic release and refresh on upgrade. Skills are searched live against the")} <span className="text-text-base">skills.sh</span> {uiText("community registry. Anything you install lands in your local Library, where you can edit it, sync it to projects, or remove it at any time.")}
           </p>
         </div>
       </div>

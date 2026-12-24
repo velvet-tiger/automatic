@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Loader2, X } from "lucide-react";
 import { CommitBox } from "../../../workspace/projects/git/CommitBox";
@@ -50,7 +51,7 @@ function AskInstead({ onAsk, prominent = false }: { onAsk?: () => void; prominen
   if (onAsk === undefined) return null;
   return (
     <button type="button" onClick={() => onAsk()} className={prominent ? PLAIN : LINK}>
-      Ask the agent instead
+      {uiText("Ask the agent instead")}
     </button>
   );
 }
@@ -120,37 +121,37 @@ function CommitPanel({
   });
 
   return (
-    <div role="region" aria-label="Commit this session's changes" className="space-y-2 rounded-lg border border-border-strong/40 bg-bg-sidebar p-2.5 text-[12px]">
+    <div role="region" aria-label={uiText("Commit this session's changes")} className="space-y-2 rounded-lg border border-border-strong/40 bg-bg-sidebar p-2.5 text-[12px]">
       <SessionTrustNotice git={git} />
-      {git.statusError !== null && <p className="text-[11px] text-danger">Could not read the changes: {git.statusError}</p>}
-      {status === null && git.statusError === null && <p className="text-[11px] text-text-muted">Reading the changes</p>}
-      {status !== null && files.length === 0 && <p className="text-[11px] text-text-muted">Nothing to commit.</p>}
+      {git.statusError !== null && <p className="text-[11px] text-danger">{uiText("Could not read the changes:")} {git.statusError}</p>}
+      {status === null && git.statusError === null && <p className="text-[11px] text-text-muted">{uiText("Reading the changes")}</p>}
+      {status !== null && files.length === 0 && <p className="text-[11px] text-text-muted">{uiText("Nothing to commit.")}</p>}
       {files.length > 0 && (
         <>
-          <ul aria-label="Changed files" className="max-h-40 overflow-y-auto custom-scrollbar rounded-md border border-border-strong/40 bg-bg-input">
+          <ul aria-label={uiText("Changed files")} className="max-h-40 overflow-y-auto custom-scrollbar rounded-md border border-border-strong/40 bg-bg-input">
             {files.map((f) => (
               <li key={f.path} className="flex items-center gap-2 px-2 py-1 border-b border-border-strong/40 last:border-b-0">
                 <input
                   type="checkbox"
                   checked={f.staged}
                   disabled={busy}
-                  aria-label={`Stage ${f.path}`}
+                  aria-label={uiText("Stage {0}", f.path)}
                   onChange={(e) => void stage([f.path], e.target.checked)}
                   className="accent-brand"
                 />
                 <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-text-base">{f.path}</span>
-                {f.beforeSession && <span className="shrink-0 text-[10px] text-text-muted">from before</span>}
+                {f.beforeSession && <span className="shrink-0 text-[10px] text-text-muted">{uiText("from before")}</span>}
               </li>
             ))}
           </ul>
           <div className="flex items-center gap-2 flex-wrap">
             {toStage.length > 0 && (
               <button type="button" onClick={() => void stage(toStage, true)} disabled={busy} title={write.blockedReason ?? undefined} className={PLAIN}>
-                {known ? `Stage this session's files (${toStage.length})` : `Stage all (${toStage.length})`}
+                {known ? uiText("Stage this session's files ({0})", toStage.length) : uiText("Stage all ({0})", toStage.length)}
               </button>
             )}
             {files.some((f) => f.beforeSession) && (
-              <span className="text-[11px] text-text-muted">Files from before the session are not staged for you.</span>
+              <span className="text-[11px] text-text-muted">{uiText("Files from before the session are not staged for you.")}</span>
             )}
           </div>
         </>
@@ -160,7 +161,7 @@ function CommitPanel({
         <AskInstead onAsk={onAsk} />
         <span className="flex-1" />
         <button type="button" onClick={onDone} className={PLAIN}>
-          Close
+          {uiText("Close")}
         </button>
       </div>
     </div>
@@ -222,17 +223,17 @@ function MergePanel({
       <AskInstead onAsk={onAsk === undefined ? undefined : () => onAsk(null)} />
       <span className="flex-1" />
       <button type="button" onClick={onDone} className={PLAIN}>
-        Cancel
+        {uiText("Cancel")}
       </button>
     </div>
   );
   const frame = "space-y-2 rounded-lg border border-border-strong/40 bg-bg-sidebar p-2.5 text-[12px]";
   if (read.status === "loading") {
     return (
-      <div role="region" aria-label="Merge to main" className={frame}>
+      <div role="region" aria-label={uiText("Merge to main")} className={frame}>
         <p className="flex items-center gap-1.5 text-[11px] text-text-muted">
           <Loader2 size={11} className="animate-spin" aria-hidden="true" />
-          Reading what the merge would do
+          {uiText("Reading what the merge would do")}
         </p>
         {close}
       </div>
@@ -240,7 +241,7 @@ function MergePanel({
   }
   if (read.status === "failed") {
     return (
-      <div role="region" aria-label="Merge to main" className={frame}>
+      <div role="region" aria-label={uiText("Merge to main")} className={frame}>
         <p role="alert" className="text-[12px] text-text-base">{read.error}</p>
         {close}
       </div>
@@ -264,9 +265,9 @@ function MergePanel({
       });
 
   return (
-    <div role="region" aria-label="Merge to main" className={frame}>
+    <div role="region" aria-label={uiText("Merge to main")} className={frame}>
       <p className="text-[11px] text-text-muted">
-        Runs in <span className="font-mono break-all">{folder}</span>, where {preview.current} is checked out.
+        {uiText("Runs in")} <span className="font-mono break-all">{folder}</span>{uiText(", where")} {preview.current} {uiText("is checked out.")}
       </p>
       {previewLines(preview).map((line) => (
         <p key={line} className="text-text-base">
@@ -274,14 +275,14 @@ function MergePanel({
         </p>
       ))}
       {preview.conflicts !== null && preview.conflicts.length > 0 && (
-        <ul aria-label="Predicted conflicts" className="font-mono text-[11px] text-danger">
+        <ul aria-label={uiText("Predicted conflicts")} className="font-mono text-[11px] text-danger">
           {preview.conflicts.map((path) => (
             <li key={path}>{path}</li>
           ))}
         </ul>
       )}
       {preview.commits.length > 0 && (
-        <ul aria-label="Commits that come in" className="max-h-32 overflow-y-auto custom-scrollbar rounded-md border border-border-strong/40 bg-bg-input">
+        <ul aria-label={uiText("Commits that come in")} className="max-h-32 overflow-y-auto custom-scrollbar rounded-md border border-border-strong/40 bg-bg-input">
           {preview.commits.map((c) => (
             <li key={c.hash} className="flex items-center gap-2 px-2 py-1 border-b border-border-strong/40 last:border-b-0">
               <span className="font-mono text-[11px] text-text-muted">{shortHash(c.hash)}</span>
@@ -290,8 +291,8 @@ function MergePanel({
           ))}
         </ul>
       )}
-      {more > 0 && <p className="text-[11px] text-text-muted">and {commitsText(more)} more.</p>}
-      {uncommitted && <p className="text-[11px] text-warning">This session has changes that are not committed. They are not part of the merge.</p>}
+      {more > 0 && <p className="text-[11px] text-text-muted">{uiText("and")} {commitsText(more)} {uiText("more.")}</p>}
+      {uncommitted && <p className="text-[11px] text-warning">{uiText("This session has changes that are not committed. They are not part of the merge.")}</p>}
       {preview.blocked !== null && (
         <p role="alert" className="text-[11px] text-warning">
           {preview.blocked}
@@ -301,16 +302,16 @@ function MergePanel({
         <AskInstead onAsk={onAsk === undefined ? undefined : () => onAsk(note)} prominent={note !== null} />
         <span className="flex-1" />
         <button type="button" onClick={onDone} className={PLAIN}>
-          Cancel
+          {uiText("Cancel")}
         </button>
         <button
           type="button"
           onClick={merge}
           disabled={off}
-          title={preview.blocked ?? (nothing ? "There is nothing to merge" : undefined)}
+          title={preview.blocked ?? (nothing ? uiText("There is nothing to merge") : undefined)}
           className={PRIMARY}
         >
-          Merge into {preview.current}
+          {uiText("Merge into")} {preview.current}
         </button>
       </div>
     </div>
@@ -353,12 +354,12 @@ export function SessionGitResult({ origin }: { origin: SessionGitOrigin }) {
           <>
             {" "}
             <button type="button" onClick={git.openGitArea} className={LINK}>
-              Open the Git area
+              {uiText("Open the Git area")}
             </button>
           </>
         )}
       </span>
-      <button type="button" onClick={dismiss} aria-label="Dismiss" className="shrink-0 text-text-muted hover:text-text-base">
+      <button type="button" onClick={dismiss} aria-label={uiText("Dismiss")} className="shrink-0 text-text-muted hover:text-text-base">
         <X size={12} aria-hidden="true" />
       </button>
     </div>

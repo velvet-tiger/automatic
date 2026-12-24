@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 // Controls for committing Automatic's changes after a sync. The global
 // default lives in settings (`auto_commit_default`); a project can choose its
 // own, stored only on this machine (`local_auto_commit`).
@@ -13,17 +14,15 @@ interface AutoCommitDefaultToggleProps {
 export function AutoCommitDefaultToggle({ enabled, onChange }: AutoCommitDefaultToggleProps) {
   return (
     <div className="mb-8">
-      <h3 className="text-sm font-medium mb-2 text-text-base">Commit Automatic&apos;s Changes</h3>
+      <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("Commit Automatic's Changes")}</h3>
       <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
-        After a sync, commit the files Automatic changed in the project&apos;s git repository. Files you
-        changed yourself are left out, except <code>.automatic.json</code>, which Automatic owns. Git hooks
-        do not run. A project can choose its own setting in its Settings tab.
+        {uiText("After a sync, commit the files Automatic changed in the project's git repository. Files you changed yourself are left out, except")} <code>.automatic.json</code>{uiText(", which Automatic owns. Git hooks do not run. A project can choose its own setting in its Settings tab.")}
       </p>
 
       <button
         role="switch"
         aria-checked={enabled}
-        aria-label="Commit Automatic's changes by default"
+        aria-label={uiText("Commit Automatic's changes by default")}
         onClick={() => onChange(!enabled)}
         className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all ${
           enabled
@@ -32,11 +31,11 @@ export function AutoCommitDefaultToggle({ enabled, onChange }: AutoCommitDefault
         }`}
       >
         <div>
-          <div className="text-[13px] font-medium text-text-base">Commit Automatic&apos;s changes</div>
+          <div className="text-[13px] font-medium text-text-base">{uiText("Commit Automatic's changes")}</div>
           <div className="text-[12px] text-text-muted">
             {enabled
-              ? "On. Each sync commits the files it changed."
-              : "Off. Automatic leaves its changes for you to commit."}
+              ? uiText("On. Each sync commits the files it changed.")
+              : uiText("Off. Automatic leaves its changes for you to commit.")}
           </div>
         </div>
 
@@ -90,25 +89,23 @@ export function AutoCommitProjectSetting({
     globalDefault === null ? "Follow global setting" : `Follow global setting (${globalDefault ? "On" : "Off"})`;
   const options: { value: Choice; label: string }[] = [
     { value: "default", label: defaultLabel },
-    { value: "on", label: "On" },
-    { value: "off", label: "Off" },
+    { value: "on", label: uiText("On") },
+    { value: "off", label: uiText("Off") },
   ];
 
   return (
     <div className="bg-bg-input border border-border-strong/40 rounded-lg">
       <div className="px-4 py-3 flex items-center justify-between gap-4">
         <div className="min-w-0">
-          <div className="text-[13px] font-medium text-text-base">Commit Automatic&apos;s changes</div>
+          <div className="text-[13px] font-medium text-text-base">{uiText("Commit Automatic's changes")}</div>
           <div className="text-[11px] text-text-muted mt-0.5 leading-relaxed">
-            After a sync, commit the files Automatic changed. Files you changed yourself are left out,
-            except{" "}
-            <code className="bg-bg-sidebar px-1 rounded text-[10px]">.automatic.json</code>, which
-            Automatic owns. Git hooks do not run. This applies on this computer only.
+            {uiText("After a sync, commit the files Automatic changed. Files you changed yourself are left out, except")}{" "}
+            <code className="bg-bg-sidebar px-1 rounded text-[10px]">.automatic.json</code>{uiText(", which Automatic owns. Git hooks do not run. This applies on this computer only.")}
           </div>
         </div>
         <div className="flex-shrink-0 rounded border border-border-strong/30 bg-bg-sidebar text-[12px] text-text-base">
           <FooterSelect<Choice>
-            label="Commit Automatic's changes"
+            label={uiText("Commit Automatic's changes")}
             value={choiceOf(value)}
             options={options}
             disabled={disabled}

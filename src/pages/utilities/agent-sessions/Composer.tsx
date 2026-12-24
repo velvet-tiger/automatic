@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { AlertCircle, ArrowUp, FileText, Loader2, Mic, Paperclip, Sparkles, Square, X } from "lucide-react";
 import { pickAttachmentFiles } from "../../../lib/agentSessions";
@@ -106,7 +107,7 @@ export default function Composer({
   return (
     <div className="rounded-xl border border-border-strong/40 bg-bg-input shadow-sm focus-within:border-border-strong/80 transition-colors">
       {attachments.length > 0 && (
-        <ul aria-label="Attached files" className="flex flex-wrap gap-1.5 px-3 pt-2.5">
+        <ul aria-label={uiText("Attached files")} className="flex flex-wrap gap-1.5 px-3 pt-2.5">
           {attachments.map((file) => (
             <li
               key={file.path}
@@ -119,8 +120,8 @@ export default function Composer({
                 <button
                   type="button"
                   onClick={() => onRemoveAttachment(file.path)}
-                  title={`Remove ${file.name}`}
-                  aria-label={`Remove ${file.name}`}
+                  title={uiText("Remove {0}", file.name)}
+                  aria-label={uiText("Remove {0}", file.name)}
                   className="flex items-center justify-center w-4 h-4 shrink-0 rounded text-text-muted hover:bg-surface-hover hover:text-text-base"
                 >
                   <X size={11} />
@@ -136,7 +137,7 @@ export default function Composer({
           value={value}
           disabled={disabled}
           rows={1}
-          aria-label="Message"
+          aria-label={uiText("Message")}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
             // isComposing: Enter that confirms an IME candidate is not a send.
@@ -154,8 +155,8 @@ export default function Composer({
         {onStop && (
           <button
             onClick={onStop}
-            title="Stop this turn"
-            aria-label="Stop this turn"
+            title={uiText("Stop this turn")}
+            aria-label={uiText("Stop this turn")}
             className="flex items-center justify-center w-7 h-7 shrink-0 rounded-full bg-text-base text-bg-base hover:opacity-80 transition-opacity"
           >
             <Square size={11} fill="currentColor" />
@@ -165,8 +166,8 @@ export default function Composer({
           <button
             onClick={submit}
             disabled={!sendable}
-            title="Send"
-            aria-label="Send"
+            title={uiText("Send")}
+            aria-label={uiText("Send")}
             className="flex items-center justify-center w-7 h-7 shrink-0 rounded-full bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
           >
             {busy ? <Loader2 size={14} className="animate-spin" /> : <ArrowUp size={15} />}
@@ -181,8 +182,8 @@ export default function Composer({
             <button
               type="button"
               onClick={onDismissDictationNotice}
-              title="Close"
-              aria-label="Close dictation message"
+              title={uiText("Close")}
+              aria-label={uiText("Close dictation message")}
               className="flex items-center justify-center w-4 h-4 shrink-0 rounded hover:bg-surface-hover"
             >
               <X size={11} />
@@ -198,8 +199,8 @@ export default function Composer({
                 type="button"
                 onClick={() => void pickFiles()}
                 disabled={disabled}
-                title="Attach files"
-                aria-label="Attach files"
+                title={uiText("Attach files")}
+                aria-label={uiText("Attach files")}
                 className="flex items-center justify-center w-7 h-7 shrink-0 rounded-md hover:bg-surface-hover hover:text-text-base transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Paperclip size={14} />
@@ -210,11 +211,11 @@ export default function Composer({
                 type="button"
                 onClick={onSkills}
                 disabled={disabled}
-                title="Run one of the project's skills"
+                title={uiText("Run one of the project's skills")}
                 className="flex items-center gap-1.5 h-7 px-1.5 shrink-0 rounded-md hover:bg-surface-hover hover:text-text-base transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Sparkles size={13} />
-                Skills
+                {uiText("Skills")}
               </button>
             )}
             {onDictate && (
@@ -223,8 +224,8 @@ export default function Composer({
                 onClick={onDictate}
                 disabled={disabled}
                 aria-pressed={dictating}
-                title={dictating ? "Stop dictation" : "Dictate a message"}
-                aria-label={dictating ? "Stop dictation" : "Dictate a message"}
+                title={dictating ? uiText("Stop dictation") : uiText("Dictate a message")}
+                aria-label={dictating ? uiText("Stop dictation") : uiText("Dictate a message")}
                 className={`flex items-center justify-center w-7 h-7 shrink-0 rounded-md transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                   dictating
                     ? "bg-danger/15 text-danger hover:bg-danger/25"
@@ -263,7 +264,7 @@ export function DropOverlay({ active }: { active: boolean }) {
     <div className="pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-xl border-2 border-dashed border-brand bg-brand/10">
       <p className="flex items-center gap-2 rounded-md bg-bg-base px-3 py-1.5 text-[13px] text-text-base shadow-sm">
         <Paperclip size={14} />
-        Drop files to attach them
+        {uiText("Drop files to attach them")}
       </p>
     </div>
   );

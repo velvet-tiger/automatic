@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
@@ -75,12 +76,12 @@ interface ListSort {
 // ── Constants ────────────────────────────────────────────────────────────────
 
 const STATES = [
-  { id: "backlog", label: "Backlog" },
-  { id: "todo", label: "To Do" },
-  { id: "in_progress", label: "In Progress" },
-  { id: "review", label: "Review" },
-  { id: "complete", label: "Complete" },
-  { id: "cancelled", label: "Cancelled" },
+  { id: "backlog", get label() { return uiText("Backlog"); } },
+  { id: "todo", get label() { return uiText("To Do"); } },
+  { id: "in_progress", get label() { return uiText("In Progress"); } },
+  { id: "review", get label() { return uiText("Review"); } },
+  { id: "complete", get label() { return uiText("Complete"); } },
+  { id: "cancelled", get label() { return uiText("Cancelled"); } },
 ] as const;
 
 const PRIORITIES = ["low", "medium", "high"] as const;
@@ -341,7 +342,7 @@ function PromptButton({ feature, className = "" }: { feature: Feature; className
         ref={btnRef}
         type="button"
         onClick={handleClick}
-        title="Copy prompt to clipboard"
+        title={uiText("Copy prompt to clipboard")}
         className={`flex items-center justify-center w-5 h-5 rounded transition-colors ${
           copied
             ? "text-success"
@@ -366,7 +367,7 @@ function PromptButton({ feature, className = "" }: { feature: Feature; className
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-surface border border-border-strong shadow-lg text-xs text-text-base animate-fade-in whitespace-nowrap"
           >
             <Check size={11} className="text-success flex-shrink-0" />
-            Prompt copied
+            {uiText("Prompt copied")}
           </div>,
           document.body
         )
@@ -481,7 +482,7 @@ function TagInput({ tags, onChange, suggestions }: TagInputProps) {
           }}
           onFocus={() => { if (filtered.length > 0 || !inputValue) openMenu(); }}
           onKeyDown={handleKeyDown}
-          placeholder={tags.length === 0 ? "Add tags…" : ""}
+          placeholder={tags.length === 0 ? uiText("Add tags…") : ""}
           className="flex-1 min-w-[80px] bg-transparent text-[12px] text-text-base outline-none placeholder:text-text-muted"
         />
       </div>
@@ -515,7 +516,7 @@ function PriorityDot({ priority }: { priority: string }) {
       className={`inline-block w-2 h-2 rounded-full shrink-0 ${
         PRIORITY_DOT[priority] ?? "bg-text-muted"
       }`}
-      title={`Priority: ${priority}`}
+      title={uiText("Priority: {0}", priority)}
     />
   );
 }
@@ -635,8 +636,8 @@ function DetailPanel({
   const handleDelete = async () => {
     if (!feature) return;
     const confirmed = await ask(
-      `Delete feature "${feature.title}"? This cannot be undone.`,
-      { title: "Delete Feature", kind: "warning" }
+      uiText("Delete feature \"{0}\"? This cannot be undone.", feature.title),
+      { title: uiText("Delete Feature"), kind: "warning" }
     );
     if (!confirmed) return;
     try {
@@ -680,7 +681,7 @@ function DetailPanel({
   if (loading) {
     return (
       <div className="flex-1 flex items-center justify-center text-text-muted text-[13px]">
-        Loading…
+        {uiText("Loading…")}
       </div>
     );
   }
@@ -689,7 +690,7 @@ function DetailPanel({
     return (
       <div className="flex-1 flex flex-col items-center justify-center gap-2 text-text-muted text-[13px]">
         <AlertCircle size={22} />
-        <span>{error ?? "Feature not found"}</span>
+        <span>{error ?? uiText("Feature not found")}</span>
       </div>
     );
   }
@@ -703,7 +704,7 @@ function DetailPanel({
           onChange={(e) => setEditTitle(e.target.value)}
           onBlur={() => { if (editTitle.trim()) saveField({ title: editTitle }); }}
           className="flex-1 bg-transparent text-[14px] font-semibold text-text-base outline-none border-b border-transparent focus:border-border-strong/60 transition-colors"
-          placeholder="Feature title"
+          placeholder={uiText("Feature title")}
         />
         <PromptButton feature={feature} />
         <button
@@ -730,7 +731,7 @@ function DetailPanel({
         {/* State + priority row */}
         <div className="flex items-center gap-3 flex-wrap">
           <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-text-muted">State</span>
+            <span className="text-[11px] text-text-muted">{uiText("State")}</span>
             <Select
               value={editState}
               onChange={(v) => { setEditState(v); saveField({ state: v }); }}
@@ -738,7 +739,7 @@ function DetailPanel({
             />
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-text-muted">Priority</span>
+            <span className="text-[11px] text-text-muted">{uiText("Priority")}</span>
             <Select
               value={editPriority}
               onChange={(v) => { setEditPriority(v); saveField({ priority: v }); }}
@@ -746,7 +747,7 @@ function DetailPanel({
             />
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-text-muted">Effort</span>
+            <span className="text-[11px] text-text-muted">{uiText("Effort")}</span>
             <Select
               value={editEffort}
               onChange={(v) => { setEditEffort(v); saveField({ effort: v || null }); }}
@@ -760,19 +761,19 @@ function DetailPanel({
 
         {/* Assignee */}
         <div>
-          <label className="block text-[11px] text-text-muted mb-1">Assignee</label>
+          <label className="block text-[11px] text-text-muted mb-1">{uiText("Assignee")}</label>
           <input
             value={editAssignee}
             onChange={(e) => setEditAssignee(e.target.value)}
             onBlur={() => { saveField({ assignee: editAssignee.trim() || null }); }}
-            placeholder="Agent id or name"
+            placeholder={uiText("Agent id or name")}
             className="w-full bg-bg-input border border-border-strong/40 rounded px-2.5 py-1.5 text-[13px] text-text-base outline-none focus:border-brand/50 transition-colors"
           />
         </div>
 
         {/* Tags */}
         <div>
-          <label className="block text-[11px] text-text-muted mb-1">Tags</label>
+          <label className="block text-[11px] text-text-muted mb-1">{uiText("Tags")}</label>
           <TagInput
             tags={editTags}
             onChange={(newTags) => { setEditTags(newTags); saveField({ tags: newTags }); }}
@@ -783,7 +784,7 @@ function DetailPanel({
         {/* Linked files */}
         <div>
           <label className="block text-[11px] text-text-muted mb-1 flex items-center gap-1">
-            <Link size={11} /> Linked files (one per line)
+            <Link size={11} /> {uiText("Linked files (one per line)")}
           </label>
           <textarea
             value={editLinkedFilesRaw}
@@ -801,7 +802,7 @@ function DetailPanel({
         {/* Description */}
         <div>
           <div className="flex items-center justify-between mb-1">
-            <label className="text-[11px] text-text-muted">Description</label>
+            <label className="text-[11px] text-text-muted">{uiText("Description")}</label>
             <button
               onClick={() => {
                 if (!descPreview && descDirtyRef.current) {
@@ -813,7 +814,7 @@ function DetailPanel({
               }}
               className="text-[11px] text-text-muted hover:text-text-base transition-colors"
             >
-              {descPreview ? "Edit" : "Preview"}
+              {descPreview ? uiText("Edit") : uiText("Preview")}
             </button>
           </div>
           {descPreview ? (
@@ -831,7 +832,7 @@ function DetailPanel({
                 }
               }}
               rows={5}
-              placeholder="Describe the feature in markdown…"
+              placeholder={uiText("Describe the feature in markdown…")}
               className="w-full bg-bg-input border border-border-strong/40 rounded px-2.5 py-1.5 text-[13px] text-text-base outline-none focus:border-brand/50 transition-colors resize-none font-mono"
             />
           )}
@@ -846,7 +847,7 @@ function DetailPanel({
               className="flex items-center gap-1.5 px-3 py-1.5 rounded text-amber-400 hover:bg-amber-400/10 text-[12px] font-medium transition-colors"
             >
               <ArchiveRestore size={12} />
-              Unarchive
+              {uiText("Unarchive")}
             </button>
           ) : (
             <button
@@ -854,7 +855,7 @@ function DetailPanel({
               className="flex items-center gap-1.5 px-3 py-1.5 rounded text-text-muted hover:text-text-base hover:bg-bg-sidebar text-[12px] font-medium transition-colors"
             >
               <Archive size={12} />
-              Archive
+              {uiText("Archive")}
             </button>
           )}
 
@@ -863,7 +864,7 @@ function DetailPanel({
             className="flex items-center gap-1.5 px-3 py-1.5 rounded text-danger hover:bg-danger/10 text-[12px] font-medium transition-colors"
           >
             <Trash2 size={12} />
-            Delete
+            {uiText("Delete")}
           </button>
         </div>
 
@@ -874,7 +875,7 @@ function DetailPanel({
         <div>
           <h3 className="text-[12px] font-semibold text-text-muted uppercase tracking-wider mb-2 flex items-center gap-1.5">
             <MessageSquare size={12} />
-            Updates ({feature.updates.length})
+            {uiText("Updates (")}{feature.updates.length})
           </h3>
 
           {/* Add update */}
@@ -883,7 +884,7 @@ function DetailPanel({
               value={updateContent}
               onChange={(e) => setUpdateContent(e.target.value)}
               rows={2}
-              placeholder="Log a progress update, decision, or blocker…"
+              placeholder={uiText("Log a progress update, decision, or blocker…")}
               className="flex-1 bg-bg-input border border-border-strong/40 rounded px-2.5 py-1.5 text-[13px] text-text-base outline-none focus:border-brand/50 transition-colors resize-none"
               onKeyDown={(e) => {
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
@@ -896,7 +897,7 @@ function DetailPanel({
               onClick={handleAddUpdate}
               disabled={submittingUpdate || !updateContent.trim()}
               className="self-end flex items-center justify-center w-8 h-8 rounded bg-brand hover:bg-brand-hover disabled:opacity-50 text-white transition-colors shrink-0"
-              title="Add update (⌘↵)"
+              title={uiText("Add update (⌘↵)")}
             >
               <Send size={13} />
             </button>
@@ -904,7 +905,7 @@ function DetailPanel({
 
           {/* Update timeline */}
           {feature.updates.length === 0 ? (
-            <p className="text-[12px] text-text-muted">No updates yet.</p>
+            <p className="text-[12px] text-text-muted">{uiText("No updates yet.")}</p>
           ) : (
             <div className="space-y-3">
               {feature.updates.map((u) => (
@@ -914,7 +915,7 @@ function DetailPanel({
                 >
                   <div className="flex items-center gap-2 px-3 py-1.5 bg-bg-input text-[11px] text-text-muted">
                     <span className="font-medium text-text-base">
-                      {u.author ?? "unknown"}
+                      {u.author ?? uiText("unknown")}
                     </span>
                     <span>·</span>
                     <span>{formatDateTime(u.timestamp)}</span>
@@ -930,8 +931,8 @@ function DetailPanel({
 
         {/* Metadata footer */}
         <div className="border-t border-border-strong/40 pt-3 text-[11px] text-text-muted space-y-0.5">
-          <div>Created {formatDate(feature.created_at)}{feature.created_by ? ` by ${feature.created_by}` : ""}</div>
-          <div>Updated {formatDate(feature.updated_at)}</div>
+          <div>{uiText("Created")} {formatDate(feature.created_at)}{feature.created_by ? uiText(" by {0}", feature.created_by) : ""}</div>
+          <div>{uiText("Updated")} {formatDate(feature.updated_at)}</div>
           <div className="font-mono opacity-60">{feature.id}</div>
         </div>
       </div>
@@ -968,7 +969,7 @@ function CreateFeaturePanel({ projectKey, allTags, onCreated, onCancel }: Create
 
   const handleCreate = async () => {
     if (!editTitle.trim()) {
-      setError("Feature title is required.");
+      setError(uiText("Feature title is required."));
       inputRef.current?.focus();
       return;
     }
@@ -1005,7 +1006,7 @@ function CreateFeaturePanel({ projectKey, allTags, onCreated, onCancel }: Create
           value={editTitle}
           onChange={(e) => setEditTitle(e.target.value)}
           className="flex-1 bg-transparent text-[14px] font-semibold text-text-base outline-none border-b border-transparent focus:border-border-strong/60 transition-colors"
-          placeholder="Feature title"
+          placeholder={uiText("Feature title")}
         />
         <button onClick={onCancel} className="text-text-muted hover:text-text-base transition-colors">
           <X size={14} />
@@ -1025,7 +1026,7 @@ function CreateFeaturePanel({ projectKey, allTags, onCreated, onCancel }: Create
       <div className="flex-1 overflow-y-auto custom-scrollbar px-4 py-3 space-y-4">
         <div className="flex items-center gap-3 flex-wrap">
           <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-text-muted">State</span>
+            <span className="text-[11px] text-text-muted">{uiText("State")}</span>
             <Select
               value={editState}
               onChange={setEditState}
@@ -1033,7 +1034,7 @@ function CreateFeaturePanel({ projectKey, allTags, onCreated, onCancel }: Create
             />
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-text-muted">Priority</span>
+            <span className="text-[11px] text-text-muted">{uiText("Priority")}</span>
             <Select
               value={editPriority}
               onChange={setEditPriority}
@@ -1041,7 +1042,7 @@ function CreateFeaturePanel({ projectKey, allTags, onCreated, onCancel }: Create
             />
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-text-muted">Effort</span>
+            <span className="text-[11px] text-text-muted">{uiText("Effort")}</span>
             <Select
               value={editEffort}
               onChange={setEditEffort}
@@ -1054,23 +1055,23 @@ function CreateFeaturePanel({ projectKey, allTags, onCreated, onCancel }: Create
         </div>
 
         <div>
-          <label className="block text-[11px] text-text-muted mb-1">Assignee</label>
+          <label className="block text-[11px] text-text-muted mb-1">{uiText("Assignee")}</label>
           <input
             value={editAssignee}
             onChange={(e) => setEditAssignee(e.target.value)}
-            placeholder="Agent id or name"
+            placeholder={uiText("Agent id or name")}
             className="w-full bg-bg-input border border-border-strong/40 rounded px-2.5 py-1.5 text-[13px] text-text-base outline-none focus:border-brand/50 transition-colors"
           />
         </div>
 
         <div>
-          <label className="block text-[11px] text-text-muted mb-1">Tags</label>
+          <label className="block text-[11px] text-text-muted mb-1">{uiText("Tags")}</label>
           <TagInput tags={editTags} onChange={setEditTags} suggestions={allTags} />
         </div>
 
         <div>
           <label className="block text-[11px] text-text-muted mb-1 flex items-center gap-1">
-            <Link size={11} /> Linked files (one per line)
+            <Link size={11} /> {uiText("Linked files (one per line)")}
           </label>
           <textarea
             value={editLinkedFilesRaw}
@@ -1083,12 +1084,12 @@ function CreateFeaturePanel({ projectKey, allTags, onCreated, onCancel }: Create
 
         <div>
           <div className="flex items-center justify-between mb-1">
-            <label className="text-[11px] text-text-muted">Description</label>
+            <label className="text-[11px] text-text-muted">{uiText("Description")}</label>
             <button
               onClick={() => setDescPreview((prev) => !prev)}
               className="text-[11px] text-text-muted hover:text-text-base transition-colors"
             >
-              {descPreview ? "Edit" : "Preview"}
+              {descPreview ? uiText("Edit") : uiText("Preview")}
             </button>
           </div>
           {descPreview ? (
@@ -1100,7 +1101,7 @@ function CreateFeaturePanel({ projectKey, allTags, onCreated, onCancel }: Create
               value={editDescription}
               onChange={(e) => setEditDescription(e.target.value)}
               rows={5}
-              placeholder="Describe the feature in markdown…"
+              placeholder={uiText("Describe the feature in markdown…")}
               className="w-full bg-bg-input border border-border-strong/40 rounded px-2.5 py-1.5 text-[13px] text-text-base outline-none focus:border-brand/50 transition-colors resize-none font-mono"
             />
           )}
@@ -1113,13 +1114,13 @@ function CreateFeaturePanel({ projectKey, allTags, onCreated, onCancel }: Create
             className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-brand hover:bg-brand-hover disabled:opacity-50 text-white text-[12px] font-medium transition-colors"
           >
             <Check size={12} />
-            {saving ? "Creating…" : "Create feature"}
+            {saving ? uiText("Creating…") : uiText("Create feature")}
           </button>
           <button
             onClick={onCancel}
             className="px-3 py-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors"
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
         </div>
       </div>
@@ -1328,13 +1329,13 @@ function ListView({
       <div className="flex items-center gap-2 px-3 py-2 border-b border-border-strong/40 shrink-0 flex-wrap">
         {!showArchived && (
           <>
-            <span className="text-[11px] text-text-muted">Filter:</span>
+            <span className="text-[11px] text-text-muted">{uiText("Filter:")}</span>
             <Select
               value={filterState ?? ""}
               onChange={(v) => onFilterState(v || null)}
               size="xs"
               options={[
-                { value: "", label: "All states" },
+                { value: "", label: uiText("All states") },
                 ...STATES.map((s) => ({ value: s.id, label: s.label })),
               ]}
             />
@@ -1343,7 +1344,7 @@ function ListView({
               onChange={(v) => onFilterPriority(v || null)}
               size="xs"
               options={[
-                { value: "", label: "All priorities" },
+                { value: "", label: uiText("All priorities") },
                 ...PRIORITIES.map((p) => ({ value: p, label: p.charAt(0).toUpperCase() + p.slice(1) })),
               ]}
             />
@@ -1352,7 +1353,7 @@ function ListView({
         {showArchived && (
           <span className="text-[11px] text-amber-400 font-medium flex items-center gap-1">
             <Archive size={11} />
-            Viewing archived features
+            {uiText("Viewing archived features")}
           </span>
         )}
         <div className="flex-1" />
@@ -1364,10 +1365,10 @@ function ListView({
               ? "border-amber-400/60 bg-amber-400/10 text-amber-400 hover:bg-amber-400/20"
               : "border-border-strong/40 text-text-muted hover:text-text-base hover:border-border-strong/60"
           }`}
-          title={showArchived ? "Hide archived features" : "View archived features"}
+          title={showArchived ? uiText("Hide archived features") : uiText("View archived features")}
         >
           <Archive size={11} />
-          {showArchived ? "Hide Archived" : "View Archived"}
+          {showArchived ? uiText("Hide Archived") : uiText("View Archived")}
         </button>
       </div>
 
@@ -1378,17 +1379,17 @@ function ListView({
             {showArchived ? (
               <>
                 <Archive size={22} />
-                <span className="text-[13px]">No archived features</span>
+                <span className="text-[13px]">{uiText("No archived features")}</span>
               </>
             ) : (
               <>
                 <Kanban size={22} />
-                <span className="text-[13px]">No features</span>
+                <span className="text-[13px]">{uiText("No features")}</span>
                 <button
                   onClick={onAddNew}
                   className="text-[12px] text-brand hover:text-brand-hover transition-colors"
                 >
-                  Create the first one
+                  {uiText("Create the first one")}
                 </button>
               </>
             )}
@@ -1401,12 +1402,12 @@ function ListView({
                   className="text-left px-3 py-2 text-[11px] font-semibold text-text-muted uppercase tracking-wider relative overflow-hidden"
                   style={colStyle("title")}
                 >
-                  <SortableHeader label="Title" column="title" sort={sort} onSort={onSort} />
+                  <SortableHeader label={uiText("Title")} column="title" sort={sort} onSort={onSort} />
                   <span
                     className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize group/handle flex items-center justify-center hover:bg-border-strong/30"
                     onMouseDown={(e) => startResize("title", e)}
                     onDoubleClick={(e) => resetColWidth("title", e)}
-                    title="Drag to resize · Double-click to reset"
+                    title={uiText("Drag to resize · Double-click to reset")}
                   >
                     <span className="w-px h-4 bg-border-strong/40 group-hover/handle:bg-border-strong/80 transition-colors" />
                   </span>
@@ -1415,12 +1416,12 @@ function ListView({
                   className="text-left px-2 py-2 text-[11px] font-semibold text-text-muted uppercase tracking-wider relative overflow-hidden"
                   style={colStyle("state")}
                 >
-                  <SortableHeader label="State" column="state" sort={sort} onSort={onSort} />
+                  <SortableHeader label={uiText("State")} column="state" sort={sort} onSort={onSort} />
                   <span
                     className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize group/handle flex items-center justify-center hover:bg-border-strong/30"
                     onMouseDown={(e) => startResize("state", e)}
                     onDoubleClick={(e) => resetColWidth("state", e)}
-                    title="Drag to resize · Double-click to reset"
+                    title={uiText("Drag to resize · Double-click to reset")}
                   >
                     <span className="w-px h-4 bg-border-strong/40 group-hover/handle:bg-border-strong/80 transition-colors" />
                   </span>
@@ -1429,12 +1430,12 @@ function ListView({
                   className="text-left px-2 py-2 text-[11px] font-semibold text-text-muted uppercase tracking-wider relative overflow-hidden"
                   style={colStyle("priority")}
                 >
-                  <SortableHeader label="Priority" column="priority" sort={sort} onSort={onSort} />
+                  <SortableHeader label={uiText("Priority")} column="priority" sort={sort} onSort={onSort} />
                   <span
                     className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize group/handle flex items-center justify-center hover:bg-border-strong/30"
                     onMouseDown={(e) => startResize("priority", e)}
                     onDoubleClick={(e) => resetColWidth("priority", e)}
-                    title="Drag to resize · Double-click to reset"
+                    title={uiText("Drag to resize · Double-click to reset")}
                   >
                     <span className="w-px h-4 bg-border-strong/40 group-hover/handle:bg-border-strong/80 transition-colors" />
                   </span>
@@ -1443,12 +1444,12 @@ function ListView({
                   className="text-left px-2 py-2 text-[11px] font-semibold text-text-muted uppercase tracking-wider relative overflow-hidden"
                   style={colStyle("effort")}
                 >
-                  <SortableHeader label="Effort" column="effort" sort={sort} onSort={onSort} />
+                  <SortableHeader label={uiText("Effort")} column="effort" sort={sort} onSort={onSort} />
                   <span
                     className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize group/handle flex items-center justify-center hover:bg-border-strong/30"
                     onMouseDown={(e) => startResize("effort", e)}
                     onDoubleClick={(e) => resetColWidth("effort", e)}
-                    title="Drag to resize · Double-click to reset"
+                    title={uiText("Drag to resize · Double-click to reset")}
                   >
                     <span className="w-px h-4 bg-border-strong/40 group-hover/handle:bg-border-strong/80 transition-colors" />
                   </span>
@@ -1457,12 +1458,12 @@ function ListView({
                   className="text-left px-2 py-2 text-[11px] font-semibold text-text-muted uppercase tracking-wider relative overflow-hidden"
                   style={colStyle("assignee")}
                 >
-                  <SortableHeader label="Assignee" column="assignee" sort={sort} onSort={onSort} />
+                  <SortableHeader label={uiText("Assignee")} column="assignee" sort={sort} onSort={onSort} />
                   <span
                     className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize group/handle flex items-center justify-center hover:bg-border-strong/30"
                     onMouseDown={(e) => startResize("assignee", e)}
                     onDoubleClick={(e) => resetColWidth("assignee", e)}
-                    title="Drag to resize · Double-click to reset"
+                    title={uiText("Drag to resize · Double-click to reset")}
                   >
                     <span className="w-px h-4 bg-border-strong/40 group-hover/handle:bg-border-strong/80 transition-colors" />
                   </span>
@@ -1471,12 +1472,12 @@ function ListView({
                   className="text-left px-2 py-2 text-[11px] font-semibold text-text-muted uppercase tracking-wider relative overflow-hidden"
                   style={colStyle("updated")}
                 >
-                  <SortableHeader label="Updated" column="updated" sort={sort} onSort={onSort} />
+                  <SortableHeader label={uiText("Updated")} column="updated" sort={sort} onSort={onSort} />
                   <span
                     className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize group/handle flex items-center justify-center hover:bg-border-strong/30"
                     onMouseDown={(e) => startResize("updated", e)}
                     onDoubleClick={(e) => resetColWidth("updated", e)}
-                    title="Drag to resize · Double-click to reset"
+                    title={uiText("Drag to resize · Double-click to reset")}
                   >
                     <span className="w-px h-4 bg-border-strong/40 group-hover/handle:bg-border-strong/80 transition-colors" />
                   </span>
@@ -1534,7 +1535,7 @@ function ListView({
                         <button
                           onClick={() => onUnarchive(f.id)}
                           className="flex items-center gap-1 px-1.5 py-1 rounded text-[11px] text-amber-400 hover:bg-amber-400/10 transition-colors"
-                          title="Unarchive feature"
+                          title={uiText("Unarchive feature")}
                         >
                           <ArchiveRestore size={12} />
                         </button>
@@ -1542,7 +1543,7 @@ function ListView({
                         <button
                           onClick={() => onArchive(f.id)}
                           className="flex items-center gap-1 px-1.5 py-1 rounded text-[11px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors"
-                          title="Archive feature"
+                          title={uiText("Archive feature")}
                         >
                           <Archive size={12} />
                         </button>
@@ -1757,7 +1758,7 @@ function KanbanView({
 
                 {col.length === 0 && (
                   <div className="flex items-center justify-center h-16 text-[11px] text-text-muted opacity-50">
-                    Drop here
+                    {uiText("Drop here")}
                   </div>
                 )}
               </div>
@@ -2131,10 +2132,10 @@ export default function Features({ projectKey }: FeaturesProps) {
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Toolbar */}
         <div className="flex items-center gap-2 px-3 py-2 border-b border-border-strong/40 shrink-0">
-          <span className="text-[13px] font-medium text-text-base">Features</span>
+          <span className="text-[13px] font-medium text-text-base">{uiText("Features")}</span>
           {!loading && (
             <span className="text-[11px] text-text-muted">
-              {features.length} total
+              {features.length} {uiText("total")}
             </span>
           )}
           <div className="flex-1" />
@@ -2148,7 +2149,7 @@ export default function Features({ projectKey }: FeaturesProps) {
                   : "text-text-muted hover:text-text-base"
               }`}
             >
-              <List size={11} /> List
+              <List size={11} /> {uiText("List")}
             </button>
             <button
               onClick={() => {
@@ -2167,7 +2168,7 @@ export default function Features({ projectKey }: FeaturesProps) {
                   : "text-text-muted hover:text-text-base"
               }`}
             >
-              <Kanban size={11} /> Board
+              <Kanban size={11} /> {uiText("Board")}
             </button>
           </div>
           <button
@@ -2178,7 +2179,7 @@ export default function Features({ projectKey }: FeaturesProps) {
             disabled={isCreating || showArchived}
             className="flex items-center gap-1 px-2.5 py-1 rounded bg-brand hover:bg-brand-hover disabled:opacity-50 disabled:cursor-default text-white text-[11px] font-medium transition-colors"
           >
-            <Plus size={11} /> New feature
+            <Plus size={11} /> {uiText("New feature")}
           </button>
         </div>
 
@@ -2196,7 +2197,7 @@ export default function Features({ projectKey }: FeaturesProps) {
         {/* Content */}
         {loading ? (
           <div className="flex-1 flex items-center justify-center text-text-muted text-[13px]">
-            Loading features…
+            {uiText("Loading features…")}
           </div>
         ) : view === "list" ? (
           <ListView

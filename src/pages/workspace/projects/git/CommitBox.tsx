@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertCircle, Loader2, Sparkles } from "lucide-react";
@@ -100,36 +101,36 @@ export function CommitBox({
 
   const noHead = status.head === null;
   return (
-    <div role="group" aria-label="Commit" className="mt-3 rounded-lg border border-border-strong/40 bg-bg-input p-3">
+    <div role="group" aria-label={uiText("Commit")} className="mt-3 rounded-lg border border-border-strong/40 bg-bg-input p-3">
       <textarea
         value={message}
         onChange={(e) => setMessage(e.target.value)}
-        placeholder="Describe the change"
-        aria-label="Commit message"
+        placeholder={uiText("Describe the change")}
+        aria-label={uiText("Commit message")}
         disabled={!write.canWrite}
         title={write.blockedReason ?? undefined}
         className="w-full min-h-[64px] resize-y rounded-md border border-border-strong/50 bg-bg-sidebar p-2 text-[12px] text-text-base placeholder:text-text-muted focus:outline-none focus:border-brand/60 disabled:opacity-50"
       />
       <div className="mt-2 flex items-center gap-2 flex-wrap">
-        <OptionBox label="Change the last commit" checked={amend} disabled={!write.canWrite || noHead || busy} onChange={(on) => void toggleAmend(on)} />
+        <OptionBox label={uiText("Change the last commit")} checked={amend} disabled={!write.canWrite || noHead || busy} onChange={(on) => void toggleAmend(on)} />
         <span className="flex-1" />
         {aiEnabled && (
           <button
             type="button"
             onClick={() => void writeWithAi()}
             disabled={!write.canWrite || busy || staged === 0}
-            title={write.blockedReason ?? (staged === 0 ? "Stage some changes first" : "Writes a message from the staged changes")}
+            title={write.blockedReason ?? (staged === 0 ? uiText("Stage some changes first") : uiText("Writes a message from the staged changes"))}
             className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-border-strong/50 text-[12px] text-text-base hover:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed"
           >
             {writing ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <Sparkles size={12} aria-hidden="true" />}
-            Write message with AI
+            {uiText("Write message with AI")}
           </button>
         )}
         <button
           type="button"
           onClick={() => void commit()}
           disabled={!canCommit({ message, staged, amend, busy, canWrite: write.canWrite })}
-          title={write.blockedReason ?? (staged === 0 && !amend ? "Stage some changes first" : undefined)}
+          title={write.blockedReason ?? (staged === 0 && !amend ? uiText("Stage some changes first") : undefined)}
           className="inline-flex items-center gap-1 h-7 px-3 rounded-md bg-brand hover:bg-brand-hover text-[12px] text-white disabled:opacity-40 disabled:cursor-not-allowed"
         >
           {write.running !== null && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
@@ -139,15 +140,15 @@ export function CommitBox({
       {amend && amendInfo?.onRemote === true && (
         <p role="note" className="mt-2 flex items-start gap-1.5 text-[11px] text-warning">
           <AlertCircle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
-          The last commit is already on {amendInfo.remotes.join(", ")}. Changing it rewrites history others may have, and the next push needs force.
+          {uiText("The last commit is already on")} {amendInfo.remotes.join(", ")}{uiText(". Changing it rewrites history others may have, and the next push needs force.")}
         </p>
       )}
       {failure !== null && (
-        <pre role="alert" aria-label="Commit failed" className="mt-2 max-h-48 overflow-auto custom-scrollbar whitespace-pre-wrap break-words rounded bg-danger/10 px-2 py-1.5 font-mono text-[11px] text-text-base">
+        <pre role="alert" aria-label={uiText("Commit failed")} className="mt-2 max-h-48 overflow-auto custom-scrollbar whitespace-pre-wrap break-words rounded bg-danger/10 px-2 py-1.5 font-mono text-[11px] text-text-base">
           {failure}
         </pre>
       )}
-      <p className="mt-2 text-[11px] text-text-muted">Commits run this repository's hooks and signing, like your terminal. If a hook fails, its output shows here.</p>
+      <p className="mt-2 text-[11px] text-text-muted">{uiText("Commits run this repository's hooks and signing, like your terminal. If a hook fails, its output shows here.")}</p>
     </div>
   );
 }

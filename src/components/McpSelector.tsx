@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useState, type ReactNode } from "react";
 import { DropdownMenu } from "./DropdownMenu";
 import { invoke } from "@tauri-apps/api/core";
@@ -73,9 +74,9 @@ function ProjectServerBadge() {
   return (
     <span
       className="text-[10px] font-medium px-1.5 py-0.5 rounded-full border border-brand/30 bg-brand/10 text-brand leading-none flex-shrink-0"
-      title="Only this project can see this server"
+      title={uiText("Only this project can see this server")}
     >
-      Project
+      {uiText("Project")}
     </span>
   );
 }
@@ -118,7 +119,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
       {loading && (
         <div className="flex items-center gap-2 px-4 py-3 text-text-muted">
           <Loader2 size={12} className="animate-spin" />
-          <span>Loading config…</span>
+          <span>{uiText("Loading config…")}</span>
         </div>
       )}
 
@@ -147,7 +148,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
                   : "bg-success/10 text-success"
               }`}
             >
-              {config.enabled === false ? "Disabled" : "Enabled"}
+              {config.enabled === false ? uiText("Disabled") : uiText("Enabled")}
             </span>
           </div>
 
@@ -155,7 +156,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
           {isStdio && config.command && (
             <div className="px-4 py-2.5">
               <p className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1">
-                Command
+                {uiText("Command")}
               </p>
               <code className="text-text-base font-mono text-[12px] break-all">
                 {config.command}
@@ -170,7 +171,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
           {isStdio && config.cwd && (
             <div className="px-4 py-2.5">
               <p className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1">
-                Working Dir
+                {uiText("Working Dir")}
               </p>
               <code className="text-text-base font-mono text-[12px] break-all">{config.cwd}</code>
             </div>
@@ -180,7 +181,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
           {isStdio && envEntries.length > 0 && (
             <div className="px-4 py-2.5">
               <p className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1.5 flex items-center gap-1">
-                <Variable size={10} /> Env vars
+                <Variable size={10} /> {uiText("Env vars")}
               </p>
               <ul className="space-y-1">
                 {envEntries.map(([k, v]) => (
@@ -188,7 +189,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
                     <span className="text-brand text-[11px]">{k}</span>
                     <span className="text-text-muted text-[11px]">=</span>
                     <span className="text-text-base text-[11px] truncate">
-                      {v !== "" ? v : <em className="text-text-muted/60">empty</em>}
+                      {v !== "" ? v : <em className="text-text-muted/60">{uiText("empty")}</em>}
                     </span>
                   </li>
                 ))}
@@ -210,7 +211,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
           {!isStdio && headerEntries.length > 0 && (
             <div className="px-4 py-2.5">
               <p className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1.5">
-                Headers
+                {uiText("Headers")}
               </p>
               <ul className="space-y-1">
                 {headerEntries.map(([k, v]) => (
@@ -232,7 +233,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
                 onClick={() => onNavigate(name)}
                 className="flex items-center gap-1 text-brand hover:text-brand-hover text-[11px] font-medium transition-colors"
               >
-                View full configuration
+                {uiText("View full configuration")}
                 <ArrowUpRight size={11} />
               </button>
             </div>
@@ -280,7 +281,7 @@ function McpAvailabilityPill({ name }: { name: string }) {
     return (
       <span
         className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full border border-border-strong/40 bg-bg-sidebar text-text-muted leading-none flex-shrink-0"
-        title="Checking availability…"
+        title={uiText("Checking availability…")}
       >
         <Loader2 size={9} className="animate-spin" />
       </span>
@@ -297,7 +298,7 @@ function McpAvailabilityPill({ name }: { name: string }) {
       <span
         className={`w-1.5 h-1.5 rounded-full ${status.available ? "bg-success" : "bg-warning"}`}
       />
-      {status.available ? "Live" : "Unavailable"}
+      {status.available ? uiText("Live") : uiText("Unavailable")}
     </span>
   );
 }
@@ -387,7 +388,7 @@ export function McpSelector({
               onClick={(e) => { e.stopPropagation(); setAdding(!adding); }}
               className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
             >
-              <Plus size={12} /> Add from Library
+              <Plus size={12} /> {uiText("Add from Library")}
             </button>
             {adding && (
               <DropdownMenu className="absolute right-0 w-72 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-72 overflow-y-auto">
@@ -400,7 +401,7 @@ export function McpSelector({
                       if (e.key === "Escape") { setAdding(false); setSearch(""); }
                       if (e.key === "Enter" && filteredServers.length === 1) handleAdd(filteredServers[0]!);
                     }}
-                    placeholder="Search MCP servers..."
+                    placeholder={uiText("Search MCP servers...")}
                     autoFocus
                     className="w-full bg-bg-input border border-border-strong/40 focus:border-brand rounded px-2 py-1 text-[12px] text-text-base placeholder-text-muted/50 outline-none"
                   />
@@ -468,7 +469,7 @@ export function McpSelector({
                     <div className="text-[13px] font-medium text-text-base truncate">{srv}</div>
                     {canToggleEnabled && !enabled && (
                       <div className="text-[11px] text-text-muted truncate">
-                        Kept in Automatic only — not synced
+                        {uiText("Kept in Automatic only — not synced")}
                       </div>
                     )}
                   </div>
@@ -494,9 +495,9 @@ export function McpSelector({
                         ? "border-success/30 text-success bg-success/10 hover:bg-success/15"
                         : "border-border-strong/40 text-text-muted bg-bg-sidebar hover:bg-surface"
                     }`}
-                    title={enabled ? "Disable syncing for this project" : "Enable syncing for this project"}
+                    title={enabled ? uiText("Disable syncing for this project") : uiText("Enable syncing for this project")}
                   >
-                    {enabled ? "On" : "Off"}
+                    {enabled ? uiText("On") : uiText("Off")}
                   </button>
                 )}
 
@@ -505,7 +506,7 @@ export function McpSelector({
                     type="button"
                     onClick={(e) => { e.stopPropagation(); onRemove(idx); }}
                     className={`p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors flex-shrink-0 ${showRemoveButtonAlways ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
-                    title="Remove"
+                    title={uiText("Remove")}
                   >
                     {showRemoveButtonAlways ? <Trash2 size={12} /> : <X size={12} />}
                   </button>

@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 // Extracted verbatim from Projects.tsx (behavior-preserving refactor).
 
 import { useEffect } from "react";
@@ -28,7 +29,7 @@ export function RebuildConfirmationModal({ preview, busy, onConfirm, onClose }: 
 
   const renderPills = (items: string[], tone: "neutral" | "success" | "danger") => {
     if (items.length === 0) {
-      return <span className="text-[11px] italic text-text-muted/70">none</span>;
+      return <span className="text-[11px] italic text-text-muted/70">{uiText("none")}</span>;
     }
 
     const toneClass = tone === "success"
@@ -60,7 +61,7 @@ export function RebuildConfirmationModal({ preview, busy, onConfirm, onClose }: 
       >
         <div className="flex items-center justify-between px-5 py-3 border-b border-border-strong flex-shrink-0">
           <div className="flex items-center gap-3">
-            <span className="text-[11px] font-medium text-warning/70 uppercase tracking-wider">Rebuild Project</span>
+            <span className="text-[11px] font-medium text-warning/70 uppercase tracking-wider">{uiText("Rebuild Project")}</span>
             <span className="text-border-strong">/</span>
             <span className="text-[13px] font-mono text-text-base">{preview.project_name}</span>
           </div>
@@ -72,17 +73,17 @@ export function RebuildConfirmationModal({ preview, busy, onConfirm, onClose }: 
         <div className="px-5 py-4 space-y-4 overflow-y-auto flex-1 min-h-0">
           <div className="rounded-lg border border-warning/25 bg-warning/5 px-4 py-3">
             <p className="text-[13px] text-text-base leading-relaxed">
-              Rebuild will replace Automatic's saved project state with what it can detect from the current project files on disk.
+              {uiText("Rebuild will replace Automatic's saved project state with what it can detect from the current project files on disk.")}
             </p>
             <p className="text-[12px] text-text-muted mt-1">
-              This compares feature state, not file contents.
+              {uiText("This compares feature state, not file contents.")}
             </p>
           </div>
 
           {refusedFiles.length > 0 && (
             <div className="rounded-lg border border-warning/25 bg-warning/5 px-4 py-3">
               <p className="text-[13px] text-text-base leading-relaxed">
-                Automatic could not read these agent files. They stay on disk, and any saved version stays in the project.
+                {uiText("Automatic could not read these agent files. They stay on disk, and any saved version stays in the project.")}
               </p>
               <ul className="mt-2 space-y-1">
                 {refusedFiles.map((line) => (
@@ -105,21 +106,21 @@ export function RebuildConfirmationModal({ preview, busy, onConfirm, onClose }: 
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-px bg-border-strong/20">
                     <div className="bg-bg-sidebar p-3 space-y-2">
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Automatic now</div>
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">{uiText("Automatic now")}</div>
                       {renderPills(category.automatic, "neutral")}
                     </div>
                     <div className="bg-bg-sidebar p-3 space-y-2">
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Detected on disk</div>
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">{uiText("Detected on disk")}</div>
                       {renderPills(category.disk, "neutral")}
                     </div>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-px bg-border-strong/20 border-t border-border-strong/30">
                     <div className="bg-bg-sidebar p-3 space-y-2">
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-success">Will be added</div>
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-success">{uiText("Will be added")}</div>
                       {renderPills(category.added, "success")}
                     </div>
                     <div className="bg-bg-sidebar p-3 space-y-2">
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-danger">Will be removed</div>
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-danger">{uiText("Will be removed")}</div>
                       {renderPills(category.removed, "danger")}
                     </div>
                   </div>
@@ -128,13 +129,13 @@ export function RebuildConfirmationModal({ preview, busy, onConfirm, onClose }: 
             </div>
           ) : (
             <div className="rounded-lg border border-border-strong/40 bg-bg-input px-4 py-3 text-[13px] text-text-muted">
-              No feature differences detected. Rebuild will just refresh Automatic's stored snapshots and derived state.
+              {uiText("No feature differences detected. Rebuild will just refresh Automatic's stored snapshots and derived state.")}
             </div>
           )}
 
           {unchangedCategories.length > 0 && (
             <div className="rounded-lg border border-border-strong/30 bg-bg-input/40 px-4 py-3">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-text-muted mb-2">Unchanged</div>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-text-muted mb-2">{uiText("Unchanged")}</div>
               <div className="flex flex-wrap gap-1.5">
                 {unchangedCategories.map((category) => (
                   <span key={category.key} className="inline-flex items-center px-2 py-0.5 rounded-full border border-border-strong/30 text-[11px] text-text-muted">
@@ -152,14 +153,14 @@ export function RebuildConfirmationModal({ preview, busy, onConfirm, onClose }: 
             disabled={busy}
             className="px-3 py-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors disabled:opacity-40"
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button
             onClick={onConfirm}
             disabled={busy}
             className="px-3 py-1.5 text-[12px] font-medium rounded bg-warning/15 text-warning border border-warning/30 hover:bg-warning/25 hover:border-warning/50 transition-colors disabled:opacity-50"
           >
-            {busy ? "Rebuilding..." : "Confirm Rebuild"}
+            {busy ? uiText("Rebuilding...") : uiText("Confirm Rebuild")}
           </button>
         </div>
       </div>

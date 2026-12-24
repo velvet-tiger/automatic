@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import { useEffect, useRef, useState } from "react";
@@ -175,14 +176,14 @@ export function RulesPanel({
         {/* ── Section header ── */}
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-[15px] font-semibold text-text-base">Rules</h2>
+            <h2 className="text-[15px] font-semibold text-text-base">{uiText("Rules")}</h2>
             <p className="text-[12px] text-text-muted mt-0.5">
-              Rules are injected into all agent instruction files when the project is synced.
+              {uiText("Rules are injected into all agent instruction files when the project is synced.")}
             </p>
           </div>
           {totalActive > 0 && (
             <span className="text-[11px] text-brand bg-brand/10 px-2 py-0.5 rounded border border-brand/20">
-              {totalActive} active
+              {totalActive} {uiText("active")}
             </span>
           )}
         </div>
@@ -192,7 +193,7 @@ export function RulesPanel({
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
               <Edit2 size={13} className="text-text-muted" />
-              <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Project Rules</span>
+              <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Project Rules")}</span>
               {customRules.length > 0 && (
                 <span className="text-[10px] bg-bg-sidebar border border-border-strong/40 rounded-full px-1.5 py-0.5 text-text-muted leading-none">
                   {customRules.length}
@@ -203,11 +204,11 @@ export function RulesPanel({
               onClick={handleAddCustomRule}
               className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
             >
-              <Plus size={12} /> Add Rule
+              <Plus size={12} /> {uiText("Add Rule")}
             </button>
           </div>
           <p className="text-[12px] text-text-muted mb-3">
-            Write rules directly in this project. They are injected alongside any global rules selected below.
+            {uiText("Write rules directly in this project. They are injected alongside any global rules selected below.")}
           </p>
 
           {customRules.length === 0 ? (
@@ -215,7 +216,7 @@ export function RulesPanel({
               onClick={handleAddCustomRule}
               className="w-full flex items-center justify-center gap-2 px-4 py-6 border border-dashed border-border-strong/60 hover:border-brand/40 rounded-lg text-text-muted hover:text-brand transition-colors text-[13px]"
             >
-              <Plus size={14} /> Write your first project rule
+              <Plus size={14} /> {uiText("Write your first project rule")}
             </button>
           ) : (
             <div className="space-y-2">
@@ -236,13 +237,13 @@ export function RulesPanel({
                           type="text"
                           value={customRuleEditName}
                           onChange={(e) => setCustomRuleEditName(e.target.value)}
-                          placeholder="Rule name"
+                          placeholder={uiText("Rule name")}
                           className="w-full bg-bg-sidebar border border-border-strong/40 focus:border-brand rounded-md px-3 py-1.5 text-[13px] text-text-base placeholder-text-muted/50 outline-none transition-colors font-medium"
                         />
                         <LineNumberedTextarea
                           value={customRuleEditContent}
                           onChange={setCustomRuleEditContent}
-                          placeholder="Write the rule content in Markdown…"
+                          placeholder={uiText("Write the rule content in Markdown…")}
                           variant="inline"
                           rows={8}
                           className="w-full"
@@ -252,13 +253,13 @@ export function RulesPanel({
                             onClick={() => setCustomRuleEditingIdx(null)}
                             className="px-3 py-1 text-[12px] text-text-muted hover:text-text-base transition-colors"
                           >
-                            Cancel
+                            {uiText("Cancel")}
                           </button>
                           <button
                             onClick={handleCommitCustomRule}
                             className="flex items-center gap-1 px-3 py-1 bg-brand hover:bg-brand-hover text-white text-[12px] font-medium rounded transition-colors"
                           >
-                            <Check size={11} /> Save
+                            <Check size={11} /> {uiText("Save")}
                           </button>
                         </div>
                       </div>
@@ -266,13 +267,13 @@ export function RulesPanel({
                       <div className="flex items-center gap-3 px-3 py-2.5">
                         <ScrollText size={14} className="flex-shrink-0 text-text-muted" />
                         <div className="flex-1 min-w-0">
-                          <div className="text-[13px] font-medium text-text-base truncate">{rule.name || "Untitled Rule"}</div>
+                          <div className="text-[13px] font-medium text-text-base truncate">{rule.name || uiText("Untitled Rule")}</div>
                           {rule.content.trim() ? (
                             <div className="text-[11px] text-text-muted truncate mt-0.5">
                               {rule.content.trim().split("\n")[0]}
                             </div>
                           ) : (
-                            <div className="text-[11px] text-text-muted/60 italic mt-0.5">Empty — add content to activate</div>
+                            <div className="text-[11px] text-text-muted/60 italic mt-0.5">{uiText("Empty — add content to activate")}</div>
                           )}
                         </div>
                         <TokenPill text={rule.content} />
@@ -281,21 +282,21 @@ export function RulesPanel({
                             onClick={() => onPromoteCustomRule(idx)}
                             disabled={!rule.name.trim()}
                             className="p-1.5 text-text-muted hover:text-brand hover:bg-brand/10 rounded transition-colors disabled:opacity-40 disabled:hover:text-text-muted disabled:hover:bg-transparent"
-                            title="Promote to Global Rule"
+                            title={uiText("Promote to Global Rule")}
                           >
                             <Globe size={12} />
                           </button>
                           <button
                             onClick={() => handleStartEditCustomRule(idx)}
                             className="p-1.5 text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded transition-colors"
-                            title="Edit"
+                            title={uiText("Edit")}
                           >
                             <Edit2 size={12} />
                           </button>
                           <button
                             onClick={() => handleDeleteCustomRule(idx)}
                             className="p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors"
-                            title="Delete"
+                            title={uiText("Delete")}
                           >
                             <Trash2 size={12} />
                           </button>
@@ -317,7 +318,7 @@ export function RulesPanel({
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
               <ScrollText size={13} className="text-text-muted" />
-              <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Global Rules</span>
+              <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Global Rules")}</span>
               {projectRules.length > 0 && (
                 <span className="text-[10px] bg-bg-sidebar border border-border-strong/40 rounded-full px-1.5 py-0.5 text-text-muted leading-none">
                   {projectRules.length}
@@ -329,7 +330,7 @@ export function RulesPanel({
                 onClick={() => setGlobalRuleAdding(!globalRuleAdding)}
                 className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
               >
-                <Plus size={12} /> Add from Library
+                <Plus size={12} /> {uiText("Add from Library")}
               </button>
               {globalRuleAdding && (
                 <DropdownMenu className="absolute right-0 w-72 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-72 overflow-y-auto">
@@ -346,7 +347,7 @@ export function RulesPanel({
                           setGlobalRuleSearch("");
                         }
                       }}
-                      placeholder="Search rules..."
+                      placeholder={uiText("Search rules...")}
                       autoFocus
                       className="w-full bg-bg-input border border-border-strong/40 focus:border-brand rounded px-2 py-1 text-[12px] text-text-base placeholder-text-muted/50 outline-none"
                     />
@@ -382,7 +383,7 @@ export function RulesPanel({
           </div>
 
           {projectRules.length === 0 && !globalRuleAdding && (
-            <p className="text-[12px] text-text-muted italic pl-1">No global rules selected.</p>
+            <p className="text-[12px] text-text-muted italic pl-1">{uiText("No global rules selected.")}</p>
           )}
           <div className="space-y-2">
             {projectRules.map((ruleId) => {
@@ -415,7 +416,7 @@ export function RulesPanel({
                           {ruleName}
                         </div>
                         <div className="text-[11px] text-text-muted truncate">
-                          {missing ? "This rule is no longer in the library." : ruleId}
+                          {missing ? uiText("This rule is no longer in the library.") : ruleId}
                         </div>
                       </div>
                       <ChevronRight
@@ -425,7 +426,7 @@ export function RulesPanel({
                     </button>
                     {missing ? (
                       <span className="text-[11px] text-warning bg-warning/10 border border-warning/20 rounded px-2 py-0.5 flex-shrink-0">
-                        Missing
+                        {uiText("Missing")}
                       </span>
                     ) : (
                       <TokenPill text={globalRuleContentCache[ruleId] ?? ""} />
@@ -437,7 +438,7 @@ export function RulesPanel({
                       className={`p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors flex-shrink-0 ${
                         missing ? "" : "opacity-0 group-hover:opacity-100"
                       }`}
-                      title="Remove"
+                      title={uiText("Remove")}
                     >
                       <X size={12} />
                     </button>
@@ -452,27 +453,27 @@ export function RulesPanel({
                             type="button"
                             onClick={() => onNavigateToRule(ruleId)}
                             className="flex items-center gap-1 text-[11px] text-text-muted hover:text-brand transition-colors"
-                            title="Open this rule in the Rules library"
+                            title={uiText("Open this rule in the Rules library")}
                           >
                             <ExternalLink size={11} />
-                            Open in Library
+                            {uiText("Open in Library")}
                           </button>
                         </div>
                       )}
                       <div className="px-4 py-3 max-h-80 overflow-y-auto custom-scrollbar">
                         {rulePreview.state === "loading" && (
-                          <p className="text-[12px] text-text-muted italic">Loading…</p>
+                          <p className="text-[12px] text-text-muted italic">{uiText("Loading…")}</p>
                         )}
                         {rulePreview.state === "error" && (
                           <p role="alert" className="text-[12px] text-danger">
-                            Could not read this rule: {rulePreview.message}
+                            {uiText("Could not read this rule:")} {rulePreview.message}
                           </p>
                         )}
                         {rulePreview.state === "loaded" && (
                           rulePreview.content.trim() ? (
                             <MarkdownPreview content={rulePreview.content} />
                           ) : (
-                            <p className="text-[12px] text-text-muted italic">This rule is empty.</p>
+                            <p className="text-[12px] text-text-muted italic">{uiText("This rule is empty.")}</p>
                           )
                         )}
                       </div>
@@ -486,8 +487,8 @@ export function RulesPanel({
           {availableRules.length === 0 && (
             <div className="px-4 py-6 bg-bg-input border border-border-strong/40 rounded-lg text-center">
               <ScrollText size={18} className="mx-auto mb-2 text-text-muted" strokeWidth={1.5} />
-              <p className="text-[13px] text-text-muted mb-1">No global rules yet.</p>
-              <p className="text-[12px] text-text-muted/70">Create reusable rules in the Rules section of the sidebar.</p>
+              <p className="text-[13px] text-text-muted mb-1">{uiText("No global rules yet.")}</p>
+              <p className="text-[12px] text-text-muted/70">{uiText("Create reusable rules in the Rules section of the sidebar.")}</p>
             </div>
           )}
         </section>
@@ -499,7 +500,7 @@ export function RulesPanel({
               disabled={syncStatus === "syncing"}
               className="flex items-center gap-1.5 px-4 py-2 bg-brand hover:bg-brand-hover text-white text-[13px] font-medium rounded shadow-sm transition-colors disabled:opacity-50"
             >
-              <Check size={13} /> {syncStatus === "syncing" ? "Saving…" : "Save Changes"}
+              <Check size={13} /> {syncStatus === "syncing" ? uiText("Saving…") : uiText("Save Changes")}
             </button>
           </div>
         )}
@@ -509,12 +510,10 @@ export function RulesPanel({
       <div className="w-52 flex-shrink-0">
         <div className="rounded-md bg-bg-input border border-border-strong/30 px-3 py-2.5 text-[11px] text-text-muted space-y-2.5 sticky top-0">
           <div>
-            <p className="font-medium text-text-base text-[12px]">Write rules to separate files</p>
+            <p className="font-medium text-text-base text-[12px]">{uiText("Write rules to separate files")}</p>
             <p className="leading-relaxed mt-1">
-              Instead of embedding rules inline, each rule is saved as its own file under{" "}
-              <code className="text-[10px] bg-bg-sidebar px-1 rounded">.automatic/instructions/</code>.
-              The instruction file becomes a short index that lists them. When the experimental
-              rules folder is on in Settings, it is used instead.
+              {uiText("Instead of embedding rules inline, each rule is saved as its own file under")}{" "}
+              <code className="text-[10px] bg-bg-sidebar px-1 rounded">.automatic/instructions/</code>{uiText(". The instruction file becomes a short index that lists them. When the experimental rules folder is on in Settings, it is used instead.")}
             </p>
           </div>
           <button
@@ -528,7 +527,7 @@ export function RulesPanel({
               project.instructions_index_mode ? "bg-brand/10 text-brand" : "bg-bg-sidebar text-text-muted"
             }`}
           >
-            <span className="text-[11px] font-medium">{project.instructions_index_mode ? "Enabled" : "Disabled"}</span>
+            <span className="text-[11px] font-medium">{project.instructions_index_mode ? uiText("Enabled") : uiText("Disabled")}</span>
             <span
               className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors flex-shrink-0 ${
                 project.instructions_index_mode ? "bg-brand" : "bg-border-strong/60"

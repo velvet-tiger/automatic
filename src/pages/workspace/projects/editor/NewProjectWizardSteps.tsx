@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 // Optional steps of the new-project wizard: group, profile, tools and settings.
 // The steps only collect choices. ProjectEditor applies them when the project is created.
 
@@ -70,7 +71,7 @@ export function WizardNav({
         onClick={onBack}
         className="flex-1 px-4 py-2.5 bg-bg-sidebar hover:bg-surface text-text-muted hover:text-text-base text-[13px] font-medium rounded transition-colors"
       >
-        Back
+        {uiText("Back")}
       </button>
       <button
         onClick={onNext}
@@ -84,7 +85,7 @@ export function WizardNav({
 
 /** "Skip" when nothing is chosen, otherwise "Continue". */
 export function continueLabel(selectedCount: number): string {
-  return selectedCount === 0 ? "Skip" : "Continue";
+  return uiText(selectedCount === 0 ? "Skip" : "Continue");
 }
 
 function WizardChoice({
@@ -161,13 +162,13 @@ export function WizardGroupStep({
   return (
     <WizardStepFrame
       icon={<Layers size={24} className="text-brand" strokeWidth={1.5} />}
-      title="Add to a group"
-      description="Optionally add this project to one or more groups. Agents see the other projects in each group."
+      title={uiText("Add to a group")}
+      description={uiText("Optionally add this project to one or more groups. Agents see the other projects in each group.")}
     >
       {loading ? (
-        <EmptyNote>Loading groups…</EmptyNote>
+        <EmptyNote>{uiText("Loading groups…")}</EmptyNote>
       ) : groups.length === 0 ? (
-        <EmptyNote>No groups exist yet. You can create one later and add this project to it.</EmptyNote>
+        <EmptyNote>{uiText("No groups exist yet. You can create one later and add this project to it.")}</EmptyNote>
       ) : (
         <div className="space-y-1 max-h-56 overflow-y-auto custom-scrollbar">
           {groups.map((name) => (
@@ -228,11 +229,11 @@ export function WizardProfileStep({
   return (
     <WizardStepFrame
       icon={<UserCog size={24} className="text-brand" strokeWidth={1.5} />}
-      title="Assign a profile"
-      description="Optionally attach one or more profiles. A profile keeps its skills, MCP servers and rules in step across every project that uses it."
+      title={uiText("Assign a profile")}
+      description={uiText("Optionally attach one or more profiles. A profile keeps its skills, MCP servers and rules in step across every project that uses it.")}
     >
       {!hasRows ? (
-        <EmptyNote>No profiles yet. You can create one in the Library and attach it later.</EmptyNote>
+        <EmptyNote>{uiText("No profiles yet. You can create one in the Library and attach it later.")}</EmptyNote>
       ) : (
         <div className="space-y-1 max-h-56 overflow-y-auto custom-scrollbar">
           {[...profiles.map((p) => ({ name: p.name, description: p.description })),
@@ -284,13 +285,13 @@ export function WizardToolsStep({
   return (
     <WizardStepFrame
       icon={<Wrench size={24} className="text-brand" strokeWidth={1.5} />}
-      title="Enable tools"
-      description="Optionally turn on the tools that your enabled plugins provide for this project."
+      title={uiText("Enable tools")}
+      description={uiText("Optionally turn on the tools that your enabled plugins provide for this project.")}
     >
       {loading ? (
-        <EmptyNote>Loading tools…</EmptyNote>
+        <EmptyNote>{uiText("Loading tools…")}</EmptyNote>
       ) : projectScoped.length === 0 ? (
-        <EmptyNote>No tools available. Enable a plugin in Settings to register tools.</EmptyNote>
+        <EmptyNote>{uiText("No tools available. Enable a plugin in Settings to register tools.")}</EmptyNote>
       ) : (
         <div className="space-y-1 max-h-56 overflow-y-auto custom-scrollbar">
           {projectScoped.map((e) => (
@@ -298,7 +299,7 @@ export function WizardToolsStep({
               key={e.name}
               title={e.display_name}
               description={e.description}
-              badge={detected.includes(e.name) ? "Detected" : undefined}
+              badge={detected.includes(e.name) ? uiText("Detected") : undefined}
               selected={selected.includes(e.name)}
               onToggle={() => onChange(toggled(selected, e.name))}
             />
@@ -331,17 +332,17 @@ export function WizardSettingsStep({
   return (
     <WizardStepFrame
       icon={<Settings size={24} className="text-brand" strokeWidth={1.5} />}
-      title="Project settings"
-      description="Choose how Automatic writes files for this project. You can change these later in the Settings tab."
+      title={uiText("Project settings")}
+      description={uiText("Choose how Automatic writes files for this project. You can change these later in the Settings tab.")}
     >
       <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden divide-y divide-border-strong/30">
         <div className="px-4 py-3 flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <div className="text-[13px] font-medium text-text-base">Sync Mode</div>
+            <div className="text-[13px] font-medium text-text-base">{uiText("Sync Mode")}</div>
             <div className="text-[11px] text-text-muted mt-0.5 leading-relaxed">
               {silent
-                ? "Files are written to .automatic/silent/ only. The exception is Claude Code's personal .claude/settings.local.json, which lists the other folders it may edit."
-                : "Files are written directly into the project directory (CLAUDE.md, .agents/, .claude/, etc.)."}
+                ? uiText("Files are written to .automatic/silent/ only. The exception is Claude Code's personal .claude/settings.local.json, which lists the other folders it may edit.")
+                : uiText("Files are written directly into the project directory (CLAUDE.md, .agents/, .claude/, etc.).")}
             </div>
           </div>
           <div className="flex gap-1.5 flex-shrink-0">
@@ -349,43 +350,41 @@ export function WizardSettingsStep({
               onClick={() => onChange({ mode: "normal" })}
               className={`${MODE_BUTTON_BASE} ${!silent ? MODE_BUTTON_ON : MODE_BUTTON_OFF}`}
             >
-              Normal
+              {uiText("Normal")}
             </button>
             <button
               onClick={() => onChange({ mode: "silent" })}
               className={`${MODE_BUTTON_BASE} ${silent ? MODE_BUTTON_ON : MODE_BUTTON_OFF}`}
             >
-              Silent
+              {uiText("Silent")}
             </button>
           </div>
         </div>
 
         <div className="px-4 py-3 flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <div className="text-[13px] font-medium text-text-base">Manage .gitignore</div>
+            <div className="text-[13px] font-medium text-text-base">{uiText("Manage .gitignore")}</div>
             <div className="text-[11px] text-text-muted mt-0.5 leading-relaxed">
-              Keep a managed block in .gitignore listing every file Automatic writes, so generated
-              config is not committed.
+              {uiText("Keep a managed block in .gitignore listing every file Automatic writes, so generated config is not committed.")}
             </div>
           </div>
           <SettingSwitch
             checked={settings.manage_gitignore === true}
-            label="Manage .gitignore for this project"
+            label={uiText("Manage .gitignore for this project")}
             onToggle={() => onChange({ manage_gitignore: !settings.manage_gitignore })}
           />
         </div>
 
         <div className="px-4 py-3 flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <div className="text-[13px] font-medium text-text-base">Read only for new checkouts</div>
+            <div className="text-[13px] font-medium text-text-base">{uiText("Read only for new checkouts")}</div>
             <div className="text-[11px] text-text-muted mt-0.5 leading-relaxed">
-              Saved in .automatic.json. Anyone who adds this project from a copy of the repository
-              starts in read-only mode. It does not make this computer read only.
+              {uiText("Saved in .automatic.json. Anyone who adds this project from a copy of the repository starts in read-only mode. It does not make this computer read only.")}
             </div>
           </div>
           <SettingSwitch
             checked={settings.read_only === true}
-            label="Read only for new checkouts"
+            label={uiText("Read only for new checkouts")}
             onToggle={() => onChange({ read_only: !settings.read_only })}
           />
         </div>
@@ -393,7 +392,7 @@ export function WizardSettingsStep({
       <WizardNav
         onBack={onBack}
         onNext={onCreate}
-        nextLabel="Create Project"
+        nextLabel={uiText("Create Project")}
         nextIcon={<Check size={13} />}
       />
     </WizardStepFrame>

@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import type { ProjectNotice, ProjectNoticeSeverity } from "../../types";
@@ -97,7 +98,7 @@ export function ProjectNoticeList({ projectKey, notices, renderNotice }: Project
           ))}
         </span>
         <span className="ml-auto flex items-center gap-1 text-[11px] text-text-muted">
-          {open ? "Hide" : "Show"}
+          {open ? uiText("Hide") : uiText("Show")}
           {open ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
         </span>
       </button>

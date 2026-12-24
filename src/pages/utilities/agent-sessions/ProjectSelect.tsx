@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 // The project picker in the New session heading: a short list with search,
 // and a button that opens the full picker.
 
@@ -189,7 +190,7 @@ export function ProjectSelect({
       <button
         ref={triggerRef}
         type="button"
-        aria-label="Project"
+        aria-label={uiText("Project")}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         aria-describedby={valueId}
@@ -220,7 +221,7 @@ export function ProjectSelect({
               ref={inputRef}
               type="text"
               role="combobox"
-              aria-label="Search projects"
+              aria-label={uiText("Search projects")}
               aria-controls={listId}
               aria-expanded="true"
               aria-autocomplete="list"
@@ -231,7 +232,7 @@ export function ProjectSelect({
                 setActive(0);
               }}
               onKeyDown={onInputKeyDown}
-              placeholder="Search projects"
+              placeholder={uiText("Search projects")}
               className="min-w-0 flex-1 bg-transparent text-[12px] text-text-base placeholder:text-text-muted/70 focus:outline-none"
             />
           </div>
@@ -239,11 +240,11 @@ export function ProjectSelect({
             ref={listRef}
             id={listId}
             role="listbox"
-            aria-label="Project"
+            aria-label={uiText("Project")}
             className="max-h-72 overflow-y-auto py-1 custom-scrollbar"
           >
             {rows.length === 0 && (
-              <p className="px-3 py-2 text-[12px] text-text-muted">No projects match “{query.trim()}”.</p>
+              <p className="px-3 py-2 text-[12px] text-text-muted">{uiText("No projects match “")}{query.trim()}”.</p>
             )}
             {rows.map((row, i) => (
               <ProjectRow
@@ -263,7 +264,7 @@ export function ProjectSelect({
               />
             ))}
             {!searching && !short.complete && favourites.length === 0 && (
-              <p className="px-3 py-2 text-[11px] text-text-muted/80">Star projects in the full list to keep them here.</p>
+              <p className="px-3 py-2 text-[11px] text-text-muted/80">{uiText("Star projects in the full list to keep them here.")}</p>
             )}
           </div>
           {!short.complete && (
@@ -272,7 +273,7 @@ export function ProjectSelect({
               onClick={openPicker}
               className="flex items-center justify-between gap-2 px-3 py-2 border-t border-border-strong/40 text-[12px] text-text-muted hover:bg-bg-sidebar hover:text-text-base cursor-pointer"
             >
-              <span>{searching ? "Search in the full list…" : `All projects (${projects.length})…`}</span>
+              <span>{searching ? uiText("Search in the full list…") : uiText("All projects ({0})…", projects.length)}</span>
               <kbd className="font-mono text-[10px] text-text-muted/70 border border-border-strong/40 rounded px-1">⌘O</kbd>
             </button>
           )}

@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, Download, Play } from "lucide-react";
@@ -166,7 +167,7 @@ function Link({ href, children }: React.ComponentPropsWithoutRef<"a"> & ExtraPro
       openPull(pull);
     };
     return (
-      <a href={href} onClick={onClick} title="Open in Pull Requests" className="text-brand hover:underline">
+      <a href={href} onClick={onClick} title={uiText("Open in Pull Requests")} className="text-brand hover:underline">
         {children}
       </a>
     );
@@ -349,21 +350,21 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
               className={buttonClass}
               title={
                 block.kind === "line"
-                  ? "Show this command in the terminal panel. It runs in a new tab only after you press Run there."
+                  ? uiText("Show this command in the terminal panel. It runs in a new tab only after you press Run there.")
                   : MULTILINE_RUN_REFUSAL
               }
             >
               <Play size={12} />
-              Run
+              {uiText("Run")}
             </button>
           )}
           <button type="button" onClick={() => void copy()} className={buttonClass}>
             {copied ? <Check size={12} className="text-success" /> : <Copy size={12} />}
-            {copied ? "Copied" : "Copy"}
+            {copied ? uiText("Copied") : uiText("Copy")}
           </button>
           <button type="button" onClick={() => void download()} className={buttonClass}>
             {saved ? <Check size={12} className="text-success" /> : <Download size={12} />}
-            {saved ? "Saved" : "Download"}
+            {saved ? uiText("Saved") : uiText("Download")}
           </button>
         </div>
       </div>

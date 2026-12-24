@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { createContext, useCallback, useContext, useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Copy } from "lucide-react";
 import { lineLabel, type FileReference } from "../lib/fileRefs";
@@ -102,7 +103,7 @@ function ActionableFileRef({ fileRef, actions, title, children }: {
     })),
     ...(actions.editors.length > 0 ? [CONTEXT_MENU_SEPARATOR] : []),
     {
-      label: "Copy path",
+      label: uiText("Copy path"),
       icon: <Copy size={13} className="text-text-muted" />,
       onSelect: () => {
         closeMenu();
@@ -124,7 +125,7 @@ function ActionableFileRef({ fileRef, actions, title, children }: {
         {children}
       </button>
       {error !== null && <span role="alert" className="ml-1.5 text-[11px] text-danger">{error}</span>}
-      {menu && <ContextMenu x={menu.x} y={menu.y} label="File actions" items={items} onClose={closeMenu} />}
+      {menu && <ContextMenu x={menu.x} y={menu.y} label={uiText("File actions")} items={items} onClose={closeMenu} />}
     </>
   );
 }

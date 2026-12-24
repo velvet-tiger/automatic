@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useCallback, useState } from "react";
 import { AlertCircle, CheckCircle2, GitBranch, Loader2, SquareTerminal, X } from "lucide-react";
 import { useOptionalTerminal } from "../../../../components/terminal/TerminalContext";
@@ -50,7 +51,7 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
   if (read.status === "loading") {
     return (
       <div className="flex-1 bg-bg-base">
-        <LoadingLine>Reading the repository</LoadingLine>
+        <LoadingLine>{uiText("Reading the repository")}</LoadingLine>
       </div>
     );
   }
@@ -58,9 +59,9 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
     return (
       <div className="flex-1 bg-bg-base p-6">
         {read.status === "failed" ? (
-          <ErrorLine>Could not read the repository: {read.error}</ErrorLine>
+          <ErrorLine>{uiText("Could not read the repository:")} {read.error}</ErrorLine>
         ) : (
-          <p className="text-[13px] text-text-muted">This project's folder is not in a git repository, or git is not installed.</p>
+          <p className="text-[13px] text-text-muted">{uiText("This project's folder is not in a git repository, or git is not installed.")}</p>
         )}
       </div>
     );
@@ -74,8 +75,8 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
       <PushFlowProvider>
       <div className="flex-1 min-w-0 h-full flex flex-col bg-bg-base">
         <RepoHeader status={status} />
-        {read.status === "failed" && <ErrorLine>Could not refresh the repository: {read.error}</ErrorLine>}
-        {trustRead.status === "failed" && <ErrorLine>Could not check whether this folder is trusted: {trustRead.error}</ErrorLine>}
+        {read.status === "failed" && <ErrorLine>{uiText("Could not refresh the repository:")} {read.error}</ErrorLine>}
+        {trustRead.status === "failed" && <ErrorLine>{uiText("Could not check whether this folder is trusted:")} {trustRead.error}</ErrorLine>}
         {trust !== null && !trust.trusted && <TrustNotice project={projectKey} trust={trust} onTrusted={bump} />}
         <ActionStatus />
         <PushPanel projectKey={projectKey} />
@@ -87,7 +88,7 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
               <AlertCircle size={13} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
               <span>
                 {operationText(status.operation)}
-                {operationRead.status === "failed" ? ` Automatic could not read it: ${operationRead.error}` : " Reading it…"}
+                {operationRead.status === "failed" ? uiText(" Automatic could not read it: {0}", operationRead.error) : uiText(" Reading it…")}
               </span>
             </div>
           )
@@ -148,7 +149,7 @@ function ActionStatus() {
           )}
         </span>
         <button type="button" onClick={write.cancel} className="h-6 px-2 rounded-md border border-border-strong/50 text-[11px] text-text-base hover:bg-surface-hover">
-          Cancel
+          {uiText("Cancel")}
         </button>
       </div>
     );
@@ -167,7 +168,7 @@ function ActionStatus() {
           <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-success" aria-hidden="true" />
         )}
         <span className="flex-1 min-w-0">{write.notice.text}</span>
-        <button type="button" onClick={() => write.setNotice(null)} aria-label="Dismiss" className="shrink-0 text-text-muted hover:text-text-base">
+        <button type="button" onClick={() => write.setNotice(null)} aria-label={uiText("Dismiss")} className="shrink-0 text-text-muted hover:text-text-base">
           <X size={13} aria-hidden="true" />
         </button>
       </div>
@@ -178,7 +179,7 @@ function ActionStatus() {
     <div role="alert" className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-[12px] text-text-base">
       <AlertCircle size={13} className="mt-0.5 shrink-0 text-danger" aria-hidden="true" />
       <pre className="flex-1 min-w-0 whitespace-pre-wrap break-words font-sans max-h-40 overflow-y-auto custom-scrollbar">{write.error}</pre>
-      <button type="button" onClick={write.clearError} aria-label="Dismiss" className="shrink-0 text-text-muted hover:text-text-base">
+      <button type="button" onClick={write.clearError} aria-label={uiText("Dismiss")} className="shrink-0 text-text-muted hover:text-text-base">
         <X size={13} aria-hidden="true" />
       </button>
     </div>
@@ -195,17 +196,17 @@ function RepoHeader({ status }: { status: GitStatus }) {
         {branchText(status)}
       </span>
       {status.upstream === null ? (
-        status.branch !== null && <span className="text-[12px] text-text-muted">No upstream</span>
+        status.branch !== null && <span className="text-[12px] text-text-muted">{uiText("No upstream")}</span>
       ) : (
         <span className="flex items-center gap-1.5 text-[12px] text-text-muted">
-          tracks <b className="font-mono font-medium text-text-base">{status.upstream}</b>
+          {uiText("tracks")} <b className="font-mono font-medium text-text-base">{status.upstream}</b>
           {status.upstreamGone ? (
-            <Pill tone="warn">upstream gone</Pill>
+            <Pill tone="warn">{uiText("upstream gone")}</Pill>
           ) : (
             <>
-              {(status.ahead ?? 0) > 0 && <Pill tone="info">{status.ahead} to push</Pill>}
-              {(status.behind ?? 0) > 0 && <Pill tone="warn">{status.behind} to pull</Pill>}
-              {(status.ahead ?? 0) === 0 && (status.behind ?? 0) === 0 && <Pill tone="ok">up to date</Pill>}
+              {(status.ahead ?? 0) > 0 && <Pill tone="info">{status.ahead} {uiText("to push")}</Pill>}
+              {(status.behind ?? 0) > 0 && <Pill tone="warn">{status.behind} {uiText("to pull")}</Pill>}
+              {(status.ahead ?? 0) === 0 && (status.behind ?? 0) === 0 && <Pill tone="ok">{uiText("up to date")}</Pill>}
             </>
           )}
         </span>
@@ -217,11 +218,11 @@ function RepoHeader({ status }: { status: GitStatus }) {
         <button
           type="button"
           onClick={() => terminal.newTab()}
-          title="Open a terminal tab in this folder"
+          title={uiText("Open a terminal tab in this folder")}
           className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input text-[12px] text-text-base hover:bg-surface-hover"
         >
           <SquareTerminal size={13} aria-hidden="true" />
-          Terminal
+          {uiText("Terminal")}
         </button>
       )}
     </div>

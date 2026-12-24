@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import type { RefObject } from "react";
@@ -90,11 +91,11 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
     <div className="space-y-8">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-[15px] font-semibold text-text-base">Agents</h2>
+          <h2 className="text-[15px] font-semibold text-text-base">{uiText("Agents")}</h2>
         </div>
         {customAgents.length > 0 && (
           <span className="text-[11px] text-brand bg-brand/10 px-2 py-0.5 rounded border border-brand/20">
-            {customAgents.length} {customAgents.length === 1 ? "agent" : "agents"}
+            {customAgents.length} {customAgents.length === 1 ? uiText("agent") : uiText("agents")}
           </span>
         )}
       </div>
@@ -104,7 +105,7 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <MessagesSquare size={13} className="text-text-muted" />
-            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Project Agents</span>
+            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Project Agents")}</span>
             {customAgents.length > 0 && (
               <span className="text-[10px] bg-bg-sidebar border border-border-strong/40 rounded-full px-1.5 py-0.5 text-text-muted leading-none">
                 {customAgents.length}
@@ -115,7 +116,7 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
             onClick={handleAddCustomAgent}
             className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
           >
-            <Plus size={12} /> Add Agent
+            <Plus size={12} /> {uiText("Add Agent")}
           </button>
         </div>
 
@@ -124,7 +125,7 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
             onClick={handleAddCustomAgent}
             className="w-full flex items-center justify-center gap-2 px-4 py-6 border border-dashed border-border-strong/60 hover:border-brand/40 rounded-lg text-text-muted hover:text-brand transition-colors text-[13px]"
           >
-            <Plus size={14} /> Create your first project agent
+            <Plus size={14} /> {uiText("Create your first project agent")}
           </button>
         ) : (
           <div className="space-y-2">
@@ -145,13 +146,13 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
                         type="text"
                         value={customAgentEditName}
                         onChange={(e) => setCustomAgentEditName(e.target.value)}
-                        placeholder="Agent display name"
+                        placeholder={uiText("Agent display name")}
                         className="w-full bg-bg-sidebar border border-border-strong/40 focus:border-brand rounded-md px-3 py-1.5 text-[13px] text-text-base placeholder-text-muted/50 outline-none transition-colors font-medium"
                       />
                       <LineNumberedTextarea
                         value={customAgentEditContent}
                         onChange={setCustomAgentEditContent}
-                        placeholder="Write the agent content as Markdown with YAML frontmatter..."
+                        placeholder={uiText("Write the agent content as Markdown with YAML frontmatter...")}
                         variant="inline"
                         rows={12}
                         className="w-full"
@@ -161,13 +162,13 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
                           onClick={() => setCustomAgentEditingIdx(null)}
                           className="px-3 py-1 text-[12px] text-text-muted hover:text-text-base transition-colors"
                         >
-                          Cancel
+                          {uiText("Cancel")}
                         </button>
                         <button
                           onClick={handleCommitCustomAgent}
                           className="flex items-center gap-1 px-3 py-1 bg-brand hover:bg-brand-hover text-white text-[12px] font-medium rounded transition-colors"
                         >
-                          <Check size={11} /> Save
+                          <Check size={11} /> {uiText("Save")}
                         </button>
                       </div>
                     </div>
@@ -175,13 +176,13 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
                     <div className="flex items-center gap-3 px-3 py-2.5">
                       <MessagesSquare size={14} className="flex-shrink-0 text-text-muted" />
                       <div className="flex-1 min-w-0">
-                        <div className="text-[13px] font-medium text-text-base truncate">{agent.name || "Untitled Agent"}</div>
+                        <div className="text-[13px] font-medium text-text-base truncate">{agent.name || uiText("Untitled Agent")}</div>
                         {agent.content.trim() ? (
                           <div className="text-[11px] text-text-muted truncate mt-0.5">
-                            {agent.content.trim().split("\n").find(l => l.trim() && !l.startsWith("---"))?.slice(0, 60) || "Custom agent"}
+                            {agent.content.trim().split("\n").find(l => l.trim() && !l.startsWith("---"))?.slice(0, 60) || uiText("Custom agent")}
                           </div>
                         ) : (
-                          <div className="text-[11px] text-text-muted/60 italic mt-0.5">Empty</div>
+                          <div className="text-[11px] text-text-muted/60 italic mt-0.5">{uiText("Empty")}</div>
                         )}
                       </div>
                       <TokenPill text={agent.content} />
@@ -189,14 +190,14 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
                         <button
                           onClick={() => handleStartEditCustomAgent(idx)}
                           className="p-1.5 text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded transition-colors"
-                          title="Edit"
+                          title={uiText("Edit")}
                         >
                           <Edit2 size={12} />
                         </button>
                         <button
                           onClick={() => handleDeleteCustomAgent(idx)}
                           className="p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors"
-                          title="Delete"
+                          title={uiText("Delete")}
                         >
                           <Trash2 size={12} />
                         </button>
@@ -215,7 +216,7 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <div className="p-1 bg-icon-agent/10 rounded"><Globe size={12} className="text-icon-agent" /></div>
-            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Workspace Agents</span>
+            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Workspace Agents")}</span>
             {(project.user_agents?.length ?? 0) > 0 && (
               <span className="text-[10px] bg-bg-sidebar border border-border-strong/40 rounded-full px-1.5 py-0.5 text-text-muted leading-none">
                 {project.user_agents?.length ?? 0}
@@ -227,7 +228,7 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
               onClick={() => setUserAgentAdding(!userAgentAdding)}
               className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
             >
-              <Plus size={12} /> Add from Library
+              <Plus size={12} /> {uiText("Add from Library")}
             </button>
             {userAgentAdding && (
               <DropdownMenu className="absolute right-0 w-64 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-64 overflow-y-auto">
@@ -236,7 +237,7 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
                     type="text"
                     value={userAgentSearch}
                     onChange={(e) => setUserAgentSearch(e.target.value)}
-                    placeholder="Search agents..."
+                    placeholder={uiText("Search agents...")}
                     className="w-full bg-bg-input border border-border-strong/40 focus:border-brand rounded px-2 py-1 text-[12px] text-text-base placeholder-text-muted/50 outline-none"
                     autoFocus
                   />
@@ -254,8 +255,8 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
                     .length === 0 ? (
                     <div className="px-3 py-2 text-[12px] text-text-muted italic">
                       {availableUserAgents.length === 0
-                        ? "No workspace agents available"
-                        : "All agents already added"}
+                        ? uiText("No workspace agents available")
+                        : uiText("All agents already added")}
                     </div>
                   ) : (
                     availableUserAgents
@@ -302,7 +303,7 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
 
         {(project.user_agents?.length ?? 0) === 0 ? (
           <div className="text-[12px] text-text-muted/60 italic py-4 text-center">
-            No workspace agents selected. Add agents from your library to include them in this project.
+            {uiText("No workspace agents selected. Add agents from your library to include them in this project.")}
           </div>
         ) : (
           <div className="space-y-1">
@@ -332,7 +333,7 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
                         setDirty(true);
                       }}
                       className="p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors flex-shrink-0"
-                      title="Remove"
+                      title={uiText("Remove")}
                     >
                       <X size={12} />
                     </button>
@@ -352,7 +353,7 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
             disabled={syncStatus === "syncing"}
             className="flex items-center gap-1.5 px-4 py-2 bg-brand hover:bg-brand-hover text-white text-[13px] font-medium rounded shadow-sm transition-colors disabled:opacity-50"
           >
-            <Check size={13} /> {syncStatus === "syncing" ? "Saving..." : "Save Changes"}
+            <Check size={13} /> {syncStatus === "syncing" ? uiText("Saving...") : uiText("Save Changes")}
           </button>
         </div>
       )}

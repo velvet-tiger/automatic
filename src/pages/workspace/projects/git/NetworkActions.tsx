@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { FooterSelect } from "../../../../components/FooterSelect";
@@ -107,23 +108,23 @@ export function PushPanel({ projectKey, session, className = "mx-4 mt-3" }: { pr
     const left = step.remotes.filter((name) => !pushable.includes(name));
     const remote = pushable.includes(step.remote) ? step.remote : (pushable[0] ?? "");
     return (
-      <div role="alertdialog" aria-label="Choose a remote" className={`${className} space-y-2 rounded-lg border border-border-strong/40 bg-bg-sidebar px-3 py-2 text-[12px]`}>
+      <div role="alertdialog" aria-label={uiText("Choose a remote")} className={`${className} space-y-2 rounded-lg border border-border-strong/40 bg-bg-sidebar px-3 py-2 text-[12px]`}>
         <p className="text-text-base">
-          This repository has more than one remote and none is the default. Which one should <span className="font-mono">{branch}</span> go to? It will track the branch there.
+          {uiText("This repository has more than one remote and none is the default. Which one should")} <span className="font-mono">{branch}</span> {uiText("go to? It will track the branch there.")}
         </p>
         {known !== null && left.length > 0 && (
           <p className="text-[11px] text-text-muted">
-            Not offered: {left.map((name) => `${name} (${blocked.get(name) ?? "Automatic could not read it."})`).join(" ")}
+            {uiText("Not offered:")} {left.map((name) => `${name} (${blocked.get(name) ?? "Automatic could not read it."})`).join(" ")}
           </p>
         )}
-        {read.status === "failed" && <p className="text-[11px] text-danger">Could not read the remotes: {read.error}</p>}
+        {read.status === "failed" && <p className="text-[11px] text-danger">{uiText("Could not read the remotes:")} {read.error}</p>}
         <div className="flex items-center gap-2 justify-end">
           {pushable.length > 0 && <RemotePicker remotes={pushable} value={remote} onChange={(next) => setStep({ ...step, remote: next })} />}
           <button type="button" onClick={() => setStep(null)} className={PLAIN_BUTTON}>
-            Cancel
+            {uiText("Cancel")}
           </button>
           <ActionButton tone="primary" onClick={() => flow.push({ ...step.ask, remote, track: true })} disabled={remote === ""}>
-            Push
+            {uiText("Push")}
           </ActionButton>
         </div>
       </div>
@@ -136,19 +137,19 @@ export function PushPanel({ projectKey, session, className = "mx-4 mt-3" }: { pr
       runPull(write, mode, step.branch, step.from, strandOk, setStep);
     };
     return (
-      <div role="alertdialog" aria-label="Rebase would unmerge branches" className={`${className} space-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base`}>
+      <div role="alertdialog" aria-label={uiText("Rebase would unmerge branches")} className={`${className} space-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base`}>
         <p>
-          <b>The rebase did not start.</b> {strandText(outcome.branches, outcome.total, step.branch)}
+          <b>{uiText("The rebase did not start.")}</b> {strandText(outcome.branches, outcome.total, step.branch)}
         </p>
         <div className="flex justify-end gap-2">
           <button type="button" onClick={() => setStep(null)} className={PLAIN_BUTTON}>
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button type="button" onClick={() => again("merge", false)} className={PLAIN_BUTTON}>
-            Pull with merge
+            {uiText("Pull with merge")}
           </button>
           <ActionButton tone="danger" onClick={() => again("rebase", true)}>
-            Rebase anyway
+            {uiText("Rebase anyway")}
           </ActionButton>
         </div>
       </div>
@@ -158,14 +159,14 @@ export function PushPanel({ projectKey, session, className = "mx-4 mt-3" }: { pr
   const where = `${outcome.remote}/${outcome.target}`;
   const more = outcome.total - outcome.commits.length;
   return (
-    <div role="alertdialog" aria-label="Push refused" className={`${className} space-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base`}>
+    <div role="alertdialog" aria-label={uiText("Push refused")} className={`${className} space-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-text-base`}>
       <p>
-        <b>The push was refused.</b> <span className="font-mono">{where}</span> has {commitsText(outcome.total)} that this branch does not have. Pull them first, or push anyway to replace them.
+        <b>{uiText("The push was refused.")}</b> <span className="font-mono">{where}</span> {uiText("has")} {commitsText(outcome.total)} {uiText("that this branch does not have. Pull them first, or push anyway to replace them.")}
       </p>
       {step.confirming ? (
         <>
-          <p>Pushing anyway removes these commits from {where}:</p>
-          <ul aria-label="Commits that would be removed" className="rounded-md border border-border-strong/40 bg-bg-input">
+          <p>{uiText("Pushing anyway removes these commits from")} {where}:</p>
+          <ul aria-label={uiText("Commits that would be removed")} className="rounded-md border border-border-strong/40 bg-bg-input">
             {outcome.commits.map((c) => (
               <li key={c.hash} className="flex gap-2 px-2 py-1 border-b border-border-strong/40 last:border-b-0">
                 <span className="font-mono text-text-muted">{shortHash(c.hash)}</span>
@@ -173,25 +174,25 @@ export function PushPanel({ projectKey, session, className = "mx-4 mt-3" }: { pr
                 <span className="text-text-muted">{c.author}</span>
               </li>
             ))}
-            {more > 0 && <li className="px-2 py-1 text-text-muted">and {commitsText(more)} more</li>}
+            {more > 0 && <li className="px-2 py-1 text-text-muted">{uiText("and")} {commitsText(more)} {uiText("more")}</li>}
           </ul>
-          <p className="text-[11px] text-text-muted">It replaces them only if {where} has not changed since Automatic checked it.</p>
+          <p className="text-[11px] text-text-muted">{uiText("It replaces them only if")} {where} {uiText("has not changed since Automatic checked it.")}</p>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setStep(null)} className={PLAIN_BUTTON}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             <ActionButton tone="danger" onClick={() => flow.replace(step.ask, outcome.expected)}>
-              Push anyway
+              {uiText("Push anyway")}
             </ActionButton>
           </div>
         </>
       ) : (
         <div className="flex justify-end gap-2">
           <button type="button" onClick={() => setStep(null)} className={PLAIN_BUTTON}>
-            Close
+            {uiText("Close")}
           </button>
           <ActionButton tone="danger" onClick={() => setStep({ ...step, confirming: true })}>
-            Push anyway…
+            {uiText("Push anyway…")}
           </ActionButton>
         </div>
       )}
@@ -226,21 +227,21 @@ export function HeaderActions({ status }: { status: GitStatus }) {
   const push = () => flow.push({ branch: status.branch, remote: null, track: false, label: pushingText(status) });
   return (
     <>
-      <ActionButton small={false} onClick={fetch} title="Fetches every remote and removes remote branches that are gone there">
-        Fetch
+      <ActionButton small={false} onClick={fetch} title={uiText("Fetches every remote and removes remote branches that are gone there")}>
+        {uiText("Fetch")}
       </ActionButton>
       <span className="inline-flex items-center">
-        <ActionButton small={false} className="rounded-r-none" onClick={pull} disabled={blocked !== null} title={blocked ?? "Fast-forward only"}>
-          Pull
+        <ActionButton small={false} className="rounded-r-none" onClick={pull} disabled={blocked !== null} title={blocked ?? uiText("Fast-forward only")}>
+          {uiText("Pull")}
         </ActionButton>
         <RowMenu
-          label="Pull options"
+          label={uiText("Pull options")}
           className="rounded-l-none border-l-0"
           trigger={<ChevronDown size={13} aria-hidden="true" />}
           items={[
-            { label: "Pull, fast-forward only", onSelect: pull, write: true, disabledReason: blocked ?? undefined },
-            { label: "Pull with merge", onSelect: () => pullWith("merge"), write: true, disabledReason: blocked ?? undefined },
-            { label: "Pull with rebase", onSelect: () => pullWith("rebase"), write: true, disabledReason: blocked ?? undefined },
+            { label: uiText("Pull, fast-forward only"), onSelect: pull, write: true, disabledReason: blocked ?? undefined },
+            { label: uiText("Pull with merge"), onSelect: () => pullWith("merge"), write: true, disabledReason: blocked ?? undefined },
+            { label: uiText("Pull with rebase"), onSelect: () => pullWith("rebase"), write: true, disabledReason: blocked ?? undefined },
           ]}
         />
       </span>

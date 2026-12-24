@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { homeDir } from "@tauri-apps/api/path";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -105,7 +106,7 @@ export default function SettingsCodingAgents() {
       accountRequest.current += 1;
       setCodexAccounts({});
     } catch (e: unknown) {
-      setLoadError(`Could not check the coding agents: ${String(e)}`);
+      setLoadError(uiText("Could not check the coding agents: {0}", String(e)));
     } finally {
       setChecking(false);
     }
@@ -175,7 +176,7 @@ export default function SettingsCodingAgents() {
     if (problem !== null) {
       watched.current.delete(action.command);
       setRunning(new Set(watched.current.keys()));
-      setRunError(`Could not run "${action.label}": ${problem}`);
+      setRunError(uiText("Could not run \"{0}\": {1}", action.label, problem));
     }
   };
 
@@ -195,23 +196,23 @@ export default function SettingsCodingAgents() {
     if (setup.plan === null) return;
     setPlanError(null);
     const name = planChoiceLabel(setup, agents ?? []);
-    const confirmed = await ask(`Remove ${name}? New sessions can no longer use it, and its sessions cannot resume.`, {
-      title: "Remove the plan?",
+    const confirmed = await ask(uiText("Remove {0}? New sessions can no longer use it, and its sessions cannot resume.", name), {
+      title: uiText("Remove the plan?"),
       kind: "warning",
       okLabel: "Remove",
-      cancelLabel: "Cancel",
+      cancelLabel: uiText("Cancel"),
     });
     if (!confirmed) return;
     const deleteFolder = await ask(
-      `Also delete the folder of ${name}? It holds the plan's sign-in and the conversations ${setup.label} kept for it. This cannot be undone.`,
-      { title: "Delete the plan's folder?", kind: "warning", okLabel: "Delete folder", cancelLabel: "Keep folder" },
+      uiText("Also delete the folder of {0}? It holds the plan's sign-in and the conversations {1} kept for it. This cannot be undone.", name, setup.label),
+      { title: uiText("Delete the plan's folder?"), kind: "warning", okLabel: "Delete folder", cancelLabel: uiText("Keep folder") },
     );
     try {
       await removeAgentPlan(setup.agent, setup.plan, deleteFolder);
       setSelected(entryKey({ agent: setup.agent, plan: null }));
       await recheck();
     } catch (e: unknown) {
-      setPlanError(`Could not remove the plan: ${String(e)}`);
+      setPlanError(uiText("Could not remove the plan: {0}", String(e)));
     }
   };
 
@@ -224,7 +225,7 @@ export default function SettingsCodingAgents() {
       setAgents(next);
       announceAgentClis(next);
     } catch (e: unknown) {
-      setToggleError(`Could not save the setting: ${String(e)}`);
+      setToggleError(uiText("Could not save the setting: {0}", String(e)));
     }
   };
 
@@ -232,10 +233,9 @@ export default function SettingsCodingAgents() {
     <div>
       <div className="flex items-start justify-between gap-4 mb-5">
         <div>
-          <h2 className="text-lg font-medium mb-1 text-text-base">Coding agents</h2>
+          <h2 className="text-lg font-medium mb-1 text-text-base">{uiText("Coding agents")}</h2>
           <p className="text-[13px] text-text-muted max-w-xl leading-relaxed">
-            The CLIs that agent sessions run. Sessions use the account each CLI is signed in to, so they bill your Claude or
-            ChatGPT plan.
+            {uiText("The CLIs that agent sessions run. Sessions use the account each CLI is signed in to, so they bill your Claude or ChatGPT plan.")}
           </p>
         </div>
         <button
@@ -245,7 +245,7 @@ export default function SettingsCodingAgents() {
           className="flex items-center gap-1.5 shrink-0 text-[12px] text-text-muted hover:text-text-base disabled:cursor-default"
         >
           <RefreshCw size={12} className={checking ? "animate-spin" : ""} />
-          {checking ? "Checking…" : <CheckedText at={checkedAt} />}
+          {checking ? uiText("Checking…") : <CheckedText at={checkedAt} />}
         </button>
       </div>
 
@@ -254,10 +254,10 @@ export default function SettingsCodingAgents() {
       {planError && <p className="mb-3 text-[13px] text-danger">{planError}</p>}
 
       {agents === null ? (
-        !loadError && <p className="text-[13px] text-text-muted">Checking the coding agents…</p>
+        !loadError && <p className="text-[13px] text-text-muted">{uiText("Checking the coding agents…")}</p>
       ) : (
         <div className="grid grid-cols-[260px_1fr] rounded-lg border border-border-strong/40 bg-bg-input overflow-hidden min-h-[440px]">
-          <ul aria-label="Coding agents" className="border-r border-border-strong/40">
+          <ul aria-label={uiText("Coding agents")} className="border-r border-border-strong/40">
             {agents.map((setup, index) => {
               const read = codexAccounts[entryKey(setup)];
               const account = readsAccountOnRequest(setup.agent) ? (read?.status === "done" ? read.account : null) : setup.account;
@@ -315,11 +315,11 @@ function CheckedText({ at }: { at: number | null }) {
     const timer = window.setInterval(() => setNow(Date.now()), CHECKED_TICK_MS);
     return () => window.clearInterval(timer);
   }, []);
-  if (at === null) return <>Check</>;
+  if (at === null) return <>{uiText("Check")}</>;
   const minutes = Math.floor((Math.max(now, at) - at) / 60_000);
-  if (minutes < 1) return <>Checked just now</>;
-  if (minutes < 60) return <>Checked {minutes} min ago</>;
-  return <>Checked at {new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</>;
+  if (minutes < 1) return <>{uiText("Checked just now")}</>;
+  if (minutes < 60) return <>{uiText("Checked")} {minutes} {uiText("min ago")}</>;
+  return <>{uiText("Checked at")} {new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</>;
 }
 
 /** The dot colour and one-line summary of a setup. */
@@ -392,7 +392,7 @@ function AgentRow({
           </span>
         </span>
       </button>
-      <Switch on={setup.enabled} label={`Offer ${setup.label} for new sessions`} onToggle={onToggle} />
+      <Switch on={setup.enabled} label={uiText("Offer {0} for new sessions", setup.label)} onToggle={onToggle} />
     </li>
   );
 }
@@ -486,8 +486,8 @@ function AddPlanRow({
             autoFocus
             maxLength={MAX_PLAN_LABEL}
             value={value}
-            placeholder="Plan name, such as Work"
-            aria-label={`Name of the new ${setup.label} plan`}
+            placeholder={uiText("Plan name, such as Work")}
+            aria-label={uiText("Name of the new {0} plan", setup.label)}
             aria-invalid={error !== null}
             aria-describedby={error ? `${id}-error` : undefined}
             disabled={saving}
@@ -512,7 +512,7 @@ function AddPlanRow({
           className="flex items-center gap-1.5 pl-[30px] text-[12px] text-text-muted hover:text-text-base"
         >
           <Plus size={12} />
-          Add {setup.label} plan
+          {uiText("Add")} {setup.label} {uiText("plan")}
         </button>
       )}
     </li>
@@ -575,7 +575,7 @@ function AgentDetail({
         {setup.version && <span className="ml-auto font-mono text-[12px] text-text-muted">v{setup.version}</span>}
       </div>
 
-      <SectionLabel>Status</SectionLabel>
+      <SectionLabel>{uiText("Status")}</SectionLabel>
       <div className="rounded-lg border border-border-strong/40 bg-bg-base p-3.5 flex flex-col gap-2.5">
         <StatusLine setup={setup} />
         {(setup.state === "ready" || setup.state === "apiKey") && <AccountDetails read={account} />}
@@ -603,37 +603,35 @@ function AgentDetail({
             className="flex items-center gap-1 px-2 py-1.5 text-[12px] text-text-muted hover:text-text-base disabled:cursor-default"
           >
             <RefreshCw size={11} className={checking ? "animate-spin" : ""} />
-            Recheck
+            {uiText("Recheck")}
           </button>
         </div>
         {setup.actionsProblem && <p className="text-[12px] text-warning">{setup.actionsProblem}</p>}
         {runError && <p className="text-[12px] text-danger">{runError}</p>}
         {setup.actions.length > 0 && (
           <p className="text-[12px] text-text-muted leading-relaxed">
-            Each button runs its command in a terminal tab. Finish any sign-in in the browser window the CLI opens.
-            Automatic checks again when the command ends.
+            {uiText("Each button runs its command in a terminal tab. Finish any sign-in in the browser window the CLI opens. Automatic checks again when the command ends.")}
           </p>
         )}
       </div>
 
       {setup.plan === null ? (
         <>
-          <SectionLabel>Runtime</SectionLabel>
+          <SectionLabel>{uiText("Runtime")}</SectionLabel>
           <LocationField setup={setup} onSaved={onSaved} />
           <p className="mt-2 text-[12px] text-text-muted leading-relaxed">
-            Sessions remove API keys and base URLs from the CLI's environment, so they bill your plan.
+            {uiText("Sessions remove API keys and base URLs from the CLI's environment, so they bill your plan.")}
           </p>
         </>
       ) : (
         <>
-          <SectionLabel>Plan</SectionLabel>
+          <SectionLabel>{uiText("Plan")}</SectionLabel>
           <PlanField setup={setup} onSaved={onSaved} onRemove={onRemove} />
           <p className="mt-2 text-[12px] text-text-muted leading-relaxed">
-            This plan has its own sign-in and its own saved conversations. It runs the same {setup.label} as the Default
-            plan.
+            {uiText("This plan has its own sign-in and its own saved conversations. It runs the same")} {setup.label} {uiText("as the Default plan.")}
           </p>
           <p className="mt-1 text-[12px] text-text-muted leading-relaxed">
-            The Default plan's rules and hooks also apply to this plan.
+            {uiText("The Default plan's rules and hooks also apply to this plan.")}
           </p>
         </>
       )}
@@ -684,9 +682,9 @@ function PlanField({ setup, onSaved, onRemove }: { setup: AgentSetup; onSaved: (
     <div className="rounded-lg border border-border-strong/40 bg-bg-base px-3.5 py-3 grid grid-cols-[1fr_260px] gap-4 items-center">
       <div>
         <label htmlFor={id} className="text-[13px] text-text-base">
-          Name
+          {uiText("Name")}
         </label>
-        <p className="mt-0.5 text-[12px] text-text-muted leading-relaxed">Shown when you pick an agent for a session.</p>
+        <p className="mt-0.5 text-[12px] text-text-muted leading-relaxed">{uiText("Shown when you pick an agent for a session.")}</p>
       </div>
       <div>
         <div className="flex items-center gap-2">
@@ -711,7 +709,7 @@ function PlanField({ setup, onSaved, onRemove }: { setup: AgentSetup; onSaved: (
             onClick={onRemove}
             className="shrink-0 px-3 py-1.5 rounded-md text-[12px] border border-danger/40 text-danger hover:bg-danger/10"
           >
-            Remove
+            {uiText("Remove")}
           </button>
         </div>
         {error && (
@@ -744,7 +742,7 @@ function StatusLine({ setup }: { setup: AgentSetup }) {
       return (
         <p className="flex items-center gap-2 text-[13px] text-text-base">
           <span className="h-[7px] w-[7px] rounded-full bg-success" />
-          Signed in with your plan. Sessions can start.
+          {uiText("Signed in with your plan. Sessions can start.")}
         </p>
       );
     case "apiKey":
@@ -768,32 +766,32 @@ function StatusLine({ setup }: { setup: AgentSetup }) {
 /** The account the CLI is signed in to, or why it is not shown. */
 function AccountDetails({ read }: { read: AccountRead | null }) {
   if (read === null || read.status === "loading") {
-    return <p className="text-[12px] text-text-muted">Reading the account…</p>;
+    return <p className="text-[12px] text-text-muted">{uiText("Reading the account…")}</p>;
   }
   if (read.status === "failed") {
-    return <p className="text-[12px] text-danger">Could not read the account: {read.error}</p>;
+    return <p className="text-[12px] text-danger">{uiText("Could not read the account:")} {read.error}</p>;
   }
   const account = read.account;
   if (account === null) return null;
   return (
     <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 text-[12px]">
-      <dt className="text-text-muted">Account</dt>
+      <dt className="text-text-muted">{uiText("Account")}</dt>
       <dd className="text-text-base break-all">{account.email}</dd>
       {account.organisation && (
         <>
-          <dt className="text-text-muted">Organisation</dt>
+          <dt className="text-text-muted">{uiText("Organisation")}</dt>
           <dd className="text-text-base">{account.organisation}</dd>
         </>
       )}
       {account.plan && (
         <>
-          <dt className="text-text-muted">Plan</dt>
+          <dt className="text-text-muted">{uiText("Plan")}</dt>
           <dd className="text-text-base">{account.plan}</dd>
         </>
       )}
       {account.expires && (
         <>
-          <dt className="text-text-muted">Sign-in expires</dt>
+          <dt className="text-text-muted">{uiText("Sign-in expires")}</dt>
           <dd className="text-text-base">{formatDate(account.expires)}</dd>
         </>
       )}
@@ -853,14 +851,14 @@ function LocationField({ setup, onSaved }: { setup: AgentSetup; onSaved: () => v
     <div className="rounded-lg border border-border-strong/40 bg-bg-base px-3.5 py-3 grid grid-cols-[1fr_260px] gap-4 items-center">
       <div>
         <label htmlFor={id} className="text-[13px] text-text-base">
-          Location
+          {uiText("Location")}
         </label>
         <p className="mt-0.5 text-[12px] text-text-muted leading-relaxed">
-          Leave empty to find <code className="font-mono text-[11px]">{setup.agent}</code> on your login shell's PATH.
+          {uiText("Leave empty to find")} <code className="font-mono text-[11px]">{setup.agent}</code> {uiText("on your login shell's PATH.")}
           {found && (
             <>
               {" "}
-              Found at <code className="font-mono text-[11px] break-all">{found}</code>.
+              {uiText("Found at")} <code className="font-mono text-[11px] break-all">{found}</code>.
             </>
           )}
         </p>
@@ -871,7 +869,7 @@ function LocationField({ setup, onSaved }: { setup: AgentSetup; onSaved: () => v
           type="text"
           spellCheck={false}
           value={value}
-          placeholder={found ?? "Not found"}
+          placeholder={found ?? uiText("Not found")}
           disabled={saving}
           aria-invalid={error !== null}
           aria-describedby={error ? `${id}-error` : undefined}

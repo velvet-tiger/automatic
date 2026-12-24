@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -302,8 +303,7 @@ function CommandDependencyWarning({ command }: { command: string }) {
       <AlertTriangle size={12} className="mt-0.5 flex-shrink-0" />
       <span>
         <code className="font-mono">{trimmed}</code>{" "}
-        was not found on your PATH. Install it before agents try to launch this server, or the
-        MCP client will fail to connect.
+        {uiText("was not found on your PATH. Install it before agents try to launch this server, or the MCP client will fail to connect.")}
       </span>
     </p>
   );
@@ -479,13 +479,13 @@ function OAuthSection({
     return (
       <section>
         <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
-          OAuth Authentication
+          {uiText("OAuth Authentication")}
         </label>
         <div className="flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/8 px-4 py-3">
           <AlertTriangle size={12} className="text-danger mt-0.5 shrink-0" />
           <div className="flex-1 min-w-0 space-y-2">
             <p className="text-[11px] text-danger">
-              Could not check whether this server is signed in. {presenceError}
+              {uiText("Could not check whether this server is signed in.")} {presenceError}
             </p>
             {/* Signing in again files a new token under this server and URL,
                 which is found before anything else is read. It is the way
@@ -497,17 +497,17 @@ function OAuthSection({
                   disabled={!url || loading || dirty}
                   className="px-3 py-1.5 text-[11px] font-medium text-text-base border border-border-strong/40 hover:border-brand/50 rounded transition-colors disabled:opacity-50 whitespace-nowrap"
                 >
-                  {action === "authorize" ? "Waiting..." : "Sign in again"}
+                  {action === "authorize" ? uiText("Waiting...") : uiText("Sign in again")}
                 </button>
                 {action === "authorize" && (
                   <button
                     onClick={handleCancel}
                     className="px-3 py-1.5 text-[11px] font-medium text-text-muted hover:text-danger border border-border-strong/40 hover:border-danger/30 rounded transition-colors whitespace-nowrap"
                   >
-                    Cancel
+                    {uiText("Cancel")}
                   </button>
                 )}
-                {dirty && <span className="text-[11px] text-text-muted">Save your changes first.</span>}
+                {dirty && <span className="text-[11px] text-text-muted">{uiText("Save your changes first.")}</span>}
               </div>
             )}
             {error && <p className="text-[11px] text-danger">{error}</p>}
@@ -524,7 +524,7 @@ function OAuthSection({
   return (
     <section>
       <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
-        OAuth Authentication
+        {uiText("OAuth Authentication")}
       </label>
 
       {hasToken ? (
@@ -548,25 +548,25 @@ function OAuthSection({
                 )}
                 <div className="flex-1 min-w-0">
                   <p className="text-[12px] font-medium text-text-base">
-                    {tokenInvalid ? "Authentication expired" : "Authenticated"}
+                    {tokenInvalid ? uiText("Authentication expired") : uiText("Authenticated")}
                   </p>
                   <p className="text-[11px] text-text-muted">
                     {tokenInvalid
                       ? invalidMessage
-                      : "OAuth token stored in system keychain. Agents will connect through the Automatic proxy."}
+                      : uiText("OAuth token stored in system keychain. Agents will connect through the Automatic proxy.")}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   {authorizing ? (
                     <>
                       <span className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium text-text-muted whitespace-nowrap">
-                        <Loader2 size={12} className="animate-spin" /> Waiting...
+                        <Loader2 size={12} className="animate-spin" /> {uiText("Waiting...")}
                       </span>
                       <button
                         onClick={handleCancel}
                         className="px-3 py-1.5 text-[11px] font-medium text-text-muted hover:text-danger border border-border-strong/40 hover:border-danger/30 rounded transition-colors whitespace-nowrap"
                       >
-                        Cancel
+                        {uiText("Cancel")}
                       </button>
                     </>
                   ) : (
@@ -577,7 +577,7 @@ function OAuthSection({
                           disabled={!url || loading || dirty}
                           className="px-3 py-1.5 text-[11px] font-medium bg-brand hover:bg-brand-hover text-white rounded transition-colors disabled:opacity-50 whitespace-nowrap"
                         >
-                          Re-authenticate
+                          {uiText("Re-authenticate")}
                         </button>
                       )}
                       <button
@@ -585,7 +585,7 @@ function OAuthSection({
                         disabled={loading}
                         className="px-3 py-1.5 text-[11px] font-medium text-text-muted hover:text-danger border border-border-strong/40 hover:border-danger/30 rounded transition-colors disabled:opacity-50"
                       >
-                        {action === "revoke" ? <Loader2 size={12} className="animate-spin" /> : "Revoke"}
+                        {action === "revoke" ? <Loader2 size={12} className="animate-spin" /> : uiText("Revoke")}
                       </button>
                     </>
                   )}
@@ -593,14 +593,14 @@ function OAuthSection({
               </div>
 
               {dirty && tokenInvalid && (
-                <p className="text-[11px] text-text-muted">Save your changes before you sign in again.</p>
+                <p className="text-[11px] text-text-muted">{uiText("Save your changes before you sign in again.")}</p>
               )}
 
               {statusCheckError && !checkingStatus && (
                 <div className="flex items-start gap-2 rounded-lg border border-warning/25 bg-warning/8 px-4 py-3">
                   <AlertTriangle size={12} className="text-warning mt-0.5 shrink-0" />
                   <p className="text-[11px] text-text-muted">
-                    Could not check whether the stored token is still accepted. {statusCheckError}
+                    {uiText("Could not check whether the stored token is still accepted.")} {statusCheckError}
                   </p>
                 </div>
               )}
@@ -608,7 +608,7 @@ function OAuthSection({
               {checkingStatus && (
                 <div className="flex items-center gap-2 rounded-lg border border-border-strong/30 bg-bg-tertiary/60 px-4 py-3 text-[11px] text-text-muted">
                   <Loader2 size={12} className="animate-spin shrink-0" />
-                  Checking whether the stored token is still accepted by the MCP server...
+                  {uiText("Checking whether the stored token is still accepted by the MCP server...")}
                 </div>
               )}
 
@@ -626,22 +626,21 @@ function OAuthSection({
           <div className="flex items-center gap-3 rounded-lg border border-brand/25 bg-brand/8 px-4 py-3">
             <Shield size={14} className="text-brand shrink-0" />
             <div className="flex-1">
-              <p className="text-[12px] font-medium text-text-base">OAuth authentication</p>
+              <p className="text-[12px] font-medium text-text-base">{uiText("OAuth authentication")}</p>
               <p className="text-[11px] text-text-muted">
-                This server may support OAuth. If it does, authenticate to store the token securely in your system keychain.
-                Agents will connect through a local proxy — no secrets are written to project files.
+                {uiText("This server may support OAuth. If it does, authenticate to store the token securely in your system keychain. Agents will connect through a local proxy — no secrets are written to project files.")}
               </p>
             </div>
             {loading ? (
               <div className="flex items-center gap-2">
                 <span className="flex items-center gap-1.5 px-4 py-1.5 text-[12px] font-medium text-text-muted whitespace-nowrap">
-                  <Loader2 size={12} className="animate-spin" /> Waiting...
+                  <Loader2 size={12} className="animate-spin" /> {uiText("Waiting...")}
                 </span>
                 <button
                   onClick={handleCancel}
                   className="px-3 py-1.5 text-[11px] font-medium text-text-muted hover:text-danger border border-border-strong/40 hover:border-danger/30 rounded transition-colors whitespace-nowrap"
                 >
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
               </div>
             ) : (
@@ -650,13 +649,13 @@ function OAuthSection({
                 disabled={!url || dirty}
                 className="px-4 py-1.5 text-[12px] font-medium bg-brand hover:bg-brand-hover text-white rounded shadow-sm transition-colors disabled:opacity-50 whitespace-nowrap"
               >
-                Authenticate
+                {uiText("Authenticate")}
               </button>
             )}
           </div>
 
           {dirty && !loading && (
-            <p className="text-[11px] text-text-muted">Save your changes before you sign in.</p>
+            <p className="text-[11px] text-text-muted">{uiText("Save your changes before you sign in.")}</p>
           )}
 
           {error && (
@@ -805,7 +804,7 @@ export default function McpServers({
       statusListening.current = true;
       await runConnectionCheck(false);
     };
-    subscribe().catch((err: unknown) => setError(`Failed to check server connections: ${err}`));
+    subscribe().catch((err: unknown) => setError(uiText("Failed to check server connections: {0}", err)));
     return () => {
       active = false;
       statusListening.current = false;
@@ -830,7 +829,7 @@ export default function McpServers({
       setServers(result.sort());
       setError(null);
     } catch (err: any) {
-      setError(`Failed to load servers: ${err}`);
+      setError(uiText("Failed to load servers: {0}", err));
     }
     await loadScopes();
     await loadStoredFindings();
@@ -845,7 +844,7 @@ export default function McpServers({
     try {
       setLocalStatus(await invoke<Record<string, McpConnectionStatus>>("list_mcp_server_local_status"));
     } catch (err: unknown) {
-      setError(`Failed to read server connection status: ${err}`);
+      setError(uiText("Failed to read server connection status: {0}", err));
     }
   };
 
@@ -864,7 +863,7 @@ export default function McpServers({
         }));
       }
     } catch (err: unknown) {
-      setError(`Failed to check server connections: ${err}`);
+      setError(uiText("Failed to check server connections: {0}", err));
     }
   };
 
@@ -879,7 +878,7 @@ export default function McpServers({
     try {
       setConnections(await invoke<Record<string, SavedMcpConnection>>("list_mcp_server_connections"));
     } catch (err: unknown) {
-      setError(`Failed to read server connections: ${err}`);
+      setError(uiText("Failed to read server connections: {0}", err));
     }
   };
 
@@ -905,7 +904,7 @@ export default function McpServers({
           .map(({ local_key, id, name, directory, archived }) => ({ local_key, id, name, directory, archived })),
       );
     } catch (err: unknown) {
-      setError(`Failed to load project servers: ${err}`);
+      setError(uiText("Failed to load project servers: {0}", err));
     }
   };
 
@@ -925,7 +924,7 @@ export default function McpServers({
       await selectServer(selectedName);
       setError(null);
     } catch (err: unknown) {
-      setError(`Failed to change who can use this server: ${err}`);
+      setError(uiText("Failed to change who can use this server: {0}", err));
     } finally {
       setScopeBusy(false);
     }
@@ -935,7 +934,7 @@ export default function McpServers({
     try {
       setStoredFindings(await validateStoredMcpConfigs());
     } catch (err: unknown) {
-      setError(`Failed to check stored server configs: ${err}`);
+      setError(uiText("Failed to check stored server configs: {0}", err));
     }
   };
 
@@ -956,7 +955,7 @@ export default function McpServers({
           if (!hasMcpConfigErrors(result)) setSaveDespiteErrors(false);
         })
         .catch((err: unknown) => {
-          if (!cancelled) setError(`Failed to validate server config: ${err}`);
+          if (!cancelled) setError(uiText("Failed to validate server config: {0}", err));
         });
     }, 200);
     return () => {
@@ -979,7 +978,7 @@ export default function McpServers({
       const fixed = await fixMcpDockerArgs(config.command || "", config.args || []);
       updateConfig({ args: fixed });
     } catch (err: unknown) {
-      setError(`Failed to fix arguments: ${err}`);
+      setError(uiText("Failed to fix arguments: {0}", err));
     }
   };
 
@@ -1032,7 +1031,7 @@ export default function McpServers({
       setRenameWarnings([]);
       resetInlineState();
     } catch (err: any) {
-      setError(`Failed to read server: ${err}`);
+      setError(uiText("Failed to read server: {0}", err));
     }
   };
 
@@ -1124,7 +1123,7 @@ export default function McpServers({
       // after it fails. The list loads first because a successful load
       // clears the error, and the save error must stay visible.
       if (renamed) await loadServers();
-      setError(`Failed to save server: ${err}`);
+      setError(uiText("Failed to save server: {0}", err));
     }
   };
 
@@ -1165,13 +1164,13 @@ export default function McpServers({
       await selectServer(copyName);
       setError(null);
     } catch (err: any) {
-      setError(`Failed to duplicate server: ${err}`);
+      setError(uiText("Failed to duplicate server: {0}", err));
     }
   };
 
   const handleDelete = async (name: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const confirmed = await ask(`Delete MCP server "${name}"?`, { title: "Delete Server", kind: "warning" });
+    const confirmed = await ask(uiText("Delete MCP server \"{0}\"?", name), { title: uiText("Delete Server"), kind: "warning" });
     if (!confirmed) return;
     try {
       await invoke("delete_mcp_server_config", { name });
@@ -1181,7 +1180,7 @@ export default function McpServers({
       await loadServers();
       setError(null);
     } catch (err: any) {
-      setError(`Failed to delete server: ${err}`);
+      setError(uiText("Failed to delete server: {0}", err));
     }
   };
 
@@ -1192,7 +1191,7 @@ export default function McpServers({
     const preview = targets.slice(0, 10).map(t => `• ${t}`).join("\n");
     const overflow = targets.length > 10 ? `\n…and ${targets.length - 10} more.` : "";
     const message = `Delete ${targets.length} MCP server${targets.length === 1 ? "" : "s"}?\n\n${preview}${overflow}\n\nThis cannot be undone.`;
-    const confirmed = await ask(message, { title: "Delete MCP Servers", kind: "warning" });
+    const confirmed = await ask(message, { title: uiText("Delete MCP Servers"), kind: "warning" });
     if (!confirmed) return;
 
     setBulkDeleting(true);
@@ -1220,7 +1219,7 @@ export default function McpServers({
     if (failed.length > 0) {
       const detail = failed.slice(0, 5).map(f => `${f.name}: ${f.error}`).join("\n");
       const more = failed.length > 5 ? `\n…and ${failed.length - 5} more.` : "";
-      setError(`Failed to delete ${failed.length} server${failed.length === 1 ? "" : "s"}:\n${detail}${more}`);
+      setError(uiText("Failed to delete {0} server{1}:\n{2}{3}", failed.length, failed.length === 1 ? "" : uiText("s"), detail, more));
     } else {
       setError(null);
     }
@@ -1322,11 +1321,11 @@ export default function McpServers({
               type="checkbox"
               checked={isRowSelected}
               onChange={() => selection.toggleSelected(name)}
-              aria-label={`Select ${name}`}
+              aria-label={uiText("Select {0}", name)}
               className="cursor-pointer accent-brand"
             />
           ) : (
-            <LockCell tooltip="Built-in server — cannot be deleted." />
+            <LockCell tooltip={uiText("Built-in server — cannot be deleted.")} />
           )}
         </td>
         <td className="px-3 py-2 w-11">
@@ -1357,12 +1356,12 @@ export default function McpServers({
               checking={checkingNames.has(name)}
             />
             {recentIds.has(name) && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">New</span>
+              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">{uiText("New")}</span>
             )}
             {scopes[name] !== undefined && (
               <span
                 className="shrink-0 px-1.5 py-0.5 rounded-full border border-brand/30 bg-brand/10 text-brand text-[10px] font-medium leading-none truncate max-w-[180px]"
-                title="Only this project can see this server"
+                title={uiText("Only this project can see this server")}
               >
                 {scopeLabel(scopes[name]!)}
               </span>
@@ -1374,7 +1373,7 @@ export default function McpServers({
             <button
               onClick={(e) => handleDelete(name, e)}
               className="opacity-0 group-hover:opacity-100 p-1 text-text-muted hover:text-danger rounded transition-all"
-              title="Delete server"
+              title={uiText("Delete server")}
             >
               <X size={13} />
             </button>
@@ -1391,7 +1390,7 @@ export default function McpServers({
       <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
         <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-            MCP Servers
+            {uiText("MCP Servers")}
           </span>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -1399,7 +1398,7 @@ export default function McpServers({
               <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
               <input
                 type="text"
-                placeholder="Search servers…"
+                placeholder={uiText("Search servers…")}
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
@@ -1421,25 +1420,25 @@ export default function McpServers({
               }}
               disabled={checkingNames.size > 0}
               className="flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input hover:bg-bg-sidebar text-[12px] text-text-base transition-colors disabled:opacity-50"
-              title="Check the connection and sign-in status of every remote server"
+              title={uiText("Check the connection and sign-in status of every remote server")}
             >
-              <RefreshCw size={12} className={checkingNames.size > 0 ? "animate-spin" : ""} /> Check now
+              <RefreshCw size={12} className={checkingNames.size > 0 ? "animate-spin" : ""} /> {uiText("Check now")}
             </button>
 
             <button
               onClick={() => setImportOpen(true)}
               className="flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input hover:bg-bg-sidebar text-[12px] text-text-base transition-colors"
-              title="Import MCP Server from JSON"
+              title={uiText("Import MCP Server from JSON")}
             >
-              <ClipboardPaste size={12} /> Import
+              <ClipboardPaste size={12} /> {uiText("Import")}
             </button>
 
             <button
               onClick={startCreate}
               className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors"
-              title="New Server"
+              title={uiText("New Server")}
             >
-              <Plus size={12} /> New Server
+              <Plus size={12} /> {uiText("New Server")}
             </button>
           </div>
         </div>
@@ -1448,10 +1447,10 @@ export default function McpServers({
         {selection.totalSelected > 0 && (
           <div className="flex items-center justify-between px-4 py-2 border-t border-border-strong/30 bg-brand/5">
             <span className="text-[12px] text-text-base">
-              {selection.totalSelected} server{selection.totalSelected === 1 ? "" : "s"} selected
+              {selection.totalSelected} {uiText("server")}{selection.totalSelected === 1 ? "" : uiText("s")} {uiText("selected")}
               {bulkProgress && (
                 <span className="ml-2 text-text-muted">
-                  · Deleting {bulkProgress.done}/{bulkProgress.total}…
+                  {uiText("· Deleting")} {bulkProgress.done}/{bulkProgress.total}…
                 </span>
               )}
             </span>
@@ -1461,14 +1460,14 @@ export default function McpServers({
                 disabled={bulkDeleting}
                 className="h-7 px-2.5 rounded-md text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors disabled:opacity-50"
               >
-                Clear selection
+                {uiText("Clear selection")}
               </button>
               <button
                 onClick={handleBulkDelete}
                 disabled={bulkDeleting}
                 className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-danger/90 hover:bg-danger text-white text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-wait"
               >
-                <X size={12} /> Delete selected
+                <X size={12} /> {uiText("Delete selected")}
               </button>
             </div>
           </div>
@@ -1489,7 +1488,7 @@ export default function McpServers({
         <div className="bg-amber-500/10 text-amber-400 p-3 text-[13px] border-b border-amber-500/20 flex items-start gap-3 shrink-0">
           <AlertTriangle size={16} className="flex-shrink-0 mt-0.5" />
           <div className="flex-1 whitespace-pre-wrap">{renameWarnings.join("\n")}</div>
-          <button type="button" aria-label="Dismiss" onClick={() => setRenameWarnings([])}>
+          <button type="button" aria-label={uiText("Dismiss")} onClick={() => setRenameWarnings([])}>
             <X size={14} />
           </button>
         </div>
@@ -1499,10 +1498,9 @@ export default function McpServers({
         <div className="bg-amber-500/10 text-amber-400 p-3 text-[13px] border-b border-amber-500/20 flex items-start gap-3 shrink-0">
           <AlertTriangle size={16} className="flex-shrink-0 mt-0.5" />
           <div className="flex-1">
-            <div className="font-medium mb-1">OpenCode Restart Required for New MCP Servers</div>
+            <div className="font-medium mb-1">{uiText("OpenCode Restart Required for New MCP Servers")}</div>
             <div className="text-[12px] text-amber-300/90 leading-relaxed">
-              The following project{opencodeWarning.length > 1 ? 's are' : ' is'} using OpenCode with MCP servers configured: <span className="font-medium">{opencodeWarning.join(", ")}</span>.
-              OpenCode requires a restart to pick up new MCP servers. After syncing, restart OpenCode for any newly added servers to become available.
+              {uiText("The following project")}{opencodeWarning.length > 1 ? uiText("s are") : uiText(" is")} {uiText("using OpenCode with MCP servers configured:")} <span className="font-medium">{opencodeWarning.join(", ")}</span>{uiText(". OpenCode requires a restart to pick up new MCP servers. After syncing, restart OpenCode for any newly added servers to become available.")}
             </div>
           </div>
           <button onClick={dismissOpencodeWarning} className="text-amber-300 hover:text-amber-200">
@@ -1521,25 +1519,23 @@ export default function McpServers({
             <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-mcp/12 border border-icon-mcp/20 flex items-center justify-center">
               <Server size={22} className={ICONS.mcp.iconColor} strokeWidth={1.5} />
             </div>
-            <h2 className="text-[15px] font-medium text-text-base mb-2">No MCP servers yet</h2>
+            <h2 className="text-[15px] font-medium text-text-base mb-2">{uiText("No MCP servers yet")}</h2>
             <p className="text-[13px] text-text-muted leading-relaxed max-w-xs mb-6">
-              Configure Model Context Protocol servers that give your agents access to filesystems,
-              databases, and developer tools. Add your own or browse ready-made servers in Discover,
-              then assign them to projects.
+              {uiText("Configure Model Context Protocol servers that give your agents access to filesystems, databases, and developer tools. Add your own or browse ready-made servers in Discover, then assign them to projects.")}
             </p>
             <div className="flex items-center gap-3">
               <button
                 onClick={startCreate}
                 className="flex items-center gap-2 px-4 py-2 bg-brand hover:bg-brand-hover text-white rounded-lg text-[13px] font-medium transition-colors"
               >
-                <Plus size={14} /> New Server
+                <Plus size={14} /> {uiText("New Server")}
               </button>
               {onBrowseDiscover && (
                 <button
                   onClick={onBrowseDiscover}
                   className="flex items-center gap-2 px-4 py-2 bg-bg-sidebar hover:bg-surface-hover border border-border-strong text-text-base rounded-lg text-[13px] font-medium transition-colors"
                 >
-                  <Compass size={14} /> Browse servers
+                  <Compass size={14} /> {uiText("Browse servers")}
                 </button>
               )}
             </div>
@@ -1547,12 +1543,12 @@ export default function McpServers({
         }
         noMatchState={
           <p className="text-[13px] text-text-muted">
-            {searchLower ? `No servers match "${search}".` : "No servers configured."}
+            {searchLower ? uiText("No servers match \"{0}\".", search) : uiText("No servers configured.")}
           </p>
         }
         columns={[
           { key: "icon", header: "", className: "w-11" },
-          { key: "name", header: "Name" },
+          { key: "name", header: uiText("Name") },
           { key: "actions", header: "", className: "w-16" },
         ]}
         renderRow={renderTableRow}
@@ -1561,7 +1557,7 @@ export default function McpServers({
           someSelected: selection.someSelected,
           disabled: selection.deletableItems.length === 0,
           onToggleAll: selection.toggleSelectAllVisible,
-          ariaLabel: "Select all visible deletable servers",
+          ariaLabel: uiText("Select all visible deletable servers"),
         }}
         recentIds={recentIds}
       />
@@ -1581,7 +1577,7 @@ export default function McpServers({
                 {isCreating ? (
                   <input
                     type="text"
-                    placeholder="server-name (no spaces/slashes)"
+                    placeholder={uiText("server-name (no spaces/slashes)")}
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
                     autoCapitalize="none"
@@ -1603,7 +1599,7 @@ export default function McpServers({
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
-                    aria-label="MCP server name"
+                    aria-label={uiText("MCP server name")}
                     className="bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64"
                   />
                 )}
@@ -1615,9 +1611,9 @@ export default function McpServers({
                   <button
                     onClick={handleDuplicate}
                     className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
-                    title="Save a copy under a new name. The copy has no OAuth token, so it can be authorised against a different account."
+                    title={uiText("Save a copy under a new name. The copy has no OAuth token, so it can be authorised against a different account.")}
                   >
-                    <Copy size={12} /> Duplicate
+                    <Copy size={12} /> {uiText("Duplicate")}
                   </button>
                 )}
                 {dirty && !isBuiltin && (
@@ -1633,11 +1629,11 @@ export default function McpServers({
                     title={
                       envPrefixError ??
                       urlTemplateProblem ??
-                      (saveBlockedByErrors ? "Fix the errors under Arguments, or tick \"Save anyway\"." : undefined)
+                      (saveBlockedByErrors ? uiText("Fix the errors under Arguments, or tick \"Save anyway\".") : undefined)
                     }
                     className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
                   >
-                    <Check size={12} /> Save
+                    <Check size={12} /> {uiText("Save")}
                   </button>
                 )}
               </div>
@@ -1652,8 +1648,8 @@ export default function McpServers({
                   <div className="flex items-start gap-3 px-4 py-3 rounded-lg bg-warning/10 border border-warning/20">
                     <Info size={15} className="flex-shrink-0 mt-0.5 text-warning" />
                     <p className="text-[12px] leading-relaxed text-warning/80">
-                      <span className="font-semibold text-warning">MCP configuration and authorisation is in beta.</span>{" "}
-                      Some settings may change and certain authentication flows are not yet fully supported.
+                      <span className="font-semibold text-warning">{uiText("MCP configuration and authorisation is in beta.")}</span>{" "}
+                      {uiText("Some settings may change and certain authentication flows are not yet fully supported.")}
                     </p>
                   </div>
                 )}
@@ -1677,10 +1673,10 @@ export default function McpServers({
                 </section>
 
                 {showTabs && (
-                  <div role="tablist" aria-label="Server details" className="flex gap-1 border-b border-border-strong/40">
+                  <div role="tablist" aria-label={uiText("Server details")} className="flex gap-1 border-b border-border-strong/40">
                     {([
-                      { id: "projects", label: "Projects" },
-                      { id: "connection", label: "Connection details" },
+                      { id: "projects", label: uiText("Projects") },
+                      { id: "connection", label: uiText("Connection details") },
                     ] as const).map((tab) => (
                       <button
                         key={tab.id}
@@ -1719,7 +1715,7 @@ export default function McpServers({
                 <section>
                   <div className="flex items-center justify-between mb-2">
                     <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                      Type
+                      {uiText("Type")}
                     </label>
                     <div className="flex items-center gap-2">
                       <span
@@ -1727,14 +1723,14 @@ export default function McpServers({
                           config.enabled !== false ? "text-success" : "text-text-muted"
                         } ${isBuiltin ? "opacity-60" : ""}`}
                       >
-                        {config.enabled !== false ? "Enabled" : "Disabled"}
+                        {config.enabled !== false ? uiText("Enabled") : uiText("Disabled")}
                       </span>
                       <button
                         role="switch"
                         aria-checked={config.enabled !== false}
                         onClick={() => !isBuiltin && updateConfig({ enabled: !config.enabled })}
                         disabled={isBuiltin}
-                        title={isBuiltin ? "Built-in server — always enabled" : config.enabled !== false ? "Click to disable" : "Click to enable"}
+                        title={isBuiltin ? uiText("Built-in server — always enabled") : config.enabled !== false ? uiText("Click to disable") : uiText("Click to enable")}
                         className={`relative flex-shrink-0 w-9 h-5 rounded-full transition-colors focus:outline-none focus:ring-1 focus:ring-brand/60 ${
                           config.enabled !== false ? "bg-success" : "bg-surface-active"
                         } ${isBuiltin ? "opacity-60 cursor-not-allowed" : ""}`}
@@ -1747,7 +1743,7 @@ export default function McpServers({
                       </button>
                     </div>
                   </div>
-                  <div role="tablist" aria-label="Transport type" className="inline-flex gap-1 p-1 bg-bg-sidebar rounded-lg">
+                  <div role="tablist" aria-label={uiText("Transport type")} className="inline-flex gap-1 p-1 bg-bg-sidebar rounded-lg">
                     <button
                       role="tab"
                       aria-selected={isStdio}
@@ -1759,7 +1755,7 @@ export default function McpServers({
                           : "text-text-muted hover:text-text-base"
                       } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && !isStdio ? "opacity-60" : ""}`}
                     >
-                      Local
+                      {uiText("Local")}
                     </button>
                     <button
                       role="tab"
@@ -1772,13 +1768,13 @@ export default function McpServers({
                           : "text-text-muted hover:text-text-base"
                       } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && isStdio ? "opacity-60" : ""}`}
                     >
-                      Remote
+                      {uiText("Remote")}
                     </button>
                   </div>
                   <p className="mt-1.5 text-[11px] text-text-muted">
                     {isStdio
-                      ? "Launches a local process and communicates via stdin/stdout."
-                      : "Connects to a remote MCP server over HTTP."}
+                      ? uiText("Launches a local process and communicates via stdin/stdout.")
+                      : uiText("Connects to a remote MCP server over HTTP.")}
                   </p>
                 </section>
 
@@ -1786,9 +1782,9 @@ export default function McpServers({
                 {!isStdio && (
                   <section>
                     <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
-                      Transport Protocol
+                      {uiText("Transport Protocol")}
                     </label>
-                    <div role="tablist" aria-label="Transport protocol" className="inline-flex gap-1 p-1 bg-bg-sidebar rounded-lg">
+                    <div role="tablist" aria-label={uiText("Transport protocol")} className="inline-flex gap-1 p-1 bg-bg-sidebar rounded-lg">
                       <button
                         role="tab"
                         aria-selected={config.type === "http"}
@@ -1800,7 +1796,7 @@ export default function McpServers({
                             : "text-text-muted hover:text-text-base"
                         } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && config.type !== "http" ? "opacity-60" : ""}`}
                       >
-                        Streamable HTTP
+                        {uiText("Streamable HTTP")}
                       </button>
                       <button
                         role="tab"
@@ -1813,7 +1809,7 @@ export default function McpServers({
                             : "text-text-muted hover:text-text-base"
                         } ${isManaged ? "cursor-not-allowed" : ""} ${isManaged && config.type !== "sse" ? "opacity-60" : ""}`}
                       >
-                        SSE (legacy)
+                        {uiText("SSE (legacy)")}
                       </button>
                     </div>
                   </section>
@@ -1825,7 +1821,7 @@ export default function McpServers({
                     <section>
                       <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
                         <span className="flex items-center gap-1.5">
-                          <Terminal size={12} /> Command
+                          <Terminal size={12} /> {uiText("Command")}
                         </span>
                       </label>
                       <input
@@ -1844,7 +1840,7 @@ export default function McpServers({
 
                     <section>
                       <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
-                        Arguments
+                        {uiText("Arguments")}
                       </label>
                       {(config.args || []).length > 0 && (
                       <ul className="space-y-1 mb-2">
@@ -1878,11 +1874,11 @@ export default function McpServers({
                               addArg();
                             }
                           }}
-                          placeholder="Add argument..."
+                          placeholder={uiText("Add argument...")}
                           className={smallInputClass}
                         />
                         <button onClick={addArg} disabled={!newArg} className={addBtnClass}>
-                          Add
+                          {uiText("Add")}
                         </button>
                       </div>
                       )}
@@ -1894,23 +1890,21 @@ export default function McpServers({
                               onClick={applyDockerFix}
                               className="mt-2 text-[11px] font-medium text-brand hover:text-brand-hover border border-brand/40 rounded px-2 py-1 transition-colors"
                             >
-                              Add <code className="font-mono">-i</code> and <code className="font-mono">--rm</code>
+                              {uiText("Add")} <code className="font-mono">-i</code> {uiText("and")} <code className="font-mono">--rm</code>
                             </button>
                           )}
                           {validation.remote_equivalent && (
                             <div className="mt-3 px-3 py-2 rounded-md bg-bg-input border border-border-strong/40 text-[11px] text-text-muted leading-relaxed">
                               <p>
-                                {validation.remote_equivalent.title} runs an official remote server at{" "}
-                                <code className="font-mono text-text-base">{validation.remote_equivalent.url}</code>.
-                                It needs no Docker. After switching, sign in under OAuth Authentication, or add an{" "}
-                                <code className="font-mono">{validation.remote_equivalent.auth_header}</code> header.
-                                Headers are written to agent config files as plain text.
+                                {validation.remote_equivalent.title} {uiText("runs an official remote server at")}{" "}
+                                <code className="font-mono text-text-base">{validation.remote_equivalent.url}</code>{uiText(". It needs no Docker. After switching, sign in under OAuth Authentication, or add an")}{" "}
+                                <code className="font-mono">{validation.remote_equivalent.auth_header}</code> {uiText("header. Headers are written to agent config files as plain text.")}
                               </p>
                               <button
                                 onClick={switchToRemoteEquivalent}
                                 className="mt-2 text-[11px] font-medium text-brand hover:text-brand-hover border border-brand/40 rounded px-2 py-1 transition-colors"
                               >
-                                Switch to Remote
+                                {uiText("Switch to Remote")}
                               </button>
                             </div>
                           )}
@@ -1922,7 +1916,7 @@ export default function McpServers({
                                 onChange={(e) => setSaveDespiteErrors(e.target.checked)}
                                 className="cursor-pointer accent-brand"
                               />
-                              Save anyway. Automatic will not sync this server to agents until the errors are fixed.
+                              {uiText("Save anyway. Automatic will not sync this server to agents until the errors are fixed.")}
                             </label>
                           )}
                         </>
@@ -1932,14 +1926,14 @@ export default function McpServers({
                     {(!isManaged || config.cwd) && (
                     <section>
                       <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
-                        Working Directory
+                        {uiText("Working Directory")}
                       </label>
                       <input
                         type="text"
                         value={config.cwd || ""}
                         onChange={(e) => !isManaged && updateConfig({ cwd: e.target.value })}
                         readOnly={isManaged}
-                        placeholder="Optional — defaults to system default"
+                        placeholder={uiText("Optional — defaults to system default")}
                         className={`${inputClass} ${isManaged ? "opacity-60 cursor-not-allowed" : ""}`}
                       />
                     </section>
@@ -1953,7 +1947,7 @@ export default function McpServers({
                   <section>
                     <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
                       <span className="flex items-center gap-1.5">
-                        <Variable size={12} /> Environment Variables
+                        <Variable size={12} /> {uiText("Environment Variables")}
                       </span>
                     </label>
                     <KvEditor
@@ -1968,11 +1962,11 @@ export default function McpServers({
                       <p className="mt-2 text-[11px] text-danger">{envPrefixError}</p>
                     )}
                     <p className="mt-2 text-[11px] text-text-muted leading-relaxed">
-                      Values are encrypted at rest but{" "}
-                      <strong className="font-semibold text-text-base">written as plaintext to your project</strong>.
-                      {" "}Leave a value empty to write{" "}
+                      {uiText("Values are encrypted at rest but")}{" "}
+                      <strong className="font-semibold text-text-base">{uiText("written as plaintext to your project")}</strong>.
+                      {" "}{uiText("Leave a value empty to write")}{" "}
                       <code className="font-mono">{"${KEY}"}</code>
-                      {" "}instead, inheriting from your shell at runtime.
+                      {" "}{uiText("instead, inheriting from your shell at runtime.")}
                     </p>
                     {(() => {
                       const links = tokenLinksFor(catalogueEntry, config.env || {});
@@ -1988,7 +1982,7 @@ export default function McpServers({
                               onClick={handleExternalLinkClick(l.url)}
                               className="inline-flex items-center gap-1 text-[11px] text-brand hover:text-brand-hover w-fit"
                             >
-                              {l.label} for <code className="font-mono">{l.name}</code>
+                              {l.label} {uiText("for")} <code className="font-mono">{l.name}</code>
                               <ExternalLink size={10} />
                             </a>
                           ))}
@@ -2031,8 +2025,7 @@ export default function McpServers({
                       )}
                       {urlTemplateMismatch && config.url && config.url !== urlTemplate && (
                         <p className="mt-2 text-[11px] text-warning break-all">
-                          The saved address <code className="font-mono">{config.url}</code> does not match
-                          this server's catalogue address. Enter your account name to replace it.
+                          {uiText("The saved address")} <code className="font-mono">{config.url}</code> {uiText("does not match this server's catalogue address. Enter your account name to replace it.")}
                         </p>
                       )}
                     </section>
@@ -2040,7 +2033,7 @@ export default function McpServers({
                     {(!isManaged || Object.keys(config.headers || {}).length > 0) && (
                     <section>
                       <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
-                        HTTP Headers
+                        {uiText("HTTP Headers")}
                       </label>
                       <KvEditor
                         entries={config.headers || {}}
@@ -2052,15 +2045,14 @@ export default function McpServers({
                       />
                       {headerEnvReferences(config.headers || {}).length > 0 && (
                         <p className="mt-2 text-[11px] text-text-muted leading-relaxed">
-                          Set{" "}
+                          {uiText("Set")}{" "}
                           {headerEnvReferences(config.headers || {}).map((name, i) => (
                             <span key={name}>
                               {i > 0 && ", "}
                               <code className="font-mono">{name}</code>
                             </span>
                           ))}{" "}
-                          in your shell environment. Each agent reads it when it starts, so the
-                          value is never written to your project.
+                          {uiText("in your shell environment. Each agent reads it when it starts, so the value is never written to your project.")}
                         </p>
                       )}
                     </section>
@@ -2085,7 +2077,7 @@ export default function McpServers({
                 {(!isManaged || config.timeout) && (
                 <section>
                   <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
-                    Timeout (ms)
+                    {uiText("Timeout (ms)")}
                   </label>
                   <input
                     type="number"
@@ -2096,7 +2088,7 @@ export default function McpServers({
                       })
                     }
                     readOnly={isManaged}
-                    placeholder="Optional — e.g. 5000"
+                    placeholder={uiText("Optional — e.g. 5000")}
                     className={`w-48 bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none font-mono transition-colors ${isManaged ? "opacity-60 cursor-not-allowed" : ""}`}
                   />
                 </section>

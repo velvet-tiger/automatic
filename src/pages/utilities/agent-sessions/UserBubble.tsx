@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { FileText } from "lucide-react";
 
 /** A message the user sent, on the right of the chat, with its attached files' names. */
@@ -10,7 +11,7 @@ export default function UserBubble({ text, attachments = [] }: { text: string; a
         </div>
       )}
       {attachments.length > 0 && (
-        <ul aria-label="Attached files" className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
+        <ul aria-label={uiText("Attached files")} className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
           {attachments.map((name, i) => (
             <li key={i} className="flex items-center gap-1 min-w-0 text-[12px] text-text-muted">
               <FileText size={12} className="shrink-0" />

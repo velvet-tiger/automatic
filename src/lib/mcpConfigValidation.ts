@@ -1,3 +1,4 @@
+import { uiText } from "./i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 
@@ -62,7 +63,7 @@ export async function confirmMcpConfigSave(
   if (errors.length === 0) return true;
   const detail = errors.map((f) => `• ${f.message.replace(/`/g, "")}`).join("\n");
   return ask(
-    `"${name}" cannot start with these settings:\n\n${detail}\n\nAutomatic will not sync it to your agents until it is fixed. Add it anyway?`,
-    { title: "MCP server has errors", kind: "warning" },
+    uiText("\"{0}\" cannot start with these settings:\n\n{1}\n\nAutomatic will not sync it to your agents until it is fixed. Add it anyway?", name, detail),
+    { title: uiText("MCP server has errors"), kind: "warning" },
   );
 }

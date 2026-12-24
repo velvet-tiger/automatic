@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Pin, Search } from "lucide-react";
 import { AgentIcon } from "../../../components/AgentIcon";
@@ -337,7 +338,7 @@ export default function ModelPicker({
     setBarError(null);
     saveAgentDefaultChoice(agent, chosen).catch((e: unknown) => {
       console.warn(`[agent-sessions] could not save the ${agent} default`, e);
-      setBarError("Automatic could not save the default. Try again.");
+      setBarError(uiText("Automatic could not save the default. Try again."));
     });
   };
 
@@ -345,7 +346,7 @@ export default function ModelPicker({
     setBarError(null);
     clearAgentDefaultChoice(agent).catch((e: unknown) => {
       console.warn(`[agent-sessions] could not reset the ${agent} default`, e);
-      setBarError("Automatic could not reset the default. Try again.");
+      setBarError(uiText("Automatic could not reset the default. Try again."));
     });
   };
 
@@ -443,9 +444,9 @@ export default function ModelPicker({
       <button
         type="button"
         tabIndex={-1}
-        aria-label={on ? `Unpin ${m.label}` : `Pin ${m.label}`}
+        aria-label={on ? uiText("Unpin {0}", m.label) : uiText("Pin {0}", m.label)}
         aria-pressed={on}
-        title={on ? "Unpin" : "Pin to the list"}
+        title={on ? uiText("Unpin") : uiText("Pin to the list")}
         onClick={() => flipPin(m.id)}
         className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded transition-opacity hover:bg-bg-sidebar hover:text-text-base focus-visible:opacity-100 group-hover:opacity-100 ${
           on ? "text-brand" : "text-text-muted"
@@ -501,7 +502,7 @@ export default function ModelPicker({
       <button
         ref={triggerRef}
         type="button"
-        aria-label="Model"
+        aria-label={uiText("Model")}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-describedby={valueId}
@@ -533,12 +534,12 @@ export default function ModelPicker({
       </button>
       {isOpen && (
         <DropdownMenu className="absolute right-0 z-50 flex w-max max-w-[calc(100vw-2rem)] flex-col rounded-lg bg-bg-input border border-border-strong/40 shadow-lg overflow-hidden">
-          <div role="dialog" aria-label="Model and effort" onKeyDown={onPanelKeyDown} className="flex flex-col">
+          <div role="dialog" aria-label={uiText("Model and effort")} onKeyDown={onPanelKeyDown} className="flex flex-col">
             <div className="flex max-h-80 min-h-0">
               {/* ── Agents ── */}
               <div
                 role="group"
-                aria-label="Agent"
+                aria-label={uiText("Agent")}
                 className="flex w-11 shrink-0 flex-col items-center gap-1 py-2 border-r border-border-strong/40"
               >
                 {agents.map((a) => {
@@ -593,8 +594,8 @@ export default function ModelPicker({
                       setAllOpen(false);
                     }}
                     onKeyDown={onSearchKeyDown}
-                    placeholder="Search models..."
-                    aria-label="Search models"
+                    placeholder={uiText("Search models...")}
+                    aria-label={uiText("Search models")}
                     spellCheck={false}
                     className="min-w-0 flex-1 bg-transparent text-[12px] text-text-base outline-none placeholder:text-text-muted"
                   />
@@ -602,7 +603,7 @@ export default function ModelPicker({
                 <div
                   ref={modelListRef}
                   role="listbox"
-                  aria-label="Model"
+                  aria-label={uiText("Model")}
                   onKeyDown={(e) => onListKeyDown(e, "models")}
                   className="flex flex-1 flex-col overflow-y-auto px-1.5 pb-1.5 custom-scrollbar"
                 >
@@ -614,7 +615,7 @@ export default function ModelPicker({
                       false,
                     ),
                   )}
-                  {searching && rows.length === 0 && <p className="px-2 py-1.5 text-[12px] text-text-muted">No models match.</p>}
+                  {searching && rows.length === 0 && <p className="px-2 py-1.5 text-[12px] text-text-muted">{uiText("No models match.")}</p>}
                   {!searching && models.length > 0 && (
                     <>
                       <div aria-hidden="true" className="mx-2 my-1 h-px bg-border-strong/40" />
@@ -628,7 +629,7 @@ export default function ModelPicker({
                         className={`${optionClass(hiddenChoice !== null)} ${showAll ? "bg-surface-hover text-text-base" : ""}`}
                       >
                         <span aria-hidden="true" className="w-[13px] shrink-0" />
-                        <span className="flex-1 truncate">All models</span>
+                        <span className="flex-1 truncate">{uiText("All models")}</span>
                         <span className="max-w-[7rem] shrink-0 truncate text-[11px] text-text-muted opacity-80">
                           {hiddenChoice !== null ? labelOf(hiddenChoice) : models.length}
                         </span>
@@ -651,14 +652,14 @@ export default function ModelPicker({
                       className="flex shrink-0 items-center gap-0.5 hover:text-text-base"
                     >
                       <ChevronLeft size={11} aria-hidden="true" />
-                      All models
+                      {uiText("All models")}
                     </button>
-                    <span className="truncate">Pin to add to the list</span>
+                    <span className="truncate">{uiText("Pin to add to the list")}</span>
                   </div>
                   <div
                     ref={allListRef}
                     role="listbox"
-                    aria-label="All models"
+                    aria-label={uiText("All models")}
                     onKeyDown={(e) => onListKeyDown(e, "all")}
                     className="flex flex-1 flex-col overflow-y-auto px-1.5 pb-1.5 custom-scrollbar"
                   >
@@ -716,14 +717,14 @@ export default function ModelPicker({
             {showBar && (
               <div
                 role="group"
-                aria-label="Default for new sessions"
+                aria-label={uiText("Default for new sessions")}
                 className="flex w-0 min-w-full flex-wrap items-center gap-2 border-t border-border-strong/40 bg-bg-sidebar px-3 py-2 text-[11.5px]"
               >
                 <span className="min-w-0 flex-[1_1_10rem] text-text-muted">
                   {barError ??
                     (differs
-                      ? `New ${agentName} sessions use ${newSessionText ?? "the CLI's default"}.`
-                      : `${newSessionText ?? "This"} is your default for new ${agentName} sessions.`)}
+                      ? uiText("New {0} sessions use {1}.", agentName, newSessionText ?? "the CLI's default")
+                      : uiText("{0} is your default for new {1} sessions.", newSessionText ?? "This", agentName))}
                 </span>
                 {differs && (
                   <button
@@ -731,7 +732,7 @@ export default function ModelPicker({
                     onClick={makeDefault}
                     className="whitespace-nowrap rounded-md border border-brand bg-brand px-2.5 py-1 text-white hover:opacity-90"
                   >
-                    Make {choiceText(chosen) ?? "this"} the default
+                    {uiText("Make")} {choiceText(chosen) ?? uiText("this")} {uiText("the default")}
                   </button>
                 )}
                 {own !== null && (
@@ -740,7 +741,7 @@ export default function ModelPicker({
                     onClick={resetDefault}
                     className="whitespace-nowrap rounded-md border border-border-strong/40 bg-bg-input px-2.5 py-1 text-text-base hover:bg-surface-hover"
                   >
-                    Reset to {CLI_SETTINGS[agent]}
+                    {uiText("Reset to")} {CLI_SETTINGS[agent]}
                   </button>
                 )}
               </div>

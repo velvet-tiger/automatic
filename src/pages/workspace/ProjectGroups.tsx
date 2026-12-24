@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -164,7 +165,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
       setError(null);
       return sorted;
     } catch (err: any) {
-      setError(`Failed to load groups: ${err}`);
+      setError(uiText("Failed to load groups: {0}", err));
       return null;
     }
   };
@@ -209,7 +210,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
       setGroup(null);
       setSelectedName(name);
       setIsEditing(false);
-      setError(`Failed to load group: ${err}`);
+      setError(uiText("Failed to load group: {0}", err));
     }
   };
 
@@ -239,7 +240,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
       setIsEditing(false);
       setError(null);
     } catch (err: any) {
-      setError(`Failed to save group: ${err}`);
+      setError(uiText("Failed to save group: {0}", err));
     } finally {
       setIsSaving(false);
     }
@@ -259,7 +260,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
   const handleCreateGroup = async () => {
     const name = newName.trim();
     if (!name) {
-      setError("Group name is required.");
+      setError(uiText("Group name is required."));
       return;
     }
     if (!GROUP_NAME_PATTERN.test(name)) {
@@ -282,7 +283,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
       loadGroup(name);
       window.dispatchEvent(new CustomEvent("groups-updated"));
     } catch (err: any) {
-      setError(`Failed to create group: ${err}`);
+      setError(uiText("Failed to create group: {0}", err));
     } finally {
       setIsSaving(false);
     }
@@ -302,7 +303,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
     const oldName = group.name;
     const name = renameValue.trim();
     if (!name) {
-      setError("Enter a name for the group.");
+      setError(uiText("Enter a name for the group."));
       return;
     }
     if (name === oldName) {
@@ -316,7 +317,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
     // The backend refuses this too. Checking here gives the reason without a round trip.
     const clash = groups.find((g) => g !== oldName && g.toLowerCase() === name.toLowerCase());
     if (clash !== undefined) {
-      setError(`A group named "${clash}" already exists.`);
+      setError(uiText("A group named \"{0}\" already exists.", clash));
       return;
     }
     setIsSaving(true);
@@ -332,7 +333,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
       // Project editors show which group provides a profile.
       if ((group.profiles ?? []).length > 0) notifyProjectProfilesChanged();
     } catch (err: any) {
-      setError(`Failed to rename group: ${err}`);
+      setError(uiText("Failed to rename group: {0}", err));
     } finally {
       setIsSaving(false);
     }
@@ -357,8 +358,8 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
     const warning = unreadable
       ? `${deleteGroupWarning([])}\n\nThis group's file could not be read. Its projects will lose whatever it provides the next time they are saved.`
       : deleteGroupWarning(groupProfiles);
-    const confirmed = await ask(`Delete group "${name}"? ${warning}`, {
-      title: "Delete Group",
+    const confirmed = await ask(uiText("Delete group \"{0}\"? {1}", name, warning), {
+      title: uiText("Delete Group"),
       kind: "warning",
     });
     if (!confirmed) return;
@@ -378,7 +379,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
       window.dispatchEvent(new CustomEvent("groups-updated"));
       if (groupProfiles.length > 0) notifyProjectProfilesChanged();
     } catch (err: any) {
-      setError(`Failed to delete group: ${err}`);
+      setError(uiText("Failed to delete group: {0}", err));
     }
   };
 
@@ -432,7 +433,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
       }
       window.dispatchEvent(new CustomEvent("groups-updated"));
     } catch (err: any) {
-      setError(`Failed to update group: ${err}`);
+      setError(uiText("Failed to update group: {0}", err));
     }
   };
 
@@ -452,18 +453,18 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
       {/* Sidebar list */}
       <aside className="w-52 flex-shrink-0 border-r border-border-strong/40 flex flex-col">
         <div className="flex items-center justify-between px-4 py-3 border-b border-border-strong/40">
-          <span className="text-[12px] font-semibold text-text-muted uppercase tracking-wider">Groups</span>
+          <span className="text-[12px] font-semibold text-text-muted uppercase tracking-wider">{uiText("Groups")}</span>
           <button
             onClick={handleStartCreate}
             className="flex items-center justify-center w-[22px] h-[22px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base transition-colors"
-            title="New group"
+            title={uiText("New group")}
           >
             <Plus size={13} />
           </button>
         </div>
         <ul className="flex-1 overflow-y-auto py-1 custom-scrollbar">
           {groups.length === 0 && !isCreating && (
-            <li className="px-4 py-3 text-[12px] text-text-muted">No groups yet.</li>
+            <li className="px-4 py-3 text-[12px] text-text-muted">{uiText("No groups yet.")}</li>
           )}
           {groups.map((name) => (
             <li key={name}>
@@ -494,17 +495,17 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
         {/* Create form */}
         {isCreating && (
           <div className="p-6 max-w-xl">
-            <h2 className="text-[15px] font-semibold text-text-base mb-4">New Project Group</h2>
+            <h2 className="text-[15px] font-semibold text-text-base mb-4">{uiText("New Project Group")}</h2>
             <div className="space-y-3">
               <div>
                 <label className="block text-[12px] font-medium text-text-muted mb-1">
-                  Name <span className="text-red-400">*</span>
+                  {uiText("Name")} <span className="text-red-400">*</span>
                 </label>
                 <input
                   type="text"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  placeholder="e.g. monorepo-services"
+                  placeholder={uiText("e.g. monorepo-services")}
                   className="w-full px-3 py-1.5 rounded-md bg-bg-input border border-border-strong/50 text-text-base text-[13px] placeholder:text-text-muted/50 focus:outline-none focus:border-brand/60"
                   autoFocus
                   onKeyDown={(e) => {
@@ -515,14 +516,14 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-text-muted mb-1">
-                  Description
-                  <span className="ml-1.5 font-normal opacity-60">— injected into all member project instructions</span>
+                  {uiText("Description")}
+                  <span className="ml-1.5 font-normal opacity-60">{uiText("— injected into all member project instructions")}</span>
                 </label>
                 <input
                   type="text"
                   value={newDescription}
                   onChange={(e) => setNewDescription(e.target.value)}
-                  placeholder="e.g. Backend services sharing a common API contract"
+                  placeholder={uiText("e.g. Backend services sharing a common API contract")}
                   className="w-full px-3 py-1.5 rounded-md bg-bg-input border border-border-strong/50 text-text-base text-[13px] placeholder:text-text-muted/50 focus:outline-none focus:border-brand/60"
                   onKeyDown={(e) => {
                     if (e.key === "Enter") handleCreateGroup();
@@ -537,13 +538,13 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Check size={13} />
-                  Create
+                  {uiText("Create")}
                 </button>
                 <button
                   onClick={() => setIsCreating(false)}
                   className="px-3 py-1.5 rounded-md text-[12px] font-medium text-text-muted hover:bg-bg-sidebar hover:text-text-base transition-colors"
                 >
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
               </div>
             </div>
@@ -561,14 +562,13 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
               <button
                 onClick={() => handleDeleteGroup(selectedName)}
                 className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-red-500/10 hover:text-red-400 transition-colors"
-                title="Delete group"
+                title={uiText("Delete group")}
               >
                 <X size={14} />
               </button>
             </div>
             <p className="mt-2 text-[13px] text-text-muted">
-              This group's file could not be read. Repair the file, or delete the group.
-              Its members keep what it provides for now.
+              {uiText("This group's file could not be read. Repair the file, or delete the group. Its members keep what it provides for now.")}
             </p>
           </div>
         )}
@@ -581,7 +581,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
               {isRenaming ? (
                 <div className="flex-1 space-y-2 mr-3">
                   <label htmlFor="rename-group" className="block text-[12px] font-medium text-text-muted">
-                    Group name
+                    {uiText("Group name")}
                   </label>
                   <input
                     id="rename-group"
@@ -602,13 +602,13 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
                       className="flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50"
                     >
                       <Check size={11} />
-                      Rename
+                      {uiText("Rename")}
                     </button>
                     <button
                       onClick={() => setIsRenaming(false)}
                       className="px-2.5 py-1 rounded text-[11px] text-text-muted hover:text-text-base transition-colors"
                     >
-                      Cancel
+                      {uiText("Cancel")}
                     </button>
                   </div>
                 </div>
@@ -619,7 +619,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
                   <button
                     onClick={handleStartRename}
                     className="text-text-muted hover:text-text-base transition-colors"
-                    title="Rename group"
+                    title={uiText("Rename group")}
                   >
                     <Edit2 size={12} />
                   </button>
@@ -628,7 +628,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
               <button
                 onClick={() => handleDeleteGroup(group.name)}
                 className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-red-500/10 hover:text-red-400 transition-colors"
-                title="Delete group"
+                title={uiText("Delete group")}
               >
                 <X size={14} />
               </button>
@@ -637,7 +637,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
             {/* Description */}
             <div>
               <div className="flex items-center gap-2 mb-1">
-                <span className="text-[12px] font-semibold text-text-muted uppercase tracking-wider">Description</span>
+                <span className="text-[12px] font-semibold text-text-muted uppercase tracking-wider">{uiText("Description")}</span>
                 {!isEditing && (
                   <button
                     onClick={() => {
@@ -646,7 +646,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
                       setIsEditing(true);
                     }}
                     className="text-text-muted hover:text-text-base transition-colors"
-                    title="Edit description"
+                    title={uiText("Edit description")}
                   >
                     <Edit2 size={11} />
                   </button>
@@ -658,7 +658,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
                     type="text"
                     value={editDescription}
                     onChange={(e) => setEditDescription(e.target.value)}
-                    placeholder="e.g. Backend services sharing a common API contract"
+                    placeholder={uiText("e.g. Backend services sharing a common API contract")}
                     className="w-full px-3 py-1.5 rounded-md bg-bg-input border border-border-strong/50 text-text-base text-[13px] placeholder:text-text-muted/50 focus:outline-none focus:border-brand/60"
                     autoFocus
                     onKeyDown={(e) => {
@@ -676,7 +676,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
                       className="flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50"
                     >
                       <Check size={11} />
-                      Save
+                      {uiText("Save")}
                     </button>
                     <button
                       onClick={() => {
@@ -685,14 +685,14 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
                       }}
                       className="px-2.5 py-1 rounded text-[11px] text-text-muted hover:text-text-base transition-colors"
                     >
-                      Cancel
+                      {uiText("Cancel")}
                     </button>
                   </div>
                 </div>
               ) : (
                 <p className="text-[13px] text-text-muted">
                   {group.description.trim() || (
-                    <span className="italic opacity-60">No description. Add one — it will be injected into all member project instructions.</span>
+                    <span className="italic opacity-60">{uiText("No description. Add one — it will be injected into all member project instructions.")}</span>
                   )}
                 </p>
               )}
@@ -701,7 +701,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
             {/* Projects in group */}
             <div>
               <div className="flex items-center gap-2 mb-3">
-                <span className="text-[12px] font-semibold text-text-muted uppercase tracking-wider">Projects</span>
+                <span className="text-[12px] font-semibold text-text-muted uppercase tracking-wider">{uiText("Projects")}</span>
                 <span className="text-[11px] text-text-muted bg-bg-sidebar px-1.5 rounded">
                   {group.projects.length}
                 </span>
@@ -709,7 +709,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
 
               {group.projects.length === 0 ? (
                 <p className="text-[13px] text-text-muted italic opacity-60">
-                  No projects in this group yet. Add projects below.
+                  {uiText("No projects in this group yet. Add projects below.")}
                 </p>
               ) : (
                 <ul className="space-y-1.5">
@@ -729,14 +729,14 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
                       <span
                         className={`flex-1 text-[13px] text-text-base truncate ${canOpen ? "cursor-pointer hover:text-brand transition-colors" : ""}`}
                         onClick={() => { if (canOpen) onNavigateToProject?.(member); }}
-                        title={canOpen ? `Open ${text}` : known ? text : `${text} (not a registered project)`}
+                        title={canOpen ? uiText("Open {0}", text) : known ? text : uiText("{0} (not a registered project)", text)}
                       >
                         <ProjectNameLabel label={label} />
                       </span>
                       <button
                         onClick={() => handleRemoveProject(member)}
                         className="flex items-center justify-center w-[20px] h-[20px] rounded text-text-muted hover:bg-red-500/10 hover:text-red-400 transition-colors shrink-0"
-                        title={`Remove ${text} from group`}
+                        title={uiText("Remove {0} from group", text)}
                       >
                         <X size={11} />
                       </button>
@@ -760,9 +760,9 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
             {/* Group configuration */}
             <div className="pt-5 border-t border-border-strong/40 space-y-5">
               <div>
-                <h3 className="text-[14px] font-semibold text-text-base">Group configuration</h3>
+                <h3 className="text-[14px] font-semibold text-text-base">{uiText("Group configuration")}</h3>
                 <p className="text-[12px] text-text-muted mt-0.5">
-                  Settings here apply to every project in the group.
+                  {uiText("Settings here apply to every project in the group.")}
                 </p>
               </div>
 
@@ -793,14 +793,12 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
 
             {/* Info callout */}
             <div className="rounded-md bg-bg-input border border-border-strong/30 px-3 py-2.5 text-[12px] text-text-muted space-y-1">
-              <p className="font-medium text-text-base">How groups work</p>
+              <p className="font-medium text-text-base">{uiText("How groups work")}</p>
               <p>
-                When a project in this group is synced, Automatic injects a context block into its
-                agent instruction files. The block lists all related projects — with their
-                descriptions and relative paths — so your agent can recognise and navigate between them.
+                {uiText("When a project in this group is synced, Automatic injects a context block into its agent instruction files. The block lists all related projects — with their descriptions and relative paths — so your agent can recognise and navigate between them.")}
               </p>
               <p>
-                Profiles and contexts under Group configuration reach every project in the group, and are removed here.
+                {uiText("Profiles and contexts under Group configuration reach every project in the group, and are removed here.")}
               </p>
             </div>
           </div>
@@ -810,16 +808,16 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
         {!selectedName && !group && !isCreating && (
           <div className="flex-1 flex flex-col items-center justify-center text-center p-8">
             <Layers size={32} className="text-text-muted/30 mb-3" />
-            <p className="text-[14px] font-medium text-text-base mb-1">No group selected</p>
+            <p className="text-[14px] font-medium text-text-base mb-1">{uiText("No group selected")}</p>
             <p className="text-[13px] text-text-muted max-w-sm">
-              Select a group from the sidebar, or create one to start linking related projects.
+              {uiText("Select a group from the sidebar, or create one to start linking related projects.")}
             </p>
             <button
               onClick={handleStartCreate}
               className="mt-4 flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors"
             >
               <Plus size={13} />
-              New Group
+              {uiText("New Group")}
             </button>
           </div>
         )}
@@ -852,7 +850,7 @@ function AddProjectPicker({ projects, onAdd }: AddProjectPickerProps) {
         className="flex items-center gap-1.5 px-2.5 py-1 rounded text-[12px] text-text-muted hover:bg-bg-sidebar hover:text-text-base transition-colors border border-dashed border-border-strong/40"
       >
         <Plus size={12} />
-        Add project
+        {uiText("Add project")}
       </button>
     );
   }
@@ -863,7 +861,7 @@ function AddProjectPicker({ projects, onAdd }: AddProjectPickerProps) {
         type="text"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        placeholder="Search projects…"
+        placeholder={uiText("Search projects…")}
         className="w-full px-3 py-1.5 bg-transparent border-b border-border-strong/30 text-[13px] text-text-base placeholder:text-text-muted/50 focus:outline-none"
         autoFocus
         onKeyDown={(e) => {
@@ -875,7 +873,7 @@ function AddProjectPicker({ projects, onAdd }: AddProjectPickerProps) {
       />
       <ul className="max-h-48 overflow-y-auto custom-scrollbar">
         {filtered.length === 0 && (
-          <li className="px-3 py-2 text-[12px] text-text-muted">No matching projects.</li>
+          <li className="px-3 py-2 text-[12px] text-text-muted">{uiText("No matching projects.")}</li>
         )}
         {filtered.map(({ key, label }) => (
           <li key={key}>
@@ -901,7 +899,7 @@ function AddProjectPicker({ projects, onAdd }: AddProjectPickerProps) {
           }}
           className="text-[11px] text-text-muted hover:text-text-base transition-colors"
         >
-          Cancel
+          {uiText("Cancel")}
         </button>
       </div>
     </div>

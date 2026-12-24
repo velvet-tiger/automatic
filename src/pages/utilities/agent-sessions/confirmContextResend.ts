@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { message } from "@tauri-apps/plugin-dialog";
 import { confirmsContextResend, stopConfirmingContextResend } from "../../../lib/agentSessions";
 
@@ -9,14 +10,14 @@ export type ContextResend = "model" | "agent";
 
 const WORDING: Record<ContextResend, { title: string; button: string; warning: string }> = {
   model: {
-    title: "Switch model?",
+    get title() { return uiText("Switch model?"); },
     button: "Switch model",
     warning:
       "The new model has none of this conversation cached, so your next message sends the whole " +
       "conversation to it again. That reply can take longer and use more of your plan.",
   },
   agent: {
-    title: "Switch agent?",
+    get title() { return uiText("Switch agent?"); },
     button: "Switch agent",
     warning:
       "The other agent has none of this conversation, so your next message sends the whole " +

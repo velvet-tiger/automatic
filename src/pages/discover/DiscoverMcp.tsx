@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { buildDiscoverMcpConfig, discoverUrlTokens, resolveLocalCommand } from "../../lib/discoverMcpConfig";
@@ -129,7 +130,7 @@ function CopyButton({ text }: { text: string }) {
     <button
       onClick={handleCopy}
       className="flex-shrink-0 p-1.5 rounded hover:bg-surface transition-colors"
-      title="Copy to clipboard"
+      title={uiText("Copy to clipboard")}
     >
       {copied ? (
         <Check size={12} className="text-success" />
@@ -311,14 +312,14 @@ export default function DiscoverMcp({
       const name = configName(server);
       const config = buildDiscoverMcpConfig(server, urlValuesFor(server, urlValues));
       if (!config) {
-        setInstallError("This server needs manual setup. Follow its documentation.");
+        setInstallError(uiText("This server needs manual setup. Follow its documentation."));
         return;
       }
       if (!(await confirmMcpConfigSave(name, config))) return;
       await invoke("save_mcp_server_config", { name, data: JSON.stringify(config) });
       setInstalledServers((prev) => new Set([...prev, name]));
     } catch (err: unknown) {
-      setInstallError(`Failed to add server: ${err instanceof Error ? err.message : String(err)}`);
+      setInstallError(uiText("Failed to add server: {0}", err instanceof Error ? err.message : String(err)));
     } finally {
       setInstalling(false);
     }
@@ -354,7 +355,7 @@ export default function DiscoverMcp({
       const config = buildDiscoverMcpConfig(server, urlValuesFor(server, urlValues));
       if (!config) {
         setCopying(false);
-        setCopyError("This server needs manual setup. Follow its documentation.");
+        setCopyError(uiText("This server needs manual setup. Follow its documentation."));
         return;
       }
       if (!(await confirmMcpConfigSave(name, config))) {
@@ -364,7 +365,7 @@ export default function DiscoverMcp({
       await invoke("save_mcp_server_config", { name, data: JSON.stringify(config) });
     } catch (err: unknown) {
       setCopying(false);
-      setCopyError(`Failed to add copy: ${err instanceof Error ? err.message : String(err)}`);
+      setCopyError(uiText("Failed to add copy: {0}", err instanceof Error ? err.message : String(err)));
       return;
     }
     setCopying(false);
@@ -462,9 +463,9 @@ export default function DiscoverMcp({
 
   if (selected) {
     const tabs: { id: "remote" | "local" | "auth"; label: string; icon: typeof Globe; available: boolean }[] = [
-      { id: "remote", label: "Remote", icon: Cloud, available: hasRemote(selected) },
-      { id: "local", label: "Local Install", icon: Monitor, available: hasLocal(selected) },
-      { id: "auth", label: "Authentication", icon: Lock, available: hasAuth(selected) },
+      { id: "remote", label: uiText("Remote"), icon: Cloud, available: hasRemote(selected) },
+      { id: "local", label: uiText("Local Install"), icon: Monitor, available: hasLocal(selected) },
+      { id: "auth", label: uiText("Authentication"), icon: Lock, available: hasAuth(selected) },
     ];
 
     return (
@@ -477,7 +478,7 @@ export default function DiscoverMcp({
               className="flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors mb-6"
             >
               <ArrowLeft size={13} />
-              Back to directory
+              {uiText("Back to directory")}
             </button>
 
             {/* Header */}
@@ -511,14 +512,14 @@ export default function DiscoverMcp({
                       >
                         <CheckCircle2 size={15} className="text-success" />
                         <span className="text-[13px] text-success font-medium">
-                          Added to MCP Servers
+                          {uiText("Added to MCP Servers")}
                         </span>
                         <span className="text-[11px] text-text-muted ml-1">
-                          as "{name}"
+                          {uiText("as \"")}{name}"
                         </span>
                         {onNavigateToMcpServer && (
                           <span className="ml-auto flex items-center gap-1 text-[11px] text-text-muted group-hover:text-success transition-colors">
-                            View in library
+                            {uiText("View in library")}
                             <ArrowRight size={11} />
                           </span>
                         )}
@@ -526,8 +527,7 @@ export default function DiscoverMcp({
                       {copyOpen ? (
                         <div className="mt-3 rounded-lg border border-border-strong/40 bg-bg-input/40 p-3">
                           <p className="text-[12px] text-text-muted leading-relaxed mb-2">
-                            Add this server again under a different name. Each copy keeps its own
-                            credentials, so a second copy can connect to a second account.
+                            {uiText("Add this server again under a different name. Each copy keeps its own credentials, so a second copy can connect to a second account.")}
                           </p>
                           {selected.remote && discoverUrlTokens(selected).length > 0 && (
                             <div className="mb-3">
@@ -560,12 +560,12 @@ export default function DiscoverMcp({
                                 if (e.key === "Enter") handleInstallCopy(selected);
                                 if (e.key === "Escape") closeCopyPrompt();
                               }}
-                              placeholder="server-name (no spaces/slashes)"
+                              placeholder={uiText("server-name (no spaces/slashes)")}
                               autoCapitalize="none"
                               autoCorrect="off"
                               spellCheck={false}
                               autoFocus={discoverUrlTokens(selected).length === 0}
-                              aria-label="Name for the new copy"
+                              aria-label={uiText("Name for the new copy")}
                               className={smallInputClass}
                             />
                             <button
@@ -578,14 +578,14 @@ export default function DiscoverMcp({
                               ) : (
                                 <Download size={12} />
                               )}
-                              Add
+                              {uiText("Add")}
                             </button>
                             <button
                               onClick={closeCopyPrompt}
                               disabled={copying}
                               className="px-2 py-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors"
                             >
-                              Cancel
+                              {uiText("Cancel")}
                             </button>
                           </div>
                           {copyError && (
@@ -596,23 +596,22 @@ export default function DiscoverMcp({
                         <button
                           onClick={() => openCopyPrompt(selected)}
                           className="mt-2 flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors"
-                          title="Add this server again under a different name, for example to connect a second account."
+                          title={uiText("Add this server again under a different name, for example to connect a second account.")}
                         >
-                          <Copy size={12} /> Add another copy…
+                          <Copy size={12} /> {uiText("Add another copy…")}
                         </button>
                       )}
                     </>
                   ) : !hasRemote(selected) && !hasLocal(selected) ? (
                     <p className="text-[12px] text-text-muted leading-relaxed">
-                      This server needs manual setup, so Automatic cannot add it for you. Follow the
-                      documentation linked below, then create it under MCP Servers.
+                      {uiText("This server needs manual setup, so Automatic cannot add it for you. Follow the documentation linked below, then create it under MCP Servers.")}
                     </p>
                   ) : (
                     <>
                       {selected.remote && discoverUrlTokens(selected).length > 0 && (
                         <div className="mb-3 rounded-lg border border-border-strong/40 bg-bg-input/40 p-3">
                           <p className="text-[12px] text-text-muted leading-relaxed mb-2">
-                            This server's address is different for each account. Enter yours to add it.
+                            {uiText("This server's address is different for each account. Enter yours to add it.")}
                           </p>
                           <UrlTemplateFields
                             template={selected.remote.url}
@@ -636,12 +635,12 @@ export default function DiscoverMcp({
                         {installing ? (
                           <>
                             <Loader2 size={14} className="animate-spin" />
-                            Adding...
+                            {uiText("Adding...")}
                           </>
                         ) : (
                           <>
                             <Download size={14} />
-                            Add to MCP Servers
+                            {uiText("Add to MCP Servers")}
                           </>
                         )}
                       </button>
@@ -679,7 +678,7 @@ export default function DiscoverMcp({
                   style={{ color: ACCENT }}
                 >
                   <GithubMark size={12} />
-                  Repository
+                  {uiText("Repository")}
                   <ExternalLink size={10} />
                 </a>
               )}
@@ -693,7 +692,7 @@ export default function DiscoverMcp({
                   style={{ color: ACCENT }}
                 >
                   <BookOpen size={12} />
-                  Documentation
+                  {uiText("Documentation")}
                   <ExternalLink size={10} />
                 </a>
               )}
@@ -701,19 +700,19 @@ export default function DiscoverMcp({
                 {hasRemote(selected) && (
                   <span className="flex items-center gap-1 px-2 py-0.5 rounded bg-icon-mcp/10 text-icon-mcp text-[10px] font-medium">
                     <Cloud size={10} />
-                    Remote
+                    {uiText("Remote")}
                   </span>
                 )}
                 {hasLocal(selected) && (
                   <span className="flex items-center gap-1 px-2 py-0.5 rounded bg-success/10 text-success text-[10px] font-medium">
                     <Monitor size={10} />
-                    Local
+                    {uiText("Local")}
                   </span>
                 )}
                 {hasAuth(selected) && (
                   <span className="flex items-center gap-1 px-2 py-0.5 rounded bg-danger/10 text-danger text-[10px] font-medium">
                     <Lock size={10} />
-                    Auth
+                    {uiText("Auth")}
                   </span>
                 )}
               </div>
@@ -752,16 +751,16 @@ export default function DiscoverMcp({
                 <div className="space-y-5">
                   <div>
                     <h3 className="text-[11px] font-semibold text-text-muted uppercase tracking-wider mb-3">
-                      Remote Endpoint
+                      {uiText("Remote Endpoint")}
                     </h3>
                     <p className="text-[12px] text-text-muted mb-4">
-                      Connect directly to the hosted server — no local installation needed.
+                      {uiText("Connect directly to the hosted server — no local installation needed.")}
                     </p>
                   </div>
 
                   <div>
                     <label className="text-[11px] font-medium text-text-muted mb-1.5 block">
-                      Transport
+                      {uiText("Transport")}
                     </label>
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-icon-mcp/10 text-icon-mcp text-[11px] font-mono font-medium">
                       <Globe size={11} />
@@ -787,12 +786,11 @@ export default function DiscoverMcp({
                       <Shield size={14} className="text-brand mt-0.5 shrink-0" />
                       <div className="space-y-1">
                         <p className="text-[12px] font-medium text-text-base">
-                          Authentication required after install
+                          {uiText("Authentication required after install")}
                         </p>
                         <p className="text-[11px] text-text-muted leading-relaxed">
-                          This server uses OAuth. After adding it, open the MCP Servers page and click
-                          <strong> Authenticate</strong> to complete the OAuth flow. Your token will be stored
-                          securely in the system keychain and agents will connect through a local proxy.
+                          {uiText("This server uses OAuth. After adding it, open the MCP Servers page and click")}
+                          <strong> {uiText("Authenticate")}</strong> {uiText("to complete the OAuth flow. Your token will be stored securely in the system keychain and agents will connect through a local proxy.")}
                         </p>
                         {selected.docs_url && (
                           <a
@@ -803,7 +801,7 @@ export default function DiscoverMcp({
                             className="inline-flex items-center gap-1 text-[11px] text-brand hover:text-brand/80 transition-colors"
                           >
                             <BookOpen size={11} />
-                            View setup documentation
+                            {uiText("View setup documentation")}
                             <ExternalLink size={10} />
                           </a>
                         )}
@@ -814,7 +812,7 @@ export default function DiscoverMcp({
                   {/* Example config */}
                   <div>
                     <label className="text-[11px] font-medium text-text-muted mb-1.5 block">
-                      Example Configuration
+                      {uiText("Example Configuration")}
                     </label>
                     <div className="relative">
                       <pre className="bg-bg-base border border-border-strong/40 rounded-md px-4 py-3 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre">
@@ -833,17 +831,17 @@ export default function DiscoverMcp({
                 <div className="space-y-5">
                   <div>
                     <h3 className="text-[11px] font-semibold text-text-muted uppercase tracking-wider mb-3">
-                      Local Installation
+                      {uiText("Local Installation")}
                     </h3>
                     <p className="text-[12px] text-text-muted mb-4">
-                      Run the server locally on your machine via stdio transport.
+                      {uiText("Run the server locally on your machine via stdio transport.")}
                     </p>
                   </div>
 
                   <div className="grid grid-cols-3 gap-4">
                     <div>
                       <label className="text-[11px] font-medium text-text-muted mb-1.5 block">
-                        Registry
+                        {uiText("Registry")}
                       </label>
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface text-text-base text-[11px] font-mono">
                         <Package size={11} />
@@ -852,7 +850,7 @@ export default function DiscoverMcp({
                     </div>
                     <div>
                       <label className="text-[11px] font-medium text-text-muted mb-1.5 block">
-                        Transport
+                        {uiText("Transport")}
                       </label>
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface text-text-base text-[11px] font-mono">
                         <Terminal size={11} />
@@ -862,7 +860,7 @@ export default function DiscoverMcp({
                     {selected.local.version && (
                       <div>
                         <label className="text-[11px] font-medium text-text-muted mb-1.5 block">
-                          Version
+                          {uiText("Version")}
                         </label>
                         <span className="inline-flex items-center px-2.5 py-1 rounded bg-surface text-text-base text-[11px] font-mono">
                           {selected.local.version}
@@ -873,7 +871,7 @@ export default function DiscoverMcp({
 
                   <div>
                     <label className="text-[11px] font-medium text-text-muted mb-1.5 block">
-                      Package
+                      {uiText("Package")}
                     </label>
                     <div className="flex items-center gap-2 bg-bg-base border border-border-strong/40 rounded-md px-3 py-2">
                       <code className="flex-1 text-[12px] font-mono text-text-base truncate">
@@ -885,7 +883,7 @@ export default function DiscoverMcp({
 
                   <div>
                     <label className="text-[11px] font-medium text-text-muted mb-1.5 block">
-                      Install / Run Command
+                      {uiText("Install / Run Command")}
                     </label>
                     <div className="flex items-center gap-2 bg-bg-base border border-border-strong/40 rounded-md px-3 py-2">
                       <code className="flex-1 text-[12px] font-mono text-success truncate">
@@ -898,7 +896,7 @@ export default function DiscoverMcp({
                   {/* Example config */}
                   <div>
                     <label className="text-[11px] font-medium text-text-muted mb-1.5 block">
-                      Example Configuration
+                      {uiText("Example Configuration")}
                     </label>
                     <div className="relative">
                       <pre className="bg-bg-base border border-border-strong/40 rounded-md px-4 py-3 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre">
@@ -917,23 +915,23 @@ export default function DiscoverMcp({
                 <div className="space-y-5">
                   <div>
                     <h3 className="text-[11px] font-semibold text-text-muted uppercase tracking-wider mb-3">
-                      Authentication
+                      {uiText("Authentication")}
                     </h3>
                     {authVarsAllOptional(selected) ? (
                       <p className="text-[12px] text-text-muted mb-4">
                         {selected.auth.note ||
-                          "These environment variables are optional. The server runs without them."}
+                          uiText("These environment variables are optional. The server runs without them.")}
                       </p>
                     ) : (
                       <p className="text-[12px] text-text-muted mb-4">
-                        This server requires authentication. Set the following environment variables.
+                        {uiText("This server requires authentication. Set the following environment variables.")}
                       </p>
                     )}
                   </div>
 
                   <div>
                     <label className="text-[11px] font-medium text-text-muted mb-1.5 block">
-                      Method
+                      {uiText("Method")}
                     </label>
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-danger/10 text-danger text-[11px] font-medium">
                       <Shield size={11} />
@@ -943,7 +941,7 @@ export default function DiscoverMcp({
 
                   <div>
                     <label className="text-[11px] font-medium text-text-muted mb-2 block">
-                      Environment Variables
+                      {uiText("Environment Variables")}
                     </label>
                     <div className="space-y-2">
                       {selected.auth.env_vars.map((v) => (
@@ -959,12 +957,12 @@ export default function DiscoverMcp({
                               {v.secret && (
                                 <span className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-danger/10 text-danger text-[9px] font-medium">
                                   <Key size={8} />
-                                  secret
+                                  {uiText("secret")}
                                 </span>
                               )}
                               {v.optional && (
                                 <span className="px-1.5 py-0.5 rounded bg-bg-sidebar border border-border-strong/40 text-text-muted text-[9px] font-medium">
-                                  optional
+                                  {uiText("optional")}
                                 </span>
                               )}
                             </div>
@@ -985,10 +983,10 @@ export default function DiscoverMcp({
                 <div className="text-center py-8">
                   <Cloud size={24} className="mx-auto mb-3 text-surface" />
                   <p className="text-[13px] text-text-muted">
-                    No remote endpoint available for this server.
+                    {uiText("No remote endpoint available for this server.")}
                   </p>
                   <p className="text-[11px] text-text-muted mt-1">
-                    Use local installation instead.
+                    {uiText("Use local installation instead.")}
                   </p>
                 </div>
               )}
@@ -996,10 +994,10 @@ export default function DiscoverMcp({
                 <div className="text-center py-8">
                   <Monitor size={24} className="mx-auto mb-3 text-surface" />
                   <p className="text-[13px] text-text-muted">
-                    No local installation available for this server.
+                    {uiText("No local installation available for this server.")}
                   </p>
                   <p className="text-[11px] text-text-muted mt-1">
-                    Use the remote endpoint instead.
+                    {uiText("Use the remote endpoint instead.")}
                   </p>
                 </div>
               )}
@@ -1007,7 +1005,7 @@ export default function DiscoverMcp({
                 <div className="text-center py-8">
                   <Lock size={24} className="mx-auto mb-3 text-surface" />
                   <p className="text-[13px] text-text-muted">
-                    No authentication required for this server.
+                    {uiText("No authentication required for this server.")}
                   </p>
                 </div>
               )}
@@ -1031,11 +1029,10 @@ export default function DiscoverMcp({
             <Server size={20} style={{ color: ACCENT }} strokeWidth={1.5} />
           </div>
           <h2 className="text-[18px] font-semibold text-text-base mb-1.5">
-            MCP Server Directory
+            {uiText("MCP Server Directory")}
           </h2>
           <p className="text-[13px] text-text-muted leading-relaxed">
-            Browse popular MCP servers. View setup instructions, install
-            commands, and authentication requirements.
+            {uiText("Browse popular MCP servers. View setup instructions, install commands, and authentication requirements.")}
           </p>
         </div>
 
@@ -1050,7 +1047,7 @@ export default function DiscoverMcp({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search servers..."
+              placeholder={uiText("Search servers...")}
               autoFocus
               className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-icon-mcp rounded-xl pl-11 pr-4 py-3 text-[14px] text-text-base placeholder-text-muted/60 outline-none transition-colors shadow-sm"
             />
@@ -1120,12 +1117,12 @@ export default function DiscoverMcp({
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
             {filtered.length !== servers.length
-              ? <>{filtered.length} <span className="text-text-muted/50 font-normal normal-case">of</span> {servers.length} servers</>
-              : <>{servers.length} server{servers.length !== 1 ? "s" : ""}</>
+              ? <>{filtered.length} <span className="text-text-muted/50 font-normal normal-case">{uiText("of")}</span> {servers.length} {uiText("servers")}</>
+              : <>{servers.length} {uiText("server")}{servers.length !== 1 ? uiText("s") : ""}</>
             }
           </h3>
           {installedServers.size > 0 && (
-            <span className="text-[11px] text-success">{installedServers.size} added</span>
+            <span className="text-[11px] text-success">{installedServers.size} {uiText("added")}</span>
           )}
         </div>
 
@@ -1141,7 +1138,7 @@ export default function DiscoverMcp({
               className="mx-auto mb-4 text-surface"
             />
             <p className="text-[13px] text-text-muted">
-              No servers match your search.
+              {uiText("No servers match your search.")}
             </p>
           </div>
         ) : (
@@ -1169,7 +1166,7 @@ export default function DiscoverMcp({
                       {isInstalled && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success/10 border border-success/20 text-[10px] font-medium text-success">
                           <CheckCircle2 size={10} />
-                          Added
+                          {uiText("Added")}
                         </span>
                       )}
                       <ArrowRight size={13} className="text-surface group-hover:text-text-muted transition-colors" />
@@ -1188,19 +1185,19 @@ export default function DiscoverMcp({
                     {hasRemote(server) && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[10px] text-text-muted">
                         <Cloud size={10} />
-                        Remote
+                        {uiText("Remote")}
                       </span>
                     )}
                     {hasLocal(server) && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[10px] text-text-muted">
                         <Monitor size={10} />
-                        Local
+                        {uiText("Local")}
                       </span>
                     )}
                     {hasAuth(server) && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[10px] text-text-muted">
                         <Lock size={10} />
-                        Auth
+                        {uiText("Auth")}
                       </span>
                     )}
                   </div>

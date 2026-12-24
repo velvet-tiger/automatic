@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Snowflake } from "lucide-react";
 import { getStoredTheme, isChristmasTheme, onThemeChanged, type Theme } from "../lib/theme";
@@ -118,8 +119,8 @@ export function SnowButton() {
     <button
       onClick={requestSnowfall}
       className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base transition-colors"
-      aria-label="Let it snow"
-      title="Let it snow"
+      aria-label={uiText("Let it snow")}
+      title={uiText("Let it snow")}
     >
       <Snowflake size={14} />
     </button>

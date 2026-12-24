@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, ChevronDown, ChevronRight, Eye, EyeOff, Key, Trash2 } from "lucide-react";
@@ -46,7 +47,7 @@ const AGENTS: AgentDefinition[] = [
   {
     id: "claude",
     label: "Claude",
-    description: "Anthropic's Claude models. Used for file generation, insight generation, recommendations, and the AI Playground.",
+    get description() { return uiText("Anthropic's Claude models. Used for file generation, insight generation, recommendations, and the AI Playground."); },
     provider: "anthropic",
     providerLabel: "Anthropic",
     placeholder: "sk-ant-...",
@@ -55,7 +56,7 @@ const AGENTS: AgentDefinition[] = [
   {
     id: "openai",
     label: "OpenAI",
-    description: "OpenAI's GPT models. Powers file generation, insight generation, recommendations, and the AI Playground.",
+    get description() { return uiText("OpenAI's GPT models. Powers file generation, insight generation, recommendations, and the AI Playground."); },
     provider: "openai",
     providerLabel: "OpenAI",
     placeholder: "sk-...",
@@ -64,7 +65,7 @@ const AGENTS: AgentDefinition[] = [
   {
     id: "github-models",
     label: "GitHub Models",
-    description: "OpenAI-compatible models hosted by GitHub via GitHub Copilot. Supports GPT-4.1 and other models for file generation, insight generation, recommendations, and the AI Playground.",
+    get description() { return uiText("OpenAI-compatible models hosted by GitHub via GitHub Copilot. Supports GPT-4.1 and other models for file generation, insight generation, recommendations, and the AI Playground."); },
     provider: "github-models",
     providerLabel: "GitHub / Copilot",
     placeholder: "ghp_...",
@@ -72,26 +73,26 @@ const AGENTS: AgentDefinition[] = [
   {
     id: "zai",
     label: "Z.ai",
-    description: "Z.ai's GLM models via the OpenAI-compatible API. Powers file generation, insight generation, recommendations, and the AI Playground.",
+    get description() { return uiText("Z.ai's GLM models via the OpenAI-compatible API. Powers file generation, insight generation, recommendations, and the AI Playground."); },
     provider: "zai",
     providerLabel: "Z.ai",
-    placeholder: "API key",
+    get placeholder() { return uiText("API key"); },
   },
   {
     id: "opencode-zen",
     label: "OpenCode Zen",
-    description: "OpenCode Zen aggregates models from Anthropic, OpenAI, Google, and others under a single API key. Powers file generation, insight generation, recommendations, and the AI Playground.",
+    get description() { return uiText("OpenCode Zen aggregates models from Anthropic, OpenAI, Google, and others under a single API key. Powers file generation, insight generation, recommendations, and the AI Playground."); },
     provider: "opencode-zen",
     providerLabel: "OpenCode",
-    placeholder: "API key",
+    get placeholder() { return uiText("API key"); },
   },
   {
     id: "workers-ai",
     label: "Workers AI",
-    description: "Cloudflare Workers AI models via the OpenAI-compatible API. Powers file generation, insight generation, recommendations, and the AI Playground.",
+    get description() { return uiText("Cloudflare Workers AI models via the OpenAI-compatible API. Powers file generation, insight generation, recommendations, and the AI Playground."); },
     provider: "workers-ai",
     providerLabel: "Cloudflare",
-    placeholder: "Bearer token",
+    get placeholder() { return uiText("Bearer token"); },
     accountIdPlaceholder: "Account ID",
     supportsGateway: true,
   },
@@ -427,11 +428,9 @@ export default function SettingsAgents() {
 
   return (
     <div>
-      <h2 className="text-lg font-medium mb-1 text-text-base">Agents</h2>
+      <h2 className="text-lg font-medium mb-1 text-text-base">{uiText("Agents")}</h2>
       <p className="text-[13px] text-text-muted mb-6 leading-relaxed">
-        Agents power Automatic's in-app AI features &mdash; file generation, insight generation,
-        recommendations, and the AI Playground. These are independent of the Providers used to
-        configure your projects.
+        {uiText("Agents power Automatic's in-app AI features — file generation, insight generation, recommendations, and the AI Playground. These are independent of the Providers used to configure your projects.")}
       </p>
 
       <button
@@ -443,11 +442,11 @@ export default function SettingsAgents() {
         }`}
       >
         <div>
-          <div className="text-[13px] font-medium text-text-base">Agent features</div>
+          <div className="text-[13px] font-medium text-text-base">{uiText("Agent features")}</div>
           <div className="text-[12px] text-text-muted">
             {featuresEnabled
-              ? "Enabled — in-app AI features are active"
-              : "Disabled — in-app AI features will not run"}
+              ? uiText("Enabled — in-app AI features are active")
+              : uiText("Disabled — in-app AI features will not run")}
           </div>
         </div>
         <div
@@ -466,7 +465,7 @@ export default function SettingsAgents() {
       {anyKeyStored && (
         <section className="mb-6">
           <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
-            Active agent
+            {uiText("Active agent")}
           </label>
           <div className="rounded-lg border border-border-strong/40 bg-bg-input overflow-hidden divide-y divide-border-strong/20">
             {AGENTS.map((agent) => {
@@ -487,12 +486,12 @@ export default function SettingsAgents() {
                     <div className="text-[13px] font-medium text-text-base">{agent.label}</div>
                     <div className="text-[11px] text-text-muted">
                       {usesCustomGateway
-                        ? "Custom gateway"
+                        ? uiText("Custom gateway")
                         : hasKey
                         ? agent.providerLabel
                         : keyStates[agent.provider]?.readError
-                          ? "Key status unknown"
-                          : "No key configured"}
+                          ? uiText("Key status unknown")
+                          : uiText("No key configured")}
                     </div>
                   </div>
                   <div
@@ -505,7 +504,7 @@ export default function SettingsAgents() {
             })}
           </div>
           <p className="text-[11px] text-text-muted mt-2 leading-relaxed">
-            The selected agent powers all in-app AI features.
+            {uiText("The selected agent powers all in-app AI features.")}
           </p>
         </section>
       )}
@@ -535,12 +534,12 @@ export default function SettingsAgents() {
 
                   {state.stored && !state.editing && (
                     <span className="flex items-center gap-1 text-[11px] text-success font-medium">
-                      <Check size={11} /> Stored
+                      <Check size={11} /> {uiText("Stored")}
                     </span>
                   )}
                   {!state.stored && !state.editing && (
                     <span className="text-[11px] text-text-muted">
-                      {state.readError ? "Unknown" : usesCustomGateway ? "Not needed" : "Not configured"}
+                      {state.readError ? uiText("Unknown") : usesCustomGateway ? uiText("Not needed") : uiText("Not configured")}
                     </span>
                   )}
 
@@ -553,13 +552,13 @@ export default function SettingsAgents() {
                         onClick={() => updateState(agent.provider, { editing: true, inputValue: "", inputValue2: "", revealed: false })}
                         className="px-2.5 py-1 text-[11px] font-medium rounded border border-brand/50 text-brand hover:border-brand hover:bg-brand/15 transition-all"
                       >
-                        {state.stored ? "Update" : "Add Key"}
+                        {state.stored ? uiText("Update") : uiText("Add Key")}
                       </button>
                       {state.stored && (
                         <button
                           onClick={() => deleteKey(agent.provider)}
                           className="p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-all"
-                          title="Remove stored key"
+                          title={uiText("Remove stored key")}
                         >
                           <Trash2 size={12} />
                         </button>
@@ -570,14 +569,14 @@ export default function SettingsAgents() {
 
                 {hasCredential(agent.provider) && !state.editing && agentModels[agent.provider]?.length > 0 && (
                   <div className="border-t border-border-strong/20 px-3 py-2.5 flex items-center gap-2">
-                    <span className="text-[11px] text-text-muted flex-shrink-0">Model</span>
+                    <span className="text-[11px] text-text-muted flex-shrink-0">{uiText("Model")}</span>
                     <div className="relative flex-1">
                       <select
                         value={selectedModels[agent.provider] ?? ""}
                         onChange={(e) => persistSelectedModel(agent.provider, e.target.value)}
                         className="w-full appearance-none text-[12px] text-text-base bg-bg-input border border-border-strong/50 rounded-md px-2.5 pr-7 py-1 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors"
                       >
-                        <option value="">Default</option>
+                        <option value="">{uiText("Default")}</option>
                         {agentModels[agent.provider]!.map((m) => (
                           <option key={m} value={m}>{m}</option>
                         ))}
@@ -603,9 +602,9 @@ export default function SettingsAgents() {
                         }
                         <span className="text-[11px] text-text-muted flex-1">Cloudflare AI Gateway</span>
                         {saved ? (
-                          <span className="text-[11px] text-success font-medium">Active</span>
+                          <span className="text-[11px] text-success font-medium">{uiText("Active")}</span>
                         ) : (
-                          <span className="text-[11px] text-text-muted">Off</span>
+                          <span className="text-[11px] text-text-muted">{uiText("Off")}</span>
                         )}
                       </button>
                       {gs.expanded && (
@@ -614,14 +613,14 @@ export default function SettingsAgents() {
                             type="text"
                             value={gs.accountId}
                             onChange={(e) => updateGatewayState(agent.provider, { accountId: e.target.value })}
-                            placeholder="Account ID"
+                            placeholder={uiText("Account ID")}
                             className="w-full text-[12px] text-text-base bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand transition-colors"
                           />
                           <input
                             type="text"
                             value={gs.gatewayId}
                             onChange={(e) => updateGatewayState(agent.provider, { gatewayId: e.target.value })}
-                            placeholder="Gateway ID"
+                            placeholder={uiText("Gateway ID")}
                             className="w-full text-[12px] text-text-base bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand transition-colors"
                           />
                           <input
@@ -629,7 +628,7 @@ export default function SettingsAgents() {
                             autoComplete="off"
                             value={gs.cfToken}
                             onChange={(e) => updateGatewayState(agent.provider, { cfToken: e.target.value })}
-                            placeholder={tokenSaved ? "Token saved. Enter a new one to replace it" : "CF AIG Token (optional)"}
+                            placeholder={tokenSaved ? uiText("Token saved. Enter a new one to replace it") : uiText("CF AIG Token (optional)")}
                             className="w-full text-[12px] text-text-base bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand transition-colors"
                           />
                           <div className="flex items-center gap-2 pt-1">
@@ -638,14 +637,14 @@ export default function SettingsAgents() {
                               disabled={!gs.accountId.trim() || !gs.gatewayId.trim() || gs.saveStatus === "saving"}
                               className="px-3 py-1.5 text-[11px] font-medium rounded bg-brand text-white hover:bg-brand-active disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                             >
-                              {gs.saveStatus === "saving" ? "Saving..." : "Save"}
+                              {gs.saveStatus === "saving" ? uiText("Saving...") : uiText("Save")}
                             </button>
                             {tokenSaved && (
                               <button
                                 onClick={() => removeGatewayToken(agent.provider)}
                                 className="px-3 py-1.5 text-[11px] font-medium rounded border border-border-strong/40 text-text-muted hover:text-text-base transition-colors"
                               >
-                                Remove token
+                                {uiText("Remove token")}
                               </button>
                             )}
                             {saved && (
@@ -653,20 +652,20 @@ export default function SettingsAgents() {
                                 onClick={() => clearGateway(agent.provider)}
                                 className="px-3 py-1.5 text-[11px] font-medium rounded border border-danger/50 text-danger hover:border-danger hover:bg-danger/10 transition-all"
                               >
-                                Clear
+                                {uiText("Clear")}
                               </button>
                             )}
                             <button
                               onClick={() => updateGatewayState(agent.provider, { expanded: false })}
                               className="px-2 py-1.5 text-[11px] text-text-muted hover:text-text-base transition-colors"
                             >
-                              Cancel
+                              {uiText("Cancel")}
                             </button>
                             {gs.saveStatus === "saved" && (
-                              <span className="text-[11px] text-success">Saved</span>
+                              <span className="text-[11px] text-success">{uiText("Saved")}</span>
                             )}
                             {gs.saveStatus === "error" && (
-                              <span className="text-[11px] text-danger">Failed to save</span>
+                              <span className="text-[11px] text-danger">{uiText("Failed to save")}</span>
                             )}
                           </div>
                         </div>
@@ -689,7 +688,7 @@ export default function SettingsAgents() {
                 {isCustomGatewayCard && customGatewayError && (
                   <div className="px-3 pb-3">
                     <span className="text-[11px] text-danger">
-                      Could not read the custom gateway. {customGatewayError}
+                      {uiText("Could not read the custom gateway.")} {customGatewayError}
                     </span>
                   </div>
                 )}
@@ -697,18 +696,18 @@ export default function SettingsAgents() {
                 {state.readError && !state.editing && (
                   <div className="px-3 pb-3">
                     <span className="text-[11px] text-danger">
-                      Could not check the keychain for a stored key. {state.readError}
+                      {uiText("Could not check the keychain for a stored key.")} {state.readError}
                     </span>
                   </div>
                 )}
                 {state.saveStatus === "saved" && !state.editing && (
                   <div className="px-3 pb-3">
-                    <span className="text-[11px] text-success">Key saved to keychain</span>
+                    <span className="text-[11px] text-success">{uiText("Key saved to keychain")}</span>
                   </div>
                 )}
                 {state.saveStatus === "error" && !state.editing && (
                   <div className="px-3 pb-3">
-                    <span className="text-[11px] text-danger">Failed to save key</span>
+                    <span className="text-[11px] text-danger">{uiText("Failed to save key")}</span>
                   </div>
                 )}
 
@@ -731,7 +730,7 @@ export default function SettingsAgents() {
                           <button
                             onClick={() => updateState(agent.provider, { revealed: !state.revealed })}
                             className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-base transition-colors"
-                            title={state.revealed ? "Hide" : "Reveal"}
+                            title={state.revealed ? uiText("Hide") : uiText("Reveal")}
                             type="button"
                           >
                             {state.revealed ? <EyeOff size={13} /> : <Eye size={13} />}
@@ -744,13 +743,13 @@ export default function SettingsAgents() {
                               disabled={!state.inputValue.trim() || state.saveStatus === "saving"}
                               className="px-3 py-2 text-[12px] font-medium rounded bg-brand text-white hover:bg-brand-active disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                             >
-                              {state.saveStatus === "saving" ? "Saving..." : "Save"}
+                              {state.saveStatus === "saving" ? uiText("Saving...") : uiText("Save")}
                             </button>
                             <button
                               onClick={() => updateState(agent.provider, { editing: false, inputValue: "", inputValue2: "", revealed: false })}
                               className="px-2 py-2 text-[12px] text-text-muted hover:text-text-base transition-colors"
                             >
-                              Cancel
+                              {uiText("Cancel")}
                             </button>
                           </>
                         )}
@@ -772,20 +771,20 @@ export default function SettingsAgents() {
                             disabled={!state.inputValue.trim() || !state.inputValue2.trim() || state.saveStatus === "saving"}
                             className="px-3 py-2 text-[12px] font-medium rounded bg-brand text-white hover:bg-brand-active disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                           >
-                            {state.saveStatus === "saving" ? "Saving..." : "Save"}
+                            {state.saveStatus === "saving" ? uiText("Saving...") : uiText("Save")}
                           </button>
                           <button
                             onClick={() => updateState(agent.provider, { editing: false, inputValue: "", inputValue2: "", revealed: false })}
                             className="px-2 py-2 text-[12px] text-text-muted hover:text-text-base transition-colors"
                           >
-                            Cancel
+                            {uiText("Cancel")}
                           </button>
                         </div>
                       )}
                     </div>
                     <p className="text-[11px] text-text-muted mt-2 leading-relaxed">
-                      Your credentials are stored in the OS keychain and never written to disk.
-                      {isCustomGatewayCard && " This covers this key only. The custom gateway token is handled differently."}
+                      {uiText("Your credentials are stored in the OS keychain and never written to disk.")}
+                      {isCustomGatewayCard && uiText(" This covers this key only. The custom gateway token is handled differently.")}
                     </p>
                   </div>
                 )}

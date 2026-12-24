@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useState } from "react";
 import { Search } from "lucide-react";
 import { memoryReference } from "../../../../lib/contextRail";
@@ -15,9 +16,9 @@ export function MemoryPanel({ onDone }: { onDone?: () => void }) {
   const rail = useRail();
   const [query, setQuery] = useState("");
 
-  if (rail.memories.status === "loading") return <Muted>Loading the memories</Muted>;
+  if (rail.memories.status === "loading") return <Muted>{uiText("Loading the memories")}</Muted>;
   if (rail.memories.status === "failed") {
-    return <Note tone="error">Could not read the memories: {rail.memories.error}</Note>;
+    return <Note tone="error">{uiText("Could not read the memories:")} {rail.memories.error}</Note>;
   }
   const needle = query.trim().toLowerCase();
   const matches = Object.entries(rail.memories.value)
@@ -32,32 +33,32 @@ export function MemoryPanel({ onDone }: { onDone?: () => void }) {
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search project memories"
-          aria-label="Search project memories"
+          placeholder={uiText("Search project memories")}
+          aria-label={uiText("Search project memories")}
           className="min-w-0 flex-1 bg-transparent text-[12px] text-text-base outline-none placeholder:text-text-muted"
         />
       </label>
       {matches.length === 0 ? (
-        <Muted>{needle === "" ? "This project has no memories yet." : "No memory matches the search."}</Muted>
+        <Muted>{needle === "" ? uiText("This project has no memories yet.") : uiText("No memory matches the search.")}</Muted>
       ) : (
-        <List label="Memories">
+        <List label={uiText("Memories")}>
           {matches.slice(0, MAX_SHOWN).map(([key, entry]) => (
             <Item key={key} title={key} detail={entry.value}>
               <Act
-                aria-label={`Insert ${key}`}
+                aria-label={uiText("Insert {0}", key)}
                 onClick={() => {
                   rail.insert(memoryReference(key));
                   onDone?.();
                 }}
               >
-                Insert
+                {uiText("Insert")}
               </Act>
             </Item>
           ))}
         </List>
       )}
-      {matches.length > MAX_SHOWN && <Muted>{matches.length - MAX_SHOWN} more. Search to narrow the list.</Muted>}
-      <Note>Select text in the agent's reply and choose "Save as memory" to keep a learning from this session.</Note>
+      {matches.length > MAX_SHOWN && <Muted>{matches.length - MAX_SHOWN} {uiText("more. Search to narrow the list.")}</Muted>}
+      <Note>{uiText("Select text in the agent's reply and choose \"Save as memory\" to keep a learning from this session.")}</Note>
     </>
   );
 }

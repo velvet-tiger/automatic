@@ -1,3 +1,4 @@
+import { uiText } from "./i18n";
 // The right panel: an app-wide panel docked on the right of every screen.
 // Pure helpers only, so they can be tested without rendering.
 
@@ -68,8 +69,8 @@ export interface RightPanelSurface {
 
 /** The picker's rows, in the order they show. */
 export const RIGHT_PANEL_SURFACES: readonly RightPanelSurface[] = [
-  { id: "terminal", label: "Terminal", letter: "t" },
-  { id: "changes", label: "Changes", letter: "d" },
+  { id: "terminal", get label() { return uiText("Terminal"); }, letter: "t" },
+  { id: "changes", get label() { return uiText("Changes"); }, letter: "d" },
 ];
 
 /**

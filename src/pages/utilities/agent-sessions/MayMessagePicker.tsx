@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Plus, Workflow, X } from "lucide-react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
@@ -80,7 +81,7 @@ export default function MayMessagePicker({
   return (
     <div className="space-y-1.5">
       {chosen.length > 0 && (
-        <ul aria-label="Orchestrators it may message" className="flex flex-wrap gap-1.5">
+        <ul aria-label={uiText("Orchestrators it may message")} className="flex flex-wrap gap-1.5">
           {chosen.map((o) => (
             <li
               key={o.id}
@@ -90,8 +91,8 @@ export default function MayMessagePicker({
               <span className="truncate">{o.name}</span>
               <button
                 type="button"
-                aria-label={`Stop messaging ${o.name}`}
-                title="Remove"
+                aria-label={uiText("Stop messaging {0}", o.name)}
+                title={uiText("Remove")}
                 onClick={() => onChange(selected.filter((id) => id !== o.id))}
                 className="p-0.5 rounded-full text-text-muted hover:text-text-base hover:bg-bg-sidebar"
               >
@@ -113,11 +114,11 @@ export default function MayMessagePicker({
           onKeyDown={onTriggerKeyDown}
           className="flex items-center gap-1 text-[12px] font-medium text-brand hover:text-brand-hover disabled:text-text-muted disabled:cursor-default"
         >
-          <Plus size={12} aria-hidden="true" /> Add an orchestrator
+          <Plus size={12} aria-hidden="true" /> {uiText("Add an orchestrator")}
         </button>
         {open && (
           <DropdownMenu className="absolute left-0 w-64 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-60 overflow-y-auto">
-            <div ref={listRef} role="listbox" aria-label="Orchestrators" onKeyDown={onListKeyDown} className="py-1">
+            <div ref={listRef} role="listbox" aria-label={uiText("Orchestrators")} onKeyDown={onListKeyDown} className="py-1">
               {rest.map((o) => (
                 <button
                   key={o.id}

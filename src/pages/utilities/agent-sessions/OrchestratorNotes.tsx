@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { Pencil, Trash2 } from "lucide-react";
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
@@ -71,7 +72,7 @@ export default function OrchestratorNotes({ id, notes }: { id: string; notes: Le
   const orphan = editState !== null && !hasNote(notes, editState.key) ? editState : null;
   const shownKey = orphan !== null ? orphan.key : selected;
   if (shownKey === null) {
-    return <p className="px-6 py-5 text-[13px] text-text-muted">No notes yet. The orchestrator writes notes to remember things between runs.</p>;
+    return <p className="px-6 py-5 text-[13px] text-text-muted">{uiText("No notes yet. The orchestrator writes notes to remember things between runs.")}</p>;
   }
   const note: Note | undefined = notes[shownKey];
   const editing = orphan ?? (editState !== null && editState.key === shownKey ? editState : null);
@@ -105,11 +106,11 @@ export default function OrchestratorNotes({ id, notes }: { id: string; notes: Le
     const latest: Note | undefined = notes[current.key];
     if (latest !== undefined && latest.text !== current.base) {
       setEditState({ ...current, base: latest.text });
-      setError("The note changed while you were editing. Its newer text is shown above your draft. Click away again to save your text over it.");
+      setError(uiText("The note changed while you were editing. Its newer text is shown above your draft. Click away again to save your text over it."));
       return;
     }
     if (text === "") {
-      setError("A note needs some text. Use Delete to remove it.");
+      setError(uiText("A note needs some text. Use Delete to remove it."));
       return;
     }
     saving.current = true;
@@ -118,7 +119,7 @@ export default function OrchestratorNotes({ id, notes }: { id: string; notes: Le
       await setOrchestratorNote(id, current.key, text);
       setEditState(null);
     } catch (e: unknown) {
-      setError(`Could not save the note: ${plainText(String(e))}`);
+      setError(uiText("Could not save the note: {0}", plainText(String(e))));
     } finally {
       saving.current = false;
     }
@@ -130,7 +131,7 @@ export default function OrchestratorNotes({ id, notes }: { id: string; notes: Le
       await removeOrchestratorNote(id, key);
       setDeleteKey(null);
     } catch (e: unknown) {
-      setError(`Could not delete the note: ${plainText(String(e))}`);
+      setError(uiText("Could not delete the note: {0}", plainText(String(e))));
     }
   };
 
@@ -140,15 +141,15 @@ export default function OrchestratorNotes({ id, notes }: { id: string; notes: Le
         <div className="px-3 py-2.5 border-b border-border-strong/40">
           <input
             type="search"
-            aria-label="Filter notes"
-            placeholder="Filter notes"
+            aria-label={uiText("Filter notes")}
+            placeholder={uiText("Filter notes")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             className="w-full px-2.5 py-1.5 rounded-md bg-bg-input border border-border-strong/40 text-[12px] text-text-base placeholder:text-text-muted focus:outline-none focus:border-brand"
           />
         </div>
-        {listed.length === 0 && <p className="px-3.5 py-2.5 text-[12px] text-text-muted">{entries.length === 0 ? "No notes left." : "No notes match."}</p>}
-        <ul aria-label="Notes" className="flex-1 overflow-y-auto custom-scrollbar">
+        {listed.length === 0 && <p className="px-3.5 py-2.5 text-[12px] text-text-muted">{entries.length === 0 ? uiText("No notes left.") : uiText("No notes match.")}</p>}
+        <ul aria-label={uiText("Notes")} className="flex-1 overflow-y-auto custom-scrollbar">
           {listed.map(([key, n]) => {
             const on = key === selected;
             return (
@@ -184,16 +185,16 @@ export default function OrchestratorNotes({ id, notes }: { id: string; notes: Le
             <h2 className="flex-1 min-w-0 text-[16px] font-semibold text-text-base">{noteTitle(shownKey)}</h2>
             {confirming ? (
               <span className="shrink-0 flex items-center gap-1.5 text-[11px]">
-                <span className="text-text-muted">Delete this note?</span>
+                <span className="text-text-muted">{uiText("Delete this note?")}</span>
                 <button
                   type="button"
                   onClick={() => void removeNote(shownKey)}
                   className="px-2 py-0.5 font-medium text-white bg-danger hover:bg-danger-hover rounded"
                 >
-                  Delete note
+                  {uiText("Delete note")}
                 </button>
                 <button type="button" onClick={() => setDeleteKey(null)} className="px-2 py-0.5 text-text-muted hover:text-text-base">
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
               </span>
             ) : (
@@ -206,7 +207,7 @@ export default function OrchestratorNotes({ id, notes }: { id: string; notes: Le
                     className="flex items-center gap-1 px-2 py-0.5 rounded text-text-muted hover:text-text-base hover:bg-bg-sidebar"
                   >
                     <Pencil size={12} aria-hidden="true" />
-                    Edit
+                    {uiText("Edit")}
                   </button>
                   <button
                     type="button"
@@ -219,7 +220,7 @@ export default function OrchestratorNotes({ id, notes }: { id: string; notes: Le
                     className="flex items-center gap-1 px-2 py-0.5 rounded text-text-muted hover:text-danger hover:bg-bg-sidebar"
                   >
                     <Trash2 size={12} aria-hidden="true" />
-                    Delete
+                    {uiText("Delete")}
                   </button>
                 </span>
               )
@@ -228,10 +229,10 @@ export default function OrchestratorNotes({ id, notes }: { id: string; notes: Le
           {note !== undefined && (
             <>
               <p className="mt-1 text-[11px] text-text-muted">
-                Updated {whenLabel(note.at)} · {authorText(note.by)}
+                {uiText("Updated")} {whenLabel(note.at)} · {authorText(note.by)}
                 {earlier ? ` · ${earlier}` : ""}
               </p>
-              {note.reason ? <p className="mt-1 text-[12px] text-text-muted">Why: {plainText(note.reason)}</p> : null}
+              {note.reason ? <p className="mt-1 text-[12px] text-text-muted">{uiText("Why:")} {plainText(note.reason)}</p> : null}
             </>
           )}
           {message && (
@@ -240,14 +241,14 @@ export default function OrchestratorNotes({ id, notes }: { id: string; notes: Le
             </p>
           )}
           {editing !== null && editing.base !== editing.started && (
-            <section aria-label="Newer text" className="mt-3 pt-2 border-t border-border-strong/40">
-              <h3 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">Newer text</h3>
+            <section aria-label={uiText("Newer text")} className="mt-3 pt-2 border-t border-border-strong/40">
+              <h3 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">{uiText("Newer text")}</h3>
               <MarkdownPreview content={editing.base} className="text-[13px]" />
             </section>
           )}
           {editing ? (
             <textarea
-              aria-label="Note text"
+              aria-label={uiText("Note text")}
               autoFocus
               defaultValue={editing.started}
               rows={Math.min(14, Math.max(4, editing.started.split("\n").length + 1))}
@@ -268,15 +269,15 @@ export default function OrchestratorNotes({ id, notes }: { id: string; notes: Le
             note !== undefined && <MarkdownPreview content={note.text} className="mt-4 text-[13px]" />
           )}
           {note !== undefined && history.length > 0 && (
-            <section aria-label="Changes" className="mt-6 pt-3.5 border-t border-border-strong/40">
-              <h3 className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-text-muted">Changes</h3>
+            <section aria-label={uiText("Changes")} className="mt-6 pt-3.5 border-t border-border-strong/40">
+              <h3 className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-text-muted">{uiText("Changes")}</h3>
               <ul className="space-y-2 text-[12px] text-text-muted">
                 {history.map((v, i) => (
                   <li key={`${v.at}-${i}`}>
                     <span className="text-text-base">{clockLabel(v.at)}</span> · {writerText(v.by)}
                     {v.reason ? ` · ${plainText(v.reason)}` : ""}
                     <details className="mt-1">
-                      <summary className="cursor-pointer hover:text-text-base">Earlier text</summary>
+                      <summary className="cursor-pointer hover:text-text-base">{uiText("Earlier text")}</summary>
                       <MarkdownPreview content={v.text} className="mt-1.5 text-[13px]" />
                     </details>
                   </li>

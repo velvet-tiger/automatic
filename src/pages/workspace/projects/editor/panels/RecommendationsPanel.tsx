@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import { invoke } from "@tauri-apps/api/core";
@@ -53,7 +54,7 @@ export function RecommendationsPanel({
       {/* Header row */}
       <div className="flex items-center gap-2">
         <Sparkles size={13} className="text-text-muted" />
-        <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Recommendations</span>
+        <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Recommendations")}</span>
         {recsDisplayCount > 0 && (
           <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-warning/15 text-warning border border-warning/20 leading-none">
             {recsDisplayCount}
@@ -63,7 +64,7 @@ export function RecommendationsPanel({
         {/* Last-run metadata */}
         {aiRecsLastRunAt && !aiRecsLoading && (
           <span className="text-[11px] text-text-muted">
-            Updated {relativeTime(aiRecsLastRunAt)}
+            {uiText("Updated")} {relativeTime(aiRecsLastRunAt)}
           </span>
         )}
         {/* Manual trigger button */}
@@ -71,10 +72,10 @@ export function RecommendationsPanel({
           onClick={handleUpdateAiRecommendations}
           disabled={aiRecsLoading}
           className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-text-muted hover:text-text-base border border-border-strong/50 rounded-md disabled:opacity-40 transition-colors"
-          title="Re-run AI analysis to refresh recommendations"
+          title={uiText("Re-run AI analysis to refresh recommendations")}
         >
           <RefreshCw size={11} className={aiRecsLoading ? "animate-spin" : ""} />
-          {aiRecsLoading ? "Analysing…" : "Update recommendations"}
+          {aiRecsLoading ? uiText("Analysing…") : uiText("Update recommendations")}
         </button>
       </div>
 
@@ -83,8 +84,8 @@ export function RecommendationsPanel({
         <div className="bg-bg-input border border-border-strong/40 rounded-lg px-4 py-6 flex items-center gap-3">
           <RefreshCw size={14} className="text-brand animate-spin flex-shrink-0" />
           <div>
-            <p className="text-[13px] font-medium text-text-base">Analysing project…</p>
-            <p className="text-[12px] text-text-muted">The AI is reviewing your configuration and searching for relevant skills and MCP servers.</p>
+            <p className="text-[13px] font-medium text-text-base">{uiText("Analysing project…")}</p>
+            <p className="text-[12px] text-text-muted">{uiText("The AI is reviewing your configuration and searching for relevant skills and MCP servers.")}</p>
           </div>
         </div>
       )}
@@ -92,8 +93,8 @@ export function RecommendationsPanel({
       {!aiRecsLoading && recsDisplayCount === 0 ? (
         <div className="bg-bg-input border border-border-strong/40 rounded-lg px-4 py-10 text-center">
           <Sparkles size={18} className="text-text-muted mx-auto mb-2" />
-          <p className="text-[13px] font-medium text-text-base mb-1">No recommendations at this time</p>
-          <p className="text-[12px] text-text-muted">Click "Update recommendations" to run an AI analysis of your project configuration.</p>
+          <p className="text-[13px] font-medium text-text-base mb-1">{uiText("No recommendations at this time")}</p>
+          <p className="text-[12px] text-text-muted">{uiText("Click \"Update recommendations\" to run an AI analysis of your project configuration.")}</p>
         </div>
       ) : !aiRecsLoading ? (
         <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden divide-y divide-border-strong/20">
@@ -104,20 +105,20 @@ export function RecommendationsPanel({
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 mb-1">
                   <span className="text-[13px] font-semibold text-text-base">
-                    {aiSkillsRollupCount} skill{aiSkillsRollupCount !== 1 ? "s" : ""} recommended
+                    {aiSkillsRollupCount} {uiText("skill")}{aiSkillsRollupCount !== 1 ? uiText("s") : ""} {uiText("recommended")}
                   </span>
                   <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-brand/10 text-brand border border-brand/20 leading-none flex items-center gap-1">
                     <Sparkles size={8} /> AI
                   </span>
                 </div>
                 <p className="text-[12px] text-text-muted leading-relaxed">
-                  The AI has identified {aiSkillsRollupCount} skill{aiSkillsRollupCount !== 1 ? "s" : ""} that may benefit this project. Review and add them from the Skills tab.
+                  {uiText("The AI has identified")} {aiSkillsRollupCount} {uiText("skill")}{aiSkillsRollupCount !== 1 ? uiText("s") : ""} {uiText("that may benefit this project. Review and add them from the Skills tab.")}
                 </p>
                 <button
                   onClick={() => selectTab("skills")}
                   className="mt-2 text-[11px] text-brand hover:text-brand-hover transition-colors font-medium flex items-center gap-1"
                 >
-                  <Code size={10} /> Go to Skills tab <ArrowRight size={10} />
+                  <Code size={10} /> {uiText("Go to Skills tab")} <ArrowRight size={10} />
                 </button>
               </div>
             </div>
@@ -130,20 +131,20 @@ export function RecommendationsPanel({
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 mb-1">
                   <span className="text-[13px] font-semibold text-text-base">
-                    {aiMcpRollupCount} MCP server{aiMcpRollupCount !== 1 ? "s" : ""} recommended
+                    {aiMcpRollupCount} {uiText("MCP server")}{aiMcpRollupCount !== 1 ? uiText("s") : ""} {uiText("recommended")}
                   </span>
                   <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-brand/10 text-brand border border-brand/20 leading-none flex items-center gap-1">
                     <Sparkles size={8} /> AI
                   </span>
                 </div>
                 <p className="text-[12px] text-text-muted leading-relaxed">
-                  The AI has identified {aiMcpRollupCount} MCP server{aiMcpRollupCount !== 1 ? "s" : ""} that may benefit this project. Review and add them from the MCP Servers tab.
+                  {uiText("The AI has identified")} {aiMcpRollupCount} {uiText("MCP server")}{aiMcpRollupCount !== 1 ? uiText("s") : ""} {uiText("that may benefit this project. Review and add them from the MCP Servers tab.")}
                 </p>
                 <button
                   onClick={() => selectTab("mcp_servers")}
                   className="mt-2 text-[11px] text-brand hover:text-brand-hover transition-colors font-medium flex items-center gap-1"
                 >
-                  <Server size={10} /> Go to MCP Servers tab <ArrowRight size={10} />
+                  <Server size={10} /> {uiText("Go to MCP Servers tab")} <ArrowRight size={10} />
                 </button>
               </div>
             </div>
@@ -161,7 +162,7 @@ export function RecommendationsPanel({
                   <span className="text-[13px] font-semibold text-text-base">{rec.title}</span>
                   {rec.priority === "high" && (
                     <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/20 leading-none">
-                      Important
+                      {uiText("Important")}
                     </span>
                   )}
                   {rec.source === "automatic-ai" && (
@@ -192,7 +193,7 @@ export function RecommendationsPanel({
                         }}
                         className="text-[11px] font-medium text-text-muted hover:text-text-base border border-border-strong/50 rounded px-2 py-1 transition-colors flex items-center gap-1"
                       >
-                        <Search size={10} /> View
+                        <Search size={10} /> {uiText("View")}
                       </button>
                     )}
                     {rec.kind === "skill" && (
@@ -231,7 +232,7 @@ export function RecommendationsPanel({
                         }}
                         className="text-[11px] font-medium text-text-muted hover:text-text-base border border-border-strong/50 rounded px-2 py-1 transition-colors flex items-center gap-1"
                       >
-                        <Search size={10} /> View
+                        <Search size={10} /> {uiText("View")}
                       </button>
                     )}
                     {rec.kind === "mcp_server" && (
@@ -258,7 +259,7 @@ export function RecommendationsPanel({
                     onClick={() => selectTab("project_file")}
                     className="mt-2 text-[11px] text-brand hover:text-brand-hover transition-colors font-medium flex items-center gap-1"
                   >
-                    Open Project File <ArrowRight size={10} />
+                    {uiText("Open Project File")} <ArrowRight size={10} />
                   </button>
                 )}
                 {rec.kind === "project_file" && (
@@ -266,14 +267,14 @@ export function RecommendationsPanel({
                     onClick={() => selectTab("project_file")}
                     className="mt-2 text-[11px] text-brand hover:text-brand-hover transition-colors font-medium flex items-center gap-1"
                   >
-                    Create Instructions File <ArrowRight size={10} />
+                    {uiText("Create Instructions File")} <ArrowRight size={10} />
                   </button>
                 )}
               </div>
               <button
                 onClick={() => handleDismissRecommendation(rec.id)}
                 className="flex-shrink-0 p-1 text-text-muted hover:text-text-base transition-colors opacity-0 group-hover:opacity-100"
-                title="Dismiss"
+                title={uiText("Dismiss")}
               >
                 <X size={13} />
               </button>

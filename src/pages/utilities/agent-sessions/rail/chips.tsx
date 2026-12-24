@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import type { ReactNode } from "react";
 import {
   AlertTriangle,
@@ -109,7 +110,7 @@ export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; ra
         return (
           <>
             <RotateCw size={12} aria-hidden="true" />
-            Restart to apply
+            {uiText("Restart to apply")}
           </>
         );
       }
@@ -117,7 +118,7 @@ export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; ra
       return (
         <>
           <AlertTriangle size={12} aria-hidden="true" />
-          {drift ? "Out of sync" : "Needs attention"}
+          {drift ? uiText("Out of sync") : uiText("Needs attention")}
           {items.length > 1 && <Count>{items.length}</Count>}
         </>
       );
@@ -127,7 +128,7 @@ export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; ra
       return (
         <>
           <Gauge size={12} aria-hidden="true" />
-          <Label show={showLabel}>Usage</Label>
+          <Label show={showLabel}>{uiText("Usage")}</Label>
           {percent !== null && <Count>{Math.round(percent)}%</Count>}
         </>
       );
@@ -139,14 +140,14 @@ export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; ra
           <span className="text-[11px] text-brand">{featureStateLabel(rail.feature.state)}</span>
         </>
       ) : (
-        <>Feature</>
+        <>{uiText("Feature")}</>
       );
     case "contexts": {
       const n = rail.project.project ? attachedContexts(rail.project.project).length : 0;
       return (
         <>
           <BookMarked size={12} aria-hidden="true" />
-          <Label show={showLabel}>Contexts</Label>
+          <Label show={showLabel}>{uiText("Contexts")}</Label>
           {n > 0 && <Count>{n}</Count>}
         </>
       );
@@ -156,7 +157,7 @@ export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; ra
       return (
         <>
           <NotebookPen size={12} aria-hidden="true" />
-          <Label show={showLabel}>Notes</Label>
+          <Label show={showLabel}>{uiText("Notes")}</Label>
           {n > 0 && <Count>{n}</Count>}
         </>
       );
@@ -166,7 +167,7 @@ export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; ra
       return (
         <>
           <Brain size={12} aria-hidden="true" />
-          <Label show={showLabel}>Memory</Label>
+          <Label show={showLabel}>{uiText("Memory")}</Label>
           {n > 0 && <Count>{n}</Count>}
         </>
       );
@@ -179,7 +180,7 @@ export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; ra
       return (
         <>
           <Dot tone={dot === "failed" ? "bad" : dot === "running" ? "good" : "idle"} />
-          <Label show={showLabel}>Dev servers</Label>
+          <Label show={showLabel}>{uiText("Dev servers")}</Label>
           {list.length > 0 && <Count>{running === list.length ? list.length : `${running}/${list.length}`}</Count>}
         </>
       );
@@ -202,10 +203,10 @@ export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; ra
           <GitPullRequest size={12} aria-hidden="true" />
           {list.length === 1 ? (
             <>
-              <Label show={false}>Pull request </Label>#{list[0]!.number}
+              <Label show={false}>{uiText("Pull request")} </Label>#{list[0]!.number}
             </>
           ) : (
-            <Label show={showLabel}>{list.length === 0 ? "No PR" : "Pull requests"}</Label>
+            <Label show={showLabel}>{list.length === 0 ? uiText("No PR") : uiText("Pull requests")}</Label>
           )}
           {list.length > 1 && <Count>{list.length}</Count>}
         </>
@@ -215,14 +216,14 @@ export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; ra
       return (
         <>
           <FileDiff size={12} aria-hidden="true" />
-          <Label show={showLabel}>Changes</Label>
+          <Label show={showLabel}>{uiText("Changes")}</Label>
         </>
       );
     case "loadout":
       return (
         <>
           <Settings2 size={12} aria-hidden="true" />
-          <Label show={showLabel}>Loadout</Label>
+          <Label show={showLabel}>{uiText("Loadout")}</Label>
         </>
       );
   }

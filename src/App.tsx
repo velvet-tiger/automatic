@@ -1,3 +1,4 @@
+import { uiText, useLanguage } from "./lib/i18n";
 import { useEffect, useRef, useState, useCallback, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -107,8 +108,8 @@ function TaskLogToggleButton() {
     <button
       onClick={isVisible ? dismiss : show}
       className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base transition-colors"
-      aria-label={isVisible ? "Close task log" : "Open task log"}
-      title={isVisible ? "Close task log" : "Open task log"}
+      aria-label={isVisible ? uiText("Close task log") : uiText("Open task log")}
+      title={isVisible ? uiText("Close task log") : uiText("Open task log")}
     >
       <List size={14} />
     </button>
@@ -188,6 +189,7 @@ function RightPanelShortcut() {
 }
 
 function App() {
+  useLanguage();
   const devServersEnabled = usePlugin("dev-servers");
   // null until settings.json is read.
   const agentSessionsEnabled = useAgentSessionsEnabled();
@@ -798,8 +800,8 @@ function App() {
             <button
               onClick={() => setSidebarCollapsed((c) => !c)}
               className="flex items-center justify-center w-[26px] h-[26px] rounded-md transition-colors text-text-muted hover:bg-bg-sidebar hover:text-text-base"
-              aria-label={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
-              title={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+              aria-label={sidebarCollapsed ? uiText("Show sidebar") : uiText("Hide sidebar")}
+              title={sidebarCollapsed ? uiText("Show sidebar") : uiText("Hide sidebar")}
             >
               <PanelLeft size={14} />
             </button>
@@ -821,7 +823,7 @@ function App() {
                       : "text-text-muted hover:text-text-base"
                   }`}
                 >
-                  {SECTION_LABELS[section]}
+                  {uiText(SECTION_LABELS[section])}
                 </button>
               );
             })}
@@ -836,7 +838,7 @@ function App() {
               className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white shadow-sm transition-colors border border-transparent"
             >
               <Store size={13} />
-              Skill Store
+              {uiText("Skill Store")}
             </button>
           )}
           {activeTab === "templates" && (
@@ -845,7 +847,7 @@ function App() {
               className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white shadow-sm transition-colors border border-transparent"
             >
               <Store size={13} />
-              Discover Templates
+              {uiText("Discover Templates")}
             </button>
           )}
           {activeTab === "mcp" && (
@@ -854,7 +856,7 @@ function App() {
               className="flex h-[26px] items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white shadow-sm transition-colors border border-transparent"
             >
               <Store size={13} />
-              Discover MCP Servers
+              {uiText("Discover MCP Servers")}
             </button>
           )}
           <SnowButton />
@@ -869,8 +871,8 @@ function App() {
                   ? "bg-bg-sidebar text-text-base"
                   : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
               }`}
-              aria-label="Cloud Sync"
-              title="Cloud Sync"
+              aria-label={uiText("Cloud Sync")}
+              title={uiText("Cloud Sync")}
             >
               <RefreshCw size={14} />
             </button>
@@ -882,8 +884,8 @@ function App() {
                 ? "bg-bg-sidebar text-text-base"
                 : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
             }`}
-            aria-label="Settings"
-            title="Settings"
+            aria-label={uiText("Settings")}
+            title={uiText("Settings")}
           >
             <SettingsIcon size={14} />
           </button>
@@ -914,22 +916,22 @@ function App() {
             <div className="space-y-3">
               <div>
                 <ul className="space-y-0.5 mb-2">
-                  <NavItem id="library-home" icon={LibraryIcon} label="Overview" />
+                  <NavItem id="library-home" icon={LibraryIcon} label={uiText("Overview")} />
                 </ul>
-                <p className="px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">My Library</p>
+                <p className="px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">{uiText("My Library")}</p>
                 <ul className="space-y-0.5">
-                  <NavItem id="templates" icon={LayoutTemplate} label="Templates" />
-                  <NavItem id="profiles" icon={Layers} label="Profiles" />
-                  <NavItem id="contexts" icon={BookMarked} label="Contexts" />
-                  <NavItem id="instructions" icon={ClipboardList} label="Instructions" />
-                  <NavItem id="rules" icon={ScrollText} label="Rules" />
-                  <NavItem id="subagents" icon={MessagesSquare} label="Sub-Agents" />
-                  <NavItem id="commands" icon={Terminal} label="Commands" />
-                  <NavItem id="hooks" icon={Webhook} label="Hooks" />
-                  <NavItem id="skills" icon={Code} label="Skills" />
-                  <NavItem id="mcp" icon={Server} label="MCP Servers" />
-                  <NavItem id="providers" icon={Bot} label="Providers" />
-                  <NavItem id="tools" icon={Wrench} label="Tools" />
+                  <NavItem id="templates" icon={LayoutTemplate} label={uiText("Templates")} />
+                  <NavItem id="profiles" icon={Layers} label={uiText("Profiles")} />
+                  <NavItem id="contexts" icon={BookMarked} label={uiText("Contexts")} />
+                  <NavItem id="instructions" icon={ClipboardList} label={uiText("Instructions")} />
+                  <NavItem id="rules" icon={ScrollText} label={uiText("Rules")} />
+                  <NavItem id="subagents" icon={MessagesSquare} label={uiText("Sub-Agents")} />
+                  <NavItem id="commands" icon={Terminal} label={uiText("Commands")} />
+                  <NavItem id="hooks" icon={Webhook} label={uiText("Hooks")} />
+                  <NavItem id="skills" icon={Code} label={uiText("Skills")} />
+                  <NavItem id="mcp" icon={Server} label={uiText("MCP Servers")} />
+                  <NavItem id="providers" icon={Bot} label={uiText("Providers")} />
+                  <NavItem id="tools" icon={Wrench} label={uiText("Tools")} />
                 </ul>
               </div>
             </div>
@@ -938,34 +940,34 @@ function App() {
           {/* ── Discover sidebar ────────────────────────────────────────── */}
           {activeSection === "discover" && (
             <ul className="space-y-0.5">
-              <NavItem id="discover-home" icon={Sparkles} label="Overview" />
-              <NavItem id="community-featured" icon={Star} label="Featured" />
-              <NavItem id="discover-collections" icon={PackageOpen} label="Collections" />
-              <NavItem id="discover-templates" icon={Layers} label="Templates" />
-              <NavItem id="skill-store" icon={Puzzle} label="Skills" />
-              <NavItem id="discover-mcp" icon={Server} label="MCP Servers" />
+              <NavItem id="discover-home" icon={Sparkles} label={uiText("Overview")} />
+              <NavItem id="community-featured" icon={Star} label={uiText("Featured")} />
+              <NavItem id="discover-collections" icon={PackageOpen} label={uiText("Collections")} />
+              <NavItem id="discover-templates" icon={Layers} label={uiText("Templates")} />
+              <NavItem id="skill-store" icon={Puzzle} label={uiText("Skills")} />
+              <NavItem id="discover-mcp" icon={Server} label={uiText("MCP Servers")} />
             </ul>
           )}
 
           {/* ── Tools sidebar ───────────────────────────────────────────── */}
           {activeSection === "tools" && (
             <ul className="space-y-0.5">
-              <NavItem id="tools-home" icon={Wrench} label="Overview" />
-              <NavItem id="library-generator" icon={Sparkles} label="Library Generator" />
-              <NavItem id="token-estimator" icon={Hash} label="Token Estimator" />
+              <NavItem id="tools-home" icon={Wrench} label={uiText("Overview")} />
+              <NavItem id="library-generator" icon={Sparkles} label={uiText("Library Generator")} />
+              <NavItem id="token-estimator" icon={Hash} label={uiText("Token Estimator")} />
               {flag("ai_playground") && (
-                <NavItem id="ai-playground" icon={FlaskConical} label="AI Playground" />
+                <NavItem id="ai-playground" icon={FlaskConical} label={uiText("AI Playground")} />
               )}
-              <NavItem id="recommendations" icon={Lightbulb} label="Insights" />
-              <NavItem id="mcp-setup" icon={Puzzle} label="MCP Setup" />
+              <NavItem id="recommendations" icon={Lightbulb} label={uiText("Insights")} />
+              <NavItem id="mcp-setup" icon={Puzzle} label={uiText("MCP Setup")} />
               {devServersEnabled && (
-                <NavItem id="dev-servers" icon={ServerCog} label="Servers" />
+                <NavItem id="dev-servers" icon={ServerCog} label={uiText("Servers")} />
               )}
               {maildevEnabled && (
                 <NavItem id="maildev" icon={Mail} label="Maildev" />
               )}
               {githubPrsEnabled && (
-                <NavItem id="github-prs" icon={GitPullRequest} label="Pull Requests" />
+                <NavItem id="github-prs" icon={GitPullRequest} label={uiText("Pull Requests")} />
               )}
             </ul>
           )}
@@ -977,7 +979,7 @@ function App() {
 
       {treeSidebarShown && (
         <ColumnResizeHandle
-          label="Resize the project tree"
+          label={uiText("Resize the project tree")}
           width={columnWidths.projects}
           clamp={clampProjectWidth}
           onChange={(projects) => setColumnWidths((prev) => ({ ...prev, projects }))}
@@ -1107,7 +1109,7 @@ function App() {
             </div>
           )}
           {activeTab === ALL_SESSIONS_TAB && agentSessionsEnabled === null && (
-            <div className="flex-1 h-full flex items-center justify-center text-[13px] text-text-muted">Loading sessions…</div>
+            <div className="flex-1 h-full flex items-center justify-center text-[13px] text-text-muted">{uiText("Loading sessions…")}</div>
           )}
           {allSessionsShown && (
             <div className="flex-1 h-full">
@@ -1124,7 +1126,7 @@ function App() {
             </div>
           )}
           {activeTab === ALL_MAP_TAB && agentMapEnabled === null && (
-            <div className="flex-1 h-full flex items-center justify-center text-[13px] text-text-muted">Loading the map…</div>
+            <div className="flex-1 h-full flex items-center justify-center text-[13px] text-text-muted">{uiText("Loading the map…")}</div>
           )}
           {allMapShown && (
             <div className="flex-1 h-full">
@@ -1138,7 +1140,7 @@ function App() {
             </div>
           )}
           {activeTab === ALL_PULLS_TAB && githubPrsState === null && (
-            <div className="flex-1 h-full flex items-center justify-center text-[13px] text-text-muted">Loading pull requests…</div>
+            <div className="flex-1 h-full flex items-center justify-center text-[13px] text-text-muted">{uiText("Loading pull requests…")}</div>
           )}
           {allPullsShown && (
             <div className="flex-1 h-full">

@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useMemo } from "react";
 import PullRequests from "../../plugins/github-prs/PullRequests";
 import type { PullScope } from "../../plugins/github-prs/logic";
@@ -78,7 +79,7 @@ export default function AllPullRequests({
     <div className="flex h-full flex-col bg-bg-base">
       <div className="h-11 px-4 border-b border-border-strong/40 flex items-center flex-shrink-0">
         <AreaSwitcher
-          label={groupScope ? "Group area" : "Workspace area"}
+          label={groupScope ? uiText("Group area") : uiText("Workspace area")}
           area="pulls"
           areas={areas}
           sessionState={state}

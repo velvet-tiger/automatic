@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { homeDir } from "@tauri-apps/api/path";
@@ -63,7 +64,7 @@ export function WritableFoldersCard({
       setFindings(result);
     } catch (err) {
       setFindings(null);
-      setError(`Could not check the folders agents can edit: ${err}`);
+      setError(uiText("Could not check the folders agents can edit: {0}", err));
     }
   }, [projectKey]);
 
@@ -98,7 +99,7 @@ export function WritableFoldersCard({
     try {
       picked = await openDialog({ multiple: false, directory: true });
     } catch (err) {
-      setError(`Could not open the folder picker: ${err}`);
+      setError(uiText("Could not open the folder picker: {0}", err));
       return;
     }
     if (typeof picked !== "string" || extras.includes(picked)) return;
@@ -112,13 +113,12 @@ export function WritableFoldersCard({
     <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden">
       <div className="px-4 py-3 flex items-center justify-between gap-4">
         <div className="min-w-0">
-          <div className="text-[13px] font-medium text-text-base">Allow agents to edit other folders</div>
+          <div className="text-[13px] font-medium text-text-base">{uiText("Allow agents to edit other folders")}</div>
           <div className="text-[11px] text-text-muted mt-0.5 leading-relaxed">
-            Agents can refuse to edit anything outside this project&apos;s folder. Automatic tells them which other
-            folders they may edit. This applies on this computer only.
+            {uiText("Agents can refuse to edit anything outside this project's folder. Automatic tells them which other folders they may edit. This applies on this computer only.")}
           </div>
           <div className="text-[10px] text-text-muted opacity-75 mt-1">
-            {supported ? supportedAgentsText() : `None of this project's agents support this yet. ${supportedAgentsText()}`}
+            {supported ? supportedAgentsText() : uiText("None of this project's agents support this yet. {0}", supportedAgentsText())}
           </div>
         </div>
         {status && (
@@ -130,8 +130,8 @@ export function WritableFoldersCard({
       </div>
 
       <div className="px-4 py-3 border-t border-border-strong/30">
-        <div className="text-[11px] font-semibold text-text-base mb-1">Other folders</div>
-        {extras.length === 0 && <div className="text-[11px] text-text-muted">None yet.</div>}
+        <div className="text-[11px] font-semibold text-text-base mb-1">{uiText("Other folders")}</div>
+        {extras.length === 0 && <div className="text-[11px] text-text-muted">{uiText("None yet.")}</div>}
         <ul className="space-y-1.5">
           {extras.map((path) => {
             const state = extraFolderState(path, findings);
@@ -143,19 +143,19 @@ export function WritableFoldersCard({
                 </div>
                 <div className="flex items-center gap-2 flex-shrink-0">
                   {state.kind === "missing" && (
-                    <span className="text-[10px] px-1.5 rounded border border-warning/40 text-warning">Not on this computer</span>
+                    <span className="text-[10px] px-1.5 rounded border border-warning/40 text-warning">{uiText("Not on this computer")}</span>
                   )}
                   {state.kind === "refused" && (
                     <span
-                      title={`Agents may not edit this folder, because ${state.reason}.`}
+                      title={uiText("Agents may not edit this folder, because {0}.", state.reason)}
                       className="text-[10px] px-1.5 rounded border border-warning/40 text-warning"
                     >
-                      Can&apos;t be shared
+                      {uiText("Can't be shared")}
                     </span>
                   )}
                   <button
-                    aria-label={`Remove ${folderName(path)}`}
-                    title="Remove"
+                    aria-label={uiText("Remove {0}", folderName(path))}
+                    title={uiText("Remove")}
                     disabled={busy}
                     onClick={() => void save(extras.filter((p) => p !== path))}
                     className="text-text-muted hover:text-text-base disabled:opacity-50"
@@ -173,14 +173,14 @@ export function WritableFoldersCard({
           className="mt-2.5 flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-md border border-border-strong/40 bg-bg-sidebar text-text-muted hover:text-text-base hover:border-border-strong/60 transition-colors disabled:opacity-50"
         >
           <FolderPlus size={12} />
-          Add folder…
+          {uiText("Add folder…")}
         </button>
         {error && <p className="mt-2 text-[11px] text-danger">{error}</p>}
       </div>
 
       {groups.length > 0 && (
         <div className="px-4 py-3 border-t border-border-strong/30">
-          <div className="text-[11px] font-semibold text-text-base mb-1">From your groups</div>
+          <div className="text-[11px] font-semibold text-text-base mb-1">{uiText("From your groups")}</div>
           <ul className="space-y-0.5 text-[11px] text-text-muted">
             {groups.map((line) => (
               <li key={line.group}>
@@ -190,15 +190,15 @@ export function WritableFoldersCard({
                   line.projects.join(", ")
                 ) : (
                   <>
-                    off.{" "}
+                    {uiText("off.")}{" "}
                     {onNavigateToGroup ? (
                       <button onClick={() => onNavigateToGroup(line.group)} className="text-brand underline">
-                        Open the group
+                        {uiText("Open the group")}
                       </button>
                     ) : (
-                      "Open the group"
+                      uiText("Open the group")
                     )}{" "}
-                    to allow agents to edit across it.
+                    {uiText("to allow agents to edit across it.")}
                   </>
                 )}
               </li>

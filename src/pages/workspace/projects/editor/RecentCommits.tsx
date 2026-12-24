@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { relativeTime } from "../helpers";
 import type { GitCommit } from "../types";
 import { SummaryCard } from "./SummaryCharts";
@@ -13,7 +14,7 @@ function CommitRow({ commit, last }: { commit: GitCommit; last: boolean }) {
       <div className="min-w-0 flex-1 truncate" title={`${commit.subject}\n${commit.author} · ${commit.hash.slice(0, 8)}`}>
         <span className="text-[12px] text-text-base">{commit.subject}</span>
         {commit.touches_agent_config && (
-          <span className="ml-1.5 rounded bg-brand/10 px-1.5 py-px text-[10px] text-brand">Agent config</span>
+          <span className="ml-1.5 rounded bg-brand/10 px-1.5 py-px text-[10px] text-brand">{uiText("Agent config")}</span>
         )}
         <span className="ml-1.5 text-[12px] text-text-muted">{commit.author}</span>
       </div>
@@ -35,12 +36,12 @@ export function RecentCommits({
 }) {
   const rows = commits.slice(0, MAX_ROWS);
   return (
-    <SummaryCard title="Recent commits">
+    <SummaryCard title={uiText("Recent commits")}>
       {loading ? (
-        <div className="py-1 text-[12px] text-text-muted">Loading commits…</div>
+        <div className="py-1 text-[12px] text-text-muted">{uiText("Loading commits…")}</div>
       ) : rows.length === 0 ? (
         <div className="py-1 text-[12px] text-text-muted">
-          No commits in the last {Math.round(historyDays / 7)} weeks.
+          {uiText("No commits in the last")} {Math.round(historyDays / 7)} {uiText("weeks.")}
         </div>
       ) : (
         <div className="-my-2">

@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Brain, MessageSquarePlus, Quote } from "lucide-react";
 
@@ -93,7 +94,7 @@ export function SelectionMenu({
     <div
       ref={menuRef}
       role="menu"
-      aria-label="Selected text"
+      aria-label={uiText("Selected text")}
       style={{ left: menu.left, top: menu.top }}
       className="absolute z-40 flex gap-0.5 p-0.5 rounded-lg bg-bg-sidebar border border-border-strong/40 shadow-lg"
     >
@@ -108,7 +109,7 @@ export function SelectionMenu({
           }}
         >
           <Brain size={12} aria-hidden="true" />
-          Save as memory
+          {uiText("Save as memory")}
         </button>
       )}
       {onQuote && (
@@ -122,7 +123,7 @@ export function SelectionMenu({
           }}
         >
           <Quote size={12} aria-hidden="true" />
-          Quote in message
+          {uiText("Quote in message")}
         </button>
       )}
       {onNewSession && (
@@ -136,7 +137,7 @@ export function SelectionMenu({
           }}
         >
           <MessageSquarePlus size={12} aria-hidden="true" />
-          Open in new session
+          {uiText("Open in new session")}
         </button>
       )}
     </div>

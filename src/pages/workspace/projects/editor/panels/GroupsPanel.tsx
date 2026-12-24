@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import { ExternalLink, Layers, Plus, RefreshCw, Trash2, X } from "lucide-react";
@@ -42,7 +43,7 @@ export function GroupsPanel({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Layers size={13} className="text-text-muted" />
-            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Project Groups</span>
+            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Project Groups")}</span>
             {projectGroupMemberships.length > 0 && (
               <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-bg-sidebar text-text-muted border border-border-strong/30 leading-none">
                 {projectGroupMemberships.length}
@@ -53,10 +54,10 @@ export function GroupsPanel({
             onClick={() => reloadGroups(projectKey)}
             disabled={loadingGroups}
             className="text-[11px] text-text-muted hover:text-text-base transition-colors flex items-center gap-1 disabled:opacity-40"
-            title="Refresh"
+            title={uiText("Refresh")}
           >
             <RefreshCw size={11} className={loadingGroups ? "animate-spin" : ""} />
-            Refresh
+            {uiText("Refresh")}
           </button>
         </div>
 
@@ -64,15 +65,14 @@ export function GroupsPanel({
         {loadingGroups ? (
           <div className="bg-bg-input border border-border-strong/40 rounded-lg px-4 py-6 flex items-center gap-2 text-text-muted text-[12px]">
             <RefreshCw size={12} className="animate-spin" />
-            Loading groups…
+            {uiText("Loading groups…")}
           </div>
         ) : projectGroupMemberships.length === 0 ? (
           <div className="bg-bg-input border border-border-strong/40 rounded-lg px-4 py-8 text-center">
             <Layers size={18} className="text-text-muted/40 mx-auto mb-2" />
-            <p className="text-[13px] font-medium text-text-base mb-1">Not in any group</p>
+            <p className="text-[13px] font-medium text-text-base mb-1">{uiText("Not in any group")}</p>
             <p className="text-[12px] text-text-muted">
-              Add this project to a group to link it with related projects.
-              When synced, agents will see context about all projects in the group.
+              {uiText("Add this project to a group to link it with related projects. When synced, agents will see context about all projects in the group.")}
             </p>
           </div>
         ) : (
@@ -87,7 +87,7 @@ export function GroupsPanel({
                   <div className="text-[13px] text-text-base">{groupName}</div>
                   {!joinedGroups.includes(groupName) && (
                     <div className="text-[11px] text-text-muted">
-                      This group lists another copy of this repository. This copy has not joined, so the group's contexts, profiles and related projects do not apply here.
+                      {uiText("This group lists another copy of this repository. This copy has not joined, so the group's contexts, profiles and related projects do not apply here.")}
                     </div>
                   )}
                 </div>
@@ -96,21 +96,21 @@ export function GroupsPanel({
                     onClick={() => onJoinGroup(groupName, projectKey)}
                     className="flex-shrink-0 px-2 py-0.5 text-[11px] font-medium text-brand hover:text-brand-hover hover:bg-brand/10 rounded transition-colors"
                   >
-                    Join group
+                    {uiText("Join group")}
                   </button>
                 )}
                 <button
                   onClick={() => onNavigateToGroup?.(groupName)}
                   className="flex-shrink-0 px-2 py-0.5 text-[11px] font-medium text-brand hover:text-brand-hover hover:bg-brand/10 rounded transition-colors flex items-center gap-1"
-                  title={`View ${groupName} group`}
+                  title={uiText("View {0} group", groupName)}
                 >
-                  View
+                  {uiText("View")}
                   <ExternalLink size={10} />
                 </button>
                 <button
                   onClick={() => onRemoveFromGroup(groupName, projectKey)}
                   className="flex-shrink-0 p-1 text-text-muted hover:text-red-400 transition-colors"
-                  title={`Remove from "${groupName}"`}
+                  title={uiText("Remove from \"{0}\"", groupName)}
                 >
                   <X size={12} />
                 </button>
@@ -126,7 +126,7 @@ export function GroupsPanel({
             className="w-full flex items-center justify-center gap-2 px-4 py-2 text-[12px] text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded-lg transition-colors"
           >
             <Trash2 size={12} />
-            Remove from all groups
+            {uiText("Remove from all groups")}
           </button>
         )}
 
@@ -137,11 +137,11 @@ export function GroupsPanel({
           return (
             <div>
               <p className="text-[11px] font-semibold text-text-muted uppercase tracking-wider mb-2">
-                {allGroups.length === 0 ? "No groups exist yet" : "Add to group"}
+                {allGroups.length === 0 ? uiText("No groups exist yet") : uiText("Add to group")}
               </p>
               {allGroups.length === 0 ? (
                 <p className="text-[12px] text-text-muted">
-                  Create groups from the <strong>Groups</strong> section in the sidebar to start linking related projects.
+                  {uiText("Create groups from the")} <strong>{uiText("Groups")}</strong> {uiText("section in the sidebar to start linking related projects.")}
                 </p>
               ) : available.length > 0 ? (
                 <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden divide-y divide-border-strong/20">
@@ -165,15 +165,12 @@ export function GroupsPanel({
       {/* Help sidebar */}
       <div className="w-52 flex-shrink-0">
         <div className="rounded-md bg-bg-input border border-border-strong/30 px-3 py-2.5 text-[11px] text-text-muted space-y-1.5 sticky top-0">
-          <p className="font-medium text-text-base text-[12px]">How groups work</p>
+          <p className="font-medium text-text-base text-[12px]">{uiText("How groups work")}</p>
           <p className="leading-relaxed">
-            When this project is synced, Automatic injects a context block into its agent instruction
-            files listing all related projects — with their descriptions and relative paths — so
-            agents can recognise and navigate between them.
+            {uiText("When this project is synced, Automatic injects a context block into its agent instruction files listing all related projects — with their descriptions and relative paths — so agents can recognise and navigate between them.")}
           </p>
           <p className="leading-relaxed">
-            A project can belong to more than one group. In the sidebar, hold Option (Alt)
-            while dragging a project onto another group to add it without moving it.
+            {uiText("A project can belong to more than one group. In the sidebar, hold Option (Alt) while dragging a project onto another group to add it without moving it.")}
           </p>
         </div>
       </div>

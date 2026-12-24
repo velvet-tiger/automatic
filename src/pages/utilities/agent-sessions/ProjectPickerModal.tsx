@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 // The full project picker for a new session: every project, browsed by
 // list or searched.
 
@@ -148,14 +149,14 @@ export function ProjectPickerModal({
       >
         <div className="flex items-center gap-3 px-4 py-3 border-b border-border-strong/40">
           <h2 id="project-picker-title" className="shrink-0 text-[14px] font-semibold text-text-base">
-            Choose a project
+            {uiText("Choose a project")}
           </h2>
           <div className="relative flex-1">
             <Search size={13} className="absolute left-2 top-1/2 -translate-y-1/2 text-text-muted" aria-hidden="true" />
             <input
               ref={inputRef}
               type="text"
-              aria-label="Search projects"
+              aria-label={uiText("Search projects")}
               aria-controls="project-picker-rows"
               aria-activedescendant={rows[active] ? `project-picker-row-${active}` : undefined}
               value={query}
@@ -164,14 +165,14 @@ export function ProjectPickerModal({
                 setQuery(e.target.value);
               }}
               onKeyDown={onInputKeyDown}
-              placeholder="Search by name, folder or group"
+              placeholder={uiText("Search by name, folder or group")}
               className="w-full pl-7 pr-2 py-1.5 text-[12px] bg-bg-input border border-border-strong/40 rounded-md text-text-base focus:outline-none focus:border-brand/60"
             />
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close"
+            aria-label={uiText("Close")}
             className="text-text-muted hover:text-text-base cursor-pointer"
           >
             <X size={16} />
@@ -179,7 +180,7 @@ export function ProjectPickerModal({
         </div>
 
         <div className="flex flex-1 min-h-0">
-          <nav aria-label="Project lists" className="w-52 shrink-0 overflow-y-auto border-r border-border-strong/40 bg-bg-sidebar p-1.5 custom-scrollbar">
+          <nav aria-label={uiText("Project lists")} className="w-52 shrink-0 overflow-y-auto border-r border-border-strong/40 bg-bg-sidebar p-1.5 custom-scrollbar">
             {lists.map((l, i) => {
               const count = searching ? matches.filter((p) => l.keys.has(p.key)).length : l.keys.size;
               const firstGroup = (l.kind === "group" || l.kind === "other") && i > 0 && lists[i - 1].kind !== "group";
@@ -187,7 +188,7 @@ export function ProjectPickerModal({
                 <div key={l.id}>
                   {firstGroup && (
                     <div className="px-2.5 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted/70">
-                      Groups
+                      {uiText("Groups")}
                     </div>
                   )}
                   <button
@@ -217,22 +218,22 @@ export function ProjectPickerModal({
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex items-center justify-between px-4 py-2 border-b border-border-strong/40 text-[11px] text-text-muted">
               <span aria-live="polite">{heading}</span>
-              <span>{searching ? "Best match first" : "Recent activity first"}</span>
+              <span>{searching ? uiText("Best match first") : uiText("Recent activity first")}</span>
             </div>
             <div
               ref={rowsRef}
               id="project-picker-rows"
               role="listbox"
-              aria-label="Projects"
+              aria-label={uiText("Projects")}
               className="flex-1 overflow-y-auto py-1 custom-scrollbar"
             >
               {rows.length === 0 && (
                 <p className="px-4 py-3 text-[12px] text-text-muted">
                   {searching
-                    ? "No projects match."
+                    ? uiText("No projects match.")
                     : list.kind === "favourites"
-                      ? "No favourites yet. Click a star to add one."
-                      : "No projects here."}
+                      ? uiText("No favourites yet. Click a star to add one.")
+                      : uiText("No projects here.")}
                 </p>
               )}
               {rows.map((project, i) => (
@@ -253,13 +254,13 @@ export function ProjectPickerModal({
               ))}
             </div>
             <div className="flex items-center justify-between px-4 py-2 border-t border-border-strong/40 text-[11px] text-text-muted/80">
-              <span>↑↓ move · ↵ choose · esc close</span>
+              <span>{uiText("↑↓ move · ↵ choose · esc close")}</span>
               <button
                 type="button"
                 onClick={onClose}
                 className="rounded-md border border-border-strong/40 px-3 py-1 text-[12px] text-text-muted hover:text-text-base cursor-pointer"
               >
-                Cancel
+                {uiText("Cancel")}
               </button>
             </div>
           </div>
@@ -311,7 +312,7 @@ function PickerRow({
     >
       <button
         type="button"
-        aria-label={starred ? `Remove ${project.name} from favourites` : `Add ${project.name} to favourites`}
+        aria-label={starred ? uiText("Remove {0} from favourites", project.name) : uiText("Add {0} to favourites", project.name)}
         aria-pressed={starred}
         onClick={(e) => {
           e.stopPropagation();

@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Project } from "../../types";
@@ -35,7 +36,7 @@ export function PendingContextsNotice({ project, selectedKey, reloadProject }: P
       }
       await reloadProject(selectedKey);
     } catch (err) {
-      setError(`Could not ${verb} the context "${slug}": ${err}`);
+      setError(uiText("Could not {0} the context \"{1}\": {2}", verb, slug, err));
     } finally {
       setBusy(false);
     }
@@ -48,19 +49,19 @@ export function PendingContextsNotice({ project, selectedKey, reloadProject }: P
         <NoticeRow
           key={slug}
           severity="warning"
-          title={`This project's shared settings include the context "${slug}".`}
+          title={uiText("This project's shared settings include the context \"{0}\".", slug)}
           actions={
             <>
               <button onClick={() => void act("attach", slug)} disabled={busy} className={NOTICE_PRIMARY_BUTTON}>
-                Attach
+                {uiText("Attach")}
               </button>
               <button onClick={() => void act("ignore", slug)} disabled={busy} className={NOTICE_SECONDARY_BUTTON}>
-                Ignore
+                {uiText("Ignore")}
               </button>
             </>
           }
         >
-          It is not turned on for this computer yet. Agents here cannot read it until you attach it.
+          {uiText("It is not turned on for this computer yet. Agents here cannot read it until you attach it.")}
         </NoticeRow>
       ))}
     </div>

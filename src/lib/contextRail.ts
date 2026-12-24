@@ -1,3 +1,4 @@
+import { uiText } from "./i18n";
 /**
  * Pure logic for the Context Rail: the strip of chips under an agent
  * session's title that shows the project around the session. Everything
@@ -22,17 +23,17 @@ export type RailChipId =
 
 /** Every rail chip with its label, in rail order. */
 export const RAIL_CHIPS: readonly { id: RailChipId; label: string }[] = [
-  { id: "sync", label: "Sync health" },
-  { id: "usage", label: "Usage" },
-  { id: "feature", label: "Feature" },
-  { id: "contexts", label: "Contexts" },
-  { id: "notes", label: "Notes, links and files" },
-  { id: "memory", label: "Memory" },
-  { id: "servers", label: "Dev servers" },
+  { id: "sync", get label() { return uiText("Sync health"); } },
+  { id: "usage", get label() { return uiText("Usage"); } },
+  { id: "feature", get label() { return uiText("Feature"); } },
+  { id: "contexts", get label() { return uiText("Contexts"); } },
+  { id: "notes", get label() { return uiText("Notes, links and files"); } },
+  { id: "memory", get label() { return uiText("Memory"); } },
+  { id: "servers", get label() { return uiText("Dev servers"); } },
   { id: "git", label: "Git" },
-  { id: "pulls", label: "Pull request" },
-  { id: "changes", label: "Changes" },
-  { id: "loadout", label: "Agent loadout" },
+  { id: "pulls", get label() { return uiText("Pull request"); } },
+  { id: "changes", get label() { return uiText("Changes"); } },
+  { id: "loadout", get label() { return uiText("Agent loadout"); } },
 ];
 
 /** Sync health shows only when something is wrong, so the user cannot turn it off. */
@@ -335,7 +336,7 @@ export function noticeSummary(notice: ProjectNotice): { title: string; detail: s
   const { source } = notice;
   switch (source.kind) {
     case "missing_directory":
-      return { title: "Project folder not found", detail: source.directory };
+      return { title: uiText("Project folder not found"), detail: source.directory };
     case "check_failure":
       return { title: source.title, detail: source.error };
     case "problem":
@@ -343,24 +344,24 @@ export function noticeSummary(notice: ProjectNotice): { title: string; detail: s
     case "drift": {
       const paths = driftedPaths(source.report);
       return {
-        title: "Agent files differ from the project",
-        detail: paths.length > 0 ? listNames(paths) : "A sync would change the agent files.",
+        title: uiText("Agent files differ from the project"),
+        detail: paths.length > 0 ? listNames(paths) : uiText("A sync would change the agent files."),
       };
     }
     case "pending_registration":
-      return { title: "An agent registered this project", detail: "Keep it in the project to let agents read it." };
+      return { title: uiText("An agent registered this project"), detail: uiText("Keep it in the project to let agents read it.") };
     case "pending_profiles":
-      return { title: "Profiles wait for approval", detail: listNames(source.names) };
+      return { title: uiText("Profiles wait for approval"), detail: listNames(source.names) };
     case "pending_contexts":
-      return { title: "Contexts wait for approval", detail: `Named in .automatic.json, not attached yet: ${listNames(source.slugs)}` };
+      return { title: uiText("Contexts wait for approval"), detail: uiText("Named in .automatic.json, not attached yet: {0}", listNames(source.slugs)) };
     case "pending_project_mcp_servers":
-      return { title: "Project MCP servers wait for approval", detail: listNames(source.names) };
+      return { title: uiText("Project MCP servers wait for approval"), detail: listNames(source.names) };
     case "silent_mode":
-      return { title: "Silent mode", detail: "Agent files are kept under .automatic/silent." };
+      return { title: uiText("Silent mode"), detail: uiText("Agent files are kept under .automatic/silent.") };
     case "sync_notes":
-      return { title: "Sync notes", detail: listNames(source.notes) };
+      return { title: uiText("Sync notes"), detail: listNames(source.notes) };
     case "writable_folders_target":
-      return { title: "Folders need your approval", detail: "Claude Code's user settings must list some folders." };
+      return { title: uiText("Folders need your approval"), detail: uiText("Claude Code's user settings must list some folders.") };
   }
 }
 
@@ -542,12 +543,12 @@ export function pickFeature<F extends FeatureLike>(features: readonly F[], saved
 
 /** The Build plugin's feature states, in board order. Mirrors `STATES` in Features.tsx. */
 export const FEATURE_STATES: readonly { id: string; label: string }[] = [
-  { id: "backlog", label: "Backlog" },
-  { id: "todo", label: "To Do" },
-  { id: "in_progress", label: "In Progress" },
-  { id: "review", label: "Review" },
-  { id: "complete", label: "Complete" },
-  { id: "cancelled", label: "Cancelled" },
+  { id: "backlog", get label() { return uiText("Backlog"); } },
+  { id: "todo", get label() { return uiText("To Do"); } },
+  { id: "in_progress", get label() { return uiText("In Progress"); } },
+  { id: "review", get label() { return uiText("Review"); } },
+  { id: "complete", get label() { return uiText("Complete"); } },
+  { id: "cancelled", get label() { return uiText("Cancelled"); } },
 ];
 
 /** The label for a feature state id, or the id itself when unknown. */

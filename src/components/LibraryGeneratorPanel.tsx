@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -61,10 +62,10 @@ interface KindMeta {
 const KIND_META: Record<AssetKind, KindMeta> = {
   skill: {
     kind: "skill",
-    title: "Skill",
+    get title() { return uiText("Skill"); },
     blurb:
       "Reusable instructions loaded into agent context when activation conditions are met.",
-    hint: "Describe when this skill should activate and what it should do.",
+    get hint() { return uiText("Describe when this skill should activate and what it should do."); },
     icon: Code,
     iconClass: "text-icon-skill",
     iconBg: "bg-icon-skill/10",
@@ -72,10 +73,10 @@ const KIND_META: Record<AssetKind, KindMeta> = {
   },
   command: {
     kind: "command",
-    title: "Command",
+    get title() { return uiText("Command"); },
     blurb:
       "A slash command the agent runs as a single named workflow on demand.",
-    hint: "Describe the workflow the command should perform and how it should be invoked.",
+    get hint() { return uiText("Describe the workflow the command should perform and how it should be invoked."); },
     icon: Terminal,
     iconClass: "text-icon-mcp",
     iconBg: "bg-icon-mcp/10",
@@ -83,10 +84,10 @@ const KIND_META: Record<AssetKind, KindMeta> = {
   },
   rule: {
     kind: "rule",
-    title: "Rule",
+    get title() { return uiText("Rule"); },
     blurb:
       "Short always-on guidance loaded into every agent session for this project.",
-    hint: "Describe the rule's intent — what behaviour should be enforced and why.",
+    get hint() { return uiText("Describe the rule's intent — what behaviour should be enforced and why."); },
     icon: ScrollText,
     iconClass: "text-icon-file-template",
     iconBg: "bg-icon-file-template/10",
@@ -94,10 +95,10 @@ const KIND_META: Record<AssetKind, KindMeta> = {
   },
   subagent: {
     kind: "subagent",
-    title: "Sub-Agent",
+    get title() { return uiText("Sub-Agent"); },
     blurb:
       "A specialised agent the primary agent can invoke for focused tasks.",
-    hint: "Describe the sub-agent's role, when it should be invoked, and what it should produce.",
+    get hint() { return uiText("Describe the sub-agent's role, when it should be invoked, and what it should produce."); },
     icon: MessagesSquare,
     iconClass: "text-icon-agent",
     iconBg: "bg-icon-agent/10",
@@ -316,12 +317,12 @@ export default function LibraryGeneratorPanel({
     if (stage.phase !== "review") return;
     const trimmed = saveName.trim();
     if (!trimmed) {
-      setError("Provide a name before saving.");
+      setError(uiText("Provide a name before saving."));
       return;
     }
     const machineName = toMachineName(trimmed);
     if (!machineName) {
-      setError("Name must contain at least one letter or digit.");
+      setError(uiText("Name must contain at least one letter or digit."));
       return;
     }
     const logId = log(
@@ -373,7 +374,7 @@ export default function LibraryGeneratorPanel({
 
   const disabledBanner = agentEnabled === false && (
     <div className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-[12px] text-text-base">
-      Agent features are disabled. Enable them in Settings → Agents to use this tool.
+      {uiText("Agent features are disabled. Enable them in Settings → Agents to use this tool.")}
     </div>
   );
 
@@ -443,7 +444,7 @@ export default function LibraryGeneratorPanel({
               className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors"
             >
               <ArrowLeft size={12} />
-              {lockedKind ? "Cancel" : "Back"}
+              {lockedKind ? uiText("Cancel") : uiText("Back")}
             </button>
             <button
               onClick={handleGenerate}
@@ -454,13 +455,13 @@ export default function LibraryGeneratorPanel({
               }
               title={
                 agentEnabled === false
-                  ? "Enable Agent features in Settings → Agents"
+                  ? uiText("Enable Agent features in Settings → Agents")
                   : undefined
               }
               className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             >
               {generating ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-              Generate
+              {uiText("Generate")}
             </button>
           </div>
         </div>
@@ -479,12 +480,12 @@ export default function LibraryGeneratorPanel({
           {feedbackOpen && (
             <div className="flex flex-col gap-2 rounded-lg border border-border-strong/40 bg-bg-input p-3">
               <label className="text-[11px] font-medium text-text-muted uppercase tracking-wider">
-                What should change?
+                {uiText("What should change?")}
               </label>
               <textarea
                 value={feedback}
                 onChange={(e) => setFeedback(e.target.value)}
-                placeholder="Describe the changes you want…"
+                placeholder={uiText("Describe the changes you want…")}
                 rows={4}
                 className="w-full text-[13px] text-text-base bg-bg-base border border-border-strong/40 rounded-md px-3 py-2 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 resize-y"
               />
@@ -493,7 +494,7 @@ export default function LibraryGeneratorPanel({
                   onClick={() => { setFeedbackOpen(false); setFeedback(""); }}
                   className="px-3 py-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors"
                 >
-                  Discard
+                  {uiText("Discard")}
                 </button>
                 <button
                   onClick={handleApplyFeedback}
@@ -501,7 +502,7 @@ export default function LibraryGeneratorPanel({
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
                   {generating ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-                  Apply changes
+                  {uiText("Apply changes")}
                 </button>
               </div>
             </div>
@@ -511,25 +512,25 @@ export default function LibraryGeneratorPanel({
           {saveOpen && (
             <div className="flex flex-col gap-2 rounded-lg border border-border-strong/40 bg-bg-input p-3">
               <label className="text-[11px] font-medium text-text-muted uppercase tracking-wider">
-                Save as
+                {uiText("Save as")}
               </label>
               <input
                 type="text"
                 value={saveName}
                 onChange={(e) => setSaveName(e.target.value)}
-                placeholder="Display name"
+                placeholder={uiText("Display name")}
                 autoFocus
                 className="w-full text-[13px] text-text-base bg-bg-base border border-border-strong/40 rounded-md px-3 py-2 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60"
               />
               <p className="text-[11px] text-text-muted">
-                Saved as <span className="font-mono text-text-base">{toMachineName(saveName) || "—"}</span>
+                {uiText("Saved as")} <span className="font-mono text-text-base">{toMachineName(saveName) || "—"}</span>
               </p>
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   onClick={() => setSaveOpen(false)}
                   className="px-3 py-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors"
                 >
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
                 <button
                   onClick={handleConfirmSave}
@@ -537,7 +538,7 @@ export default function LibraryGeneratorPanel({
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
                   {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
-                  Save to Library
+                  {uiText("Save to Library")}
                 </button>
               </div>
             </div>
@@ -551,7 +552,7 @@ export default function LibraryGeneratorPanel({
                 className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-text-muted hover:text-text-base transition-colors"
               >
                 <X size={12} />
-                Cancel
+                {uiText("Cancel")}
               </button>
               <div className="flex items-center gap-2">
                 <button
@@ -560,7 +561,7 @@ export default function LibraryGeneratorPanel({
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium border border-border-strong/40 hover:border-border-strong/80 text-text-base transition-colors disabled:opacity-50"
                 >
                   <Pencil size={12} />
-                  {feedbackOpen ? "Hide changes" : "Make changes"}
+                  {feedbackOpen ? uiText("Hide changes") : uiText("Make changes")}
                 </button>
                 <button
                   onClick={handleOpenSave}
@@ -568,7 +569,7 @@ export default function LibraryGeneratorPanel({
                   className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50"
                 >
                   <Save size={12} />
-                  Save to Library
+                  {uiText("Save to Library")}
                 </button>
               </div>
             </div>

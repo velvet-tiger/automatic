@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useMemo, useState } from "react";
 import DiffBodyView from "../../../utilities/agent-sessions/changes/DiffBodyView";
 import { splitPath } from "../../../utilities/agent-sessions/changes/changes";
@@ -32,11 +33,11 @@ export interface ChangeGroup {
  */
 export function changeGroups(status: GitStatus): ChangeGroup[] {
   const groups: ChangeGroup[] = [
-    { id: "conflicts", heading: "Conflicts", rows: status.conflicted.map((entry) => ({ entry, source: "unstaged" as const })) },
-    { id: "staged", heading: "Staged", rows: status.staged.map((entry) => ({ entry, source: "staged" as const })) },
+    { id: "conflicts", heading: uiText("Conflicts"), rows: status.conflicted.map((entry) => ({ entry, source: "unstaged" as const })) },
+    { id: "staged", heading: uiText("Staged"), rows: status.staged.map((entry) => ({ entry, source: "staged" as const })) },
     {
       id: "unstaged",
-      heading: "Not staged",
+      heading: uiText("Not staged"),
       rows: [
         ...status.unstaged.map((entry) => ({ entry, source: "unstaged" as const })),
         ...status.untracked.map((entry) => ({ entry, source: "untracked" as const })),
@@ -51,9 +52,9 @@ function rowKey(row: ChangeRow): string {
 }
 
 const SOURCE_PILL: Record<ChangeSource, { tone: PillTone; label: string }> = {
-  staged: { tone: "ok", label: "Staged" },
-  unstaged: { tone: "warn", label: "Not staged" },
-  untracked: { tone: "info", label: "New file" },
+  staged: { tone: "ok", get label() { return uiText("Staged"); } },
+  unstaged: { tone: "warn", get label() { return uiText("Not staged"); } },
+  untracked: { tone: "info", get label() { return uiText("New file"); } },
 };
 
 /**
@@ -87,7 +88,7 @@ export default function ChangesTab({ projectKey, status, tick, operation = null 
   if (rows.length === 0) {
     return (
       <div className="max-w-xl">
-        <EmptyLine>No changes. The working tree matches the last commit.</EmptyLine>
+        <EmptyLine>{uiText("No changes. The working tree matches the last commit.")}</EmptyLine>
         {commitBox}
       </div>
     );
@@ -95,7 +96,7 @@ export default function ChangesTab({ projectKey, status, tick, operation = null 
   return (
     <div className="grid grid-cols-[minmax(240px,2fr)_3fr] gap-4 min-h-0 h-full">
       <div className="min-h-0 overflow-y-auto custom-scrollbar pr-1">
-        {status.truncated && <p className="mb-2 text-[11px] text-text-muted">Only the first 2,000 files of each list show.</p>}
+        {status.truncated && <p className="mb-2 text-[11px] text-text-muted">{uiText("Only the first 2,000 files of each list show.")}</p>}
         {groups.map((group) => (
           <div key={group.id} className="mt-5 first:mt-0">
             <div className="flex items-center gap-2 mb-1.5 min-h-6">
@@ -103,15 +104,15 @@ export default function ChangesTab({ projectKey, status, tick, operation = null 
               <span className="text-[11px] text-text-muted tabular-nums">{group.rows.length}</span>
               <span className="flex-1" />
               {group.id === "staged" && (
-                <ActionButton onClick={() => unstage(null)}>Unstage all</ActionButton>
+                <ActionButton onClick={() => unstage(null)}>{uiText("Unstage all")}</ActionButton>
               )}
               {group.id === "unstaged" && (
                 <ActionButton
                   onClick={() => stage(null)}
                   disabled={status.conflicted.length > 0}
-                  title={status.conflicted.length > 0 ? "Resolve the conflicts first, or stage files one by one" : undefined}
+                  title={status.conflicted.length > 0 ? uiText("Resolve the conflicts first, or stage files one by one") : undefined}
                 >
-                  Stage all
+                  {uiText("Stage all")}
                 </ActionButton>
               )}
             </div>
@@ -193,17 +194,17 @@ function FileRow({
         // list reads as a list of files, not a wall of buttons.
         <span className={`flex items-center gap-1 ${selected ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}>
           {group === "staged" && (
-            <ActionButton onClick={onUnstage} label={`Unstage ${row.entry.path}`}>
-              Unstage
+            <ActionButton onClick={onUnstage} label={uiText("Unstage {0}", row.entry.path)}>
+              {uiText("Unstage")}
             </ActionButton>
           )}
           {group === "unstaged" && (
             <>
-              <ActionButton onClick={onStage} label={`Stage ${row.entry.path}`}>
-                Stage
+              <ActionButton onClick={onStage} label={uiText("Stage {0}", row.entry.path)}>
+                {uiText("Stage")}
               </ActionButton>
-              <ActionButton onClick={onDiscard} tone="danger" label={`Discard ${row.entry.path}`} title="Asks first and shows what you will lose">
-                Discard
+              <ActionButton onClick={onDiscard} tone="danger" label={uiText("Discard {0}", row.entry.path)} title={uiText("Asks first and shows what you will lose")}>
+                {uiText("Discard")}
               </ActionButton>
             </>
           )}
@@ -222,7 +223,7 @@ function DiscardConfirm({ projectKey, row, tick, onConfirm, onCancel }: { projec
   return (
     <Box>
       <ConfirmPanel
-        label={`Discard ${path}`}
+        label={uiText("Discard {0}", path)}
         confirm={untracked ? "Delete file" : "Discard changes"}
         onConfirm={onConfirm}
         onCancel={onCancel}
@@ -230,16 +231,16 @@ function DiscardConfirm({ projectKey, row, tick, onConfirm, onCancel }: { projec
         <p className="text-text-base">
           {untracked ? (
             <>
-              Delete <span className="font-mono">{path}</span>? It is not in git, so it cannot be brought back.
+              {uiText("Delete")} <span className="font-mono">{path}</span>{uiText("? It is not in git, so it cannot be brought back.")}
             </>
           ) : (
             <>
-              Discard the changes to <span className="font-mono">{path}</span> that are not staged? They cannot be brought back.
+              {uiText("Discard the changes to")} <span className="font-mono">{path}</span> {uiText("that are not staged? They cannot be brought back.")}
             </>
           )}
         </p>
-        {diff.status === "loading" && <LoadingLine>Reading what you will lose</LoadingLine>}
-        {diff.status === "failed" && <ErrorLine>Could not read what you will lose: {diff.error}</ErrorLine>}
+        {diff.status === "loading" && <LoadingLine>{uiText("Reading what you will lose")}</LoadingLine>}
+        {diff.status === "failed" && <ErrorLine>{uiText("Could not read what you will lose:")} {diff.error}</ErrorLine>}
         {preview !== null && <DiscardLines preview={preview} untracked={untracked} />}
       </ConfirmPanel>
     </Box>
@@ -247,21 +248,21 @@ function DiscardConfirm({ projectKey, row, tick, onConfirm, onCancel }: { projec
 }
 
 function DiscardLines({ preview, untracked }: { preview: ReturnType<typeof discardPreview>; untracked: boolean }) {
-  if (preview.noLines) return <p className="text-[11px] text-text-muted">The file is binary or too large to show its lines.</p>;
+  if (preview.noLines) return <p className="text-[11px] text-text-muted">{uiText("The file is binary or too large to show its lines.")}</p>;
   if (preview.lostCount === 0) {
-    return <p className="text-[11px] text-text-muted">{preview.restoredCount > 0 ? `No lines are lost. ${preview.restoredCount} removed lines come back.` : "No lines are lost."}</p>;
+    return <p className="text-[11px] text-text-muted">{preview.restoredCount > 0 ? uiText("No lines are lost. {0} removed lines come back.", preview.restoredCount) : uiText("No lines are lost.")}</p>;
   }
   const more = preview.lostCount - preview.lost.length;
   return (
     <div>
       <p className="text-[11px] text-text-muted">
-        {preview.lostCount === 1 ? "1 line" : `${preview.lostCount} lines`} will be lost
-        {!untracked && preview.restoredCount > 0 ? `, and ${preview.restoredCount} removed lines come back` : ""}:
+        {preview.lostCount === 1 ? uiText("1 line") : uiText("{0} lines", preview.lostCount)} {uiText("will be lost")}
+        {!untracked && preview.restoredCount > 0 ? uiText(", and {0} removed lines come back", preview.restoredCount) : ""}:
       </p>
-      <pre aria-label="Lines you will lose" className="mt-1 max-h-48 overflow-auto custom-scrollbar rounded bg-danger/10 px-2 py-1 font-mono text-[11px] text-text-base">
+      <pre aria-label={uiText("Lines you will lose")} className="mt-1 max-h-48 overflow-auto custom-scrollbar rounded bg-danger/10 px-2 py-1 font-mono text-[11px] text-text-base">
         {preview.lost.join("\n")}
       </pre>
-      {more > 0 && <p className="text-[11px] text-text-muted">and {more} more.</p>}
+      {more > 0 && <p className="text-[11px] text-text-muted">{uiText("and")} {more} {uiText("more.")}</p>}
     </div>
   );
 }
@@ -274,14 +275,14 @@ function DiffPane({ projectKey, row, tick }: { projectKey: string; row: ChangeRo
     <Box className="flex flex-col min-h-0 flex-1">
       <div className="flex items-center gap-2 px-3 py-2 border-b border-border-strong/40">
         <span className="min-w-0 truncate font-mono text-[12px] text-text-base">{path}</span>
-        <Pill tone={pill.tone}>{row.entry.kind === "conflicted" ? "Conflicted" : pill.label}</Pill>
+        <Pill tone={pill.tone}>{row.entry.kind === "conflicted" ? uiText("Conflicted") : pill.label}</Pill>
       </div>
       <div className="flex-1 min-h-0 p-2 flex flex-col">
-        {diff.status === "loading" && <LoadingLine>Reading the diff</LoadingLine>}
-        {diff.status === "failed" && <ErrorLine>Could not read the diff: {diff.error}</ErrorLine>}
+        {diff.status === "loading" && <LoadingLine>{uiText("Reading the diff")}</LoadingLine>}
+        {diff.status === "failed" && <ErrorLine>{uiText("Could not read the diff:")} {diff.error}</ErrorLine>}
         {diff.status === "loaded" &&
           (diff.value === null ? (
-            <EmptyLine>This folder is not in a git repository.</EmptyLine>
+            <EmptyLine>{uiText("This folder is not in a git repository.")}</EmptyLine>
           ) : (
             <DiffBodyView path={path} body={diff.value.body} className="flex-1 min-h-0" />
           ))}

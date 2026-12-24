@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { sessionsForProject, type SessionSummary } from "../../../lib/agentSessions";
 import type { SidebarGroup } from "../../../lib/useProjectGroups";
 
@@ -207,17 +208,17 @@ export function pickerLists(
   const inGroup = new Set(groupLists.flatMap((g) => [...g.keys]));
   const other = only(projects.map((p) => p.key).filter((k) => !inGroup.has(k)));
   return [
-    { id: "all", label: "All projects", kind: "all", keys: offered },
-    { id: "favourites", label: "Favourites", kind: "favourites", keys: only(favourites) },
+    { id: "all", label: uiText("All projects"), kind: "all", keys: offered },
+    { id: "favourites", label: uiText("Favourites"), kind: "favourites", keys: only(favourites) },
     {
       id: "open",
-      label: "Open sessions",
+      label: uiText("Open sessions"),
       kind: "open",
       keys: only(projects.filter((p) => activityFor(activity, p.key).open > 0).map((p) => p.key)),
     },
     ...groupLists,
     ...(groupLists.length > 0 && other.size > 0
-      ? [{ id: "other", label: "Other projects", kind: "other" as const, keys: other }]
+      ? [{ id: "other", label: uiText("Other projects"), kind: "other" as const, keys: other }]
       : []),
   ];
 }

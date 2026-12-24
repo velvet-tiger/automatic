@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { refreshPlugins } from "./usePlugin";
@@ -90,7 +91,7 @@ export default function SettingsPlugins() {
 
   if (loading) {
     return (
-      <div className="text-[13px] text-text-muted py-4">Loading plugins...</div>
+      <div className="text-[13px] text-text-muted py-4">{uiText("Loading plugins...")}</div>
     );
   }
 
@@ -102,7 +103,7 @@ export default function SettingsPlugins() {
 
   if (plugins.length === 0) {
     return (
-      <div className="text-[13px] text-text-muted py-4">No plugins available.</div>
+      <div className="text-[13px] text-text-muted py-4">{uiText("No plugins available.")}</div>
     );
   }
 
@@ -112,13 +113,13 @@ export default function SettingsPlugins() {
   return (
     <div>
       <div className="flex items-baseline gap-2 mb-1">
-        <h2 className="text-lg font-medium text-text-base">Plugins</h2>
+        <h2 className="text-lg font-medium text-text-base">{uiText("Plugins")}</h2>
         <span className="text-[12px] text-text-muted">
-          {enabledCount} of {plugins.length} enabled
+          {enabledCount} {uiText("of")} {plugins.length} {uiText("enabled")}
         </span>
       </div>
       <p className="text-[13px] text-text-muted mb-6">
-        Enable or disable bundled features. Changes take effect immediately.
+        {uiText("Enable or disable bundled features. Changes take effect immediately.")}
       </p>
 
       <div className="flex flex-col gap-6">
@@ -127,7 +128,7 @@ export default function SettingsPlugins() {
             {/* Category header */}
             <div className="flex items-center gap-2 mb-2">
               <span className="text-[11px] font-semibold text-text-muted uppercase tracking-wider">
-                {CATEGORY_LABELS[cat]}
+                {uiText(CATEGORY_LABELS[cat])}
               </span>
               <div className="flex-1 h-px bg-border-strong/30" />
             </div>
@@ -167,17 +168,17 @@ function PluginRow({ plugin, toggling, onToggle }: PluginRowProps) {
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
           <span className="text-[13px] font-medium text-text-base leading-tight">
-            {plugin.name}
+            {uiText(plugin.name)}
           </span>
           <span className="text-[11px] text-text-muted font-mono">v{plugin.version}</span>
           {plugin.category === "experimental" && (
             <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/30">
-              Experimental
+              {uiText("Experimental")}
             </span>
           )}
         </div>
         <p className="text-[12px] text-text-muted mt-0.5 leading-relaxed">
-          {plugin.description}
+          {uiText(plugin.description)}
         </p>
       </div>
 
@@ -186,7 +187,7 @@ function PluginRow({ plugin, toggling, onToggle }: PluginRowProps) {
         onClick={() => onToggle(plugin)}
         disabled={toggling}
         aria-pressed={plugin.enabled}
-        aria-label={`${plugin.enabled ? "Disable" : "Enable"} ${plugin.name}`}
+        aria-label={`${uiText(plugin.enabled ? "Disable" : "Enable")} ${uiText(plugin.name)}`}
         className={`relative flex-shrink-0 w-10 h-5 rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 disabled:opacity-50 disabled:cursor-not-allowed ${
           plugin.enabled ? "bg-brand" : "bg-surface-active"
         }`}

@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import type { ReactNode } from "react";
 import { Workflow } from "lucide-react";
 import { engineEventText, type EngineEventNote, type EngineMessage } from "../../../lib/agentSessions";
@@ -75,7 +76,7 @@ export default function EngineMessageCard({
 }) {
   if (message === null) {
     return (
-      <MessageCard heading="From Automatic">
+      <MessageCard heading={uiText("From Automatic")}>
         <RawText summary="Message" text={text} />
       </MessageCard>
     );
@@ -98,7 +99,7 @@ export default function EngineMessageCard({
   return (
     <>
       {showCard && (
-        <MessageCard heading="From Automatic">
+        <MessageCard heading={uiText("From Automatic")}>
           {described.length > 0 && (
             <ul className="space-y-1">
               {described.map(({ event, words }, i) => {
@@ -112,7 +113,7 @@ export default function EngineMessageCard({
                         onClick={() => links.open(sessionId)}
                         className="shrink-0 text-[11px] text-brand hover:underline"
                       >
-                        Open session
+                        {uiText("Open session")}
                       </button>
                     )}
                   </li>
@@ -140,7 +141,7 @@ export default function EngineMessageCard({
  */
 export function OrchestratorMessageCard({ text, name }: { text: string; name: string }) {
   return (
-    <MessageCard heading={`From ${name}`}>
+    <MessageCard heading={uiText("From {0}", name)}>
       <p className="text-[13px] leading-relaxed text-text-base whitespace-pre-wrap break-words max-h-80 overflow-y-auto custom-scrollbar">
         {text}
       </p>
@@ -155,7 +156,7 @@ export function OrchestratorMessageCard({ text, name }: { text: string; name: st
  */
 export function SubagentMessageCard({ text }: { text: string }) {
   return (
-    <MessageCard heading="Message to the subagent">
+    <MessageCard heading={uiText("Message to the subagent")}>
       <p className="text-[13px] leading-relaxed text-text-base whitespace-pre-wrap break-words max-h-80 overflow-y-auto custom-scrollbar">
         {text}
       </p>

@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import { Check, Plus, Webhook, X } from "lucide-react";
@@ -75,30 +76,28 @@ export function HooksPanel({
     <div className="space-y-8">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-[15px] font-semibold text-text-base">Hooks</h2>
+          <h2 className="text-[15px] font-semibold text-text-base">{uiText("Hooks")}</h2>
           <p className="text-[12px] text-text-muted mt-1">
-            Lifecycle hooks that run on agent events. Synced
-            per-agent into the project's settings on next sync.
+            {uiText("Lifecycle hooks that run on agent events. Synced per-agent into the project's settings on next sync.")}
           </p>
         </div>
         {attachedHookIds.length > 0 && (
           <span className="text-[11px] text-brand bg-brand/10 px-2 py-0.5 rounded border border-brand/20">
-            {attachedHookIds.length} hook{attachedHookIds.length === 1 ? "" : "s"}
+            {attachedHookIds.length} {uiText("hook")}{attachedHookIds.length === 1 ? "" : uiText("s")}
           </span>
         )}
       </div>
 
       {!projectHasHookCapableAgent && (
         <div className="rounded-lg border border-border-strong/40 bg-bg-input px-4 py-3 text-[12px] text-text-muted">
-          None of this project's agents support hooks today.
-          Add Claude Code or Codex CLI under{" "}
+          {uiText("None of this project's agents support hooks today. Add Claude Code or Codex CLI under")}{" "}
           <button
             onClick={() => selectTab("agents")}
             className="text-brand hover:underline"
           >
-            Configuration → Providers
+            {uiText("Configuration → Providers")}
           </button>{" "}
-          to enable hook syncing.
+          {uiText("to enable hook syncing.")}
         </div>
       )}
 
@@ -108,7 +107,7 @@ export function HooksPanel({
             <div className="p-1 bg-icon-skill/10 rounded">
               <Webhook size={12} className="text-icon-skill" />
             </div>
-            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Attached Hooks</span>
+            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Attached Hooks")}</span>
             {attachedHookIds.length > 0 && (
               <span className="text-[10px] bg-bg-sidebar border border-border-strong/40 rounded-full px-1.5 py-0.5 text-text-muted leading-none">
                 {attachedHookIds.length}
@@ -120,7 +119,7 @@ export function HooksPanel({
               onClick={() => setHookAdding(!hookAdding)}
               className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
             >
-              <Plus size={12} /> Add from Library
+              <Plus size={12} /> {uiText("Add from Library")}
             </button>
             {hookAdding && (
               <DropdownMenu className="absolute right-0 w-80 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-80 overflow-y-auto">
@@ -129,7 +128,7 @@ export function HooksPanel({
                     type="text"
                     value={hookSearch}
                     onChange={(e) => setHookSearch(e.target.value)}
-                    placeholder="Search hooks..."
+                    placeholder={uiText("Search hooks...")}
                     className="w-full bg-bg-input border border-border-strong/40 focus:border-brand rounded px-2 py-1 text-[12px] text-text-base placeholder-text-muted/50 outline-none"
                     autoFocus
                   />
@@ -137,11 +136,11 @@ export function HooksPanel({
                 <div className="py-1">
                   {availableHooks.length === 0 ? (
                     <div className="px-3 py-2 text-[12px] text-text-muted italic">
-                      No hooks in the library yet.
+                      {uiText("No hooks in the library yet.")}
                     </div>
                   ) : pickerCandidates.length === 0 ? (
                     <div className="px-3 py-2 text-[12px] text-text-muted italic">
-                      All hooks already attached.
+                      {uiText("All hooks already attached.")}
                     </div>
                   ) : (
                     <>
@@ -173,7 +172,7 @@ export function HooksPanel({
                       {incompatibleCandidates.length > 0 && (
                         <>
                           <div className="px-3 pt-2 pb-1 text-[10px] uppercase tracking-wider text-text-muted/70">
-                            Not compatible with this project
+                            {uiText("Not compatible with this project")}
                           </div>
                           {incompatibleCandidates.map((hook) => {
                             const reason = !projectAgentIds.has(hook.agent)
@@ -218,8 +217,7 @@ export function HooksPanel({
 
         {attachedHookIds.length === 0 ? (
           <div className="text-[12px] text-text-muted/60 italic py-4 text-center">
-            No hooks attached. Add hooks from your library to
-            run scripts on agent lifecycle events for this project.
+            {uiText("No hooks attached. Add hooks from your library to run scripts on agent lifecycle events for this project.")}
           </div>
         ) : (
           <div className="space-y-2">
@@ -240,12 +238,12 @@ export function HooksPanel({
                         {hook?.name ?? hookId}
                         {missing && (
                           <span className="text-[10px] text-warning bg-warning/10 border border-warning/30 rounded px-1.5 py-0.5">
-                            Missing from library
+                            {uiText("Missing from library")}
                           </span>
                         )}
                         {!missing && incompatible && (
                           <span className="text-[10px] text-text-muted bg-bg-sidebar border border-border-strong/40 rounded px-1.5 py-0.5">
-                            Skipped on sync
+                            {uiText("Skipped on sync")}
                           </span>
                         )}
                         {inheritedFrom && <InheritedBadge profile={inheritedFrom} />}
@@ -253,7 +251,7 @@ export function HooksPanel({
                       <div className="text-[11px] text-text-muted truncate">
                         {hook
                           ? `${hook.agent} · ${hook.event}`
-                          : "Hook was deleted or never existed — remove this entry."}
+                          : uiText("Hook was deleted or never existed — remove this entry.")}
                       </div>
                     </div>
                     {!inheritedFrom && (
@@ -267,7 +265,7 @@ export function HooksPanel({
                           setDirty(true);
                         }}
                         className="p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors flex-shrink-0 opacity-0 group-hover:opacity-100"
-                        title="Remove"
+                        title={uiText("Remove")}
                       >
                         <X size={12} />
                       </button>
@@ -288,7 +286,7 @@ export function HooksPanel({
             disabled={syncStatus === "syncing"}
             className="flex items-center gap-1.5 px-4 py-2 bg-brand hover:bg-brand-hover text-white text-[13px] font-medium rounded shadow-sm transition-colors disabled:opacity-50"
           >
-            <Check size={13} /> {syncStatus === "syncing" ? "Saving..." : "Save Changes"}
+            <Check size={13} /> {syncStatus === "syncing" ? uiText("Saving...") : uiText("Save Changes")}
           </button>
         </div>
       )}

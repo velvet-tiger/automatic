@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useRecentlyAdded } from "../../lib/useRecentlyAdded";
@@ -69,15 +70,15 @@ const isDeletable = (entry: SubagentEntry) => !isBundledAgent(entry) && !isCodex
 
 const originLabel = (entry: SubagentEntry): { label: string; className: string; title?: string } => {
   if (isBundledAgent(entry)) {
-    return { label: "Automatic", className: "text-text-muted", title: "Bundled with Automatic" };
+    return { label: "Automatic", className: "text-text-muted", title: uiText("Bundled with Automatic") };
   }
   if (isCodexAgent(entry.id) || entry.source === "codex") {
-    return { label: "OpenAI", className: "text-success", title: "Codex OpenAI agent" };
+    return { label: "OpenAI", className: "text-success", title: uiText("Codex OpenAI agent") };
   }
   if (entry.source === "github" && entry.source_repo) {
-    return { label: entry.source_repo, className: "text-success", title: `Installed from ${entry.source_repo}` };
+    return { label: entry.source_repo, className: "text-success", title: uiText("Installed from {0}", entry.source_repo) };
   }
-  return { label: "Local", className: "text-text-muted", title: "Created locally" };
+  return { label: uiText("Local"), className: "text-text-muted", title: uiText("Created locally") };
 };
 
 const DEFAULT_AGENT_CONTENT = `---
@@ -111,8 +112,8 @@ function trimmedDraft(doc: SubagentDocument): SubagentDocument {
 }
 
 const MODEL_OPTIONS: { value: string; label: string }[] = [
-  { value: "", label: "Default" },
-  { value: "inherit", label: "Same as main conversation" },
+  { value: "", get label() { return uiText("Default"); } },
+  { value: "inherit", get label() { return uiText("Same as main conversation"); } },
   { value: "sonnet", label: "Sonnet" },
   { value: "opus", label: "Opus" },
   { value: "haiku", label: "Haiku" },
@@ -164,7 +165,7 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
       <div className="px-6 pt-5 pb-4 border-b border-border-strong/40 shrink-0 space-y-4 max-h-[55%] overflow-y-auto custom-scrollbar">
         <div>
           <label htmlFor="subagent-name" className={FIELD_LABEL_CLASS}>
-            Name <span className="text-danger ml-0.5">*</span>
+            {uiText("Name")} <span className="text-danger ml-0.5">*</span>
           </label>
           <input
             id="subagent-name"
@@ -181,20 +182,20 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
             <p className="mt-1 text-[11px] text-danger">{nameError}</p>
           ) : (
             <p className="mt-1 text-[11px] text-text-muted">
-              Agents call the sub-agent by this name. Use lowercase letters, numbers, and hyphens.
+              {uiText("Agents call the sub-agent by this name. Use lowercase letters, numbers, and hyphens.")}
             </p>
           )}
         </div>
 
         <div>
           <label htmlFor="subagent-description" className={FIELD_LABEL_CLASS}>
-            Description <span className="text-danger ml-0.5">*</span>
+            {uiText("Description")} <span className="text-danger ml-0.5">*</span>
           </label>
           <textarea
             id="subagent-description"
             value={fields.description}
             onChange={(e) => setField("description", e.target.value)}
-            placeholder="What this agent does and when to hand work to it."
+            placeholder={uiText("What this agent does and when to hand work to it.")}
             rows={2}
             className={`${FIELD_INPUT_CLASS} resize-none leading-relaxed`}
           />
@@ -202,20 +203,20 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
 
         <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_minmax(0,8rem)] gap-3">
           <div className="min-w-0">
-            <label htmlFor="subagent-tools" className={FIELD_LABEL_CLASS}>Tools</label>
+            <label htmlFor="subagent-tools" className={FIELD_LABEL_CLASS}>{uiText("Tools")}</label>
             <input
               id="subagent-tools"
               type="text"
               value={fields.tools}
               onChange={(e) => setField("tools", e.target.value)}
-              placeholder="All tools"
+              placeholder={uiText("All tools")}
               spellCheck={false}
               className={FIELD_INPUT_CLASS}
             />
           </div>
 
           <div className="min-w-0">
-            <label htmlFor="subagent-model" className={FIELD_LABEL_CLASS}>Model</label>
+            <label htmlFor="subagent-model" className={FIELD_LABEL_CLASS}>{uiText("Model")}</label>
             <div className="relative">
               <select
                 id="subagent-model"
@@ -233,14 +234,14 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
                 {MODEL_OPTIONS.map(o => (
                   <option key={o.value} value={o.value}>{o.label}</option>
                 ))}
-                <option value={CUSTOM_MODEL}>Other model ID…</option>
+                <option value={CUSTOM_MODEL}>{uiText("Other model ID…")}</option>
               </select>
               <ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />
             </div>
           </div>
 
           <div className="min-w-0">
-            <label htmlFor="subagent-color" className={FIELD_LABEL_CLASS}>Colour</label>
+            <label htmlFor="subagent-color" className={FIELD_LABEL_CLASS}>{uiText("Colour")}</label>
             <div className="relative">
               <select
                 id="subagent-color"
@@ -248,7 +249,7 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
                 onChange={(e) => setField("color", e.target.value)}
                 className={`${FIELD_SELECT_CLASS} capitalize`}
               >
-                <option value="">Default</option>
+                <option value="">{uiText("Default")}</option>
                 {colorOptions.map(c => (
                   <option key={c} value={c}>{c}</option>
                 ))}
@@ -258,12 +259,12 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
           </div>
         </div>
         <p className="-mt-2 text-[11px] text-text-muted">
-          Separate tools with commas, for example <code className="font-mono">Read, Grep, Bash</code>. Leave empty to allow every tool.
+          {uiText("Separate tools with commas, for example")} <code className="font-mono">Read, Grep, Bash</code>{uiText(". Leave empty to allow every tool.")}
         </p>
 
         {showModelId && (
           <div>
-            <label htmlFor="subagent-model-id" className={FIELD_LABEL_CLASS}>Model ID</label>
+            <label htmlFor="subagent-model-id" className={FIELD_LABEL_CLASS}>{uiText("Model ID")}</label>
             <input
               id="subagent-model-id"
               type="text"
@@ -284,7 +285,7 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
             aria-expanded={showExtra}
           >
             {showExtra ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-            Other settings
+            {uiText("Other settings")}
           </button>
           {showExtra && (
             <div className="mt-1.5">
@@ -294,17 +295,17 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
                 placeholder="permissionMode: plan"
                 rows={4}
                 spellCheck={false}
-                aria-label="Other front matter settings as YAML"
+                aria-label={uiText("Other front matter settings as YAML")}
                 className={`${FIELD_INPUT_CLASS} font-mono resize-y leading-relaxed`}
               />
               <p className="mt-1 text-[11px] text-text-muted">
-                Extra front matter in YAML, such as hooks or permissionMode. Saved exactly as written.
+                {uiText("Extra front matter in YAML, such as hooks or permissionMode. Saved exactly as written.")}
               </p>
             </div>
           )}
           {conflicts.length > 0 && (
             <p className="mt-1 text-[11px] text-danger">
-              Remove {conflicts.join(", ")} from other settings. {conflicts.length === 1 ? "It is" : "They are"} already set above.
+              {uiText("Remove")} {conflicts.join(", ")} {uiText("from other settings.")} {conflicts.length === 1 ? uiText("It is") : uiText("They are")} {uiText("already set above.")}
             </p>
           )}
         </div>
@@ -312,13 +313,13 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
 
       <div className="flex-1 min-h-0 flex flex-col">
         <div className="px-6 pt-3 pb-2 shrink-0">
-          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Prompt</span>
+          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Prompt")}</span>
         </div>
         <LineNumberedTextarea
           value={draft.body}
           onChange={(body) => onChange({ ...draft, body })}
           className="flex-1"
-          placeholder="Write the instructions this agent follows."
+          placeholder={uiText("Write the instructions this agent follows.")}
         />
       </div>
     </div>
@@ -339,41 +340,41 @@ function SubagentFieldsView({ doc }: { doc: SubagentDocument }) {
     <>
       <div className="px-6 pt-5 pb-4 border-b border-border-strong/40 space-y-4">
         <div>
-          <span className={FIELD_LABEL_CLASS}>Name</span>
+          <span className={FIELD_LABEL_CLASS}>{uiText("Name")}</span>
           {fields.name
             ? <div className={`${FIELD_VALUE_CLASS} font-mono`}>{fields.name}</div>
-            : <div className={FIELD_EMPTY_CLASS}>Not set</div>}
+            : <div className={FIELD_EMPTY_CLASS}>{uiText("Not set")}</div>}
         </div>
 
         <div>
-          <span className={FIELD_LABEL_CLASS}>Description</span>
+          <span className={FIELD_LABEL_CLASS}>{uiText("Description")}</span>
           {fields.description
             ? <div className={`${FIELD_VALUE_CLASS} whitespace-pre-wrap`}>{fields.description}</div>
-            : <div className={FIELD_EMPTY_CLASS}>Not set</div>}
+            : <div className={FIELD_EMPTY_CLASS}>{uiText("Not set")}</div>}
         </div>
 
         <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_minmax(0,8rem)] gap-3">
           <div className="min-w-0">
-            <span className={FIELD_LABEL_CLASS}>Tools</span>
+            <span className={FIELD_LABEL_CLASS}>{uiText("Tools")}</span>
             {fields.tools
               ? <div className={FIELD_VALUE_CLASS}>{fields.tools}</div>
-              : <div className={FIELD_EMPTY_CLASS}>All tools</div>}
+              : <div className={FIELD_EMPTY_CLASS}>{uiText("All tools")}</div>}
           </div>
           <div className="min-w-0">
-            <span className={FIELD_LABEL_CLASS}>Model</span>
+            <span className={FIELD_LABEL_CLASS}>{uiText("Model")}</span>
             <div className={FIELD_VALUE_CLASS}>{modelLabel(fields.model)}</div>
           </div>
           <div className="min-w-0">
-            <span className={FIELD_LABEL_CLASS}>Colour</span>
+            <span className={FIELD_LABEL_CLASS}>{uiText("Colour")}</span>
             {fields.color
               ? <div className={`${FIELD_VALUE_CLASS} capitalize`}>{fields.color}</div>
-              : <div className={FIELD_EMPTY_CLASS}>Default</div>}
+              : <div className={FIELD_EMPTY_CLASS}>{uiText("Default")}</div>}
           </div>
         </div>
 
         {doc.extraFrontmatter.trim() !== "" && (
           <div>
-            <span className={FIELD_LABEL_CLASS}>Other settings</span>
+            <span className={FIELD_LABEL_CLASS}>{uiText("Other settings")}</span>
             <pre className="bg-bg-input border border-border-strong/40 rounded-md px-3 py-2 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre">
               {doc.extraFrontmatter}
             </pre>
@@ -382,10 +383,10 @@ function SubagentFieldsView({ doc }: { doc: SubagentDocument }) {
       </div>
 
       <div className="px-6 pt-3 pb-6">
-        <span className={FIELD_LABEL_CLASS}>Prompt</span>
+        <span className={FIELD_LABEL_CLASS}>{uiText("Prompt")}</span>
         {doc.body.trim()
           ? <MarkdownPreview content={doc.body} />
-          : <div className={`${FIELD_EMPTY_CLASS} italic`}>This agent has no prompt. Click Edit to add one.</div>}
+          : <div className={`${FIELD_EMPTY_CLASS} italic`}>{uiText("This agent has no prompt. Click Edit to add one.")}</div>}
       </div>
     </>
   );
@@ -430,7 +431,7 @@ export default function Subagents() {
       setAgents(result.sort((a, b) => a.name.localeCompare(b.name)));
       setError(null);
     } catch (err: any) {
-      setError(`Failed to load agents: ${err}`);
+      setError(uiText("Failed to load agents: {0}", err));
     }
   };
 
@@ -471,7 +472,7 @@ export default function Subagents() {
       );
       await loadReferencingProjects(id);
     } catch (err: any) {
-      setError(`Failed to read agent: ${err}`);
+      setError(uiText("Failed to read agent: {0}", err));
     }
   };
 
@@ -518,7 +519,7 @@ export default function Subagents() {
       setCurrentScan(toAssetSecurityScanRecord(scan));
       setSecurityNotice(warnings.length > 0 ? formatAssetScanResult(scan, "user agent") : null);
     } catch (err: unknown) {
-      setError(`Failed to save agent: ${String(err)}`);
+      setError(uiText("Failed to save agent: {0}", String(err)));
     }
   };
 
@@ -538,7 +539,7 @@ export default function Subagents() {
 
   const handleDelete = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const confirmed = await ask(`Delete agent "${id}"?`, { title: "Delete Agent", kind: "warning" });
+    const confirmed = await ask(uiText("Delete agent \"{0}\"?", id), { title: uiText("Delete Agent"), kind: "warning" });
     if (!confirmed) return;
     try {
       await invoke("delete_subagent", { machineName: id });
@@ -549,7 +550,7 @@ export default function Subagents() {
       setSecurityNotice(null);
       setCurrentScan(null);
     } catch (err: any) {
-      setError(`Failed to delete agent: ${err}`);
+      setError(uiText("Failed to delete agent: {0}", err));
     }
   };
 
@@ -560,7 +561,7 @@ export default function Subagents() {
     const preview = targets.slice(0, 10).map(t => `• ${t.name}`).join("\n");
     const overflow = targets.length > 10 ? `\n…and ${targets.length - 10} more.` : "";
     const message = `Delete ${targets.length} agent${targets.length === 1 ? "" : "s"}?\n\n${preview}${overflow}\n\nThis cannot be undone.`;
-    const confirmed = await ask(message, { title: "Delete Agents", kind: "warning" });
+    const confirmed = await ask(message, { title: uiText("Delete Agents"), kind: "warning" });
     if (!confirmed) return;
 
     setBulkDeleting(true);
@@ -587,7 +588,7 @@ export default function Subagents() {
     if (failed.length > 0) {
       const detail = failed.slice(0, 5).map(f => `${f.id}: ${f.error}`).join("\n");
       const more = failed.length > 5 ? `\n…and ${failed.length - 5} more.` : "";
-      setError(`Failed to delete ${failed.length} agent${failed.length === 1 ? "" : "s"}:\n${detail}${more}`);
+      setError(uiText("Failed to delete {0} agent{1}:\n{2}{3}", failed.length, failed.length === 1 ? "" : uiText("s"), detail, more));
     } else {
       setError(null);
     }
@@ -621,7 +622,7 @@ export default function Subagents() {
       setError(null);
       setSecurityNotice(null);
     } catch (err: unknown) {
-      setError(`Failed to duplicate agent: ${String(err)}`);
+      setError(uiText("Failed to duplicate agent: {0}", String(err)));
     }
   };
 
@@ -661,15 +662,15 @@ export default function Subagents() {
               type="checkbox"
               checked={isRowSelected}
               onChange={() => selection.toggleSelected(entry.id)}
-              aria-label={`Select ${entry.name}`}
+              aria-label={uiText("Select {0}", entry.name)}
               className="cursor-pointer accent-brand"
             />
           ) : (
             <LockCell
               tooltip={
                 isCodexAgent(entry.id)
-                  ? "Codex OpenAI agent — cannot be deleted. Duplicate to create a local copy."
-                  : "Bundled agent provided by Automatic — cannot be deleted. Duplicate to create a local copy."
+                  ? uiText("Codex OpenAI agent — cannot be deleted. Duplicate to create a local copy.")
+                  : uiText("Bundled agent provided by Automatic — cannot be deleted. Duplicate to create a local copy.")
               }
             />
           )}
@@ -686,7 +687,7 @@ export default function Subagents() {
               <div className="text-[10px] text-text-muted truncate font-mono">{entry.id}</div>
             </div>
             {recentIds.has(entry.id) && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">New</span>
+              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">{uiText("New")}</span>
             )}
           </div>
         </td>
@@ -700,7 +701,7 @@ export default function Subagents() {
             <button
               onClick={(e) => handleDelete(entry.id, e)}
               className="opacity-0 group-hover:opacity-100 p-1 text-text-muted hover:text-danger rounded transition-all"
-              title="Delete agent"
+              title={uiText("Delete agent")}
             >
               <X size={13} />
             </button>
@@ -717,7 +718,7 @@ export default function Subagents() {
       <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
         <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-            Sub-Agents
+            {uiText("Sub-Agents")}
           </span>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -725,7 +726,7 @@ export default function Subagents() {
               <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
               <input
                 type="text"
-                placeholder="Search agents…"
+                placeholder={uiText("Search agents…")}
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
@@ -743,9 +744,9 @@ export default function Subagents() {
             <button
               onClick={startCreateNew}
               className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors"
-              title="New Agent"
+              title={uiText("New Agent")}
             >
-              <Plus size={12} /> New Agent
+              <Plus size={12} /> {uiText("New Agent")}
             </button>
           </div>
         </div>
@@ -754,10 +755,10 @@ export default function Subagents() {
         {selection.totalSelected > 0 && (
           <div className="flex items-center justify-between px-4 py-2 border-t border-border-strong/30 bg-brand/5">
             <span className="text-[12px] text-text-base">
-              {selection.totalSelected} agent{selection.totalSelected === 1 ? "" : "s"} selected
+              {selection.totalSelected} {uiText("agent")}{selection.totalSelected === 1 ? "" : uiText("s")} {uiText("selected")}
               {bulkProgress && (
                 <span className="ml-2 text-text-muted">
-                  · Deleting {bulkProgress.done}/{bulkProgress.total}…
+                  {uiText("· Deleting")} {bulkProgress.done}/{bulkProgress.total}…
                 </span>
               )}
             </span>
@@ -767,14 +768,14 @@ export default function Subagents() {
                 disabled={bulkDeleting}
                 className="h-7 px-2.5 rounded-md text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors disabled:opacity-50"
               >
-                Clear selection
+                {uiText("Clear selection")}
               </button>
               <button
                 onClick={handleBulkDelete}
                 disabled={bulkDeleting}
                 className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-danger/90 hover:bg-danger text-white text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-wait"
               >
-                <X size={12} /> Delete selected
+                <X size={12} /> {uiText("Delete selected")}
               </button>
             </div>
           </div>
@@ -815,27 +816,27 @@ export default function Subagents() {
             <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-agent/12 border border-icon-agent/20 flex items-center justify-center">
               <MessagesSquare size={22} className="text-icon-agent" strokeWidth={1.5} />
             </div>
-            <h2 className="text-[15px] font-medium text-text-base mb-2">No agents yet</h2>
+            <h2 className="text-[15px] font-medium text-text-base mb-2">{uiText("No agents yet")}</h2>
             <p className="text-[13px] text-text-muted leading-relaxed max-w-xs mb-6">
-              Sub-agents are specialized AI assistants that run in their own context window. Create agents for code review, debugging, planning tasks, and more.
+              {uiText("Sub-agents are specialized AI assistants that run in their own context window. Create agents for code review, debugging, planning tasks, and more.")}
             </p>
             <button
               onClick={startCreateNew}
               className="flex items-center gap-2 px-4 py-2 bg-brand hover:bg-brand-hover text-white rounded-lg text-[13px] font-medium transition-colors"
             >
-              <Plus size={14} /> New Agent
+              <Plus size={14} /> {uiText("New Agent")}
             </button>
           </>
         }
         noMatchState={
           <p className="text-[13px] text-text-muted">
-            {searchLower ? `No agents match "${search}".` : "No agents yet."}
+            {searchLower ? uiText("No agents match \"{0}\".", search) : uiText("No agents yet.")}
           </p>
         }
         columns={[
           { key: "icon", header: "", className: "w-11" },
-          { key: "name", header: "Name" },
-          { key: "origin", header: "Origin" },
+          { key: "name", header: uiText("Name") },
+          { key: "origin", header: uiText("Origin") },
           { key: "actions", header: "", className: "w-16" },
         ]}
         renderRow={renderTableRow}
@@ -844,7 +845,7 @@ export default function Subagents() {
           someSelected: selection.someSelected,
           disabled: selection.deletableItems.length === 0,
           onToggleAll: selection.toggleSelectAllVisible,
-          ariaLabel: "Select all visible deletable agents",
+          ariaLabel: uiText("Select all visible deletable agents"),
         }}
         recentIds={recentIds}
       />
@@ -858,7 +859,7 @@ export default function Subagents() {
               <MessagesSquare size={14} className="text-icon-agent flex-shrink-0" />
               <h3 className="text-[14px] font-medium text-text-base truncate">
                 {isEditing
-                  ? draft?.fields.name.trim() || (isCreating ? "New agent" : displayName)
+                  ? draft?.fields.name.trim() || (isCreating ? uiText("New agent") : displayName)
                   : selectedEntry?.name || displayName}
               </h3>
             </div>
@@ -873,7 +874,7 @@ export default function Subagents() {
               )}
               {selectedId && (isBundledAgent(selectedEntry) || isCodexAgent(selectedId)) && !isEditing && (
                 <ReadOnlyBadge
-                  tooltip={isCodexAgent(selectedId) ? "Codex OpenAI agent — editing is disabled. Duplicate to create a local copy." : "Bundled agent provided by Automatic — editing is disabled. Duplicate to create a local copy."}
+                  tooltip={isCodexAgent(selectedId) ? uiText("Codex OpenAI agent — editing is disabled. Duplicate to create a local copy.") : uiText("Bundled agent provided by Automatic — editing is disabled. Duplicate to create a local copy.")}
                 />
               )}
               {!isEditing && selectedId && selectedEntry && !isCodexAgent(selectedId) && selectedEntry.source !== "codex" && (
@@ -883,9 +884,9 @@ export default function Subagents() {
                 <button
                   onClick={() => handleDuplicate(selectedId)}
                   className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
-                  title="Duplicate as a local, editable copy"
+                  title={uiText("Duplicate as a local, editable copy")}
                 >
-                  <Copy size={12} /> Duplicate
+                  <Copy size={12} /> {uiText("Duplicate")}
                 </button>
               )}
               {!isEditing && selectedId && !isBundledAgent(selectedEntry) && !isCodexAgent(selectedId) && (
@@ -893,7 +894,7 @@ export default function Subagents() {
                   onClick={() => setIsEditing(true)}
                   className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
                 >
-                  <Edit2 size={12} /> Edit
+                  <Edit2 size={12} /> {uiText("Edit")}
                 </button>
               )}
               {isEditing && (
@@ -906,16 +907,16 @@ export default function Subagents() {
                       }}
                       className="px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
                     >
-                      Cancel
+                      {uiText("Cancel")}
                     </button>
                   )}
                   <button
                     onClick={handleSave}
                     disabled={!canSave}
-                    title={canSave ? undefined : "Add a valid name and a description to save"}
+                    title={canSave ? undefined : uiText("Add a valid name and a description to save")}
                     className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
                   >
-                    <Check size={12} /> Save
+                    <Check size={12} /> {uiText("Save")}
                   </button>
                 </>
               )}
@@ -943,7 +944,7 @@ export default function Subagents() {
                       <div className="flex items-center gap-2 mb-3">
                         <FolderGit2 size={13} className="text-text-muted" />
                         <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                          Used in {referencingProjects.length} {referencingProjects.length === 1 ? "project" : "projects"}
+                          {uiText("Used in")} {referencingProjects.length} {referencingProjects.length === 1 ? uiText("project") : uiText("projects")}
                         </span>
                       </div>
                       <ul className="space-y-1.5 max-h-[108px] @[1024px]:max-h-none overflow-y-auto custom-scrollbar">

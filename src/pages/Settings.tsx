@@ -1,3 +1,4 @@
+import { setLanguage, uiText, useLanguage } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask, message } from "@tauri-apps/plugin-dialog";
@@ -90,18 +91,18 @@ interface AppSettings {
 const AGENT_FOLDER_LINK_OPTIONS: { value: AgentFolderLinks; label: string; description: string }[] = [
   {
     value: "inside_projects",
-    label: "Only inside my projects (Recommended)",
-    description: "Agents can link folders and files inside a registered project's folder.",
+    get label() { return uiText("Only inside my projects (Recommended)"); },
+    get description() { return uiText("Agents can link folders and files inside a registered project's folder."); },
   },
   {
     value: "anywhere",
-    label: "Anywhere",
-    description: "Agents can link any folder except your home folder, system folders, app data folders and hidden folders.",
+    get label() { return uiText("Anywhere"); },
+    get description() { return uiText("Agents can link any folder except your home folder, system folders, app data folders and hidden folders."); },
   },
   {
     value: "none",
-    label: "Not allowed",
-    description: "Only you can link folders and files, from the context editor.",
+    get label() { return uiText("Not allowed"); },
+    get description() { return uiText("Only you can link folders and files, from the context editor."); },
   },
 ];
 
@@ -114,71 +115,71 @@ const PAGES: { id: SettingsPage; label: string; icon: React.ReactNode; descripti
     ? [
         {
           id: "account" as SettingsPage,
-          label: "Account",
+          get label() { return uiText("Account"); },
           icon: <UserCircle size={15} />,
-          description: "Sign in to tryautomatic.app",
+          get description() { return uiText("Sign in to tryautomatic.app"); },
         },
       ]
     : []),
   {
     id: "sync",
-    label: "Sync",
+    get label() { return uiText("Sync"); },
     icon: <RefreshCw size={15} />,
-    description: "Sync mode & defaults",
+    get description() { return uiText("Sync mode & defaults"); },
   },
   {
     id: "providers",
-    label: "Providers",
+    get label() { return uiText("Providers"); },
     icon: <Bot size={15} />,
-    description: "Default providers",
+    get description() { return uiText("Default providers"); },
   },
   {
     id: "agents",
-    label: "Agents",
+    get label() { return uiText("Agents"); },
     icon: <Sparkles size={15} />,
-    description: "API keys for in-app AI features",
+    get description() { return uiText("API keys for in-app AI features"); },
   },
   {
     id: "appearance",
-    label: "Appearance",
+    get label() { return uiText("Appearance"); },
     icon: <Palette size={15} />,
-    description: "Theme & color scheme",
+    get description() { return uiText("Theme & color scheme"); },
   },
   {
     id: "app",
-    label: "App",
+    get label() { return uiText("App"); },
     icon: <AppWindow size={15} />,
-    description: "Updates & reset",
+    get description() { return uiText("Updates & reset"); },
   },
   {
     id: "workspace",
-    label: "Workspace",
+    get label() { return uiText("Workspace"); },
     icon: <SquareTerminal size={15} />,
-    description: "Agent sessions (beta)",
+    get description() { return uiText("Agent sessions (beta)"); },
   },
   {
     id: "coding-agents",
-    label: "Coding agents",
+    get label() { return uiText("Coding agents"); },
     icon: <Cpu size={15} />,
-    description: "Sign-in, version & path",
+    get description() { return uiText("Sign-in, version & path"); },
   },
   {
     id: "plugins",
-    label: "Plugins",
+    get label() { return uiText("Plugins"); },
     icon: <Puzzle size={15} />,
-    description: "Enable & disable features",
+    get description() { return uiText("Enable & disable features"); },
   },
   {
     id: "cli",
-    label: "Command Line",
+    get label() { return uiText("Command Line"); },
     icon: <Terminal size={15} />,
-    description: "Install the automatic CLI",
+    get description() { return uiText("Install the automatic CLI"); },
   },
   {
     id: "support",
-    label: "Support",
+    get label() { return uiText("Support"); },
     icon: <LifeBuoy size={15} />,
-    description: "Get help",
+    get description() { return uiText("Get help"); },
   },
 ];
 
@@ -189,6 +190,7 @@ interface SettingsProps {
 }
 
 export default function Settings({ onOpenWizard, initialPage, onInitialPageConsumed }: SettingsProps) {
+  const language = useLanguage();
   const agentSessionsEnabled = useAgentSessionsEnabled();
   const [activePage, setActivePage] = useState<SettingsPage>(() => {
     if (initialPage && VALID_PAGES.includes(initialPage as SettingsPage)) {
@@ -440,8 +442,8 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
   async function resetToFactorySettings() {
     const confirmed = await ask(
-      "Reset all app settings to factory defaults? This will reset theme, analytics, default agents, and onboarding preferences.",
-      { title: "Reset App Settings", kind: "warning" }
+      uiText("Reset all app settings to factory defaults? This will reset theme, analytics, default agents, and onboarding preferences."),
+      { title: uiText("Reset App Settings"), kind: "warning" }
     );
 
     if (!confirmed) {
@@ -465,14 +467,14 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
       setStoredTheme("system");
     } catch (e) {
       console.error("Failed to reset settings", e);
-      await message(`Automatic could not reset your settings. ${String(e)}`, { title: "Reset Failed", kind: "error" });
+      await message(uiText("Automatic could not reset your settings. {0}", String(e)), { title: uiText("Reset Failed"), kind: "error" });
     }
   }
 
   async function reinstallDefaults() {
     const confirmed = await ask(
-      "Reinstall all bundled defaults? This will overwrite your Rules, Templates, Skills, bundled agents, Discover catalogues, and the Automatic MCP server with the versions shipped in this release. Projects and other data are not affected.",
-      { title: "Reinstall Defaults", kind: "warning" }
+      uiText("Reinstall all bundled defaults? This will overwrite your Rules, Templates, Skills, bundled agents, Discover catalogues, and the Automatic MCP server with the versions shipped in this release. Projects and other data are not affected."),
+      { title: uiText("Reinstall Defaults"), kind: "warning" }
     );
 
     if (!confirmed) {
@@ -534,7 +536,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
       const leftInPlace = erased?.left_in_claude_code ?? [];
       if (leftInPlace.length > 0) {
         // The modal stays open so this is seen.
-        setEraseNotice(`App data was erased. ${leftInPlaceNotice(leftInPlace)}`);
+        setEraseNotice(uiText("App data was erased. {0}", leftInPlaceNotice(leftInPlace)));
       } else {
         setShowEraseDataModal(false);
       }
@@ -547,7 +549,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
   }
 
   if (loading) {
-    return <div className="flex-1 p-8 bg-bg-base">Loading...</div>;
+    return <div className="flex-1 p-8 bg-bg-base">{uiText("Loading...")}</div>;
   }
 
   return (
@@ -556,7 +558,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
       <div className="w-52 flex-shrink-0 border-r border-border-strong/40 flex flex-col py-3">
         <div className="px-3 mb-2">
           <span className="text-[11px] font-medium text-text-muted uppercase tracking-wider">
-            Settings
+            {uiText("Settings")}
           </span>
         </div>
         <nav className="flex flex-col gap-0.5 px-2">
@@ -595,13 +597,13 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           {/* ── Account page (gated by `authentication` flag) ─────────── */}
           {activePage === "account" && flag("authentication") && (
             <div>
-              <h2 className="text-lg font-medium mb-1 text-text-base">Account</h2>
+              <h2 className="text-lg font-medium mb-1 text-text-base">{uiText("Account")}</h2>
               <p className="text-[13px] text-text-muted mb-6">
-                Sign in to your Automatic account to sync your library to the cloud.
+                {uiText("Sign in to your Automatic account to sync your library to the cloud.")}
               </p>
 
               {accountStatus === null ? (
-                !accountError && <div className="text-[13px] text-text-muted">Loading…</div>
+                !accountError && <div className="text-[13px] text-text-muted">{uiText("Loading…")}</div>
               ) : accountStatus.signed_in && accountStatus.profile ? (
                 <div className="p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark mb-4">
                   <div className="flex items-start justify-between gap-4">
@@ -615,7 +617,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                         </div>
                       )}
                       <div className="text-[11px] text-text-muted/80 mt-2">
-                        Signed in to {accountStatus.webapp_url}
+                        {uiText("Signed in to")} {accountStatus.webapp_url}
                       </div>
                     </div>
                     <button
@@ -624,15 +626,14 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                       className="flex items-center gap-1.5 shrink-0 px-3 py-1.5 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[12px] text-text-muted hover:border-danger hover:text-danger hover:bg-danger/10 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <LogOut size={13} />
-                      {accountBusy === "signing-out" ? "Signing out…" : "Sign out"}
+                      {accountBusy === "signing-out" ? uiText("Signing out…") : uiText("Sign out")}
                     </button>
                   </div>
                 </div>
               ) : (
                 <div className="p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark mb-4">
                   <p className="text-[13px] text-text-muted mb-3 leading-relaxed">
-                    You are not signed in. Signing in opens your browser to
-                    authorize Automatic desktop via{" "}
+                    {uiText("You are not signed in. Signing in opens your browser to authorize Automatic desktop via")}{" "}
                     <span className="text-text-base font-mono text-[12px]">
                       {accountStatus.webapp_url}
                     </span>
@@ -643,7 +644,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                     disabled={accountBusy !== "idle"}
                     className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-white text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {accountBusy === "signing-in" ? "Waiting for browser…" : "Sign in with Automatic"}
+                    {accountBusy === "signing-in" ? uiText("Waiting for browser…") : uiText("Sign in with Automatic")}
                   </button>
                 </div>
               )}
@@ -659,16 +660,13 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           {/* ── Sync page ──────────────────────────────────────────── */}
           {activePage === "sync" && (
             <div>
-              <h2 className="text-lg font-medium mb-1 text-text-base">Sync</h2>
-              <p className="text-[13px] text-text-muted mb-6">Configure how items are synced to your project agent directories.</p>
+              <h2 className="text-lg font-medium mb-1 text-text-base">{uiText("Sync")}</h2>
+              <p className="text-[13px] text-text-muted mb-6">{uiText("Configure how items are synced to your project agent directories.")}</p>
 
               <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Sync Mode</h3>
+                <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("Sync Mode")}</h3>
                 <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
-                  Choose how skills and other items are applied to your project
-                  agent directories. Symlinking ensures updates are immediately
-                  reflected without needing a re-sync, while copying physically
-                  duplicates the files.
+                  {uiText("Choose how skills and other items are applied to your project agent directories. Symlinking ensures updates are immediately reflected without needing a re-sync, while copying physically duplicates the files.")}
                 </p>
 
                 <div className="flex flex-col gap-2">
@@ -681,10 +679,10 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                     }`}
                   >
                     <div className="text-[13px] font-medium text-text-base">
-                      Symlink (Recommended)
+                      {uiText("Symlink (Recommended)")}
                     </div>
                     <div className="text-[12px] text-text-muted">
-                      Creates a reference to the global file. Updates apply instantly.
+                      {uiText("Creates a reference to the global file. Updates apply instantly.")}
                     </div>
                   </button>
 
@@ -696,9 +694,9 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                         : "border-border-strong/40 bg-bg-input-dark hover:border-border-strong hover:bg-surface-hover"
                     }`}
                   >
-                    <div className="text-[13px] font-medium text-text-base">Copy</div>
+                    <div className="text-[13px] font-medium text-text-base">{uiText("Copy")}</div>
                     <div className="text-[12px] text-text-muted">
-                      Creates an independent physical copy of the files in the project.
+                      {uiText("Creates an independent physical copy of the files in the project.")}
                     </div>
                   </button>
                 </div>
@@ -718,15 +716,14 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
               {/* Default Skills */}
               <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Default Skills</h3>
+                <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("Default Skills")}</h3>
                 <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
-                  Reinstall all bundled default skills, overwriting any local edits with the
-                  versions shipped in this release.
+                  {uiText("Reinstall all bundled default skills, overwriting any local edits with the versions shipped in this release.")}
                 </p>
 
                 {reinstallStatus === "done" && (
                   <div className="mb-3 p-3 rounded-lg border border-success bg-success/10 text-[13px] text-success">
-                    Default skills reinstalled successfully.
+                    {uiText("Default skills reinstalled successfully.")}
                   </div>
                 )}
                 {reinstallStatus === "error" && reinstallError && (
@@ -740,7 +737,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                   disabled={reinstallStatus === "running"}
                   className="px-4 py-2 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {reinstallStatus === "running" ? "Reinstalling..." : "Reinstall Default Skills"}
+                  {reinstallStatus === "running" ? uiText("Reinstalling...") : uiText("Reinstall Default Skills")}
                 </button>
               </div>
             </div>
@@ -749,14 +746,13 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           {/* ── Providers page ─────────────────────────────────────────── */}
           {activePage === "providers" && (
             <div>
-              <h2 className="text-lg font-medium mb-1 text-text-base">Providers</h2>
-              <p className="text-[13px] text-text-muted mb-6">Configure default provider behaviour for new projects.</p>
+              <h2 className="text-lg font-medium mb-1 text-text-base">{uiText("Providers")}</h2>
+              <p className="text-[13px] text-text-muted mb-6">{uiText("Configure default provider behaviour for new projects.")}</p>
 
               <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Default Providers</h3>
+                <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("Default Providers")}</h3>
                 <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
-                  These providers are automatically pre-selected when creating a new
-                  project. You can add or remove providers per-project after creation.
+                  {uiText("These providers are automatically pre-selected when creating a new project. You can add or remove providers per-project after creation.")}
                 </p>
                 <div className="p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark">
                   <AgentSelector
@@ -764,8 +760,8 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                     availableAgents={availableAgents}
                     onAdd={addDefaultAgent}
                     onRemove={removeDefaultAgent}
-                    label="Default Providers"
-                    emptyMessage="No default providers. New projects will start with no providers selected."
+                    label={uiText("Default Providers")}
+                    emptyMessage={uiText("No default providers. New projects will start with no providers selected.")}
                   />
                 </div>
               </div>
@@ -791,9 +787,9 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           {/* ── Support page ──────────────────────────────────────────── */}
           {activePage === "support" && (
             <div>
-              <h2 className="text-lg font-medium mb-1 text-text-base">Support</h2>
+              <h2 className="text-lg font-medium mb-1 text-text-base">{uiText("Support")}</h2>
               <p className="text-[13px] text-text-muted mb-8">
-                Need help? Choose one of the options below to get in touch.
+                {uiText("Need help? Choose one of the options below to get in touch.")}
               </p>
 
               <div className="space-y-3">
@@ -812,7 +808,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                         <span className="text-[14px] font-medium text-text-base">GitHub Issues</span>
                       </div>
                       <p className="text-[13px] text-text-muted leading-relaxed">
-                        Report bugs, request features, or browse existing issues on our GitHub repository.
+                        {uiText("Report bugs, request features, or browse existing issues on our GitHub repository.")}
                       </p>
                     </div>
                   </div>
@@ -830,10 +826,10 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-1">
-                        <span className="text-[14px] font-medium text-text-base">Discord Community</span>
+                        <span className="text-[14px] font-medium text-text-base">{uiText("Discord Community")}</span>
                       </div>
                       <p className="text-[13px] text-text-muted leading-relaxed">
-                        Join our Discord server to chat with the team and other users, ask questions, and share feedback.
+                        {uiText("Join our Discord server to chat with the team and other users, ask questions, and share feedback.")}
                       </p>
                     </div>
                   </div>
@@ -842,7 +838,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
               {/* Analytics opt-in toggle */}
               <div className="mt-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Usage Analytics</h3>
+                <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("Usage Analytics")}</h3>
                 <button
                   onClick={() => updateAnalyticsEnabled(!settings.analytics_enabled)}
                   className={`flex items-center justify-between w-full p-4 rounded-lg border text-left transition-all ${
@@ -853,12 +849,12 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 >
                   <div>
                     <div className="text-[13px] font-medium text-text-base">
-                      Anonymous usage analytics
+                      {uiText("Anonymous usage analytics")}
                     </div>
                     <div className="text-[12px] text-text-muted">
                       {settings.analytics_enabled
-                        ? "Enabled — thank you for helping improve Automatic"
-                        : "Disabled — no usage data is collected"}
+                        ? uiText("Enabled — thank you for helping improve Automatic")
+                        : uiText("Disabled — no usage data is collected")}
                     </div>
                   </div>
                   <div
@@ -876,24 +872,22 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
                 {settings.analytics_enabled && analyticsConfigured === false && (
                   <div className="mt-3 p-3 rounded-lg border border-warning/40 bg-warning/10 text-[12px] text-warning">
-                    Analytics is enabled but no API key was compiled into this build.
-                    Events will not be sent. This is expected in local development.
+                    {uiText("Analytics is enabled but no API key was compiled into this build. Events will not be sent. This is expected in local development.")}
                   </div>
                 )}
               </div>
 
               {/* Newsletter subscription management */}
               <div className="mt-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Newsletter</h3>
+                <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("Newsletter")}</h3>
                 {newsletterEmail ? (
                   <div className="p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark">
                     <p className="text-[13px] text-text-muted mb-3">
-                      You are subscribed to the Automatic newsletter
-                      as <span className="text-text-base font-medium">{newsletterEmail}</span>.
+                      {uiText("You are subscribed to the Automatic newsletter as")} <span className="text-text-base font-medium">{newsletterEmail}</span>.
                     </p>
                     {unsubscribeStatus === "done" && (
                       <div className="mb-3 p-3 rounded-lg border border-success bg-success/10 text-[13px] text-success">
-                        Successfully unsubscribed.
+                        {uiText("Successfully unsubscribed.")}
                       </div>
                     )}
                     {unsubscribeStatus === "error" && unsubscribeError && (
@@ -906,14 +900,14 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                       disabled={unsubscribeStatus === "running"}
                       className="px-4 py-2 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-base hover:border-danger hover:bg-danger/10 hover:text-danger transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      {unsubscribeStatus === "running" ? "Unsubscribing..." : "Unsubscribe"}
+                      {unsubscribeStatus === "running" ? uiText("Unsubscribing...") : uiText("Unsubscribe")}
                     </button>
                   </div>
                 ) : (
                   <p className="text-[13px] text-text-muted">
                     {unsubscribeStatus === "done"
-                      ? "You have been unsubscribed from the Automatic newsletter."
-                      : "You are not subscribed to the Automatic newsletter."}
+                      ? uiText("You have been unsubscribed from the Automatic newsletter.")
+                      : uiText("You are not subscribed to the Automatic newsletter.")}
                   </p>
                 )}
               </div>
@@ -924,21 +918,21 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                   className="text-[13px] text-text-muted hover:text-text-base transition-colors"
                 >
                   <Shield size={14} className="inline-block mr-1.5 -mt-0.5" />
-                  Privacy Policy
+                  {uiText("Privacy Policy")}
                 </button>
                 <button
                   onClick={() => setShowTermsModal(true)}
                   className="text-[13px] text-text-muted hover:text-text-base transition-colors"
                 >
                   <FileText size={14} className="inline-block mr-1.5 -mt-0.5" />
-                  Terms of Service
+                  {uiText("Terms of Service")}
                 </button>
                 <button
                   onClick={() => setShowLicencesModal(true)}
                   className="text-[13px] text-text-muted hover:text-text-base transition-colors"
                 >
                   <Scale size={14} className="inline-block mr-1.5 -mt-0.5" />
-                  Open-source licences
+                  {uiText("Open-source licences")}
                 </button>
               </div>
             </div>
@@ -947,10 +941,22 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           {/* ── Appearance page ──────────────────────────────────────── */}
           {activePage === "appearance" && (
             <div>
-              <h2 className="text-lg font-medium mb-1 text-text-base">Appearance</h2>
+              <h2 className="text-lg font-medium mb-1 text-text-base">{uiText("Appearance")}</h2>
               <p className="text-[13px] text-text-muted mb-6">
-                Choose the color scheme, layout and fonts for the application interface.
+                {uiText("Choose the language, color scheme, layout and fonts for the application interface.")}
               </p>
+
+              <label className="flex items-center justify-between mb-4 p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] font-medium text-text-base">
+                {uiText("Language")}
+                <select
+                  className="cursor-pointer rounded-md border border-border-strong bg-bg-input px-2 py-1 text-text-base"
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value === "zh-CN" ? "zh-CN" : "en")}
+                >
+                  <option lang="zh-CN" value="zh-CN">简体中文</option>
+                  <option lang="en" value="en">English</option>
+                </select>
+              </label>
 
               {/* Follow system toggle */}
               <button
@@ -962,11 +968,11 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 }`}
               >
                 <div>
-                  <div className="text-[13px] font-medium text-text-base">Follow system</div>
+                  <div className="text-[13px] font-medium text-text-base">{uiText("Follow system")}</div>
                   <div className="text-[12px] text-text-muted">
                     {followSystem
-                      ? "Automatically switches between Dark and Light based on your OS setting"
-                      : "Using a manually selected theme"}
+                      ? uiText("Automatically switches between Dark and Light based on your OS setting")
+                      : uiText("Using a manually selected theme")}
                   </div>
                 </div>
                 <div
@@ -1006,7 +1012,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                           style={{ backgroundColor: theme.colors.surface }}
                         />
                         <span className="text-[13px] font-medium text-text-base">
-                          {theme.name}
+                          {uiText(theme.name)}
                         </span>
                       </div>
                       <span className="text-[12px] text-text-muted line-clamp-2">
@@ -1019,18 +1025,18 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
               {/* Project navigation layout */}
               <div className="mt-10">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Project navigation</h3>
+                <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("Project navigation")}</h3>
                 <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
-                  Choose where the primary project navigation (Summary, Instructions, Rules, and so on) appears when a project is open.
+                  {uiText("Choose where the primary project navigation (Summary, Instructions, Rules, and so on) appears when a project is open.")}
                 </p>
                 <div className="grid grid-cols-2 gap-4">
                   {(["horizontal", "sidebar"] as ProjectNavLayout[]).map((layout) => {
                     const isActive = projectNavLayout === layout;
-                    const label = layout === "horizontal" ? "Horizontal tabs" : "Left sidebar";
+                    const label = layout === "horizontal" ? uiText("Horizontal tabs") : uiText("Left sidebar");
                     const description =
                       layout === "horizontal"
-                        ? "Tabs run along the top of the project pane."
-                        : "Nav sits in a vertical sidebar on the left of the project pane.";
+                        ? uiText("Tabs run along the top of the project pane.")
+                        : uiText("Nav sits in a vertical sidebar on the left of the project pane.");
                     return (
                       <button
                         key={layout}
@@ -1055,16 +1061,14 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
           {activePage === "app" && (
             <div>
-              <h2 className="text-lg font-medium mb-1 text-text-base">App</h2>
-              <p className="text-[13px] text-text-muted mb-6">Application updates and reset options.</p>
+              <h2 className="text-lg font-medium mb-1 text-text-base">{uiText("App")}</h2>
+              <p className="text-[13px] text-text-muted mb-6">{uiText("Application updates and reset options.")}</p>
 
               {/* Analytics */}
               <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Analytics</h3>
+                <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("Analytics")}</h3>
                 <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
-                  Help us improve Automatic by sharing anonymous usage data. No
-                  personal information, file contents, or project names are ever
-                  collected. Analytics are always disabled during local development.
+                  {uiText("Help us improve Automatic by sharing anonymous usage data. No personal information, file contents, or project names are ever collected. Analytics are always disabled during local development.")}
                 </p>
 
                 <button
@@ -1077,12 +1081,12 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 >
                   <div>
                     <div className="text-[13px] font-medium text-text-base">
-                      Anonymous usage analytics
+                      {uiText("Anonymous usage analytics")}
                     </div>
                     <div className="text-[12px] text-text-muted">
                       {settings.analytics_enabled
-                        ? "Enabled — thank you for helping improve Automatic"
-                        : "Disabled"}
+                        ? uiText("Enabled — thank you for helping improve Automatic")
+                        : uiText("Disabled")}
                     </div>
                   </div>
 
@@ -1103,20 +1107,17 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 {/* Warning if analytics is enabled but not configured */}
                 {settings.analytics_enabled && analyticsConfigured === false && (
                   <div className="mt-3 p-3 rounded-lg border border-warning/40 bg-warning/10 text-[12px] text-warning">
-                    Analytics is enabled but no API key was compiled into this build. 
-                    Events will not be sent. This is expected in local development.
+                    {uiText("Analytics is enabled but no API key was compiled into this build. Events will not be sent. This is expected in local development.")}
                   </div>
                 )}
               </div>
 
               {/* Node version (nvm) */}
               <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Node Version</h3>
+                <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("Node Version")}</h3>
                 <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
-                  Run Dev Servers with the Node version named in the project's{" "}
-                  <code>.nvmrc</code> or <code>.node-version</code> file, using the
-                  versions installed by nvm. Projects without a version file are not
-                  affected. A server will not start if its version is not installed.
+                  {uiText("Run Dev Servers with the Node version named in the project's")}{" "}
+                  <code>.nvmrc</code> {uiText("or")} <code>.node-version</code> {uiText("file, using the versions installed by nvm. Projects without a version file are not affected. A server will not start if its version is not installed.")}
                 </p>
 
                 <button
@@ -1129,12 +1130,12 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 >
                   <div>
                     <div className="text-[13px] font-medium text-text-base">
-                      Use nvm for Dev Servers
+                      {uiText("Use nvm for Dev Servers")}
                     </div>
                     <div className="text-[12px] text-text-muted">
                       {settings.nvm_enabled
-                        ? "Enabled. Dev Servers use the project's nvm version."
-                        : "Disabled. Dev Servers use the Node on Automatic's PATH."}
+                        ? uiText("Enabled. Dev Servers use the project's nvm version.")
+                        : uiText("Disabled. Dev Servers use the Node on Automatic's PATH.")}
                     </div>
                   </div>
 
@@ -1154,14 +1155,12 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
               {/* Folders agents may link into contexts */}
               <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Folders Agents Can Link</h3>
+                <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("Folders Agents Can Link")}</h3>
                 <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
-                  Agents can link folders and files into a context when you ask them to. Every agent the
-                  context is attached to can then read the Markdown and text files in them. Choose where
-                  agents may link from. Items an agent adds are marked in the context editor.
+                  {uiText("Agents can link folders and files into a context when you ask them to. Every agent the context is attached to can then read the Markdown and text files in them. Choose where agents may link from. Items an agent adds are marked in the context editor.")}
                 </p>
 
-                <div className="flex flex-col gap-2" role="radiogroup" aria-label="Folders agents can link">
+                <div className="flex flex-col gap-2" role="radiogroup" aria-label={uiText("Folders agents can link")}>
                   {AGENT_FOLDER_LINK_OPTIONS.map((option) => (
                     <button
                       key={option.value}
@@ -1183,42 +1182,42 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
               {/* App Updates */}
               <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">App Updates</h3>
+                <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("App Updates")}</h3>
 
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-4">
                   {appVersion && (
                     <span className="text-[12px] text-text-muted">
-                      Version {appVersion}
+                      {uiText("Version")} {appVersion}
                     </span>
                   )}
                   {updateStatus === "up-to-date" && (
-                    <span className="text-[12px] text-success">Up to date</span>
+                    <span className="text-[12px] text-success">{uiText("Up to date")}</span>
                   )}
                   <a
                     href={LATEST_RELEASE_URL}
                     onClick={handleExternalLinkClick(LATEST_RELEASE_URL)}
                     className="text-[12px] text-brand hover:underline"
                   >
-                    View changelog
+                    {uiText("View changelog")}
                   </a>
                   <a
                     href={NEW_ISSUE_URL}
                     onClick={handleExternalLinkClick(NEW_ISSUE_URL)}
                     className="text-[12px] text-brand hover:underline"
                   >
-                    Report an issue
+                    {uiText("Report an issue")}
                   </a>
                 </div>
 
                 {/* Downloading in background */}
                 {updateStatus === "downloading" && updateInfo && (
                   <div className="mb-4 p-4 rounded-lg border border-brand/40 bg-brand/5 text-[13px] text-text-muted">
-                    Downloading {updateInfo.version}…
+                    {uiText("Downloading")} {updateInfo.version}…
                   </div>
                 )}
                 {updateStatus === "downloading" && !updateInfo && (
                   <div className="mb-4 p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-muted">
-                    Downloading update…
+                    {uiText("Downloading update…")}
                   </div>
                 )}
 
@@ -1226,7 +1225,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 {updateStatus === "ready" && (
                   <div className="mb-4 p-4 rounded-lg border border-success bg-success/10">
                     <div className="text-[13px] font-medium text-text-base mb-1">
-                      Update installed
+                      {uiText("Update installed")}
                       {updateInfo ? ` — v${updateInfo.version}` : ""}
                     </div>
                     {updateInfo?.notes && (
@@ -1235,13 +1234,13 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                       </div>
                     )}
                     <p className="text-[12px] text-text-muted mb-3">
-                      Restart Automatic to apply the update.
+                      {uiText("Restart Automatic to apply the update.")}
                     </p>
                     <button
                       onClick={restartApp}
                       className="px-3 py-1.5 rounded text-[12px] font-medium bg-success text-white hover:bg-success-active transition-colors"
                     >
-                      Restart Now
+                      {uiText("Restart Now")}
                     </button>
                   </div>
                 )}
@@ -1260,7 +1259,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                     disabled={updateStatus === "checking"}
                     className="px-4 py-2 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {updateStatus === "checking" ? "Checking…" : "Check for Updates"}
+                    {updateStatus === "checking" ? uiText("Checking…") : uiText("Check for Updates")}
                   </button>
                 )}
               </div>
@@ -1268,47 +1267,47 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
               {/* Setup Wizard */}
               {onOpenWizard && (
                 <div className="mb-8">
-                  <h3 className="text-sm font-medium mb-2 text-text-base">Setup Wizard</h3>
+                  <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("Setup Wizard")}</h3>
                   <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
-                    Re-run the initial setup wizard to reconfigure your preferences.
+                    {uiText("Re-run the initial setup wizard to reconfigure your preferences.")}
                   </p>
                   <button
                     onClick={onOpenWizard}
                     className="px-4 py-2 rounded-lg border border-border-strong/40 bg-bg-input-dark text-[13px] text-text-base hover:border-border-strong hover:bg-surface-hover transition-all"
                   >
-                    Run Setup Wizard
+                    {uiText("Run Setup Wizard")}
                   </button>
                 </div>
               )}
 
               {/* Reset */}
               <div className="mb-8">
-                <h3 className="text-sm font-medium mb-2 text-text-base">Reset</h3>
+                <h3 className="text-sm font-medium mb-2 text-text-base">{uiText("Reset")}</h3>
                 <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
-                  Restore Automatic to factory defaults for app settings.
+                  {uiText("Restore Automatic to factory defaults for app settings.")}
                 </p>
                 <button
                   onClick={resetToFactorySettings}
                   className="px-4 py-2 rounded-lg border border-danger/60 bg-danger/10 text-[13px] text-danger hover:bg-danger/20 transition-all"
                 >
-                  Reset to Factory Settings
+                  {uiText("Reset to Factory Settings")}
                 </button>
 
                 <div className="mt-4">
                   <p className="text-[13px] text-text-muted mb-3 leading-relaxed">
-                    Overwrite bundled Rules, Templates, Skills, bundled agents, Discover catalogues, and the Automatic MCP server with the versions shipped in this release. Projects and other data are not affected.
+                    {uiText("Overwrite bundled Rules, Templates, Skills, bundled agents, Discover catalogues, and the Automatic MCP server with the versions shipped in this release. Projects and other data are not affected.")}
                   </p>
                   <button
                     onClick={reinstallDefaults}
                     className="px-4 py-2 rounded-lg border border-danger/60 bg-danger/10 text-[13px] text-danger hover:bg-danger/20 transition-all"
                   >
-                    Reinstall Defaults
+                    {uiText("Reinstall Defaults")}
                   </button>
                 </div>
 
                 <div className="mt-4">
                   <p className="text-[12px] text-text-muted mb-3 leading-relaxed">
-                    Permanently delete all local Automatic app data.
+                    {uiText("Permanently delete all local Automatic app data.")}
                   </p>
                   <button
                     onClick={() => {
@@ -1319,7 +1318,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                     }}
                     className="px-4 py-2 rounded-lg border border-danger bg-danger/20 text-[13px] text-danger hover:bg-danger/30 transition-all"
                   >
-                    Erase Data
+                    {uiText("Erase Data")}
                   </button>
                 </div>
               </div>
@@ -1341,7 +1340,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
         >
           <div className="w-full max-w-md mx-4 rounded-xl border border-border-strong/40 bg-bg-input p-5 shadow-2xl">
             <div className="flex items-center justify-between mb-3">
-              <h3 className="text-[14px] font-semibold text-text-base">Erase App Data</h3>
+              <h3 className="text-[14px] font-semibold text-text-base">{uiText("Erase App Data")}</h3>
               <button
                 onClick={() => {
                   if (erasingData) return;
@@ -1355,17 +1354,17 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
             </div>
 
             <p className="text-[12px] text-text-muted leading-relaxed mb-3">
-              This permanently deletes local Automatic data (projects registry, memories, activity, plugin/session files, and Discover caches) and restores bundled defaults, including rules, templates, collections, and Discover catalogues.
+              {uiText("This permanently deletes local Automatic data (projects registry, memories, activity, plugin/session files, and Discover caches) and restores bundled defaults, including rules, templates, collections, and Discover catalogues.")}
             </p>
             <p className="text-[12px] text-text-muted leading-relaxed mb-3">
-              To confirm, type <span className="font-mono text-text-base">erase</span> below.
+              {uiText("To confirm, type")} <span className="font-mono text-text-base">erase</span> {uiText("below.")}
             </p>
 
             <input
               type="text"
               value={eraseInput}
               onChange={(e) => setEraseInput(e.target.value)}
-              placeholder="type erase"
+              placeholder={uiText("type erase")}
               className="w-full text-[13px] text-text-base font-mono bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-danger"
               autoFocus
               autoCapitalize="none"
@@ -1389,14 +1388,14 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 }}
                 className="px-3 py-1.5 text-[12px] font-medium rounded bg-bg-sidebar text-text-muted hover:text-text-base hover:bg-surface-hover transition-colors"
               >
-                Cancel
+                {uiText("Cancel")}
               </button>
               <button
                 onClick={eraseAllData}
                 disabled={erasingData || !eraseConfirmationMatches}
                 className="px-3 py-1.5 text-[12px] font-medium rounded bg-danger text-white hover:bg-danger/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
-                {erasingData ? "Erasing..." : "Erase Data"}
+                {erasingData ? uiText("Erasing...") : uiText("Erase Data")}
               </button>
             </div>
           </div>
@@ -1414,7 +1413,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
         >
           <div className="w-full max-w-2xl mx-4 max-h-[80vh] flex flex-col rounded-xl border border-border-strong/40 bg-bg-input shadow-2xl">
             <div className="flex items-center justify-between px-5 py-4 border-b border-border-strong/40">
-              <h3 className="text-[14px] font-semibold text-text-base">Privacy Policy</h3>
+              <h3 className="text-[14px] font-semibold text-text-base">{uiText("Privacy Policy")}</h3>
               <button
                 onClick={() => setShowPrivacyModal(false)}
                 className="p-1 rounded text-text-muted hover:text-text-base transition-colors"
@@ -1460,7 +1459,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 </div>
 
                 <div>
-                  <h3 className="text-sm font-medium text-text-base mb-2">Analytics</h3>
+                  <h3 className="text-sm font-medium text-text-base mb-2">{uiText("Analytics")}</h3>
                   <p>
                     Automatic may collect anonymous usage analytics (such as which features are used and how
                     often) to help improve the application. Analytics collection is <strong className="text-text-base">opt-in</strong> and
@@ -1531,7 +1530,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                     >
                       github.com/velvet-tiger/automatic/issues
                     </a>{" "}
-                    or reach out on{" "}
+                    {uiText("or reach out on")}{" "}
                     <a
                       href="https://discord.gg/bAhmvZTmcC"
                       target="_blank"
@@ -1544,7 +1543,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 </div>
 
                 <p className="text-[11px] text-text-muted/60 pt-4 border-t border-border-strong/20">
-                  Last updated: March 2026
+                  {uiText("Last updated: March 2026")}
                 </p>
               </div>
             </div>
@@ -1561,7 +1560,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
         >
           <div className="w-full max-w-2xl mx-4 max-h-[80vh] flex flex-col rounded-xl border border-border-strong/40 bg-bg-input shadow-2xl">
             <div className="flex items-center justify-between px-5 py-4 border-b border-border-strong/40">
-              <h3 className="text-[14px] font-semibold text-text-base">Terms of Service</h3>
+              <h3 className="text-[14px] font-semibold text-text-base">{uiText("Terms of Service")}</h3>
               <button
                 onClick={() => setShowTermsModal(false)}
                 className="p-1 rounded text-text-muted hover:text-text-base transition-colors"
@@ -1676,7 +1675,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                     >
                       github.com/velvet-tiger/automatic/issues
                     </a>{" "}
-                    or reach out on{" "}
+                    {uiText("or reach out on")}{" "}
                     <a
                       href="https://discord.gg/bAhmvZTmcC"
                       target="_blank"
@@ -1689,7 +1688,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                 </div>
 
                 <p className="text-[11px] text-text-muted/60 pt-4 border-t border-border-strong/20">
-                  Last updated: March 2026
+                  {uiText("Last updated: March 2026")}
                 </p>
               </div>
             </div>

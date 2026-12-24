@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { availableThemes, getStoredTheme, onThemeChanged, setStoredTheme, Theme } from "../lib/theme";
@@ -32,7 +33,7 @@ export function SidebarThemeSwitcher() {
           className="w-2.5 h-2.5 rounded-full shrink-0"
           style={{ backgroundColor: current.colors.primary }}
         />
-        <span className="flex-1 text-left">{current.name}</span>
+        <span className="flex-1 text-left">{uiText(current.name)}</span>
         <ChevronDown size={12} className={`transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
@@ -54,7 +55,7 @@ export function SidebarThemeSwitcher() {
                 className="w-2.5 h-2.5 rounded-full shrink-0"
                 style={{ backgroundColor: t.colors.primary }}
               />
-              {t.name}
+              {uiText(t.name)}
             </button>
           ))}
         </div>

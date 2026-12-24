@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 // Sorting for the Tools "Servers" view (VEL-446). Kept pure so each order
 // can be tested without rendering the page.
 
@@ -6,9 +7,9 @@ import type { DevServerStatus } from "./types";
 export type ServerSortOrder = "alphabetical" | "recent" | "active";
 
 export const SERVER_SORT_ORDERS: { value: ServerSortOrder; label: string }[] = [
-  { value: "alphabetical", label: "Alphabetical" },
-  { value: "recent", label: "Recent" },
-  { value: "active", label: "Active first" },
+  { value: "alphabetical", get label() { return uiText("Alphabetical"); } },
+  { value: "recent", get label() { return uiText("Recent"); } },
+  { value: "active", get label() { return uiText("Active first"); } },
 ];
 
 /** localStorage key for the chosen order, per machine. */

@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { AlertCircle, ChevronDown, ChevronUp, MessageSquareShare, Play, Plus, SquareTerminal, X } from "lucide-react";
 import { describeExit, isTerminalShortcut, terminalChatMessage } from "../../lib/terminal";
@@ -16,7 +17,7 @@ export const COLLAPSED_HEIGHT = 37;
  */
 export function TerminalToggleButton() {
   const { isOpen, toggle } = useTerminal();
-  const label = isOpen ? "Hide terminal (Ctrl+`)" : "Show terminal (Ctrl+`)";
+  const label = uiText(isOpen ? "Hide terminal" : "Show terminal") + " (Ctrl+`)";
   return (
     <button
       onClick={toggle}
@@ -98,7 +99,7 @@ function HeightHandle({
     <div
       role="separator"
       aria-orientation="horizontal"
-      aria-label="Resize the terminal"
+      aria-label={uiText("Resize the terminal")}
       aria-valuenow={height}
       tabIndex={0}
       onPointerDown={onPointerDown}
@@ -142,9 +143,9 @@ function ConfirmStrip({ confirm, onAnswer }: { confirm: PendingConfirm; onAnswer
     if (box.current) setSeenEnd(scrolledToEnd(box.current));
   }, []);
   return (
-    <div role="group" aria-label="Run this command?" className="flex flex-col gap-1.5 px-3 py-2 border-b border-border-strong/40 bg-bg-sidebar">
+    <div role="group" aria-label={uiText("Run this command?")} className="flex flex-col gap-1.5 px-3 py-2 border-b border-border-strong/40 bg-bg-sidebar">
       <p className="text-[11px] text-text-muted">
-        Run this command in{" "}
+        {uiText("Run this command in")}{" "}
         <bdi dir="ltr" className="font-mono text-text-base break-all">
           {confirm.folder}
         </bdi>
@@ -153,7 +154,7 @@ function ConfirmStrip({ confirm, onAnswer }: { confirm: PendingConfirm; onAnswer
       <pre
         ref={box}
         dir="ltr"
-        aria-label="Command"
+        aria-label={uiText("Command")}
         onScroll={(e) => {
           if (scrolledToEnd(e.currentTarget)) setSeenEnd(true);
         }}
@@ -163,12 +164,12 @@ function ConfirmStrip({ confirm, onAnswer }: { confirm: PendingConfirm; onAnswer
         {confirm.command}
       </pre>
       <div className="flex items-center justify-end gap-2">
-        {!seenEnd && <p className="mr-auto text-[11px] text-text-muted">Scroll to the end of the command to run it.</p>}
+        {!seenEnd && <p className="mr-auto text-[11px] text-text-muted">{uiText("Scroll to the end of the command to run it.")}</p>}
         <button
           onClick={() => onAnswer(false)}
           className="h-[26px] px-2.5 rounded-md text-[12px] text-text-muted hover:bg-surface-hover hover:text-text-base"
         >
-          Cancel
+          {uiText("Cancel")}
         </button>
         <button
           onClick={() => onAnswer(true)}
@@ -176,7 +177,7 @@ function ConfirmStrip({ confirm, onAnswer }: { confirm: PendingConfirm; onAnswer
           className="flex items-center gap-1.5 h-[26px] px-2.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Play size={12} />
-          Run
+          {uiText("Run")}
         </button>
       </div>
     </div>
@@ -203,8 +204,8 @@ function TabButton({ tab, active, onSelect, onClose }: { tab: TerminalTab; activ
       <button
         onClick={onClose}
         className="flex items-center justify-center w-5 h-5 rounded text-text-muted hover:text-text-base hover:bg-surface-hover"
-        aria-label={`Close ${tab.title}`}
-        title={tab.command === null ? "Close this terminal. Ends its shell." : "Close this tab. Stops the command if it still runs."}
+        aria-label={uiText("Close {0}", tab.title)}
+        title={tab.command === null ? uiText("Close this terminal. Ends its shell.") : uiText("Close this tab. Stops the command if it still runs.")}
       >
         <X size={12} />
       </button>
@@ -226,7 +227,7 @@ function SendToChatButton({ tab }: { tab: TerminalTab | null }) {
     if (tab === null) return;
     const text = tab.error ?? (tab.terminalId === null ? null : readTerminal(tab.terminalId));
     if (text === null || text.trim() === "") {
-      setNotice("This terminal has no output to send.");
+      setNotice(uiText("This terminal has no output to send."));
       return;
     }
     setNotice(null);
@@ -244,11 +245,11 @@ function SendToChatButton({ tab }: { tab: TerminalTab | null }) {
         onClick={send}
         disabled={!canSend}
         className="flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[12px] text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
-        aria-label="Send to chat"
+        aria-label={uiText("Send to chat")}
         title={label}
       >
         <MessageSquareShare size={14} />
-        Send to chat
+        {uiText("Send to chat")}
       </button>
     </>
   );
@@ -270,7 +271,7 @@ export default function TerminalPanel() {
 
   return (
     <section
-      aria-label="Terminal"
+      aria-label={uiText("Terminal")}
       aria-hidden={!shown}
       // A closed panel's buttons must leave the tab order too.
       inert={!shown}
@@ -283,7 +284,7 @@ export default function TerminalPanel() {
       {/* A collapsed panel shows only its tab bar; the strip returns when it opens. */}
       {isOpen && confirm !== null && <ConfirmStrip key={confirm.id} confirm={confirm} onAnswer={answerConfirm} />}
       <div className="flex items-center gap-1 h-9 px-2 border-b border-border-strong/40 select-none">
-        <div role="tablist" aria-label="Terminals" className="flex items-center gap-1 min-w-0 overflow-x-auto custom-scrollbar">
+        <div role="tablist" aria-label={uiText("Terminals")} className="flex items-center gap-1 min-w-0 overflow-x-auto custom-scrollbar">
           {tabs.map((tab) => (
             <TabButton
               key={tab.key}
@@ -304,8 +305,8 @@ export default function TerminalPanel() {
             newTab();
           }}
           className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0"
-          aria-label="New terminal"
-          title="New terminal"
+          aria-label={uiText("New terminal")}
+          title={uiText("New terminal")}
         >
           <Plus size={14} />
         </button>
@@ -314,8 +315,8 @@ export default function TerminalPanel() {
         <button
           onClick={isOpen ? hide : show}
           className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0"
-          aria-label={isOpen ? "Hide terminal" : "Show terminal"}
-          title={isOpen ? "Hide terminal. Shells keep running." : "Show terminal"}
+          aria-label={isOpen ? uiText("Hide terminal") : uiText("Show terminal")}
+          title={isOpen ? uiText("Hide terminal. Shells keep running.") : uiText("Show terminal")}
         >
           {isOpen ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
         </button>
@@ -333,7 +334,7 @@ export default function TerminalPanel() {
           }
           if (tab.terminalId === null) {
             return visible ? (
-              <p key={tab.key} className="absolute inset-0 p-4 text-[12px] text-text-muted">{tab.command === null ? "Starting the shell…" : "Starting the command…"}</p>
+              <p key={tab.key} className="absolute inset-0 p-4 text-[12px] text-text-muted">{tab.command === null ? uiText("Starting the shell…") : uiText("Starting the command…")}</p>
             ) : null;
           }
           return (

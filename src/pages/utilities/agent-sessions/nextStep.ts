@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 /**
  * The Next Step bar's logic: the backend's reply, checked, and the buttons
  * for each state. Pure, so tests reach it without the app.
@@ -260,10 +261,10 @@ function doneOnMain(step: NextStep): boolean {
  * block it. Archiving keeps a worktree that has changes and a branch that is
  * not merged, so nothing is lost.
  */
-const ARCHIVE: NextStepAction = { id: "archive", label: "Archive chat", kind: "archive" };
+const ARCHIVE: NextStepAction = { id: "archive", get label() { return uiText("Archive chat"); }, kind: "archive" };
 
 /** Archive as a small link in a quiet note. */
-const QUIET_ARCHIVE: NextStepAction = { id: "archive", label: "Archive", kind: "archive" };
+const QUIET_ARCHIVE: NextStepAction = { id: "archive", get label() { return uiText("Archive"); }, kind: "archive" };
 
 /** The message that asks the agent to delete `step`'s worktree. */
 function deleteWorktreeMessage(step: NextStep, branch: string, reason: string): string {
@@ -282,7 +283,7 @@ function mergeAction(step: NextStep, branch: string, main: string): NextStepSend
   const merge = mergeRequest(step);
   const squash: NextStepSend = {
     id: "squash",
-    label: "Squash and merge",
+    label: uiText("Squash and merge"),
     kind: "send",
     message:
       `Squash-merge ${branch} into ${main} as one commit, with a message that sums up the branch's commits. ` +
@@ -291,7 +292,7 @@ function mergeAction(step: NextStep, branch: string, main: string): NextStepSend
         ? `${cleanUp} Git will not see a squashed branch as merged, so confirm that ${main} has its changes before you force-delete it.`
         : ""),
   };
-  return { ...merge, label: `Merge to ${main}`, choices: [merge, squash] };
+  return { ...merge, label: uiText("Merge to {0}", main), choices: [merge, squash] };
 }
 
 /**
@@ -304,7 +305,7 @@ export function mergeRequest(step: NextStep): NextStepSend {
   const cleanUp = step.inWorktree ? ` Then delete the worktree ${step.folder} and the branch ${branch}.` : "";
   return {
     id: "merge",
-    label: "Merge",
+    label: uiText("Merge"),
     kind: "send",
     message: `Merge ${branch} into ${main} and run the project's checks on ${main}.${cleanUp}`,
   };
@@ -326,7 +327,7 @@ function commitFirstText(step: NextStep, branch: string): string {
  */
 export function commitRequest(step: NextStep): NextStepSend {
   const message = commitFirstText(step, step.branch ?? "the current branch") + pathsToLeave(step, "Leave these file paths untouched.");
-  return { id: "commit", label: "Commit", kind: "send", message };
+  return { id: "commit", label: uiText("Commit"), kind: "send", message };
 }
 
 /**
@@ -350,13 +351,13 @@ function commitAction(step: NextStep, branch: string, main: string): NextStepSen
     : "";
   const commitAndMerge: NextStepSend = {
     id: "commitMerge",
-    label: `Commit and merge to ${main}`,
+    label: uiText("Commit and merge to {0}", main),
     kind: "send",
     message: `${commitFirst} Then merge ${branch} into ${main} and run the project's checks on ${main}.${cleanUp}${leave}`,
   };
   const commitAndPr: NextStepSend = {
     id: "commitPr",
-    label: "Commit and open PR",
+    label: uiText("Commit and open PR"),
     kind: "send",
     message:
       `${commitFirst} Then push ${branch} and open a pull request from ${branch} into ${main}, ` +
@@ -381,7 +382,7 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
           commitAction(step, branch, main),
           {
             id: "explain",
-            label: "Explain changes",
+            label: uiText("Explain changes"),
             kind: "send",
             message:
               "Explain what this session's uncommitted changes do and why, in plain words. " +
@@ -398,7 +399,7 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
           mergeAction(step, branch, main),
           {
             id: "explain",
-            label: "Explain changes",
+            label: uiText("Explain changes"),
             kind: "send",
             message:
               `Explain what the commits on ${branch} that are not in ${main} do and why, in plain words. ` +
@@ -413,7 +414,7 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
         actions: [
           {
             id: "deleteWorktree",
-            label: "Delete worktree",
+            label: uiText("Delete worktree"),
             kind: "send",
             message: deleteWorktreeMessage(step, branch, `${branch} is merged into ${main}.`),
           },
@@ -426,7 +427,7 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
         actions: [
           {
             id: "deleteWorktree",
-            label: "Delete",
+            label: uiText("Delete"),
             kind: "send",
             message: deleteWorktreeMessage(step, branch, "The worktree has no changes."),
           },
@@ -528,7 +529,7 @@ export function withDirectGit(actions: NextStepActions): NextStepActions {
 /** The Commit button with "Commit manually…" second in its menu, after Commit itself. */
 function withManualCommit(action: NextStepSend): NextStepSend {
   const ask = primaryRequest(action);
-  const manual: NextStepGit = { id: "commitManually", label: "Commit manually…", kind: "commitBox", ask };
+  const manual: NextStepGit = { id: "commitManually", label: uiText("Commit manually…"), kind: "commitBox", ask };
   const rest = (action.choices ?? []).filter((c) => c.id !== action.id);
   return { ...action, choices: [ask, manual, ...rest] };
 }

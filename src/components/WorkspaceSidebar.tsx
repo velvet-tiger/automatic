@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -354,8 +355,8 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
     const projectName = nameForKey(projectKey);
 
     const confirmed = await ask(
-      `Remove project "${projectLabelText(labelForKey(projectKey))}" from Automatic?\n\n(This only removes the project from this app. Your actual project files will NOT be deleted.)`,
-      { title: "Remove Project", kind: "warning" },
+      uiText("Remove project \"{0}\" from Automatic?\n\n(This only removes the project from this app. Your actual project files will NOT be deleted.)", projectLabelText(labelForKey(projectKey))),
+      { title: uiText("Remove Project"), kind: "warning" },
     );
     if (!confirmed) return;
 
@@ -474,21 +475,21 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
               <Lock
                 size={10}
                 className="ml-1.5 inline -mt-0.5 text-text-muted/60"
-                aria-label="Read only"
+                aria-label={uiText("Read only")}
               />
             )}
             {archived && (
               <Archive
                 size={10}
                 className="ml-1.5 inline -mt-0.5 text-text-muted/60"
-                aria-label="Archived"
+                aria-label={uiText("Archived")}
               />
             )}
             {held && (
               <ShieldAlert
                 size={10}
                 className="ml-1.5 inline -mt-0.5 text-warning"
-                aria-label="An agent added this project. Open it to keep or remove it."
+                aria-label={uiText("An agent added this project. Open it to keep or remove it.")}
               />
             )}
           </span>
@@ -511,9 +512,9 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
                   starred ? "text-text-muted/60 hover:text-warning" : "text-text-muted/50 hover:text-text-base"
                 }`
           }`}
-          aria-label={starred ? `Remove ${labelText} from Favourites` : `Add ${labelText} to Favourites`}
+          aria-label={starred ? uiText("Remove {0} from Favourites", labelText) : uiText("Add {0} to Favourites", labelText)}
           aria-pressed={starred}
-          title={starred ? `Remove ${labelText} from Favourites` : `Add ${labelText} to Favourites`}
+          title={starred ? uiText("Remove {0} from Favourites", labelText) : uiText("Add {0} to Favourites", labelText)}
         >
           <Star size={12} fill={starred ? "currentColor" : "none"} />
         </button>
@@ -521,8 +522,8 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
           type="button"
           onClick={(event) => void handleRemoveProject(projectKey, event)}
           className="pointer-events-none absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-text-muted/50 opacity-0 transition-[background-color,color,opacity] hover:bg-danger/10 hover:text-danger group-hover/project:pointer-events-auto group-hover/project:opacity-100 group-focus-within/project:pointer-events-auto group-focus-within/project:opacity-100"
-          aria-label={`Remove ${labelText}`}
-          title={`Remove ${labelText}`}
+          aria-label={uiText("Remove {0}", labelText)}
+          title={uiText("Remove {0}", labelText)}
         >
           <Trash2 size={12} />
         </button>
@@ -538,7 +539,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
           <NavItem
             id="projects"
             icon={LayoutGrid}
-            label="View All"
+            label={uiText("View All")}
             isActive={scopePageShown && activeGroupFilter === null}
             onClick={() => openScope(null)}
           />
@@ -551,13 +552,13 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
             className="flex items-center gap-1 px-3 py-1 transition-colors hover:text-text-base"
           >
             <span className="text-[11px] font-semibold tracking-wider text-text-muted/50 hover:text-text-muted/80">
-              Projects
+              {uiText("Projects")}
             </span>
           </button>
           <button
             onClick={() => { setCreatingGroup(true); setNewGroupName(""); }}
             className="mr-1 flex h-[22px] w-[22px] items-center justify-center rounded text-text-muted/50 transition-colors hover:bg-bg-sidebar hover:text-text-base"
-            title="New group"
+            title={uiText("New group")}
           >
             <Plus size={12} />
           </button>
@@ -575,7 +576,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
                 if (e.key === "Escape") { setCreatingGroup(false); setNewGroupName(""); }
               }}
               onBlur={handleCreateGroup}
-              placeholder="Group name..."
+              placeholder={uiText("Group name...")}
               className="w-full rounded border border-border-strong/40 bg-bg-base px-2 py-1 text-[13px] text-text-base focus:border-brand focus:outline-none"
             />
           </div>
@@ -583,7 +584,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
 
         {/* Favourites: starred projects, also listed in their group. No drop target here. */}
         {favouriteKeys.length > 0 && (
-          <div className="mb-1 space-y-0.5" role="group" aria-label="Favourites">
+          <div className="mb-1 space-y-0.5" role="group" aria-label={uiText("Favourites")}>
             <button
               type="button"
               onClick={toggleFavouritesCollapse}
@@ -595,7 +596,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
               ) : (
                 <ChevronDown size={14} className="shrink-0 text-text-muted/60" />
               )}
-              <span className="min-w-0 flex-1 truncate text-left">Favourites</span>
+              <span className="min-w-0 flex-1 truncate text-left">{uiText("Favourites")}</span>
               {favouritesCollapsed && <StateMark state={groupState(favouriteKeys)} />}
               <span className="shrink-0 text-[11px] tabular-nums text-text-muted/40">
                 {favouriteKeys.length}
@@ -643,7 +644,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
                     {visibleProjects.map((projectKey) => renderProjectRow(projectKey, group.name))}
                     {visibleProjects.length === 0 && (
                       <div className="px-3 py-1.5 pl-[34px] text-[11px] italic text-text-muted/35">
-                        Empty
+                        {uiText("Empty")}
                       </div>
                     )}
                   </div>
@@ -666,7 +667,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
             >
               {/* Spacer matches group chevron width so labels align */}
               <span className="inline-block w-3.5 shrink-0" aria-hidden />
-              <span className="min-w-0 flex-1 truncate text-left">Other Projects</span>
+              <span className="min-w-0 flex-1 truncate text-left">{uiText("Other Projects")}</span>
               <span className="shrink-0 text-[11px] tabular-nums text-text-muted/40">
                 {ungroupedProjects.length}
               </span>
@@ -681,7 +682,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
         <NavItem
           id="project-groups"
           icon={Layers}
-          label="Groups"
+          label={uiText("Groups")}
           isActive={activeTab === "project-groups"}
           onClick={onTabClick}
         />
@@ -697,8 +698,8 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
           {dragGhost.fromGroup && (
             <div className="mt-0.5 text-[11px] text-text-muted">
               {dragGhost.adding
-                ? "Adding to group"
-                : `Hold ${ADD_MODIFIER_LABEL} to add without moving`}
+                ? uiText("Adding to group")
+                : uiText("Hold {0} to add without moving", ADD_MODIFIER_LABEL)}
             </div>
           )}
         </div>

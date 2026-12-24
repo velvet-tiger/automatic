@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, Eye, FileText, Loader2, RefreshCw } from "lucide-react";
@@ -62,7 +63,7 @@ export function SourcePreview({ contextSlug, sourceId }: { contextSlug: string; 
         className="flex items-center gap-1.5 text-[12px] text-brand hover:text-brand-hover font-medium transition-colors disabled:opacity-50"
       >
         {loading ? <Loader2 size={12} className="animate-spin" /> : <Eye size={12} />}
-        Preview what agents see
+        {uiText("Preview what agents see")}
       </button>
     );
   }
@@ -73,14 +74,14 @@ export function SourcePreview({ contextSlug, sourceId }: { contextSlug: string; 
         <span className="text-[11px] font-medium text-text-muted">
           {listing
             ? `${listing.entries.length} entr${listing.entries.length === 1 ? "y" : "ies"}${listing.truncated ? " (list truncated)" : ""}`
-            : "Preview"}
+            : uiText("Preview")}
         </span>
         <button
           onClick={load}
           disabled={loading}
           className="flex items-center gap-1 text-[11px] text-text-muted hover:text-text-base transition-colors disabled:opacity-50"
         >
-          <RefreshCw size={11} className={loading ? "animate-spin" : ""} /> Refresh
+          <RefreshCw size={11} className={loading ? "animate-spin" : ""} /> {uiText("Refresh")}
         </button>
       </div>
 
@@ -92,7 +93,7 @@ export function SourcePreview({ contextSlug, sourceId }: { contextSlug: string; 
       )}
 
       {listing && listing.entries.length === 0 && (
-        <p className="text-[11px] text-text-muted italic">No entries match this source.</p>
+        <p className="text-[11px] text-text-muted italic">{uiText("No entries match this source.")}</p>
       )}
 
       {listing && listing.entries.length > 0 && (
@@ -119,7 +120,7 @@ export function SourcePreview({ contextSlug, sourceId }: { contextSlug: string; 
             ) : content !== null ? (
               <pre className="text-[11px] text-text-base whitespace-pre-wrap break-words font-mono">{content}</pre>
             ) : (
-              <p className="text-[11px] text-text-muted italic">Select an entry to read it.</p>
+              <p className="text-[11px] text-text-muted italic">{uiText("Select an entry to read it.")}</p>
             )}
           </div>
         </div>

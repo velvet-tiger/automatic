@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useId, useRef, useState } from "react";
 import { AlertCircle, Loader2, Play, Search, Sparkles, X } from "lucide-react";
 import { providerLabel, type AgentId } from "../../../lib/agentSessions";
@@ -11,8 +12,8 @@ import {
 } from "./skills";
 
 const TABS: { scope: SkillScope; label: string }[] = [
-  { scope: "project", label: "Project Skills" },
-  { scope: "library", label: "Library Skills" },
+  { scope: "project", get label() { return uiText("Project Skills"); } },
+  { scope: "library", get label() { return uiText("Library Skills"); } },
 ];
 
 /**
@@ -129,13 +130,13 @@ export default function SkillsModal({
         <div className="flex items-center gap-2 px-5 py-3 border-b border-border-strong/40 shrink-0">
           <Sparkles size={14} className="text-text-muted" />
           <span id={titleId} className="text-[13px] font-medium text-text-base truncate">
-            Skills in {projectName}
+            {uiText("Skills in")} {projectName}
           </span>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close"
-            title="Close"
+            aria-label={uiText("Close")}
+            title={uiText("Close")}
             className="ml-auto flex items-center justify-center w-6 h-6 rounded-md text-text-muted hover:bg-surface-hover hover:text-text-base"
           >
             <X size={14} />
@@ -143,7 +144,7 @@ export default function SkillsModal({
         </div>
 
         {lists !== null && (
-          <div role="tablist" aria-label="Skill sources" className="flex gap-1 px-4 pt-3 shrink-0">
+          <div role="tablist" aria-label={uiText("Skill sources")} className="flex gap-1 px-4 pt-3 shrink-0">
             {TABS.map(({ scope, label }) => {
               const selected = scope === tab;
               return (
@@ -179,8 +180,8 @@ export default function SkillsModal({
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search skills"
-              aria-label="Search skills"
+              placeholder={uiText("Search skills")}
+              aria-label={uiText("Search skills")}
               spellCheck={false}
               className="flex-1 min-w-0 bg-transparent text-text-base outline-none placeholder:text-text-muted/70"
             />
@@ -196,29 +197,29 @@ export default function SkillsModal({
           {runError !== null && (
             <div className="flex items-start gap-2 mb-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
               <AlertCircle size={14} className="mt-0.5 shrink-0" />
-              <span className="break-words whitespace-pre-wrap">Could not run the skill: {runError}</span>
+              <span className="break-words whitespace-pre-wrap">{uiText("Could not run the skill:")} {runError}</span>
             </div>
           )}
           {error !== null ? (
             <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
               <AlertCircle size={14} className="mt-0.5 shrink-0" />
-              <span className="break-words">Could not load the project's skills: {error}</span>
+              <span className="break-words">{uiText("Could not load the project's skills:")} {error}</span>
             </div>
           ) : skills === null ? (
             <p className="flex items-center gap-2 text-[12px] text-text-muted">
               <Loader2 size={12} className="animate-spin" />
-              Loading skills
+              {uiText("Loading skills")}
             </p>
           ) : skills.length === 0 ? (
             <p className="text-[12px] text-text-muted">
               {tab === "project"
-                ? "This project has no skills. Add skills to it in the project's Settings, or run one from Library Skills."
-                : "The project already has every skill in the library."}
+                ? uiText("This project has no skills. Add skills to it in the project's Settings, or run one from Library Skills.")
+                : uiText("The project already has every skill in the library.")}
             </p>
           ) : shown.length === 0 ? (
-            <p className="text-[12px] text-text-muted">No skills match your search.</p>
+            <p className="text-[12px] text-text-muted">{uiText("No skills match your search.")}</p>
           ) : (
-            <ul aria-label="Skills" className="space-y-1.5">
+            <ul aria-label={uiText("Skills")} className="space-y-1.5">
               {shown.map((skill) => (
                 <li
                   key={skill.name}
@@ -242,14 +243,14 @@ export default function SkillsModal({
                       !canRun
                         ? blockedReason
                         : tab === "project"
-                          ? `Send ${skillInvocation(agent, skill.name, args)}`
-                          : `Send the text of ${skill.name}`
+                          ? uiText("Send {0}", skillInvocation(agent, skill.name, args))
+                          : uiText("Send the text of {0}", skill.name)
                     }
-                    aria-label={`Run ${skill.name}`}
+                    aria-label={uiText("Run {0}", skill.name)}
                     className="flex items-center gap-1.5 shrink-0 px-2.5 py-1 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {preparing === skill.name ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />}
-                    Run
+                    {uiText("Run")}
                   </button>
                 </li>
               ))}

@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal, Check, AlertTriangle, RefreshCw } from "lucide-react";
@@ -51,7 +52,7 @@ export default function CommandLineSettings() {
     setLastMessage(null);
     try {
       const path = await invoke<string>("cli_install_install");
-      setLastMessage(`Installed at ${path}`);
+      setLastMessage(uiText("Installed at {0}", path));
       await refresh();
     } catch (e) {
       setError(String(e));
@@ -75,9 +76,9 @@ export default function CommandLineSettings() {
 
   return (
     <div>
-      <h2 className="text-lg font-medium mb-1 text-text-base">Command Line</h2>
+      <h2 className="text-lg font-medium mb-1 text-text-base">{uiText("Command Line")}</h2>
       <p className="text-[13px] text-text-muted mb-6">
-        Install the <code className="px-1 py-0.5 rounded bg-bg-input text-[12px]">automatic</code> command so you can manage projects, skills, and memory from any terminal. The same binary powers the desktop app and the MCP server.
+        {uiText("Install the")} <code className="px-1 py-0.5 rounded bg-bg-input text-[12px]">automatic</code> {uiText("command so you can manage projects, skills, and memory from any terminal. The same binary powers the desktop app and the MCP server.")}
       </p>
 
       {error && (
@@ -93,11 +94,11 @@ export default function CommandLineSettings() {
             <StatusLine status={status} busy={busy} />
             {status && (
               <div className="mt-3 space-y-1.5 text-[12px] text-text-muted">
-                <DetailRow label="Binary" value={status.binary_path} />
+                <DetailRow label={uiText("Binary")} value={status.binary_path} />
                 {status.install_path && (
-                  <DetailRow label="Install path" value={status.install_path} />
+                  <DetailRow label={uiText("Install path")} value={status.install_path} />
                 )}
-                <DetailRow label="Platform" value={status.platform} />
+                <DetailRow label={uiText("Platform")} value={status.platform} />
               </div>
             )}
             {status?.path_hint && status.status !== "unsupported" && (
@@ -126,9 +127,9 @@ export default function CommandLineSettings() {
         </div>
       </div>
 
-      <h3 className="text-sm font-medium mt-8 mb-2 text-text-base">Usage</h3>
+      <h3 className="text-sm font-medium mt-8 mb-2 text-text-base">{uiText("Usage")}</h3>
       <p className="text-[13px] text-text-muted mb-3">
-        Once installed, run <code className="px-1 py-0.5 rounded bg-bg-input text-[12px]">automatic --help</code> to see every available command. A few examples:
+        {uiText("Once installed, run")} <code className="px-1 py-0.5 rounded bg-bg-input text-[12px]">automatic --help</code> {uiText("to see every available command. A few examples:")}
       </p>
       <pre className="bg-bg-input border border-border-strong/40 rounded-lg p-4 text-[12px] text-text-base overflow-x-auto">
 {`automatic projects list
@@ -142,7 +143,7 @@ automatic projects sync my-project --json`}
 
 function StatusLine({ status, busy }: { status: CliInstallStatus | null; busy: Busy }) {
   if (busy === "loading" || !status) {
-    return <div className="text-[13px] text-text-muted">Checking install status…</div>;
+    return <div className="text-[13px] text-text-muted">{uiText("Checking install status…")}</div>;
   }
   const label =
     status.status === "installed"
@@ -188,7 +189,7 @@ function ActionButtons({
   if (!status || status.status === "unsupported") {
     return (
       <span className="text-[12px] text-text-muted">
-        Automatic install is not yet available on this platform.
+        {uiText("Automatic install is not yet available on this platform.")}
       </span>
     );
   }
@@ -207,7 +208,7 @@ function ActionButtons({
         disabled={busy !== "idle"}
         className="h-7 px-3 text-[12px] rounded-md bg-brand text-white hover:bg-brand/90 disabled:opacity-50 disabled:cursor-not-allowed"
       >
-        {busy === "installing" ? "Installing…" : installLabel}
+        {busy === "installing" ? uiText("Installing…") : installLabel}
       </button>
       {(status.status === "installed" || status.status === "stale") && (
         <button
@@ -215,15 +216,15 @@ function ActionButtons({
           disabled={busy !== "idle"}
           className="h-7 px-3 text-[12px] rounded-md bg-bg-input border border-border-strong/50 text-text-base hover:border-border-strong disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          {busy === "uninstalling" ? "Removing…" : "Uninstall"}
+          {busy === "uninstalling" ? uiText("Removing…") : uiText("Uninstall")}
         </button>
       )}
       <button
         onClick={onRefresh}
         disabled={busy !== "idle"}
         className="h-7 px-2.5 text-[12px] rounded-md text-text-muted hover:text-text-base hover:bg-surface-hover disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
-        aria-label="Re-check install status"
-        title="Re-check install status"
+        aria-label={uiText("Re-check install status")}
+        title={uiText("Re-check install status")}
       >
         <RefreshCw size={12} />
       </button>

@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -106,14 +107,14 @@ function DetectionBadge({ detected }: { detected: boolean | null }) {
     return (
       <span className="flex items-center gap-1 text-[11px] text-green-400">
         <CheckCircle2 size={11} />
-        Installed
+        {uiText("Installed")}
       </span>
     );
   }
   return (
     <span className="flex items-center gap-1 text-[11px] text-text-muted">
       <MinusCircle size={11} />
-      Not installed
+      {uiText("Not installed")}
     </span>
   );
 }
@@ -189,14 +190,14 @@ export default function Tools() {
       <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
         <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-            Tools
+            {uiText("Tools")}
           </span>
 
           <div className="relative shrink-0">
             <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
             <input
               type="text"
-              placeholder="Search tools…"
+              placeholder={uiText("Search tools…")}
               value={query}
               onChange={e => setQuery(e.target.value)}
               className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
@@ -215,7 +216,7 @@ export default function Tools() {
 
       {/* ── Table ────────────────────────────────────────────────────────── */}
       {loading ? (
-        <div className="flex-1 flex items-center justify-center text-[13px] text-text-muted">Loading…</div>
+        <div className="flex-1 flex items-center justify-center text-[13px] text-text-muted">{uiText("Loading…")}</div>
       ) : (
         <AssetTable
           items={filtered}
@@ -226,18 +227,18 @@ export default function Tools() {
               <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-skill/12 border border-icon-skill/20 flex items-center justify-center">
                 <Wrench size={22} className="text-icon-skill" strokeWidth={1.5} />
               </div>
-              <h2 className="text-[15px] font-medium text-text-base mb-2">No tools installed</h2>
+              <h2 className="text-[15px] font-medium text-text-base mb-2">{uiText("No tools installed")}</h2>
               <p className="text-[13px] text-text-muted leading-relaxed max-w-xs">
-                Tools are installed by plugins. Install a plugin that declares a tool type and it will appear here.
+                {uiText("Tools are installed by plugins. Install a plugin that declares a tool type and it will appear here.")}
               </p>
             </>
           }
           noMatchState={
-            <p className="text-[13px] text-text-muted">No tools match "{query}".</p>
+            <p className="text-[13px] text-text-muted">{uiText("No tools match \"")}{query}".</p>
           }
           columns={[
             { key: "icon", header: "", className: "w-11" },
-            { key: "name", header: "Name" },
+            { key: "name", header: uiText("Name") },
             { key: "detection", header: "", className: "w-32" },
           ]}
           renderRow={renderTableRow}
@@ -367,7 +368,7 @@ function ToolDetail({ entry, onReload }: { entry: ToolEntry; onReload: () => Pro
 
         {entry.detect_binary && (
           <MetaRow
-            label="Detection"
+            label={uiText("Detection")}
             icon={<Terminal size={13} className="text-text-muted flex-shrink-0" />}
           >
             <div className="flex items-center gap-2">
@@ -381,17 +382,17 @@ function ToolDetail({ entry, onReload }: { entry: ToolEntry; onReload: () => Pro
 
         {entry.detect_binary && (
           <MetaRow
-            label="Binary Path"
+            label={uiText("Binary Path")}
             icon={<Terminal size={13} className="text-text-muted flex-shrink-0" />}
           >
             <div className="space-y-2">
               <p className="text-[12px] text-text-muted leading-relaxed">
-                Override the executable used for this tool. Useful for release builds that cannot see your shell PATH.
+                {uiText("Override the executable used for this tool. Useful for release builds that cannot see your shell PATH.")}
               </p>
               <input
                 value={binaryPath}
                 onChange={(e) => setBinaryPath(e.target.value)}
-                placeholder="Use detected PATH by default"
+                placeholder={uiText("Use detected PATH by default")}
                 className="w-full px-3 py-2 rounded-md bg-bg-sidebar border border-border-strong/40 text-[12px] text-text-base placeholder-text-muted focus:outline-none focus:ring-1 focus:ring-brand/60"
               />
               <div className="flex items-center gap-2 flex-wrap">
@@ -399,21 +400,21 @@ function ToolDetail({ entry, onReload }: { entry: ToolEntry; onReload: () => Pro
                   onClick={handleBrowseBinaryPath}
                   className="flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-md border border-border-strong/40 text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors"
                 >
-                  <FolderOpen size={12} /> Browse
+                  <FolderOpen size={12} /> {uiText("Browse")}
                 </button>
                 <button
                   onClick={() => persistBinaryPath(binaryPath.trim() || null)}
                   disabled={saving || !hasBinaryOverrideChanges}
                   className="flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-md border border-brand/40 text-brand hover:bg-brand/10 transition-colors disabled:opacity-40"
                 >
-                  <Save size={12} /> {saving ? "Saving…" : "Save"}
+                  <Save size={12} /> {saving ? uiText("Saving…") : uiText("Save")}
                 </button>
                 <button
                   onClick={() => persistBinaryPath(null)}
                   disabled={saving || !entry.binary_path}
                   className="flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-md border border-border-strong/40 text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors disabled:opacity-40"
                 >
-                  <X size={12} /> Clear
+                  <X size={12} /> {uiText("Clear")}
                 </button>
               </div>
               {entry.binary_path && (
@@ -430,7 +431,7 @@ function ToolDetail({ entry, onReload }: { entry: ToolEntry; onReload: () => Pro
 
         {entry.plugin_id && (
           <MetaRow
-            label="Plugin"
+            label={uiText("Plugin")}
             icon={<Puzzle size={13} className="text-text-muted flex-shrink-0" />}
           >
             <span className="text-[12px] text-text-muted font-mono">{entry.plugin_id}</span>

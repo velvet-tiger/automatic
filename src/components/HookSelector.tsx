@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 // Extracted from Templates.tsx so the Templates and Profiles pages share one picker.
 
 import { useState } from "react";
@@ -54,19 +55,19 @@ export function HookSelector({
         <div className="flex items-center gap-2">
           <Webhook size={13} className="text-icon-skill" />
           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-            Hooks
+            {uiText("Hooks")}
           </span>
         </div>
         <button
           onClick={(e) => { e.stopPropagation(); setAdding(true); }}
           className="text-[11px] text-brand hover:text-text-base flex items-center gap-1 px-2 py-1 rounded border border-brand/50 hover:border-brand hover:bg-brand/15 transition-all"
         >
-          <Plus size={11} /> Add
+          <Plus size={11} /> {uiText("Add")}
         </button>
       </div>
 
       {hookIds.length === 0 && !adding && (
-        <p className="text-[12px] text-text-muted italic pl-1">No hooks configured.</p>
+        <p className="text-[12px] text-text-muted italic pl-1">{uiText("No hooks configured.")}</p>
       )}
 
       <div className="space-y-2">
@@ -83,7 +84,7 @@ export function HookSelector({
                     {hook?.name ?? id}
                   </div>
                   <div className="text-[11px] text-text-muted truncate">
-                    {hook ? `${hook.agent} · ${hook.event}` : "Hook missing from library"}
+                    {hook ? `${hook.agent} · ${hook.event}` : uiText("Hook missing from library")}
                   </div>
                 </div>
                 {inheritedFrom && <InheritedBadge profile={inheritedFrom} />}
@@ -114,7 +115,7 @@ export function HookSelector({
                 if (e.key === "Escape") handleCancel();
                 if (e.key === "Enter" && filtered.length === 1) handleAdd(filtered[0]!.id);
               }}
-              placeholder="Search hooks..."
+              placeholder={uiText("Search hooks...")}
               autoFocus
               className="flex-1 bg-transparent outline-none text-[13px] text-text-base placeholder-text-muted/50"
             />
@@ -143,16 +144,16 @@ export function HookSelector({
               ))
             ) : (
               <p className="text-[12px] text-text-muted italic px-3 py-3">
-                {unadded.length === 0 ? "All hooks already added." : "No hooks match."}
+                {unadded.length === 0 ? uiText("All hooks already added.") : uiText("No hooks match.")}
               </p>
             )}
           </div>
           <div className="border-t border-border-strong/40 px-3 py-2 flex items-center justify-between">
             <span className="text-[11px] text-text-muted">
-              {filtered.length} of {unadded.length} hook{unadded.length !== 1 ? "s" : ""}
+              {filtered.length} {uiText("of")} {unadded.length} {uiText("hook")}{unadded.length !== 1 ? uiText("s") : ""}
             </span>
             <button onClick={handleCancel} className="text-[11px] text-text-muted hover:text-text-base transition-colors">
-              Cancel
+              {uiText("Cancel")}
             </button>
           </div>
         </div>

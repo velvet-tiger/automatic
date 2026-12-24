@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import type { ComponentType } from "react";
 import { attachedContexts, type ProjectEditorTab, type RailChipId } from "../../../../lib/contextRail";
 import type { RailValue } from "./RailContext";
@@ -30,42 +31,42 @@ function count(n: number, one: string, many: string): string {
 
 export const PANELS: Record<RailChipId, PanelSpec> = {
   sync: {
-    title: "Sync health",
+    get title() { return uiText("Sync health"); },
     Body: SyncPanel,
     footer: (rail) =>
       rail.project.checkedAt ? `Checked at ${rail.project.checkedAt.toLocaleTimeString()}` : "Not checked yet",
     tab: "summary",
   },
   usage: {
-    title: "Usage",
+    get title() { return uiText("Usage"); },
     Body: UsagePanel,
     footer: (rail) => (rail.running ? "This session" : "The session has ended"),
   },
   feature: {
-    title: "Feature",
+    get title() { return uiText("Feature"); },
     Body: FeaturePanel,
     footer: () => "Build plugin",
   },
   contexts: {
-    title: "Contexts",
+    get title() { return uiText("Contexts"); },
     Body: ContextsPanel,
     footer: (rail) => `${rail.project.project ? attachedContexts(rail.project.project).length : 0} attached`,
     tab: "contexts",
   },
   notes: {
-    title: "Notes, links and files",
+    get title() { return uiText("Notes, links and files"); },
     Body: NotesPanel,
     footer: () => "Edit notes in the project",
   },
   memory: {
-    title: "Memory",
+    get title() { return uiText("Memory"); },
     Body: MemoryPanel,
     footer: (rail) =>
       rail.memories.status === "loaded" ? count(Object.keys(rail.memories.value).length, "memory", "memories") : "Memories",
     tab: "memory",
   },
   servers: {
-    title: "Dev servers",
+    get title() { return uiText("Dev servers"); },
     Body: ServersPanel,
     footer: (rail) => (rail.servers.status === "loaded" ? `${rail.servers.value.length} configured` : "Dev servers"),
   },
@@ -76,7 +77,7 @@ export const PANELS: Record<RailChipId, PanelSpec> = {
     tab: "activity",
   },
   pulls: {
-    title: "Pull request",
+    get title() { return uiText("Pull request"); },
     Body: PullPanel,
     footer: (rail) =>
       rail.pulls.refreshedAt === null
@@ -84,12 +85,12 @@ export const PANELS: Record<RailChipId, PanelSpec> = {
         : `Checked at ${new Date(rail.pulls.refreshedAt).toLocaleTimeString()}`,
   },
   changes: {
-    title: "Changes",
+    get title() { return uiText("Changes"); },
     Body: ChangesPanel,
     footer: () => "Files this session changed",
   },
   loadout: {
-    title: "Agent loadout",
+    get title() { return uiText("Agent loadout"); },
     Body: LoadoutPanel,
     footer: (rail) => {
       const profiles = rail.project.project?.profiles ?? [];

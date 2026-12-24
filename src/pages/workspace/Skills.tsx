@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import React, { useState, useEffect, useRef } from "react";
 import { validateLibraryName } from "../../lib/libraryNames";
 import { useRecentlyAdded } from "../../lib/useRecentlyAdded";
@@ -154,9 +155,9 @@ function SkillUpdateBadge({ status }: { status: SkillUpdateStatus }) {
     return (
       <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-muted">
         <Check size={11} className="text-emerald-500" />
-        <span>Up to date with source</span>
+        <span>{uiText("Up to date with source")}</span>
         {installedAt && (
-          <span className="text-text-muted/70">· installed {installedAt}</span>
+          <span className="text-text-muted/70">{uiText("· installed")} {installedAt}</span>
         )}
       </div>
     );
@@ -166,7 +167,7 @@ function SkillUpdateBadge({ status }: { status: SkillUpdateStatus }) {
     return (
       <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-warning/10 border border-warning/30 text-warning">
         <Download size={11} />
-        <span>Update available{versionPair ? ` (${versionPair})` : ""}</span>
+        <span>{uiText("Update available")}{versionPair ? ` (${versionPair})` : ""}</span>
       </div>
     );
   }
@@ -175,7 +176,7 @@ function SkillUpdateBadge({ status }: { status: SkillUpdateStatus }) {
     return (
       <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-muted">
         <Edit2 size={11} />
-        <span>Locally modified — diverged from source</span>
+        <span>{uiText("Locally modified — diverged from source")}</span>
       </div>
     );
   }
@@ -333,7 +334,7 @@ function SkillPreview({ content, source, sources, resources, license, onUpdated 
           {source && (
             <div className="mt-2 flex flex-wrap items-center gap-2">
               {canCheckUpdate && updateStatus === "loading" && (
-                <span className="text-[11px] text-text-muted/70">Checking for updates…</span>
+                <span className="text-[11px] text-text-muted/70">{uiText("Checking for updates…")}</span>
               )}
               {canCheckUpdate && updateStatus && updateStatus !== "loading" && (
                 <SkillUpdateBadge status={updateStatus} />
@@ -345,20 +346,20 @@ function SkillPreview({ content, source, sources, resources, license, onUpdated 
                 disabled={!canUpdate || updating}
                 title={
                   !canUpdate
-                    ? "This skill has no remote source to update from."
-                    : "Re-fetch this skill from its source. Safe to run even when up to date."
+                    ? uiText("This skill has no remote source to update from.")
+                    : uiText("Re-fetch this skill from its source. Safe to run even when up to date.")
                 }
                 className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-bg-sidebar border border-border-strong/40 text-text-base hover:bg-bg-input/60 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 <Download size={11} className={updating ? "animate-pulse" : ""} />
-                {updating ? "Updating…" : "Update now"}
+                {updating ? uiText("Updating…") : uiText("Update now")}
               </button>
             </div>
           )}
 
           {updateError && (
             <p className="mt-1.5 text-[11px] text-red-400 whitespace-pre-wrap">
-              Update failed: {updateError}
+              {uiText("Update failed:")} {updateError}
             </p>
           )}
 
@@ -388,7 +389,7 @@ function SkillPreview({ content, source, sources, resources, license, onUpdated 
           <div className="mb-5 rounded-lg border border-border-strong/40 overflow-hidden">
             <div className="px-3 py-2 bg-bg-sidebar/40 border-b border-border-strong/40">
               <p className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                Additional Resources
+                {uiText("Additional Resources")}
               </p>
             </div>
 
@@ -414,7 +415,7 @@ function SkillPreview({ content, source, sources, resources, license, onUpdated 
                         <path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v10.5C0 14.216.784 15 1.75 15h12.5A1.75 1.75 0 0 0 16 13.25v-8.5A1.75 1.75 0 0 0 14.25 3H7.5a.25.25 0 0 1-.2-.1l-.9-1.2C6.07 1.26 5.55 1 5 1H1.75z"/>
                       </svg>
                       <span className="text-[12px] font-mono text-text-muted">{dir.name}/</span>
-                      <span className="text-[11px] text-text-muted ml-auto">{dir.files.length} {dir.files.length === 1 ? "file" : "files"}</span>
+                      <span className="text-[11px] text-text-muted ml-auto">{dir.files.length} {dir.files.length === 1 ? uiText("file") : uiText("files")}</span>
                     </button>
 
                     {isOpen && (
@@ -541,7 +542,7 @@ function CollectionTagBar({ skill, collection, collections, onChanged }: Collect
     <div className="h-9 px-5 border-b border-border-strong/40 flex items-center gap-2 shrink-0 bg-bg-input/30">
       <Tag size={11} className="text-text-muted shrink-0" />
       <span className="text-[10px] font-semibold text-text-muted tracking-wider uppercase shrink-0">
-        Collection
+        {uiText("Collection")}
       </span>
 
       {collection ? (
@@ -550,7 +551,7 @@ function CollectionTagBar({ skill, collection, collections, onChanged }: Collect
           <button
             onClick={handleRemove}
             className="ml-0.5 hover:text-danger transition-colors"
-            title="Remove from collection"
+            title={uiText("Remove from collection")}
           >
             <X size={10} />
           </button>
@@ -571,7 +572,7 @@ function CollectionTagBar({ skill, collection, collections, onChanged }: Collect
               if (inputValue.trim()) handleAssign(inputValue);
               else { setIsAdding(false); setInputValue(""); }
             }}
-            placeholder="Collection name…"
+            placeholder={uiText("Collection name…")}
             className="w-40 px-2 py-0.5 rounded bg-bg-sidebar border border-border-strong/40 focus:border-brand outline-none text-[11px] text-text-base placeholder-text-muted/60"
           />
           <datalist id="collection-suggestions">
@@ -586,7 +587,7 @@ function CollectionTagBar({ skill, collection, collections, onChanged }: Collect
           className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] text-text-muted hover:text-text-base hover:bg-bg-sidebar border border-dashed border-border-strong/40 transition-colors"
         >
           <Plus size={10} />
-          Add to collection
+          {uiText("Add to collection")}
         </button>
       )}
     </div>
@@ -670,7 +671,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
       setCollections(cols);
       setError(null);
     } catch (err: any) {
-      setError(`Failed to load skills: ${err}`);
+      setError(uiText("Failed to load skills: {0}", err));
     }
   };
 
@@ -728,7 +729,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
           : null,
       );
     } catch (err: any) {
-      setError(`Failed to read skill ${name}: ${err}`);
+      setError(uiText("Failed to read skill {0}: {1}", name, err));
     }
   };
 
@@ -760,7 +761,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
         setSecurityNotice(warnings.length > 0 ? formatAssetScanResult(scan, "skill") : null);
         setRecentRefresh(prev => prev + 1);
       } catch (err: any) {
-        setError(`Failed to save skill: ${err}`);
+        setError(uiText("Failed to save skill: {0}", err));
       }
     } else {
       // Validate edit form fields
@@ -786,7 +787,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
         setError(null);
         setSecurityNotice(warnings.length > 0 ? formatAssetScanResult(scan, "skill") : null);
       } catch (err: any) {
-        setError(`Failed to save skill: ${err}`);
+        setError(uiText("Failed to save skill: {0}", err));
       }
     }
   };
@@ -815,7 +816,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
     const preview = targets.slice(0, 10).map(t => `• ${t.name}`).join("\n");
     const overflow = targets.length > 10 ? `\n…and ${targets.length - 10} more.` : "";
     const message = `Delete ${targets.length} skill${targets.length === 1 ? "" : "s"}?\n\n${preview}${overflow}\n\nSkill directories will be removed from disk. This cannot be undone.`;
-    const confirmed = await ask(message, { title: "Delete Skills", kind: "warning" });
+    const confirmed = await ask(message, { title: uiText("Delete Skills"), kind: "warning" });
     if (!confirmed) return;
 
     setBulkDeleting(true);
@@ -848,7 +849,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
     if (failed.length > 0) {
       const detail = failed.slice(0, 5).map(f => `${f.name}: ${f.error}`).join("\n");
       const more = failed.length > 5 ? `\n…and ${failed.length - 5} more.` : "";
-      setError(`Failed to delete ${failed.length} skill${failed.length === 1 ? "" : "s"}:\n${detail}${more}`);
+      setError(uiText("Failed to delete {0} skill{1}:\n{2}{3}", failed.length, failed.length === 1 ? "" : uiText("s"), detail, more));
     } else {
       setError(null);
     }
@@ -874,7 +875,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
         // fall back to the simple confirmation
       }
     }
-    const confirmed = await ask(message, { title: "Delete Skill", kind: "warning" });
+    const confirmed = await ask(message, { title: uiText("Delete Skill"), kind: "warning" });
     if (!confirmed) return;
     try {
       await invoke("delete_skill", { name });
@@ -885,7 +886,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
       setError(null);
       setSecurityNotice(null);
     } catch (err: any) {
-      setError(`Failed to delete skill: ${err}`);
+      setError(uiText("Failed to delete skill: {0}", err));
     }
   };
 
@@ -899,7 +900,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
       setError(null);
       setSecurityNotice(null);
     } catch (err: any) {
-      setError(`Failed to import skill to library: ${err}`);
+      setError(uiText("Failed to import skill to library: {0}", err));
     }
   };
 
@@ -926,7 +927,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
       setError(null);
       setSecurityNotice(null);
     } catch (err: any) {
-      setError(`Failed to duplicate skill: ${err}`);
+      setError(uiText("Failed to duplicate skill: {0}", err));
     }
   };
 
@@ -985,14 +986,14 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
   const originLabel = (skill: SkillEntry): { label: string; className: string; title?: string } => {
     if (skill.source) {
       if (skill.source.kind === "bundled") {
-        return { label: "Bundled", className: "text-text-muted", title: "Shipped with Automatic" };
+        return { label: uiText("Bundled"), className: "text-text-muted", title: uiText("Shipped with Automatic") };
       }
-      return { label: skill.source.source, className: "text-success", title: `Installed from ${skill.source.source}` };
+      return { label: skill.source.source, className: "text-success", title: uiText("Installed from {0}", skill.source.source) };
     }
     if (skill.plugin_id) {
-      return { label: skill.plugin_id, className: "text-text-muted", title: `Provided by plugin ${skill.plugin_id}` };
+      return { label: skill.plugin_id, className: "text-text-muted", title: uiText("Provided by plugin {0}", skill.plugin_id) };
     }
-    return { label: "Local", className: "text-text-muted", title: "Created locally" };
+    return { label: uiText("Local"), className: "text-text-muted", title: uiText("Created locally") };
   };
 
   const renderTableRow = (skill: SkillEntry) => {
@@ -1016,17 +1017,17 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
               type="checkbox"
               checked={isRowSelected}
               onChange={() => selection.toggleSelected(skill.name)}
-              aria-label={`Select ${skill.name}`}
+              aria-label={uiText("Select {0}", skill.name)}
               className="cursor-pointer accent-brand"
             />
           ) : (
             <LockCell
               tooltip={
                 skill.name === "automatic"
-                  ? "Built-in skill — cannot be deleted"
+                  ? uiText("Built-in skill — cannot be deleted")
                   : skill.source?.kind === "bundled"
-                    ? "Bundled with Automatic — cannot be deleted"
-                    : `Plugin-provided (${skill.plugin_id}) — cannot be deleted`
+                    ? uiText("Bundled with Automatic — cannot be deleted")
+                    : uiText("Plugin-provided ({0}) — cannot be deleted", skill.plugin_id)
               }
             />
           )}
@@ -1038,18 +1039,18 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[13px] font-medium text-text-base truncate">{skill.name}</span>
             {recentIds.has(skill.name) && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">New</span>
+              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">{uiText("New")}</span>
             )}
             {isExternalOnly && (
               <span
                 className="shrink-0 px-1.5 py-0.5 rounded bg-warning/10 text-[9px] text-warning"
-                title="Skill lives outside Automatic's managed library. Import to sync it into projects."
+                title={uiText("Skill lives outside Automatic's managed library. Import to sync it into projects.")}
               >
-                External
+                {uiText("External")}
               </span>
             )}
             {skill.has_resources && (
-              <span title="Has additional resources" className="shrink-0 text-text-muted">
+              <span title={uiText("Has additional resources")} className="shrink-0 text-text-muted">
                 <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor">
                   <path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v10.5C0 14.216.784 15 1.75 15h12.5A1.75 1.75 0 0 0 16 13.25v-8.5A1.75 1.75 0 0 0 14.25 3H7.5a.25.25 0 0 1-.2-.1l-.9-1.2C6.07 1.26 5.55 1 5 1H1.75z"/>
                 </svg>
@@ -1086,11 +1087,11 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                       try {
                         await invoke("open_skill_source_dir", { source: src, name: skill.name });
                       } catch (err: unknown) {
-                        setError(`Could not open the ${label} folder for '${skill.name}': ${String(err)}`);
+                        setError(uiText("Could not open the {0} folder for '{1}': {2}", label, skill.name, String(err)));
                       }
                     }}
                     className="px-1.5 py-0.5 rounded bg-bg-base/50 text-[10px] text-text-muted hover:bg-brand/20 hover:text-brand transition-colors"
-                    title={`Open ${label} skill folder`}
+                    title={uiText("Open {0} skill folder", label)}
                   >
                     {label}
                   </button>
@@ -1107,7 +1108,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 setCollectionFilter(collectionFilter === skill.collection ? null : skill.collection!);
               }}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-icon-file-template/10 text-[10px] text-icon-file-template hover:bg-icon-file-template/20 transition-colors"
-              title={`Filter by collection: ${skill.collection}`}
+              title={uiText("Filter by collection: {0}", skill.collection)}
             >
               <Tag size={9} />
               <span className="truncate max-w-[120px]">{skill.collection}</span>
@@ -1121,7 +1122,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
             <button
               onClick={(e) => handleDelete(skill.name, e)}
               className="opacity-0 group-hover:opacity-100 p-1 text-text-muted hover:text-danger rounded transition-all"
-              title="Delete skill"
+              title={uiText("Delete skill")}
             >
               <X size={13} />
             </button>
@@ -1139,7 +1140,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
         <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-              Skills
+              {uiText("Skills")}
             </span>
             <div className="flex items-center gap-1 bg-bg-base rounded-md border border-border-strong/40 p-0.5">
               {(["all", "remote", "local"] as const).map(f => (
@@ -1152,7 +1153,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                       : "text-text-muted hover:text-text-base"
                   }`}
                 >
-                  {f === "all" ? `All ${skills.length}` : f === "remote" ? `Remote ${remoteCount}` : `Local ${localCount}`}
+                  {f === "all" ? uiText("All {0}", skills.length) : f === "remote" ? uiText("Remote {0}", remoteCount) : uiText("Local {0}", localCount)}
                 </button>
               ))}
             </div>
@@ -1163,7 +1164,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
               <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
               <input
                 type="text"
-                placeholder="Search skills…"
+                placeholder={uiText("Search skills…")}
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
@@ -1184,10 +1185,10 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 <select
                   value={collectionFilter ?? ""}
                   onChange={e => setCollectionFilter(e.target.value || null)}
-                  aria-label="Filter by collection"
+                  aria-label={uiText("Filter by collection")}
                   className="h-7 min-w-[170px] appearance-none rounded-md border border-border-strong/50 bg-bg-input pl-7 pr-7 text-[12px] text-text-base focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors"
                 >
-                  <option value="">All collections</option>
+                  <option value="">{uiText("All collections")}</option>
                   {collections.map(c => (
                     <option key={c.name} value={c.name}>
                       {c.name} ({c.skills.length})
@@ -1201,17 +1202,17 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
             <button
               onClick={() => setShowImportDialog(true)}
               className="flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input hover:bg-bg-sidebar text-[12px] text-text-base transition-colors"
-              title="Import Skill"
+              title={uiText("Import Skill")}
             >
-              <Download size={12} /> Import
+              <Download size={12} /> {uiText("Import")}
             </button>
 
             <button
               onClick={startCreateNew}
               className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors"
-              title="New Skill"
+              title={uiText("New Skill")}
             >
-              <Plus size={12} /> New Skill
+              <Plus size={12} /> {uiText("New Skill")}
             </button>
           </div>
         </div>
@@ -1220,10 +1221,10 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
         {selection.totalSelected > 0 && (
           <div className="flex items-center justify-between px-4 py-2 border-t border-border-strong/30 bg-brand/5">
             <span className="text-[12px] text-text-base">
-              {selection.totalSelected} skill{selection.totalSelected === 1 ? "" : "s"} selected
+              {selection.totalSelected} {uiText("skill")}{selection.totalSelected === 1 ? "" : uiText("s")} {uiText("selected")}
               {bulkProgress && (
                 <span className="ml-2 text-text-muted">
-                  · Deleting {bulkProgress.done}/{bulkProgress.total}…
+                  {uiText("· Deleting")} {bulkProgress.done}/{bulkProgress.total}…
                 </span>
               )}
             </span>
@@ -1233,14 +1234,14 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 disabled={bulkDeleting}
                 className="h-7 px-2.5 rounded-md text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors disabled:opacity-50"
               >
-                Clear selection
+                {uiText("Clear selection")}
               </button>
               <button
                 onClick={handleBulkDelete}
                 disabled={bulkDeleting}
                 className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-danger/90 hover:bg-danger text-white text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-wait"
               >
-                <X size={12} /> Delete selected
+                <X size={12} /> {uiText("Delete selected")}
               </button>
             </div>
           </div>
@@ -1281,29 +1282,29 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
             <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-skill/12 border border-icon-skill/20 flex items-center justify-center">
               <Code size={22} className={ICONS.skill.iconColor} strokeWidth={1.5} />
             </div>
-            <h2 className="text-[15px] font-medium text-text-base mb-2">No skills yet</h2>
+            <h2 className="text-[15px] font-medium text-text-base mb-2">{uiText("No skills yet")}</h2>
             <p className="text-[13px] text-text-muted leading-relaxed max-w-xs mb-6">
-              Skills are reusable instruction sets that agents load on demand. Create your own, import one, or browse ready-made skills in Discover.
+              {uiText("Skills are reusable instruction sets that agents load on demand. Create your own, import one, or browse ready-made skills in Discover.")}
             </p>
             <div className="flex items-center gap-3">
               <button
                 onClick={startCreateNew}
                 className="flex items-center gap-2 px-4 py-2 bg-brand hover:bg-brand-hover text-white rounded-lg text-[13px] font-medium transition-colors"
               >
-                <Plus size={14} /> New Skill
+                <Plus size={14} /> {uiText("New Skill")}
               </button>
               <button
                 onClick={() => setShowImportDialog(true)}
                 className="flex items-center gap-2 px-4 py-2 bg-bg-sidebar hover:bg-surface-hover border border-border-strong text-text-base rounded-lg text-[13px] font-medium transition-colors"
               >
-                <Download size={14} /> Import
+                <Download size={14} /> {uiText("Import")}
               </button>
               {onBrowseDiscover && (
                 <button
                   onClick={onBrowseDiscover}
                   className="flex items-center gap-2 px-4 py-2 bg-bg-sidebar hover:bg-surface-hover border border-border-strong text-text-base rounded-lg text-[13px] font-medium transition-colors"
                 >
-                  <Compass size={14} /> Browse skills
+                  <Compass size={14} /> {uiText("Browse skills")}
                 </button>
               )}
             </div>
@@ -1311,15 +1312,15 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
         }
         noMatchState={
           <p className="text-[13px] text-text-muted">
-            {searchLower ? `No skills match "${search}".` : "No skills match the current filter."}
+            {searchLower ? uiText("No skills match \"{0}\".", search) : uiText("No skills match the current filter.")}
           </p>
         }
         columns={[
           { key: "avatar", header: "", className: "w-11" },
-          { key: "name", header: "Name" },
-          { key: "origin", header: "Origin" },
-          { key: "locations", header: "Locations" },
-          { key: "collection", header: "Collection" },
+          { key: "name", header: uiText("Name") },
+          { key: "origin", header: uiText("Origin") },
+          { key: "locations", header: uiText("Locations") },
+          { key: "collection", header: uiText("Collection") },
           { key: "actions", header: "", className: "w-16" },
         ]}
         renderRow={renderTableRow}
@@ -1328,7 +1329,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
           someSelected: selection.someSelected,
           disabled: selection.deletableItems.length === 0,
           onToggleAll: selection.toggleSelectAllVisible,
-          ariaLabel: "Select all visible deletable skills",
+          ariaLabel: uiText("Select all visible deletable skills"),
         }}
         recentIds={recentIds}
       />
@@ -1343,7 +1344,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
             <div className="h-11 pl-5 pr-10 border-b border-border-strong/40 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <Plus size={13} className={`${ICONS.skill.iconColor} shrink-0`} />
-                <span className="text-[14px] font-medium text-text-base">New Skill</span>
+                <span className="text-[14px] font-medium text-text-base">{uiText("New Skill")}</span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
@@ -1358,13 +1359,13 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                   }}
                   className="px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
                 >
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
                 <button
                   onClick={handleSave}
                   className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors"
                 >
-                  <Check size={12} /> Create Skill
+                  <Check size={12} /> {uiText("Create Skill")}
                 </button>
               </div>
             </div>
@@ -1376,7 +1377,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
               <div>
                 <div className="flex items-baseline justify-between mb-1.5">
                   <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                    Name <span className="text-red-400 ml-0.5">*</span>
+                    {uiText("Name")} <span className="text-red-400 ml-0.5">*</span>
                   </label>
                   <span className={`text-[11px] tabular-nums ${newSkillName.length > 58 ? (newSkillName.length > 64 ? "text-red-400" : "text-warning") : "text-text-muted"}`}>
                     {newSkillName.length}/64
@@ -1403,7 +1404,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                   <p className="mt-1.5 text-[11px] text-red-400">{fieldErrors.name}</p>
                 ) : (
                   <p className="mt-1.5 text-[11px] text-text-muted">
-                    Lowercase letters, digits, and hyphens only. Becomes the directory name in Automatic's managed library at <code className="font-mono">~/.automatic/library/skills/</code>.
+                    {uiText("Lowercase letters, digits, and hyphens only. Becomes the directory name in Automatic's managed library at")} <code className="font-mono">~/.automatic/library/skills/</code>.
                   </p>
                 )}
               </div>
@@ -1412,14 +1413,14 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
               <div>
                 <div className="flex items-baseline justify-between mb-1.5">
                   <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                    Description <span className="text-red-400 ml-0.5">*</span>
+                    {uiText("Description")} <span className="text-red-400 ml-0.5">*</span>
                   </label>
                   <span className={`text-[11px] tabular-nums ${newSkillDescription.length > 900 ? (newSkillDescription.length > 1024 ? "text-red-400" : "text-warning") : "text-text-muted"}`}>
                     {newSkillDescription.length}/1024
                   </span>
                 </div>
                 <textarea
-                  placeholder="A concise description of what this skill does and when to use it."
+                  placeholder={uiText("A concise description of what this skill does and when to use it.")}
                   value={newSkillDescription}
                   onChange={(e) => {
                     setNewSkillDescription(e.target.value);
@@ -1442,7 +1443,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
             <div className="flex-1 min-h-0 flex flex-col">
               <div className="px-6 pt-3 pb-2 shrink-0">
                 <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                  Body
+                  {uiText("Body")}
                 </label>
               </div>
               <LineNumberedTextarea
@@ -1487,22 +1488,22 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 {selectedSkill === "automatic" && <BuiltInBadge />}
                 {/* External badge — skill lives outside the managed library */}
                 {selectedEntry && selectedEntry.sources.length > 0 && !selectedEntry.sources.includes("library") && !isEditing && (
-                  <span className="flex items-center gap-1 px-2 py-1 rounded text-[11px] text-warning bg-warning/10 border border-warning/20" title="This skill lives in ~/.agents/skills or a similar external location. Import it to Automatic's library to sync it into projects.">
-                    <span>External</span>
+                  <span className="flex items-center gap-1 px-2 py-1 rounded text-[11px] text-warning bg-warning/10 border border-warning/20" title={uiText("This skill lives in ~/.agents/skills or a similar external location. Import it to Automatic's library to sync it into projects.")}>
+                    <span>{uiText("External")}</span>
                   </span>
                 )}
                 {/* Remote skills are read-only */}
                 {selectedEntry?.source && !isEditing && selectedSkill !== "automatic" && (
-                  <ReadOnlyBadge tooltip="Installed from a remote source — editing is disabled" />
+                  <ReadOnlyBadge tooltip={uiText("Installed from a remote source — editing is disabled")} />
                 )}
                 {/* Import to library — offered for external-only skills */}
                 {!isEditing && selectedEntry && selectedEntry.sources.length > 0 && !selectedEntry.sources.includes("library") && (
                   <button
                     onClick={() => handleImportToLibrary(selectedSkill!)}
                     className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors"
-                    title="Copy this skill into Automatic's managed library so it can be synced to projects"
+                    title={uiText("Copy this skill into Automatic's managed library so it can be synced to projects")}
                   >
-                    <Download size={12} /> Import to library
+                    <Download size={12} /> {uiText("Import to library")}
                   </button>
                 )}
                 {!isEditing && selectedEntry && selectedEntry.sources.length > 0 && (
@@ -1512,9 +1513,9 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                   <button
                     onClick={() => handleDuplicate(selectedSkill!)}
                     className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
-                    title="Duplicate as a local, editable copy"
+                    title={uiText("Duplicate as a local, editable copy")}
                   >
-                    <Copy size={12} /> Duplicate
+                    <Copy size={12} /> {uiText("Duplicate")}
                   </button>
                 )}
                 {!isEditing && !selectedEntry?.source && (
@@ -1522,7 +1523,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                     onClick={() => setIsEditing(true)}
                     className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
                   >
-                    <Edit2 size={12} /> Edit
+                    <Edit2 size={12} /> {uiText("Edit")}
                   </button>
                 )}
                 {isEditing && (
@@ -1531,13 +1532,13 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                       onClick={() => { setIsEditing(false); loadSkillContent(selectedSkill!); }}
                       className="px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
                     >
-                      Cancel
+                      {uiText("Cancel")}
                     </button>
                     <button
                       onClick={handleSave}
                       className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors"
                     >
-                      <Check size={12} /> Save
+                      <Check size={12} /> {uiText("Save")}
                     </button>
                   </>
                 )}
@@ -1560,7 +1561,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 assetName={selectedSkill}
                 onRescan={() => loadSkillContent(selectedSkill)}
                 scopeNote="Covers SKILL.md only. Companion files are checked when the skill is imported, and an import with blocked content is refused."
-                emptyLabel="No recorded scan yet"
+                emptyLabel={uiText("No recorded scan yet")}
                 paddingClass="px-5"
               />
             )}
@@ -1576,7 +1577,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                     <div>
                       <div className="flex items-baseline justify-between mb-1.5">
                         <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                          Name <span className="text-red-400 ml-0.5">*</span>
+                          {uiText("Name")} <span className="text-red-400 ml-0.5">*</span>
                         </label>
                         <span className={`text-[11px] tabular-nums ${editName.length > 58 ? (editName.length > 64 ? "text-red-400" : "text-warning") : "text-text-muted"}`}>
                           {editName.length}/64
@@ -1606,14 +1607,14 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                     <div>
                       <div className="flex items-baseline justify-between mb-1.5">
                         <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                          Description <span className="text-red-400 ml-0.5">*</span>
+                          {uiText("Description")} <span className="text-red-400 ml-0.5">*</span>
                         </label>
                         <span className={`text-[11px] tabular-nums ${editDescription.length > 900 ? (editDescription.length > 1024 ? "text-red-400" : "text-warning") : "text-text-muted"}`}>
                           {editDescription.length}/1024
                         </span>
                       </div>
                       <textarea
-                        placeholder="A concise description of what this skill does and when to use it."
+                        placeholder={uiText("A concise description of what this skill does and when to use it.")}
                         value={editDescription}
                         onChange={(e) => {
                           setEditDescription(e.target.value);
@@ -1636,7 +1637,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                   <div className="flex-1 min-h-0 flex flex-col">
                     <div className="px-6 pt-3 pb-2 shrink-0">
                       <label className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                        Body
+                        {uiText("Body")}
                       </label>
                     </div>
                     <LineNumberedTextarea
@@ -1653,7 +1654,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                     skillUsedBy && (skillUsedBy.projects.length > 0 || skillUsedBy.templates.length > 0) ? (
                       <div>
                         <div className="px-3 py-2.5 border-b border-border-strong/40 shrink-0">
-                          <p className="text-[10px] font-semibold text-text-muted tracking-wider uppercase">Used By</p>
+                          <p className="text-[10px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Used By")}</p>
                         </div>
 
                         <div className="py-1">
@@ -1661,14 +1662,14 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                           {skillUsedBy.projects.length > 0 && (
                             <div>
                               <p className="px-3 pt-2 pb-1 text-[10px] font-semibold text-text-muted/70 tracking-wider uppercase">
-                                Projects
+                                {uiText("Projects")}
                               </p>
                               {skillUsedBy.projects.map(({ key, label }) => (
                                 <button
                                   key={`project-${key}`}
                                   onClick={() => onNavigateToProject?.(key)}
                                   className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-bg-sidebar/60 transition-colors group"
-                                  title={`Open project: ${projectLabelText(label)}`}
+                                  title={uiText("Open project: {0}", projectLabelText(label))}
                                 >
                                   <FolderOpen size={12} className="shrink-0 text-brand" />
                                   <ProjectNameLabel
@@ -1684,14 +1685,14 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                           {skillUsedBy.templates.length > 0 && (
                             <div className={skillUsedBy.projects.length > 0 ? "mt-1" : ""}>
                               <p className="px-3 pt-2 pb-1 text-[10px] font-semibold text-text-muted/70 tracking-wider uppercase">
-                                Templates
+                                {uiText("Templates")}
                               </p>
                               {skillUsedBy.templates.map(name => (
                                 <button
                                   key={`template-${name}`}
                                   onClick={() => onNavigateToTemplate?.(name)}
                                   className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-bg-sidebar/60 transition-colors group"
-                                  title={`Open template: ${name}`}
+                                  title={uiText("Open template: {0}", name)}
                                 >
                                   <LayoutTemplate size={12} className="shrink-0 text-accent" />
                                   <span className="flex-1 text-[12px] text-text-base truncate group-hover:text-accent transition-colors">{name}</span>
@@ -1723,7 +1724,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 </DrawerSidePanes>
               ) : (
                 <div className="h-full flex items-center justify-center">
-                  <span className="text-[13px] text-text-muted italic">This skill is empty. Click Edit to add instructions.</span>
+                  <span className="text-[13px] text-text-muted italic">{uiText("This skill is empty. Click Edit to add instructions.")}</span>
                 </div>
               )}
             </div>

@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import {
   hexPoints,
   ORCH_LABEL_CHARS,
@@ -40,7 +41,7 @@ export default function OrchestratorNode({ orchestrator, at, workers, motion, se
     <g
       role="button"
       tabIndex={0}
-      aria-label={`Orchestrator ${orchestrator.name}. ${sub}${orchestrator.needsYou ? ". Needs you" : ""}${schedule}`}
+      aria-label={uiText("Orchestrator {0}. {1}{2}{3}", orchestrator.name, sub, orchestrator.needsYou ? ". Needs you" : "", schedule)}
       aria-pressed={selected}
       data-node-id={`orch:${orchestrator.id}`}
       data-state={orchestrator.state}

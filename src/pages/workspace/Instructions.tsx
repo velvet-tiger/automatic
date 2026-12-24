@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useRecentlyAdded } from "../../lib/useRecentlyAdded";
@@ -54,7 +55,7 @@ export default function Instructions() {
       setInstructions(result.sort());
       setError(null);
     } catch (err: any) {
-      setError(`Failed to load instructions: ${err}`);
+      setError(uiText("Failed to load instructions: {0}", err));
     }
   };
 
@@ -77,7 +78,7 @@ export default function Instructions() {
           : null,
       );
     } catch (err: any) {
-      setError(`Failed to read instruction ${name}: ${err}`);
+      setError(uiText("Failed to read instruction {0}: {1}", name, err));
     }
   };
 
@@ -122,7 +123,7 @@ export default function Instructions() {
       setCurrentScan(toAssetSecurityScanRecord(scan));
       setSecurityNotice(warnings.length > 0 ? formatAssetScanResult(scan, "instruction") : null);
     } catch (err: any) {
-      setError(`Failed to save instruction: ${err}`);
+      setError(uiText("Failed to save instruction: {0}", err));
     }
   };
 
@@ -139,7 +140,7 @@ export default function Instructions() {
 
   const handleDelete = async (name: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const confirmed = await ask(`Delete instruction "${name}"?`, { title: "Delete Instruction", kind: "warning" });
+    const confirmed = await ask(uiText("Delete instruction \"{0}\"?", name), { title: uiText("Delete Instruction"), kind: "warning" });
     if (!confirmed) return;
     try {
       await invoke("delete_instruction", { name });
@@ -148,7 +149,7 @@ export default function Instructions() {
       await loadInstructions();
       setError(null);
     } catch (err: any) {
-      setError(`Failed to delete instruction: ${err}`);
+      setError(uiText("Failed to delete instruction: {0}", err));
     }
   };
 
@@ -159,7 +160,7 @@ export default function Instructions() {
     const preview = targets.slice(0, 10).map(t => `• ${t}`).join("\n");
     const overflow = targets.length > 10 ? `\n…and ${targets.length - 10} more.` : "";
     const message = `Delete ${targets.length} instruction${targets.length === 1 ? "" : "s"}?\n\n${preview}${overflow}\n\nThis cannot be undone.`;
-    const confirmed = await ask(message, { title: "Delete Instructions", kind: "warning" });
+    const confirmed = await ask(message, { title: uiText("Delete Instructions"), kind: "warning" });
     if (!confirmed) return;
 
     setBulkDeleting(true);
@@ -186,7 +187,7 @@ export default function Instructions() {
     if (failed.length > 0) {
       const detail = failed.slice(0, 5).map(f => `${f.name}: ${f.error}`).join("\n");
       const more = failed.length > 5 ? `\n…and ${failed.length - 5} more.` : "";
-      setError(`Failed to delete ${failed.length} instruction${failed.length === 1 ? "" : "s"}:\n${detail}${more}`);
+      setError(uiText("Failed to delete {0} instruction{1}:\n{2}{3}", failed.length, failed.length === 1 ? "" : uiText("s"), detail, more));
     } else {
       setError(null);
     }
@@ -230,7 +231,7 @@ export default function Instructions() {
             type="checkbox"
             checked={isRowSelected}
             onChange={() => selection.toggleSelected(name)}
-            aria-label={`Select ${name}`}
+            aria-label={uiText("Select {0}", name)}
             className="cursor-pointer accent-brand"
           />
         </td>
@@ -243,7 +244,7 @@ export default function Instructions() {
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[13px] font-medium text-text-base truncate">{name}</span>
             {recentIds.has(name) && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">New</span>
+              <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">{uiText("New")}</span>
             )}
           </div>
         </td>
@@ -251,7 +252,7 @@ export default function Instructions() {
           <button
             onClick={(e) => handleDelete(name, e)}
             className="opacity-0 group-hover:opacity-100 p-1 text-text-muted hover:text-danger rounded transition-all"
-            title="Delete instruction"
+            title={uiText("Delete instruction")}
           >
             <X size={13} />
           </button>
@@ -267,7 +268,7 @@ export default function Instructions() {
       <div className="shrink-0 border-b border-border-strong/40 bg-bg-input/40">
         <div className="flex items-center justify-between px-4 pt-3 pb-2 gap-3">
           <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-            Instructions
+            {uiText("Instructions")}
           </span>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -275,7 +276,7 @@ export default function Instructions() {
               <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
               <input
                 type="text"
-                placeholder="Search instructions…"
+                placeholder={uiText("Search instructions…")}
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 className="w-56 h-7 pl-7 pr-7 rounded-md bg-bg-input border border-border-strong/50 hover:border-border-strong focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 text-[12px] text-text-base placeholder-text-muted/60 transition-colors"
@@ -293,9 +294,9 @@ export default function Instructions() {
             <button
               onClick={startCreateNew}
               className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-brand hover:bg-brand-hover text-white text-[12px] font-medium transition-colors"
-              title="New Instruction"
+              title={uiText("New Instruction")}
             >
-              <Plus size={12} /> New Instruction
+              <Plus size={12} /> {uiText("New Instruction")}
             </button>
           </div>
         </div>
@@ -304,10 +305,10 @@ export default function Instructions() {
         {selection.totalSelected > 0 && (
           <div className="flex items-center justify-between px-4 py-2 border-t border-border-strong/30 bg-brand/5">
             <span className="text-[12px] text-text-base">
-              {selection.totalSelected} instruction{selection.totalSelected === 1 ? "" : "s"} selected
+              {selection.totalSelected} {uiText("instruction")}{selection.totalSelected === 1 ? "" : uiText("s")} {uiText("selected")}
               {bulkProgress && (
                 <span className="ml-2 text-text-muted">
-                  · Deleting {bulkProgress.done}/{bulkProgress.total}…
+                  {uiText("· Deleting")} {bulkProgress.done}/{bulkProgress.total}…
                 </span>
               )}
             </span>
@@ -317,14 +318,14 @@ export default function Instructions() {
                 disabled={bulkDeleting}
                 className="h-7 px-2.5 rounded-md text-[12px] text-text-muted hover:text-text-base hover:bg-bg-sidebar transition-colors disabled:opacity-50"
               >
-                Clear selection
+                {uiText("Clear selection")}
               </button>
               <button
                 onClick={handleBulkDelete}
                 disabled={bulkDeleting}
                 className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-danger/90 hover:bg-danger text-white text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-wait"
               >
-                <X size={12} /> Delete selected
+                <X size={12} /> {uiText("Delete selected")}
               </button>
             </div>
           </div>
@@ -365,26 +366,26 @@ export default function Instructions() {
             <div className="w-14 h-14 mx-auto mb-5 rounded-2xl bg-icon-file-template/12 border border-icon-file-template/20 flex items-center justify-center">
               <ClipboardList size={22} className={ICONS.fileTemplate.iconColor} strokeWidth={1.5} />
             </div>
-            <h2 className="text-[15px] font-medium text-text-base mb-2">No instructions yet</h2>
+            <h2 className="text-[15px] font-medium text-text-base mb-2">{uiText("No instructions yet")}</h2>
             <p className="text-[13px] text-text-muted leading-relaxed max-w-xs mb-6">
-              Instructions are reusable project files, providing the base context for all actions taken in your project.
+              {uiText("Instructions are reusable project files, providing the base context for all actions taken in your project.")}
             </p>
             <button
               onClick={startCreateNew}
               className="flex items-center gap-2 px-4 py-2 bg-brand hover:bg-brand-hover text-white rounded-lg text-[13px] font-medium transition-colors"
             >
-              <Plus size={14} /> New Instruction
+              <Plus size={14} /> {uiText("New Instruction")}
             </button>
           </>
         }
         noMatchState={
           <p className="text-[13px] text-text-muted">
-            {searchLower ? `No instructions match "${search}".` : "No instructions yet."}
+            {searchLower ? uiText("No instructions match \"{0}\".", search) : uiText("No instructions yet.")}
           </p>
         }
         columns={[
           { key: "icon", header: "", className: "w-11" },
-          { key: "name", header: "Name" },
+          { key: "name", header: uiText("Name") },
           { key: "actions", header: "", className: "w-16" },
         ]}
         renderRow={renderTableRow}
@@ -393,7 +394,7 @@ export default function Instructions() {
           someSelected: selection.someSelected,
           disabled: selection.deletableItems.length === 0,
           onToggleAll: selection.toggleSelectAllVisible,
-          ariaLabel: "Select all visible instructions",
+          ariaLabel: uiText("Select all visible instructions"),
         }}
         recentIds={recentIds}
       />
@@ -408,7 +409,7 @@ export default function Instructions() {
               {isCreating ? (
                 <input
                   type="text"
-                  placeholder="instruction-name (no spaces/slashes)"
+                  placeholder={uiText("instruction-name (no spaces/slashes)")}
                   value={newInstructionName}
                   onChange={(e) => setNewInstructionName(e.target.value)}
                   autoFocus
@@ -422,7 +423,7 @@ export default function Instructions() {
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
-                  aria-label="Instruction name"
+                  aria-label={uiText("Instruction name")}
                   className="bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64"
                 />
               ) : (
@@ -437,7 +438,7 @@ export default function Instructions() {
                   onClick={() => setIsEditing(true)}
                   className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
                 >
-                  <Edit2 size={12} /> Edit
+                  <Edit2 size={12} /> {uiText("Edit")}
                 </button>
               ) : (
                 <>
@@ -449,7 +450,7 @@ export default function Instructions() {
                       }}
                       className="px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
                     >
-                      Cancel
+                      {uiText("Cancel")}
                     </button>
                   )}
                   <button
@@ -461,7 +462,7 @@ export default function Instructions() {
                     }
                     className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
                   >
-                    <Check size={12} /> Save
+                    <Check size={12} /> {uiText("Save")}
                   </button>
                 </>
               )}
@@ -484,7 +485,7 @@ export default function Instructions() {
                 value={instructionContent}
                 onChange={setInstructionContent}
                 className="flex-1"
-                placeholder="Write your instruction content here in Markdown..."
+                placeholder={uiText("Write your instruction content here in Markdown...")}
               />
             ) : (
               <>
@@ -493,7 +494,7 @@ export default function Instructions() {
                   <AuthorSection descriptor={{ type: "local" }} />
                 </div>
                 <div className="flex-1 overflow-y-auto p-6 font-mono text-[13px] whitespace-pre-wrap text-text-base leading-relaxed custom-scrollbar">
-                  {instructionContent || <span className="text-text-muted italic">This instruction is empty. Click edit to add content.</span>}
+                  {instructionContent || <span className="text-text-muted italic">{uiText("This instruction is empty. Click edit to add content.")}</span>}
                 </div>
               </>
             )}

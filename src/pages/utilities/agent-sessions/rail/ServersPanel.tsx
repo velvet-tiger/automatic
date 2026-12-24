@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openExternalUrl } from "../../../../lib/externalLinks";
@@ -25,8 +26,8 @@ export function ServersPanel({ onDone }: { onDone?: () => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  if (rail.servers.status === "loading") return <Muted>Loading the dev servers</Muted>;
-  if (rail.servers.status === "failed") return <Note tone="error">Could not read the dev servers: {rail.servers.error}</Note>;
+  if (rail.servers.status === "loading") return <Muted>{uiText("Loading the dev servers")}</Muted>;
+  if (rail.servers.status === "failed") return <Note tone="error">{uiText("Could not read the dev servers:")} {rail.servers.error}</Note>;
 
   const run = async (status: DevServerStatus, steps: ("stop" | "start")[]) => {
     setBusy(status.id);
@@ -38,7 +39,7 @@ export function ServersPanel({ onDone }: { onDone?: () => void }) {
       }
       await rail.reloadServers();
     } catch (e: unknown) {
-      setError(`Could not ${steps.length > 1 ? "restart" : steps[0]} ${serverDisplayName(status)}: ${checkErrorText(e)}`);
+      setError(uiText("Could not {0} {1}: {2}", steps.length > 1 ? "restart" : steps[0], serverDisplayName(status), checkErrorText(e)));
     } finally {
       setBusy(null);
     }
@@ -46,7 +47,7 @@ export function ServersPanel({ onDone }: { onDone?: () => void }) {
 
   return (
     <>
-      <List label="Dev servers">
+      <List label={uiText("Dev servers")}>
         {rail.servers.value.map((status) => {
           const failed = serverFailed(status);
           const url = status.urls?.[0] ?? (status.port ? `http://localhost:${status.port}` : null);
@@ -56,15 +57,15 @@ export function ServersPanel({ onDone }: { onDone?: () => void }) {
               <ul>
                 <Item title={<span className="flex items-center gap-2"><Dot tone={failed ? "bad" : status.running ? "good" : "idle"} />{name}</span>} detail={serverDetail(status, url)}>
                   {status.running && url && (
-                    <Act aria-label={`Open ${name}`} onClick={() => void openExternalUrl(url)}>Open</Act>
+                    <Act aria-label={uiText("Open {0}", name)} onClick={() => void openExternalUrl(url)}>{uiText("Open")}</Act>
                   )}
                   {status.running ? (
                     <>
-                      <Act aria-label={`Restart ${name}`} disabled={busy !== null} onClick={() => void run(status, ["stop", "start"])}>Restart</Act>
-                      <Act aria-label={`Stop ${name}`} disabled={busy !== null} onClick={() => void run(status, ["stop"])}>Stop</Act>
+                      <Act aria-label={uiText("Restart {0}", name)} disabled={busy !== null} onClick={() => void run(status, ["stop", "start"])}>{uiText("Restart")}</Act>
+                      <Act aria-label={uiText("Stop {0}", name)} disabled={busy !== null} onClick={() => void run(status, ["stop"])}>{uiText("Stop")}</Act>
                     </>
                   ) : (
-                    <Act aria-label={`Start ${name}`} disabled={busy !== null} onClick={() => void run(status, ["start"])}>Start</Act>
+                    <Act aria-label={uiText("Start {0}", name)} disabled={busy !== null} onClick={() => void run(status, ["start"])}>{uiText("Start")}</Act>
                   )}
                 </Item>
                 {failed && <FailedLog status={status} name={name} onDone={onDone} />}
@@ -74,7 +75,7 @@ export function ServersPanel({ onDone }: { onDone?: () => void }) {
         })}
       </List>
       {rail.servers.error && (
-        <Note tone="error">Could not read the dev servers just now: {rail.servers.error}. The list shows the last reading.</Note>
+        <Note tone="error">{uiText("Could not read the dev servers just now:")} {rail.servers.error}{uiText(". The list shows the last reading.")}</Note>
       )}
       {error && <Note tone="error">{error}</Note>}
     </>
@@ -109,12 +110,12 @@ function FailedLog({ status, name, onDone }: { status: DevServerStatus; name: st
     };
   }, [status.id, status.exit_code, status.last_error]);
 
-  if (error) return <li><Note tone="error">Could not read the log: {error}</Note></li>;
+  if (error) return <li><Note tone="error">{uiText("Could not read the log:")} {error}</Note></li>;
   if (lines === null || lines.length === 0) return null;
   return (
     <li>
       <pre
-        aria-label={`Last log lines of ${name}`}
+        aria-label={uiText("Last log lines of {0}", name)}
         className="mx-2 my-1 px-2.5 py-2 rounded-md bg-bg-base font-mono text-[10.5px] leading-relaxed text-text-base whitespace-pre overflow-x-auto custom-scrollbar"
       >
         {lines.slice(-SHOWN_LOG_LINES).map((line, i) => (
@@ -130,7 +131,7 @@ function FailedLog({ status, name, onDone }: { status: DevServerStatus; name: st
             onDone?.();
           }}
         >
-          Add last {LOG_LINES_TO_ADD} log lines
+          {uiText("Add last")} {LOG_LINES_TO_ADD} {uiText("log lines")}
         </Act>
       </div>
     </li>

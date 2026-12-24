@@ -1,3 +1,4 @@
+import { uiText } from "../../lib/i18n";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { trackSkillInstalled, trackSkillUpdated } from "../../lib/analytics";
@@ -341,7 +342,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
       setResults(res);
       setShowDuplicates(false);
     } catch (err: any) {
-      setSearchError(`Search failed: ${err}`);
+      setSearchError(uiText("Search failed: {0}", err));
       setResults([]);
     } finally {
       setSearching(false);
@@ -382,7 +383,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
         });
         setRawContent(content);
       } catch (err: any) {
-        setPreviewError(`Could not load preview: ${err}`);
+        setPreviewError(uiText("Could not load preview: {0}", err));
       } finally {
         setLoadingPreview(false);
       }
@@ -449,7 +450,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
         warnings.length > 0 ? formatAssetScanResult(scan, "skill") : null,
       );
     } catch (err: any) {
-      setActionError(`Import failed: ${err}`);
+      setActionError(uiText("Import failed: {0}", err));
     } finally {
       setImporting(false);
     }
@@ -485,13 +486,13 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
         });
         setRawContent(fresh);
       } catch (err: any) {
-        setPreviewError(`Could not load preview: ${err}`);
+        setPreviewError(uiText("Could not load preview: {0}", err));
       }
       setPreviewNotice(
         warnings.length > 0 ? formatAssetScanResult(scan, "skill") : null,
       );
     } catch (err: any) {
-      setActionError(`Update failed: ${err}`);
+      setActionError(uiText("Update failed: {0}", err));
     } finally {
       setUpdating(false);
     }
@@ -546,9 +547,9 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
               <div className="w-12 h-12 mx-auto mb-4 rounded-2xl bg-icon-skill/10 border border-success/20 flex items-center justify-center">
                 <Download size={20} className="text-icon-skill" strokeWidth={1.5} />
               </div>
-              <h2 className="text-[18px] font-semibold text-text-base mb-1.5">Skill Store</h2>
+              <h2 className="text-[18px] font-semibold text-text-base mb-1.5">{uiText("Skill Store")}</h2>
               <p className="text-[13px] text-text-muted leading-relaxed">
-                Browse and install agent skills from{" "}
+                {uiText("Browse and install agent skills from")}{" "}
                 <a
                   href="https://skills.sh"
                   target="_blank"
@@ -558,7 +559,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                 >
                   skills.sh
                 </a>
-                . Skills are reusable instruction sets that extend what your AI agents can do.
+                {uiText(". Skills are reusable instruction sets that extend what your AI agents can do.")}
               </p>
             </div>
 
@@ -571,7 +572,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search for skills…"
+                  placeholder={uiText("Search for skills…")}
                   autoFocus
                   className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-icon-skill rounded-xl pl-11 pr-4 py-3 text-[14px] text-text-base placeholder-text-muted/60 outline-none transition-colors shadow-sm"
                 />
@@ -594,7 +595,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
             {/* Featured skills */}
             <div>
               <h3 className="text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3">
-                Featured
+                {uiText("Featured")}
               </h3>
               <div className="grid grid-cols-3 2xl:grid-cols-4 gap-4">
                 {featuredSkillsData.map((skill) => {
@@ -626,7 +627,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                           {alreadyImported && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-icon-skill/10 border border-icon-skill/20 text-[10px] font-medium text-icon-skill">
                               <CheckCircle2 size={10} />
-                              Installed
+                              {uiText("Installed")}
                             </span>
                           )}
                           <ArrowRight size={13} className="text-surface group-hover:text-text-muted transition-colors" />
@@ -644,7 +645,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                       <div className="flex flex-wrap gap-1.5 mt-3">
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[10px] text-text-muted">
                           <Download size={10} />
-                          {formatInstalls(skill.installs)} installs
+                          {formatInstalls(skill.installs)} {uiText("installs")}
                         </span>
                         {"license" in skill && skill.license && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[10px] text-text-muted">
@@ -682,7 +683,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
              className="flex items-center gap-1 text-[11px] text-text-muted hover:text-text-base transition-colors mb-2"
            >
              <ArrowLeft size={11} />
-             Discover Skills
+             {uiText("Discover Skills")}
            </button>
           <div className="relative">
             <Search
@@ -693,7 +694,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search skills.sh…"
+              placeholder={uiText("Search skills.sh…")}
               className="w-full bg-bg-sidebar border border-border-strong/40 rounded-md pl-8 pr-8 py-1.5 text-[13px] text-text-base placeholder-text-muted focus:outline-none focus:border-brand transition-colors"
               autoFocus
             />
@@ -711,7 +712,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
         <div className="flex-1 overflow-y-auto custom-scrollbar">
 
           {results.length === 0 && !searching && query.trim().length >= 2 && !searchError && (
-            <div className="p-4 text-center text-[13px] text-text-muted">No skills found</div>
+            <div className="p-4 text-center text-[13px] text-text-muted">{uiText("No skills found")}</div>
           )}
           {(() => {
             // Tag each result as duplicate or not (first occurrence of a name wins)
@@ -744,7 +745,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                         <div className="flex items-center gap-1 flex-shrink-0 mt-0.5">
                           {isDuplicate && (
                             <span className="text-[9px] text-text-muted bg-surface rounded px-1 py-[1px] leading-none">
-                              duplicate
+                              {uiText("duplicate")}
                             </span>
                           )}
                           {alreadyImported && (
@@ -768,8 +769,8 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                      className="w-full text-center px-3 py-2 text-[11px] text-text-muted hover:text-text-muted transition-colors"
                    >
                     {showDuplicates
-                      ? "Hide duplicates"
-                      : `${duplicateCount} likely duplicate${duplicateCount === 1 ? "" : "s"} hidden`}
+                      ? uiText("Hide duplicates")
+                      : uiText("{0} likely duplicate{1} hidden", duplicateCount, duplicateCount === 1 ? "" : uiText("s"))}
                     <span className="ml-1.5 text-[10px] text-text-muted">
                       {showDuplicates ? "▲" : "▼"}
                     </span>
@@ -790,10 +791,10 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                 <Download size={18} className="text-text-muted" />
               </div>
               <h3 className="text-[14px] font-medium text-text-base mb-1">
-                Select a skill to preview
+                {uiText("Select a skill to preview")}
               </h3>
               <p className="text-[13px] text-text-muted">
-                Search above and click a result
+                {uiText("Search above and click a result")}
               </p>
             </div>
           </div>
@@ -802,7 +803,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
             {loadingPreview ? (
               <div className="flex items-center gap-2 p-6 text-[13px] text-text-muted">
                 <Loader2 size={14} className="animate-spin" />
-                Loading SKILL.md…
+                {uiText("Loading SKILL.md…")}
               </div>
             ) : previewError ? (
               <div className="p-8 max-w-lg">
@@ -818,27 +819,25 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                   className="flex items-center gap-1 text-[11px] text-text-muted hover:text-text-base transition-colors mb-6"
                 >
                   <ArrowLeft size={11} />
-                  Back
+                  {uiText("Back")}
                 </button>
 
                 <h3 className="text-[15px] font-medium text-text-base mb-2">
-                  Skill not found in repository
+                  {uiText("Skill not found in repository")}
                 </h3>
                 <p className="text-[13px] text-text-muted leading-relaxed mb-5">
-                  This skill does not conform to any known skill directory structure.
-                  It may have been removed from the repository, or stored in an
-                  unsupported layout.
+                  {uiText("This skill does not conform to any known skill directory structure. It may have been removed from the repository, or stored in an unsupported layout.")}
                 </p>
 
                 {selected && (
                   <div className="rounded-lg border border-border-strong/40 bg-bg-sidebar/50 p-4 mb-5">
                     <div className="grid gap-2.5 text-[12px]">
                       <div className="flex items-baseline gap-2">
-                        <span className="text-text-muted w-16 flex-shrink-0">Skill</span>
+                        <span className="text-text-muted w-16 flex-shrink-0">{uiText("Skill")}</span>
                         <span className="text-text-base font-medium break-all">{selected.name}</span>
                       </div>
                       <div className="flex items-baseline gap-2">
-                        <span className="text-text-muted w-16 flex-shrink-0">Source</span>
+                        <span className="text-text-muted w-16 flex-shrink-0">{uiText("Source")}</span>
                         <span className="text-text-muted break-all">{selected.source}</span>
                       </div>
                       <div className="flex items-baseline gap-2">
@@ -859,7 +858,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                       className="inline-flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base bg-surface hover:bg-surface-active rounded-md px-3 py-1.5 transition-colors"
                     >
                       <ExternalLink size={11} />
-                      View on skills.sh
+                      {uiText("View on skills.sh")}
                     </a>
                     <a
                       href={`https://github.com/${selected.source}`}
@@ -869,7 +868,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                       className="inline-flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base bg-surface hover:bg-surface-active rounded-md px-3 py-1.5 transition-colors"
                     >
                       <GithubMark size={11} />
-                      Browse repository
+                      {uiText("Browse repository")}
                     </a>
                   </div>
                 )}
@@ -891,7 +890,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                       className="flex items-center gap-1 hover:text-text-base transition-colors"
                     >
                       <ArrowLeft size={11} />
-                      Back
+                      {uiText("Back")}
                     </button>
                     <span>/</span>
                     <a
@@ -901,7 +900,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                       onClick={handleExternalLinkClick("https://skills.sh")}
                       className="hover:text-text-base transition-colors"
                     >
-                      skills
+                      {uiText("skills")}
                     </a>
                     <span>/</span>
                     <a
@@ -949,12 +948,12 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                         {updating ? (
                           <>
                             <Loader2 size={12} className="animate-spin" />
-                            Updating…
+                            {uiText("Updating…")}
                           </>
                         ) : (
                           <>
                             <CheckCircle2 size={12} className="text-icon-skill" />
-                            Update
+                            {uiText("Update")}
                           </>
                         )}
                       </button>
@@ -967,12 +966,12 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                         {importing ? (
                           <>
                             <Loader2 size={12} className="animate-spin" />
-                            Importing…
+                            {uiText("Importing…")}
                           </>
                         ) : (
                           <>
                             <Download size={12} />
-                            Import
+                            {uiText("Import")}
                           </>
                         )}
                       </button>
@@ -996,7 +995,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                   {/* Installs */}
                   <div>
                     <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1">
-                      Weekly Installs
+                      {uiText("Weekly Installs")}
                     </div>
                     <div className="text-[20px] font-semibold text-text-base">
                       {formatInstalls(selected.installs)}
@@ -1006,7 +1005,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                   {/* Repository */}
                   <div>
                     <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1.5">
-                      Repository
+                      {uiText("Repository")}
                     </div>
                     <a
                       href={`https://github.com/${selected.source}`}
@@ -1033,7 +1032,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                       className="flex items-center gap-1.5 text-[12px] text-icon-skill hover:text-icon-skill-light transition-colors"
                     >
                       <ExternalLink size={12} className="flex-shrink-0" />
-                      <span className="truncate">View page</span>
+                      <span className="truncate">{uiText("View page")}</span>
                     </a>
                   </div>
 
@@ -1041,7 +1040,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                   {meta.name && meta.name !== selected.name && (
                     <div>
                       <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1">
-                        Skill ID
+                        {uiText("Skill ID")}
                       </div>
                       <div className="flex items-center gap-1.5 text-[12px] text-text-base">
                         <Package size={12} className="flex-shrink-0 text-text-muted" />
@@ -1054,7 +1053,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                   {resolvedLicense && (
                     <div>
                       <div className="text-[10px] font-semibold text-text-muted uppercase tracking-wider mb-1.5">
-                        License
+                        {uiText("License")}
                       </div>
                       <div className="flex items-center gap-1.5 text-[12px] text-text-base">
                         <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" className="flex-shrink-0 text-text-muted">

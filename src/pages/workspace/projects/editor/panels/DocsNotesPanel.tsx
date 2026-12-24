@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import { Check, FileText, Plus, RefreshCw, Trash2, X } from "lucide-react";
@@ -50,7 +51,7 @@ export function DocsNotesPanel({
       {!project?.directory ? (
         <div className="flex-1 flex items-center justify-center">
           <p className="text-[13px] text-text-muted italic">
-            Set a project directory to use documentation.
+            {uiText("Set a project directory to use documentation.")}
           </p>
         </div>
       ) : (
@@ -58,11 +59,11 @@ export function DocsNotesPanel({
           {/* Left panel: note list */}
           <div className="w-52 flex-shrink-0 border-r border-border-strong/40 flex flex-col min-h-0">
             <div className="px-3 py-2.5 border-b border-border-strong/40 flex items-center justify-between flex-shrink-0">
-              <span className="text-[11px] font-semibold text-text-muted uppercase tracking-wide">Notes</span>
+              <span className="text-[11px] font-semibold text-text-muted uppercase tracking-wide">{uiText("Notes")}</span>
               <button
                 onClick={() => setDocNewNoteCreating(true)}
                 className="p-0.5 rounded text-text-muted hover:text-brand hover:bg-brand/10 transition-colors"
-                title="New note"
+                title={uiText("New note")}
               >
                 <Plus size={13} />
               </button>
@@ -83,7 +84,7 @@ export function DocsNotesPanel({
                       setDocNewNoteName("");
                     }
                   }}
-                  placeholder="Note name…"
+                  placeholder={uiText("Note name…")}
                   className="flex-1 px-2 py-1 text-[11px] bg-bg-input border border-brand/60 rounded text-text-base placeholder-text-muted focus:outline-none"
                 />
                 <button
@@ -111,7 +112,7 @@ export function DocsNotesPanel({
                 if (noteEntries.length === 0) {
                   return (
                     <p className="px-3 py-4 text-[11px] text-text-muted italic">
-                      No notes yet. Click + to create one.
+                      {uiText("No notes yet. Click + to create one.")}
                     </p>
                   );
                 }
@@ -135,7 +136,7 @@ export function DocsNotesPanel({
                         removeDocEntry(key, true);
                       }}
                       className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-text-muted hover:text-error hover:bg-error/10 transition-all"
-                      title="Delete note"
+                      title={uiText("Delete note")}
                     >
                       <Trash2 size={10} />
                     </button>
@@ -151,13 +152,13 @@ export function DocsNotesPanel({
               <div className="flex-1 flex items-center justify-center text-center p-8">
                 <div>
                   <FileText size={28} className="mx-auto mb-3 text-text-muted opacity-40" strokeWidth={1.5} />
-                  <p className="text-[13px] text-text-muted">Select a note to edit, or create a new one.</p>
+                  <p className="text-[13px] text-text-muted">{uiText("Select a note to edit, or create a new one.")}</p>
                 </div>
               </div>
             ) : docNoteLoading ? (
               <div className="flex-1 flex items-center justify-center text-text-muted">
                 <RefreshCw size={14} className="animate-spin mr-2" />
-                <span className="text-[13px]">Loading…</span>
+                <span className="text-[13px]">{uiText("Loading…")}</span>
               </div>
             ) : (
               <>
@@ -165,14 +166,14 @@ export function DocsNotesPanel({
                 <div className="flex items-center justify-between px-4 h-9 bg-bg-input border-b border-border-strong/40 flex-shrink-0">
                   <span className="text-[11px] text-text-muted font-mono">
                     .automatic/docs/{docNoteSelected}.md
-                    {docNoteDirty ? " (unsaved)" : ""}
+                    {docNoteDirty ? uiText(" (unsaved)") : ""}
                   </span>
                   <button
                     onClick={saveDocNote}
                     disabled={!docNoteDirty || docNoteSaving}
                     className="flex items-center gap-1 px-2 py-0.5 text-[11px] text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    <Check size={10} /> {docNoteSaving ? "Saving…" : "Save"}
+                    <Check size={10} /> {docNoteSaving ? uiText("Saving…") : uiText("Save")}
                   </button>
                 </div>
                 {/* Markdown textarea */}
@@ -183,7 +184,7 @@ export function DocsNotesPanel({
                     setDocNoteDirty(true);
                   }}
                   className="flex-1 min-h-0"
-                  placeholder="Write Markdown here…"
+                  placeholder={uiText("Write Markdown here…")}
                 />
               </>
             )}

@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 /**
  * Shared key-value field components used by McpServers and McpSelector.
  *
@@ -158,7 +159,7 @@ export function KvEditor({
                 type="button"
                 onClick={() => toggleKeyVisibility(key)}
                 className={iconBtnClass}
-                title={isVisible ? "Hide value" : "Reveal value"}
+                title={isVisible ? uiText("Hide value") : uiText("Reveal value")}
               >
                 {isVisible ? <EyeOff size={13} /> : <Eye size={13} />}
               </button>
@@ -168,7 +169,7 @@ export function KvEditor({
                 type="button"
                 onClick={() => handleRemove(key)}
                 className={`${iconBtnClass} hover:text-danger`}
-                title="Remove"
+                title={uiText("Remove")}
               >
                 <Trash2 size={13} />
               </button>
@@ -205,7 +206,7 @@ export function KvEditor({
               type="button"
               onClick={() => setNewValVisible((v) => !v)}
               className={iconBtnClass}
-              title={newValVisible ? "Hide value" : "Reveal value"}
+              title={newValVisible ? uiText("Hide value") : uiText("Reveal value")}
             >
               {newValVisible ? <EyeOff size={13} /> : <Eye size={13} />}
             </button>
@@ -215,7 +216,7 @@ export function KvEditor({
             onClick={handleAdd}
             disabled={!newKey.trim()}
             className={`${iconBtnClass} disabled:opacity-30 disabled:cursor-not-allowed`}
-            title="Add"
+            title={uiText("Add")}
           >
             <Plus size={13} />
           </button>
@@ -259,7 +260,7 @@ export function KvList({ entries, onRemove, onEdit, colorKey }: KvListProps) {
               value={val}
               onChange={(e) => onEdit(key, e.target.value)}
               className="flex-1 min-w-0 bg-transparent outline-none text-text-base placeholder-text-muted/40"
-              placeholder="value"
+              placeholder={uiText("value")}
             />
           ) : (
             <span className="flex-1 truncate text-text-base">{val}</span>

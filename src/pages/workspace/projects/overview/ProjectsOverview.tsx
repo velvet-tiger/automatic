@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 // Extracted verbatim from Projects.tsx (behavior-preserving refactor).
 
 import { useState, useEffect, useCallback, useMemo, type ReactNode } from "react";
@@ -113,7 +114,7 @@ function ArchivedBadge() {
   return (
     <span className="inline-flex items-center gap-1 text-[11px] text-text-muted/60">
       <Archive size={10} className="flex-shrink-0" />
-      Archived
+      {uiText("Archived")}
     </span>
   );
 }
@@ -134,33 +135,33 @@ function ProjectStatusBadge({
     return <ArchivedBadge />;
   }
   if (missingDir) {
-    return <span className="text-[11px] text-danger">Missing folder</span>;
+    return <span className="text-[11px] text-danger">{uiText("Missing folder")}</span>;
   }
   // Read-only projects are never synced or checked for drift.
   if (readOnly) {
-    return <span className="text-[11px] text-text-muted/45">Read only</span>;
+    return <span className="text-[11px] text-text-muted/45">{uiText("Read only")}</span>;
   }
   if (isCheckFailed(drift)) {
     return (
       <span className="text-[11px] text-danger" title={drift.error}>
-        Check failed
+        {uiText("Check failed")}
       </span>
     );
   }
   if (isDrifted(drift)) {
-    return <span className="text-[11px] text-warning">Drifted</span>;
+    return <span className="text-[11px] text-warning">{uiText("Drifted")}</span>;
   }
   if (isInSync(drift)) {
-    return <span className="text-[11px] text-text-muted/45">Synced</span>;
+    return <span className="text-[11px] text-text-muted/45">{uiText("Synced")}</span>;
   }
-  return <span className="text-[11px] text-text-muted/30">Checking…</span>;
+  return <span className="text-[11px] text-text-muted/30">{uiText("Checking…")}</span>;
 }
 
 /** The running states a card counts, most urgent first, with their words. */
 const CARD_SESSION_STATES: readonly { state: SessionState; label: string }[] = [
-  { state: "needsYou", label: "needs you" },
-  { state: "working", label: "working" },
-  { state: "waiting", label: "waiting" },
+  { state: "needsYou", get label() { return uiText("needs you"); } },
+  { state: "working", get label() { return uiText("working"); } },
+  { state: "waiting", get label() { return uiText("waiting"); } },
 ];
 
 /**
@@ -181,7 +182,7 @@ function ProjectSessionsRow({
     <div className="flex w-full items-center justify-between gap-2 pl-11 pr-3 pb-2.5 -mt-1">
       <div className="min-w-0 truncate text-[11px] text-text-muted" data-testid="project-session-status">
         {shown.length === 0
-          ? <span className="text-text-muted/45">No sessions running</span>
+          ? <span className="text-text-muted/45">{uiText("No sessions running")}</span>
           : shown.map(({ state, label }, i) => (
               <span key={state} className={state === "needsYou" ? "font-medium text-warning" : undefined}>
                 {i > 0 && <span className="text-text-muted/45"> · </span>}
@@ -192,12 +193,12 @@ function ProjectSessionsRow({
       <button
         type="button"
         onClick={onShow}
-        aria-label={`Show sessions for ${projectName}`}
-        title="Open this project's sessions"
+        aria-label={uiText("Show sessions for {0}", projectName)}
+        title={uiText("Open this project's sessions")}
         className="flex flex-shrink-0 items-center gap-1 rounded-md border border-border-strong/40 px-1.5 py-0.5 text-[11px] text-text-muted transition-colors hover:bg-bg-sidebar hover:text-text-base"
       >
         <MessagesSquare size={12} className="flex-shrink-0" />
-        Sessions
+        {uiText("Sessions")}
       </button>
     </div>
   );
@@ -299,7 +300,7 @@ function ProjectCard({
                   archived={archived}
                 />
               ) : (
-                <div className="text-[11px] text-warning/80">No agents configured</div>
+                <div className="text-[11px] text-warning/80">{uiText("No agents configured")}</div>
               )}
             </div>
           </div>
@@ -313,12 +314,12 @@ function ProjectCard({
         </div>
 
         {isMissingDir && (
-          <div className="pl-8 text-[11px] text-danger/80">Folder not found — relink required</div>
+          <div className="pl-8 text-[11px] text-danger/80">{uiText("Folder not found — relink required")}</div>
         )}
 
         {checkError && (
           <div className="pl-8 text-[11px] text-danger/80 leading-snug line-clamp-2 break-words" title={checkError}>
-            Could not check for changes: {checkError}
+            {uiText("Could not check for changes:")} {checkError}
           </div>
         )}
 
@@ -386,14 +387,14 @@ function ProjectsHealthBar({
   const driftedPct = total > 0 ? Math.round((drifted / total) * 100) : 0;
   const failedPct = total > 0 ? Math.round((failed / total) * 100) : 0;
   const checkingPct = total > 0 ? Math.max(0, 100 - syncedPct - driftedPct - failedPct) : 0;
-  const title = label && label.length > 0 ? label : "Projects";
+  const title = label && label.length > 0 ? label : uiText("Projects");
 
   return (
     <div className="border-b border-border-strong/30 px-5 py-2.5 flex items-center gap-4 bg-bg-base">
       <div className="flex items-baseline gap-2 min-w-0 flex-shrink-0">
         <span className="text-[13px] font-semibold text-text-base truncate">{title}</span>
         <span className="text-[12px] text-text-muted/50 tabular-nums whitespace-nowrap">
-          {total} {total === 1 ? "project" : "projects"}
+          {total} {total === 1 ? uiText("project") : uiText("projects")}
         </span>
       </div>
 
@@ -401,7 +402,7 @@ function ProjectsHealthBar({
         <div
           className="w-40 max-w-[30%] h-1 rounded-full overflow-hidden flex flex-shrink-0"
           style={{ background: "var(--health-checking)" }}
-          title={`${synced} synced, ${drifted} drifted, ${failed} check failed, ${checking} checking`}
+          title={uiText("{0} synced, {1} drifted, {2} check failed, {3} checking", synced, drifted, failed, checking)}
         >
           {syncedPct > 0 && (
             <div className="h-full transition-all" style={{ width: `${syncedPct}%`, background: "var(--health-synced)" }} />
@@ -419,14 +420,14 @@ function ProjectsHealthBar({
       )}
 
       <div className="flex items-center gap-2.5 text-[11px] text-text-muted/60 min-w-0 flex-wrap">
-        {synced > 0 && <span>{synced} synced</span>}
+        {synced > 0 && <span>{synced} {uiText("synced")}</span>}
         {drifted > 0 && (
-          <span style={{ color: "var(--health-drifted)" }}>{drifted} drifted</span>
+          <span style={{ color: "var(--health-drifted)" }}>{drifted} {uiText("drifted")}</span>
         )}
-        {failed > 0 && <span className="text-danger">{failed} check failed</span>}
-        {checking > 0 && <span>{checking} checking…</span>}
+        {failed > 0 && <span className="text-danger">{failed} {uiText("check failed")}</span>}
+        {checking > 0 && <span>{checking} {uiText("checking…")}</span>}
         {fullyConfigured < total && (
-          <span>{total - fullyConfigured} unconfigured</span>
+          <span>{total - fullyConfigured} {uiText("unconfigured")}</span>
         )}
       </div>
 
@@ -436,13 +437,13 @@ function ProjectsHealthBar({
           disabled={refreshing}
           title={
             lastCheckedAt === null
-              ? "Check every project for changes now"
-              : `Last checked at ${new Date(lastCheckedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}. Check every project for changes now.`
+              ? uiText("Check every project for changes now")
+              : uiText("Last checked at {0}. Check every project for changes now.", new Date(lastCheckedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }))
           }
           className={`${toolbarButton()} ml-auto`}
         >
           <RefreshCw size={TOOLBAR_ICON_SIZE} className={refreshing ? "animate-spin" : ""} />
-          {refreshing ? "Checking…" : "Refresh"}
+          {refreshing ? uiText("Checking…") : uiText("Refresh")}
         </button>
       )}
     </div>
@@ -477,7 +478,7 @@ function GroupSectionHeader({
     <div className="flex items-baseline gap-2.5 min-w-0">
       <h2 className="text-[13px] font-semibold text-text-base truncate">{label}</h2>
       <span className="text-[12px] text-text-muted/50 tabular-nums whitespace-nowrap">
-        {total} {total === 1 ? "project" : "projects"}
+        {total} {total === 1 ? uiText("project") : uiText("projects")}
       </span>
       {parts.length > 0 && (
         <span className="text-[11px] text-text-muted/50 whitespace-nowrap">
@@ -581,7 +582,7 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
     } catch { /* no groups */ }
     const ungrouped = allProjects.filter((p) => !inAnyGroup.has(p));
     if (ungrouped.length > 0) {
-      sections.push({ id: "__ungrouped__", label: "Other Projects", projects: ungrouped });
+      sections.push({ id: "__ungrouped__", label: uiText("Other Projects"), projects: ungrouped });
     }
     return sections;
   }, []);
@@ -727,15 +728,15 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
       <table className="w-full border-collapse text-[12px]">
         <thead>
           <tr className="border-b border-border-strong/40 text-left text-[11px] font-medium uppercase tracking-wide text-text-muted">
-            <th className="px-3 py-2 font-medium">Project</th>
-            <th className="px-3 py-2 font-medium">Status</th>
-            <th className="px-3 py-2 font-medium text-right" title="Agents">Agents</th>
-            <th className="px-3 py-2 font-medium text-right" title="Skills">Skills</th>
-            <th className="px-3 py-2 font-medium text-right" title="MCP servers">MCP</th>
-            <th className="px-3 py-2 font-medium text-right" title="Rules">Rules</th>
-            <th className="px-3 py-2 font-medium text-right" title="Sub-agents">Sub-agents</th>
-            <th className="px-3 py-2 font-medium text-right" title="Commands">Commands</th>
-            <th className="px-3 py-2 font-medium text-right">Last activity</th>
+            <th className="px-3 py-2 font-medium">{uiText("Project")}</th>
+            <th className="px-3 py-2 font-medium">{uiText("Status")}</th>
+            <th className="px-3 py-2 font-medium text-right" title={uiText("Agents")}>{uiText("Agents")}</th>
+            <th className="px-3 py-2 font-medium text-right" title={uiText("Skills")}>{uiText("Skills")}</th>
+            <th className="px-3 py-2 font-medium text-right" title={uiText("MCP servers")}>MCP</th>
+            <th className="px-3 py-2 font-medium text-right" title={uiText("Rules")}>{uiText("Rules")}</th>
+            <th className="px-3 py-2 font-medium text-right" title={uiText("Sub-agents")}>{uiText("Sub-agents")}</th>
+            <th className="px-3 py-2 font-medium text-right" title={uiText("Commands")}>{uiText("Commands")}</th>
+            <th className="px-3 py-2 font-medium text-right">{uiText("Last activity")}</th>
           </tr>
         </thead>
         <tbody>
@@ -786,17 +787,17 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
                   {archivedKeys.has(key) ? (
                     <ArchivedBadge />
                   ) : isMissingDir ? (
-                    <span className="text-[11px] text-danger">Missing folder</span>
+                    <span className="text-[11px] text-danger">{uiText("Missing folder")}</span>
                   ) : !isConfigured ? (
-                    <span className="text-[11px] text-warning/80">No agents</span>
+                    <span className="text-[11px] text-warning/80">{uiText("No agents")}</span>
                   ) : isReadOnlyHere(project) ? (
-                    <span className="text-[11px] text-text-muted/50">Read only</span>
+                    <span className="text-[11px] text-text-muted/50">{uiText("Read only")}</span>
                   ) : isCheckFailed(drift) ? (
-                    <span className="text-[11px] text-danger" title={drift.error}>Check failed</span>
+                    <span className="text-[11px] text-danger" title={drift.error}>{uiText("Check failed")}</span>
                   ) : isDrifted(drift) ? (
-                    <span className="text-[11px] text-warning">Drifted</span>
+                    <span className="text-[11px] text-warning">{uiText("Drifted")}</span>
                   ) : isInSync(drift) ? (
-                    <span className="text-[11px] text-text-muted/50">Synced</span>
+                    <span className="text-[11px] text-text-muted/50">{uiText("Synced")}</span>
                   ) : (
                     <span className="text-[11px] text-text-muted">—</span>
                   )}
@@ -840,7 +841,7 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
     : null;
   const scopeSwitcher = scopeAreas.length > 1 ? (
     <AreaSwitcher
-      label={realGroup ? "Group area" : "Workspace area"}
+      label={realGroup ? uiText("Group area") : uiText("Workspace area")}
       area={realGroup ? "projects" : "settings"}
       areas={scopeAreas}
       sessionState={scopeState}
@@ -853,7 +854,7 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
     />
   ) : null;
 
-  const syncAllLabel = syncAllStatus === "syncing" ? "Syncing…" : "Sync all";
+  const syncAllLabel = syncAllStatus === "syncing" ? uiText("Syncing…") : uiText("Sync all");
 
   return (
     <div className="flex-1 h-full overflow-y-auto custom-scrollbar bg-bg-base">
@@ -867,17 +868,17 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
           {/* The plain Workspace page shows no title. Only a group or Other Projects is named. */}
           {filterGroup && (
             <span className="truncate text-[13px] font-semibold text-text-muted tracking-wide uppercase">
-              {filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup}
+              {filterGroup === "__ungrouped__" ? uiText("Other Projects") : filterGroup}
             </span>
           )}
           {/* "__ungrouped__" is the Other Projects view, not a group, so it has no settings. */}
           {!scopeSwitcher && onOpenGroupSettings && realGroup && (
             <button
               onClick={() => onOpenGroupSettings(realGroup)}
-              title={`Open the settings for ${realGroup}`}
+              title={uiText("Open the settings for {0}", realGroup)}
               className={toolbarButton()}
             >
-              <Settings size={TOOLBAR_ICON_SIZE} /> Group Settings
+              <Settings size={TOOLBAR_ICON_SIZE} /> {uiText("Group Settings")}
             </button>
           )}
         </div>
@@ -887,25 +888,25 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search projects"
+              placeholder={uiText("Search projects")}
               className={`${TOOLBAR_FIELD} w-32 @[1200px]:w-44 pl-7 pr-2`}
             />
           </div>
-          <div className={TOOLBAR_SEGMENTED_GROUP} role="group" aria-label="Project view mode">
+          <div className={TOOLBAR_SEGMENTED_GROUP} role="group" aria-label={uiText("Project view mode")}>
             <button
               onClick={() => selectViewMode("grid")}
-              aria-label="Card view"
+              aria-label={uiText("Card view")}
               aria-pressed={viewMode === "grid"}
-              title="Card view"
+              title={uiText("Card view")}
               className={toolbarSegment(viewMode === "grid")}
             >
               <LayoutGrid size={TOOLBAR_ICON_SIZE} />
             </button>
             <button
               onClick={() => selectViewMode("table")}
-              aria-label="Table view"
+              aria-label={uiText("Table view")}
               aria-pressed={viewMode === "table"}
-              title="Table view"
+              title={uiText("Table view")}
               className={toolbarSegment(viewMode === "table")}
             >
               <Table2 size={TOOLBAR_ICON_SIZE} />
@@ -915,24 +916,24 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
             <button
               onClick={toggleShowGroups}
               aria-pressed={showGroups}
-              aria-label="Show Groups"
-              title={showGroups ? "Show all projects in one list" : "Group projects by Project Group"}
+              aria-label={uiText("Show Groups")}
+              title={showGroups ? uiText("Show all projects in one list") : uiText("Group projects by Project Group")}
               className={toolbarButton(showGroups ? "active" : "default")}
             >
               <Layers size={TOOLBAR_ICON_SIZE} />
-              <span className={TOOLBAR_LABEL}>Show Groups</span>
+              <span className={TOOLBAR_LABEL}>{uiText("Show Groups")}</span>
             </button>
           )}
           {(showArchived || archivedKeys.size > 0) && (
             <button
               onClick={() => setShowArchived(!showArchived)}
               aria-pressed={showArchived}
-              aria-label="Show archived"
-              title={showArchived ? "Hide archived projects" : "Show archived projects"}
+              aria-label={uiText("Show archived")}
+              title={showArchived ? uiText("Hide archived projects") : uiText("Show archived projects")}
               className={toolbarButton(showArchived ? "active" : "default")}
             >
               <Archive size={TOOLBAR_ICON_SIZE} />
-              <span className={TOOLBAR_LABEL}>Show archived</span>
+              <span className={TOOLBAR_LABEL}>{uiText("Show archived")}</span>
             </button>
           )}
           <div className="relative">
@@ -940,12 +941,12 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
               value={sortOrder}
               onChange={(e) => setSortOrder(e.target.value as "alphabetical" | "created" | "updated" | "last_activity")}
               className={`${TOOLBAR_FIELD} min-w-[120px] appearance-none px-2.5 pr-7 shadow-none`}
-              aria-label="Sort projects"
+              aria-label={uiText("Sort projects")}
             >
-              <option value="alphabetical">Alphabetical</option>
-              <option value="created">Created</option>
-              <option value="updated">Updated</option>
-              <option value="last_activity">Last Activity</option>
+              <option value="alphabetical">{uiText("Alphabetical")}</option>
+              <option value="created">{uiText("Created")}</option>
+              <option value="updated">{uiText("Updated")}</option>
+              <option value="last_activity">{uiText("Last Activity")}</option>
             </select>
             <ChevronDown
               size={TOOLBAR_ICON_SIZE}
@@ -965,12 +966,12 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
             </button>
           )}
           {onFindProjects && (
-            <button onClick={onFindProjects} aria-label="Find Projects" title="Find Projects" className={toolbarButton()}>
-              <FolderSearch size={TOOLBAR_ICON_SIZE} /> <span className={TOOLBAR_LABEL}>Find Projects</span>
+            <button onClick={onFindProjects} aria-label={uiText("Find Projects")} title={uiText("Find Projects")} className={toolbarButton()}>
+              <FolderSearch size={TOOLBAR_ICON_SIZE} /> <span className={TOOLBAR_LABEL}>{uiText("Find Projects")}</span>
             </button>
           )}
-          <button onClick={onCreate} aria-label="Add Project" title="Add Project" className={toolbarButton("primary")}>
-            <Plus size={TOOLBAR_ICON_SIZE} /> <span className={TOOLBAR_LABEL}>Add Project</span>
+          <button onClick={onCreate} aria-label={uiText("Add Project")} title={uiText("Add Project")} className={toolbarButton("primary")}>
+            <Plus size={TOOLBAR_ICON_SIZE} /> <span className={TOOLBAR_LABEL}>{uiText("Add Project")}</span>
           </button>
         </div>
       </div>
@@ -981,7 +982,7 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
           projects={countable(baseProjects)}
           projectDetails={projectDetails}
           driftByProject={driftByProject}
-          label={filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup ? filterGroup : "Projects"}
+          label={filterGroup === "__ungrouped__" ? uiText("Other Projects") : filterGroup ? filterGroup : uiText("Projects")}
           onRefresh={onRefreshChecks}
           refreshing={checksRunning}
           lastCheckedAt={lastCheckedAt}
@@ -994,13 +995,13 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
         {!projectsLoading && baseProjects.length === 0 && hiddenArchivedCount > 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-center border border-border-strong/30 rounded-lg bg-bg-input/40">
             <p className="text-[13px] text-text-base mb-1">
-              {hiddenArchivedCount === 1 ? "1 archived project is hidden" : `${hiddenArchivedCount} archived projects are hidden`}
+              {hiddenArchivedCount === 1 ? uiText("1 archived project is hidden") : uiText("{0} archived projects are hidden", hiddenArchivedCount)}
             </p>
             <button
               onClick={() => setShowArchived(true)}
               className="text-[12px] text-text-muted hover:text-text-base underline-offset-2 hover:underline"
             >
-              Show archived projects
+              {uiText("Show archived projects")}
             </button>
           </div>
         ) : /* Empty state */
@@ -1009,30 +1010,30 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
             <div className="w-16 h-16 rounded-2xl border border-brand/20 bg-brand/10 flex items-center justify-center mb-5">
               <FolderOpen size={24} className="text-brand" />
             </div>
-            <h2 className="text-[16px] font-semibold text-text-base mb-2">No projects yet</h2>
+            <h2 className="text-[16px] font-semibold text-text-base mb-2">{uiText("No projects yet")}</h2>
             <p className="text-[13px] text-text-muted mb-6 leading-relaxed max-w-xs">
-              Projects group your agent configurations, skills, and MCP servers for a specific codebase.
+              {uiText("Projects group your agent configurations, skills, and MCP servers for a specific codebase.")}
             </p>
             <button
               onClick={onCreate}
               className="px-4 py-2 bg-brand hover:bg-brand-hover text-white text-[13px] font-medium rounded shadow-sm transition-colors"
             >
-              Create Project
+              {uiText("Create Project")}
             </button>
             {onFindProjects && (
               <button
                 onClick={onFindProjects}
                 className="mt-3 text-[12px] text-text-muted hover:text-text-base underline-offset-2 hover:underline"
               >
-                Or find existing projects in a folder
+                {uiText("Or find existing projects in a folder")}
               </button>
             )}
           </div>
         ) : groupingActive ? (
           !groupsReady ? null : filteredSections.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 text-center border border-border-strong/30 rounded-lg bg-bg-input/40">
-              <p className="text-[13px] text-text-base mb-1">No matching projects</p>
-              <p className="text-[12px] text-text-muted">Try another search term.</p>
+              <p className="text-[13px] text-text-base mb-1">{uiText("No matching projects")}</p>
+              <p className="text-[12px] text-text-muted">{uiText("Try another search term.")}</p>
             </div>
           ) : (
             <div className="space-y-8">
@@ -1053,8 +1054,8 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
           )
         ) : filteredProjects.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-center border border-border-strong/30 rounded-lg bg-bg-input/40">
-            <p className="text-[13px] text-text-base mb-1">No matching projects</p>
-            <p className="text-[12px] text-text-muted">Try another search term.</p>
+            <p className="text-[13px] text-text-base mb-1">{uiText("No matching projects")}</p>
+            <p className="text-[12px] text-text-muted">{uiText("Try another search term.")}</p>
           </div>
         ) : viewMode === "table" ? (
           renderTable(filteredProjects)

@@ -1,4 +1,5 @@
 import { SESSION_GROUPS, type SessionState } from "../../../lib/agentSessions";
+import { uiText } from "../../../lib/i18n";
 import type { ProjectArea } from "../../../lib/projectAreas";
 import SessionDot from "../../utilities/agent-sessions/SessionDot";
 
@@ -30,7 +31,7 @@ const LABELS: Readonly<Record<SwitcherArea, string>> = {
  * kind of button: a project passes ProjectArea, so its `onChange` never
  * receives Projects.
  */
-export default function AreaSwitcher<A extends SwitcherArea = ProjectArea>({ area, areas, onChange, sessionState, label = "Project area" }: {
+export default function AreaSwitcher<A extends SwitcherArea = ProjectArea>({ area, areas, onChange, sessionState, label = uiText("Project area") }: {
   area: A | null;
   areas: readonly A[];
   onChange: (area: A) => void;
@@ -56,7 +57,7 @@ export default function AreaSwitcher<A extends SwitcherArea = ProjectArea>({ are
               active ? "bg-bg-sidebar text-text-base shadow-sm" : "text-text-muted hover:text-text-base"
             }`}
           >
-            {LABELS[id]}
+            {uiText(LABELS[id])}
             {id === "sessions" && sessionState !== null && (
               <span className="relative text-[10px] leading-none">
                 <SessionDot state={sessionState} />

@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -115,7 +116,7 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
       setPages(result);
       return result;
     } catch (err) {
-      setError(`Couldn't load pages: ${err}`);
+      setError(uiText("Couldn't load pages: {0}", err));
       return [];
     }
   };
@@ -143,7 +144,7 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
       setOpen({ path, ...splitFrontmatter(content) });
       setError(null);
     } catch (err) {
-      setError(`Couldn't open page: ${err}`);
+      setError(uiText("Couldn't open page: {0}", err));
     }
   };
 
@@ -190,8 +191,8 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
     const folderNote = isLastPageInFolder(path, pages)
       ? ` It's the last page in "${displayName(folder.split("/").pop() ?? folder)}", so that folder goes too.`
       : "";
-    const confirmed = await ask(`Delete "${pageName(path)}"?${folderNote} This can't be undone.`, {
-      title: "Delete page",
+    const confirmed = await ask(uiText("Delete \"{0}\"?{1} This can't be undone.", pageName(path), folderNote), {
+      title: uiText("Delete page"),
       kind: "warning",
     });
     if (!confirmed) return;
@@ -201,7 +202,7 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
       if (open?.path === path) setOpen(null);
       await loadPages();
     } catch (err) {
-      setError(`Couldn't delete page: ${err}`);
+      setError(uiText("Couldn't delete page: {0}", err));
     }
   };
 
@@ -229,7 +230,7 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
 
   const workspace = (
     <div className="h-full grid grid-cols-[minmax(0,15rem)_1fr] grid-rows-[minmax(0,1fr)] border border-border-strong/40 rounded-lg bg-bg-input overflow-hidden">
-      <nav className="border-r border-border-strong/30 py-1.5 overflow-y-auto custom-scrollbar" aria-label="Pages">
+      <nav className="border-r border-border-strong/30 py-1.5 overflow-y-auto custom-scrollbar" aria-label={uiText("Pages")}>
         <TreeItems
           folder={tree}
           depth={0}
@@ -253,7 +254,7 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
               <span className={`text-[11px] ${autosave.status.kind === "error" ? "text-danger" : "text-text-muted"}`}>
                 {describeSaveStatus(autosave.status)}
               </span>
-              <div className="flex items-center rounded border border-border-strong/40 overflow-hidden" role="group" aria-label="Editor view">
+              <div className="flex items-center rounded border border-border-strong/40 overflow-hidden" role="group" aria-label={uiText("Editor view")}>
                 {(["write", "preview"] as const).map((mode) => (
                   <button
                     key={mode}
@@ -263,22 +264,22 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
                       view === mode ? "bg-brand/15 text-text-base" : "text-text-muted hover:text-text-base"
                     }`}
                   >
-                    {mode === "write" ? "Write" : "Preview"}
+                    {mode === "write" ? uiText("Write") : uiText("Preview")}
                   </button>
                 ))}
               </div>
               <button onClick={() => setDialog({ type: "move", path: open.path })} className="flex items-center gap-1 text-[12px] text-text-muted hover:text-text-base transition-colors">
-                <Move size={12} /> Move
+                <Move size={12} /> {uiText("Move")}
               </button>
               <button onClick={() => void deletePage(open.path)} className="flex items-center gap-1 text-[12px] text-text-muted hover:text-danger transition-colors">
-                <Trash2 size={12} /> Delete
+                <Trash2 size={12} /> {uiText("Delete")}
               </button>
               <button
                 onClick={() => setExpanded((prev) => !prev)}
                 className="flex items-center gap-1 text-[12px] text-text-muted hover:text-text-base transition-colors"
-                title={expanded ? "Back to the context (Esc)" : "Edit in the full window"}
+                title={expanded ? uiText("Back to the context (Esc)") : uiText("Edit in the full window")}
               >
-                {expanded ? <><Minimize2 size={12} /> Collapse</> : <><Maximize2 size={12} /> Expand</>}
+                {expanded ? <><Minimize2 size={12} /> {uiText("Collapse")}</> : <><Maximize2 size={12} /> {uiText("Expand")}</>}
               </button>
             </div>
           </div>
@@ -287,8 +288,8 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
               key={open.path}
               value={open.body}
               onChange={editBody}
-              ariaLabel={`Content of ${pageName(open.path)}`}
-              placeholder="Write in Markdown…"
+              ariaLabel={uiText("Content of {0}", pageName(open.path))}
+              placeholder={uiText("Write in Markdown…")}
               spellCheck
               className="flex-1 min-h-0"
             />
@@ -297,13 +298,13 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
               {open.body.trim() ? (
                 <MarkdownPreview content={open.body} className="max-w-3xl px-6 py-5" />
               ) : (
-                <p className="px-6 py-5 text-[12px] text-text-muted">Nothing to preview yet.</p>
+                <p className="px-6 py-5 text-[12px] text-text-muted">{uiText("Nothing to preview yet.")}</p>
               )}
             </div>
           )}
         </div>
       ) : (
-        <div className="flex items-center justify-center p-6 text-[12px] text-text-muted">Select a page to read or edit it.</div>
+        <div className="flex items-center justify-center p-6 text-[12px] text-text-muted">{uiText("Select a page to read or edit it.")}</div>
       )}
     </div>
   );
@@ -314,24 +315,24 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
         <h3 className="text-[14px] font-medium text-text-base">{heading}</h3>
         <div className="flex items-center gap-2">
           <button onClick={() => setDialog({ type: "new-folder", parent: "" })} className={SECONDARY_BUTTON_CLASS}>
-            <FolderPlus size={12} /> New folder
+            <FolderPlus size={12} /> {uiText("New folder")}
           </button>
           <button onClick={() => setDialog({ type: "new-page", folder: "" })} className={SECONDARY_BUTTON_CLASS}>
-            <Plus size={12} /> New page
+            <Plus size={12} /> {uiText("New page")}
           </button>
         </div>
       </div>
-      <p className="text-[12px] text-text-muted mt-0.5 mb-2">Notes you write here for agents to read.</p>
+      <p className="text-[12px] text-text-muted mt-0.5 mb-2">{uiText("Notes you write here for agents to read.")}</p>
 
       {error && !expanded && errorBanner}
 
       {pages.length === 0 ? (
         <div className="px-4 py-6 bg-bg-input border border-border-strong/40 rounded-lg text-center">
           <FileText size={18} className="mx-auto mb-2 text-text-muted" strokeWidth={1.5} />
-          <p className="text-[13px] text-text-base mb-1">Write your first page</p>
-          <p className="text-[12px] text-text-muted mb-3">Conventions, decisions, or anything an agent should know.</p>
+          <p className="text-[13px] text-text-base mb-1">{uiText("Write your first page")}</p>
+          <p className="text-[12px] text-text-muted mb-3">{uiText("Conventions, decisions, or anything an agent should know.")}</p>
           <button onClick={() => setDialog({ type: "new-page", folder: "" })} className={`${PRIMARY_BUTTON_CLASS} mx-auto`}>
-            <Plus size={12} /> New page
+            <Plus size={12} /> {uiText("New page")}
           </button>
         </div>
       ) : (
@@ -339,15 +340,15 @@ export function PagesSection({ contextSlug, sourceId, heading, ensureSource, fil
       )}
 
       {expanded && pages.length > 0 && (
-        <div className="fixed inset-0 z-50 flex flex-col gap-3 bg-bg-base p-4" role="dialog" aria-modal="true" aria-label={`${heading}, full window`}>
+        <div className="fixed inset-0 z-50 flex flex-col gap-3 bg-bg-base p-4" role="dialog" aria-modal="true" aria-label={uiText("{0}, full window", heading)}>
           <div className="flex items-center justify-between">
             <h3 className="text-[14px] font-medium text-text-base">{heading}</h3>
             <div className="flex items-center gap-2">
               <button onClick={() => setDialog({ type: "new-folder", parent: "" })} className={SECONDARY_BUTTON_CLASS}>
-                <FolderPlus size={12} /> New folder
+                <FolderPlus size={12} /> {uiText("New folder")}
               </button>
               <button onClick={() => setDialog({ type: "new-page", folder: "" })} className={SECONDARY_BUTTON_CLASS}>
-                <Plus size={12} /> New page
+                <Plus size={12} /> {uiText("New page")}
               </button>
             </div>
           </div>
@@ -431,8 +432,8 @@ function TreeItems({
               <button
                 onClick={() => onNewPageIn(child.path)}
                 className="p-0.5 text-text-muted hover:text-brand opacity-0 group-hover:opacity-100 transition-opacity"
-                aria-label={`New page in ${child.name}`}
-                title={`New page in ${child.name}`}
+                aria-label={uiText("New page in {0}", child.name)}
+                title={uiText("New page in {0}", child.name)}
               >
                 <Plus size={12} />
               </button>
@@ -496,11 +497,11 @@ function FolderSelect({
         aria-label={label}
         className="w-full appearance-none text-[13px] text-text-base bg-bg-input border border-border-strong/50 rounded-md px-2.5 pr-7 py-2 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors"
       >
-        <option value="">Top level</option>
+        <option value="">{uiText("Top level")}</option>
         {folders.map((f) => (
           <option key={f} value={f}>{folderLabel(f)}</option>
         ))}
-        {allowNew && <option value={NEW_FOLDER}>New folder…</option>}
+        {allowNew && <option value={NEW_FOLDER}>{uiText("New folder…")}</option>}
       </select>
       <ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />
     </div>
@@ -550,36 +551,36 @@ function NewPageDialog({
 
   return (
     <ContextDialog
-      title="New page"
+      title={uiText("New page")}
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>Cancel</button>
-          <button onClick={submit} disabled={action.busy} className={PRIMARY_BUTTON_CLASS}>Create page</button>
+          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>{uiText("Cancel")}</button>
+          <button onClick={submit} disabled={action.busy} className={PRIMARY_BUTTON_CLASS}>{uiText("Create page")}</button>
         </>
       }
     >
       <div>
-        <label className={LABEL_CLASS} htmlFor="new-page-title">Title</label>
+        <label className={LABEL_CLASS} htmlFor="new-page-title">{uiText("Title")}</label>
         <input
           id="new-page-title"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
-          placeholder="Setup guide"
+          placeholder={uiText("Setup guide")}
           autoFocus
           className={FIELD_CLASS}
         />
       </div>
       <div>
-        <label className={LABEL_CLASS}>Folder</label>
-        <FolderSelect value={folder} folders={folders} onChange={setFolder} allowNew label="Folder" />
+        <label className={LABEL_CLASS}>{uiText("Folder")}</label>
+        <FolderSelect value={folder} folders={folders} onChange={setFolder} allowNew label={uiText("Folder")} />
         {folder === NEW_FOLDER && (
           <input
             value={newFolderName}
             onChange={(e) => setNewFolderName(e.target.value)}
-            placeholder="Guides"
-            aria-label="New folder name"
+            placeholder={uiText("Guides")}
+            aria-label={uiText("New folder name")}
             className={`${FIELD_CLASS} mt-2`}
           />
         )}
@@ -613,34 +614,34 @@ function NewFolderDialog({
 
   return (
     <ContextDialog
-      title="New folder"
+      title={uiText("New folder")}
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>Cancel</button>
-          <button onClick={submit} disabled={action.busy} className={PRIMARY_BUTTON_CLASS}>Create folder</button>
+          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>{uiText("Cancel")}</button>
+          <button onClick={submit} disabled={action.busy} className={PRIMARY_BUTTON_CLASS}>{uiText("Create folder")}</button>
         </>
       }
     >
       <div>
-        <label className={LABEL_CLASS} htmlFor="new-folder-name">Folder name</label>
-        <input id="new-folder-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Guides" autoFocus className={FIELD_CLASS} />
+        <label className={LABEL_CLASS} htmlFor="new-folder-name">{uiText("Folder name")}</label>
+        <input id="new-folder-name" value={name} onChange={(e) => setName(e.target.value)} placeholder={uiText("Guides")} autoFocus className={FIELD_CLASS} />
       </div>
       <div>
-        <label className={LABEL_CLASS}>Inside</label>
-        <FolderSelect value={parent} folders={folders} onChange={setParent} allowNew={false} label="Parent folder" />
+        <label className={LABEL_CLASS}>{uiText("Inside")}</label>
+        <FolderSelect value={parent} folders={folders} onChange={setParent} allowNew={false} label={uiText("Parent folder")} />
       </div>
       <div>
-        <label className={LABEL_CLASS} htmlFor="new-folder-page">First page</label>
+        <label className={LABEL_CLASS} htmlFor="new-folder-page">{uiText("First page")}</label>
         <input
           id="new-folder-page"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
-          placeholder="Overview"
+          placeholder={uiText("Overview")}
           className={FIELD_CLASS}
         />
-        <p className={HINT_CLASS}>A folder always holds at least one page, here and in the Automatic cloud.</p>
+        <p className={HINT_CLASS}>{uiText("A folder always holds at least one page, here and in the Automatic cloud.")}</p>
       </div>
       <DialogError message={action.error} />
     </ContextDialog>
@@ -677,28 +678,28 @@ function MovePageDialog({
 
   return (
     <ContextDialog
-      title="Move or rename page"
+      title={uiText("Move or rename page")}
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>Cancel</button>
-          <button onClick={submit} disabled={action.busy} className={PRIMARY_BUTTON_CLASS}>Move page</button>
+          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>{uiText("Cancel")}</button>
+          <button onClick={submit} disabled={action.busy} className={PRIMARY_BUTTON_CLASS}>{uiText("Move page")}</button>
         </>
       }
     >
       <div>
-        <label className={LABEL_CLASS} htmlFor="move-page-name">Name</label>
+        <label className={LABEL_CLASS} htmlFor="move-page-name">{uiText("Name")}</label>
         <input id="move-page-name" value={name} onChange={(e) => setName(e.target.value)} autoFocus className={FIELD_CLASS} />
       </div>
       <div>
-        <label className={LABEL_CLASS}>Folder</label>
-        <FolderSelect value={folder} folders={folders} onChange={setFolder} allowNew label="Destination folder" />
+        <label className={LABEL_CLASS}>{uiText("Folder")}</label>
+        <FolderSelect value={folder} folders={folders} onChange={setFolder} allowNew label={uiText("Destination folder")} />
         {folder === NEW_FOLDER && (
           <input
             value={newFolderName}
             onChange={(e) => setNewFolderName(e.target.value)}
-            placeholder="Guides"
-            aria-label="New folder name"
+            placeholder={uiText("Guides")}
+            aria-label={uiText("New folder name")}
             className={`${FIELD_CLASS} mt-2`}
           />
         )}

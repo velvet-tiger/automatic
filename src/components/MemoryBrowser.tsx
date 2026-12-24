@@ -1,3 +1,4 @@
+import { uiText } from "../lib/i18n";
 import { useState, useMemo, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -117,7 +118,7 @@ function MemoryRow({
           <button
             onClick={onCopy}
             className="text-text-muted hover:text-text-base p-1.5 hover:bg-bg-base rounded transition-colors"
-            title="Copy value"
+            title={uiText("Copy value")}
           >
             {isCopied ? (
               <Check size={13} className="text-success" />
@@ -132,14 +133,14 @@ function MemoryRow({
                 ? "text-brand bg-brand/10 hover:bg-brand/20"
                 : "text-text-muted hover:text-text-base hover:bg-bg-base"
             }`}
-            title={isEditing ? "Cancel edit" : "Edit memory"}
+            title={isEditing ? uiText("Cancel edit") : uiText("Edit memory")}
           >
             <Edit2 size={13} />
           </button>
           <button
             onClick={onDelete}
             className="text-text-muted hover:text-danger p-1.5 hover:bg-bg-base rounded transition-colors"
-            title="Delete memory"
+            title={uiText("Delete memory")}
           >
             <Trash2 size={13} />
           </button>
@@ -163,14 +164,14 @@ function MemoryRow({
                   onClick={onCancelEdit}
                   className="px-3 py-1 text-[12px] font-medium text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors"
                 >
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
                 <button
                   disabled={saving || editValue.trim() === ""}
                   onClick={onSave}
                   className="px-3 py-1 text-[12px] font-medium bg-brand hover:bg-brand-hover disabled:opacity-50 disabled:cursor-not-allowed text-white rounded transition-colors"
                 >
-                  {saving ? "Saving…" : "Save"}
+                  {saving ? uiText("Saving…") : uiText("Save")}
                 </button>
               </div>
             </div>
@@ -201,7 +202,7 @@ function AddMemoryModal({ onClose, onSave, saving }: AddMemoryModalProps) {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
       <div className="bg-bg-input border border-border-strong/40 rounded-xl shadow-xl w-full max-w-lg mx-4 p-5">
         <div className="flex items-center justify-between mb-4">
-          <h3 className="text-[14px] font-semibold text-text-base">Add Memory</h3>
+          <h3 className="text-[14px] font-semibold text-text-base">{uiText("Add Memory")}</h3>
           <button onClick={onClose} className="text-text-muted hover:text-text-base p-1 rounded transition-colors">
             <X size={16} />
           </button>
@@ -209,25 +210,25 @@ function AddMemoryModal({ onClose, onSave, saving }: AddMemoryModalProps) {
         <div className="space-y-3">
           <div>
             <label className="text-[11px] font-medium text-text-muted uppercase tracking-wide mb-1 block">
-              Key
+              {uiText("Key")}
             </label>
             <input
               type="text"
               value={key}
               onChange={(e) => setKey(e.target.value)}
-              placeholder="e.g. conventions/naming"
+              placeholder={uiText("e.g. conventions/naming")}
               className="w-full text-[13px] text-text-base font-mono bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand"
               autoFocus
             />
           </div>
           <div>
             <label className="text-[11px] font-medium text-text-muted uppercase tracking-wide mb-1 block">
-              Value
+              {uiText("Value")}
             </label>
             <textarea
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              placeholder="Describe the memory…"
+              placeholder={uiText("Describe the memory…")}
               rows={6}
               className="w-full text-[13px] text-text-base font-mono bg-bg-base border border-border-strong/40 rounded px-3 py-2 focus:outline-none focus:border-brand resize-none custom-scrollbar"
             />
@@ -238,14 +239,14 @@ function AddMemoryModal({ onClose, onSave, saving }: AddMemoryModalProps) {
             onClick={onClose}
             className="px-3 py-1.5 text-[12px] font-medium text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors"
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button
             disabled={saving || key.trim() === "" || value.trim() === ""}
             onClick={() => onSave(key.trim(), value.trim())}
             className="px-3 py-1.5 text-[12px] font-medium bg-brand hover:bg-brand-hover disabled:opacity-50 disabled:cursor-not-allowed text-white rounded transition-colors"
           >
-            {saving ? "Saving…" : "Add Memory"}
+            {saving ? uiText("Saving…") : uiText("Add Memory")}
           </button>
         </div>
       </div>
@@ -415,8 +416,8 @@ export function MemoryBrowser({
   const clearAll = async () => {
     if (
       !(await ask(
-        "Are you sure you want to clear all memory for this project? This cannot be undone.",
-        { title: "Clear Memories", kind: "warning" }
+        uiText("Are you sure you want to clear all memory for this project? This cannot be undone."),
+        { title: uiText("Clear Memories"), kind: "warning" }
       ))
     )
       return;
@@ -465,12 +466,12 @@ export function MemoryBrowser({
       {/* Header */}
       <div className="flex items-start justify-between mb-4">
         <div>
-          <h3 className="text-[14px] font-medium text-text-base">Agent Memory</h3>
+          <h3 className="text-[14px] font-medium text-text-base">{uiText("Agent Memory")}</h3>
           <p className="text-[12px] text-text-muted mt-0.5">
-            Persistent context and learnings stored by agents.
+            {uiText("Persistent context and learnings stored by agents.")}
             {totalCount > 0 && (
               <span className="ml-1 text-text-muted/60">
-                {totalCount} {totalCount === 1 ? "entry" : "entries"}
+                {totalCount} {totalCount === 1 ? uiText("entry") : uiText("entries")}
               </span>
             )}
           </p>
@@ -479,24 +480,24 @@ export function MemoryBrowser({
           {onTidy && (
             <button
               onClick={onTidy}
-              title="Open a new agent session that merges, rewrites and removes memories. It asks before it changes anything."
+              title={uiText("Open a new agent session that merges, rewrites and removes memories. It asks before it changes anything.")}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-bg-input hover:bg-bg-sidebar text-text-base rounded text-[12px] font-medium border border-border-strong/40 transition-colors"
             >
-              <Sparkles size={12} /> Tidy with a session
+              <Sparkles size={12} /> {uiText("Tidy with a session")}
             </button>
           )}
           <button
             onClick={() => setShowAddModal(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors"
           >
-            <Plus size={12} /> Add
+            <Plus size={12} /> {uiText("Add")}
           </button>
           {totalCount > 0 && (
             <button
               onClick={clearAll}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-danger/10 hover:bg-danger/20 text-danger rounded text-[12px] font-medium border border-danger/20 transition-colors"
             >
-              <Trash2 size={12} /> Clear All
+              <Trash2 size={12} /> {uiText("Clear All")}
             </button>
           )}
         </div>
@@ -504,22 +505,22 @@ export function MemoryBrowser({
 
       {/* Loading state */}
       {loading ? (
-        <div className="text-[13px] text-text-muted text-center py-8">Loading memories…</div>
+        <div className="text-[13px] text-text-muted text-center py-8">{uiText("Loading memories…")}</div>
       ) : totalCount === 0 ? (
         /* Empty state */
         <div className="text-center py-12 bg-bg-input rounded-lg border border-border-strong/40 border-dashed">
           <div className="w-12 h-12 mx-auto mb-3 rounded-full bg-bg-sidebar flex items-center justify-center">
             <Brain size={20} className="text-text-muted" />
           </div>
-          <h4 className="text-[13px] font-medium text-text-base mb-1">No memories yet</h4>
+          <h4 className="text-[13px] font-medium text-text-base mb-1">{uiText("No memories yet")}</h4>
           <p className="text-[12px] text-text-muted max-w-sm mx-auto mb-4">
-            Agents haven't stored any learnings or context for this project yet.
+            {uiText("Agents haven't stored any learnings or context for this project yet.")}
           </p>
           <button
             onClick={() => setShowAddModal(true)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors"
           >
-            <Plus size={12} /> Add manually
+            <Plus size={12} /> {uiText("Add manually")}
           </button>
         </div>
       ) : (
@@ -535,7 +536,7 @@ export function MemoryBrowser({
                 type="text"
                 value={query}
                 onChange={(e) => safeSetQuery(e.target.value)}
-                placeholder="Search keys, values, sources…"
+                placeholder={uiText("Search keys, values, sources…")}
                 className="w-full pl-8 pr-8 py-1.5 text-[12px] bg-bg-input border border-border-strong/40 rounded focus:outline-none focus:border-brand text-text-base"
               />
               {query && (
@@ -556,10 +557,10 @@ export function MemoryBrowser({
                   ? "bg-brand/10 border-brand/30 text-brand"
                   : "bg-bg-input border-border-strong/40 text-text-muted hover:text-text-base"
               }`}
-              title="Sort by key"
+              title={uiText("Sort by key")}
             >
               {sortField === "key" ? <SortIcon size={12} /> : <SortAsc size={12} />}
-              Key
+              {uiText("Key")}
             </button>
             <button
               onClick={() => toggleSort("date")}
@@ -568,24 +569,24 @@ export function MemoryBrowser({
                   ? "bg-brand/10 border-brand/30 text-brand"
                   : "bg-bg-input border-border-strong/40 text-text-muted hover:text-text-base"
               }`}
-              title="Sort by date"
+              title={uiText("Sort by date")}
             >
               {sortField === "date" ? <SortIcon size={12} /> : <SortDesc size={12} />}
-              Date
+              {uiText("Date")}
             </button>
           </div>
 
           {/* Result count */}
           {query && (
             <p className="text-[11px] text-text-muted mb-2">
-              {filtered.length} {filtered.length === 1 ? "result" : "results"} for &ldquo;{query}&rdquo;
+              {filtered.length} {filtered.length === 1 ? uiText("result") : uiText("results")} {uiText("for “")}{query}{uiText("”")}
             </p>
           )}
 
           {/* Records list */}
           {filtered.length === 0 ? (
             <div className="text-center py-8 text-[13px] text-text-muted">
-              No memories match your search.
+              {uiText("No memories match your search.")}
             </div>
           ) : (
             <div className="space-y-1">
@@ -615,7 +616,7 @@ export function MemoryBrowser({
           {totalPages > 1 && (
             <div className="flex items-center justify-between mt-4 pt-3 border-t border-border-strong/40">
               <p className="text-[11px] text-text-muted">
-                Showing {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, filtered.length)} of {filtered.length}
+                {uiText("Showing")} {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, filtered.length)} {uiText("of")} {filtered.length}
               </p>
               <div className="flex items-center gap-1">
                 <button
@@ -623,7 +624,7 @@ export function MemoryBrowser({
                   onClick={() => setPage((p) => p - 1)}
                   className="px-2.5 py-1 text-[11px] font-medium border border-border-strong/40 rounded text-text-muted hover:text-text-base hover:bg-surface disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                 >
-                  Previous
+                  {uiText("Previous")}
                 </button>
                 {/* Page numbers — show a window of 5 */}
                 {Array.from({ length: totalPages }, (_, i) => i)
@@ -662,7 +663,7 @@ export function MemoryBrowser({
                   onClick={() => setPage((p) => p + 1)}
                   className="px-2.5 py-1 text-[11px] font-medium border border-border-strong/40 rounded text-text-muted hover:text-text-base hover:bg-surface disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                 >
-                  Next
+                  {uiText("Next")}
                 </button>
               </div>
             </div>

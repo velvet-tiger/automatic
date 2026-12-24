@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import { useId, type ReactNode } from "react";
 import { GitBranch } from "lucide-react";
 import type { CodeBlockRenderer } from "../../../../components/MarkdownPreview";
@@ -74,7 +75,7 @@ function GitTaskCard({ git, task, command }: { git: SessionGit; task: GitTask; c
         {command !== null && (
           <span className="text-text-muted">
             {" "}
-            The agent wrote <code className="font-mono text-[11px]">{command}</code>. Push runs it through Automatic's checks.
+            {uiText("The agent wrote")} <code className="font-mono text-[11px]">{command}</code>{uiText(". Push runs it through Automatic's checks.")}
           </span>
         )}
       </p>
@@ -90,7 +91,7 @@ function GitTaskNote({ task }: { task: GitTask }) {
   return (
     <p className="my-2 flex items-center gap-1.5 text-[13px] text-text-muted">
       <GitBranch size={13} aria-hidden="true" />
-      Git step: {TASK_TEXT[task].toLowerCase()}.
+      {uiText("Git step:")} {TASK_TEXT[task].toLowerCase()}.
     </p>
   );
 }

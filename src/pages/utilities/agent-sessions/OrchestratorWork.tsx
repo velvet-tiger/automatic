@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { whenLabel } from "../../../lib/agentSessions";
 import { isLiveStatus, statusLabel } from "../../../lib/orchestratorActivity";
 import type { WorkRow } from "../../../lib/orchestrators";
@@ -20,7 +21,7 @@ export default function OrchestratorWork({
   onOpenSession: (sessionId: string) => void;
 }) {
   if (work.length === 0) {
-    return <p className="px-6 py-5 text-[13px] text-text-muted">No sessions yet. The work this orchestrator starts shows here.</p>;
+    return <p className="px-6 py-5 text-[13px] text-text-muted">{uiText("No sessions yet. The work this orchestrator starts shows here.")}</p>;
   }
   const bySince = (a: WorkRow, b: WorkRow) => b.since.localeCompare(a.since);
   const live = (w: WorkRow) => isLiveStatus(w.status);
@@ -30,10 +31,10 @@ export default function OrchestratorWork({
       <table className="w-full border-collapse text-[13px]">
         <thead>
           <tr className="text-left text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-            <th className="px-2.5 py-1.5 border-b border-border-strong/40 font-semibold">Task</th>
-            <th className="px-2.5 py-1.5 border-b border-border-strong/40 font-semibold">Project</th>
-            <th className="px-2.5 py-1.5 border-b border-border-strong/40 font-semibold">Status</th>
-            <th className="px-2.5 py-1.5 border-b border-border-strong/40 font-semibold">Since</th>
+            <th className="px-2.5 py-1.5 border-b border-border-strong/40 font-semibold">{uiText("Task")}</th>
+            <th className="px-2.5 py-1.5 border-b border-border-strong/40 font-semibold">{uiText("Project")}</th>
+            <th className="px-2.5 py-1.5 border-b border-border-strong/40 font-semibold">{uiText("Status")}</th>
+            <th className="px-2.5 py-1.5 border-b border-border-strong/40 font-semibold">{uiText("Since")}</th>
           </tr>
         </thead>
         <tbody>
@@ -60,7 +61,7 @@ export default function OrchestratorWork({
                       </span>
                     )}
                     {w.reviews && (
-                      <span className="mr-1.5 px-1.5 py-px rounded bg-bg-input text-[11px] text-text-muted whitespace-nowrap">Review</span>
+                      <span className="mr-1.5 px-1.5 py-px rounded bg-bg-input text-[11px] text-text-muted whitespace-nowrap">{uiText("Review")}</span>
                     )}
                     <span className={open ? "text-text-base" : ""}>{w.title}</span>
                   </button>

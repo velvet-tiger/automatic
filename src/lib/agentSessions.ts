@@ -1,3 +1,4 @@
+import { uiText } from "./i18n";
 /**
  * Agent sessions: run the user's installed Claude Code, Codex or Cursor CLI
  * inside Automatic. Mirrors `src-tauri/src/agent_sessions/events.rs` and the
@@ -106,7 +107,7 @@ export interface UsageSupport {
 }
 
 /** An agent that reports usage and compacts, as Claude Code and Codex do. */
-export const FULL_USAGE_SUPPORT: UsageSupport = { label: "The agent", reportsUsage: true, compacts: true };
+export const FULL_USAGE_SUPPORT: UsageSupport = { get label() { return uiText("The agent"); }, reportsUsage: true, compacts: true };
 
 /** What `agent` reports about usage. */
 export function usageSupportFor(agent: AgentId): UsageSupport {
@@ -493,7 +494,7 @@ export function contextSegments(context: ContextUsage): ContextSegment[] {
   ];
   const reservedTokens = reserved.reduce((sum, part) => sum + part.tokens, 0);
   const free = Math.max(0, context.maxTokens - context.usedTokens - reservedTokens);
-  segments.push({ label: "Free space", tokens: free, percent: share(free), barClass: FREE_BAR_CLASS });
+  segments.push({ label: uiText("Free space"), tokens: free, percent: share(free), barClass: FREE_BAR_CLASS });
   return segments;
 }
 
@@ -1070,12 +1071,12 @@ export function isArchivedSession(session: SessionSummary): boolean {
 
 /** The groups in the order the session lists show them, with their titles. */
 export const SESSION_GROUPS: readonly { key: keyof SessionGroups; title: string }[] = [
-  { key: "needsYou", title: "Needs you" },
-  { key: "waiting", title: "Waiting" },
-  { key: "working", title: "Working" },
-  { key: "onHold", title: "On hold" },
-  { key: "complete", title: "Complete" },
-  { key: "earlier", title: "Earlier" },
+  { key: "needsYou", get title() { return uiText("Needs you"); } },
+  { key: "waiting", get title() { return uiText("Waiting"); } },
+  { key: "working", get title() { return uiText("Working"); } },
+  { key: "onHold", get title() { return uiText("On hold"); } },
+  { key: "complete", get title() { return uiText("Complete"); } },
+  { key: "earlier", get title() { return uiText("Earlier"); } },
 ];
 
 /** How the All projects session list groups its sessions. */
@@ -1086,9 +1087,9 @@ export type SessionGrouping = "status" | "project" | "orchestrator";
  * The list offers Orchestrator only while orchestrators are on.
  */
 export const SESSION_GROUPINGS: readonly { value: SessionGrouping; label: string }[] = [
-  { value: "status", label: "Status" },
-  { value: "project", label: "Project" },
-  { value: "orchestrator", label: "Orchestrator" },
+  { value: "status", get label() { return uiText("Status"); } },
+  { value: "project", get label() { return uiText("Project"); } },
+  { value: "orchestrator", get label() { return uiText("Orchestrator"); } },
 ];
 
 const DEFAULT_GROUPING: SessionGrouping = "status";
@@ -3476,7 +3477,7 @@ function applySubagent(
       kind: "subagent",
       subagentId: event.subagentId,
       toolCallId: event.toolCallId,
-      title: tool?.kind === "tool" && tool.title !== "" ? tool.title : "Subagent",
+      title: tool?.kind === "tool" && tool.title !== "" ? tool.title : uiText("Subagent"),
       agentType: null,
       activity: null,
       // While it runs, the call's output is at most a launch note.
@@ -3862,23 +3863,23 @@ export type SettingTone = "danger" | "warning" | "neutral";
 export function settingLabel(kind: SettingKind): { label: string; tone: SettingTone } {
   switch (kind) {
     case "hook":
-      return { label: "Runs a command", tone: "danger" };
+      return { label: uiText("Runs a command"), tone: "danger" };
     case "helper":
-      return { label: "Runs a command", tone: "danger" };
+      return { label: uiText("Runs a command"), tone: "danger" };
     case "allowedTool":
-      return { label: "Skips approval", tone: "danger" };
+      return { label: uiText("Skips approval"), tone: "danger" };
     case "permissionMode":
-      return { label: "Changes approvals", tone: "danger" };
+      return { label: uiText("Changes approvals"), tone: "danger" };
     case "providerSwitch":
-      return { label: "Changes billing", tone: "danger" };
+      return { label: uiText("Changes billing"), tone: "danger" };
     case "mcpServer":
-      return { label: "Starts a server", tone: "warning" };
+      return { label: uiText("Starts a server"), tone: "warning" };
     case "env":
-      return { label: "Sets a variable", tone: "warning" };
+      return { label: uiText("Sets a variable"), tone: "warning" };
     case "unreadable":
-      return { label: "Could not read", tone: "warning" };
+      return { label: uiText("Could not read"), tone: "warning" };
     case "other":
-      return { label: "Other settings", tone: "neutral" };
+      return { label: uiText("Other settings"), tone: "neutral" };
   }
 }
 

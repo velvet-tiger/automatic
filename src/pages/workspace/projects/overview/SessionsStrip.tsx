@@ -1,3 +1,4 @@
+import { uiText } from "../../../../lib/i18n";
 import {
   attentionLabel,
   backgroundTasksLabel,
@@ -37,7 +38,7 @@ export default function SessionsStrip({ sessions, error = null, projectName, onO
 
   return (
     <section
-      aria-label="Sessions that need you or are running"
+      aria-label={uiText("Sessions that need you or are running")}
       className="overflow-hidden rounded-lg border border-border-strong/40 bg-bg-input"
     >
       <div
@@ -47,16 +48,16 @@ export default function SessionsStrip({ sessions, error = null, projectName, onO
       >
         {needsYou > 0 && (
           <span className="flex items-center gap-1.5 text-warning">
-            <SessionDot state="needsYou" /> Needs you · {needsYou}
+            <SessionDot state="needsYou" /> {uiText("Needs you ·")} {needsYou}
           </span>
         )}
         {running > 0 && (
           <span className="flex items-center gap-1.5">
-            <SessionDot state="working" /> Running · {running}
+            <SessionDot state="working" /> {uiText("Running ·")} {running}
           </span>
         )}
         {listed.length === 0 && error === null && (
-          <span className="normal-case tracking-normal font-normal">No sessions need you or are running</span>
+          <span className="normal-case tracking-normal font-normal">{uiText("No sessions need you or are running")}</span>
         )}
         {error !== null && (
           <span role="alert" className="min-w-0 truncate normal-case tracking-normal font-normal text-warning" title={error}>
@@ -69,7 +70,7 @@ export default function SessionsStrip({ sessions, error = null, projectName, onO
             onClick={onShowAll}
             className="ml-auto normal-case tracking-normal font-medium text-brand hover:text-brand-hover transition-colors"
           >
-            Show all {sessions.length} {sessions.length === 1 ? "session" : "sessions"}
+            {uiText("Show all")} {sessions.length} {sessions.length === 1 ? uiText("session") : uiText("sessions")}
           </button>
         )}
       </div>
@@ -88,13 +89,13 @@ export default function SessionsStrip({ sessions, error = null, projectName, onO
                 >
                   <span className="text-[11px] leading-none">{state !== null && <SessionDot state={state} />}</span>
                   <span className="min-w-0 truncate text-[13px] text-text-base">
-                    {session.title ?? "New session"}
+                    {session.title ?? uiText("New session")}
                     {attention && <span className="text-[11px] font-medium text-warning"> · {attention}</span>}
                     {background && <span className="text-[11px] text-text-muted"> · {background}</span>}
                   </span>
                   <span className="min-w-0 truncate text-[12px] text-text-muted">{projectName(session.project)}</span>
                   <span className="text-right text-[11px] text-text-muted">
-                    {state === "working" || session.activitySince === null ? "Running" : whenLabel(session.activitySince)}
+                    {state === "working" || session.activitySince === null ? uiText("Running") : whenLabel(session.activitySince)}
                   </span>
                 </button>
               </li>

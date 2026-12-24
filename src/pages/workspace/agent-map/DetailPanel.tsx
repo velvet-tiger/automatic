@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { X } from "lucide-react";
 import type { ReactNode } from "react";
 import {
@@ -35,7 +36,7 @@ const primaryButton =
 /** The stage pipeline: four steps, the current one filled. */
 function StagePipeline({ stage }: { stage: number }) {
   return (
-    <ol className="flex gap-[3px]" aria-label="Stage">
+    <ol className="flex gap-[3px]" aria-label={uiText("Stage")}>
       {STAGE_LABELS.map((label, i) => (
         <li
           key={label}
@@ -75,14 +76,14 @@ function SessionDetails({ session, model, onOpenSession }: { session: MapSession
       <div className="mb-2.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-text-muted">
         <span className="rounded border border-border-strong/40 bg-bg-base px-1.5 text-[11px]">{project}</span>
         <span>
-          {providerLabel(session.agent)} · started by {starter}
+          {providerLabel(session.agent)} {uiText("· started by")} {starter}
         </span>
       </div>
       <Row colour={activityColour(session.activity)}>{statusLine(session)}</Row>
 
       {session.stage !== null && (
         <>
-          <Heading>Stage</Heading>
+          <Heading>{uiText("Stage")}</Heading>
           <StagePipeline stage={session.stage} />
         </>
       )}
@@ -91,7 +92,7 @@ function SessionDetails({ session, model, onOpenSession }: { session: MapSession
         <div className="mt-2.5 space-y-2">
           {session.need.approvals.map((a, i) => (
             <div key={`${a.orchestratorId}-${i}`} className="rounded-lg border border-warning/50 bg-warning/10 p-2.5 leading-snug text-text-base">
-              <div className="mb-1 text-[11px] text-text-muted">Waiting on you, from {a.orchestratorName}</div>
+              <div className="mb-1 text-[11px] text-text-muted">{uiText("Waiting on you, from")} {a.orchestratorName}</div>
               {a.summary}
               {a.detail !== null && <div className="mt-1 text-[11.5px] text-text-muted">{a.detail}</div>}
             </div>
@@ -99,20 +100,20 @@ function SessionDetails({ session, model, onOpenSession }: { session: MapSession
         </div>
       )}
 
-      <Heading>Subagents</Heading>
-      <div className="text-text-base">{subagents === 0 ? "None running" : `${subagents} running`}</div>
+      <Heading>{uiText("Subagents")}</Heading>
+      <div className="text-text-base">{subagents === 0 ? uiText("None running") : uiText("{0} running", subagents)}</div>
 
       {(reviewers.length > 0 || author !== null) && (
         <>
-          <Heading>Linked</Heading>
+          <Heading>{uiText("Linked")}</Heading>
           {reviewers.map((r) => (
             <Row key={r.id} colour={activityColour(r.activity)} meta={statusLine(r)}>
-              Reviewer · {providerLabel(r.agent)}
+              {uiText("Reviewer ·")} {providerLabel(r.agent)}
             </Row>
           ))}
           {author !== null && (
             <Row colour={activityColour(author.activity)} meta={statusLine(author)}>
-              Author · {author.ref !== null ? `${author.ref} ` : ""}
+              {uiText("Author ·")} {author.ref !== null ? `${author.ref} ` : ""}
               {author.title}
             </Row>
           )}
@@ -121,7 +122,7 @@ function SessionDetails({ session, model, onOpenSession }: { session: MapSession
 
       <div className="mt-3 flex gap-1.5">
         <button type="button" className={primaryButton} onClick={() => onOpenSession(session.id)}>
-          Open session
+          {uiText("Open session")}
         </button>
       </div>
     </>
@@ -145,16 +146,16 @@ function OrchestratorDetails({ orchestrator, model, onOpenOrchestrator }: {
         <span>{ORCHESTRATOR_STATE_LABELS[orchestrator.state]}</span>
       </div>
 
-      <Heading>Workers · {workers.length}</Heading>
+      <Heading>{uiText("Workers ·")} {workers.length}</Heading>
       {workers.length === 0 ? (
-        <div className="text-text-muted">No workers on the map</div>
+        <div className="text-text-muted">{uiText("No workers on the map")}</div>
       ) : (
         <>
           <div className="mb-1 text-[11.5px] text-text-muted">{byStage.map((s) => `${s.count} ${s.label.toLowerCase()}`).join(" · ")}</div>
           {workers.map((w) => (
             <Row key={w.id} colour={activityColour(w.activity)} meta={STAGE_LABELS[w.stage ?? 0]}>
               {w.ref !== null ? `${w.ref} ` : ""}
-              {w.reviews !== null ? "Review" : w.title}
+              {w.reviews !== null ? uiText("Review") : w.title}
             </Row>
           ))}
         </>
@@ -162,7 +163,7 @@ function OrchestratorDetails({ orchestrator, model, onOpenOrchestrator }: {
 
       {orchestrator.approvals.length > 0 && (
         <>
-          <Heading>Waiting on you · {orchestrator.approvals.length}</Heading>
+          <Heading>{uiText("Waiting on you ·")} {orchestrator.approvals.length}</Heading>
           {orchestrator.approvals.map((a) => (
             <Row key={a.key} colour="var(--warning)">
               {a.summary}
@@ -173,7 +174,7 @@ function OrchestratorDetails({ orchestrator, model, onOpenOrchestrator }: {
 
       <div className="mt-3 flex gap-1.5">
         <button type="button" className={primaryButton} onClick={() => onOpenOrchestrator(orchestrator.id)}>
-          Open orchestrator
+          {uiText("Open orchestrator")}
         </button>
       </div>
     </>
@@ -219,7 +220,7 @@ export default function DetailPanel({ model, selected, onClose, onOpenSession, o
     >
       <button
         type="button"
-        aria-label="Close details"
+        aria-label={uiText("Close details")}
         onClick={onClose}
         className="absolute right-2 top-2 rounded p-0.5 text-text-muted hover:text-text-base focus:outline-hidden focus-visible:ring-2 focus-visible:ring-brand/50"
       >

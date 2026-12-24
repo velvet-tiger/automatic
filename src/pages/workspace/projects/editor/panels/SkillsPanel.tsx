@@ -1,3 +1,4 @@
+import { uiText } from "../../../../../lib/i18n";
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import { saveProject } from "../../../../../lib/projectSaves";
@@ -77,7 +78,7 @@ export function SkillsPanel(props: SkillsPanelProps) {
         markSynced(selectedKey);
       }
     } catch (err: unknown) {
-      setError(`Save failed: ${err}`);
+      setError(uiText("Save failed: {0}", err));
       setSyncStatus(null);
     }
   };
@@ -131,7 +132,7 @@ export function SkillsPanel(props: SkillsPanelProps) {
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <Code size={13} className="text-text-muted" />
-            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Project Skills</span>
+            <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("Project Skills")}</span>
             {customSkills.length > 0 && (
               <span className="text-[10px] bg-bg-sidebar border border-border-strong/40 rounded-full px-1.5 py-0.5 text-text-muted leading-none">
                 {customSkills.length}
@@ -142,7 +143,7 @@ export function SkillsPanel(props: SkillsPanelProps) {
             onClick={handleAddCustomSkill}
             className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
           >
-            <Plus size={12} /> Add Skill
+            <Plus size={12} /> {uiText("Add Skill")}
           </button>
         </div>
 
@@ -151,7 +152,7 @@ export function SkillsPanel(props: SkillsPanelProps) {
             onClick={handleAddCustomSkill}
             className="w-full flex items-center justify-center gap-2 px-4 py-6 border border-dashed border-border-strong/60 hover:border-brand/40 rounded-lg text-text-muted hover:text-brand transition-colors text-[13px]"
           >
-            <Plus size={14} /> Create a project-scoped skill
+            <Plus size={14} /> {uiText("Create a project-scoped skill")}
           </button>
         ) : (
           <div className="space-y-2">
@@ -172,13 +173,13 @@ export function SkillsPanel(props: SkillsPanelProps) {
                         type="text"
                         value={customSkillEditName}
                         onChange={(e) => setCustomSkillEditName(e.target.value)}
-                        placeholder="skill-name (lowercase, hyphens)"
+                        placeholder={uiText("skill-name (lowercase, hyphens)")}
                         className="w-full bg-bg-sidebar border border-border-strong/40 focus:border-brand rounded-md px-3 py-1.5 text-[13px] text-text-base placeholder-text-muted/50 outline-none transition-colors font-mono"
                       />
                       <LineNumberedTextarea
                         value={customSkillEditContent}
                         onChange={setCustomSkillEditContent}
-                        placeholder="Write the skill content as Markdown with YAML frontmatter..."
+                        placeholder={uiText("Write the skill content as Markdown with YAML frontmatter...")}
                         variant="inline"
                         rows={12}
                         className="w-full"
@@ -188,13 +189,13 @@ export function SkillsPanel(props: SkillsPanelProps) {
                           onClick={() => setCustomSkillEditingIdx(null)}
                           className="px-3 py-1 text-[12px] text-text-muted hover:text-text-base transition-colors"
                         >
-                          Cancel
+                          {uiText("Cancel")}
                         </button>
                         <button
                           onClick={handleCommitCustomSkill}
                           className="flex items-center gap-1 px-3 py-1 bg-brand hover:bg-brand-hover text-white text-[12px] font-medium rounded transition-colors"
                         >
-                          <Check size={11} /> Save
+                          <Check size={11} /> {uiText("Save")}
                         </button>
                       </div>
                     </div>
@@ -207,14 +208,14 @@ export function SkillsPanel(props: SkillsPanelProps) {
                           displayName={skillDisplayName(skill.content, skill.name || "untitled-skill")}
                         />
                         {!skill.content.trim() && (
-                          <div className="text-[11px] text-text-muted/60 italic mt-0.5">Empty</div>
+                          <div className="text-[11px] text-text-muted/60 italic mt-0.5">{uiText("Empty")}</div>
                         )}
                       </div>
                       <div className="flex items-center gap-1 flex-shrink-0">
                         <button
                           onClick={() => handleStartEditCustomSkill(idx)}
                           className="p-1.5 text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded transition-colors"
-                          title="Edit"
+                          title={uiText("Edit")}
                         >
                           <Edit2 size={12} />
                         </button>
@@ -245,14 +246,14 @@ export function SkillsPanel(props: SkillsPanelProps) {
                             }
                           }}
                           className="p-1.5 text-text-muted hover:text-success hover:bg-success/10 rounded transition-colors"
-                          title="Import to global skill registry"
+                          title={uiText("Import to global skill registry")}
                         >
                           <Upload size={12} />
                         </button>
                         <button
                           onClick={() => handleDeleteCustomSkill(idx)}
                           className="p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors"
-                          title="Delete"
+                          title={uiText("Delete")}
                         >
                           <Trash2 size={12} />
                         </button>
@@ -277,7 +278,7 @@ export function SkillsPanel(props: SkillsPanelProps) {
           showDisplayNames
           lockedSkills={pluginLockedSkills}
           lockedLabel={(s) => profileLocks.skills[s]}
-          emptyMessage="No skills attached."
+          emptyMessage={uiText("No skills attached.")}
           onReadSkill={async (skillName) => {
             const content: string = await invoke("read_skill", { name: skillName });
             return content;
@@ -308,7 +309,7 @@ export function SkillsPanel(props: SkillsPanelProps) {
               setSyncStatus(`Forked "${skillName}" → project skill "${copyName}"`);
               setTimeout(() => setSyncStatus(null), 5000);
             } catch (err: unknown) {
-              setError(`Fork failed: ${err}`);
+              setError(uiText("Fork failed: {0}", err));
             }
           }}
         />
@@ -318,7 +319,7 @@ export function SkillsPanel(props: SkillsPanelProps) {
       <section>
         <div className="flex items-center gap-2">
           <Sparkles size={12} className="text-text-muted" />
-          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">AI Suggestions</span>
+          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">{uiText("AI Suggestions")}</span>
           {aiSkillsSuggestions.length > 0 && !aiSkillsLoading && (
             <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-brand/10 text-brand border border-brand/20 leading-none">
               {aiSkillsSuggestions.length}
@@ -329,23 +330,23 @@ export function SkillsPanel(props: SkillsPanelProps) {
             onClick={handleSuggestSkills}
             disabled={aiSkillsLoading}
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-text-muted hover:text-text-base border border-border-strong/50 rounded-md disabled:opacity-40 transition-colors"
-            title="Ask AI to suggest skills based on this project's configuration"
+            title={uiText("Ask AI to suggest skills based on this project's configuration")}
           >
             <Sparkles size={11} className={aiSkillsLoading ? "animate-pulse" : ""} />
-            {aiSkillsLoading ? "Analysing…" : "Suggest skills"}
+            {aiSkillsLoading ? uiText("Analysing…") : uiText("Suggest skills")}
           </button>
         </div>
 
         {aiSkillsLoading && (
           <div className="mt-2 bg-bg-input border border-border-strong/40 rounded-lg px-4 py-4 flex items-center gap-3">
             <RefreshCw size={13} className="text-brand animate-spin flex-shrink-0" />
-            <p className="text-[12px] text-text-muted">Searching the skill library and Discover…</p>
+            <p className="text-[12px] text-text-muted">{uiText("Searching the skill library and Discover…")}</p>
           </div>
         )}
 
         {!aiSkillsLoading && aiSkillsSuggestions.length === 0 && (
           <p className="mt-1.5 text-[12px] text-text-muted">
-            Click "Suggest skills" to get AI-powered recommendations based on this project.
+            {uiText("Click \"Suggest skills\" to get AI-powered recommendations based on this project.")}
           </p>
         )}
 
@@ -358,7 +359,7 @@ export function SkillsPanel(props: SkillsPanelProps) {
                   <div className="flex items-center gap-2 mb-0.5">
                     <span className="text-[13px] font-semibold text-text-base font-mono">{rec.title}</span>
                     {rec.priority === "high" && (
-                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/20 leading-none">High</span>
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/20 leading-none">{uiText("High")}</span>
                     )}
                   </div>
                   <p className="text-[12px] text-text-muted leading-relaxed">{rec.body}</p>
@@ -381,7 +382,7 @@ export function SkillsPanel(props: SkillsPanelProps) {
                         }}
                         className="text-[11px] font-medium text-text-muted hover:text-text-base border border-border-strong/50 rounded px-2 py-1 transition-colors flex items-center gap-1"
                       >
-                        <Search size={10} /> View
+                        <Search size={10} /> {uiText("View")}
                       </button>
                     )}
                     <SkillAddButton
@@ -407,7 +408,7 @@ export function SkillsPanel(props: SkillsPanelProps) {
                     removeRecommendation(rec.id);
                   }}
                   className="flex-shrink-0 p-1 text-text-muted hover:text-text-base transition-colors opacity-0 group-hover:opacity-100"
-                  title="Dismiss"
+                  title={uiText("Dismiss")}
                 >
                   <X size={12} />
                 </button>

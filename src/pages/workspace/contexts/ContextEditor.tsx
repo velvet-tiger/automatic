@@ -1,3 +1,4 @@
+import { uiText } from "../../../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
 import { invoke } from "@tauri-apps/api/core";
@@ -82,9 +83,9 @@ export function ContextEditor({
   }, [slug]);
 
   if (loadError) {
-    return <div className="p-6 text-[13px] text-danger">Couldn't open this context: {loadError}</div>;
+    return <div className="p-6 text-[13px] text-danger">{uiText("Couldn't open this context:")} {loadError}</div>;
   }
-  if (!context) return <div className="p-6 text-[13px] text-text-muted">Loading…</div>;
+  if (!context) return <div className="p-6 text-[13px] text-text-muted">{uiText("Loading…")}</div>;
 
   const editText = (patch: Partial<Pick<Context, "display_name" | "description">>) => {
     if (!latest.current) return;
@@ -138,15 +139,15 @@ export function ContextEditor({
         ? ` It will be removed from ${uses} ${uses === 1 ? "project, group or profile" : "projects, groups and profiles"}.`
         : "";
     const confirmed = await ask(
-      `Delete "${context.display_name || context.slug}"?${usedNote} Its pages are deleted too. Linked folders, files and web pages aren't touched. This can't be undone.`,
-      { title: "Delete context", kind: "warning" },
+      uiText("Delete \"{0}\"?{1} Its pages are deleted too. Linked folders, files and web pages aren't touched. This can't be undone.", context.display_name || context.slug, usedNote),
+      { title: uiText("Delete context"), kind: "warning" },
     );
     if (!confirmed) return;
     try {
       await invoke("delete_context", { slug });
       onDeleted();
     } catch (err) {
-      setLoadError(`Couldn't delete: ${err}`);
+      setLoadError(uiText("Couldn't delete: {0}", err));
     }
   };
 
@@ -155,13 +156,13 @@ export function ContextEditor({
   const tabs: { id: EditorTab; label: string }[] =
     context.location === "local"
       ? [
-          { id: "main", label: "Pages" },
-          { id: "linked", label: linkedCount > 0 ? `Linked material · ${linkedCount}` : "Linked material" },
-          { id: "used-by", label: "Used by" },
+          { id: "main", label: uiText("Pages") },
+          { id: "linked", label: linkedCount > 0 ? uiText("Linked material · {0}", linkedCount) : uiText("Linked material") },
+          { id: "used-by", label: uiText("Used by") },
         ]
       : [
-          { id: "main", label: "Sources" },
-          { id: "used-by", label: "Used by" },
+          { id: "main", label: uiText("Sources") },
+          { id: "used-by", label: uiText("Used by") },
         ];
   // One pages collection stretches to the bottom of the drawer. Several stack at a fixed height instead.
   const pagesFill = tab === "main" && context.location === "local" && docSources.length <= 1;
@@ -171,12 +172,12 @@ export function ContextEditor({
     <div className="flex-1 flex flex-col h-full min-h-0">
       <div className="h-11 pl-6 pr-12 border-b border-border-strong/40 flex items-center justify-between gap-3">
         <span className="text-[12px] text-text-muted truncate">
-          {context.location === "cloud" ? "Linked cloud context" : "Context"}
+          {context.location === "cloud" ? uiText("Linked cloud context") : uiText("Context")}
         </span>
         <div className="flex items-center gap-3">
           <span className={`text-[11px] ${autosave.status.kind === "error" ? "text-danger" : "text-text-muted"}`}>{saveText}</span>
           <div className="relative">
-            <button onClick={() => setMenuOpen(!menuOpen)} className="p-1 text-text-muted hover:text-text-base rounded transition-colors" aria-label="More actions" aria-expanded={menuOpen}>
+            <button onClick={() => setMenuOpen(!menuOpen)} className="p-1 text-text-muted hover:text-text-base rounded transition-colors" aria-label={uiText("More actions")} aria-expanded={menuOpen}>
               <MoreHorizontal size={16} />
             </button>
             {menuOpen && (
@@ -185,10 +186,10 @@ export function ContextEditor({
                   onClick={() => { setMenuOpen(false); setChangingId(true); }}
                   className="w-full text-left px-3 py-2 text-[12px] text-text-base hover:bg-bg-input transition-colors"
                 >
-                  Change ID…
+                  {uiText("Change ID…")}
                 </button>
                 <button onClick={() => void handleDelete()} className="w-full flex items-center gap-2 text-left px-3 py-2 text-[12px] text-danger hover:bg-bg-input transition-colors">
-                  <Trash2 size={12} /> Delete context
+                  <Trash2 size={12} /> {uiText("Delete context")}
                 </button>
               </DropdownMenu>
             )}
@@ -202,22 +203,22 @@ export function ContextEditor({
             value={context.display_name}
             onChange={(e) => editText({ display_name: e.target.value })}
             onBlur={() => void autosave.flush()}
-            placeholder="Untitled context"
-            aria-label="Name"
+            placeholder={uiText("Untitled context")}
+            aria-label={uiText("Name")}
             className="w-full bg-transparent text-[20px] font-semibold text-text-base placeholder-text-muted/50 outline-none border-b border-transparent hover:border-border-strong/40 focus:border-brand/60 pb-1 transition-colors"
           />
           <textarea
             value={context.description}
             onChange={(e) => editText({ description: e.target.value })}
             onBlur={() => void autosave.flush()}
-            placeholder="What is this context about? Agents read this first."
-            aria-label="Description"
+            placeholder={uiText("What is this context about? Agents read this first.")}
+            aria-label={uiText("Description")}
             rows={2}
             className="mt-2 w-full bg-transparent text-[13px] text-text-base placeholder-text-muted/50 outline-none resize-none border-b border-transparent hover:border-border-strong/40 focus:border-brand/60 transition-colors"
           />
         </div>
 
-        <div role="tablist" aria-label="Context sections" className="shrink-0 self-start inline-flex gap-1 p-1 bg-bg-sidebar rounded-lg">
+        <div role="tablist" aria-label={uiText("Context sections")} className="shrink-0 self-start inline-flex gap-1 p-1 bg-bg-sidebar rounded-lg">
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -238,14 +239,14 @@ export function ContextEditor({
           {tab === "main" &&
             (context.location === "local" ? (
               docSources.length === 0 ? (
-                <PagesSection contextSlug={context.slug} sourceId={null} heading="Pages" ensureSource={ensurePagesSource} fill />
+                <PagesSection contextSlug={context.slug} sourceId={null} heading={uiText("Pages")} ensureSource={ensurePagesSource} fill />
               ) : (
                 docSources.map((source) => (
                   <PagesSection
                     key={source.id}
                     contextSlug={context.slug}
                     sourceId={source.id}
-                    heading={docSources.length === 1 ? "Pages" : source.display_name || displayName(source.id)}
+                    heading={docSources.length === 1 ? uiText("Pages") : source.display_name || displayName(source.id)}
                     ensureSource={async () => source.id}
                     fill={pagesFill}
                   />
@@ -306,7 +307,7 @@ function ChangeIdDialog({
     const next = value.trim();
     if (next === current) return onClose();
     if (!isValidSlug(next)) {
-      setError("Use lowercase letters, numbers, dots, dashes and underscores, starting with a letter or number.");
+      setError(uiText("Use lowercase letters, numbers, dots, dashes and underscores, starting with a letter or number."));
       return;
     }
     setBusy(true);
@@ -321,12 +322,12 @@ function ChangeIdDialog({
 
   return (
     <ContextDialog
-      title="Change context ID"
+      title={uiText("Change context ID")}
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>Cancel</button>
-          <button onClick={() => void submit()} disabled={busy} className={PRIMARY_BUTTON_CLASS}>Change ID</button>
+          <button onClick={onClose} className={SECONDARY_BUTTON_CLASS}>{uiText("Cancel")}</button>
+          <button onClick={() => void submit()} disabled={busy} className={PRIMARY_BUTTON_CLASS}>{uiText("Change ID")}</button>
         </>
       }
     >
@@ -341,7 +342,7 @@ function ChangeIdDialog({
           className={`${FIELD_CLASS} font-mono`}
         />
         <p className={HINT_CLASS}>
-          Agents and the CLI refer to the context by this ID. Projects and groups that use it are updated for you.
+          {uiText("Agents and the CLI refer to the context by this ID. Projects and groups that use it are updated for you.")}
         </p>
       </div>
       <DialogError message={error} />
@@ -369,9 +370,9 @@ function CloudSourcesSection({ contextSlug, contextId }: { contextSlug: string; 
 
   return (
     <section>
-      <h3 className="text-[14px] font-medium text-text-base">In the Automatic cloud</h3>
+      <h3 className="text-[14px] font-medium text-text-base">{uiText("In the Automatic cloud")}</h3>
       <p className="text-[12px] text-text-muted mt-0.5 mb-2">
-        This context lives in the web app ({contextId}). Agents read it as your signed-in account.
+        {uiText("This context lives in the web app (")}{contextId}{uiText("). Agents read it as your signed-in account.")}
       </p>
       {error && (
         <div className="flex items-start gap-2 px-3 py-2 bg-danger/10 border border-danger/30 rounded-lg text-[12px] text-danger">
@@ -379,8 +380,8 @@ function CloudSourcesSection({ contextSlug, contextId }: { contextSlug: string; 
           <span className="break-words">{error}</span>
         </div>
       )}
-      {!error && sources === null && <p className="text-[12px] text-text-muted">Loading sources…</p>}
-      {sources && sources.length === 0 && <p className="text-[12px] text-text-muted">No sources you can read.</p>}
+      {!error && sources === null && <p className="text-[12px] text-text-muted">{uiText("Loading sources…")}</p>}
+      {sources && sources.length === 0 && <p className="text-[12px] text-text-muted">{uiText("No sources you can read.")}</p>}
       {sources && sources.length > 0 && (
         <ul className="border border-border-strong/40 rounded-lg bg-bg-input divide-y divide-border-strong/30">
           {sources.map((s) => (
@@ -395,7 +396,7 @@ function CloudSourcesSection({ contextSlug, contextId }: { contextSlug: string; 
                   onClick={() => setPreviewId(previewId === s.id ? null : s.id)}
                   className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors"
                 >
-                  <Eye size={12} /> {previewId === s.id ? "Hide preview" : "Preview"}
+                  <Eye size={12} /> {previewId === s.id ? uiText("Hide preview") : uiText("Preview")}
                 </button>
               </div>
               {previewId === s.id && (
