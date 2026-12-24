@@ -80,7 +80,7 @@ Stored as `{"type": "http" | "sse", "url", "headers"}`.
 - A name that differs only in letter case or Unicode normalisation from a name a project uses is a conflict. The reason names the project. Sync on a case-insensitive disk would otherwise give that project the new item without the preview showing it.
 - Writes are create-only. A server file is opened with `create_new`. A skill folder is created with `create_dir`, and an existing folder is a conflict. On a file system that ignores case or Unicode normalisation (APFS, NTFS), a variant of an existing name therefore can never be written into. The name check catches the same variants first, so this is a second guard.
 - Each skill is checked again just before it is copied. If the copy fails part way, the new library folder and its entry in `skill-scans.json` are removed.
-- Imported skills are grouped in a collection named after the package.
+- Imported skills are placed in a skill group named after the package.
 
 ## Limits
 
