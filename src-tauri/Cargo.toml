@@ -51,6 +51,9 @@ tauri-plugin-notification = "2.4"
 # post-quantum key exchange (VEL-730).
 tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
 tauri-plugin-deep-link = "2"
+# One running copy per user, in release builds (see `run` in `src/lib.rs`).
+# `deep-link` hands a link from the second copy to the deep-link plugin.
+tauri-plugin-single-instance = { version = "2.5", features = ["deep-link"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The keyring API. Since keyring 4 each OS store is its own crate, added per

@@ -60,7 +60,18 @@ mod commands;
 pub fn run() {
     use commands::*;
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Must stay the first plugin. A second copy exits inside its setup,
+    // before the setup below can resume the agent sessions the running copy
+    // drives. A debug build has its own data folder but the same bundle
+    // identifier, which names the lock, so it takes no part: it must run
+    // beside the installed app.
+    let builder = if cfg!(debug_assertions) {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(handle_second_launch))
+    };
+    builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -81,18 +92,12 @@ pub fn run() {
             // Listens for automatic:// URLs from the OS and emits a Tauri
             // event so the React frontend can show an install dialog.
             {
-                use tauri::Emitter;
                 use tauri_plugin_deep_link::DeepLinkExt;
 
                 let handle = app.handle().clone();
                 app.deep_link().on_open_url(move |event| {
                     for url in event.urls() {
-                        let uri = url.as_str().to_string();
-                        if let Ok(params) = core::remote_sources::parse_install_uri(&uri) {
-                            let _ = handle.emit("deep-link://install", &params);
-                        } else {
-                            eprintln!("[automatic] ignoring unrecognised deep link: {}", uri);
-                        }
+                        open_link(&handle, url.as_str());
                     }
                 });
             }
@@ -737,6 +742,46 @@ pub fn run() {
         .run(handle_run_event);
 }
 
+/// Shows the install dialog for the `automatic://` link `uri`.
+fn open_link(app: &tauri::AppHandle, uri: &str) {
+    use tauri::Emitter;
+    if let Ok(params) = core::remote_sources::parse_install_uri(uri) {
+        let _ = app.emit("deep-link://install", &params);
+    } else {
+        eprintln!("[automatic] ignoring unrecognised deep link: {}", uri);
+    }
+}
+
+/// Runs in the copy that is already open when the user starts another one,
+/// which then exits. `args` is the other copy's full argv.
+///
+/// On Windows and Linux the single-instance plugin has already handed a link
+/// in `args` to the deep-link plugin. That plugin reads no arguments on
+/// macOS, where links normally arrive as events, so a link given to the
+/// binary itself is opened here.
+///
+/// An updater restart does not end up here: Tauri releases the lock in
+/// `cleanup_before_exit`, before it starts the new process.
+fn handle_second_launch(app: &tauri::AppHandle, args: Vec<String>, _cwd: String) {
+    show_main_window(app);
+    if cfg!(target_os = "macos") {
+        for link in args.iter().skip(1).filter(|arg| cli::is_app_link(arg)) {
+            open_link(app, link);
+        }
+    }
+}
+
+/// Brings the main window back from hidden or minimised, and to the front.
+/// Each step is best effort: a window that cannot take the focus still shows.
+fn show_main_window(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window(window_fit::MAIN_WINDOW) {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 // ── Window lifecycle (macOS "stay running in the Dock" convention) ─────────
 
 /// Closing the window hides it instead of quitting the app, matching how
@@ -808,11 +853,7 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
     } = event
     {
         if !has_visible_windows {
-            use tauri::Manager;
-            if let Some(window) = app_handle.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            show_main_window(app_handle);
         }
     }
 }
