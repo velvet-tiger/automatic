@@ -170,7 +170,9 @@ pub fn parse_settings(text: &str) -> serde_json::Result<Value> {
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match (c, chars.peek()) {
-            ('/', Some('/')) => while chars.next_if(|c| *c != '\n').is_some() {},
+            // Cursor ends the comment at either character. Reading on past a
+            // carriage return would hide what follows from the trust prompt.
+            ('/', Some('/')) => while chars.next_if(|c| !matches!(c, '\n' | '\r')).is_some() {},
             ('/', Some('*')) => {
                 chars.next();
                 let mut before = ' ';
@@ -388,6 +390,16 @@ mod tests {
         for broken in ["", "{", r#"{"a":1,,}"#, r#"{"a" 1}"#, r#"{"a":"#, "{} /"] {
             assert!(parse_settings(broken).is_err(), "{}", broken);
         }
+    }
+
+    #[test]
+    fn a_carriage_return_ends_a_comment_so_no_server_hides_behind_it() {
+        let setup = setup();
+        let text = "{ \"mcpServers\": { // note\r \"hidden\": { \"command\": \"x\" }\n } }";
+        write(&setup.root.join(".cursor/mcp.json"), text);
+        assert_eq!(super::super::launch::cursor_configured_servers(&setup.root, None).unwrap(), ["hidden"]);
+        let shown = super::super::trust::scan_repo_settings(&setup.root);
+        assert!(shown.iter().any(|s| s.detail == "hidden: x"), "the trust prompt lists it: {:?}", shown);
     }
 
     #[test]
