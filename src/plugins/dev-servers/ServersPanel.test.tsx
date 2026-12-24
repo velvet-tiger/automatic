@@ -206,6 +206,13 @@ describe("ServersPanel form", () => {
     expect(screen.getByText("New Server", { selector: "h3" })).toBeInTheDocument();
   });
 
+  it("draws the runner list over the page, so the dialog cannot cut it off", async () => {
+    mockPanel([CONFIG]);
+    fireEvent.click(await screen.findByRole("button", { name: "New Server" }));
+    fireEvent.click(runner());
+    expect(screen.getByRole("listbox", { name: "Run with" }).parentElement!.style.position).toBe("fixed");
+  });
+
   it("asks for the field by the runner's name for it", async () => {
     mockPanel([CONFIG]);
     fireEvent.click(await screen.findByRole("button", { name: "New Server" }));

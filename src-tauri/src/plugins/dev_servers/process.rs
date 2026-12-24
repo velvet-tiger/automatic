@@ -176,16 +176,6 @@ fn find_program(binary: &str, nvm_bin: Option<&Path>) -> Result<PathBuf, String>
 fn program_command(program: &Path, arguments: &[String]) -> Command {
     let mut cmd = crate::core::git_guard::console_free_command(program);
     cmd.args(arguments);
-    let is_shim = program
-        .extension()
-        .is_some_and(|ending| ending.eq_ignore_ascii_case("cmd") || ending.eq_ignore_ascii_case("bat"));
-    if is_shim {
-        // npm's shim calls plain `node` when none sits beside it, and
-        // `cmd.exe` looks in the project folder before `PATH`. This stops
-        // that. Scripts inherit it, so one that runs a batch file of its own
-        // has to write `.\build.bat`, not `build.bat`.
-        cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
-    }
     cmd
 }
 
@@ -1360,21 +1350,6 @@ mod tests {
         assert_eq!(program_in(dir.path(), "npm", &endings), Some(dir.path().join("npm.cmd")));
         assert_eq!(program_in(dir.path(), "uv", &endings), Some(dir.path().join("uv.exe")));
         assert_eq!(program_in(dir.path(), "yarn", &endings), None);
-    }
-
-    /// A shim's own `cmd.exe` must not run a `node.exe` from the project
-    /// folder either.
-    #[test]
-    fn only_a_batch_shim_is_told_to_skip_the_current_folder() {
-        let skips = |program: &str| {
-            program_command(Path::new(program), &[])
-                .get_envs()
-                .any(|(name, value)| name == "NoDefaultCurrentDirectoryInExePath" && value.is_some())
-        };
-        assert!(skips("/node/npm.cmd"));
-        assert!(skips("/tools/composer.BAT"));
-        assert!(!skips("/tools/uv.exe"));
-        assert!(!skips("/usr/bin/make"));
     }
 
     /// An argument line is split here and never reaches a shell.

@@ -226,7 +226,10 @@ fn cargo_binaries(file: &ProjectFile, manifest: &toml::Table) -> Result<BTreeSet
     };
     let text = |value: &toml::Value, key: &str| value.get(key).and_then(toml::Value::as_str).map(str::to_string);
     let mut bins: BTreeSet<String> = listed.iter().filter_map(|bin| text(bin, "name")).collect();
-    let paths: Vec<PathBuf> = listed.iter().filter_map(|bin| text(bin, "path")).map(PathBuf::from).collect();
+    // Compared from the package folder, as cargo does, so `./src/main.rs`
+    // and `src/main.rs` are the same file.
+    let root = file.path.parent().unwrap_or(Path::new(""));
+    let paths: Vec<PathBuf> = listed.iter().filter_map(|bin| text(bin, "path")).map(|path| root.join(path)).collect();
 
     // In the 2015 edition, the default, listing any binary turns the search off.
     let is_2015 = package.get("edition").is_none_or(|edition| edition.as_str() == Some("2015"));
@@ -235,9 +238,8 @@ fn cargo_binaries(file: &ProjectFile, manifest: &toml::Table) -> Result<BTreeSet
         .and_then(toml::Value::as_bool)
         .unwrap_or(!(is_2015 && !listed.is_empty()));
     if searches {
-        let root = file.path.parent().unwrap_or(Path::new(""));
         let found = found_binaries(root, text(package, "name"));
-        bins.extend(found.into_iter().filter(|(_, path)| !paths.contains(path)).map(|(name, _)| name));
+        bins.extend(found.into_iter().filter(|(_, path)| !paths.contains(&root.join(path))).map(|(name, _)| name));
     }
     Ok(bins)
 }
@@ -920,6 +922,10 @@ tasks:
         // A listed binary replaces the found one with the same path.
         let renamed = format!("{package}[[bin]]\nname = 'main'\npath = 'src/main.rs'\n");
         assert_eq!(runs(&renamed), ["run --bin api", "run --bin main", "run --bin worker"]);
+        for path in ["./src/main.rs", "src//main.rs", "src/./main.rs"] {
+            let respelled = renamed.replace("src/main.rs", path);
+            assert_eq!(runs(&respelled), ["run --bin api", "run --bin main", "run --bin worker"], "{path}");
+        }
         // The search is off when asked, and in 2015 once a binary is listed.
         assert_eq!(runs(&renamed.replace("edition = '2021'", "autobins = false")), ["run"]);
         assert_eq!(runs(&renamed.replace("edition = '2021'\n", "")), ["run"]);
