@@ -99,10 +99,18 @@ function summary(id: string, name: string): OrchestratorSummary {
   };
 }
 
+/** Wait until the ledger is on screen: only a loaded ledger gives the Notes tab a count. */
+async function ledgerLoaded() {
+  await waitFor(() => expect(screen.getByRole("tab", { name: /Notes/ }).textContent).toBe("Notes1"));
+}
+
 beforeEach(() => {
   resetInvokeMock();
   openSession.mockReset();
-  orchestrators = [summary("o1", "Dispatcher"), summary("o2", "Merge queue")];
+  orchestrators = [
+    { ...summary("o1", "Dispatcher"), needsYou: ledger.approvals.length, approvals: ledger.approvals },
+    summary("o2", "Merge queue"),
+  ];
 });
 
 describe("OrchestratorView", () => {
@@ -115,10 +123,34 @@ describe("OrchestratorView", () => {
     expect(screen.queryByText("Fix the build")).toBeNull();
   });
 
+  it("shows what waits on the user while the ledger is still loading", () => {
+    mockInvoke({ orchestrator_ledger: () => new Promise(() => {}) });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    expect(screen.getByRole("tab", { name: /Conversation/ }).textContent).toBe("Conversation1");
+    expect(screen.getByText("A deploy needs you")).toBeTruthy();
+  });
+
+  it("shows a failed ledger read on Conversation, and still shows what waits on the user", async () => {
+    mockInvoke({ orchestrator_ledger: () => Promise.reject(new Error("denied")) });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    await screen.findByText(/Could not read the ledger: Error: denied/);
+    expect(screen.getByText("A deploy needs you")).toBeTruthy();
+  });
+
+  it("keeps the ledger when only the Work list read fails, and says so in the Work tab", async () => {
+    mockInvoke({ orchestrator_ledger: ledger, orchestrator_work: () => Promise.reject(new Error("denied")) });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    await ledgerLoaded();
+    expect(screen.getByRole("tab", { name: /Work/ }).textContent).toBe("Work");
+    expect(screen.queryByText(/Could not read the ledger/)).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
+    expect(screen.getByText(/Could not read the work list: Error: denied/)).toBeTruthy();
+  });
+
   it("shows open work first and ended work after it, and opens a session from its row", async () => {
     mockInvoke({ orchestrator_ledger: { ...ledger, work: [] }, orchestrator_work: work });
     render(<OrchestratorView id="o1" runPanel={() => null} />);
-    await screen.findByText("A deploy needs you");
+    await ledgerLoaded();
     fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
     const panel = screen.getByRole("tabpanel", { name: /Work/ });
     const rows = within(panel).getAllByRole("row").slice(1);
@@ -136,7 +168,7 @@ describe("OrchestratorView", () => {
       let rows: WorkRow[] = work;
       mockInvoke({ orchestrator_ledger: { ...ledger, work: [] }, orchestrator_work: () => Promise.resolve(rows) });
       render(<OrchestratorView id="o1" runPanel={() => null} />);
-      await screen.findByText("A deploy needs you");
+      await ledgerLoaded();
       fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
       const panel = screen.getByRole("tabpanel", { name: /Work/ });
       expect(within(panel).getAllByRole("row")[1].textContent).toContain("Asking");
@@ -167,7 +199,7 @@ describe("OrchestratorView", () => {
         },
       });
       const view = render(<OrchestratorView id="o1" runPanel={() => null} />);
-      await screen.findByText("A deploy needs you");
+      await ledgerLoaded();
       fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
       await act(async () => {
         await vi.advanceTimersByTimeAsync(WORK_POLL_MS);
@@ -209,7 +241,7 @@ describe("OrchestratorView", () => {
         orchestrator_work: () => (fail ? Promise.reject(new Error("denied")) : Promise.resolve(work)),
       });
       render(<OrchestratorView id="o1" runPanel={() => null} />);
-      await screen.findByText("A deploy needs you");
+      await ledgerLoaded();
       fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
       fail = true;
       await act(async () => {
@@ -247,7 +279,7 @@ describe("OrchestratorView", () => {
     mockInvoke({ orchestrator_ledger: ledger });
     // AgentSessions renders the view keyed by its id.
     const { rerender } = render(<OrchestratorView key="o1" id="o1" runPanel={() => null} />);
-    await screen.findByText("A deploy needs you");
+    await ledgerLoaded();
     fireEvent.click(screen.getByRole("tab", { name: /Notes/ }));
     expect(screen.getByRole("tab", { name: /Notes/ }).getAttribute("aria-selected")).toBe("true");
     rerender(<OrchestratorView key="o2" id="o2" runPanel={() => null} />);
@@ -265,7 +297,7 @@ describe("OrchestratorView schedule", () => {
     mockInvoke({ orchestrator_ledger: ledger });
     render(<OrchestratorView id="o1" runPanel={() => null} />);
     expect(screen.getByRole("img", { name: "Wakes every 30 min" })).toBeTruthy();
-    await screen.findByText("A deploy needs you");
+    await ledgerLoaded();
   });
 
   it("says a paused orchestrator wakes only once resumed", async () => {
@@ -273,14 +305,14 @@ describe("OrchestratorView schedule", () => {
     mockInvoke({ orchestrator_ledger: ledger });
     render(<OrchestratorView id="o1" runPanel={() => null} />);
     expect(screen.getByRole("img", { name: "Wakes every 30 min when resumed" })).toBeTruthy();
-    await screen.findByText("A deploy needs you");
+    await ledgerLoaded();
   });
 
   it("marks no schedule on an orchestrator without one", async () => {
     mockInvoke({ orchestrator_ledger: ledger });
     render(<OrchestratorView id="o1" runPanel={() => null} />);
     expect(screen.queryByRole("img", { name: /Wakes every/ })).toBeNull();
-    await screen.findByText("A deploy needs you");
+    await ledgerLoaded();
   });
 });
 
@@ -291,7 +323,7 @@ describe("OrchestratorView pause and resume", () => {
     render(<OrchestratorView id="o1" runPanel={() => null} />);
     const when = new Date("2026-12-14T09:05:00Z").toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
     expect(screen.getByText(`App · Paused by you since ${when}`)).toBeTruthy();
-    await screen.findByText("A deploy needs you");
+    await ledgerLoaded();
   });
 
   it("disables Pause while the pause is in flight, so Resume cannot be clicked before it ends", async () => {
@@ -359,7 +391,7 @@ describe("OrchestratorView run", () => {
     mockInvoke({ orchestrator_ledger: ledger });
     render(<OrchestratorView id="o1" runPanel={() => null} />);
     expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
-    await screen.findByText("A deploy needs you");
+    await ledgerLoaded();
   });
 
   it("shows a refused Run in the header", async () => {
@@ -483,7 +515,7 @@ describe("OrchestratorView trust review", () => {
   it("shows no notice when every project folder is trusted", async () => {
     mockInvoke({ orchestrator_ledger: ledger, orchestrator_untrusted_projects: [] });
     render(<OrchestratorView id="o1" runPanel={() => null} />);
-    await screen.findByText("A deploy needs you");
+    await ledgerLoaded();
     expect(screen.queryByRole("button", { name: "Review and trust" })).toBeNull();
   });
 
@@ -565,8 +597,11 @@ describe("OrchestratorView trust review", () => {
   });
 
   it("closes the result of an approval from its Dismiss button", async () => {
+    orchestrators = [
+      { ...summary("o1", "Dispatcher"), needsYou: 1, approvals: [{ ...ledger.approvals[0], action: { kind: "runChecks", sessionId: "s1" } }] },
+    ];
     mockInvoke({
-      orchestrator_ledger: { ...ledger, approvals: [{ ...ledger.approvals[0], action: { kind: "runChecks", sessionId: "s1" } }] },
+      orchestrator_ledger: ledger,
       orchestrator_approve: "The checks started.",
     });
     render(<OrchestratorView id="o1" runPanel={() => null} />);
@@ -616,7 +651,7 @@ describe("OrchestratorView when many changes arrive at once", () => {
       },
     });
     render(<OrchestratorView id="o1" runPanel={() => null} />);
-    await screen.findByText("A deploy needs you");
+    await ledgerLoaded();
     await act(() => new Promise((done) => setTimeout(done, 0)));
 
     const subscriptions = vi.mocked(listen).mock.calls.filter(([name]) => name === ORCHESTRATOR_CHANGED_EVENT);
