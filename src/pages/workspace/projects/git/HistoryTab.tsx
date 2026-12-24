@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, PanelLeft, Search } from "lucide-react";
 import DiffBodyView from "../../../utilities/agent-sessions/changes/DiffBodyView";
@@ -11,6 +11,7 @@ import {
   type Branches,
   type CommitDetail,
   type GitStatus,
+  type LocalBranch,
   type LogCommit,
   type RefLabel,
 } from "./gitTypes";
@@ -34,9 +35,12 @@ import {
 import { Box, EmptyLine, ErrorLine, LoadingLine, Pill, SectionHead } from "./parts";
 import { errorText, readValue, useGitRead } from "./useGitRead";
 import { NewBranchForm, NewTagForm } from "./RefTabs";
+import { useGitWrite } from "./useGitWrite";
 import { ActionButton } from "./writeParts";
 import { IntegratePanel, PickPanel } from "./OperationViews";
-import { BranchPanel } from "./BranchPanel";
+import { BranchPanel, focusLost, type BranchRows } from "./BranchPanel";
+import { BranchFormView, type BranchForm } from "./branchActions";
+import type { GitLinks } from "./links";
 import { PaneDivider, usePaneWidth, type PaneLimits } from "./paneWidth";
 import { useTextWrap } from "./textWrap";
 import { useCommitRows } from "./useCommitRows";
@@ -68,6 +72,9 @@ function sameForm(a: DetailForm, b: DetailForm): boolean {
   return a.kind === b.kind;
 }
 
+/** The form open above the history: the New branch form, or one for the local branch `ref`, a full ref. */
+type TopForm = { kind: "new" } | { kind: "branch"; ref: string; form: BranchForm } | null;
+
 /** The loaded history: every page so far. */
 interface History {
   commits: LogCommit[];
@@ -89,7 +96,7 @@ export function laneColor(index: number): string {
  * next page loads as the list nears its end. The loaded pages read again
  * when a branch or HEAD moves.
  */
-export default function HistoryTab({ projectKey, status, tick }: { projectKey: string; status: GitStatus; tick: number }) {
+export default function HistoryTab({ projectKey, status, tick, links }: { projectKey: string; status: GitStatus; tick: number; links: GitLinks }) {
   const branchesRead = useGitRead("git_branches", { project: projectKey }, parseBranches, projectKey, tick);
   const branches = readValue(branchesRead);
   const [mode, setMode] = useState<ViewMode>("tree");
@@ -98,7 +105,7 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
   const [find, setFind] = useState<string | null>(null);
   const [history, setHistory] = useState<History>(EMPTY_HISTORY);
   const [selected, setSelected] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
+  const topForm = useTopForm(branches, setFilter);
   const request = useRef(0);
   const loadedCount = useRef(0);
   loadedCount.current = history.commits.length;
@@ -213,13 +220,44 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
         {filter !== "all" && <span className="min-w-0 truncate text-[11px] text-text-base">{filterLabel(filter, branches)}</span>}
         <span className="text-[11px] text-text-muted">{countText(history, mode === "tree" && find !== null)}</span>
       </div>
-      {creating && <NewBranchForm branches={branches} start={null} onDone={() => setCreating(false)} />}
+      {topForm.creating && <NewBranchForm branches={branches} start={null} onDone={topForm.closeNew} />}
+      {topForm.open !== null && (
+        <div
+          key={`${topForm.open.branch.fullRef} ${topForm.open.form.kind === "integrate" ? topForm.open.form.action : topForm.open.form.kind}`}
+          ref={topForm.box}
+          data-branch={topForm.open.branch.fullRef}
+          tabIndex={-1}
+          onKeyDown={(e) => e.key === "Escape" && topForm.close()}
+          className="focus:outline-none"
+        >
+          <BranchFormView
+            projectKey={projectKey}
+            branch={topForm.open.branch}
+            form={topForm.open.form}
+            onClose={topForm.close}
+            onRenamed={topForm.renamed}
+            onDeleted={topForm.deleted}
+          />
+        </div>
+      )}
       {history.error !== null && <ErrorLine>Could not read the history: {history.error}</ErrorLine>}
       <div ref={areaRef} className="flex flex-1 min-h-0">
         {branchesShown && (
           <>
             <div className="min-h-0 flex shrink-0" style={{ width: branchPane.width }}>
-              <BranchPanel projectKey={projectKey} read={branchesRead} value={filter} onChange={setFilter} onNewBranch={() => setCreating(!creating)} />
+              <BranchPanel
+                projectKey={projectKey}
+                read={branchesRead}
+                tick={tick}
+                current={status.branch}
+                links={links}
+                value={filter}
+                onChange={setFilter}
+                onNewBranch={topForm.toggleNew}
+                onForm={topForm.openFor}
+                onDeleted={topForm.deletedInMenu}
+                rowsRef={topForm.rows}
+              />
             </div>
             <PaneDivider label="Resize branches" pane={branchPane} />
           </>
@@ -261,6 +299,66 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
       </div>
     </div>
   );
+}
+
+/**
+ * The one form open above the history. A branch's form takes focus when it
+ * opens and gives it back to the branch's row when it closes, unless the
+ * user has moved focus elsewhere. It closes when its branch is gone. A
+ * rename or delete moves the history's filter off the old ref at once, so
+ * the history is not read for a branch that no longer exists.
+ */
+function useTopForm(branches: Branches | null, setFilter: Dispatch<SetStateAction<HistoryFilter>>) {
+  const { running } = useGitWrite();
+  const [form, setForm] = useState<TopForm>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const rows = useRef<BranchRows>(null);
+  const ref = form?.kind === "branch" ? form.ref : null;
+  const branch = ref === null ? undefined : branches?.local.find((b) => b.fullRef === ref);
+
+  /** Whether focus is lost, on the row of the branch `of`, or in its form. Otherwise the user has put it elsewhere. */
+  const focusIsOurs = (of: string): boolean => {
+    const active = document.activeElement;
+    return focusLost() || (active instanceof HTMLElement && active.dataset.row === of) || (box.current?.dataset.branch === of && box.current.contains(active));
+  };
+  /** Close the form of the branch `of`, if it is the one open. `next` moves focus when that is still ours. */
+  const finish = (of: string, next: (rows: BranchRows) => void) => {
+    const ours = focusIsOurs(of);
+    setForm((f) => (f?.kind === "branch" && f.ref === of ? null : f));
+    if (ours && rows.current !== null) next(rows.current);
+  };
+  const moved = (from: string, to: string, filter: HistoryFilter) => {
+    setFilter((f) => (f === from ? filter : f));
+    finish(from, (r) => r.follow(from, to));
+  };
+
+  // Runs only when a form opens or closes. The rename form's name field has focus already.
+  useEffect(() => {
+    if (ref !== null && box.current?.contains(document.activeElement) === false && focusIsOurs(ref)) box.current.focus();
+  }, [form]);
+  // A button that git turned off while it ran can lose focus, and Escape with it.
+  useEffect(() => {
+    if (running === null && focusLost()) box.current?.focus();
+  }, [running]);
+  const gone = ref !== null && branch === undefined;
+  useEffect(() => {
+    if (gone) finish(ref, (r) => r.focus(ref));
+  }, [gone, ref]);
+
+  return {
+    box,
+    rows,
+    creating: form?.kind === "new",
+    /** The branch form to draw, or null. */
+    open: form?.kind === "branch" && branch !== undefined ? { branch, form: form.form } : null,
+    toggleNew: () => setForm(form?.kind === "new" ? null : { kind: "new" }),
+    closeNew: () => setForm((f) => (f?.kind === "new" ? null : f)),
+    openFor: (of: LocalBranch, next: BranchForm) => setForm({ kind: "branch", ref: of.fullRef, form: next }),
+    close: () => ref !== null && finish(ref, (r) => r.focus(ref)),
+    renamed: (to: string) => ref !== null && moved(ref, `refs/heads/${to}`, `refs/heads/${to}`),
+    deleted: () => ref !== null && moved(ref, ref, "all"),
+    deletedInMenu: (of: LocalBranch) => moved(of.fullRef, of.fullRef, "all"),
+  };
 }
 
 /** Whether the branch panel shows, saved on this machine. It shows until the user hides it. */

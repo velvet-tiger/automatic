@@ -261,6 +261,40 @@ describe("Git area merge, rebase, cherry-pick and revert", () => {
     expect(await screen.findByText(/The merge stopped on 1 conflict/)).toBeInTheDocument();
   });
 
+  it("previews a merge from the History panel full width above the history, then merges exactly those commits", async () => {
+    routes({ git_branches: withFeature(), git_integrate_preview: preview("merge"), git_merge_branch: { kind: "done", operation: "merge", branch: "main", before: H1, after: H4 } });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    fireEvent.click(await screen.findByRole("button", { name: "More for feature" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Merge into main" }));
+    const panel = await screen.findByRole("alertdialog", { name: "Merge feature" });
+    const area = screen.getByRole("tree", { name: "Branches shown" });
+    // Above the history and outside the panel: nothing that holds the tree, short of the whole tab, holds the form.
+    expect(panel.compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(panel.parentElement!.parentElement).toContainElement(screen.getByRole("list", { name: "Commits" }));
+    expect(panel.parentElement).toHaveFocus();
+    expect(calls("git_integrate_preview")).toEqual([{ project: "key-a", action: "merge", branch: "feature" }]);
+    expect(within(panel).getByRole("list", { name: "Commits that come in" })).toHaveTextContent("feat: x");
+    fireEvent.click(within(panel).getByRole("button", { name: "Merge" }));
+    await waitFor(() => expect(calls("git_merge_branch")).toEqual([{ project: "key-a", branch: "feature", branchHead: H2, currentHead: H1 }]));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.getByRole("treeitem", { name: "feature" })).toHaveFocus();
+  });
+
+  it("previews a rebase from the History panel, and gives the form focus back when the rebase fails", async () => {
+    routes({ git_branches: withFeature(), git_integrate_preview: preview("rebase"), git_rebase_branch: () => Promise.reject(new Error("feature moved")) });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    fireEvent.click(await screen.findByRole("button", { name: "More for feature" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rebase onto main (switches to feature)" }));
+    const panel = await screen.findByRole("alertdialog", { name: "Rebase feature" });
+    panel.parentElement!.blur();
+    fireEvent.click(within(panel).getByRole("button", { name: "Rebase" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("feature moved");
+    expect(calls("git_rebase_branch")).toEqual([{ project: "key-a", branch: "feature", branchHead: H2, currentHead: H1 }]);
+    await waitFor(() => expect(screen.getByRole("alertdialog", { name: "Rebase feature" }).parentElement).toHaveFocus());
+  });
+
   it("previews a rebase, and refuses one for a branch checked out elsewhere", async () => {
     routes({ git_branches: withFeature(), git_integrate_preview: preview("rebase"), git_rebase_branch: { kind: "done", operation: "rebase", branch: "feature", before: H2, after: H4 } });
     render(<GitArea projectKey="key-a" />);

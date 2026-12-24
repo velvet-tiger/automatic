@@ -3,16 +3,13 @@ import { ChevronRight } from "lucide-react";
 import { FooterSelect } from "../../../../components/FooterSelect";
 import {
   parseBranches,
-  parseDeleteOutcome,
   parseNothing,
   parsePushOutcome,
-  parseRemotes,
   parseStashes,
   parseTags,
   parseText,
   type Branches,
   type GitStatus,
-  type IntegrateAction,
   type LocalBranch,
   type RemoteBranch,
   type StashEntry,
@@ -21,28 +18,15 @@ import {
 import { useGitWrite } from "./useGitWrite";
 import { switchBlock, useSwitchBranch, type SwitchChoice } from "./useSwitchBranch";
 import { ActionButton, ConfirmPanel, NameForm, OptionBox, RowMenu, SubmitButton, useCopy } from "./writeParts";
-import { hasChanges, LOCAL_PUSH_REASON, localNameFor, pushBlockText } from "./writeLogic";
+import { hasChanges, LOCAL_PUSH_REASON, localNameFor } from "./writeLogic";
 import { byRemote, groupByPrefix, isoAgo, shortHash, trackText, withoutRemote, type BranchListEntry, type ListedBranch } from "./logic";
 import { useOpenGroups, type OpenGroups } from "./useOpenGroups";
 import { Box, EmptyLine, Pill, ReadView, SectionHead } from "./parts";
 import { useGitRead } from "./useGitRead";
-import { sessionForBranch, type GitLinks } from "./links";
-import { RemotePicker, usePushFlow } from "./NetworkActions";
-import { IntegratePanel } from "./OperationViews";
+import { branchSessionOpener, type GitLinks } from "./links";
+import { RemotePicker } from "./NetworkActions";
+import { BranchFormView, BranchMenu, useRemoteNames, type BranchForm, type RemoteChoice } from "./branchActions";
 import { CommitText } from "./CommitText";
-
-/** A remote's name, and why Automatic refuses to push to it (null when it may). */
-interface RemoteChoice {
-  name: string;
-  blocked: string | null;
-}
-
-/** The repository's remotes, read with the tab. Empty until read. */
-function useRemoteNames(projectKey: string, tick: number): RemoteChoice[] {
-  const read = useGitRead("git_remotes", { project: projectKey }, parseRemotes, projectKey, tick);
-  const value = read.status === "loaded" ? read.value : read.status === "failed" ? read.last : null;
-  return (value ?? []).map((r) => ({ name: r.name, blocked: pushBlockText(r.pushBlock) }));
-}
 
 function Sub({ children }: { children: ReactNode }) {
   return <span className="text-[11px] text-text-muted whitespace-nowrap">{children}</span>;
@@ -110,7 +94,7 @@ function GroupedList<T>({
 }
 
 /** What a local branch row shows below it: a form or a question. */
-type BranchPanel = { kind: "rename" } | { kind: "delete" } | { kind: "switch" } | { kind: "integrate"; action: IntegrateAction } | null;
+type RowPanel = BranchForm | { kind: "switch" } | null;
 
 function BranchLists({ projectKey, branches, status, links, remotes }: { projectKey: string; branches: Branches; status: GitStatus; links: GitLinks; remotes: RemoteChoice[] }) {
   const write = useGitWrite();
@@ -218,52 +202,15 @@ function LocalBranchRow({
   now: number;
   remotes: RemoteChoice[];
 }) {
-  const write = useGitWrite();
   const switchBranch = useSwitchBranch();
-  const flow = usePushFlow();
-  const { copied, copy } = useCopy();
-  const [panel, setPanel] = useState<BranchPanel>(null);
+  const [panel, setPanel] = useState<RowPanel>(null);
   const elsewhere = branch.worktree !== null;
-  const done = (ok: boolean) => ok && setPanel(null);
+  const close = () => setPanel(null);
 
-  const switchTo = async (changes: SwitchChoice) => done(await switchBranch({ kind: "local", branch }, changes));
-  const askSwitch = () => (hasChanges(status) ? setPanel({ kind: "switch" }) : void switchTo("bring"));
-  const remove = async (force: boolean) => {
-    const result = await write.run(`Deleting ${branch.name}`, "git_delete_branch", { name: branch.name, force }, parseDeleteOutcome);
-    // The engine checks merged the way git does; only then is forcing offered.
-    if (result.ok && result.value === "notMerged") setPanel({ kind: "delete" });
-    else done(result.ok);
+  const switchTo = async (changes: SwitchChoice) => {
+    if (await switchBranch({ kind: "local", branch }, changes)) close();
   };
-  const askDelete = () => (branch.merged ? void remove(false) : setPanel({ kind: "delete" }));
-
-  // Merge and rebase need a current branch, and a rebase switches to the
-  // branch it rebases, so one checked out elsewhere cannot be rebased.
-  const current = status.branch;
-  const integrate =
-    branch.current || current === null
-      ? []
-      : [
-          { label: `Merge into ${current}`, onSelect: () => setPanel({ kind: "integrate", action: "merge" }), write: true },
-          {
-            label: `Rebase onto ${current} (switches to ${branch.name})`,
-            onSelect: () => setPanel({ kind: "integrate", action: "rebase" }),
-            write: true,
-            disabledReason: elsewhere ? `${branch.name} is checked out in another worktree, so it cannot be rebased here.` : undefined,
-          },
-        ];
-  const items = [
-    ...(!branch.current && !elsewhere ? [{ label: "Switch to this branch", onSelect: askSwitch, write: true }] : []),
-    ...integrate,
-    ...remotes.map(({ name: remote, blocked }) => ({
-      label: `Push and track ${remote}`,
-      onSelect: () => flow.push({ branch: branch.name, remote, track: true, label: `Pushing ${branch.name} to ${remote}` }),
-      write: true,
-      disabledReason: blocked ?? undefined,
-    })),
-    ...(!elsewhere ? [{ label: "Rename…", onSelect: () => setPanel({ kind: "rename" }), write: true }] : []),
-    { label: copied === branch.name ? "Copied" : "Copy name", onSelect: () => copy(branch.name) },
-    ...(!branch.current && !elsewhere ? [{ label: branch.merged ? "Delete" : "Delete…", onSelect: askDelete, write: true, danger: true }] : []),
-  ];
+  const askSwitch = () => (hasChanges(status) ? setPanel({ kind: "switch" }) : void switchTo("bring"));
 
   return (
     <li title={branch.worktree ?? (nested ? branch.name : undefined)} className="border-b border-border-strong/40 last:border-b-0">
@@ -283,25 +230,11 @@ function LocalBranchRow({
             Switch
           </ActionButton>
         )}
-        <RowMenu label={`More for ${branch.name}`} items={items} />
+        <BranchMenu branch={branch} current={status.branch} remotes={remotes} onSwitch={askSwitch} onForm={setPanel} onDeleted={close} />
       </div>
-      {panel?.kind === "integrate" && <IntegratePanel projectKey={projectKey} action={panel.action} branch={branch.name} onDone={() => setPanel(null)} />}
-      {panel?.kind === "switch" && <SwitchQuestion target={branch.name} onChoose={(changes) => void switchTo(changes)} onCancel={() => setPanel(null)} />}
-      {panel?.kind === "rename" && (
-        <NameForm
-          label={`Rename ${branch.name}`}
-          submit="Rename"
-          initial={branch.name}
-          onCancel={() => setPanel(null)}
-          onSubmit={(to) => void write.run(`Renaming ${branch.name}`, "git_rename_branch", { from: branch.name, to }, parseNothing).then((r) => done(r.ok))}
-        />
-      )}
-      {panel?.kind === "delete" && (
-        <ConfirmPanel label={`Delete ${branch.name}`} confirm="Delete anyway" onConfirm={() => void remove(true)} onCancel={() => setPanel(null)}>
-          <p className="text-text-base">
-            <span className="font-mono">{branch.name}</span> has commits that are not merged. Deleting it loses them unless another branch has them.
-          </p>
-        </ConfirmPanel>
+      {panel?.kind === "switch" && <SwitchQuestion target={branch.name} onChoose={(changes) => void switchTo(changes)} onCancel={close} />}
+      {panel !== null && panel.kind !== "switch" && (
+        <BranchFormView projectKey={projectKey} branch={branch} form={panel} onClose={close} onRenamed={close} onDeleted={close} />
       )}
     </li>
   );
@@ -387,12 +320,10 @@ export function NewBranchForm({ branches, start, onDone }: { branches: Branches 
 
 /** "Open session" for a branch a session works on, while agents are on. */
 function OpenSessionButton({ branch, worktree, links }: { branch: string; worktree: string | null; links: GitLinks }) {
-  const { sessions, openSession } = links;
-  if (sessions === undefined || openSession === undefined) return null;
-  const session = sessionForBranch(sessions, branch, worktree);
-  if (session === null) return null;
+  const open = branchSessionOpener(links, branch, worktree);
+  if (open === null) return null;
   return (
-    <button type="button" onClick={() => openSession(session.id)} className={LINK_BUTTON}>
+    <button type="button" onClick={open} className={LINK_BUTTON}>
       Open session
     </button>
   );

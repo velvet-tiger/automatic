@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs, type InvokeRoute } from "../../../../test/tauriMock";
 import GitArea from "./GitArea";
+import type { GitLinks } from "./links";
 import { branchesReply, detailReply, H1, logReply, statusReply, textDiff, trustReply } from "./fixtures";
 
 function routes(over: Record<string, InvokeRoute> = {}) {
@@ -349,6 +350,260 @@ describe("Git area branches, stashes and tags", () => {
     const button = await screen.findByRole("button", { name: "Switch to feature/x" });
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute("title", "Trust this folder to use git actions");
+  });
+
+  describe("the History panel's More menu", () => {
+    const ORIGIN = { name: "origin", fetchUrl: "https://e/o.git", pushUrl: null, github: null, pushBlock: null };
+    const row = (name: string | RegExp) => screen.getByRole("treeitem", { name });
+    const itemNames = () => screen.getAllByRole("menuitem").map((item) => item.textContent);
+    /** The branches reply with `feature/x` under another name, or left out for null. */
+    const withX = (name: string | null) => {
+      const reply = branches();
+      const local = reply.local as Record<string, unknown>[];
+      if (name === null) local.pop();
+      else Object.assign(local[2]!, { name, fullRef: `refs/heads/${name}` });
+      return reply;
+    };
+
+    async function openMenu(name: string, links: GitLinks = {}) {
+      render(<GitArea projectKey="key-a" links={links} />);
+      fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+      fireEvent.click(await screen.findByRole("button", { name: `More for ${name}` }));
+    }
+    const pick = (name: string) => fireEvent.click(screen.getByRole("menuitem", { name }));
+
+    it("offers the same actions as the Branches tab", async () => {
+      routes({ git_branches: branches(), git_remotes: [ORIGIN] });
+      render(<GitArea projectKey="key-a" />);
+      const listed: Record<string, (string | null)[][]> = {};
+      for (const tab of ["Branches", "History"]) {
+        fireEvent.click(await screen.findByRole("tab", { name: tab }));
+        listed[tab] = [];
+        for (const name of ["main", "session/1", "feature/x"]) {
+          const more = await screen.findByRole("button", { name: `More for ${name}` });
+          fireEvent.click(more);
+          await screen.findByRole("menuitem", { name: "Push and track origin" });
+          listed[tab]!.push(itemNames());
+          fireEvent.click(more);
+        }
+      }
+      expect(listed.History).toEqual(listed.Branches);
+      expect(listed.History).toEqual([
+        ["Push and track origin", "Rename…", "Copy name"],
+        ["Merge into main", "Rebase onto main (switches to session/1)", "Push and track origin", "Copy name"],
+        ["Switch to this branch", "Merge into main", "Rebase onto main (switches to feature/x)", "Push and track origin", "Rename…", "Copy name", "Delete…"],
+      ]);
+      expect(screen.queryByRole("button", { name: "More for origin/main" })).toBeNull();
+    });
+
+    it("limits a branch in another worktree, and pushes with the exact arguments", async () => {
+      routes({ git_branches: branches(), git_remotes: [ORIGIN], git_push: { kind: "pushed", remote: "origin", target: "session/1", upstreamSet: true } });
+      await openMenu("session/1");
+      expect(screen.getByRole("menuitem", { name: "Rebase onto main (switches to session/1)" })).toBeDisabled();
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Push and track origin" }));
+      await waitFor(() => expect(calls("git_push")[0]).toMatchObject({ project: "key-a", branch: "session/1", remote: "origin" }));
+      expect(row("session/1")).toHaveFocus();
+    });
+
+    it("keeps the row's buttons shown while the menu is open", async () => {
+      await openMenu("feature/x");
+      const more = screen.getByRole("button", { name: "More for feature/x" });
+      expect(more).toHaveAttribute("aria-expanded", "true");
+      expect(more.closest("span")).toHaveClass("hidden", "group-hover:flex", "group-focus-within:flex", "has-[[aria-expanded=true]]:flex");
+    });
+
+    it("switches through the panel's question", async () => {
+      await openMenu("feature/x");
+      pick("Switch to this branch");
+      const question = await screen.findByRole("alertdialog", { name: "Switch to feature/x" });
+      expect(question.parentElement).toHaveFocus();
+      expect(calls("git_switch_branch")).toHaveLength(0);
+      fireEvent.click(within(question).getByRole("button", { name: "Bring them" }));
+      await waitFor(() => expect(calls("git_switch_branch")).toEqual([{ project: "key-a", name: "feature/x", changes: "bring" }]));
+    });
+
+    it("renames, moving the filter and focus to the new name without reading the old one again", async () => {
+      let name = "feature/x";
+      routes({
+        git_branches: () => withX(name),
+        git_rename_branch: () => {
+          name = "topic";
+          return null;
+        },
+      });
+      await openMenu("feature/x");
+      fireEvent.click(row("feature/x"));
+      await waitFor(() => expect(calls("git_log").slice(-1)[0]).toMatchObject({ scope: "branch", branch: "refs/heads/feature/x" }));
+      const before = calls("git_log").length;
+      pick("Rename…");
+      const input = screen.getByRole("textbox", { name: "Rename feature/x: name" });
+      expect(input).toHaveFocus();
+      fireEvent.change(input, { target: { value: "topic" } });
+      fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+      await waitFor(() => expect(calls("git_rename_branch")).toEqual([{ project: "key-a", from: "feature/x", to: "topic" }]));
+      await waitFor(() => expect(screen.getByRole("treeitem", { name: "topic" })).toHaveAttribute("aria-selected", "true"));
+      await waitFor(() => expect(row("topic")).toHaveFocus());
+      expect(screen.queryByRole("form", { name: "Rename feature/x" })).toBeNull();
+      const after = calls("git_log").slice(before);
+      expect(after.length).toBeGreaterThan(0);
+      for (const args of after) expect(args).toMatchObject({ scope: "branch", branch: "refs/heads/topic" });
+    });
+
+    it("leaves another filter alone when a branch is renamed", async () => {
+      await openMenu("feature/x");
+      fireEvent.click(row(/^main/));
+      pick("Rename…");
+      fireEvent.change(screen.getByRole("textbox", { name: "Rename feature/x: name" }), { target: { value: "topic" } });
+      fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+      await waitFor(() => expect(screen.queryByRole("form", { name: "Rename feature/x" })).toBeNull());
+      expect(row(/^main/)).toHaveAttribute("aria-selected", "true");
+    });
+
+    it("asks before deleting an unmerged branch, forces, and shows all branches again", async () => {
+      let there = true;
+      routes({
+        git_branches: () => withX(there ? "feature/x" : null),
+        git_delete_branch: () => {
+          there = false;
+          return "deleted";
+        },
+      });
+      await openMenu("feature/x");
+      fireEvent.click(row("feature/x"));
+      await waitFor(() => expect(calls("git_log").slice(-1)[0]).toMatchObject({ branch: "refs/heads/feature/x" }));
+      const before = calls("git_log").length;
+      pick("Delete…");
+      const question = await screen.findByRole("alertdialog", { name: "Delete feature/x" });
+      expect(question.parentElement).toHaveFocus();
+      expect(calls("git_delete_branch")).toHaveLength(0);
+      fireEvent.click(within(question).getByRole("button", { name: "Delete anyway" }));
+      await waitFor(() => expect(calls("git_delete_branch")).toEqual([{ project: "key-a", name: "feature/x", force: true }]));
+      await waitFor(() => expect(screen.queryByRole("treeitem", { name: "feature/x" })).toBeNull());
+      expect(row("All branches")).toHaveAttribute("aria-selected", "true");
+      await waitFor(() => expect(row("All branches")).toHaveFocus());
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      const after = calls("git_log").slice(before);
+      expect(after.length).toBeGreaterThan(0);
+      for (const args of after) expect(args).toMatchObject({ scope: "all", branch: null });
+    });
+
+    it("deletes a merged branch at once and resets the filter, asking only when git says it is not merged", async () => {
+      let there = true;
+      let answer = "notMerged";
+      routes({
+        git_branches: () => {
+          const reply = withX(there ? "feature/x" : null);
+          if (there) (reply.local as Record<string, unknown>[])[2]!.merged = true;
+          return reply;
+        },
+        git_delete_branch: () => {
+          there = answer !== "deleted";
+          return answer;
+        },
+      });
+      await openMenu("feature/x");
+      fireEvent.click(row("feature/x"));
+      pick("Delete");
+      const question = await screen.findByRole("alertdialog", { name: "Delete feature/x" });
+      expect(question.parentElement).toHaveFocus();
+      expect(row("feature/x")).toHaveAttribute("aria-selected", "true");
+      fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
+      answer = "deleted";
+      fireEvent.click(screen.getByRole("button", { name: "More for feature/x" }));
+      pick("Delete");
+      await waitFor(() => expect(screen.queryByRole("treeitem", { name: "feature/x" })).toBeNull());
+      expect(calls("git_delete_branch").map((args) => args?.force)).toEqual([false, false]);
+      expect(row("All branches")).toHaveAttribute("aria-selected", "true");
+    });
+
+    it("gives focus back to the row on Cancel and Escape, and not when the user moved it", async () => {
+      await openMenu("feature/x");
+      pick("Delete…");
+      const more = () => screen.getByRole("button", { name: "More for feature/x" });
+      fireEvent.click(within(screen.getByRole("alertdialog", { name: "Delete feature/x" })).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(row("feature/x")).toHaveFocus();
+
+      fireEvent.click(more());
+      pick("Delete…");
+      fireEvent.keyDown(screen.getByRole("alertdialog", { name: "Delete feature/x" }), { key: "Escape" });
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(row("feature/x")).toHaveFocus();
+
+      fireEvent.click(more());
+      pick("Rename…");
+      fireEvent.keyDown(screen.getByRole("textbox", { name: "Rename feature/x: name" }), { key: "Escape" });
+      expect(screen.queryByRole("form", { name: "Rename feature/x" })).toBeNull();
+      expect(row("feature/x")).toHaveFocus();
+
+      fireEvent.click(more());
+      pick("Rename…");
+      const find = screen.getByRole("searchbox", { name: "Find a commit, author or file" });
+      act(() => find.focus());
+      fireEvent.click(within(screen.getByRole("form", { name: "Rename feature/x" })).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("form", { name: "Rename feature/x" })).toBeNull();
+      expect(find).toHaveFocus();
+      expect(calls("git_rename_branch")).toHaveLength(0);
+      expect(calls("git_delete_branch")).toHaveLength(0);
+    });
+
+    it("keeps one form open at a time, the New branch form included", async () => {
+      await openMenu("feature/x");
+      pick("Rename…");
+      fireEvent.click(screen.getByRole("button", { name: "New branch" }));
+      expect(screen.getByRole("form", { name: "New branch" })).toBeInTheDocument();
+      expect(screen.queryByRole("form", { name: "Rename feature/x" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "More for main" }));
+      pick("Rename…");
+      expect(screen.queryByRole("form", { name: "New branch" })).toBeNull();
+      expect(screen.getByRole("textbox", { name: "Rename main: name" })).toHaveValue("main");
+      fireEvent.click(screen.getByRole("button", { name: "More for feature/x" }));
+      pick("Rename…");
+      expect(screen.queryByRole("form", { name: "Rename main" })).toBeNull();
+      expect(screen.getByRole("textbox", { name: "Rename feature/x: name" })).toHaveValue("feature/x");
+    });
+
+    it("closes the form when a refresh no longer has the branch", async () => {
+      let there = true;
+      routes({ git_branches: () => withX(there ? "feature/x" : null) });
+      await openMenu("feature/x");
+      pick("Rename…");
+      there = false;
+      fireEvent.focus(window);
+      await waitFor(() => expect(screen.queryByRole("treeitem", { name: "feature/x" })).toBeNull());
+      expect(screen.queryByRole("form", { name: "Rename feature/x" })).toBeNull();
+      await waitFor(() => expect(row("All branches")).toHaveFocus());
+      // The form does not come back with the branch.
+      there = true;
+      fireEvent.focus(window);
+      await screen.findByRole("treeitem", { name: "feature/x" });
+      expect(screen.queryByRole("form", { name: "Rename feature/x" })).toBeNull();
+    });
+
+    it("opens a branch's session, and offers that only where one works", async () => {
+      const openSession = vi.fn();
+      const sessions = [{ id: "s1", folder: "/elsewhere", worktreeBranch: "session/1", updatedAt: "2026-12-01T00:00:00Z" }];
+      await openMenu("feature/x", { sessions, openSession });
+      expect(screen.queryByRole("menuitem", { name: "Open session" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "More for feature/x" }));
+      fireEvent.click(screen.getByRole("button", { name: "More for session/1" }));
+      pick("Open session");
+      expect(openSession).toHaveBeenCalledWith("s1");
+    });
+
+    it("turns its git actions off while the folder is not trusted, but not Copy name", async () => {
+      routes({ git_branches: branches(), git_remotes: [ORIGIN], git_trust: trustReply() });
+      await openMenu("feature/x");
+      await screen.findByRole("menuitem", { name: "Push and track origin" });
+      for (const item of screen.getAllByRole("menuitem")) {
+        if (item.textContent === "Copy name") {
+          expect(item).toBeEnabled();
+          continue;
+        }
+        expect(item).toBeDisabled();
+        expect(item).toHaveAttribute("title", "Trust this folder to use git actions");
+      }
+    });
   });
 
   it("confirms before deleting a branch that is not merged, then forces", async () => {

@@ -120,7 +120,7 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
           {tab === "changes" && <ChangesTab projectKey={projectKey} status={status} tick={tick} operation={operation} />}
           {tab === "branches" && <BranchesTab projectKey={projectKey} status={status} tick={tick} links={links} />}
           {tab === "remotes" && <RemotesTab projectKey={projectKey} tick={tick} links={links} />}
-          {tab === "history" && <HistoryTab projectKey={projectKey} status={status} tick={tick} />}
+          {tab === "history" && <HistoryTab projectKey={projectKey} status={status} tick={tick} links={links} />}
           {tab === "stashes" && <StashesTab projectKey={projectKey} status={status} tick={tick} />}
           {tab === "tags" && <TagsTab projectKey={projectKey} tick={tick} />}
           {tab === "tools" && <ToolsTab projectKey={projectKey} tick={tick} links={links} />}

@@ -46,3 +46,11 @@ export function sessionForBranch(sessions: readonly SessionLink[], branch: strin
   if (matches.length === 0) return null;
   return [...matches].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]!;
 }
+
+/** Opens the session working on `branch` in `worktree`. Null when there is none, or while agents are off. */
+export function branchSessionOpener(links: GitLinks, branch: string, worktree: string | null): (() => void) | null {
+  const { sessions, openSession } = links;
+  if (sessions === undefined || openSession === undefined) return null;
+  const session = sessionForBranch(sessions, branch, worktree);
+  return session === null ? null : () => openSession(session.id);
+}
