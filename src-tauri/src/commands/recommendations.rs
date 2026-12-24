@@ -452,50 +452,9 @@ async fn verify_discover_recommendation(
                 metadata: serde_json::to_string(&metadata).unwrap_or_default(),
             }))
         }
-        "collection" => {
-            let raw = crate::core::search_collections(title)?;
-            let items: Vec<Value> = serde_json::from_str(&raw)
-                .map_err(|e| format!("Failed to parse collections results: {}", e))?;
-
-            let selected = items.iter().find(|item| {
-                let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let slug = item.get("slug").and_then(|v| v.as_str()).unwrap_or("");
-                eq_ignore_case(name, title) || eq_ignore_case(slug, title)
-            });
-
-            let Some(collection) = selected else {
-                return Ok(None);
-            };
-
-            let slug = collection
-                .get("slug")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let name = collection
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            if slug.is_empty() && name.is_empty() {
-                return Ok(None);
-            }
-
-            let metadata = json!({
-                "id": collection.get("id").and_then(|v| v.as_str()).unwrap_or_default(),
-                "name": name,
-                "slug": slug,
-            });
-
-            Ok(Some(VerifiedDiscoverItem {
-                title: collection
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(title)
-                    .to_string(),
-                metadata: serde_json::to_string(&metadata).unwrap_or_default(),
-            }))
-        }
+        // The kind was removed with Discover collections. The schema no longer
+        // offers it, so a model that still returns it has nothing to link to.
+        "collection" => Ok(None),
         _ => Ok(Some(VerifiedDiscoverItem {
             title: title.to_string(),
             metadata: String::new(),
@@ -624,8 +583,8 @@ Attached rules: {rules}
 Instruction file excerpt:
 {instructions}
 
-Using the tools available to you, explore the skills library, MCP server catalogue, 
-and collections to identify what would genuinely benefit this project.
+Using the tools available to you, explore the skills library and the MCP server and 
+template catalogues to identify what would genuinely benefit this project.
 
 Recommend 3-7 specific skills, MCP servers, or instruction templates that are 
 NOT already installed/configured. For each recommendation explain concisely why 
@@ -687,7 +646,7 @@ will have the highest impact given the project's evident tech stack and workflow
         valuable additions from the available catalogue. \
         \
         Use the list_skills, list_mcp_servers, search_discover_skills, \
-        search_discover_mcp, search_collections, and search_discover_templates \
+        search_discover_mcp, and search_discover_templates \
         tools to research what is available. \
         Only consider things that are genuinely relevant and not already configured. \
         After you have finished researching, write a brief plain-text summary of \
@@ -720,7 +679,7 @@ will have the highest impact given the project's evident tech stack and workflow
                     "type": "object",
                     "additionalProperties": false,
                     "properties": {
-                        "kind":     { "type": "string", "enum": ["skill", "mcp_server", "template", "collection"] },
+                        "kind":     { "type": "string", "enum": ["skill", "mcp_server", "template"] },
                         "title":    { "type": "string" },
                         "body":     { "type": "string" },
                         "priority": { "type": "string", "enum": ["low", "normal", "high"] }
@@ -1265,4 +1224,43 @@ reason why it fits this project."#,
         "automatic-ai-mcp",
         &structured_response,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_collection_recommendation_still_loads_and_can_be_dismissed() {
+        let home = tempfile::tempdir().expect("tempdir");
+        crate::core::with_test_home(home.path().to_path_buf(), || {
+            std::fs::create_dir_all(crate::core::get_automatic_dir().expect("dir"))
+                .expect("create data folder");
+            let id = crate::recommendations::add_recommendation(AddRecommendationParams {
+                project: "old-project".to_string(),
+                kind: "collection".to_string(),
+                title: "Cloudflare".to_string(),
+                body: "From an older version.".to_string(),
+                priority: RecommendationPriority::Normal,
+                source: "automatic-ai".to_string(),
+                metadata: r#"{"id":"c1","name":"Cloudflare","slug":"cloudflare"}"#.to_string(),
+            })
+            .expect("save");
+
+            let listed = list_all_pending_recommendations(None).expect("list");
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].kind, "collection");
+            assert_eq!(get_recommendation(id).expect("get").title, "Cloudflare");
+            dismiss_recommendation(id).expect("dismiss");
+        });
+    }
+
+    #[test]
+    fn a_new_collection_recommendation_is_dropped() {
+        let verified = tauri::async_runtime::block_on(verify_discover_recommendation(
+            "collection",
+            "Cloudflare",
+        ));
+        assert!(verified.expect("no error").is_none());
+    }
 }

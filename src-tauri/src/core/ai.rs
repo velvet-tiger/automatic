@@ -422,7 +422,6 @@ async fn chat_with_tools_inner(
                     "read_mcp_server" => execute_read_mcp_server(input, &work_path),
                     "search_discover_skills" => execute_search_discover_skills(input).await,
                     "search_discover_mcp" => execute_search_discover_mcp(input),
-                    "search_collections" => execute_search_collections(input),
                     "search_discover_templates" => execute_search_discover_templates(input),
                     other => format!("Error: unknown tool '{}'.", other),
                 };
@@ -470,7 +469,6 @@ fn build_tool_defs() -> Vec<ToolDef> {
         read_mcp_server_tool_def(),
         search_discover_skills_tool_def(),
         search_discover_mcp_tool_def(),
-        search_collections_tool_def(),
         search_discover_templates_tool_def(),
     ]
 }
@@ -657,25 +655,6 @@ fn search_discover_mcp_tool_def() -> ToolDef {
     }
 }
 
-fn search_collections_tool_def() -> ToolDef {
-    ToolDef {
-        name: "search_collections".into(),
-        description: "Search the bundled collections catalogue for curated sets of skills, MCP servers, and templates. \
-            Returns matching collection names, descriptions, and their contents."
-            .into(),
-        parameters: json!({
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Search query — collection name, tag, or keyword. Leave empty to list all."
-                }
-            },
-            "required": ["query"]
-        }),
-    }
-}
-
 fn search_discover_templates_tool_def() -> ToolDef {
     ToolDef {
         name: "search_discover_templates".into(),
@@ -801,14 +780,6 @@ fn execute_search_discover_mcp(input: &Value) -> String {
     match crate::core::search_discover_mcp(query) {
         Ok(json) => json,
         Err(e) => format!("Error searching Discover MCP: {}", e),
-    }
-}
-
-fn execute_search_collections(input: &Value) -> String {
-    let query = input.get("query").and_then(|v| v.as_str()).unwrap_or("");
-    match crate::core::search_collections(query) {
-        Ok(json) => json,
-        Err(e) => format!("Error searching collections: {}", e),
     }
 }
 

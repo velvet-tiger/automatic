@@ -410,7 +410,6 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             validate_stored_mcp_server_configs,
             fix_mcp_docker_args,
             search_discover_mcp,
-            search_collections,
             get_global_mcp_state,
             list_global_eligible_mcp_servers,
             preview_global_mcp_apply,
