@@ -343,6 +343,12 @@ fn install_bundled_assets(force: bool) -> bool {
         eprintln!("[automatic] sub-agent install error: {}", e);
         ok = false;
     }
+    // A definition this app refuses is reported by the install itself and is
+    // not an error, or every start would force the whole library again.
+    if let Err(e) = core::install_bundled_integrations(force) {
+        eprintln!("[automatic] integration install error: {}", e);
+        ok = false;
+    }
     ok
 }
 

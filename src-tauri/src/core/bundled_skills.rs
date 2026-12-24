@@ -213,30 +213,7 @@ fn install_companions(
     force: bool,
 ) -> Result<(), String> {
     for (rel_path, content) in companions {
-        validate_relative_asset_path(rel_path, "bundled skill resource")?;
-        // Text-content scan only when we can interpret as UTF-8. Non-UTF-8
-        // companion files are written without a text scan (mirrors how the
-        // old path only shipped ASCII content).
-        let utf8 = std::str::from_utf8(content);
-        if utf8.is_err() && must_be_text(std::path::Path::new(rel_path), content) {
-            return Err(format!(
-                "Blocked bundled companion file '{}:{}': it is a text or script file that is not valid UTF-8",
-                skill_name, rel_path
-            ));
-        }
-        if let Ok(text) = utf8 {
-            let scan = scan_text_file_report(
-                AssetKind::CompanionFile,
-                std::path::Path::new(rel_path),
-                text,
-            );
-            if scan.blocked() {
-                return Err(scan.to_display_message(&format!(
-                    "bundled companion file '{}:{}'",
-                    skill_name, rel_path
-                )));
-            }
-        }
+        check_companion(skill_name, rel_path, content)?;
         let res_path = skill_dir.join(rel_path);
         if let Some(parent) = res_path.parent() {
             if !parent.exists() {
@@ -246,6 +223,35 @@ fn install_companions(
         if force || !res_path.exists() {
             super::settings::write_bytes_atomically(&res_path, content)?;
         }
+    }
+    Ok(())
+}
+
+/// Refuse a companion file that could leave its skill's folder or that the
+/// security scan blocks. The text scan runs only on UTF-8. Another file is
+/// accepted without one, unless its name or contents say it is text.
+pub(super) fn check_companion(
+    skill_name: &str,
+    rel_path: &str,
+    content: &[u8],
+) -> Result<(), String> {
+    validate_relative_asset_path(rel_path, "bundled skill resource")?;
+    let path = std::path::Path::new(rel_path);
+    let Ok(text) = std::str::from_utf8(content) else {
+        if must_be_text(path, content) {
+            return Err(format!(
+                "Blocked bundled companion file '{}:{}': it is a text or script file that is not valid UTF-8",
+                skill_name, rel_path
+            ));
+        }
+        return Ok(());
+    };
+    let scan = scan_text_file_report(AssetKind::CompanionFile, path, text);
+    if scan.blocked() {
+        return Err(scan.to_display_message(&format!(
+            "bundled companion file '{}:{}'",
+            skill_name, rel_path
+        )));
     }
     Ok(())
 }

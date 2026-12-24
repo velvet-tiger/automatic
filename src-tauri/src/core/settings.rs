@@ -936,6 +936,7 @@ pub fn reinstall_defaults() -> Result<(), String> {
     super::install_default_instructions_inner(true)?;
     super::install_default_skills_inner(true)?;
     super::install_default_subagents_inner(true)?;
+    super::install_bundled_integrations(true)?;
     super::ensure_automatic_in_global_mcp()?;
     Ok(())
 }
@@ -984,6 +985,7 @@ pub fn erase_app_data() -> Result<ClearedCustomGateway, String> {
     super::install_default_instructions()?;
     super::install_default_skills()?;
     super::install_default_subagents()?;
+    super::install_bundled_integrations(false)?;
     // The erase has already happened, so a missing profile must not report
     // it as failed. The next launch tries again.
     if let Err(e) = super::seed_default_profile() {

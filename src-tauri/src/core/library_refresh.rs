@@ -590,6 +590,9 @@ pub fn apply(verified: &VerifiedLibrary) -> Result<(), String> {
     install_instructions(&verified.manifest, library_root)?;
     install_subagents(&verified.manifest, library_root)?;
     apply_retirements(library_root)?;
+    // Last, and it tries every one, so a definition that cannot be written
+    // holds back nothing but the version, which makes the next check retry.
+    super::install_integrations(&verified.manifest, library_root)?;
 
     persist_library_version(&verified.version)?;
 

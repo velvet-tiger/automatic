@@ -9,7 +9,7 @@
 //!   `automatic-library/VERSION`.
 //!
 //! Consumers ask for typed views of the manifest (skills, rules,
-//! instructions, subagents, retired rules) and for raw file bytes by
+//! instructions, subagents, integrations, retired rules) and for raw file bytes by
 //! archive-relative path. The zip is opened once and every file is
 //! extracted into an in-memory cache on first request.
 
@@ -36,7 +36,8 @@ pub fn version() -> &'static str {
 const LIBRARY_ZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/library.zip"));
 
 /// A single asset entry from `manifest.json`. Fields are optional because the
-/// manifest is heterogeneous across kinds: skills carry `root` and `files`;
+/// manifest is heterogeneous across kinds: skills and integrations carry
+/// `root` and `files`;
 /// rules/subagents carry `pack`, `path`, and `sha256`; instructions and hooks
 /// carry only `path` and `sha256`.
 #[derive(Debug, Clone, Deserialize)]
@@ -244,6 +245,13 @@ pub fn subagents() -> Vec<SubagentEntry> {
                 .unwrap_or_else(|| panic!("subagent {} missing path", e.id)),
         })
         .collect()
+}
+
+/// Every integration in the library, as its raw entry. There are none until a
+/// library release holds them, and a malformed one is the installer's to
+/// refuse, so nothing here panics.
+pub fn integrations() -> Vec<RawEntry> {
+    manifest().assets.iter().filter(|e| e.kind == "integration").cloned().collect()
 }
 
 /// Machine names of rules retired in the library. Returned in the shape the
