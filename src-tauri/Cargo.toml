@@ -140,6 +140,7 @@ linux-keyutils-keyring-store = "1"
 # is missing. `prebuilt-nasm` uses the objects aws-lc-sys ships instead, only
 # when NASM is not installed. Already in the lock through rustls.
 [target.'cfg(windows)'.dependencies]
+tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }
 aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
 windows-native-keyring-store = "1.1"
 windows-sys = { version = "0.101", features = [
