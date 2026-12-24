@@ -1844,6 +1844,19 @@ describe("compaction", () => {
     expect(auto.entries).toEqual([{ kind: "notice", topic: "compacted", text: "The agent compacted the conversation." }]);
   });
 
+  it("is compacting until anything ends the compaction or its turn", () => {
+    const active = [{ type: "turnStarted" } as const, { type: "compactingChanged", active: true } as const].reduce(applyEvent, EMPTY_SESSION);
+    expect(active.compacting).toBe(true);
+    const ends: SessionEvent[] = [
+      { type: "compactingChanged", active: false },
+      { type: "compacted", trigger: "manual", tokensBefore: null, tokensAfter: null },
+      { type: "turnEnded", stop: "cancelled", message: null },
+      { type: "exited", code: 0 },
+      { type: "resumedAfterRestart", interruptedTurn: true },
+    ];
+    for (const end of ends) expect(applyEvent(active, end).compacting, end.type).toBe(false);
+  });
+
   it("takes only the bare command with no files as a compaction", () => {
     expect(isCompactCommand(" /compact\n", 0)).toBe(true);
     expect(isCompactCommand("/compact", 1)).toBe(false);

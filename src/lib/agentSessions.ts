@@ -822,6 +822,9 @@ export type SessionEvent =
       limits: UsageLimit[] | null;
       context: ContextUsage | null;
     }
+  /** The agent started or stopped compacting the conversation. `compacted`
+   * and `turnEnded` end it too. */
+  | { type: "compactingChanged"; active: boolean }
   /** The agent replaced the conversation so far with a summary. The token
    * counts are the context size before and after, when the agent reports
    * them. `trigger`: the user asked, or the agent did it on its own. */
@@ -3249,6 +3252,8 @@ export interface SessionView {
    * Missing: none seen yet. */
   agentPlan?: string | null;
   turnActive: boolean;
+  /** The agent is compacting the conversation. Only true during a turn. */
+  compacting: boolean;
   exited: boolean;
   /** Null until the CLI reports usage, and again once it exits: a saved
    * session's numbers are out of date. */
@@ -3277,6 +3282,7 @@ export const EMPTY_SESSION: SessionView = {
   choice: null,
   agent: null,
   turnActive: false,
+  compacting: false,
   exited: false,
   usage: null,
   entries: [],
@@ -3310,7 +3316,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ],
       };
     case "turnStarted":
-      return { ...view, turnActive: true, interruptedTurn: false };
+      return { ...view, turnActive: true, compacting: false, interruptedTurn: false };
     case "messageChunk":
     case "thoughtChunk":
     case "toolCall":
@@ -3459,12 +3465,19 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         },
       };
     }
+    case "compactingChanged":
+      return { ...view, compacting: event.active };
     case "compacted":
-      return { ...view, entries: [...view.entries, compactNotice(event.trigger, event.tokensBefore, event.tokensAfter)] };
+      return {
+        ...view,
+        compacting: false,
+        entries: [...view.entries, compactNotice(event.trigger, event.tokensBefore, event.tokensAfter)],
+      };
     case "turnEnded":
       return {
         ...view,
         turnActive: false,
+        compacting: false,
         entries: event.stop === "completed" ? view.entries : [...view.entries, turnEndNotice(event.stop, event.message)],
       };
     case "retryScheduled":
@@ -3500,6 +3513,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return {
         ...view,
         turnActive: false,
+        compacting: false,
         exited: false,
         interruptedTurn,
         permissions: [],
@@ -3550,6 +3564,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return {
         ...view,
         turnActive: false,
+        compacting: false,
         exited: true,
         interruptedTurn: false,
         usage: null,
