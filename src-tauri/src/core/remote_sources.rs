@@ -601,13 +601,27 @@ fn save_sources(sources: &[RemoteSource]) -> Result<(), String> {
 /// a separate file because sources.json is replaced by rename on each write.
 const SOURCES_LOCK_FILE: &str = "sources.json.lock";
 
+thread_local! {
+    /// Whether this thread holds the lock, so a nested call can be refused.
+    static SOURCES_LOCK_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The held lock on sources.json. Dropping it unlocks explicitly: a child
 /// process starting at that moment may still hold a copy of the open file,
 /// and closing this copy alone would leave the lock taken.
 struct SourcesLock(fs::File);
 
+impl SourcesLock {
+    /// Wrap `file`, which the caller has just locked on this thread.
+    fn of_locked(file: fs::File) -> Self {
+        SOURCES_LOCK_HELD.with(|held| held.set(true));
+        SourcesLock(file)
+    }
+}
+
 impl Drop for SourcesLock {
     fn drop(&mut self) {
+        SOURCES_LOCK_HELD.with(|held| held.set(false));
         if let Err(e) = self.0.unlock() {
             eprintln!("[automatic] could not unlock sources.json: {}", e);
         }
@@ -632,12 +646,16 @@ fn open_sources_lock() -> Result<fs::File, String> {
 /// Run `body` while holding the lock on sources.json. The GUI and each
 /// `mcp-serve` drop old collection fields at startup, so without the lock
 /// one of them could write back a list read before a source was registered.
-/// Never nest calls: the inner one would wait for the outer one forever.
+/// A nested call on the same thread would wait on itself forever, so it is
+/// refused with an error instead.
 fn with_sources_lock<T>(body: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    if SOURCES_LOCK_HELD.with(|held| held.get()) {
+        return Err("the sources.json lock is already held on this thread".to_string());
+    }
     let file = open_sources_lock()?;
     file.lock()
         .map_err(|e| format!("Failed to lock sources.json: {}", e))?;
-    let _held = SourcesLock(file);
+    let _held = SourcesLock::of_locked(file);
     body()
 }
 
@@ -661,7 +679,7 @@ pub(super) fn drop_stored_collection_fields() -> Result<(), String> {
             return Err(format!("Failed to lock sources.json: {}", e))
         }
     }
-    let _held = SourcesLock(file);
+    let _held = SourcesLock::of_locked(file);
     let raw =
         fs::read_to_string(&path).map_err(|e| format!("Failed to read sources.json: {}", e))?;
     let mut sources: Vec<serde_json::Value> =
@@ -5222,7 +5240,11 @@ mod tests {
     /// Register `repo` straight into sources.json, as an older version would
     /// have left it.
     fn register(repo: &str, resources: &[(&str, &[&str])]) {
-        upsert_source(RemoteSource {
+        upsert_source(source_entry(repo, resources)).expect("register source");
+    }
+
+    fn source_entry(repo: &str, resources: &[(&str, &[&str])]) -> RemoteSource {
+        RemoteSource {
             repo: repo.to_string(),
             name: "fixture".to_string(),
             version: "1.0.0".to_string(),
@@ -5239,8 +5261,7 @@ mod tests {
                     )
                 })
                 .collect(),
-        })
-        .expect("register source");
+        }
     }
 
     #[test]
@@ -8661,6 +8682,126 @@ mod tests {
 
             assert_eq!(read_json(&path), before);
         });
+    }
+
+    /// Run `write` on another thread while this one holds the lock through its
+    /// own file handle, as another process would. Meanwhile this thread
+    /// registers `acme/late`. Returns the repos registered in the end.
+    ///
+    /// Each wait has a limit, so a failure cannot hang the suite.
+    fn repos_after_a_write_that_met_a_held_lock(
+        home: &Path,
+        write: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Vec<String> {
+        const LIMIT: Duration = Duration::from_secs(60);
+        let other = open_sources_lock().expect("open the lock file");
+        other.lock().expect("lock");
+        let (started, on_start) = mpsc::channel();
+        let (finished, on_finish) = mpsc::channel();
+        let home = home.to_path_buf();
+        std::thread::spawn(move || {
+            crate::core::paths::with_test_home(home, || {
+                started.send(()).expect("report the start");
+                // The test may have failed and gone, so a send error is fine.
+                let _ = finished.send(write());
+            })
+        });
+        on_start.recv_timeout(LIMIT).expect("the writer starts");
+        assert_eq!(
+            on_finish.recv_timeout(Duration::from_millis(500)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "the writer must wait for the lock"
+        );
+
+        let mut sources = list_sources().expect("list");
+        sources.push(source_entry("acme/late", &[]));
+        save_sources(&sources).expect("save");
+        other.unlock().expect("unlock");
+
+        on_finish
+            .recv_timeout(LIMIT)
+            .expect("the writer finishes once the lock is free")
+            .expect("the write succeeds");
+        sorted(
+            list_sources()
+                .expect("list")
+                .into_iter()
+                .map(|s| s.repo)
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn registering_a_source_waits_for_the_lock_and_keeps_the_other_change() {
+        let sandbox = sandbox();
+        crate::core::paths::with_test_home(sandbox.home.clone(), || {
+            register(OTHER_REPO, &[]);
+
+            let repos = repos_after_a_write_that_met_a_held_lock(&sandbox.home, || {
+                upsert_source(source_entry(REPO, &[]))
+            });
+
+            assert_eq!(
+                repos,
+                sorted(vec![REPO.into(), OTHER_REPO.into(), "acme/late".into()])
+            );
+        });
+    }
+
+    #[test]
+    fn removing_a_source_entry_waits_for_the_lock_and_keeps_the_other_change() {
+        let sandbox = sandbox();
+        crate::core::paths::with_test_home(sandbox.home.clone(), || {
+            register(REPO, &[]);
+            register(OTHER_REPO, &[]);
+
+            let repos = repos_after_a_write_that_met_a_held_lock(&sandbox.home, || {
+                remove_source_entry(REPO)
+            });
+
+            assert_eq!(repos, sorted(vec![OTHER_REPO.into(), "acme/late".into()]));
+        });
+    }
+
+    /// Both writers take the lock, so each is refused inside a held one. This
+    /// also catches a writer that stops taking it, without relying on timing.
+    /// It runs on its own thread, so a nested call that waits fails the test
+    /// at the limit rather than hanging the suite.
+    #[test]
+    fn a_nested_sources_lock_is_refused_and_the_lock_works_afterwards() {
+        let sandbox = sandbox();
+        let home = sandbox.home.clone();
+        let (finished, on_finish) = mpsc::channel();
+        std::thread::spawn(move || {
+            crate::core::paths::with_test_home(home, || {
+                register(REPO, &[]);
+                let nested = with_sources_lock(|| {
+                    Ok([
+                        upsert_source(source_entry(OTHER_REPO, &[])),
+                        remove_source_entry(REPO),
+                    ])
+                });
+                let after = upsert_source(source_entry(OTHER_REPO, &[]));
+                let repos: Vec<String> = list_sources()
+                    .expect("list")
+                    .into_iter()
+                    .map(|s| s.repo)
+                    .collect();
+                // The test may have failed and gone, so a send error is fine.
+                let _ = finished.send((nested, after, repos));
+            })
+        });
+
+        let (nested, after, repos) = on_finish
+            .recv_timeout(Duration::from_secs(60))
+            .expect("a nested call must not wait");
+
+        for result in nested.expect("the outer call runs") {
+            let err = result.expect_err("a nested call is refused");
+            assert!(err.contains("already held"), "{err}");
+        }
+        after.expect("the lock is free again");
+        assert_eq!(repos, vec![REPO.to_string(), OTHER_REPO.to_string()]);
     }
 
     #[test]
