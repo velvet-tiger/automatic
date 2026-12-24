@@ -53,8 +53,22 @@ error and exits with code 2.
 Only one copy of the app runs at a time for each user. Opening it again brings
 the open window to the front. If the open copy does not respond within 10
 seconds, a message says so. A link opened in the second copy goes to the open
-one. The CLI, `mcp-serve` and `mcp-proxy` run beside
+one. The CLI, `mcp-serve`, `mcp-proxy` and `mcp-run` run beside
 the app.
+
+## Commands agents start
+
+Sync writes these commands into agent config files. You do not run them
+yourself. Each takes the name of a server in the library and nothing else, and
+reads the server's settings and keys from the library when the agent starts it.
+A server limited to one project starts only in that project's folder.
+
+| Command | Used for |
+| --- | --- |
+| `automatic mcp-run <server>` | A local server with an environment value of its own |
+| `automatic mcp-proxy <server>` | A remote server with a header value of its own, or one you signed in to |
+
+Errors go to stderr. They name the server and never show a value.
 
 ## Global flags
 

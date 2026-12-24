@@ -2,6 +2,20 @@
 
 All notable changes to Automatic are documented here.
 
+## [Unreleased]
+
+### Security
+
+- Sync no longer writes MCP server keys into agent config files. A server with an environment value or a header value of its own is written as an entry that only names it, and Automatic adds the values when the agent starts the server. This covers project files, global configs, extra plans and worktrees. Values that only refer to an environment variable are written as before.
+- Header values of MCP servers are encrypted in the library, as environment values already were.
+- The first start after the update encrypts stored headers, then syncs the projects and global configs that hold old values. Read-only and archived projects are not changed. Their problems list names the files that still hold values. If a file with a key in it was committed or shared, replace the key.
+
+### Changed
+
+- Remote MCP servers with a header value, and servers you signed in to, run through Automatic's proxy with no limit on how long a tool call may take. The proxy supports legacy SSE servers. It does not follow a redirect to another address, so keys stay with the saved URL.
+- An agent can no longer sign in by itself to a remote server that has a header value of its own. Sign in to the server in Automatic.
+- An entry copied from an agent config file that Automatic wrote cannot be saved as an MCP server.
+
 ## [1.54.0] - 2026-12-22
 
 ### Added

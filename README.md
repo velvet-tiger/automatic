@@ -234,7 +234,8 @@ Automatic stores and manages local agent configuration on your machine.
 
 - All configuration is file-based and stored locally (no external database)
 - OAuth tokens and API keys are stored in the platform-native keychain
-- Sensitive environment variables are encrypted at rest with AES-GCM
+- MCP server environment values and header values are encrypted at rest with AES-GCM
+- Agent config files never hold those values. A server that has one is written as an entry that only names it, and Automatic adds the values when the agent starts the server. A value that only refers to an environment variable, such as `${GITHUB_TOKEN}`, is written as it is. Values in a server's arguments or URL are not covered.
 - Analytics are opt-in only and can be disabled at any time
 
 If you are evaluating Automatic for a team, review the app configuration and MCP server setup for your environment before rolling it out broadly.
@@ -280,12 +281,13 @@ The desktop app has two main parts:
 - A **React + TypeScript frontend** for managing projects, skills, templates, marketplaces, and settings
 - A **Rust backend** (Tauri 2) that handles business logic, local configuration, syncing, and the MCP server
 
-The application runs in four modes, all dispatched from the same binary:
+The application runs in five modes, all dispatched from the same binary:
 
 1. **Desktop GUI** (default) — full UI for managing configuration
 2. **MCP server** (`mcp-serve`) — standalone stdio-based MCP server exposing 41 tools
-3. **MCP proxy** (`mcp-proxy`) — transparent proxy with keychain-based authentication
-4. **CLI** (any CLI verb) — scriptable command surface for projects, skills, MCP servers, memory, and rules
+3. **MCP proxy** (`mcp-proxy`) — connects an agent to a remote MCP server and adds its OAuth token and headers
+4. **MCP runner** (`mcp-run`) — starts a local MCP server with its environment values
+5. **CLI** (any CLI verb) — scriptable command surface for projects, skills, MCP servers, memory, and rules
 
 Key source locations:
 
