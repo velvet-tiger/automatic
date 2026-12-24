@@ -595,9 +595,12 @@ export default function SessionPanel({
   };
 
   const last = view.entries[view.entries.length - 1];
+  // Shown whatever the last entry is: `/compact` adds none of its own, so
+  // the last one is usually the reply before it.
+  const compacting = turnRunning && view.compacting;
   // Claude Code shows that the agent is busy until its reply starts.
   const working =
-    turnRunning && view.permissions.length === 0 && view.questions.length === 0 && last?.kind !== "assistant";
+    turnRunning && !compacting && view.permissions.length === 0 && view.questions.length === 0 && last?.kind !== "assistant";
 
   const panel = (
     <div ref={layoutRef} className="flex-1 flex min-w-0">
@@ -732,6 +735,12 @@ export default function SessionPanel({
                   onAnswer={(answer) => onAnswerSessionRequest(pending.request, answer)}
                 />
               ))}
+              {compacting && (
+                <p className="flex items-center gap-2 text-[13px] text-text-muted">
+                  <Loader2 size={13} className="animate-spin" />
+                  Compacting the conversation
+                </p>
+              )}
               {working && (
                 <p className="flex items-center gap-2 text-[13px] text-text-muted">
                   <Loader2 size={13} className="animate-spin" />
