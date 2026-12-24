@@ -139,7 +139,7 @@ fn prune_update_removals(result: &remote_sources::UpdateResult, progress: &Sweep
 
 /// Take a resource a source removed out of every place that names it, with
 /// the pruning its delete command runs. `resource_type` is the type the
-/// source lists it under. Nothing names a template or a collection.
+/// source lists it under. Nothing names a template.
 ///
 /// A skill name that still resolves to a skill in another skill folder,
 /// such as `~/.agents/skills`, is the user's skill, so its references stay.
@@ -401,7 +401,7 @@ mod tests {
             });
             let mut removed = std::collections::HashMap::new();
             removed.insert("rules".to_string(), vec![RULE.to_string()]);
-            removed.insert("collection".to_string(), vec!["some-slug".to_string()]);
+            removed.insert("templates".to_string(), vec!["some-template".to_string()]);
 
             prune_update_removals(&remote_sources::UpdateResult {
                 added: Default::default(),

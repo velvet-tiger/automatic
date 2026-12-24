@@ -3,8 +3,7 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use super::discover_data::{
-    featured_community_path, read_collections_json, read_featured_community_json,
-    read_mcp_servers_json,
+    featured_community_path, read_featured_community_json, read_mcp_servers_json,
 };
 
 // ── MCP Server Discover ───────────────────────────────────────────────────────
@@ -68,122 +67,6 @@ fn search_featured_mcp_json(json: &str, query: &str) -> Result<String, String> {
                     || s.provider.to_lowercase().contains(&q)
                     || s.classification.to_lowercase().contains(&q)
                     || s.slug.to_lowercase().contains(&q)
-            })
-            .collect()
-    };
-
-    serde_json::to_string(&filtered).map_err(|e| e.to_string())
-}
-
-// ── Collections Discover ──────────────────────────────────────────────────────
-
-/// A skill entry inside a collection.
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct CollectionSkill {
-    pub name: String,
-    #[serde(default)]
-    pub display_name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub source: String,
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub kind: String,
-}
-
-/// An MCP server entry inside a collection.
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct CollectionMcpServer {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-}
-
-/// A template entry inside a collection.
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct CollectionTemplate {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-}
-
-/// Author metadata for a collection.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
-pub struct CollectionAuthor {
-    #[serde(rename = "type", default)]
-    pub kind: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub url: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub repository_url: String,
-}
-
-/// A collection from the Discover catalogue.
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct Collection {
-    pub id: String,
-    pub name: String,
-    pub slug: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon: Option<String>,
-    #[serde(default)]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub author: CollectionAuthor,
-    #[serde(default)]
-    pub skills: Vec<CollectionSkill>,
-    #[serde(default)]
-    pub mcp_servers: Vec<CollectionMcpServer>,
-    #[serde(default)]
-    pub templates: Vec<CollectionTemplate>,
-    /// The repository of the source that installed this collection, or
-    /// `None` for a bundled or user collection. Discover badges the card with
-    /// it, so a source collection cannot pass for a bundled one. It is never
-    /// read from the collections file, where a source could set it.
-    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
-    pub installed_by: Option<String>,
-}
-
-/// The Discover collections, each marked with the source that installed it.
-fn load_collections() -> Result<Vec<Collection>, String> {
-    let json = read_collections_json()?;
-    let mut collections: Vec<Collection> = serde_json::from_str(&json)
-        .map_err(|e| format!("Failed to parse collections: {}", e))?;
-    let installers = super::remote_sources::collection_installers()?;
-    for collection in &mut collections {
-        collection.installed_by = installers.get(&collection.slug).cloned();
-    }
-    Ok(collections)
-}
-
-/// List all collections from the Discover catalogue.
-/// When `query` is blank, returns all entries.
-/// Otherwise, case-insensitive substring match across name, description, slug,
-/// tags, and the display names of contained skills.
-pub fn search_collections(query: &str) -> Result<String, String> {
-    let collections = load_collections()?;
-    let q = query.trim().to_lowercase();
-
-    let filtered: Vec<&Collection> = if q.is_empty() {
-        collections.iter().collect()
-    } else {
-        collections
-            .iter()
-            .filter(|c| {
-                c.name.to_lowercase().contains(&q)
-                    || c.description.to_lowercase().contains(&q)
-                    || c.slug.to_lowercase().contains(&q)
-                    || c.tags.iter().any(|t| t.to_lowercase().contains(&q))
-                    || c.skills.iter().any(|s| {
-                        s.display_name.to_lowercase().contains(&q)
-                            || s.name.to_lowercase().contains(&q)
-                    })
             })
             .collect()
     };

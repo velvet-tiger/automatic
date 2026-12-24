@@ -489,7 +489,7 @@ impl Drop for OAuthSecretsLock {
 /// An adoption reads the old token, then writes it under the new entry. It
 /// can run in the GUI and in each agent's `mcp-proxy` at once, so an
 /// in-process mutex is not enough. The lock is advisory and lives on its own
-/// file, as `with_collections_lock` in `core::discover_data` does. A nested
+/// file, as `with_sources_lock` in `core::remote_sources` does. A nested
 /// call on the same thread would wait on itself forever, so it is refused
 /// with an error instead.
 fn lock_oauth_secrets() -> Result<OAuthSecretsLock, String> {
