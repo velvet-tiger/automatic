@@ -4,7 +4,7 @@ import { loadProjectSummaries, projectLabelFor, projectLabels, rowProjectKey } f
 import { ProjectNameLabel } from "../components/ProjectNameLabel";
 import type { ProjectSummary } from "./workspace/projects/types";
 import { SELECTED_PROJECT_STORAGE_KEY } from "../lib/projectStorageMigration";
-import { AlertCircle, ArrowRight, ChevronDown, ChevronRight, Code, FileText, FolderOpen, Layers, Lightbulb, RefreshCw, Server, Sparkles, X } from "lucide-react";
+import { AlertCircle, ArrowRight, ChevronDown, ChevronRight, Code, FileText, FolderOpen, Lightbulb, RefreshCw, Server, Sparkles, X } from "lucide-react";
 import {
   UI2_BOX,
   UI2_BUTTON,
@@ -96,7 +96,6 @@ interface RecommendationsProps {
   onNavigateToSkillStoreWithResult?: (result: { id: string; name: string; source: string; installs: number }) => void;
   onNavigateToDiscoverMcp?: (slug: string) => void;
   onNavigateToDiscoverTemplates?: (templateName: string) => void;
-  onNavigateToDiscoverCollections?: (query: string) => void;
 }
 
 /** Sources whose individual records are replaced by a single rollup card. */
@@ -107,7 +106,6 @@ const KIND_META: Record<string, { label: string; plural: string; icon: React.Rea
   skill: { label: "Skill", plural: "Skills", icon: <Code size={13} className="text-text-muted" /> },
   mcp_server: { label: "MCP server", plural: "MCP servers", icon: <Server size={13} className="text-text-muted" /> },
   template: { label: "Template", plural: "Templates", icon: <FileText size={13} className="text-text-muted" /> },
-  collection: { label: "Collection", plural: "Collections", icon: <Layers size={13} className="text-text-muted" /> },
 };
 
 function kindLabel(kind: string, count: number): string {
