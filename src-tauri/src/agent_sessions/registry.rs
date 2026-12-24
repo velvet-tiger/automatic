@@ -46,9 +46,7 @@ const STDERR_TAIL: usize = 20;
 /// Refuses a plan that was removed. Blocks.
 ///
 /// Refuses a folder the user has not trusted in `trust`: the CLI would
-/// apply that folder's own hooks, MCP servers and permissions at once. For
-/// Cursor, the launch then carries the folder's MCP servers, which Cursor
-/// would otherwise hold back (see [`super::cursor_mcp`]).
+/// apply that folder's own hooks, MCP servers and permissions at once.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_launch(
     kind: AgentKind,
@@ -82,8 +80,7 @@ pub fn prepare_launch(
         // The Default plan's user rules and hooks apply on every plan.
         spec.args.extend(crate::sync::plan_homes::prepare_plan_launch(kind, plan)?);
     }
-    // After the trust check above: these servers run without Cursor asking.
-    Ok(spec.with_folder_servers(kind))
+    Ok(spec)
 }
 
 /// Receives every event of every session, tagged with the session id.
@@ -626,42 +623,6 @@ mod tests {
         assert!(err.contains("start a new Cursor session") && err.contains("from New session"), "{}", err);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_cursor_launch_carries_the_folders_servers_only_once_it_is_trusted() {
-        let _home = crate::core::temp_test_home();
-        let bin = tempfile::tempdir().unwrap();
-        let program = setup::test_cli::stub(bin.path(), AgentKind::Cursor);
-        setup::save_cli_location(AgentKind::Cursor, Some(program.to_string_lossy().into_owned())).unwrap();
-        // The user's own servers: Cursor loads these itself.
-        let home = crate::core::home_dir().unwrap();
-        std::fs::create_dir_all(home.join(".cursor")).unwrap();
-        std::fs::write(home.join(".cursor/mcp.json"), r#"{"mcpServers":{"mine":{"command":"x"}}}"#).unwrap();
-        // A parent folder's servers belong to the parent.
-        let repo = tempfile::tempdir().unwrap();
-        let project = repo.path().join("app");
-        std::fs::create_dir_all(repo.path().join(".git")).unwrap();
-        for (folder, name) in [(repo.path(), "parent"), (project.as_path(), "folder")] {
-            std::fs::create_dir_all(folder.join(".cursor")).unwrap();
-            std::fs::write(folder.join(".cursor/mcp.json"), format!(r#"{{"mcpServers":{{"{}":{{"command":"x"}}}}}}"#, name)).unwrap();
-        }
-        let data = tempfile::tempdir().unwrap();
-        let trust = TrustStore::at(data.path().join("trusted-folders.json"));
-        let resume = "c11b6e23-cb0b-4710-9c1c-be37e4f8af75";
-        let launch = |resume| prepare_launch(AgentKind::Cursor, None, &project, &trust, resume, &ModelChoice::default(), PermissionMode::AcceptEdits, &SessionFacts::default());
-        assert!(launch(None).unwrap_err().contains("Trust the folder"));
-        assert!(launch(Some(resume)).unwrap_err().contains("Trust the folder"));
-        let shown = trust.folder_trust(&project).unwrap();
-        assert!(shown.settings.iter().any(|s| s.detail == "folder: x"), "the prompt lists the server: {:?}", shown.settings);
-        trust.trust(&project, &shown.fingerprint).unwrap();
-        for resume in [None, Some(resume)] {
-            let spec = launch(resume).unwrap();
-            let names: Vec<&str> = spec.acp_mcp_servers.0.iter().filter_map(|s| s["name"].as_str()).collect();
-            assert_eq!(names, ["folder"]);
-            assert!(spec.auto_allow_servers.is_empty());
-        }
-    }
-
     #[tokio::test]
     async fn a_running_session_cannot_be_started_twice() {
         let dir = tempfile::tempdir().unwrap();
@@ -679,7 +640,6 @@ mod tests {
             instructions: String::new(),
             acp_mcp_servers: Default::default(),
             auto_allow_servers: Vec::new(),
-            notices: Vec::new(),
             paused: false,
         };
         let sink: EventSink = Arc::new(|_: &str, _: SessionEvent| {});
@@ -711,7 +671,6 @@ mod tests {
             instructions: String::new(),
             acp_mcp_servers: Default::default(),
             auto_allow_servers: Vec::new(),
-            notices: Vec::new(),
             paused: false,
         }
     }

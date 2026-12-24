@@ -454,6 +454,10 @@ pub enum SessionEvent {
     AuthRequired { hint: String },
     /// Something went wrong that the user should see. The session may go on.
     Error { message: String },
+    /// Something about how Automatic started the CLI that the user should
+    /// know. The start did not fail, so nothing takes this for a reason one
+    /// did. Automatic makes this event itself; the CLI never sees it.
+    LaunchNotice { message: String },
     /// The CLI process ended. The session cannot be used any more.
     /// `requested` is true when Automatic asked it to stop: the user ended,
     /// archived, deleted or switched the session, or it could not resume.

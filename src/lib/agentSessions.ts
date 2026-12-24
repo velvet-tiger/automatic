@@ -833,6 +833,8 @@ export type SessionEvent =
   | { type: "retryCancelled" }
   | { type: "authRequired"; hint: string }
   | { type: "error"; message: string }
+  /** What the user should know about how the agent was started. Not a failure. */
+  | { type: "launchNotice"; message: string }
   /** `requested`: Automatic asked the CLI to stop. Absent in transcripts
    * saved before the field existed. */
   | { type: "exited"; code: number | null; requested?: boolean }
@@ -3048,6 +3050,7 @@ export type NoticeTopic =
   | "gitStopped"
   | "worktree"
   | "problem"
+  | "launch"
   | "permission"
   | "model"
   | "agent"
@@ -3090,6 +3093,7 @@ const NOTICE_LAYOUT: Record<NoticeTopic, NoticeLayout> = {
   gitStopped: "card",
   worktree: "card",
   problem: "card",
+  launch: "card",
   permission: "divider",
   model: "divider",
   agent: "divider",
@@ -3476,6 +3480,8 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return { ...view, entries: [...view.entries, { kind: "notice", topic: "problem", text: event.hint }] };
     case "error":
       return { ...view, entries: [...view.entries, { kind: "notice", topic: "problem", text: event.message }] };
+    case "launchNotice":
+      return { ...view, entries: [...view.entries, { kind: "notice", topic: "launch", text: event.message }] };
     case "resumedAfterRestart": {
       // Whatever was open when the app quit is gone. A question Codex
       // takes as the next message can still be answered. An idle session

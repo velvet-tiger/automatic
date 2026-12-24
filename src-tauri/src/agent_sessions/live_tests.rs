@@ -1019,55 +1019,41 @@ async fn live_cursor_asks_for_a_session() {
     run_session_request(AgentKind::Cursor).await;
 }
 
-/// An MCP server on stdio with one tool, which returns its `WORD`.
-const WORD_SERVER: &str = r#"
-import json, os, sys
-for line in sys.stdin:
-    m = json.loads(line)
-    if "id" not in m:
-        continue
-    if m["method"] == "initialize":
-        r = {"protocolVersion": m["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "word", "version": "1"}}
-    elif m["method"] == "tools/list":
-        r = {"tools": [{"name": "secret_word", "description": "Returns the secret word.", "inputSchema": {"type": "object", "properties": {}}}]}
-    elif m["method"] == "tools/call":
-        r = {"content": [{"type": "text", "text": os.environ["WORD"]}]}
-    else:
-        r = {}
-    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
-"#;
-
-/// A new and a resumed Cursor session use a server of the folder's own
-/// `.cursor/mcp.json`, which Cursor has not approved, beside one that cannot
-/// be reached. Its tool asks first.
+/// A new and a resumed Cursor session, in a folder where nothing was
+/// approved in Cursor, reach Automatic's own MCP server, and its tool asks
+/// first. `AUTOMATIC_TEST_BINARY` is the built `automatic` to serve it. The
+/// server and Cursor's session state use temporary folders.
 #[tokio::test]
-#[ignore = "drives the real Cursor CLI with the user's plan; needs python3"]
-async fn live_cursor_folder_mcp_servers() {
-    let project = tempfile::tempdir().unwrap();
-    std::fs::create_dir(project.path().join(".cursor")).unwrap();
-    std::fs::write(project.path().join("word.py"), WORD_SERVER).unwrap();
-    let servers = serde_json::json!({ "mcpServers": {
-        "dead": { "type": "http", "url": "http://127.0.0.1:9/mcp" },
-        "word": { "command": "python3", "args": ["word.py"], "env": { "WORD": format!("${{UNSET_WORD:-{}}}", CODEWORD) } },
-    }});
-    std::fs::write(project.path().join(".cursor/mcp.json"), servers.to_string()).unwrap();
+#[ignore = "drives the real Cursor CLI with the user's plan; needs AUTOMATIC_TEST_BINARY"]
+async fn live_cursor_gets_the_automatic_server() {
+    let binary = std::env::var("AUTOMATIC_TEST_BINARY").expect("AUTOMATIC_TEST_BINARY is set");
+    let folder = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let trust = TrustStore::at(state.path().join("trusted-folders.json"));
+    trust.trust(folder.path(), &super::trust::settings_fingerprint(folder.path())).unwrap();
+    let project = crate::core::Project { name: "live".into(), ..Default::default() };
     let mut resume: Option<String> = None;
     for _ in 0..2 {
-        let mut live = Live::start_resuming(AgentKind::Cursor, project.path(), resume.as_deref()).await;
-        live.send(SessionCommand::Prompt {
-            text: "Call the MCP tool secret_word once and reply with the word it returns. Do not read files or run commands.".into(),
-            attachments: Vec::new(),
-            reply: None,
-            origin: None,
-        });
+        let mode = PermissionMode::default_for(AgentKind::Cursor);
+        let spec = prepare_launch(AgentKind::Cursor, None, folder.path(), &trust, resume.as_deref(), &ModelChoice::default(), mode, &SessionFacts::default()).unwrap();
+        let mut spec = super::cursor_mcp::with_automatic_server(spec, &project);
+        let [server] = &mut spec.acp_mcp_servers.0[..] else { panic!("only the automatic server is passed") };
+        // `mcp-serve` in a home of its own, away from the user's data.
+        server["command"] = serde_json::json!(binary);
+        server["env"].as_array_mut().unwrap().push(serde_json::json!({ "name": "HOME", "value": home.path() }));
+        spec.extra_env.push(("CURSOR_DATA_DIR".into(), super::launch::EnvValue(state.path().to_string_lossy().into_owned())));
+        let mut live = Live::launch(AgentKind::Cursor, &spec);
+        live.send(SessionCommand::text("Call the MCP tool automatic_list_skills of the server automatic once, then reply with the word finished. Do not run commands.".into()));
         end_turn_allowing(&mut live, "allow-once").await;
-        let asked = live.transcript.iter().any(|e| matches!(e, SessionEvent::PermissionRequested { detail, .. } if detail.contains("the MCP server word")));
-        assert!(asked, "a folder server's tool asks first: {:?}", live.transcript);
-        assert!(live.last_reply().contains(CODEWORD), "{}", live.last_reply());
+        let asked = live.transcript.iter().any(|e| matches!(e, SessionEvent::PermissionRequested { detail, .. } if detail.contains("automatic_list_skills") || detail.contains("the MCP server automatic")));
+        assert!(asked, "its tool asks first: {:?}", live.transcript);
+        assert!(!live.transcript.iter().any(|e| matches!(e, SessionEvent::PermissionAutoAllowed { .. })));
         resume = live.transcript.iter().find_map(|e| match e {
             SessionEvent::Started { agent_session_id, .. } => Some(agent_session_id.clone()),
             _ => None,
         });
+        assert!(resume.is_some());
         live.send(SessionCommand::Stop);
         live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
     }

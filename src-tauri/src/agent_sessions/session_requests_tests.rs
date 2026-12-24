@@ -664,6 +664,9 @@ fn a_brief_counts_as_taken_only_once_the_cli_has_a_session_too() {
     assert_eq!(progress_in(&[SessionEvent::AuthRequired { hint: "Sign in".into() }], true), failed("Sign in"));
     assert_eq!(progress_in(&[brief(), SessionEvent::Exited { code: Some(1), requested: false }], true), Progress::Failed(None));
     assert_eq!(progress_in(&[brief()], false), Progress::Failed(None));
+    // A note about the launch is not why the CLI ended.
+    let note = SessionEvent::LaunchNotice { message: "No session tools".into() };
+    assert_eq!(progress_in(&[note, brief(), SessionEvent::Exited { code: Some(1), requested: false }], true), Progress::Failed(None));
 }
 
 #[test]

@@ -922,6 +922,18 @@ fn server_url(config: &Value) -> &str {
     config.get("url").and_then(|v| v.as_str()).unwrap_or_default()
 }
 
+/// Automatic's own MCP server for the project with the `AUTOMATIC_PROJECT`
+/// value `automatic_project` (see [`automatic_project_env_value`]).
+pub(crate) fn automatic_server_entry(automatic_project: &str) -> Value {
+    json!({
+        "command": find_automatic_binary(),
+        "args": ["mcp-serve"],
+        "env": {
+            "AUTOMATIC_PROJECT": automatic_project
+        }
+    })
+}
+
 /// Build the selected MCP server map for a project, applying all
 /// transformations that the sync engine uses (stripping internal `_`-prefixed
 /// fields, substituting OAuth proxy configs for HTTP servers with stored
@@ -952,16 +964,7 @@ pub(crate) fn build_selected_servers(
     let automatic_binary = find_automatic_binary();
 
     // Always include the Automatic MCP server
-    selected_servers.insert(
-        "automatic".to_string(),
-        json!({
-            "command": automatic_binary,
-            "args": ["mcp-serve"],
-            "env": {
-                "AUTOMATIC_PROJECT": automatic_project
-            }
-        }),
-    );
+    selected_servers.insert("automatic".to_string(), automatic_server_entry(automatic_project));
 
     // Add project-selected MCP servers from the Automatic registry.
     // Strip Automatic-internal fields (prefixed with `_`) before writing to agent files.
