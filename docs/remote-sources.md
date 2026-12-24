@@ -213,7 +213,7 @@ An MCP server config is saved the same way as a server added in the app, so its 
 
 Automatic no longer supports collections. A `collections` key in `automatic.json` is accepted and ignored, whatever its value holds. The source's skills, servers and other items install, update and uninstall as before. The install dialog tells the user when a source still lists collections.
 
-Remove the key and the collection files when you next publish. At startup, Automatic deletes the collections catalogue that older versions stored. It never removes an installed skill, server or other item.
+Remove the key and the collection files when you next publish. At startup, Automatic deletes the collections catalogue that older versions stored. It keeps any `collections.json.unreadable-*` backup, which may hold the only copy of an entry the user added. It never removes an installed skill, server or other item.
 
 ## Agent Overrides
 

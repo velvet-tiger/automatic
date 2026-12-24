@@ -11,6 +11,10 @@ use super::remote_sources::drop_stored_collection_fields;
 
 /// The files older versions kept in the `discover` folder: the catalogue,
 /// the record of bundled slugs, and the catalogue's lock file.
+///
+/// The `collections.json.unreadable-*` backups are left out on purpose. An
+/// older version made one when it could not read the catalogue, so a backup
+/// may hold the only copy of an entry the user added.
 const COLLECTION_FILES: [&str; 3] = [
     "collections.json",
     "bundled-collections.json",
@@ -118,6 +122,20 @@ mod tests {
 
             assert_eq!(remove_stored_collections(), Vec::<String>::new());
             assert_eq!(snapshot(), kept);
+        });
+    }
+
+    #[test]
+    fn backups_of_an_unreadable_catalogue_are_kept() {
+        with_temp_home(|| {
+            write("discover/collections.json.unreadable-1700000000", "mine");
+            write("discover/collections.json.unreadable-1700000000-1", "mine too");
+            let backups = snapshot();
+            write("discover/collections.json", "[]");
+
+            assert_eq!(remove_stored_collections(), Vec::<String>::new());
+
+            assert_eq!(snapshot(), backups);
         });
     }
 
