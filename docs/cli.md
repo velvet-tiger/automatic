@@ -50,8 +50,10 @@ binary. The app opens only when the command has no arguments, or has one
 starts with a global flag. A command or flag the CLI does not know prints an
 error and exits with code 2.
 
-Only one copy of a release build runs at a time. Starting it again brings the
-open window to the front.
+Only one copy of the app runs at a time for each user. Opening it again brings
+the open window to the front. If the open copy does not respond within 10
+seconds, a message says so. The CLI, `mcp-serve` and `mcp-proxy` run beside
+the app.
 
 ## Global flags
 

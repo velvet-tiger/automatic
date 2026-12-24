@@ -954,7 +954,16 @@ pub fn erase_app_data() -> Result<ClearedCustomGateway, String> {
 
     let automatic_dir = get_automatic_dir()?;
     if automatic_dir.exists() {
-        fs::remove_dir_all(&automatic_dir).map_err(|e| e.to_string())?;
+        for entry in fs::read_dir(&automatic_dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            // This app still runs, and holds its lock in there.
+            if entry.file_name() == crate::single_copy::FOLDER {
+                continue;
+            }
+            let is_dir = entry.file_type().map_err(|e| e.to_string())?.is_dir();
+            let removed = if is_dir { fs::remove_dir_all(entry.path()) } else { fs::remove_file(entry.path()) };
+            removed.map_err(|e| e.to_string())?;
+        }
     }
 
     // Recreate a clean baseline immediately so the app still has bundled

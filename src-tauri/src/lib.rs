@@ -47,6 +47,7 @@ pub mod speech;
 // path so that mcp.rs and other crates can continue to use `crate::features::`.
 pub use plugins::build::features;
 pub mod recommendations;
+pub mod single_copy;
 pub mod sync;
 pub mod terminal;
 pub mod tls;
@@ -60,18 +61,11 @@ mod commands;
 pub fn run() {
     use commands::*;
 
-    let builder = tauri::Builder::default();
-    // Must stay the first plugin. A second copy exits inside its setup,
-    // before the setup below can resume the agent sessions the running copy
-    // drives. A debug build has its own data folder but the same bundle
-    // identifier, which names the lock, so it takes no part: it must run
-    // beside the installed app.
-    let builder = if cfg!(debug_assertions) {
-        builder
-    } else {
-        builder.plugin(tauri_plugin_single_instance::init(handle_second_launch))
-    };
-    builder
+    // Before anything reads or resumes the sessions the running copy drives.
+    // Held to the end of the process.
+    let _owner = own_the_data_folder();
+
+    tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -101,6 +95,8 @@ pub fn run() {
                     }
                 });
             }
+
+            answer_other_copies(app.handle().clone());
 
             // Resume the agent sessions that were running when the app last
             // quit or crashed. Only when the beta is on: otherwise they
@@ -752,34 +748,66 @@ fn open_link(app: &tauri::AppHandle, uri: &str) {
     }
 }
 
-/// Runs in the copy that is already open when the user starts another one,
-/// which then exits. `args` is the other copy's full argv.
-///
-/// On Windows and Linux the single-instance plugin has already handed a link
-/// in `args` to the deep-link plugin. That plugin reads no arguments on
-/// macOS, where links normally arrive as events, so a link given to the
-/// binary itself is opened here.
-///
-/// An updater restart does not end up here: Tauri releases the lock in
-/// `cleanup_before_exit`, before it starts the new process.
-fn handle_second_launch(app: &tauri::AppHandle, args: Vec<String>, _cwd: String) {
-    show_main_window(app);
-    if cfg!(target_os = "macos") {
-        for link in args.iter().skip(1).filter(|arg| cli::is_app_link(arg)) {
-            open_link(app, link);
+/// Take the lock that makes this process the one running copy. When another
+/// copy is open and has shown its window, or the lock cannot be had, this
+/// ends the process. The second case shows a message first.
+fn own_the_data_folder() -> single_copy::OwnerLock {
+    let args: Vec<String> = std::env::args().collect();
+    let message = match core::get_automatic_dir().and_then(|dir| single_copy::claim(&dir, &args)) {
+        Ok(single_copy::Claim::Owner(lock)) => return lock,
+        Ok(single_copy::Claim::HandedOver) => {
+            eprintln!("[automatic] Automatic is already open, so this copy handed over to it");
+            std::process::exit(0);
         }
-    }
+        Err(message) => message,
+    };
+    eprintln!("[automatic] {}", message);
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Automatic could not open")
+        .set_description(message)
+        .show();
+    std::process::exit(1);
+}
+
+/// Shows this copy's window, and opens the link, for each other copy the
+/// user starts from now on.
+///
+/// Runs on the main thread and answers only once the window is up. A copy
+/// that is quitting or restarting therefore never answers, and the new one
+/// takes over.
+fn answer_other_copies(app: tauri::AppHandle) {
+    let dir = match core::get_automatic_dir() {
+        Ok(dir) => dir,
+        Err(e) => return eprintln!("[automatic] cannot answer other copies of the app: {}", e),
+    };
+    single_copy::watch_requests(dir, move |request| {
+        let handle = app.clone();
+        let shown = app.run_on_main_thread(move || {
+            if !show_main_window(&handle) {
+                return;
+            }
+            for link in request.args.iter().skip(1).filter(|arg| cli::is_app_link(arg)) {
+                open_link(&handle, link);
+            }
+            request.answer();
+        });
+        if let Err(e) = shown {
+            eprintln!("[automatic] could not show the window for another copy of the app: {}", e);
+        }
+    });
 }
 
 /// Brings the main window back from hidden or minimised, and to the front.
-/// Each step is best effort: a window that cannot take the focus still shows.
-fn show_main_window(app: &tauri::AppHandle) {
+/// Returns whether there is one. Each step is best effort: a window that
+/// cannot take the focus still shows.
+fn show_main_window(app: &tauri::AppHandle) -> bool {
     use tauri::Manager;
-    if let Some(window) = app.get_webview_window(window_fit::MAIN_WINDOW) {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+    let Some(window) = app.get_webview_window(window_fit::MAIN_WINDOW) else { return false };
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    true
 }
 
 // ── Window lifecycle (macOS "stay running in the Dock" convention) ─────────

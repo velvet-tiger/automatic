@@ -43,6 +43,9 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2.4"
+# A message box for a second copy of the app that cannot open, before Tauri
+# starts. The version and backend are those of `tauri-plugin-dialog`.
+rfd = { version = "0.18", default-features = false }
 # No "zip" feature: it only adds zipped Windows bundles and gzipped AppImages,
 # which we do not publish, and it pins zip 4 (RUSTSEC-2026-0367/0368/0369).
 # `rustls-tls`: the updater then installs `ring` as the process-wide rustls
@@ -51,9 +54,6 @@ tauri-plugin-notification = "2.4"
 # post-quantum key exchange (VEL-730).
 tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
 tauri-plugin-deep-link = "2"
-# One running copy per user, in release builds (see `run` in `src/lib.rs`).
-# `deep-link` hands a link from the second copy to the deep-link plugin.
-tauri-plugin-single-instance = { version = "2.5", features = ["deep-link"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The keyring API. Since keyring 4 each OS store is its own crate, added per
