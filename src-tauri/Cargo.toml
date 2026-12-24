@@ -114,9 +114,10 @@ clap = { version = "4", features = ["derive"] }
 # The terminal panel's shells. A real pseudo-terminal (ConPTY on Windows),
 # so shells, prompts and full-screen programs behave as in a terminal app.
 portable-pty = "0.9"
+# Reads Taskfiles for the Dev Servers plugin. Tests also check written YAML with it.
+yaml-rust2 = { version = "0.13", default-features = false }
 
 [dev-dependencies]
-yaml-rust2 = { version = "0.13", default-features = false }
 # A throwaway certificate for the in-memory TLS handshake test in `src/tls.rs`.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 

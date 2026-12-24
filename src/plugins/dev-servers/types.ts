@@ -2,15 +2,70 @@
 // src-tauri/src/plugins/dev_servers/types.rs.
 
 /**
- * How a server is launched. `"command"` runs `script` as a whole command
- * line through the user's shell (e.g. `make serve`) instead of a
- * `package.json` script.
+ * How a server is launched. Most runners start one named script, target or
+ * task. `cargo`, `uv` and `poetry` take a line of arguments. `"command"` runs
+ * `script` as a whole command line through the user's shell.
  */
-export type PackageManager = "npm" | "pnpm" | "yarn" | "command";
+export type PackageManager =
+  | "npm"
+  | "pnpm"
+  | "yarn"
+  | "bun"
+  | "deno"
+  | "make"
+  | "just"
+  | "task"
+  | "composer"
+  | "cargo"
+  | "uv"
+  | "poetry"
+  | "command";
 
-export const PACKAGE_MANAGERS: PackageManager[] = ["npm", "pnpm", "yarn", "command"];
+interface Runner {
+  /** What comes before the script on the command line. Keep in step with `PackageManager::runner` in Rust. */
+  prefix: string;
+  /** What this runner calls the thing it starts. */
+  field: "Script" | "Target" | "Recipe" | "Task" | "Arguments" | "Command";
+  /** An example value for the field. */
+  example: string;
+  /** The file its suggestions come from. A custom command has none. */
+  source: string | null;
+}
 
-/** The name shown for a launch choice in the form's dropdown. */
+const RUNNERS: Record<PackageManager, Runner> = {
+  npm: { prefix: "npm run", field: "Script", example: "dev", source: "package.json" },
+  pnpm: { prefix: "pnpm run", field: "Script", example: "dev", source: "package.json" },
+  yarn: { prefix: "yarn run", field: "Script", example: "dev", source: "package.json" },
+  bun: { prefix: "bun run", field: "Script", example: "dev", source: "package.json" },
+  deno: { prefix: "deno task", field: "Script", example: "dev", source: "the Deno config" },
+  make: { prefix: "make", field: "Target", example: "serve", source: "the Makefile" },
+  just: { prefix: "just", field: "Recipe", example: "serve", source: "the justfile" },
+  task: { prefix: "task", field: "Task", example: "dev", source: "the Taskfile" },
+  composer: { prefix: "composer run", field: "Script", example: "dev", source: "composer.json" },
+  cargo: { prefix: "cargo", field: "Arguments", example: "run --bin api", source: "Cargo.toml" },
+  uv: { prefix: "uv run", field: "Arguments", example: "uvicorn app:app --reload", source: "pyproject.toml" },
+  poetry: { prefix: "poetry run", field: "Arguments", example: "flask run", source: "pyproject.toml" },
+  command: { prefix: "", field: "Command", example: "make serve", source: null },
+};
+
+/** Every launch choice in the order the form lists them. */
+export const PACKAGE_MANAGERS: PackageManager[] = [
+  "npm",
+  "pnpm",
+  "yarn",
+  "bun",
+  "deno",
+  "make",
+  "just",
+  "task",
+  "composer",
+  "cargo",
+  "uv",
+  "poetry",
+  "command",
+];
+
+/** The name shown for a launch choice in the form's list. */
 export function packageManagerLabel(pm: PackageManager): string {
   return pm === "command" ? "Custom command" : pm;
 }
@@ -20,18 +75,55 @@ export function packageManagerBadge(pm: PackageManager): string {
   return pm === "command" ? "custom" : pm;
 }
 
+/** The label of the form's script field. */
+export function scriptFieldLabel(pm: PackageManager): string {
+  return RUNNERS[pm].field;
+}
+
+/** A short note beside the script field's label, or null when the label says enough. */
+export function scriptFieldHint(pm: PackageManager): string | null {
+  const { field, prefix } = RUNNERS[pm];
+  if (field === "Command") return "runs in your shell from the server's folder";
+  return field === "Arguments" ? `passed to ${prefix}` : null;
+}
+
+/** An example value for the form's script field. */
+export function scriptFieldExample(pm: PackageManager): string {
+  return RUNNERS[pm].example;
+}
+
+/** The message shown when the script field is blank. */
+export function scriptRequiredMessage(pm: PackageManager): string {
+  const { field } = RUNNERS[pm];
+  return `${field} ${field === "Arguments" ? "are" : "is"} required.`;
+}
+
+/** The file a runner's suggestions come from, for "Detected in ...". */
+export function suggestionSource(pm: PackageManager): string | null {
+  return RUNNERS[pm].source;
+}
+
 /**
- * The launch choice after lockfile detection. Detection only picks between
- * npm, pnpm and yarn, so a custom command stays as the user chose it, even
- * in a folder that has a package.json.
+ * The launch choice after detection. Detection only fills in a choice the
+ * user has not made: a saved server or a picked runner stays as it is.
  */
-export function applyDetectedPackageManager(current: PackageManager, detected: PackageManager): PackageManager {
-  return current === "command" ? current : detected;
+export function applyDetectedPackageManager(
+  current: PackageManager,
+  detected: PackageManager | null,
+  userChose: boolean
+): PackageManager {
+  return userChose || !detected ? current : detected;
 }
 
 /** The command line a server runs, as the user would type it. */
 export function describeServerCommand(server: { package_manager: PackageManager; script: string }): string {
-  return server.package_manager === "command" ? server.script : `${server.package_manager} run ${server.script}`;
+  const { prefix } = RUNNERS[server.package_manager];
+  return prefix ? `${prefix} ${server.script}` : server.script;
+}
+
+/** The name a suggestion's server is saved with. Blank shows the command line, which reads better than bare arguments. */
+export function suggestedServerName(pm: PackageManager, script: string): string {
+  return RUNNERS[pm].field === "Arguments" ? "" : script;
 }
 
 /**
@@ -102,8 +194,11 @@ export function formatServerUrlLabel(url: string): string {
   return url.replace(/^https?:\/\//, "").replace(/\/$/, "");
 }
 
-export interface NpmScriptEntry {
+/** Something a runner can start, found in the project's own files. */
+export interface ScriptSuggestion {
+  /** The value for the server's `script`. */
   name: string;
+  /** What it runs, for display only. */
   command: string;
 }
 
