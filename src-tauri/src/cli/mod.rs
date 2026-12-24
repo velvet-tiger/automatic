@@ -213,6 +213,9 @@ pub enum Launch {
     /// `mcp-proxy <server>`: the stdio to HTTP proxy. The server name can be
     /// missing, which is a usage error.
     McpProxy,
+    /// `mcp-run <server>`: a local library server with its env values. See
+    /// [`crate::mcp_run`].
+    McpRun,
     /// `mcp-env-exec`. See [`crate::mcp_env_exec`].
     McpEnvExec,
     /// The CLI, which also reports every command line it cannot parse.
@@ -230,6 +233,7 @@ pub fn launch_for(args: &[String]) -> Launch {
     match args.get(1).map(String::as_str) {
         Some("mcp-serve") => return Launch::McpServe,
         Some("mcp-proxy") => return Launch::McpProxy,
+        Some("mcp-run") => return Launch::McpRun,
         Some("mcp-env-exec") => return Launch::McpEnvExec,
         _ => {}
     }
@@ -359,6 +363,7 @@ mod tests {
             &["-NSDocumentRevisionsDebugMode", "YES", "projects", "list"],
             &["--json", "mcp-serve"],
             &["--json", "mcp-proxy", "linear"],
+            &["--json", "mcp-run", "db"],
         ] {
             assert_eq!(launch_for(&argv(args)), Launch::Cli, "{:?}", args);
         }
@@ -369,6 +374,8 @@ mod tests {
         assert_eq!(launch_for(&argv(&["mcp-serve"])), Launch::McpServe);
         assert_eq!(launch_for(&argv(&["mcp-proxy", "linear"])), Launch::McpProxy);
         assert_eq!(launch_for(&argv(&["mcp-proxy"])), Launch::McpProxy, "without a server name too");
+        assert_eq!(launch_for(&argv(&["mcp-run", "db"])), Launch::McpRun);
+        assert_eq!(launch_for(&argv(&["mcp-run"])), Launch::McpRun, "without a server name too");
         assert_eq!(launch_for(&argv(&["mcp-env-exec", "--", "x"])), Launch::McpEnvExec);
     }
 

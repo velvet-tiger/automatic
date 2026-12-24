@@ -95,7 +95,7 @@ pub fn parse(args: &[String]) -> Result<Plan, String> {
 
 /// Refuses a command no server config produces: empty, option-like, or
 /// holding a control character such as NUL or a newline.
-fn check_command(command: &str) -> Result<(), String> {
+pub(crate) fn check_command(command: &str) -> Result<(), String> {
     if command.is_empty() {
         return Err("The command to run is empty".into());
     }
@@ -109,7 +109,7 @@ fn check_command(command: &str) -> Result<(), String> {
 }
 
 /// Refuses an argument holding NUL, which `exec` would cut short.
-fn check_arg(arg: &str) -> Result<(), String> {
+pub(crate) fn check_arg(arg: &str) -> Result<(), String> {
     if arg.contains('\0') {
         return Err(format!("The argument {:?} holds a NUL character", arg));
     }
@@ -133,23 +133,64 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+/// Whether `command` names a file by path, not a program to find on `PATH`.
+pub(crate) fn is_path(command: &str) -> bool {
+    command.contains('/') || (cfg!(windows) && command.contains('\\'))
+}
+
+/// The file names to try for `command`. Windows starts a program by a name
+/// without its extension, and `npx` there is a `.cmd` file beside a shell
+/// script called `npx`, so the plain name is not tried.
+fn file_names(command: &str) -> Vec<String> {
+    if cfg!(windows) {
+        let path_ext = std::env::var("PATHEXT").ok();
+        windows_file_names(command, path_ext.as_deref())
+    } else {
+        vec![command.to_string()]
+    }
+}
+
+/// The Windows extensions a process can be started from. `PATHEXT` also lists
+/// script types that only a shell can open.
+const STARTABLE_EXTENSIONS: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
+
+/// `command` with each startable extension in `path_ext`, in its order, or
+/// `command` alone when it has a startable extension already. An unset
+/// `path_ext` means every startable extension.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn windows_file_names(command: &str, path_ext: Option<&str>) -> Vec<String> {
+    let lower = command.to_ascii_lowercase();
+    if STARTABLE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext)) {
+        return vec![command.to_string()];
+    }
+    let listed: Vec<String> = path_ext
+        .unwrap_or_default()
+        .split(';')
+        .map(|ext| ext.trim().to_ascii_lowercase())
+        .filter(|ext| STARTABLE_EXTENSIONS.contains(&ext.as_str()))
+        .collect();
+    let extensions = if listed.is_empty() { STARTABLE_EXTENSIONS.map(str::to_string).to_vec() } else { listed };
+    extensions.iter().map(|ext| format!("{}{}", command, ext)).collect()
+}
+
 /// The file to exec for `command`. A bare name is looked up in the absolute
 /// folders of `path_var`, the child's `PATH`; a name holding `/` is used as
 /// written. Refuses a command that is not found or not executable, and one
 /// that is `self_exe`, the running binary, through any symlink. Reads the
 /// file system and changes nothing.
 pub fn resolve_command(command: &str, path_var: Option<&OsStr>, self_exe: &Path) -> Result<PathBuf, String> {
-    let resolved = if command.contains('/') {
-        let path = PathBuf::from(command);
-        if !is_executable_file(&path) {
-            return Err(format!("{} is not an executable file", command));
-        }
-        path
+    let names = file_names(command);
+    let resolved = if is_path(command) {
+        names
+            .iter()
+            .map(PathBuf::from)
+            .find(|path| is_executable_file(path))
+            .ok_or_else(|| format!("{} is not an executable file", command))?
     } else {
         let path_var = path_var.ok_or_else(|| format!("PATH is not set, so {} cannot be found", command))?;
         std::env::split_paths(path_var)
             .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(command))
+            .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
             .find(|candidate| is_executable_file(candidate))
             .ok_or_else(|| format!("{} was not found on PATH", command))?
     };
@@ -330,6 +371,19 @@ mod tests {
         let self_exe = executable(dir.path(), "automatic");
         let path_var = std::env::join_paths([Path::new("/nonexistent"), &bin]).unwrap();
         assert_eq!(resolve_command("pg-mcp", Some(&path_var), &self_exe).unwrap(), server);
+    }
+
+    #[test]
+    fn a_windows_command_is_tried_with_each_startable_extension() {
+        for (command, path_ext, expected) in [
+            ("npx", Some(".COM;.EXE;.BAT;.CMD;.VBS;.JS"), &["npx.com", "npx.exe", "npx.bat", "npx.cmd"][..]),
+            ("npx", Some(".CMD;.PS1"), &["npx.cmd"]),
+            ("npx", None, &["npx.com", "npx.exe", "npx.bat", "npx.cmd"]),
+            ("npx.CMD", None, &["npx.CMD"]),
+            ("python3.12", Some(".EXE"), &["python3.12.exe"]),
+        ] {
+            assert_eq!(windows_file_names(command, path_ext), expected, "{command} {path_ext:?}");
+        }
     }
 
     #[cfg(unix)]

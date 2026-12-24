@@ -37,14 +37,15 @@ fn main() {
     // Stdio-only subcommands never need the login-shell PATH probe: the
     // proxy relays JSON-RPC over reqwest and spawns nothing; `mcp-serve`
     // spawns its own children lazily and can invoke the probe on demand if
-    // it ever needs to. Skipping it here also removes the shell probe from
+    // it ever needs to; `mcp-run` starts its server with the PATH the agent
+    // gave it. Skipping it here also removes the shell probe from
     // the proxy's code path entirely — a second layer of defence against
     // the `SIGTTIN` failure `spawn_safe` is designed to prevent.
     // The plugin's SessionStart hook runs in the agent's environment, which
     // already holds the user's PATH, and it delays every session it runs
     // in, so it gets the same treatment.
     let is_stdio_subcommand =
-        matches!(launch, Launch::McpServe | Launch::McpProxy) || automatic_lib::cli::is_session_start_hook(&args);
+        matches!(launch, Launch::McpServe | Launch::McpProxy | Launch::McpRun) || automatic_lib::cli::is_session_start_hook(&args);
     // An agent starts these, and nobody may be there to answer a keyring
     // unlock prompt. A prompt nobody answers would hold the agent up, so a
     // locked keyring is an error at once.
@@ -93,6 +94,21 @@ fn main() {
                 std::process::exit(1);
             }
         });
+    } else if launch == Launch::McpRun {
+        // Become a local library server, with the env values the agent's
+        // config file does not hold. Stdout belongs to the server.
+        match automatic_lib::mcp_run::run(&args[2..]) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                // Only a person at a terminal leaves the name out. An agent's
+                // pipes must not be swapped for a console.
+                if args.len() < 3 {
+                    attach_parent_console();
+                }
+                eprintln!("error: {}", e);
+                std::process::exit(2);
+            }
+        }
     } else if launch == Launch::Cli {
         // CLI mode: dispatch to the structured command surface. On Windows
         // release builds the binary is linked as a windows subsystem (so the
