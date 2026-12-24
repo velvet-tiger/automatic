@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use super::types::{DevServerStatus, LogLine, NpmScriptEntry, PackageManager, ServerConfig};
-use super::{detect, process, registry};
+use super::types::{DevServerStatus, LogLine, PackageManager, ScriptSuggestion, ServerConfig};
+use super::{detect, process, registry, suggestions};
 use crate::node_runtime::{self, NodeSelection};
 
 fn resolve_dir(project_dir: &str, subdirectory: Option<&str>) -> PathBuf {
@@ -74,13 +74,16 @@ pub fn detect_dev_server_package_manager(
     Ok(detect::detect_package_manager(&dir))
 }
 
+/// What `package_manager` can run in the folder. Always empty for a custom
+/// command, which must only ever come from the user.
 #[tauri::command]
 pub fn list_dev_server_scripts(
     project_dir: String,
     subdirectory: Option<String>,
-) -> Result<Vec<NpmScriptEntry>, String> {
+    package_manager: PackageManager,
+) -> Result<Vec<ScriptSuggestion>, String> {
     let dir = resolve_dir(&project_dir, subdirectory.as_deref());
-    detect::list_npm_scripts(&dir)
+    suggestions::list_suggestions(&dir, package_manager)
 }
 
 // ── Process control ────────────────────────────────────────────────────────
@@ -117,10 +120,26 @@ fn select_node(project_dir: &str, config: &ServerConfig) -> Result<NodeSelection
     if !nvm_enabled || project_dir.trim().is_empty() {
         return Ok(NodeSelection::NotRequested);
     }
-    let nvm_dir = node_runtime::default_nvm_dir()
-        .ok_or("Could not find the home directory to locate nvm. Set NVM_DIR before starting Automatic.")?;
     let working_dir = resolve_dir(project_dir, Some(&config.subdirectory));
-    node_runtime::select_node(&working_dir, Path::new(project_dir), &nvm_dir)
+    let selected = node_runtime::default_nvm_dir()
+        .ok_or_else(|| {
+            "Could not find the home directory to locate nvm. Set NVM_DIR before starting Automatic.".to_string()
+        })
+        .and_then(|nvm_dir| node_runtime::select_node(&working_dir, Path::new(project_dir), &nvm_dir));
+    node_for_runner(config.package_manager, selected)
+}
+
+/// Let a runner that does not use Node itself start when no Node could be
+/// selected. The reason goes in its log, since a make target may still run
+/// npm. Runners that need Node keep the error.
+fn node_for_runner(
+    package_manager: PackageManager,
+    selected: Result<NodeSelection, String>,
+) -> Result<NodeSelection, String> {
+    match selected {
+        Err(reason) if !package_manager.needs_node() => Ok(NodeSelection::Unavailable(reason)),
+        selected => selected,
+    }
 }
 
 #[tauri::command]
@@ -179,6 +198,43 @@ mod tests {
                 .expect("save project");
             test(&project.local_key);
         });
+    }
+
+    #[test]
+    fn a_missing_node_blocks_only_runners_that_need_it() {
+        let missing = || Err("no Node 99".to_string());
+        for pm in [
+            PackageManager::Npm,
+            PackageManager::Pnpm,
+            PackageManager::Yarn,
+            PackageManager::Bun,
+            PackageManager::Command,
+        ] {
+            assert_eq!(node_for_runner(pm, missing()), missing(), "{pm:?}");
+        }
+        for pm in [
+            PackageManager::Deno,
+            PackageManager::Make,
+            PackageManager::Just,
+            PackageManager::Task,
+            PackageManager::Composer,
+            PackageManager::Cargo,
+            PackageManager::Uv,
+            PackageManager::Poetry,
+        ] {
+            let node = node_for_runner(pm, missing()).expect("runner starts without Node");
+            assert!(node.describe().unwrap().contains("no Node 99"), "{pm:?}");
+        }
+    }
+
+    #[test]
+    fn a_selected_node_is_kept_for_every_runner() {
+        let selected = NodeSelection::Nvm(node_runtime::NvmNode {
+            version: semver::Version::new(24, 0, 0),
+            bin_dir: PathBuf::from("/nvm/bin"),
+            request: node_runtime::VersionRequest { file: PathBuf::from(".nvmrc"), spec: "24".into() },
+        });
+        assert_eq!(node_for_runner(PackageManager::Make, Ok(selected.clone())), Ok(selected));
     }
 
     #[test]

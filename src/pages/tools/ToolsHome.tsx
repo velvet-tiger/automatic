@@ -107,7 +107,7 @@ const DEV_SERVERS_CARD: ToolCard = {
   tab: "dev-servers",
   title: "Servers",
   description:
-    "Start, stop, and monitor npm, pnpm, and yarn dev servers across all your projects.",
+    "Start, stop, and monitor dev servers across all your projects.",
   summary: "Start, stop and watch dev servers across your projects.",
   icon: ServerCog,
   classes: {

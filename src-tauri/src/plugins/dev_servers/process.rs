@@ -148,15 +148,15 @@ fn processes() -> &'static Mutex<HashMap<String, RunningServer>> {
 }
 
 #[cfg(windows)]
-fn build_command(pm: PackageManager, script: &str) -> Command {
-    // `Command::new(pm.binary())` cannot find npm/pnpm/yarn on Windows —
-    // they are `.cmd` shims, and `CreateProcess` (unlike cmd.exe's own PATH
+fn build_command(pm: PackageManager, script: &str) -> Result<Command, String> {
+    // `Command::new(binary)` cannot find npm/pnpm/yarn/composer on Windows.
+    // They are `.cmd` or `.bat` shims, and `CreateProcess` (unlike cmd.exe's own PATH
     // search) does not probe for that extension. Routing through `cmd /C`
     // gets the same shim resolution cmd.exe itself would apply.
     let mut cmd = crate::core::git_guard::console_free_command("cmd");
-    match pm.binary() {
-        Some(binary) => {
-            cmd.args(["/C", binary, "run", script]);
+    match pm.runner() {
+        Some(runner) => {
+            cmd.args(["/C", runner.binary]).args(runner.arguments(script)?);
         }
         // `raw_arg` passes the line through untouched. Rust's own quoting
         // would wrap it in quotes, and cmd.exe would then try to run the
@@ -168,7 +168,7 @@ fn build_command(pm: PackageManager, script: &str) -> Command {
             cmd.raw_arg(windows_command_line(script));
         }
     }
-    cmd
+    Ok(cmd)
 }
 
 /// The arguments `cmd.exe` gets for a custom command line.
@@ -178,13 +178,13 @@ fn windows_command_line(script: &str) -> String {
 }
 
 #[cfg(not(windows))]
-fn build_command(pm: PackageManager, script: &str) -> Command {
+fn build_command(pm: PackageManager, script: &str) -> Result<Command, String> {
     // A plain `Command`: never built on Windows, so no console window to hide.
-    match pm.binary() {
-        Some(binary) => {
-            let mut cmd = Command::new(binary);
-            cmd.args(["run", script]);
-            cmd
+    match pm.runner() {
+        Some(runner) => {
+            let mut cmd = Command::new(runner.binary);
+            cmd.args(runner.arguments(script)?);
+            Ok(cmd)
         }
         // The same shell the app adopted its `PATH` from. Not a login or
         // interactive shell: that `PATH` is already in this process's
@@ -193,7 +193,7 @@ fn build_command(pm: PackageManager, script: &str) -> Command {
         None => {
             let mut cmd = Command::new(crate::path_env::user_shell());
             cmd.args(["-c", script]);
-            cmd
+            Ok(cmd)
         }
     }
 }
@@ -358,12 +358,12 @@ fn start_with_grace(
 
     let nvm_bin = match node {
         NodeSelection::Nvm(selected) => Some(selected.bin_dir.as_path()),
-        NodeSelection::NotRequested | NodeSelection::System(_) => None,
+        NodeSelection::NotRequested | NodeSelection::System(_) | NodeSelection::Unavailable(_) => None,
     };
     // A custom command has no package manager to look for. The shell
     // resolves it, and a missing program shows as the shell's own error in
     // the log, which the start watch below reports.
-    if let Some(binary) = config.package_manager.binary() {
+    if let Some(binary) = config.package_manager.runner().map(|runner| runner.binary) {
         let in_nvm_bin = nvm_bin.is_some_and(|dir| dir.join(binary).is_file());
         if !in_nvm_bin && crate::core::tools::find_binary_on_path_or_reprobe(binary).is_none() {
             return Err(format!("'{}' was not found on $PATH", binary));
@@ -390,14 +390,15 @@ fn start_with_grace(
         }
     }
 
-    let mut command = build_command(config.package_manager, &config.script);
+    let mut command = build_command(config.package_manager, &config.script)?;
     command
         .current_dir(&working_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // New process group so `stop` can signal the whole tree (npm/pnpm/yarn
-    // spawn the actual dev server as a child process, not exec into it).
+    // and most other runners start the actual dev server as a child process
+    // and do not exec into it).
     #[cfg(unix)]
     command.process_group(0);
     // `Command` searches the child's PATH when one is set, so the package
@@ -1283,14 +1284,93 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn custom_command_runs_through_the_user_shell() {
-        let cmd = build_command(PackageManager::Command, "make serve");
+        let cmd = build_command(PackageManager::Command, "make serve").unwrap();
         assert_eq!(cmd.get_program(), std::ffi::OsStr::new(&crate::path_env::user_shell()));
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args, ["-c", "make serve"]);
 
-        let npm = build_command(PackageManager::Npm, "dev");
+        let npm = build_command(PackageManager::Npm, "dev").unwrap();
         assert_eq!(npm.get_program(), "npm");
         assert_eq!(npm.get_args().collect::<Vec<_>>(), ["run", "dev"]);
+    }
+
+    /// An argument line is split here and never reaches a shell.
+    #[cfg(unix)]
+    #[test]
+    fn an_argument_runner_is_started_without_a_shell() {
+        let cmd = build_command(PackageManager::Cargo, "run --bin 'my api'; echo $HOME").unwrap();
+        assert_eq!(cmd.get_program(), "cargo");
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["run", "--bin", "my api;", "echo", "$HOME"]);
+        assert!(build_command(PackageManager::Uv, "python 'app.py").is_err());
+    }
+
+    /// The real spawn and kill path for a make target. Skips when make is
+    /// not on `$PATH`.
+    #[cfg(unix)]
+    #[test]
+    fn make_target_starts_captures_its_url_and_stops_the_tree() {
+        if crate::core::tools::find_binary_on_path("make").is_none() {
+            eprintln!("skipping: make not found on $PATH");
+            return;
+        }
+        let tmp = TempDir::new().unwrap();
+        // The odd sleep length is the marker: it names the child in `pgrep`.
+        let child_marker = "sleep 3000.4326";
+        std::fs::write(
+            tmp.path().join("Makefile"),
+            format!("serve:\n\t@echo 'Local: http://localhost:4326/'; {child_marker}; true\n"),
+        )
+        .unwrap();
+        let config = ServerConfig {
+            package_manager: PackageManager::Make,
+            ..command_config("test-make-target", "serve")
+        };
+
+        let status = start("test-project", tmp.path().to_str().unwrap(), &config, &NodeSelection::NotRequested)
+            .expect("make target should start");
+        assert!(status.running);
+        assert_eq!(status.urls, vec!["http://localhost:4326/".to_string()]);
+        assert!(pgrep_matches(child_marker), "the recipe's child should be running");
+
+        let stopped = stop(&config.id).expect("stop should succeed");
+        assert!(!stopped.running);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!pgrep_matches(child_marker), "stop should kill the recipe's child");
+        forget(&config.id).unwrap();
+    }
+
+    /// A make target that calls npm gets the one from the selected Node. A
+    /// fake `npm` script stands in for the real one.
+    #[cfg(unix)]
+    #[test]
+    fn make_target_finds_the_selected_node_on_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if crate::core::tools::find_binary_on_path("make").is_none() {
+            eprintln!("skipping: make not found on $PATH");
+            return;
+        }
+        let tmp = TempDir::new().unwrap();
+        let bin_dir = tmp.path().join("bin");
+        std::fs::create_dir(&bin_dir).unwrap();
+        let fake_npm = bin_dir.join("npm");
+        std::fs::write(&fake_npm, "#!/bin/sh\necho 'Local: http://localhost:4327/'\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&fake_npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(tmp.path().join("Makefile"), "dev:\n\t@npm run dev\n").unwrap();
+        let node = NodeSelection::Nvm(crate::node_runtime::NvmNode {
+            version: semver::Version::new(99, 0, 0),
+            bin_dir,
+            request: crate::node_runtime::VersionRequest { file: PathBuf::from(".nvmrc"), spec: "99".into() },
+        });
+        let config = ServerConfig {
+            package_manager: PackageManager::Make,
+            ..command_config("test-make-nvm", "dev")
+        };
+
+        let status = start("test-project", tmp.path().to_str().unwrap(), &config, &node).expect("make should start");
+        stop(&config.id).expect("stop should succeed");
+        forget(&config.id).unwrap();
+        assert_eq!(status.urls, vec!["http://localhost:4327/".to_string()]);
     }
 
     /// The whole spawn path for a custom command: the shell runs a compound

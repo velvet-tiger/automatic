@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { mockInvoke, resetInvokeMock } from "../../test/tauriMock";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs, type InvokeRoute } from "../../test/tauriMock";
 import ServersPanel from "./ServersPanel";
-import type { LogLine, ServerConfig } from "./types";
+import type { LogLine, PackageManager, ServerConfig } from "./types";
 
 const CONFIG: ServerConfig = {
   id: "s1",
@@ -52,5 +52,146 @@ describe("ServersPanel Send to agent", () => {
     await renderOpenLog([{ stream: "stdout", text: "starting" }]);
     expect(screen.getByRole("button", { name: "Copy output" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send to agent" })).toBeNull();
+  });
+});
+
+/** The suggestions each runner would find, named after the runner. */
+const suggestionsByRunner: InvokeRoute = (args: InvokeArgs) => [{ name: `${args?.packageManager}-one`, command: "x" }];
+
+function mockPanel(configs: ServerConfig[], routes: Record<string, InvokeRoute> = {}) {
+  mockInvoke({
+    list_dev_server_configs: configs,
+    list_dev_server_statuses: [],
+    list_dev_server_scripts: suggestionsByRunner,
+    ...routes,
+  });
+  render(<ServersPanel projectKey="key-a" projectDirectory="/work/a" />);
+}
+
+const runner = () => screen.getByRole("button", { name: "Run with" });
+
+function pickRunner(label: string) {
+  fireEvent.click(runner());
+  fireEvent.click(screen.getByRole("option", { name: label }));
+}
+
+const callsTo = (command: string) => invokeMock.mock.calls.filter(([cmd]) => cmd === command).map(([, args]) => args);
+
+describe("ServersPanel form", () => {
+  afterEach(() => resetInvokeMock());
+
+  it("keeps the saved runner when a server is edited", async () => {
+    mockPanel([CONFIG], { detect_dev_server_package_manager: "make" });
+    fireEvent.click(await screen.findByRole("button", { name: "Edit server" }));
+    expect(await screen.findByRole("button", { name: "pnpm-one" })).toBeInTheDocument();
+    fireEvent.blur(screen.getByPlaceholderText("apps/web"));
+    await waitFor(() => expect(callsTo("list_dev_server_scripts")).toHaveLength(2));
+    expect(runner()).toHaveTextContent("pnpm");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(callsTo("save_dev_server_config")).toHaveLength(1));
+    expect(callsTo("save_dev_server_config")[0].config.package_manager).toBe("pnpm");
+    expect(callsTo("detect_dev_server_package_manager")).toHaveLength(0);
+  });
+
+  it("detects the runner of a new server and names the field after it", async () => {
+    mockPanel([CONFIG], { detect_dev_server_package_manager: "make" });
+    fireEvent.click(await screen.findByRole("button", { name: "New Server" }));
+    fireEvent.click(await screen.findByRole("button", { name: "make-one" }));
+    expect(runner()).toHaveTextContent("make");
+    expect(screen.getByText("Target")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("make make-one")).toBeInTheDocument();
+  });
+
+  it("keeps a runner picked before detection answers", async () => {
+    let answer: (pm: PackageManager) => void = () => {};
+    mockPanel([CONFIG], {
+      detect_dev_server_package_manager: () => new Promise<PackageManager>((resolve) => (answer = resolve)),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "New Server" }));
+    pickRunner("cargo");
+    expect(await screen.findByRole("button", { name: "cargo-one" })).toBeInTheDocument();
+    await act(async () => answer("pnpm"));
+
+    expect(runner()).toHaveTextContent("cargo");
+    expect(screen.queryByRole("button", { name: "pnpm-one" })).toBeNull();
+    // Leaving the subdirectory field must not detect again either.
+    fireEvent.change(screen.getByPlaceholderText("apps/web"), { target: { value: "crates/api" } });
+    fireEvent.blur(screen.getByPlaceholderText("apps/web"));
+    await waitFor(() =>
+      expect(callsTo("list_dev_server_scripts").pop()).toEqual({
+        projectDir: "/work/a",
+        subdirectory: "crates/api",
+        packageManager: "cargo",
+      }),
+    );
+    expect(callsTo("detect_dev_server_package_manager")).toHaveLength(1);
+  });
+
+  it("shows the suggestions of the current runner, not of a slower earlier one", async () => {
+    let answerMake: (value: unknown) => void = () => {};
+    mockPanel([CONFIG], {
+      list_dev_server_scripts: (args: InvokeArgs) =>
+        args?.packageManager === "make"
+          ? new Promise((resolve) => (answerMake = resolve))
+          : [{ name: `${args?.packageManager}-one`, command: "x" }],
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "New Server" }));
+    expect(await screen.findByRole("button", { name: "npm-one" })).toBeInTheDocument();
+    pickRunner("make");
+    expect(screen.queryByRole("button", { name: "npm-one" })).toBeNull();
+    pickRunner("just");
+    expect(await screen.findByRole("button", { name: "just-one" })).toBeInTheDocument();
+    await act(async () => answerMake([{ name: "make-one", command: "x" }]));
+    expect(screen.queryByRole("button", { name: "make-one" })).toBeNull();
+    expect(screen.getByRole("button", { name: "just-one" })).toBeInTheDocument();
+  });
+
+  it("lists every runner with the custom command last, and works from the keyboard", async () => {
+    mockPanel([CONFIG]);
+    fireEvent.click(await screen.findByRole("button", { name: "New Server" }));
+    fireEvent.keyDown(runner(), { key: "ArrowDown" });
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(13);
+    const last = options[12]!;
+    expect(last).toHaveTextContent("Custom command");
+    expect(options[0]).toHaveFocus();
+    fireEvent.keyDown(options[0]!, { key: "End" });
+    expect(last).toHaveFocus();
+    fireEvent.keyDown(last, { key: "Escape" });
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(screen.getByText("New Server", { selector: "h3" })).toBeInTheDocument();
+  });
+
+  it("asks for the field by the runner's name for it", async () => {
+    mockPanel([CONFIG]);
+    fireEvent.click(await screen.findByRole("button", { name: "New Server" }));
+    pickRunner("uv");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Arguments are required.")).toBeInTheDocument();
+    expect(callsTo("save_dev_server_config")).toHaveLength(0);
+  });
+});
+
+describe("ServersPanel quick add", () => {
+  afterEach(() => resetInvokeMock());
+
+  it("adds a suggestion with the detected runner and names its file", async () => {
+    mockPanel([], { detect_dev_server_package_manager: "make" });
+    fireEvent.click(await screen.findByRole("button", { name: "make-one" }));
+    expect(screen.getByText("Detected in the Makefile. Add as a server:")).toBeInTheDocument();
+    await waitFor(() => expect(callsTo("save_dev_server_config")).toHaveLength(1));
+    expect(callsTo("save_dev_server_config")[0].config).toMatchObject({
+      name: "make-one",
+      package_manager: "make",
+      script: "make-one",
+    });
+  });
+
+  it("offers nothing when no runner is detected", async () => {
+    mockPanel([], { detect_dev_server_package_manager: null });
+    expect(await screen.findByText("No servers configured")).toBeInTheDocument();
+    await waitFor(() => expect(callsTo("detect_dev_server_package_manager")).toHaveLength(1));
+    expect(callsTo("list_dev_server_scripts")).toHaveLength(0);
   });
 });
