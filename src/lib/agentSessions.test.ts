@@ -1278,11 +1278,11 @@ describe("grouping by project", () => {
     expect(groupSessionsByProject([], name)).toEqual([]);
   });
 
-  it("gives a project the same pill colour every time, from the chart palette", () => {
+  it("gives a project the same pill colour every time, and uses all twelve colours", () => {
     expect(projectPillClass("automatic-app")).toBe(projectPillClass("automatic-app"));
-    expect(projectPillClass("automatic-app")).toMatch(/^bg-chart-[a-z]+\/20$/);
-    const colours = new Set(["a", "b", "c", "d", "e", "f", "g", "h"].map(projectPillClass));
-    expect(colours.size).toBeGreaterThan(1);
+    const colours = new Set(Array.from({ length: 200 }, (_, i) => projectPillClass(`project-${i}`)));
+    expect(colours.size).toBe(12);
+    for (const colour of colours) expect(colour).toMatch(/^bg-(chart-[a-z]+|project-[1-6])\/20$/);
   });
 
   it("remembers the grouping, and reads an unknown one as Status", () => {

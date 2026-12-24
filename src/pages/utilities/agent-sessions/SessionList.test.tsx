@@ -282,7 +282,7 @@ describe("SessionList with All projects selected", () => {
     expect(tones).toEqual(["text-warning", "text-brand", "text-text-muted"]);
     await waitFor(() => expect(container.querySelectorAll("[data-project-pill]")).toHaveLength(3));
     expect(screen.getAllByText("App")).toHaveLength(2);
-    expect(screen.getByText("Docs").className).toMatch(/bg-chart-/);
+    expect(screen.getByText("Docs")).toHaveClass(projectPillClass("key-docs"));
   });
 
   it("groups by project when chosen, most urgent first, without pills, and remembers it", async () => {

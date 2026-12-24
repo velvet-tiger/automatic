@@ -1373,8 +1373,9 @@ export function linkedSessionIds(session: SessionSummary, sessions: readonly Ses
 }
 
 /**
- * The pill colours for projects, from the theme's chart palette. Each class
- * string is written out in full so Tailwind generates it.
+ * The pill colours for projects: the theme's chart palette, then its extra
+ * project colours. Each class string is written out in full so Tailwind
+ * generates it.
  */
 const PROJECT_PILL_CLASSES = [
   "bg-chart-skills/20",
@@ -1383,11 +1384,17 @@ const PROJECT_PILL_CLASSES = [
   "bg-chart-agents/20",
   "bg-chart-commands/20",
   "bg-chart-hooks/20",
+  "bg-project-1/20",
+  "bg-project-2/20",
+  "bg-project-3/20",
+  "bg-project-4/20",
+  "bg-project-5/20",
+  "bg-project-6/20",
 ];
 
 /**
  * The background class for a project's pill in the session list. The same
- * key always gets the same colour. With six colours, two projects can share
+ * key always gets the same colour. With twelve colours, two projects can share
  * one; the name in the pill still tells them apart.
  */
 export function projectPillClass(project: string): string {
