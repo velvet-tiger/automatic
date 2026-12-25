@@ -7,8 +7,10 @@
 //! later edits change only new sessions. A type never sets the permission
 //! mode.
 //!
-//! The built-in types are compiled in and cannot be changed. The user's own
-//! are kept together in `<automatic dir>/agent-sessions/work-types.json`.
+//! The built-in types are compiled in. The user's own types, and the user's
+//! edited versions of built-in ones, are kept together in
+//! `<automatic dir>/agent-sessions/work-types.json`. An edited version has the
+//! built-in type's id and hides the original until it is deleted.
 
 use std::fs;
 use std::path::PathBuf;
@@ -16,7 +18,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-/// The id of the built-in type that adds nothing.
+/// The id of the built-in type that adds nothing, unless the user edited it.
 pub const GENERAL: &str = "general";
 
 /// The efforts a type can start with. An agent or model that does not offer
@@ -54,18 +56,21 @@ pub struct WorkType {
     /// Whether a new session starts in a worktree. `None` leaves it as it is.
     #[serde(default)]
     pub worktree: Option<bool>,
-    /// Made by Automatic, so it cannot be changed. Never read from the
-    /// file or the GUI.
+    /// Comes with Automatic, so it can be edited and restored but not removed.
+    /// Never read from the file or the GUI.
     #[serde(default, skip_deserializing)]
     pub built_in: bool,
+    /// A built-in type the user changed. Never read from the file or the GUI.
+    #[serde(default, skip_deserializing)]
+    pub edited: bool,
 }
 
 /// Every type on offer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WorkTypeList {
     pub types: Vec<WorkType>,
-    /// Why the user's own types are missing from `types`, when their file
-    /// cannot be read.
+    /// Why the user's own types and edits are missing from `types`, when
+    /// their file cannot be read.
     pub problem: Option<String>,
 }
 
@@ -111,7 +116,7 @@ impl WorkType {
         if let Some(effort) = self.effort.as_deref().filter(|effort| !EFFORTS.contains(effort)) {
             return Err(format!("'{}' is not an effort a work type can set", effort));
         }
-        Ok(Self { name, summary, built_in: false, ..self })
+        Ok(Self { name, summary, built_in: false, edited: false, ..self })
     }
 }
 
@@ -127,7 +132,7 @@ fn one_line(what: &str, value: &str, max: usize) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-/// The types Automatic offers, in picker order.
+/// The types Automatic offers, as it ships them, in picker order.
 fn built_in() -> Vec<WorkType> {
     let general = WorkType {
         id: GENERAL.into(),
@@ -191,7 +196,26 @@ fn built_in() -> Vec<WorkType> {
 /// each other's change.
 static FILE_CHANGES: Mutex<()> = Mutex::new(());
 
-/// The built-in types, and the user's own in one file.
+/// The built-in type `id` as Automatic ships it.
+fn original(id: &str) -> Option<WorkType> {
+    built_in().into_iter().find(|t| t.id == id)
+}
+
+/// The built-in types in picker order, each as the user edited it, then the
+/// user's own. `saved` is what the file holds. Pure.
+fn merged(mut saved: Vec<WorkType>) -> Vec<WorkType> {
+    let mut types: Vec<WorkType> = built_in()
+        .into_iter()
+        .map(|shipped| match saved.iter().position(|t| t.id == shipped.id) {
+            Some(at) => WorkType { built_in: true, edited: true, ..saved.remove(at) },
+            None => shipped,
+        })
+        .collect();
+    types.append(&mut saved);
+    types
+}
+
+/// The built-in types, and the user's own types and edits in one file.
 #[derive(Debug, Clone)]
 pub struct WorkTypeStore {
     path: PathBuf,
@@ -210,62 +234,68 @@ impl WorkTypeStore {
     /// Every type. When the user's file cannot be read, the built-in types
     /// are still there, with the reason.
     pub fn list(&self) -> WorkTypeList {
-        let mut types = built_in();
-        let problem = match self.read_own() {
-            Ok(own) => {
-                types.extend(own);
-                None
-            }
-            Err(e) => Some(e),
-        };
-        WorkTypeList { types, problem }
+        match self.read_saved() {
+            Ok(saved) => WorkTypeList { types: merged(saved), problem: None },
+            Err(e) => WorkTypeList { types: built_in(), problem: Some(e) },
+        }
     }
 
     /// The type `id` as a new session keeps it. `Ok(None)` when it adds
     /// nothing. An unknown id is an error, so a session never starts without
-    /// the instructions the user picked.
+    /// the instructions the user picked. When the user's file cannot be read,
+    /// a built-in type is used as shipped, which is what [`Self::list`] shows.
     pub fn choose(&self, id: &str) -> Result<Option<ChosenWorkType>, String> {
-        if let Some(found) = built_in().into_iter().find(|t| t.id == id) {
-            return Ok(found.chosen());
-        }
-        match self.read_own()?.into_iter().find(|t| t.id == id) {
-            Some(found) => Ok(found.chosen()),
-            None => Err("The chosen work type no longer exists. Choose another one.".into()),
+        let WorkTypeList { types, problem } = self.list();
+        match (types.into_iter().find(|t| t.id == id), problem) {
+            (Some(found), _) => Ok(found.chosen()),
+            (None, Some(problem)) => Err(problem),
+            (None, None) => Err("The chosen work type no longer exists. Choose another one.".into()),
         }
     }
 
-    /// Save one of the user's types, as a new one when its id is empty.
+    /// Save a type, as a new one when its id is empty. A built-in type is
+    /// saved as the user's edited version. One that matches the original
+    /// again is no longer an edit.
     pub fn save(&self, work_type: WorkType) -> Result<WorkType, String> {
         let mut work_type = work_type.checked()?;
         let _guard = FILE_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut own = self.read_own()?;
+        let mut saved = self.read_saved()?;
         if work_type.id.is_empty() {
             work_type.id = uuid::Uuid::new_v4().to_string();
-            own.push(work_type.clone());
+            saved.push(work_type.clone());
+        } else if let Some(shipped) = original(&work_type.id) {
+            saved.retain(|t| t.id != work_type.id);
+            work_type.built_in = true;
+            if work_type == shipped {
+                self.write_saved(&saved)?;
+                return Ok(shipped);
+            }
+            work_type.edited = true;
+            saved.push(work_type.clone());
         } else {
-            // A built-in type is never in `own`, so it is refused here too.
-            let saved = own.iter_mut().find(|t| t.id == work_type.id).ok_or("This work type cannot be changed. It was deleted, or it comes with Automatic.")?;
-            *saved = work_type.clone();
+            let own = saved.iter_mut().find(|t| t.id == work_type.id).ok_or("This work type cannot be changed, because it was deleted.")?;
+            *own = work_type.clone();
         }
-        self.write_own(&own)?;
+        self.write_saved(&saved)?;
         Ok(work_type)
     }
 
-    /// Delete one of the user's types. Safe to repeat.
+    /// Delete one of the user's types, or the user's edited version of a
+    /// built-in one, which brings the original back. Safe to repeat.
     pub fn delete(&self, id: &str) -> Result<(), String> {
         let _guard = FILE_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut own = self.read_own()?;
-        let before = own.len();
-        own.retain(|t| t.id != id);
-        if own.len() == before {
+        let mut saved = self.read_saved()?;
+        let before = saved.len();
+        saved.retain(|t| t.id != id);
+        if saved.len() == before {
             return Ok(());
         }
-        self.write_own(&own)
+        self.write_saved(&saved)
     }
 
-    /// The user's types. None when the file does not exist yet. A damaged
+    /// The user's types and edits. None when the file does not exist yet. A damaged
     /// file is an error, so a save never writes over it.
-    fn read_own(&self) -> Result<Vec<WorkType>, String> {
+    fn read_saved(&self) -> Result<Vec<WorkType>, String> {
         let text = match fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -274,11 +304,11 @@ impl WorkTypeStore {
         serde_json::from_str(&text).map_err(|e| format!("Your work types in {} are damaged: {}", self.path.display(), e))
     }
 
-    fn write_own(&self, own: &[WorkType]) -> Result<(), String> {
+    fn write_saved(&self, saved: &[WorkType]) -> Result<(), String> {
         if let Some(folder) = self.path.parent() {
             fs::create_dir_all(folder).map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
         }
-        let text = serde_json::to_string_pretty(own).map_err(|e| format!("Could not encode the work types: {}", e))?;
+        let text = serde_json::to_string_pretty(saved).map_err(|e| format!("Could not encode the work types: {}", e))?;
         crate::core::replace_via_temp(&self.path, &text)
     }
 }
@@ -339,11 +369,43 @@ mod tests {
     }
 
     #[test]
-    fn built_in_types_cannot_be_changed_and_the_mark_cannot_be_set() {
+    fn an_edited_built_in_type_keeps_its_place_and_is_used_until_it_is_restored() {
         let (_dir, store) = store();
-        assert!(store.save(built_in().remove(1)).is_err());
-        let sent: WorkType = serde_json::from_str(r#"{"id":"","name":"Mine","builtIn":true}"#).unwrap();
-        assert!(!store.save(sent).unwrap().built_in);
+        let own = store.save(docs()).unwrap();
+        for (at, shipped) in built_in().into_iter().enumerate() {
+            let sent = WorkType { name: "Changed".into(), instructions: "Do it my way.".into(), ..shipped.clone() };
+            let edited = store.save(sent).unwrap();
+            assert!(edited.built_in && edited.edited);
+            let types = store.list().types;
+            assert_eq!(types.len(), built_in().len() + 1);
+            assert_eq!(types[at], edited);
+            let chosen = store.choose(&shipped.id).unwrap().unwrap();
+            assert_eq!(chosen.name, "Changed");
+            assert!(chosen.instructions.contains("Do it my way."));
+
+            store.delete(&shipped.id).unwrap();
+            store.delete(&shipped.id).unwrap();
+            assert_eq!(store.list().types[at], shipped);
+        }
+        assert_eq!(store.list().types.last(), Some(&own));
+    }
+
+    #[test]
+    fn a_built_in_type_saved_as_it_was_shipped_is_not_an_edit() {
+        let (_dir, store) = store();
+        let shipped = built_in().remove(1);
+        store.save(WorkType { effort: None, ..shipped.clone() }).unwrap();
+        assert!(store.list().types[1].edited);
+        assert_eq!(store.save(shipped).unwrap(), built_in()[1]);
+        assert_eq!(store.list().types, built_in());
+    }
+
+    #[test]
+    fn the_marks_cannot_be_set() {
+        let (_dir, store) = store();
+        let sent: WorkType = serde_json::from_str(r#"{"id":"","name":"Mine","builtIn":true,"edited":true}"#).unwrap();
+        let saved = store.save(sent).unwrap();
+        assert!(!saved.built_in && !saved.edited);
     }
 
     #[test]
@@ -364,7 +426,11 @@ mod tests {
         let list = store.list();
         assert_eq!(list.types, built_in());
         assert!(list.problem.unwrap().contains("damaged"));
+        assert!(store.choose("small-task").unwrap().is_some());
+        assert!(store.choose("mine").unwrap_err().contains("damaged"));
         assert!(store.save(docs()).is_err());
+        assert!(store.save(built_in().remove(1)).is_err());
+        assert!(store.delete("small-task").is_err());
         assert_eq!(fs::read_to_string(&store.path).unwrap(), "not json");
     }
 }

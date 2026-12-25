@@ -12,7 +12,7 @@ import { agentSetup } from "../../../test/agentSetup";
 import { chooseModel, openModelPicker } from "../../../test/footerPickers";
 import { OPEN_SETTINGS_PAGE_EVENT } from "../../../lib/settingsNavigation";
 import { sessionFixture } from "../../../test/agentMapFixtures";
-import { GENERAL_WORK_TYPE, type WorkType } from "../../../lib/workTypes";
+import { deleteWorkType, GENERAL_WORK_TYPE, type WorkType } from "../../../lib/workTypes";
 
 const AGENTS: AgentSetup[] = [
   agentSetup({ agent: "claude", label: "Claude", version: "2" }),
@@ -839,7 +839,11 @@ describe("NewSession work types", () => {
     fireEvent.click(within(screen.getByRole("listbox", { name: picker })).getByRole("option", { name: option }));
   };
   const SONNET: ModelOption = { ...MODELS.claude[0]!, id: "sonnet", label: "Sonnet" };
-  const renderWithTypes = async (repositories = { projectIsRepository: true, repositories: [] as string[] }) => {
+  const renderWithTypes = async (
+    repositories = { projectIsRepository: true, repositories: [] as string[] },
+    general: WorkType = GENERAL_WORK_TYPE,
+    shows = "Claude Opus Low",
+  ) => {
     mockInvoke({
       read_settings: { agent_session_defaults: { ...DEFAULTS, agent: "claude", claude: { model: "opus", effort: "low" }, worktree: false } },
       agent_session_models: (args: InvokeArgs) => {
@@ -848,18 +852,34 @@ describe("NewSession work types", () => {
       },
       agent_session_default_choice: { model: null, effort: null },
       agent_session_worktree_repositories: repositories,
-      agent_session_work_types: { types: [GENERAL_WORK_TYPE, FEATURE], problem: null },
+      agent_session_work_types: { types: [general, FEATURE], problem: null },
       agent_session_folder_trust: { trusted: true },
       agent_session_start: "session-1",
     });
     renderScreen();
-    await waitFor(() => expect(modelButton()).toHaveAccessibleDescription("Claude Opus Low"));
+    await waitFor(() => expect(modelButton()).toHaveAccessibleDescription(shows));
   };
 
   beforeEach(() => {
     resetInvokeMock();
     resetSessionDefaultsForTests();
     localStorage.clear();
+  });
+
+  it("starts with the user's edited General, also when the picked type is deleted", async () => {
+    const edited: WorkType = { ...GENERAL_WORK_TYPE, name: "Usual", effort: "high", worktree: true, edited: true };
+    await renderWithTypes(undefined, edited, "Claude Opus High");
+    expect(typeButton()).toHaveTextContent("Work type: Usual");
+    expect(whereButton()).toHaveTextContent("New worktree");
+
+    pick("Work type", /New feature/);
+    const answer = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string, args: InvokeArgs) =>
+      cmd === "agent_session_work_types" ? Promise.resolve({ types: [edited], problem: null }) : answer(cmd, args),
+    );
+    await deleteWorkType(FEATURE.id);
+    await waitFor(() => expect(typeButton()).toHaveTextContent("Work type: Usual"));
+    expect(modelButton()).toHaveAccessibleDescription("Claude Opus High");
   });
 
   it("fills in the type's effort and folder, and General brings the user's own back", async () => {

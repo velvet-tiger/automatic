@@ -18,20 +18,22 @@ export interface WorkType {
   effort: string | null;
   /** Whether a new session starts in a worktree. Null leaves it as it is. */
   worktree: boolean | null;
-  /** Made by Automatic, so it cannot be changed. */
+  /** Comes with Automatic, so it can be edited and restored but not removed. */
   builtIn: boolean;
+  /** A built-in type the user changed. */
+  edited: boolean;
 }
 
 export interface WorkTypeList {
   types: WorkType[];
-  /** Why the user's own types are missing from `types`, or null. */
+  /** Why the user's own types and edits are missing from `types`, or null. */
   problem: string | null;
 }
 
 /** The efforts a work type can set. Mirrors `EFFORTS` in work_types.rs. */
 export const WORK_TYPE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
-/** The type that adds nothing. It is the only one on offer until the list loads. */
+/** General as Automatic ships it, which adds nothing. It is the only type on offer until the list loads. */
 export const GENERAL_WORK_TYPE: WorkType = {
   id: "general",
   name: "General",
@@ -41,6 +43,7 @@ export const GENERAL_WORK_TYPE: WorkType = {
   effort: null,
   worktree: null,
   builtIn: true,
+  edited: false,
 };
 
 /** Sent when a type was saved or deleted, so an open picker reads the list again. */
@@ -52,7 +55,7 @@ async function listWorkTypes(): Promise<WorkTypeList> {
   return found;
 }
 
-/** Save one of the user's types, as a new one when its id is empty. Resolves to it as saved. */
+/** Save a type, built-in ones included, as a new one when its id is empty. Resolves to it as saved. */
 export async function saveWorkType(workType: WorkType): Promise<WorkType> {
   const saved = await invoke<WorkType>("agent_session_save_work_type", { workType });
   window.dispatchEvent(new Event(CHANGED_EVENT));
@@ -65,9 +68,20 @@ export async function deleteWorkType(id: string): Promise<void> {
   window.dispatchEvent(new Event(CHANGED_EVENT));
 }
 
-/** Every work type, read again after each change. `types` always holds General. */
-export function useWorkTypes(): WorkTypeList {
-  const [list, setList] = useState<WorkTypeList>({ types: [GENERAL_WORK_TYPE], problem: null });
+/** Drop the user's edits to a built-in type. Resolves to the original. Sessions that use the edited one keep its text. */
+export async function restoreWorkType(id: string): Promise<WorkType> {
+  await deleteWorkType(id);
+  const original = (await listWorkTypes()).types.find((t) => t.id === id);
+  if (!original) throw new Error("The original is missing");
+  return original;
+}
+
+/**
+ * Every work type, read again after each change. `types` always holds General.
+ * Until `loaded`, that is the shipped General and not the user's edited one.
+ */
+export function useWorkTypes(): WorkTypeList & { loaded: boolean } {
+  const [list, setList] = useState<WorkTypeList & { loaded: boolean }>({ types: [GENERAL_WORK_TYPE], problem: null, loaded: false });
   useEffect(() => {
     // Only the newest read counts, so a slow one cannot bring back an old list.
     let latest = 0;
@@ -75,7 +89,7 @@ export function useWorkTypes(): WorkTypeList {
       const mine = ++latest;
       listWorkTypes()
         .then((found) => {
-          if (mine === latest) setList(found);
+          if (mine === latest) setList({ ...found, loaded: true });
         })
         .catch((e: unknown) => {
           if (mine === latest) setList((now) => ({ ...now, problem: `Could not read the work types: ${String(e)}` }));

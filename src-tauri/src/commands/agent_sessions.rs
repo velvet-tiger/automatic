@@ -760,7 +760,8 @@ pub async fn agent_session_default_choice(project: String, agent: String, plan: 
 /// when given, names the session instead of its first message. `external_ref`,
 /// when given, names the work it is for, such as `owner/repo#12` for a pull
 /// request review; session lists show it before the title. `work_type` is the
-/// id of the work type whose instructions the session gets; `None` is General.
+/// id of the work type whose instructions the session gets; `None` adds
+/// none, not even the user's own for General.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_session_start(
@@ -822,14 +823,14 @@ pub async fn agent_session_work_types() -> Result<WorkTypeList, String> {
     blocking(|| Ok(WorkTypeStore::default_location()?.list())).await
 }
 
-/// Save one of the user's work types. An empty id makes a new one. Returns
+/// Save a work type, built-in ones included. An empty id makes a new one. Returns
 /// it as saved. Sessions already started keep the text they started with.
 #[tauri::command]
 pub async fn agent_session_save_work_type(work_type: WorkType) -> Result<WorkType, String> {
     blocking(move || WorkTypeStore::default_location()?.save(work_type)).await
 }
 
-/// Delete one of the user's work types. One that is already gone is not an
+/// Delete one of the user's work types, or their edits to a built-in one. One that is already gone is not an
 /// error.
 #[tauri::command]
 pub async fn agent_session_delete_work_type(id: String) -> Result<(), String> {
@@ -851,7 +852,7 @@ pub(crate) struct NewSession {
     pub worktree: Option<(String, Option<String>)>,
     pub title: Option<String>,
     pub external_ref: Option<String>,
-    /// The work type the user chose. `None`: General.
+    /// The work type the user chose. `None`: no instructions from one.
     pub work_type: Option<ChosenWorkType>,
     /// The session whose request it was started for.
     pub requested_by: Option<String>,

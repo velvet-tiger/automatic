@@ -6,6 +6,7 @@ import { effortLabel } from "../../lib/agentSessions";
 import {
   deleteWorkType,
   GENERAL_WORK_TYPE,
+  restoreWorkType,
   saveWorkType,
   useWorkTypes,
   WORK_TYPE_EFFORTS,
@@ -22,6 +23,13 @@ const SAVE_DELAY_MS = 600;
  */
 const failedDrafts = new Map<string, { draft: WorkType; error: string }>();
 
+/**
+ * The newest save of each type, until the list holds what it saved. An editor
+ * opened again before that starts from here, not from the older list. `done`
+ * never rejects. `saved` is true once the save has succeeded.
+ */
+const recentSaves = new Map<string, { draft: WorkType; saved: boolean; done: Promise<void> }>();
+
 const KEEP = "keep";
 const EFFORT_OPTIONS = [
   { value: KEEP, label: "No change" },
@@ -36,17 +44,22 @@ const FOLDER_OPTIONS = [
 const BUTTON = `h-7 shrink-0 rounded-md border border-border-strong/40 bg-bg-input px-2.5 text-[12px] text-text-base hover:bg-surface-hover disabled:opacity-50 ${UI2_BUTTON}`;
 
 /**
- * Settings > Work types: the built-in types, which can be read and
- * duplicated, and the user's own, which save as they are edited. Shown only
- * while agents are on.
+ * Settings > Work types: the user's own types and the built-in ones. Both save
+ * as they are edited. A built-in type cannot be deleted, but its original can
+ * be restored. Shown only while agents are on.
  */
 export default function WorkTypes() {
-  const { types, problem } = useWorkTypes();
+  const { types, problem, loaded } = useWorkTypes();
   const [selectedId, setSelectedId] = useState(GENERAL_WORK_TYPE.id);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const own = types.filter((t) => !t.builtIn);
   const selected = types.find((t) => t.id === selectedId) ?? types[0] ?? GENERAL_WORK_TYPE;
+
+  useEffect(() => {
+    // Each save makes the list load again, so a new list holds every finished save.
+    for (const [id, recent] of recentSaves) if (recent.saved) recentSaves.delete(id);
+  }, [types]);
 
   const run = async (what: string, action: () => Promise<void>) => {
     setError(null);
@@ -64,7 +77,7 @@ export default function WorkTypes() {
       const saved = await saveWorkType({ ...from, id: "", builtIn: false });
       setSelectedId(saved.id);
     });
-  const remove = (workType: WorkType) =>
+  const remove = (workType: WorkType, replaceDraft: ReplaceDraft) =>
     run("delete", async () => {
       const sure = await ask(`Delete "${workType.name}"? Sessions that already use it keep its instructions.`, {
         title: "Delete work type?",
@@ -73,8 +86,20 @@ export default function WorkTypes() {
         cancelLabel: "Cancel",
       });
       if (!sure) return;
-      await deleteWorkType(workType.id);
-      failedDrafts.delete(workType.id);
+      await replaceDraft(async () => {
+        await deleteWorkType(workType.id);
+        return null;
+      });
+    });
+  const restore = (workType: WorkType, replaceDraft: ReplaceDraft) =>
+    run("restore", async () => {
+      const sure = await ask(`Restore the original "${workType.name}"? Your changes to it are lost. Sessions that already use it keep its instructions.`, {
+        title: "Restore work type?",
+        kind: "warning",
+        okLabel: "Restore",
+        cancelLabel: "Cancel",
+      });
+      if (sure) await replaceDraft(() => restoreWorkType(workType.id));
     });
 
   const row = (t: WorkType) => (
@@ -88,6 +113,7 @@ export default function WorkTypes() {
       }`}
     >
       {t.name}
+      {t.edited && <span className="ml-1.5 text-[11.5px] text-text-subtle">Edited</span>}
     </button>
   );
 
@@ -119,23 +145,33 @@ export default function WorkTypes() {
           <h3 className={`px-2 pb-1 text-[11.5px] text-text-subtle ${own.length > 0 ? "pt-4" : ""}`}>From Automatic</h3>
           {types.filter((t) => t.builtIn).map(row)}
         </nav>
-        <Editor
-          key={selected.id}
-          workType={selected}
-          onLeftUnsaved={(name, reason) => setError(`"${name || "Your work type"}" has changes that are not saved: ${reason}. Open it again to fix them.`)}
-          actions={(draft) => (
-            <>
-              <button type="button" disabled={busy || problem !== null} onClick={() => void add(copyOf(draft))} className={BUTTON}>
-                Duplicate
-              </button>
-              {!selected.builtIn && (
-                <button type="button" disabled={busy} onClick={() => void remove(selected)} className={BUTTON}>
-                  Delete
+        {/* Not before the list is read, or the shipped General could be saved over the user's edited one. */}
+        {loaded && (
+          <Editor
+            // Read again when the user's file can be read again.
+            key={`${selected.id}:${problem === null}`}
+            locked={problem !== null}
+            workType={selected}
+            onLeftUnsaved={(name, reason) => setError(`"${name || "Your work type"}" has changes that are not saved: ${reason}. Open it again to fix them.`)}
+            actions={(draft, notSaved, replaceDraft) => (
+              <>
+                <button type="button" disabled={busy || problem !== null} onClick={() => void add(copyOf(draft))} className={BUTTON}>
+                  Duplicate
                 </button>
-              )}
-            </>
-          )}
-        />
+                {selected.builtIn && (selected.edited || notSaved) && (
+                  <button type="button" disabled={busy || problem !== null} onClick={() => void restore(selected, replaceDraft)} className={BUTTON}>
+                    Restore original
+                  </button>
+                )}
+                {!selected.builtIn && (
+                  <button type="button" disabled={busy || problem !== null} onClick={() => void remove(selected, replaceDraft)} className={BUTTON}>
+                    Delete
+                  </button>
+                )}
+              </>
+            )}
+          />
+        )}
       </div>
     </div>
   );
@@ -147,42 +183,59 @@ function copyOf(workType: WorkType): WorkType {
 }
 
 /**
- * One work type. The user's own save shortly after each change, and on
- * leaving. A change that cannot be saved is kept for the next visit, and
- * `onLeftUnsaved` is told when the user leaves with one. A built-in type is
- * read-only. `actions` draws the buttons for the type as it is shown now,
- * saved or not.
+ * Runs `action`, which deletes or restores the type on disk, and drops the
+ * editor's unsaved changes so that no late save undoes it. The editor then
+ * shows the type `action` resolves to, if any. When `action` fails, the
+ * changes are kept.
+ */
+type ReplaceDraft = (action: () => Promise<WorkType | null>) => Promise<void>;
+
+/**
+ * One work type. It saves shortly after each change, and on leaving. A change
+ * that cannot be saved is kept for the next visit, and `onLeftUnsaved` is told
+ * when the user leaves with one. `actions` draws the buttons for the type as
+ * it is shown now, saved or not. `locked` stops changes while the user's file
+ * cannot be read: the type shown may not be the one they saved.
  */
 function Editor({
   workType,
+  locked,
   actions,
   onLeftUnsaved,
 }: {
   workType: WorkType;
-  actions: (draft: WorkType) => ReactNode;
+  locked: boolean;
+  /** `notSaved` is true when the last save failed. */
+  actions: (draft: WorkType, notSaved: boolean, replaceDraft: ReplaceDraft) => ReactNode;
   onLeftUnsaved: (name: string, reason: string) => void;
 }) {
   const [failed] = useState(() => failedDrafts.get(workType.id));
-  const [draft, setDraft] = useState(failed?.draft ?? workType);
+  const [draft, setDraft] = useState(() => failed?.draft ?? recentSaves.get(workType.id)?.draft ?? workType);
   const [status, setStatus] = useState<"saved" | "saving" | { error: string }>(failed ? { error: failed.error } : "saved");
   /** The draft still to be saved, or null when there is none. */
   const unsaved = useRef<WorkType | null>(failed?.draft ?? null);
   const shown = useRef(true);
   const timer = useRef<number | undefined>(undefined);
-  const readOnly = workType.builtIn;
 
-  const save = async () => {
+  const save = () => {
     window.clearTimeout(timer.current);
     const next = unsaved.current;
     if (next === null) return;
     unsaved.current = null;
+    const recent = { draft: next, saved: false, done: Promise.resolve() };
+    recentSaves.set(next.id, recent);
+    recent.done = send(next, recent);
+  };
+  const send = async (next: WorkType, recent: { saved: boolean }) => {
     try {
       await saveWorkType(next);
+      recent.saved = true;
       failedDrafts.delete(next.id);
       // A change made meanwhile is still waiting for its own save.
       if (unsaved.current === null) setStatus("saved");
     } catch (e: unknown) {
       console.warn("[agent-sessions] could not save the work type", e);
+      if (recentSaves.get(next.id) === recent) recentSaves.delete(next.id);
       if (unsaved.current !== null) return;
       unsaved.current = next;
       failedDrafts.set(next.id, { draft: next, error: String(e) });
@@ -196,7 +249,27 @@ function Editor({
     unsaved.current = next;
     setStatus("saving");
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void save(), SAVE_DELAY_MS);
+    timer.current = window.setTimeout(save, SAVE_DELAY_MS);
+  };
+  const replaceDraft: ReplaceDraft = async (action) => {
+    window.clearTimeout(timer.current);
+    const held = unsaved.current;
+    unsaved.current = null;
+    // A save that lands after the action would undo it.
+    await recentSaves.get(workType.id)?.done;
+    try {
+      const next = await action();
+      window.clearTimeout(timer.current);
+      unsaved.current = null;
+      failedDrafts.delete(workType.id);
+      recentSaves.delete(workType.id);
+      if (next) setDraft(next);
+      setStatus("saved");
+    } catch (e: unknown) {
+      unsaved.current ??= held;
+      save();
+      throw e;
+    }
   };
   const latestSave = useRef(save);
   latestSave.current = save;
@@ -204,18 +277,16 @@ function Editor({
     shown.current = true;
     return () => {
       shown.current = false;
-      void latestSave.current();
+      latestSave.current();
     };
   }, []);
 
-  const field = `w-full border border-border-strong/40 rounded-md bg-bg-input px-2.5 py-1.5 text-[13px] text-text-base outline-none focus:border-brand read-only:text-text-muted read-only:focus:border-border-strong/40 ${UI2_FIELD}`;
+  const field = `w-full border border-border-strong/40 rounded-md bg-bg-input px-2.5 py-1.5 text-[13px] text-text-base outline-none focus:border-brand ${UI2_FIELD}`;
   return (
     <div className="min-w-0 flex-1 space-y-5">
       <div className="flex items-center gap-2">
         <span role="status" className="mr-auto text-[12px] text-text-muted">
-          {readOnly ? (
-            "Comes with Automatic. Duplicate it to make your own."
-          ) : typeof status === "object" ? (
+          {typeof status === "object" ? (
             <span className="text-danger ui2:text-danger-text">Not saved. {status.error}</span>
           ) : status === "saving" ? (
             "Saving…"
@@ -223,92 +294,89 @@ function Editor({
             "Saved"
           )}
         </span>
-        {actions(draft)}
+        {actions(draft, typeof status === "object", replaceDraft)}
       </div>
-      <label className="block text-[12.5px] text-text-base">
-        <span className="mb-1 block font-medium">Name</span>
-        <input value={draft.name} readOnly={readOnly} maxLength={60} onChange={(e) => change({ name: e.target.value })} className={field} />
-      </label>
-      <label className="block text-[12.5px] text-text-base">
-        <span className="mb-1 block font-medium">When to use it</span>
-        <input value={draft.summary} readOnly={readOnly} maxLength={200} onChange={(e) => change({ summary: e.target.value })} className={field} />
-      </label>
-      <section>
-        <h3 className="text-[12.5px] font-medium text-text-base">Starting choices</h3>
-        <p className="mb-2 text-[12px] text-text-muted ui2:text-text-subtle">
-          Filled in when you pick this work type. You can still change them before the session starts.
-        </p>
-        <div className={`divide-y divide-border-strong/40 rounded-lg border border-border-strong/40 bg-bg-input px-3 ${UI2_BOX}`}>
-          <Choice
-            label="Effort"
-            value={draft.effort ?? KEEP}
-            options={EFFORT_OPTIONS}
-            readOnly={readOnly}
-            onChange={(v) => change({ effort: v === KEEP ? null : v })}
-          />
-          <Choice
-            label="Folder"
-            value={draft.worktree === null ? KEEP : draft.worktree ? "worktree" : "project"}
-            options={FOLDER_OPTIONS}
-            readOnly={readOnly}
-            onChange={(v) => change({ worktree: v === KEEP ? null : v === "worktree" })}
-          />
-        </div>
-      </section>
-      <div>
+      <fieldset disabled={locked} className="min-w-0 space-y-5 disabled:opacity-60">
+        {workType.id === GENERAL_WORK_TYPE.id && (
+          <p className="text-[12px] text-text-muted ui2:text-text-subtle">
+            The New session screen starts with this work type. Instructions you add here go to every session you start there, unless you pick another type.
+          </p>
+        )}
         <label className="block text-[12.5px] text-text-base">
-          <span className="block font-medium">Instructions</span>
-          <span className="mb-2 block text-[12px] text-text-muted ui2:text-text-subtle">
-            Added to the session when it starts. Later edits apply to new sessions only.
-          </span>
-          <textarea
-            value={draft.instructions}
-            readOnly={readOnly}
-            maxLength={20_000}
-            rows={18}
-            spellCheck={!readOnly}
-            placeholder={readOnly ? "This work type adds no instructions." : "How should the agent plan, use sub-agents, check its work and report?"}
-            onChange={(e) => change({ instructions: e.target.value })}
-            className={`${field} resize-y font-mono text-[12px] leading-relaxed custom-scrollbar`}
-          />
+          <span className="mb-1 block font-medium">Name</span>
+          <input value={draft.name} maxLength={60} onChange={(e) => change({ name: e.target.value })} className={field} />
         </label>
-        <label className="mt-2 flex items-center gap-2 text-[12.5px] text-text-base">
-          <input
-            type="checkbox"
-            checked={draft.subagentGuide}
-            disabled={readOnly}
-            onChange={(e) => change({ subagentGuide: e.target.checked })}
-            className="h-4 w-4 accent-brand"
-          />
-          Include the guide for choosing sub-agent models
+        <label className="block text-[12.5px] text-text-base">
+          <span className="mb-1 block font-medium">When to use it</span>
+          <input value={draft.summary} maxLength={200} onChange={(e) => change({ summary: e.target.value })} className={field} />
         </label>
-      </div>
+        <section>
+          <h3 className="text-[12.5px] font-medium text-text-base">Starting choices</h3>
+          <p className="mb-2 text-[12px] text-text-muted ui2:text-text-subtle">
+            Filled in when you pick this work type. You can still change them before the session starts.
+          </p>
+          <div className={`divide-y divide-border-strong/40 rounded-lg border border-border-strong/40 bg-bg-input px-3 ${UI2_BOX}`}>
+            <Choice
+              label="Effort"
+              value={draft.effort ?? KEEP}
+              options={EFFORT_OPTIONS}
+              onChange={(v) => change({ effort: v === KEEP ? null : v })}
+            />
+            <Choice
+              label="Folder"
+              value={draft.worktree === null ? KEEP : draft.worktree ? "worktree" : "project"}
+              options={FOLDER_OPTIONS}
+              onChange={(v) => change({ worktree: v === KEEP ? null : v === "worktree" })}
+            />
+          </div>
+        </section>
+        <div>
+          <label className="block text-[12.5px] text-text-base">
+            <span className="block font-medium">Instructions</span>
+            <span className="mb-2 block text-[12px] text-text-muted ui2:text-text-subtle">
+              Added to the session when it starts. Later edits apply to new sessions only.
+            </span>
+            <textarea
+              value={draft.instructions}
+              maxLength={20_000}
+              rows={18}
+              spellCheck
+              placeholder="How should the agent plan, use sub-agents, check its work and report?"
+              onChange={(e) => change({ instructions: e.target.value })}
+              className={`${field} resize-y font-mono text-[12px] leading-relaxed custom-scrollbar`}
+            />
+          </label>
+          <label className="mt-2 flex items-center gap-2 text-[12.5px] text-text-base">
+            <input
+              type="checkbox"
+              checked={draft.subagentGuide}
+              onChange={(e) => change({ subagentGuide: e.target.checked })}
+              className="h-4 w-4 accent-brand"
+            />
+            Include the guide for choosing sub-agent models
+          </label>
+        </div>
+      </fieldset>
     </div>
   );
 }
 
-/** One starting choice: a name and a picker, or its value when it cannot be changed. */
+/** One starting choice: a name and a picker. */
 function Choice({
   label,
   value,
   options,
-  readOnly,
   onChange,
 }: {
   label: string;
   value: string;
   options: { value: string; label: string }[];
-  readOnly: boolean;
   onChange: (value: string) => void;
 }) {
   return (
     <div className="flex h-10 items-center justify-between gap-4 text-[13px] text-text-base">
       {label}
-      {readOnly ? (
-        <span className="text-[12px] text-text-muted">{options.find((o) => o.value === value)?.label ?? value}</span>
-      ) : (
-        <FooterSelect label={label} value={value} options={options} onChange={onChange} align="end" overPage className="text-[12px] text-text-muted" />
-      )}
+      <FooterSelect label={label} value={value} options={options} onChange={onChange} align="end" overPage className="text-[12px] text-text-muted" />
     </div>
   );
 }

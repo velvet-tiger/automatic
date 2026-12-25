@@ -969,7 +969,7 @@ export interface SessionSummary {
    * `folder` is that worktree. Missing or null for a project-folder session. */
   worktreeBranch?: string | null;
   /** The work type chosen at the start, with its name as it was then.
-   * Missing for General and in records saved before work types existed. */
+   * Missing when the type adds no instructions, and in records saved before work types existed. */
   workType?: { name: string } | null;
   running: boolean;
   /** What a running session is doing. Null when it is not running. */
@@ -1806,7 +1806,7 @@ export function defaultWorktreeBranch(now: Date = new Date()): string {
  * `labels.title` names the session instead of its first message, and
  * `labels.externalRef` names the work it is for, such as `owner/repo#12`.
  * `workType` is the id of the work type whose instructions the session gets;
- * null is General.
+ * null adds none, not even the user's own for General.
  * The backend refuses a title or reference that is not one short line.
  */
 export function startSession(

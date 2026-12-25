@@ -227,7 +227,8 @@ export default function NewSession({
   const workTypes = useWorkTypes();
   const [workTypeId, setWorkTypeId] = useState(GENERAL_WORK_TYPE.id);
   // A type deleted since it was picked falls back to General.
-  const workType = workTypes.types.find((t) => t.id === workTypeId) ?? GENERAL_WORK_TYPE;
+  const typeById = (id: string) => workTypes.types.find((t) => t.id === id);
+  const workType = typeById(workTypeId) ?? typeById(GENERAL_WORK_TYPE.id) ?? GENERAL_WORK_TYPE;
   /** The work type's starting choices the user has since changed here. */
   const [presetsOff, setPresetsOff] = useState({ effort: false, where: false });
   // Named up front, so a chat that starts in a worktree has a branch.
@@ -380,7 +381,7 @@ export default function NewSession({
     cliDefaultModel,
   );
   // The work type's effort shows over the user's own without being saved as
-  // their last pick, so General brings theirs back.
+  // their last pick, so a type that sets none brings theirs back.
   const presetEffort =
     !presetsOff.effort &&
     workType.effort !== null &&
