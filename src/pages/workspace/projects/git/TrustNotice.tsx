@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Loader2, ShieldAlert } from "lucide-react";
-import { TrustSettingsList } from "../../../utilities/agent-sessions/NewSession";
-import type { GitTrustItem, GitTrustState } from "./gitTypes";
+import { GitItemList, TrustSettingsList } from "../../../utilities/agent-sessions/TrustReview";
+import type { GitTrustState } from "./gitTypes";
 import { errorText } from "./useGitRead";
-import { displayKey, localRemotesText, trustSummary } from "./writeLogic";
+import { localRemotesText, trustSummary } from "./writeLogic";
 
 /**
  * The notice above a folder that is not trusted for git actions, or whose
@@ -90,7 +90,7 @@ export function TrustNotice({
               <p className="text-[12px] text-text-base">
                 Trusting the folder also lets agent sessions start here. The agent applies the folder's own settings:
               </p>
-              <TrustSettingsList trust={trust.folder} />
+              <TrustSettingsList settings={trust.folder.settings} />
             </div>
           )}
           <p className="text-[11px] text-text-muted">You are asked again if these settings or hooks change.</p>
@@ -116,36 +116,6 @@ export function TrustNotice({
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-/** The repository's settings and hooks that git actions would run. */
-function GitItemList({ items, hooksPath, truncated }: { items: GitTrustItem[]; hooksPath: string; truncated: boolean }) {
-  if (items.length === 0) {
-    return (
-      <p className="text-[12px] text-text-base">
-        Neither this repository nor its submodules set anything of their own that runs a program. Git runs with your own git settings and hooks.
-      </p>
-    );
-  }
-  return (
-    <div>
-      <ul aria-label="What git would run" className="rounded-md border border-border-strong/40 divide-y divide-border-strong/40 max-h-60 overflow-y-auto custom-scrollbar bg-bg-input">
-        {items.map((item, i) => (
-          <li key={i} className="flex gap-3 px-3 py-1.5 text-[12px]">
-            <span className={`shrink-0 w-[160px] font-mono break-all ${item.risky ? "text-warning" : "text-text-base"}`}>
-              {item.kind === "hook" ? `${item.name} hook` : displayKey(item.name)}
-              {item.submodule !== null && <span className="block font-sans text-[11px] text-text-muted">in submodule {item.submodule}</span>}
-            </span>
-            <span className="font-mono text-[11px] text-text-base break-all">{item.detail}</span>
-          </li>
-        ))}
-      </ul>
-      <p className="mt-1 text-[11px] text-text-muted">
-        Settings that can run a program or send traffic elsewhere show first, in orange. Hooks from {hooksPath}
-        {truncated ? ". There are more hooks than show here." : "."}
-      </p>
     </div>
   );
 }

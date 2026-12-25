@@ -32,7 +32,8 @@ import { useProjectGroups } from "../../lib/useProjectGroups";
 import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
 import DismissButton from "./agent-sessions/DismissButton";
 import NewOrchestrator from "./agent-sessions/NewOrchestrator";
-import NewSession, { TrustReview } from "./agent-sessions/NewSession";
+import NewSession from "./agent-sessions/NewSession";
+import { TrustReview } from "./agent-sessions/TrustReview";
 import OrchestratorView from "./agent-sessions/OrchestratorView";
 import SessionPanel from "./agent-sessions/SessionPanel";
 import { sendFromComposer } from "./agent-sessions/composerSend";
@@ -159,11 +160,11 @@ export default function AgentSessions({
   const trustAndResume = async (session: SessionSummary, trust: FolderTrust) => {
     setTrusting(true);
     try {
-      await trustWorktree(session.project, session.folder, trust.fingerprint);
+      await trustWorktree(session.project, session.folder, trust);
       await resume(session);
     } catch (e: unknown) {
       setSessionError(String(e));
-      // Its settings may have changed since, so show them as they are now.
+      // The folder may have changed since, so show them as they are now.
       setReview(await reviewFor(session).catch(() => null));
     } finally {
       setTrusting(false);
