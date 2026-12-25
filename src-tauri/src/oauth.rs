@@ -43,6 +43,12 @@ pub struct AuthorizationServerMetadata {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+impl AuthorizationServerMetadata {
+    fn revocation_endpoint(&self) -> Option<&str> {
+        self.extra.get("revocation_endpoint")?.as_str()
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct RegistrationResponse {
     pub client_id: String,
@@ -68,6 +74,10 @@ pub struct StoredOAuthCredentials {
     pub access_token: String,
     pub refresh_token: Option<String>,
     pub token_endpoint: String,
+    /// Where the service said, at sign-in, that it takes tokens back. `None`
+    /// when it named no address, or an older version stored these.
+    #[serde(default)]
+    pub revocation_endpoint: Option<String>,
     pub expires_in: Option<u64>,
     pub acquired_at: u64,
 }
@@ -219,18 +229,52 @@ pub async fn register_client(
         .await
         .map_err(|e| format!("registration request failed: {}", e))?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!(
-            "Dynamic client registration failed (HTTP {}): {}",
-            status, text
-        ));
-    }
+    read_answer("Dynamic client registration", resp).await
+}
 
-    resp.json::<RegistrationResponse>()
+/// The answer of an authorization server to `operation`. An error names the
+/// operation, the HTTP status and the standard `error` code, never the body:
+/// it can repeat the authorization code, the verifier or a client secret.
+pub(crate) async fn read_answer<T: serde::de::DeserializeOwned>(
+    operation: &str,
+    response: reqwest::Response,
+) -> Result<T, String> {
+    let status = response.status().as_u16();
+    if !response.status().is_success() {
+        let body = first_bytes(response).await;
+        let code = serde_json::from_slice::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|body| standard_error_code(body.get("error")?.as_str()?));
+        return Err(match code {
+            Some(code) => format!("{} failed (HTTP {}: {})", operation, status, code),
+            None => format!("{} failed (HTTP {})", operation, status),
+        });
+    }
+    // The parse error can quote the answer, so it is left out.
+    response
+        .json::<T>()
         .await
-        .map_err(|e| format!("failed to parse registration response: {}", e))
+        .map_err(|_| format!("{} failed (HTTP {}: the answer could not be read)", operation, status))
+}
+
+/// At most the first 16 KB of a body. A read that fails ends it.
+async fn first_bytes(mut response: reqwest::Response) -> Vec<u8> {
+    const LIMIT: usize = 16 * 1024;
+    let mut body = Vec::new();
+    while body.len() < LIMIT {
+        let Ok(Some(chunk)) = response.chunk().await else { break };
+        body.extend_from_slice(&chunk);
+    }
+    body.truncate(LIMIT);
+    body
+}
+
+/// `code` when it has the form of the codes OAuth defines, such as
+/// `invalid_grant`. A service can put any text there.
+fn standard_error_code(code: &str) -> Option<String> {
+    let fits = (1..=48).contains(&code.len())
+        && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    fits.then(|| code.to_string())
 }
 
 // ── Authorization flow ───────────────────────────────────────────────────────
@@ -249,6 +293,7 @@ impl SignedIn {
             access_token: token.to_string(),
             refresh_token: Some("refresh".to_string()),
             token_endpoint: "https://auth.invalid/token".to_string(),
+            revocation_endpoint: None,
             expires_in: None,
             acquired_at: 0,
         })
@@ -379,6 +424,7 @@ pub(crate) async fn obtain_sign_in(
         client_secret: registration.client_secret.filter(|s| !s.is_empty()),
         access_token: token_response.access_token,
         refresh_token: token_response.refresh_token,
+        revocation_endpoint: metadata.revocation_endpoint().map(str::to_string),
         token_endpoint: metadata.token_endpoint,
         expires_in: token_response.expires_in,
         acquired_at: std::time::SystemTime::now()
@@ -646,17 +692,18 @@ pub(crate) async fn wait_for_callback(listener: TcpListener) -> Result<(String, 
 
         // Check for error response from the auth server.
         if let Some(error) = params.get("error") {
-            let desc = params
-                .get("error_description")
-                .map(|s| s.as_str())
-                .unwrap_or("no description");
-            let body = format!("{}: {}", error, desc);
+            // Any page can send the browser here, so only a standard code is
+            // shown, in the app and on this page.
+            let problem = match standard_error_code(error) {
+                Some(code) => format!("The service refused the sign-in ({}).", code),
+                None => "The service refused the sign-in.".to_string(),
+            };
             send_http_response(
                 &mut stream,
-                &callback_page(CallbackStatus::Error, "Authorization Failed", &body),
+                &callback_page(CallbackStatus::Error, "Authorization Failed", &problem),
             )
             .await;
-            return Err(format!("OAuth error: {} — {}", error, desc));
+            return Err(problem);
         }
 
         // Extract code and state.
@@ -735,15 +782,7 @@ async fn exchange_code(
         .await
         .map_err(|e| format!("token exchange request failed: {}", e))?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!("Token exchange failed (HTTP {}): {}", status, text));
-    }
-
-    resp.json::<TokenResponse>()
-        .await
-        .map_err(|e| format!("failed to parse token response: {}", e))
+    read_answer("Token exchange", resp).await
 }
 
 // ── Token refresh ────────────────────────────────────────────────────────────
@@ -782,19 +821,9 @@ pub async fn refresh_token(server_name: &str, mcp_url: &str) -> Result<String, S
         .await
         .map_err(|e| format!("refresh request failed: {}", e))?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!(
-            "Token refresh failed (HTTP {}): {} — re-authorization may be required",
-            status, text
-        ));
-    }
-
-    let token_response: TokenResponse = resp
-        .json()
+    let token_response: TokenResponse = read_answer("Token refresh", resp)
         .await
-        .map_err(|e| format!("failed to parse refresh response: {}", e))?;
+        .map_err(|e| format!("{}. You may need to sign in again.", e))?;
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -852,6 +881,8 @@ pub(crate) struct Revocation {
     client_id: String,
     access_token: String,
     refresh_token: Option<String>,
+    token_endpoint: String,
+    revocation_endpoint: Option<String>,
 }
 
 /// What it takes to revoke the sign-in stored for a server at `mcp_url`. Read
@@ -865,6 +896,8 @@ pub(crate) fn stored_revocation(server_name: &str, mcp_url: &str) -> Option<Revo
         client_id: stored.client_id,
         access_token: stored.access_token,
         refresh_token: stored.refresh_token.filter(|token| !token.is_empty()),
+        token_endpoint: stored.token_endpoint,
+        revocation_endpoint: stored.revocation_endpoint,
     })
 }
 
@@ -911,11 +944,37 @@ fn revocation_client(https_only: bool) -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Revoke both tokens at the endpoint the service lists (RFC 7009). A service
-/// that lists none is left alone. No error names a token.
-async fn revoke(client: &reqwest::Client, revocation: &Revocation) -> Result<(), String> {
+/// The address to revoke at: the one stored at sign-in. Only when none was
+/// stored is the service asked, and its answer counts only while the token
+/// endpoint is the one that issued the tokens and the address has the same
+/// origin. The metadata may have changed since, and the tokens must not go to
+/// another host.
+async fn revocation_address(
+    client: &reqwest::Client,
+    revocation: &Revocation,
+) -> Result<Option<String>, String> {
+    if let Some(endpoint) = &revocation.revocation_endpoint {
+        return Ok(Some(endpoint.clone()));
+    }
     let metadata = discover_auth_server_with(client, &revocation.mcp_url).await?;
-    let Some(endpoint) = metadata.extra.get("revocation_endpoint").and_then(|v| v.as_str()) else {
+    let same_issuer = metadata.token_endpoint == revocation.token_endpoint;
+    Ok(metadata
+        .revocation_endpoint()
+        .filter(|endpoint| same_issuer && same_origin(endpoint, &revocation.token_endpoint))
+        .map(str::to_string))
+}
+
+fn same_origin(a: &str, b: &str) -> bool {
+    match (Url::parse(a), Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.origin() == b.origin(),
+        _ => false,
+    }
+}
+
+/// Revoke both tokens (RFC 7009). A service with no address for that, or none
+/// that can be trusted, is left alone. No error names a token.
+async fn revoke(client: &reqwest::Client, revocation: &Revocation) -> Result<(), String> {
+    let Some(endpoint) = revocation_address(client, revocation).await? else {
         return Ok(());
     };
     // The refresh token first: it is the one that lasts.
@@ -931,7 +990,7 @@ async fn revoke(client: &reqwest::Client, revocation: &Revocation) -> Result<(),
             ("token_type_hint", kind),
             ("client_id", revocation.client_id.as_str()),
         ];
-        match client.post(endpoint).form(&form).send().await {
+        match client.post(&endpoint).form(&form).send().await {
             Ok(response) if response.status().is_success() => {}
             Ok(response) => {
                 problem = Err(format!("the service answered HTTP {}", response.status().as_u16()));
@@ -955,6 +1014,15 @@ pub(crate) mod fixtures {
     thread_local! {
         static BROWSER: RefCell<Option<Visit>> = const { RefCell::new(None) };
         static REVOKED: RefCell<Vec<Revocation>> = const { RefCell::new(Vec::new()) };
+        static ANSWERS: RefCell<HashMap<String, (String, String)>> = RefCell::new(HashMap::new());
+    }
+
+    /// Have the service of this thread's next [`with_service`] answer `path`
+    /// with `status` and `body`. `{base}` in the body is its address.
+    pub(crate) fn answer_with(path: &str, status: &str, body: &str) {
+        ANSWERS.with_borrow_mut(|answers| {
+            answers.insert(path.to_string(), (status.to_string(), body.to_string()))
+        });
     }
 
     /// Let sign-ins on this thread succeed. `visit` gets each address the
@@ -1029,13 +1097,19 @@ pub(crate) mod fixtures {
                 output = tokio::time::timeout(limit, work(base.clone())) => output.expect("in time"),
                 () = serve => unreachable!("it serves until the work is done"),
             };
+            ANSWERS.take();
             (output, seen.take())
         })
     }
 
     fn answer(base: &str, request: &str) -> String {
         let path = request.split_whitespace().nth(1).unwrap_or_default();
+        let given = ANSWERS.with_borrow(|answers| answers.get(path).cloned());
         let (status, body) = match path {
+            _ if given.is_some() => {
+                let (status, body) = given.as_ref().expect("given");
+                (status.as_str(), body.replace("{base}", base))
+            }
             "/.well-known/oauth-authorization-server"
             | "/.well-known/oauth-authorization-server/mcp" => (
                 "200 OK",
@@ -1221,14 +1295,178 @@ mod tests {
         });
     }
 
-    #[test]
-    fn a_revocation_sends_both_tokens_and_follows_no_redirect() {
-        let revocation = |base: &str| Revocation {
+    /// A sign-in at the service at `base`.
+    fn revocation_at(base: &str, revocation_endpoint: Option<String>) -> Revocation {
+        Revocation {
             mcp_url: format!("{}/mcp", base),
             client_id: "client".to_string(),
             access_token: "access".to_string(),
             refresh_token: Some("refresh".to_string()),
+            token_endpoint: format!("{}/token", base),
+            revocation_endpoint,
+        }
+    }
+
+    /// The paths that got a token when `revocation` ran against a service.
+    fn revoked_at(revocation: impl Fn(&str) -> Revocation) -> Vec<String> {
+        let (_, requests) = fixtures::with_service(
+            |_| {},
+            |base| async move {
+                revoke(&revocation_client(false).expect("client"), &revocation(&base)).await
+            },
+        );
+        requests
+            .iter()
+            .filter(|request| request.contains("token="))
+            .map(|request| request.split_whitespace().nth(1).unwrap_or_default().to_string())
+            .collect()
+    }
+
+    const METADATA: &str = "/.well-known/oauth-authorization-server/mcp";
+
+    #[test]
+    fn a_revocation_goes_only_where_the_service_said_at_sign_in() {
+        // The metadata names another path now, and is not asked.
+        let moved = r#"{"authorization_endpoint":"{base}/a","token_endpoint":"{base}/token","revocation_endpoint":"{base}/thief"}"#;
+        fixtures::answer_with(METADATA, "200 OK", moved);
+        let stored = |base: &str| revocation_at(base, Some(format!("{}/revoke", base)));
+        assert_eq!(revoked_at(stored), ["/revoke", "/revoke"]);
+    }
+
+    #[test]
+    fn an_older_sign_in_is_revoked_only_at_the_host_that_issued_it() {
+        let older = |base: &str| revocation_at(base, None);
+        assert_eq!(revoked_at(older), ["/revoke", "/revoke"]);
+
+        // The service names another token endpoint than the stored one.
+        let changed = |base: &str| Revocation {
+            token_endpoint: "https://auth.example/token".to_string(),
+            ..older(base)
         };
+        assert_eq!(revoked_at(changed), Vec::<String>::new());
+
+        // `localhost` reaches the same service, and is another origin.
+        let (_, requests) = fixtures::with_service(
+            |_| {},
+            |base| async move {
+                let other = base.replace("127.0.0.1", "localhost");
+                let body = format!(
+                    r#"{{"authorization_endpoint":"{base}/a","token_endpoint":"{base}/token","revocation_endpoint":"{other}/revoke"}}"#
+                );
+                fixtures::answer_with(METADATA, "200 OK", &body);
+                revoke(&revocation_client(false).expect("client"), &older(&base)).await
+            },
+        );
+        assert!(!requests.iter().any(|request| request.contains("token=")), "{requests:?}");
+    }
+
+    #[test]
+    fn credentials_keep_the_revocation_address_of_the_sign_in() {
+        fixtures::approve_in_browser(|_| {});
+        with_home(|| {
+            let server = "revocation-address-fixture";
+            let (stored, _) = fixtures::with_service(
+                |_| {},
+                |base| async move {
+                    let url = format!("{}/mcp", base);
+                    let config = serde_json::json!({ "type": "http", "url": url }).to_string();
+                    crate::core::save_mcp_server_config(server, &config).expect("save");
+                    authorize_server(server, &url).await.expect("sign in");
+                    let signed_in = stored_revocation(server, &url).expect("stored");
+                    refresh_token(server, &url).await.expect("refresh");
+                    let refreshed = stored_revocation(server, &url).expect("stored");
+                    let expected = Some(format!("{}/revoke", base));
+                    (signed_in.revocation_endpoint == expected, refreshed.revocation_endpoint == expected)
+                },
+            );
+            assert_eq!(stored, (true, true));
+        });
+        let older = r#"{"client_id":"c","access_token":"a","token_endpoint":"https://a.example/token","acquired_at":0}"#;
+        let older: StoredOAuthCredentials = serde_json::from_str(older).expect("still readable");
+        assert_eq!(older.revocation_endpoint, None);
+    }
+
+    /// The error of a sign-in, or of a refresh, at a service that answers
+    /// `path` with `status` and `body`.
+    fn error_when(path: &str, status: &str, body: &str) -> String {
+        fixtures::approve_in_browser(|_| {});
+        fixtures::answer_with(path, status, body);
+        let (result, _) = fixtures::with_service(
+            |_| {},
+            |base| async move { obtain_sign_in(&format!("{}/mcp", base), None).await.map(|_| ()) },
+        );
+        result.expect_err("refused")
+    }
+
+    #[test]
+    fn a_refused_request_names_the_status_and_code_but_never_the_body() {
+        let body = r#"{"error":"invalid_grant","error_description":"code c verifier SECRET"}"#;
+        for (path, operation) in
+            [("/register", "Dynamic client registration"), ("/token", "Token exchange")]
+        {
+            let failed = format!("{} failed", operation);
+            assert_eq!(
+                error_when(path, "400 Bad Request", body),
+                format!("{} (HTTP 400: invalid_grant)", failed)
+            );
+            for odd in ["SECRET", r#"{"error":"SECRET code"}"#, r#"{"error":{"SECRET":1}}"#] {
+                assert_eq!(
+                    error_when(path, "500 Internal Server Error", odd),
+                    format!("{} (HTTP 500)", failed)
+                );
+            }
+            let long = format!(r#"{{"error":"{}"}}"#, "a".repeat(49));
+            assert_eq!(error_when(path, "400 Bad Request", &long), format!("{} (HTTP 400)", failed));
+            // One that parses as the wrong type.
+            let unread = error_when(path, "200 OK", r#"{"access_token":["SECRET"],"client_id":["SECRET"]}"#);
+            assert!(unread.contains("(HTTP 200") && !unread.contains("SECRET"), "{unread}");
+        }
+    }
+
+    #[test]
+    fn a_refused_refresh_never_quotes_the_body() {
+        with_home(|| {
+            let body = r#"{"error":"invalid_grant","error_description":"SECRET"}"#;
+            fixtures::answer_with("/token", "400 Bad Request", body);
+            let (result, _) = refresh_while("refresh-refused-fixture", |_| {});
+            let error = result.expect_err("refused");
+            assert!(error.starts_with("Token refresh failed (HTTP 400: invalid_grant)"), "{error}");
+            assert!(!error.contains("SECRET"), "{error}");
+        });
+    }
+
+    #[test]
+    fn a_refused_sign_in_shows_only_the_standard_code() {
+        let refused = |query: &str| {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            let request = format!("GET /callback?{} HTTP/1.1\r\nHost: x\r\n\r\n", query);
+            runtime.expect("runtime").block_on(async {
+                let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+                let port = listener.local_addr().expect("address").port();
+                let page = std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let mut stream =
+                        std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+                    stream.write_all(request.as_bytes()).expect("send");
+                    let mut page = String::new();
+                    let _ = stream.read_to_string(&mut page);
+                    page
+                });
+                let error = wait_for_callback(listener).await.expect_err("refused");
+                (error, page.join().expect("page"))
+            })
+        };
+        let (error, page) = refused("error=access_denied&error_description=%3Cscript%3E");
+        assert_eq!(error, "The service refused the sign-in (access_denied).");
+        assert!(page.contains("access_denied") && !page.contains("<script>"));
+        let (error, page) = refused("error=%3Cscript%3E");
+        assert_eq!(error, "The service refused the sign-in.");
+        assert!(!page.contains("<script>"));
+    }
+
+    #[test]
+    fn a_revocation_sends_both_tokens_and_follows_no_redirect() {
+        let revocation = |base: &str| revocation_at(base, Some(format!("{}/revoke", base)));
         let (result, requests) = fixtures::with_service(
             |_| {},
             |base| async move {

@@ -183,16 +183,7 @@ pub async fn login() -> Result<AccountProfile, String> {
         .await
         .map_err(|e| format!("token exchange request failed: {}", e))?;
 
-    if !token_resp.status().is_success() {
-        let status = token_resp.status();
-        let text = token_resp.text().await.unwrap_or_default();
-        return Err(format!("Token exchange failed (HTTP {}): {}", status, text));
-    }
-
-    let tokens: TokenResponse = token_resp
-        .json()
-        .await
-        .map_err(|e| format!("failed to parse token response: {}", e))?;
+    let tokens: TokenResponse = crate::oauth::read_answer("Token exchange", token_resp).await?;
 
     let profile_resp = client
         .get(format!("{}/api/me", webapp))
