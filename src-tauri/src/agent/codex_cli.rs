@@ -137,6 +137,10 @@ impl Agent for CodexCli {
         vec![dir.join(".codex").join("config.toml")]
     }
 
+    fn mcp_start_folder_field(&self) -> Option<&'static str> {
+        Some("cwd")
+    }
+
     fn write_mcp_config(&self, dir: &Path, servers: &Map<String, Value>) -> Result<String, String> {
         let codex_dir = dir.join(".codex");
         if !codex_dir.exists() {

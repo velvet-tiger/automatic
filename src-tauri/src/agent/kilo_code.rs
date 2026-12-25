@@ -110,6 +110,11 @@ impl Agent for KiloCode {
         vec![resolve_config_path(dir)]
     }
 
+    /// Documented in Kilo's published config schema, not on its MCP page.
+    fn mcp_start_folder_field(&self) -> Option<&'static str> {
+        Some("cwd")
+    }
+
     /// Merge into the resolved config path rather than rebuilding it — the
     /// file may carry the user's own Kilo settings alongside `mcp`. Kilo has
     /// no published `$schema`, unlike OpenCode, so none is written.

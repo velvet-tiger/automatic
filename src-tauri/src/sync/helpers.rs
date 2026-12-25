@@ -990,7 +990,7 @@ enum LiteralValues {
     /// Write a stub. Every map that ends in an agent's config file uses this.
     Stub,
     /// Keep the values. Only for a caller that hands them to a process it
-    /// starts and never writes them to a file.
+    /// starts and never writes them to an agent's config file.
     Keep,
 }
 
@@ -1046,7 +1046,8 @@ fn server_entry(
 /// that has one becomes an `mcp-run` stub and a remote one an `mcp-proxy`
 /// stub. A remote server with a stored OAuth token is an `mcp-proxy` stub
 /// too. The stub names the server, and Automatic adds the values when the
-/// agent starts it.
+/// agent starts it. A stub whose server needs the project folder has it as its
+/// `cwd`, because an agent may start servers in another folder.
 ///
 /// Both `engine.rs` and `drift.rs` must use this function to ensure the
 /// expected config matches what is actually written to disk.
@@ -1069,6 +1070,8 @@ pub(crate) fn build_selected_servers(
     mcp_config: &Map<String, Value>,
     read: StoreRead,
 ) -> Result<Map<String, Value>, String> {
+    use crate::core::mcp_literals::starts_in_project_folder;
+
     let mut selected_servers = Map::new();
 
     // Always include the Automatic MCP server
@@ -1078,7 +1081,12 @@ pub(crate) fn build_selected_servers(
         let Some(server_config) = mcp_config.get(server_name) else {
             continue;
         };
-        if let Some(entry) = server_entry(server_name, server_config, read, LiteralValues::Stub)? {
+        if let Some(mut entry) = server_entry(server_name, server_config, read, LiteralValues::Stub)? {
+            // `prepare_mcp_servers` fills in the folder, and drops the field
+            // for an agent that has none.
+            if crate::agent::is_automatic_stub(server_name, &entry) && starts_in_project_folder(server_config) {
+                entry["cwd"] = json!("${workspaceFolder}");
+            }
             selected_servers.insert(server_name.clone(), entry);
         }
     }
@@ -1106,7 +1114,7 @@ pub(crate) fn build_global_selected_servers(
 
 /// The library servers `server_names` with their real `env` and `headers`
 /// values, for a process Automatic starts itself and passes the values to
-/// safely. The result holds secrets: never write it to a file.
+/// safely. The result holds secrets: never write it to an agent's config file.
 ///
 /// Leaves out the same servers as [`build_global_selected_servers`]. A server
 /// with a stored OAuth token is still an `mcp-proxy` stub, because only the

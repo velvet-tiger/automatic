@@ -409,6 +409,7 @@ pub fn project_sync_warnings(project: &Project) -> Result<ProjectSyncWarnings, S
                 .notes
                 .extend(project_client_secret_notes(agent_instance, &selected_servers));
         }
+        warnings.notes.extend(start_folder_note(agent_instance, &selected_servers));
         let prepared = agent::prepare_mcp_servers(agent_instance, &selected_servers, &dir);
         for (name, server) in &prepared {
             if let Some(reason) = agent_instance.mcp_unsupported_reason(server) {
@@ -444,6 +445,27 @@ pub fn project_sync_warnings(project: &Project) -> Result<ProjectSyncWarnings, S
     let mut seen = HashSet::new();
     warnings.notes.retain(|line| seen.insert(line.clone()));
     Ok(warnings)
+}
+
+/// A note naming the servers that work only when `agent_instance` starts them
+/// in the project folder, for an agent whose config has no field for that
+/// folder. `None` when there are no such servers.
+fn start_folder_note(agent_instance: &dyn agent::Agent, servers: &Map<String, Value>) -> Option<String> {
+    if !agent_instance.capabilities().mcp_servers || agent_instance.mcp_start_folder_field().is_some() {
+        return None;
+    }
+    let names: Vec<String> = servers
+        .iter()
+        .filter(|(name, server)| server.get("cwd").is_some() && agent::is_automatic_stub(name, server))
+        .map(|(name, _)| name.clone())
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "{label} MCP servers {names}: these need the project folder, and {label}'s config cannot name it. They start only when {label} runs in the project folder.",
+            label = agent_instance.label(),
+            names = code_list(&names),
+        )
+    })
 }
 
 /// One note per server whose OAuth client secret the agent would read but

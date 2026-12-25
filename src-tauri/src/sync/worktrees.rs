@@ -4395,6 +4395,31 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_text_value_the_branch_tracks_stays_and_is_reported() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-tracked-values");
+        let config = r#"{"command":"npx","env":{"DB_KEY":"PLAIN-KEY"}}"#;
+        core::save_mcp_server_config("wt-tracked-db", config).unwrap();
+        let mut project = load_project("wt-tracked-values");
+        project.mcp_servers = vec!["wt-tracked-db".into()];
+        core::save_project(core::project_ident(&project), &serde_json::to_string(&project).unwrap()).unwrap();
+        let old = format!(r#"{{"mcpServers":{{"wt-tracked-db":{config}}}}}"#);
+        fs::write(f.worktree.join(".mcp.json"), &old).unwrap();
+        git(&f.worktree, &["add", "-f", ".mcp.json"]);
+        git(&f.worktree, &["commit", "-q", "-m", "track mcp config"]);
+
+        assert_eq!(super::super::replace_plain_text_values(), Ok(vec![]));
+
+        assert_eq!(read(&f.worktree.join(".mcp.json")), old, "the branch's own file was changed");
+        assert_eq!(status(&f.worktree), "");
+        let report = super::super::check_project_problems(&project).expect("problems");
+        let problem = report.problems.iter().find(|p| p.resources == ["wt-tracked-db"]).expect("reported");
+        assert!(problem.solution[0].contains(f.worktree.join(".mcp.json").to_str().unwrap()), "{problem:?}");
+        assert!(problem.solution.iter().any(|step| step.contains("git tracks it")), "{problem:?}");
+        assert!(!format!("{problem:?}").contains("PLAIN-KEY"));
+    }
+
+    #[test]
     fn a_folder_that_is_not_a_linked_worktree_is_refused() {
         let _home = core::temp_test_home();
         let f = fixture("wt-plain");

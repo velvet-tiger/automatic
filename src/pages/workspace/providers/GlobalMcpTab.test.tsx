@@ -18,23 +18,24 @@ const claude = {
   projects: [],
 } as unknown as AgentWithProjects;
 
-function status(plans: { plan: string; label: string; problems: string[] }[]) {
+function status(plans: { plan: string; label: string; problems: string[] }[], plainText: string[] = []) {
   return {
     supported: true,
     note: null,
     target_path: "/Users/you/.claude.json",
     target_exists: true,
     reload_note: null,
-    in_sync: plans.length === 0,
+    in_sync: plans.length === 0 && plainText.length === 0,
     missing: [],
     skipped: [],
+    plain_text_values: plainText,
     plans,
   };
 }
 
-function mock(plans: { plan: string; label: string; problems: string[] }[]) {
+function mock(plans: { plan: string; label: string; problems: string[] }[], plainText: string[] = []) {
   mockInvoke({
-    get_global_mcp_status: status(plans),
+    get_global_mcp_status: status(plans, plainText),
     get_global_mcp_state: JSON.stringify({ agents: {} }),
     list_global_eligible_mcp_servers: JSON.stringify([]),
   });
@@ -56,5 +57,14 @@ describe("GlobalMcpTab", () => {
     render(<GlobalMcpTab agent={claude} />);
     expect(await screen.findByText(/In sync/)).toBeTruthy();
     expect(screen.queryByText("Some plans are out of sync.")).toBeNull();
+  });
+
+  it("names the file and the servers whose values it holds in plain text", async () => {
+    mock([], ["github", "linear"]);
+    render(<GlobalMcpTab agent={claude} />);
+    const notice = (await screen.findByText("This file holds keys in plain text.")).parentElement;
+    expect(notice?.textContent).toContain("/Users/you/.claude.json");
+    expect(notice?.textContent).toContain("github, linear");
+    expect(screen.getByText(/Out of sync/)).toBeTruthy();
   });
 });

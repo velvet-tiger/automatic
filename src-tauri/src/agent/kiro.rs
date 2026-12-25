@@ -90,7 +90,9 @@ impl Agent for Kiro {
                 if transport == "stdio" {
                     obj.remove("type");
                     obj.remove("enabled");
-                    obj.remove("timeout");
+                    if !super::is_remote_stub(name, config) {
+                        obj.remove("timeout");
+                    }
                 }
             }
             kiro_servers.insert(name.clone(), server);
@@ -139,7 +141,9 @@ impl Agent for Kiro {
                 if transport == "stdio" {
                     obj.remove("type");
                     obj.remove("enabled");
-                    obj.remove("timeout");
+                    if !super::is_remote_stub(name, config) {
+                        obj.remove("timeout");
+                    }
                 }
             }
             rendered.insert(name.clone(), server);

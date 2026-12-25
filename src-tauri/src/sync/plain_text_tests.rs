@@ -20,12 +20,14 @@ const HEADER_VALUE: &str = "SENTINEL-header-value";
 const SENTINEL: &str = "SENTINEL";
 
 /// Servers that must become stubs, and the verb of each stub.
-const STUBS: [(&str, &str); 5] = [
+const STUBS: [(&str, &str); 7] = [
     ("pt-local", "mcp-run"),
     ("pt-mixed", "mcp-run"),
     ("pt-remote", "mcp-proxy"),
     ("pt-bearer", "mcp-proxy"),
     ("pt-sse", "mcp-proxy"),
+    ("pt-alias-env", "mcp-run"),
+    ("pt-alias-headers", "mcp-proxy"),
 ];
 /// Servers with nothing to hide, which are written as they are.
 const OPEN: [&str; 2] = ["pt-open", "pt-reference"];
@@ -37,6 +39,8 @@ fn save_library() {
         ("pt-remote", json!({"type": "http", "url": "https://remote.example/mcp", "headers": {"X-Api-Key": HEADER_VALUE, "X-Team": "${TEAM_ID}"}})),
         ("pt-bearer", json!({"type": "http", "url": "https://bearer.example/mcp", "headers": {"Authorization": format!("Bearer {HEADER_VALUE}")}})),
         ("pt-sse", json!({"type": "sse", "url": "https://sse.example/sse", "headers": {"X-Api-Key": HEADER_VALUE}})),
+        ("pt-alias-env", json!({"command": "npx", "args": ["alias-mcp"], "environment": {"DB_KEY": ENV_VALUE}})),
+        ("pt-alias-headers", json!({"serverUrl": "https://alias.example/mcp", "http_headers": {"X-Api-Key": HEADER_VALUE}, "bearer_token": HEADER_VALUE})),
         ("pt-open", json!({"command": "npx", "args": ["open-mcp"], "env": {"OPEN_TOKEN": ""}})),
         ("pt-reference", json!({"type": "http", "url": "https://reference.example/mcp", "headers": {"Authorization": "Bearer ${REF_TOKEN}"}})),
     ] {
@@ -170,8 +174,175 @@ fn no_global_config_of_any_agent_holds_a_value() {
             assert!(!imported.contains_key(name), "{}: the stub of {name} was discovered", agent.id());
         }
         assert!(global_mcp::global_mcp_status(agent.id()).expect("status").in_sync, "{}", agent.id());
+
+        // The file as an older version wrote it, and a server of the user's own.
+        let configs = super::helpers::load_mcp_server_configs(&all_names()).unwrap();
+        let old = agent::prepare_global_mcp_servers(*agent, &configs);
+        let managed = global_mcp::managed_entries_for(agent.id());
+        agent.write_global_mcp_config(&old, &managed).expect("old config");
+        let file = agent.global_mcp_target().unwrap().path;
+        assert!(!files_with(&root, Some(&own), SENTINEL).is_empty(), "{}", agent.id());
+        let status = global_mcp::global_mcp_status(agent.id()).expect("status");
+        assert!(!status.in_sync, "{}", agent.id());
+        assert_eq!(status.target_path.as_deref(), file.to_str());
+        for name in ["pt-local", "pt-mixed", "pt-remote", "pt-bearer"] {
+            assert!(status.plain_text_values.contains(&name.to_string()), "{}: {name}: {status:?}", agent.id());
+        }
+        assert!(!status.plain_text_values.iter().any(|name| OPEN.contains(&name.as_str())), "{}: {status:?}", agent.id());
+        assert!(!serde_json::to_string(&status).unwrap().contains(SENTINEL), "{}", agent.id());
+
+        global_mcp::apply_global_mcp(agent.id(), all_names()).expect("re-apply");
+        assert!(global_mcp::global_mcp_status(agent.id()).expect("status").in_sync, "{}", agent.id());
     }
     drop(home);
+}
+
+/// The values under other field names are encrypted in the library, and the
+/// runner and proxy find them under the names they read.
+#[test]
+fn values_under_other_field_names_are_encrypted_and_reach_the_server() {
+    let _home = core::temp_test_home();
+    save_library();
+    for (name, pointer, expected) in [
+        ("pt-alias-env", "/env/DB_KEY", ENV_VALUE.to_string()),
+        ("pt-alias-headers", "/headers/X-Api-Key", HEADER_VALUE.to_string()),
+        ("pt-alias-headers", "/headers/Authorization", format!("Bearer {HEADER_VALUE}")),
+    ] {
+        assert!(!stored_text(name).contains(SENTINEL), "{name} is stored in plain text");
+        let config = crate::mcp_access::read_permitted_config(name, None).expect("read");
+        assert_eq!(config.pointer(pointer).and_then(serde_json::Value::as_str), Some(expected.as_str()), "{name}");
+    }
+    // A file an older version stored as it was gets the same treatment.
+    let old = json!({"command": "npx", "environment": {"DB_KEY": ENV_VALUE}});
+    fs::write(core::get_mcp_servers_dir().unwrap().join("pt-alias-old.json"), old.to_string()).unwrap();
+    let read = core::read_mcp_server_config("pt-alias-old").unwrap();
+    assert!(core::mcp_literals::has_literal_value(&serde_json::from_str(&read).unwrap()), "{read}");
+    assert_eq!(replace_plain_text_values(), Ok(vec![]));
+    assert!(!stored_text("pt-alias-old").contains(SENTINEL));
+
+    let error = core::save_user_mcp_server_config("pt-bad", r#"{"command":"npx","environment":["K=SENTINEL"]}"#).unwrap_err();
+    assert!(error.contains("environment") && !error.contains(SENTINEL), "{error}");
+}
+
+/// The files of an agent the project no longer uses stay when it is removed
+/// with "Keep".
+#[test]
+fn an_old_file_of_a_removed_agent_is_reported() {
+    let _home = core::temp_test_home();
+    save_library();
+    let dir = tempfile::tempdir().unwrap();
+    write_old_config(agent::from_id("cursor").unwrap(), dir.path());
+    let mut project = project_for("claude", dir.path(), "pt-removed-agent");
+    // The server was taken off the project too.
+    project.mcp_servers = Vec::new();
+
+    let problem = plain_text_problem(&project).expect("reported");
+    assert_eq!(problem.agents, ["Cursor"]);
+    assert!(problem.solution[0].contains(".cursor/mcp.json"), "{problem:?}");
+    assert!(problem.solution.iter().any(|step| step.contains("does not use Cursor")), "{problem:?}");
+    assert!(!problem.solution.iter().any(|step| step.starts_with("Sync the project")), "{problem:?}");
+    assert!(!format!("{problem:?}").contains(SENTINEL));
+
+    // A server that is not in the library is the user's own.
+    let own = json!({"mcpServers": {"pt-not-in-library": {"command": "x", "env": {"K": "own"}}}});
+    fs::write(dir.path().join(".cursor/mcp.json"), own.to_string()).unwrap();
+    assert!(plain_text_problem(&project).is_none());
+}
+
+// ── The folder a stub starts in ──────────────────────────────────────────────
+
+#[test]
+fn a_stub_names_the_project_folder_only_when_its_server_needs_it() {
+    let _home = core::temp_test_home();
+    for (name, config) in [
+        ("pt-folder", json!({"command": "npx", "args": ["${workspaceFolder}"], "env": {"K": ENV_VALUE}})),
+        ("pt-scoped", json!({"command": "npx", "env": {"K": ENV_VALUE}, "_project": "p-1"})),
+        ("pt-plain", json!({"command": "npx", "env": {"K": ENV_VALUE}})),
+    ] {
+        core::save_mcp_server_config(name, &config.to_string()).expect("save");
+    }
+    let names: Vec<String> = ["pt-folder", "pt-scoped", "pt-plain"].map(str::to_string).to_vec();
+    let configs = super::helpers::load_mcp_server_configs(&names).unwrap();
+    let built =
+        super::helpers::build_selected_servers("p-1", &names, &configs, core::store_reads::StoreRead::Now).unwrap();
+    let dir = Path::new("/work/project");
+    let mut with_field = Vec::new();
+    for agent in agent::all() {
+        let prepared = agent::prepare_mcp_servers(agent, &built, dir);
+        let folder_of = |name: &str| ["cwd", "working_directory"].iter().find_map(|field| prepared[name].get(*field));
+        assert_eq!(folder_of("pt-plain"), None, "{}", agent.id());
+        for name in ["pt-folder", "pt-scoped"] {
+            let expected = agent.mcp_start_folder_field().map(|field| (field, json!("/work/project")));
+            let found = expected.as_ref().and_then(|(field, _)| prepared[name].get(*field));
+            assert_eq!(found, expected.as_ref().map(|(_, value)| value), "{}: {name}", agent.id());
+            assert_eq!(folder_of(name).is_some(), expected.is_some(), "{}: {name}", agent.id());
+        }
+        let Some(field) = agent.mcp_start_folder_field() else { continue };
+        with_field.push(agent.id());
+
+        // The writer passes the field on.
+        let out = tempfile::tempdir().unwrap();
+        let written = agent.write_mcp_config(out.path(), &prepared).expect("write");
+        let text = fs::read_to_string(&written).unwrap();
+        assert_eq!(text.matches("/work/project").count(), 2, "{}: {text}", agent.id());
+        assert!(text.contains(field), "{}: {text}", agent.id());
+
+        // A global config has no project folder.
+        let global = agent::prepare_global_mcp_servers(agent, &built);
+        assert!(!serde_json::to_string(&global).unwrap().contains(field), "{}", agent.id());
+    }
+    with_field.sort();
+    assert_eq!(
+        with_field,
+        ["antigravity", "codex", "copilot", "gemini", "kilo", "kimi", "opencode", "pi", "thinkrail", "warp"]
+    );
+}
+
+#[test]
+fn an_agent_that_cannot_name_the_folder_gets_a_note() {
+    let _home = core::temp_test_home();
+    let config = json!({"command": "npx", "args": ["${workspaceFolder}"], "env": {"K": ENV_VALUE}});
+    core::save_mcp_server_config("pt-folder", &config.to_string()).expect("save");
+    core::save_mcp_server_config("pt-plain", &json!({"command": "npx", "env": {"K": ENV_VALUE}}).to_string()).expect("save");
+    let dir = tempfile::tempdir().unwrap();
+    let notes = |agent: &str| {
+        let mut project = project_for(agent, dir.path(), "pt-folder-note");
+        project.mcp_servers = vec!["pt-folder".into(), "pt-plain".into()];
+        super::project_sync_warnings(&project).expect("warnings").notes
+    };
+    let claude = notes("claude");
+    assert!(claude.iter().any(|note| note.contains("Claude Code") && note.contains("`pt-folder`")), "{claude:?}");
+    assert!(!claude.iter().any(|note| note.contains("pt-plain")), "{claude:?}");
+    for agent in ["codex", "goose", "cline"] {
+        assert!(!notes(agent).iter().any(|note| note.contains("pt-folder")), "{agent}");
+    }
+}
+
+// ── Settings a remote stub keeps ─────────────────────────────────────────────
+
+/// Claude Code, Gemini CLI, Kiro and Junie document `timeout` for every
+/// server, so the stub of a remote server keeps it. Warp and VS Code document
+/// none for a local entry, and none of these agents documents `enabled`.
+#[test]
+fn the_stub_of_a_remote_server_keeps_the_timeout_an_agent_supports() {
+    let _home = core::temp_test_home();
+    let remote = json!({"type": "http", "url": "https://slow.example/mcp", "headers": {"X-Api-Key": HEADER_VALUE}, "timeout": 90000});
+    core::save_mcp_server_config("pt-slow", &remote.to_string()).expect("save");
+    let names = vec!["pt-slow".to_string()];
+    let configs = super::helpers::load_mcp_server_configs(&names).unwrap();
+    let mut servers = super::helpers::build_global_selected_servers(&names, &configs).unwrap();
+    servers.insert("pt-local-timeout".into(), json!({"command": "npx", "timeout": 90001}));
+    for (id, keeps) in [("claude", true), ("gemini", true), ("kiro", true), ("junie", true), ("warp", false), ("copilot", false)] {
+        let agent = agent::from_id(id).unwrap_or_else(|| panic!("no agent {id}"));
+        let dir = tempfile::tempdir().unwrap();
+        let project_file = agent.write_mcp_config(dir.path(), &agent::prepare_mcp_servers(agent, &servers, dir.path())).unwrap();
+        agent.write_global_mcp_config(&agent::prepare_global_mcp_servers(agent, &servers), &[]).unwrap();
+        for file in [PathBuf::from(project_file), agent.global_mcp_target().unwrap().path] {
+            let text = fs::read_to_string(&file).unwrap();
+            assert_eq!(text.contains("90000"), keeps, "{id}: {text}");
+            assert!(id == "junie" || !text.contains("90001"), "{id}: an ordinary local server changed: {text}");
+        }
+    }
 }
 
 #[test]
@@ -377,4 +548,43 @@ fn the_library_refuses_a_stub() {
         core::add_discovered_mcp_server_config("pt-stub", &stub).expect("left out");
     }
     assert_eq!(core::list_mcp_server_configs().unwrap(), Vec::<String>::new());
+}
+
+/// `uvx mcp-proxy` is a package with the name of Automatic's own verb.
+#[test]
+fn a_server_that_runs_an_unrelated_mcp_proxy_is_an_ordinary_server() {
+    let _home = core::temp_test_home();
+    let config = json!({"command": "uvx", "args": ["mcp-proxy", "--transport", "streamablehttp", "https://e.com/mcp"]});
+    core::create_mcp_server_config("pt-created", &config.to_string()).expect("created");
+    core::save_user_mcp_server_config("pt-created", &config.to_string()).expect("edited");
+    core::add_discovered_mcp_server_config("pt-imported", &config.to_string()).expect("imported");
+    let names: Vec<String> = ["pt-created", "pt-imported"].map(str::to_string).to_vec();
+    assert_eq!(core::list_mcp_server_configs().unwrap(), names);
+
+    for id in ["claude", "codex", "cursor"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = project_for(id, dir.path(), &format!("pt-uvx-{id}"));
+        project.mcp_servers = names.clone();
+        sync_project(&project).expect("sync");
+        assert!(!files_with(dir.path(), None, "streamablehttp").is_empty(), "{id}");
+        assert!(check_project_drift(&project).expect("drift").agents.iter().all(|a| a.files.is_empty()), "{id}");
+    }
+}
+
+/// A failed save leaves the stored config, and the keys in it, as they were.
+#[cfg(unix)]
+#[test]
+fn a_save_that_fails_keeps_the_stored_config() {
+    use std::os::unix::fs::PermissionsExt;
+    let _home = core::temp_test_home();
+    save_library();
+    let before = stored_text("pt-local");
+    let dir = core::get_mcp_servers_dir().unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = core::save_mcp_server_config("pt-local", r#"{"command":"npx","env":{"DB_KEY":"new"}}"#);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(result.is_err(), "the write does not touch the file in place");
+    assert_eq!(stored_text("pt-local"), before);
+    let left: Vec<_> = files_below(&dir, None).into_iter().filter(|path| path.extension().is_some_and(|e| e == "tmp")).collect();
+    assert_eq!(left, Vec::<PathBuf>::new());
 }

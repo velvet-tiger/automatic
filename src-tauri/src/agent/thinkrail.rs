@@ -84,6 +84,10 @@ impl Agent for ThinkRail {
         Pi.write_mcp_config(dir, servers)
     }
 
+    fn mcp_start_folder_field(&self) -> Option<&'static str> {
+        Pi.mcp_start_folder_field()
+    }
+
     fn mcp_unsupported_reason(&self, server: &Value) -> Option<String> {
         Pi.mcp_unsupported_reason(server)
     }

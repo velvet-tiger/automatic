@@ -99,6 +99,10 @@ impl Agent for Pi {
 
     // ── Config writing ──────────────────────────────────────────────────
 
+    fn mcp_start_folder_field(&self) -> Option<&'static str> {
+        Some("cwd")
+    }
+
     /// Write MCP servers in Claude-compatible JSON format to `.pi/mcp.json`.
     fn write_mcp_config(&self, dir: &Path, servers: &Map<String, Value>) -> Result<String, String> {
         let pi_dir = dir.join(".pi");
