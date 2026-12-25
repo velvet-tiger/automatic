@@ -10,6 +10,7 @@ import Features from "../../../../plugins/build/Features";
 import ServersPanel from "../../../../plugins/dev-servers/ServersPanel";
 import { invoke } from "@tauri-apps/api/core";
 import { ask, message } from "@tauri-apps/plugin-dialog";
+import { dialogName } from "../../../../lib/dialogName";
 import { handleExternalLinkClick } from "../../../../lib/externalLinks";
 import { useProjectNavLayout } from "../../../../lib/projectNavLayout";
 import { useProjectSweepFinished } from "../../../../lib/projectSweeps";
@@ -109,6 +110,7 @@ import {
 } from "./panels/ContextsPanel";
 import { ActivityPanel } from "./panels/ActivityPanel";
 import { RecommendationsPanel } from "./panels/RecommendationsPanel";
+import { DocsArea } from "./panels/DocsArea";
 import { DocsFilesPanel } from "./panels/DocsFilesPanel";
 import { DocsLinksPanel } from "./panels/DocsLinksPanel";
 import { DocsNotesPanel } from "./panels/DocsNotesPanel";
@@ -116,6 +118,7 @@ import { SummaryPanel } from "./panels/SummaryPanel";
 import { useAgentSessionsEnabled } from "../../../../lib/agentSessionsSetting";
 import { useAgentSessions } from "../../../utilities/agent-sessions/AgentSessionsProvider";
 import { useProjectActivity } from "./useProjectActivity";
+import { useProjectDocs } from "./useProjectDocs";
 import { AgentsPanel } from "./panels/AgentsPanel";
 import { SkillsPanel } from "./panels/SkillsPanel";
 import { IntegrationsPanel } from "./panels/IntegrationsPanel";
@@ -624,8 +627,6 @@ export function ProjectEditor({
   const selectionSeq = useRef(0);
   /** Gives back the save turn that the read after an integration change holds. */
   const releaseRead = useRef<(() => void) | null>(null);
-  /** Counts reads and saves of the docs index, so the reply of an older read replaces neither. */
-  const docsSeq = useRef(0);
   const projectFileBusy = useRef(false);
   projectFileBusy.current = projectFileDirty || projectFileEditing;
 
@@ -926,8 +927,8 @@ export function ProjectEditor({
   const [loadingActivityPage, setLoadingActivityPage] = useState(false);
   const ACTIVITY_PAGE_SIZE = 50;
 
-  type ProjectDocsData = Record<string, { path: string; summary: string }>;
-  const [projectDocs, setProjectDocs] = useState<ProjectDocsData>({});
+  const projectDocs = useProjectDocs(selectedKey);
+  const { loadDocs, saveDocs } = projectDocs;
 
   // Documentation tab state
   // Inline form state for adding a new file/dir path entry
@@ -949,12 +950,12 @@ export function ProjectEditor({
   const [showDocLinkForm, setShowDocLinkForm] = useState(false);
 
   const fileDocEntries = useMemo(
-    () => Object.entries(projectDocs).filter(([, entry]) => !isHttpDocPath(entry.path) && !isManagedDocNotePath(entry.path)),
-    [projectDocs],
+    () => Object.entries(projectDocs.docs ?? {}).filter(([, entry]) => !isHttpDocPath(entry.path) && !isManagedDocNotePath(entry.path)),
+    [projectDocs.docs],
   );
   const linkDocEntries = useMemo(
-    () => Object.entries(projectDocs).filter(([, entry]) => isHttpDocPath(entry.path)),
-    [projectDocs],
+    () => Object.entries(projectDocs.docs ?? {}).filter(([, entry]) => isHttpDocPath(entry.path)),
+    [projectDocs.docs],
   );
   // Custom rule editing state (for inline project rules in the Rules tab)
   const [customRuleEditingIdx, setCustomRuleEditingIdx] = useState<number | null>(null);
@@ -1862,56 +1863,28 @@ export function ProjectEditor({
     window.dispatchEvent(new CustomEvent("groups-updated"));
   };
 
-  const loadDocs = async (projectKey: string) => {
-    const request = ++docsSeq.current;
-    const outdated = () => docsSeq.current !== request;
-    try {
-      const docs = JSON.parse(await invoke<string>("get_project_docs", { name: projectKey }));
-      if (!outdated()) setProjectDocs(docs);
-    } catch (err: unknown) {
-      if (outdated()) return;
-      console.error("Failed to load project docs:", err);
-      setProjectDocs({});
-    }
-  };
-
   // ── Documentation tab helpers ─────────────────────────────────────────────
 
-  /**
-   * Return the docs index loaded from `.automatic/docs.json`.
-   */
-  const parsedDocs = (): ProjectDocsData => projectDocs;
-
-  /**
-   * Persist an updated docs index to `.automatic/docs.json`.
-   */
-  const saveDocsToContext = async (
-    newDocs: ProjectDocsData
-  ): Promise<void> => {
-    if (!selectedKey) return;
-    docsSeq.current += 1;
-    const updated = JSON.stringify(newDocs, null, 2);
-    await invoke("save_project_docs_raw", { name: selectedKey, content: updated });
-    setProjectDocs(newDocs);
-  };
+  /** False once the user has opened another project, whose forms must be left alone. */
+  const docsStillOpen = () => selectedKeyRef.current === selectedKey;
 
   /** Add or update a file/dir entry in the docs map. */
-  const addDocPath = async (path: string, summary: string): Promise<void> => {
-    if (!path.trim()) return;
-    const docs = parsedDocs();
+  const addDocPath = async (path: string, summary: string): Promise<boolean> => {
+    if (!path.trim()) return false;
+    const docs = projectDocs.docs ?? {};
     // Use the basename as the key (de-duplicating with a suffix if needed)
     const base = path.split("/").pop() ?? path;
     const key = docs[base] ? `${base}_${Date.now()}` : base;
-    await saveDocsToContext({ ...docs, [key]: { path: path.trim(), summary: summary.trim() } });
+    return await saveDocs({ ...docs, [key]: { path: path.trim(), summary: summary.trim() } });
   };
 
   /** Add or update a link entry in the docs map. */
-  const addDocLink = async (url: string, label: string): Promise<void> => {
-    if (!url.trim()) return;
-    const docs = parsedDocs();
+  const addDocLink = async (url: string, label: string): Promise<boolean> => {
+    if (!url.trim()) return false;
+    const docs = projectDocs.docs ?? {};
     const key = (label.trim() || url.trim().replace(/https?:\/\//, "").split("/")[0]) ?? "link";
     const safeKey = docs[key] ? `${key}_${Date.now()}` : key;
-    await saveDocsToContext({ ...docs, [safeKey]: { path: url.trim(), summary: label.trim() } });
+    return await saveDocs({ ...docs, [safeKey]: { path: url.trim(), summary: label.trim() } });
   };
 
   const handleBrowseDocPath = async (): Promise<void> => {
@@ -1936,7 +1909,7 @@ export function ProjectEditor({
 
   const handleAddDocPath = async (): Promise<void> => {
     if (!docNewPath.trim()) return;
-    await addDocPath(docNewPath, docNewPathSummary);
+    if (!(await addDocPath(docNewPath, docNewPathSummary)) || !docsStillOpen()) return;
     setDocNewPath("");
     setDocNewPathSummary("");
     setShowDocPathForm(false);
@@ -1944,7 +1917,7 @@ export function ProjectEditor({
 
   const handleAddDocLink = async (): Promise<void> => {
     if (!docNewLinkUrl.trim()) return;
-    await addDocLink(docNewLinkUrl, docNewLinkLabel);
+    if (!(await addDocLink(docNewLinkUrl, docNewLinkLabel)) || !docsStillOpen()) return;
     setDocNewLinkUrl("");
     setDocNewLinkLabel("");
     setShowDocLinkForm(false);
@@ -1953,16 +1926,16 @@ export function ProjectEditor({
   /** Remove a doc entry by key. Also deletes the note file if it's a note entry. */
   const removeDocEntry = async (key: string, isNote: boolean): Promise<void> => {
     if (!selectedKey) return;
-    const docs = parsedDocs();
+    const docs = projectDocs.docs ?? {};
     const { [key]: _removed, ...rest } = docs;
-    await saveDocsToContext(rest);
+    if (!(await saveDocs(rest))) return;
     if (isNote) {
       try {
         await invoke("delete_doc_note", { name: selectedKey, noteName: key + ".md" });
       } catch {
         // best-effort — file may not exist yet
       }
-      if (docNoteSelected === key) {
+      if (docNoteSelected === key && docsStillOpen()) {
         setDocNoteSelected(null);
         setDocNoteContent("");
         setDocNoteDirty(false);
@@ -2018,16 +1991,17 @@ export function ProjectEditor({
       .replace(/\s+/g, "-")
       .replace(/[^a-z0-9-]/g, "");
     if (!slug) return;
-    const docs = parsedDocs();
+    const docs = projectDocs.docs ?? {};
     if (docs[slug]) {
       // Already exists — just select it
       await loadDocNote(slug);
       return;
     }
-    await saveDocsToContext({
+    const saved = await saveDocs({
       ...docs,
       [slug]: { path: `.automatic/docs/${slug}.md`, summary: noteName.trim() },
     });
+    if (!saved || !docsStillOpen()) return;
     setDocNoteContent("");
     setDocNoteDirty(false);
     setDocNoteSelected(slug);
@@ -2830,7 +2804,7 @@ export function ProjectEditor({
   /** Remove a project. `name` is its local_key; `displayName` is shown to the user. */
   const handleRemove = async (name: string, displayName: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    const confirmed = await ask(`Remove project "${displayName}" from Automatic?\n\n(This only removes the project from this app. Your actual project files will NOT be deleted.)`, { title: "Remove Project", kind: "warning" });
+    const confirmed = await ask(`Remove project "${dialogName(displayName)}" from Automatic?\n\n(This only removes the project from this app. Your actual project files will NOT be deleted.)`, { title: "Remove Project", kind: "warning" });
     if (!confirmed) return;
     try {
       await invoke("delete_project", { name });
@@ -4843,60 +4817,66 @@ export function ProjectEditor({
 
                 {/* ── Documentation: Files & Dirs tab ─────────────── */}
                 {projectTab === "docs_files" && project && (
-                  <DocsFilesPanel
-                    project={project}
-                    fileDocEntries={fileDocEntries}
-                    showDocPathForm={showDocPathForm}
-                    setShowDocPathForm={setShowDocPathForm}
-                    docNewPath={docNewPath}
-                    setDocNewPath={setDocNewPath}
-                    docNewPathSummary={docNewPathSummary}
-                    setDocNewPathSummary={setDocNewPathSummary}
-                    handleAddDocPath={handleAddDocPath}
-                    handleBrowseDocPath={handleBrowseDocPath}
-                    handleBrowseDocFile={handleBrowseDocFile}
-                    removeDocEntry={removeDocEntry}
-                  />
+                  <DocsArea projectDocs={projectDocs} hasFolder={Boolean(project.directory)} onRetry={() => selectedKey && void loadDocs(selectedKey)}>
+                    <DocsFilesPanel
+                      project={project}
+                      fileDocEntries={fileDocEntries}
+                      showDocPathForm={showDocPathForm}
+                      setShowDocPathForm={setShowDocPathForm}
+                      docNewPath={docNewPath}
+                      setDocNewPath={setDocNewPath}
+                      docNewPathSummary={docNewPathSummary}
+                      setDocNewPathSummary={setDocNewPathSummary}
+                      handleAddDocPath={handleAddDocPath}
+                      handleBrowseDocPath={handleBrowseDocPath}
+                      handleBrowseDocFile={handleBrowseDocFile}
+                      removeDocEntry={removeDocEntry}
+                    />
+                  </DocsArea>
                 )}
 
                  {/* ── Documentation: Links tab ─────────────────────── */}
                  {projectTab === "docs_links" && project && (
-                   <DocsLinksPanel
-                     project={project}
-                     linkDocEntries={linkDocEntries}
-                     showDocLinkForm={showDocLinkForm}
-                     setShowDocLinkForm={setShowDocLinkForm}
-                     docNewLinkUrl={docNewLinkUrl}
-                     setDocNewLinkUrl={setDocNewLinkUrl}
-                     docNewLinkLabel={docNewLinkLabel}
-                     setDocNewLinkLabel={setDocNewLinkLabel}
-                     handleAddDocLink={handleAddDocLink}
-                     removeDocEntry={removeDocEntry}
-                     handleExternalLinkClick={handleExternalLinkClick}
-                   />
+                   <DocsArea projectDocs={projectDocs} hasFolder={Boolean(project.directory)} onRetry={() => selectedKey && void loadDocs(selectedKey)}>
+                     <DocsLinksPanel
+                       project={project}
+                       linkDocEntries={linkDocEntries}
+                       showDocLinkForm={showDocLinkForm}
+                       setShowDocLinkForm={setShowDocLinkForm}
+                       docNewLinkUrl={docNewLinkUrl}
+                       setDocNewLinkUrl={setDocNewLinkUrl}
+                       docNewLinkLabel={docNewLinkLabel}
+                       setDocNewLinkLabel={setDocNewLinkLabel}
+                       handleAddDocLink={handleAddDocLink}
+                       removeDocEntry={removeDocEntry}
+                       handleExternalLinkClick={handleExternalLinkClick}
+                     />
+                   </DocsArea>
                  )}
 
                 {/* ── Documentation: Notes tab ─────────────────────── */}
                 {projectTab === "docs_notes" && project && (
-                  <DocsNotesPanel
-                    project={project}
-                    docs={parsedDocs()}
-                    docNoteSelected={docNoteSelected}
-                    docNoteContent={docNoteContent}
-                    setDocNoteContent={setDocNoteContent}
-                    docNoteDirty={docNoteDirty}
-                    setDocNoteDirty={setDocNoteDirty}
-                    docNoteSaving={docNoteSaving}
-                    docNoteLoading={docNoteLoading}
-                    docNewNoteCreating={docNewNoteCreating}
-                    setDocNewNoteCreating={setDocNewNoteCreating}
-                    docNewNoteName={docNewNoteName}
-                    setDocNewNoteName={setDocNewNoteName}
-                    createDocNote={createDocNote}
-                    loadDocNote={loadDocNote}
-                    saveDocNote={saveDocNote}
-                    removeDocEntry={removeDocEntry}
-                  />
+                  <DocsArea projectDocs={projectDocs} hasFolder={Boolean(project.directory)} onRetry={() => selectedKey && void loadDocs(selectedKey)}>
+                    <DocsNotesPanel
+                      project={project}
+                      docs={projectDocs.docs ?? {}}
+                      docNoteSelected={docNoteSelected}
+                      docNoteContent={docNoteContent}
+                      setDocNoteContent={setDocNoteContent}
+                      docNoteDirty={docNoteDirty}
+                      setDocNoteDirty={setDocNoteDirty}
+                      docNoteSaving={docNoteSaving}
+                      docNoteLoading={docNoteLoading}
+                      docNewNoteCreating={docNewNoteCreating}
+                      setDocNewNoteCreating={setDocNewNoteCreating}
+                      docNewNoteName={docNewNoteName}
+                      setDocNewNoteName={setDocNewNoteName}
+                      createDocNote={createDocNote}
+                      loadDocNote={loadDocNote}
+                      saveDocNote={saveDocNote}
+                      removeDocEntry={removeDocEntry}
+                    />
+                  </DocsArea>
                 )}
 
                 {/* ── Contexts tab ─────────────────────────────────── */}

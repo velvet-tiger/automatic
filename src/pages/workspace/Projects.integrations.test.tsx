@@ -4,6 +4,7 @@ import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../
 import { renderProjects } from "../../test/renderProjects";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { changeProjectIntegrations, resetIntegrationChanges } from "../../lib/projectIntegrationChanges";
+import { EDITOR_ROUTES } from "../../test/projectEditorRoutes";
 import { account, deferred, integration } from "../../test/integrationFixtures";
 import { IntegrationProjects } from "./integrations/IntegrationProjects";
 import Projects from "./Projects";
@@ -32,34 +33,8 @@ function routes() {
         projects: [{ name: "alpha", local_key: "key-alpha", connection_id: "acc-1" }],
       }),
     ],
-    check_project_drift: JSON.stringify({ drifted: false, files: [] }),
-    check_project_problems: JSON.stringify({ problems: [] }),
-    read_settings: { default_agents: [], default_agent_options: {} },
-    list_agents: [],
-    get_skills: [],
+    ...EDITOR_ROUTES,
     list_mcp_server_configs: ["own-server", "linear-work"],
-    list_mcp_server_scopes: {},
-    get_subagents: [],
-    get_user_commands: [],
-    get_hooks: [],
-    get_instructions: [],
-    get_rules: [],
-    get_templates: [],
-    list_groups: [],
-    groups_for_project: [],
-    list_tools_with_detection: [],
-    check_installed_editors: [],
-    get_plugin_locked_resources: { skills: [], rules: [] },
-    get_project_profiles: [],
-    get_project_memories: {},
-    get_project_docs: "",
-    get_project_activity: "[]",
-    get_project_activity_paged: "[]",
-    get_project_activity_count: 0,
-    get_project_file_info: "[]",
-    evaluate_project_recommendations: [],
-    list_recommendations_by_source: [],
-    get_ai_recommendations_timestamp: null,
   };
 }
 
@@ -620,13 +595,14 @@ describe("Project editor while an integration changes", () => {
     expect(next).toHaveBeenCalled();
   });
 
-  it("keeps a link added before a slow read of the docs answers", async () => {
+  it("keeps a link added while the docs are read again after a change", async () => {
     const { command } = backend();
     await openProject("alpha");
     await attach();
     const docs = holdReply("get_project_docs");
     await act(async () => command.resolve());
     await unlocked();
+    await waitFor(() => expect(docs.used()).toBe(true));
     await openTab("Documentation");
     fireEvent.click(await screen.findByRole("button", { name: "Links" }));
     fireEvent.click(await screen.findByRole("button", { name: "Add" }));
