@@ -430,7 +430,7 @@ export function RulesPanel({
                     ) : (
                       <TokenPill text={globalRuleContentCache[ruleId] ?? ""} />
                     )}
-                    {profileLocks.rules[ruleId] && <InheritedBadge profile={profileLocks.rules[ruleId]!} />}
+                    {profileLocks.rules[ruleId] && <InheritedBadge by={profileLocks.rules[ruleId]!} />}
                     {!isRuleLocked(ruleId) && (
                     <button
                       onClick={() => handleToggleProjectRule(ruleId)}
@@ -442,7 +442,7 @@ export function RulesPanel({
                       <X size={12} />
                     </button>
                     )}
-                    {isRuleLocked(ruleId) && <LockedRemoveButton profile={profileLocks.rules[ruleId]} />}
+                    {isRuleLocked(ruleId) && <LockedRemoveButton by={profileLocks.rules[ruleId]} />}
                   </div>
                   {isExpanded && (
                     <div className="border-t border-border-strong/40">

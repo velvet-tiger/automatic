@@ -1,5 +1,24 @@
-import { Layers, Lock, Trash2 } from "lucide-react";
+import { Layers, Lock, Plug, Trash2 } from "lucide-react";
 import { UI2_PLAIN_PILL } from "../lib/ui2Classes";
+
+/**
+ * The profile or integration that provides an entry to a project. `name` is
+ * null for an integration this computer cannot name.
+ */
+export type ItemProvider =
+  | { kind: "profile"; name: string }
+  | { kind: "integration"; name: string | null };
+
+/** "profile base", "integration Linear", or "an integration" when it has no known name. */
+function providerPhrase(by: ItemProvider): string {
+  return by.name === null ? "an integration" : `${by.kind} ${by.name}`;
+}
+
+/** What the user does to `verb` ("remove" or "change") an entry `by` provides. */
+function providerAdvice(by: ItemProvider, verb: "remove" | "change"): string {
+  if (by.kind === "profile") return `Edit the profile to ${verb} it.`;
+  return "Remove the integration from this project to remove it.";
+}
 
 /** Pill shown in a drawer header for a built-in item that ships with Automatic. */
 export function BuiltInBadge({ label = "Built-in" }: { label?: string }) {
@@ -38,14 +57,14 @@ export function LockCell({ tooltip }: { tooltip: string }) {
  * aligned. `padding` must match the live button in the same list.
  */
 export function LockedRemoveButton({
-  profile,
+  by,
   padding = "p-1.5",
 }: {
-  profile?: string;
+  by?: ItemProvider;
   padding?: "p-1" | "p-1.5";
 }) {
-  const reason = profile
-    ? `Provided by profile ${profile}. Edit the profile to remove it.`
+  const reason = by
+    ? `Provided by ${providerPhrase(by)}. ${providerAdvice(by, "remove")}`
     : "This item is required and cannot be removed.";
   return (
     <button
@@ -61,17 +80,20 @@ export function LockedRemoveButton({
 }
 
 /**
- * In-row pill for an entry a profile provides to a project. The profile owns
- * the entry, so the row that renders this badge hides its remove control.
+ * In-row pill for an entry a profile or an integration provides to a project.
+ * The provider owns the entry, so the row that renders this badge hides its
+ * remove control.
  */
-export function InheritedBadge({ profile }: { profile: string }) {
+export function InheritedBadge({ by }: { by: ItemProvider }) {
+  const Icon = by.kind === "profile" ? Layers : Plug;
+  const kindLabel = by.kind === "profile" ? "Profile" : "Integration";
   return (
     <span
       className="inline-flex items-center gap-1 text-[10px] text-text-muted bg-bg-sidebar border border-border-strong/40 rounded px-1.5 py-0.5 whitespace-nowrap flex-shrink-0"
-      title={`Provided by profile ${profile}. Edit the profile to change it.`}
+      title={`Provided by ${providerPhrase(by)}. ${providerAdvice(by, "change")}`}
     >
-      <Layers size={10} className="shrink-0" />
-      <span>Profile: {profile}</span>
+      <Icon size={10} className="shrink-0" />
+      <span>{by.name === null ? kindLabel : `${kindLabel}: ${by.name}`}</span>
     </span>
   );
 }

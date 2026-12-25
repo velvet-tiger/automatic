@@ -24,6 +24,8 @@ interface McpServerProjectUse {
   enabled: boolean;
   /** Profiles that provide the server here. Empty means the project added it. */
   profiles: string[];
+  /** Ids of the integrations that provide the server here. Absent when none does. */
+  integrations?: string[];
   read_only: boolean;
   /** Archived on this machine. Absent means not archived. */
   archived?: boolean;
@@ -47,6 +49,8 @@ interface McpServerProjectsTabProps {
   scopeBusy: boolean;
   /** Unsaved edits block a scope change, which re-reads the server. */
   dirty: boolean;
+  /** Integration id to its name. */
+  integrationNames: ReadonlyMap<string, string>;
   /** `localKey` limits the server to that checkout's project; null makes it global. */
   onChangeScope: (localKey: string | null) => Promise<void>;
   onError: (message: string) => void;
@@ -57,6 +61,17 @@ const rowButton =
   `px-3 py-1.5 text-[12px] font-medium text-text-muted hover:text-text-base border border-border-strong/50 rounded transition-colors disabled:opacity-50 ${UI2_BUTTON}`;
 const removeButton =
   "flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-text-muted hover:text-danger rounded transition-colors disabled:opacity-50";
+
+/** "From profile base · From integration Linear", or null when the project added the server itself. */
+function providedBy(project: McpServerProjectUse, integrationNames: ReadonlyMap<string, string>): string | null {
+  const integrations = project.integrations ?? [];
+  const names = integrations.flatMap((id) => integrationNames.get(id) ?? []);
+  const parts: string[] = [];
+  if (project.profiles.length > 0) parts.push(`From profile ${project.profiles.join(", ")}`);
+  if (names.length > 0) parts.push(`From integration ${names.join(", ")}`);
+  else if (integrations.length > 0) parts.push("From an integration");
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
 
 /** Name, plus the folder when another checkout shares the name. */
 function checkoutLabel(checkout: { name: string; directory: string }, all: { name: string }[]): string {
@@ -76,6 +91,7 @@ export function McpServerProjectsTab({
   acceptedIds,
   scopeBusy,
   dirty,
+  integrationNames,
   onChangeScope,
   onError,
 }: McpServerProjectsTabProps) {
@@ -255,7 +271,9 @@ export function McpServerProjectsTab({
           <p className="text-[13px] text-text-muted">No project uses this server yet.</p>
         ) : (
           <ul className={`rounded-lg border border-border-strong/40 bg-bg-input divide-y divide-border-strong/20 ${UI2_BOX} ui2:divide-line`}>
-            {usage.projects.map((project) => (
+            {usage.projects.map((project) => {
+              const provided = providedBy(project, integrationNames);
+              return (
               <li key={project.local_key ?? project.directory} className="flex items-center justify-between gap-3 px-3 py-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 min-w-0">
@@ -276,13 +294,9 @@ export function McpServerProjectsTab({
                       </span>
                     )}
                   </div>
-                  {project.profiles.length > 0 && (
-                    <p className="text-[11px] text-text-muted truncate">
-                      From profile {project.profiles.join(", ")}
-                    </p>
-                  )}
+                  {provided && <p className="text-[11px] text-text-muted truncate">{provided}</p>}
                 </div>
-                {project.profiles.length === 0 && !project.read_only && project.local_key && (
+                {provided === null && !project.read_only && project.local_key && (
                   <button
                     onClick={() => void removeFromProject(project)}
                     disabled={busy}
@@ -293,7 +307,8 @@ export function McpServerProjectsTab({
                   </button>
                 )}
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
         <div className="mt-2 flex items-center gap-2">

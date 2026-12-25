@@ -5,6 +5,7 @@
 // components; only cross-cutting domain types live here.
 
 import type { AgentOptions } from "../../../components/AgentSelector";
+import type { ItemProvider } from "../../../components/ProtectionBadge";
 
 export interface CustomRule {
   name: string;
@@ -85,6 +86,24 @@ export interface Project {
    * hides their remove controls. Anything not listed is the project's own.
    */
   profile_contributions?: Record<string, ProfileContribution>;
+  /** Ids of the integrations this project uses, in attach order. */
+  integrations?: string[];
+  /**
+   * What each integration provides to this project, keyed by integration id.
+   * Locked and badged in the same way as `profile_contributions`.
+   */
+  integration_contributions?: Record<string, ProfileContribution>;
+  /** Integration ids this checkout accepted from the repository. Stored only on this machine. */
+  local_confirmed_integrations?: string[];
+  /** Integration ids from the repository this checkout ignored. Stored only on this machine. */
+  local_ignored_integrations?: string[];
+  /** Integration id to the id of the account this checkout uses. Stored only on this machine. */
+  local_integration_accounts?: Record<string, string>;
+  /**
+   * Computed by backend at read-time: ids in `integrations` that do not apply
+   * here, because this checkout has not accepted them. Never saved.
+   */
+  pending_integrations?: string[];
   /** Context slugs attached to this project. Agents read them through MCP. */
   contexts?: string[];
   /**
@@ -501,8 +520,8 @@ export interface ProjectProfile {
   _author?: unknown;
 }
 
-/** Per kind, resource name → the profile that provides it. */
-export type ProfileLockMap = Record<ProfileResourceKind, Record<string, string>>;
+/** Per kind, resource name → the profile or integration that provides it. */
+export type ProfileLockMap = Record<ProfileResourceKind, Record<string, ItemProvider>>;
 
 /** One registered project, as returned by `get_project_summaries`. */
 export interface ProjectSummary {

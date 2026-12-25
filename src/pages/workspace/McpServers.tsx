@@ -1,6 +1,5 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useRecentlyAdded } from "../../lib/useRecentlyAdded";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { trackMcpServerCreated, trackMcpServerUpdated, trackMcpServerDeleted } from "../../lib/analytics";
@@ -18,15 +17,9 @@ import { encryptedPrefixMessage, envKeysWithEncryptedPrefix } from "../../lib/en
 import { McpConfigFindings } from "../../components/McpConfigFindings";
 import { UrlTemplateFields } from "../../components/UrlTemplateFields";
 import { McpServerIcon } from "../../components/McpServerIcon";
-import {
-  McpConnectionBadge,
-  MCP_CONNECTION_STATUS_DONE_EVENT,
-  mergeLiveStatus,
-  MCP_CONNECTION_STATUS_EVENT,
-  type McpConnectionStatus,
-  type McpConnectionStatusEvent,
-  type McpConnectionStatusDoneEvent,
-} from "../../components/McpConnectionBadge";
+import { McpConnectionBadge, type McpConnectionStatus } from "../../components/McpConnectionBadge";
+import { useIntegrations } from "../../lib/useIntegrations";
+import { useMcpConnectionChecks } from "../../lib/useMcpConnectionChecks";
 import { matchDiscoverEntry, tokenLinksFor, type SavedMcpConnection } from "../../lib/discoverMcpMatch";
 import { McpServerProjectsTab, type McpCheckout } from "./mcp/McpServerProjectsTab";
 import { McpCatalogueCard } from "./mcp/McpCatalogueCard";
@@ -121,15 +114,6 @@ function hasAuthorizationHeader(headers: Record<string, string>): boolean {
 }
 
 type TransportType = "stdio" | "http" | "sse";
-
-/** What `check_mcp_server_connections` returns at once: every cached live
- *  result, the servers a background check is now probing, and the id of the
- *  run that probes them (null when none is). */
-interface McpConnectionCheck {
-  statuses: Record<string, McpConnectionStatus>;
-  checking: string[];
-  run_id: number | null;
-}
 
 /** Metadata stored alongside config in Automatic's own JSON. Not written to agent files. */
 interface McpAuthorMeta {
@@ -272,10 +256,10 @@ function cleanConfig(config: McpServerConfig): Record<string, unknown> {
 // ── Reusable field components ──────────────────────────────────────────────
 // KvList, inputClass, smallInputClass, addBtnClass are imported from KvField.tsx
 
-// Only the hardcoded "automatic" server is protected against deletion in the
-// list view — the richer _builtin/_author checks below require reading each
+// The list view protects the "automatic" server by name, and servers that hold
+// an integration's account (see `accountOwners`) — the richer _builtin/_author checks below require reading each
 // server's config, which the bare name list here does not carry.
-const isDeletable = (name: string) => name !== "automatic";
+const isBuiltInName = (name: string) => name === "automatic";
 
 // The OpenCode restart banner is standing advice, so one dismissal hides it
 // for good.
@@ -776,67 +760,32 @@ export default function McpServers({
   // Connection status per server: the instant local answer, and the result of
   // the last live check, which wins where both exist.
   const [localStatus, setLocalStatus] = useState<Record<string, McpConnectionStatus>>({});
-  const [liveStatus, setLiveStatus] = useState<Record<string, McpConnectionStatus>>({});
-  // Servers a live check is probing now, by the id of the run probing them.
-  // A run's done event clears only its own servers.
-  const [checkingRuns, setCheckingRuns] = useState<Record<number, string[]>>({});
-  // Runs whose done event has arrived. A check request can return after its
-  // run ended, and its servers must not then wait for a done that came first.
-  const finishedRuns = useRef<Set<number>>(new Set());
-  const checkingNames: ReadonlySet<string> = new Set(Object.values(checkingRuns).flat());
-  // Set once the status events are subscribed. A check started before then
-  // could finish unheard.
-  const statusListening = useRef(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("projects");
   const reportError = useCallback((message: string) => setError(message), []);
+  const { liveStatus, checkingNames, check: runConnectionCheck, recheck: recheckConnections } = useMcpConnectionChecks(reportError);
+  const { items: integrations, error: integrationsError } = useIntegrations();
+  const integrationNames = useMemo(
+    () => new Map(integrations?.map((item) => [item.id, item.name])),
+    [integrations],
+  );
+  // Server name → the integration whose account it holds. The backend refuses to delete these.
+  const accountOwners = useMemo(
+    () =>
+      new Map(integrations?.flatMap((item) => item.connections.map((account) => [account.server, item.name] as const))),
+    [integrations],
+  );
+
+  useEffect(() => {
+    if (integrationsError) reportError(integrationsError);
+  }, [integrationsError, reportError]);
 
 
   useEffect(() => {
-    // The status effect below starts the first live check.
+    // `useMcpConnectionChecks` starts the first live check.
     loadServers(false);
     if (localStorage.getItem(OPENCODE_WARNING_DISMISSED_KEY) !== "true") {
       checkOpencodeProjects();
     }
-  }, []);
-
-  // Live connection checks run in the background and report one server at a
-  // time. Subscribe first, then ask for a check, so no result is missed.
-  useEffect(() => {
-    let active = true;
-    const unlisteners: UnlistenFn[] = [];
-    const subscribe = async () => {
-      const onStatus = await listen<McpConnectionStatusEvent>(MCP_CONNECTION_STATUS_EVENT, ({ payload }) => {
-        setLiveStatus((prev) => ({ ...prev, [payload.name]: payload.result }));
-        setCheckingRuns((prev) => {
-          const next: Record<number, string[]> = {};
-          for (const [runId, names] of Object.entries(prev)) {
-            next[Number(runId)] = names.filter((name) => name !== payload.name);
-          }
-          return next;
-        });
-      });
-      const onDone = await listen<McpConnectionStatusDoneEvent>(MCP_CONNECTION_STATUS_DONE_EVENT, ({ payload }) => {
-        finishedRuns.current.add(payload.run_id);
-        setCheckingRuns((prev) => {
-          const next = { ...prev };
-          delete next[payload.run_id];
-          return next;
-        });
-      });
-      unlisteners.push(onStatus, onDone);
-      if (!active) {
-        unlisteners.forEach((unlisten) => unlisten());
-        return;
-      }
-      statusListening.current = true;
-      await runConnectionCheck(false);
-    };
-    subscribe().catch((err: unknown) => setError(`Failed to check server connections: ${err}`));
-    return () => {
-      active = false;
-      statusListening.current = false;
-      unlisteners.forEach((unlisten) => unlisten());
-    };
   }, []);
 
   // When navigated here from another page (e.g. Projects), auto-select the
@@ -849,7 +798,7 @@ export default function McpServers({
   }, [initialServer, servers]);
 
   /** `recheck` starts a live check of what changed. The first load leaves it
-   *  to the status effect, which subscribes to the results first. */
+   *  to `useMcpConnectionChecks`, which subscribes to the results first. */
   const loadServers = async (recheck = true) => {
     try {
       const result: string[] = await invoke("list_mcp_server_configs");
@@ -864,7 +813,7 @@ export default function McpServers({
     await loadLocalStatus();
     // A save, rename, delete or import drops that server's live result, so a
     // check now probes only what changed.
-    if (recheck && statusListening.current) await runConnectionCheck(false);
+    if (recheck) await recheckConnections();
   };
 
   const loadLocalStatus = async () => {
@@ -872,25 +821,6 @@ export default function McpServers({
       setLocalStatus(await invoke<Record<string, McpConnectionStatus>>("list_mcp_server_local_status"));
     } catch (err: unknown) {
       setError(`Failed to read server connection status: ${err}`);
-    }
-  };
-
-  /** Show the cached live results, and start a background check of what is
-   *  missing or stale, or of every remote server when `force` is set. */
-  const runConnectionCheck = async (force: boolean) => {
-    try {
-      const requestedAt = Math.floor(Date.now() / 1000);
-      const result = await invoke<McpConnectionCheck>("check_mcp_server_connections", { force });
-      setLiveStatus((prev) => mergeLiveStatus(prev, result.statuses, requestedAt));
-      const runId = result.run_id;
-      if (runId !== null && result.checking.length > 0 && !finishedRuns.current.has(runId)) {
-        setCheckingRuns((prev) => ({
-          ...prev,
-          [runId]: [...new Set([...(prev[runId] ?? []), ...result.checking])],
-        }));
-      }
-    } catch (err: unknown) {
-      setError(`Failed to check server connections: ${err}`);
     }
   };
 
@@ -1325,6 +1255,7 @@ export default function McpServers({
   const searchLower = search.trim().toLowerCase();
   const filteredServers = servers.filter(name => !searchLower || name.toLowerCase().includes(searchLower));
 
+  const isDeletable = (name: string) => !isBuiltInName(name) && !accountOwners.has(name);
   const selection = useBulkSelection(filteredServers, name => name, isDeletable);
   const drawerOpen = !!config;
 
@@ -1352,7 +1283,13 @@ export default function McpServers({
               className="cursor-pointer accent-brand"
             />
           ) : (
-            <LockCell tooltip="Built-in server — cannot be deleted." />
+            <LockCell
+              tooltip={
+                accountOwners.has(name)
+                  ? `Holds your ${accountOwners.get(name)} account. Disconnect it in Integrations to delete this server.`
+                  : "Built-in server — cannot be deleted."
+              }
+            />
           )}
         </td>
         <td className="px-3 py-2 w-11">
@@ -1734,6 +1671,7 @@ export default function McpServers({
                     acceptedIds={acceptedIds}
                     scopeBusy={scopeBusy}
                     dirty={dirty}
+                    integrationNames={integrationNames}
                     onChangeScope={changeScope}
                     onError={reportError}
                   />

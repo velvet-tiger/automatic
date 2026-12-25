@@ -227,6 +227,12 @@ describe("withCheckoutDecisions", () => {
       profiles: [],
       group_profile_contributions: {},
       profile_contributions: {},
+      integrations: [],
+      integration_contributions: {},
+      local_confirmed_integrations: [],
+      local_ignored_integrations: [],
+      local_integration_accounts: {},
+      pending_integrations: [],
       local_awaiting_confirmation: false,
       local_writable_folders: ["/Users/me/docs"],
       local_writable_folders_notice_hidden: false,
@@ -256,6 +262,33 @@ describe("withCheckoutDecisions", () => {
       description: "unsaved",
       contexts: ["added", "own"],
       group_context_contributions: {},
+    });
+  });
+});
+
+describe("withCheckoutDecisions integrations", () => {
+  it("takes the stored integrations and accounts", () => {
+    const held = { description: "unsaved", integrations: ["linear"], pending_integrations: ["sentry"] };
+    const fresh = {
+      integrations: ["linear", "sentry"],
+      local_confirmed_integrations: ["linear", "sentry"],
+      local_ignored_integrations: ["notion"],
+      local_integration_accounts: { linear: "acc-1" },
+      pending_integrations: ["notion"],
+    };
+    expect(withCheckoutDecisions(held, fresh)).toMatchObject({ description: "unsaved", ...fresh });
+  });
+
+  it("keeps every held entry on record, so a save releases it", () => {
+    const held = {
+      mcp_servers: ["own", "linear-work", "sentry"],
+      integration_contributions: { linear: { mcp_servers: ["linear-work"] }, sentry: { mcp_servers: ["sentry"] } },
+    };
+    // The account changed on one integration, and the other was removed.
+    const fresh = { integration_contributions: { linear: { mcp_servers: ["linear-home"], skills: ["triage"] } } };
+    expect(withCheckoutDecisions(held, fresh).integration_contributions).toEqual({
+      linear: { mcp_servers: ["linear-work", "linear-home"], skills: ["triage"] },
+      sentry: { mcp_servers: ["sentry"] },
     });
   });
 });

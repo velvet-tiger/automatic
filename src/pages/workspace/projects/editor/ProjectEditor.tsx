@@ -13,6 +13,7 @@ import { ask, message } from "@tauri-apps/plugin-dialog";
 import { handleExternalLinkClick } from "../../../../lib/externalLinks";
 import { useProjectNavLayout } from "../../../../lib/projectNavLayout";
 import { useProjectSweepFinished } from "../../../../lib/projectSweeps";
+import { useIntegrations } from "../../../../lib/useIntegrations";
 import {
   loadProjectSummaries,
   projectLabelFor,
@@ -110,6 +111,7 @@ import { useAgentSessions } from "../../../utilities/agent-sessions/AgentSession
 import { useProjectActivity } from "./useProjectActivity";
 import { AgentsPanel } from "./panels/AgentsPanel";
 import { SkillsPanel } from "./panels/SkillsPanel";
+import { IntegrationsPanel } from "./panels/IntegrationsPanel";
 import { McpServersPanel } from "./panels/McpServersPanel";
 import { ToolsPanel } from "./panels/ToolsPanel";
 import { RulesPanel } from "./panels/RulesPanel";
@@ -226,6 +228,10 @@ interface ProjectEditorProps {
   onNavigateToSkillStore?: (skillId: string) => void;
   onNavigateToSkillStoreWithResult?: (result: { id: string; name: string; source: string; installs: number }) => void;
   onNavigateToDiscoverMcp?: (slug: string) => void;
+  /** Opens the integration in Library > Integrations. */
+  onNavigateToIntegration?: (id: string) => void;
+  /** Opens the integration's Discover page, or the Discover grid for null. */
+  onNavigateToDiscoverIntegration?: (id: string | null) => void;
   onNavigateToGroup?: (groupName: string) => void;
   onNavigateToCommand?: (commandId: string) => void;
   onNavigateToRule?: (ruleId: string) => void;
@@ -269,6 +275,8 @@ export function ProjectEditor({
   onNavigateToSkillStore,
   onNavigateToSkillStoreWithResult,
   onNavigateToDiscoverMcp,
+  onNavigateToIntegration,
+  onNavigateToDiscoverIntegration,
   onNavigateToGroup,
   onNavigateToCommand,
   onNavigateToRule,
@@ -468,9 +476,13 @@ export function ProjectEditor({
   const [pluginLockedSkills, setPluginLockedSkills] = useState<string[]>([]);
   const [pluginLockedRules, setPluginLockedRules] = useState<string[]>([]);
 
-  // Profile-provided resources — entries an attached profile provides. They
-  // carry a badge and lose their remove controls; the profile owns them.
-  const profileLocks = useMemo(() => profileLockMap(project), [project?.profile_contributions]);
+  const integrations = useIntegrations();
+  // Entries an attached profile or an integration provides. They carry a
+  // badge and lose their remove controls; the provider owns them.
+  const profileLocks = useMemo(
+    () => profileLockMap(project, new Map(integrations.items?.map((item) => [item.id, item.name]))),
+    [project?.profile_contributions, project?.integration_contributions, integrations.items],
+  );
   const [availableProfiles, setAvailableProfiles] = useState<string[]>([]);
   const [availableProfileData, setAvailableProfileData] = useState<ProjectProfile[]>([]);
   const [showAttachProfilePicker, setShowAttachProfilePicker] = useState(false);
@@ -654,8 +666,8 @@ export function ProjectEditor({
   const { startDraft } = useAgentSessions();
 
   // Tab navigation within a project
-  type ProjectTab = "summary" | "agents" | "commands" | "hooks" | "custom_agents" | "skills" | "mcp_servers" | "groups" | "profiles" | "contexts" | "project_file" | "rules" | "docs_files" | "docs_links" | "docs_notes" | "memory" | "activity" | "recommendations" | "tools" | "settings";
-  type ProjectGroup = "summary" | "project_file" | "rules" | "skills" | "mcp_servers" | "custom_agents" | "commands" | "hooks" | "contexts" | "configuration" | "documentation" | "memory" | "activity" | "insights";
+  type ProjectTab = "summary" | "agents" | "commands" | "hooks" | "custom_agents" | "skills" | "integrations" | "mcp_servers" | "groups" | "profiles" | "contexts" | "project_file" | "rules" | "docs_files" | "docs_links" | "docs_notes" | "memory" | "activity" | "recommendations" | "tools" | "settings";
+  type ProjectGroup = "summary" | "project_file" | "rules" | "skills" | "integrations" | "mcp_servers" | "custom_agents" | "commands" | "hooks" | "contexts" | "configuration" | "documentation" | "memory" | "activity" | "insights";
 
   const PROJECT_GROUPS: {
     id: ProjectGroup;
@@ -666,6 +678,7 @@ export function ProjectEditor({
     { id: "project_file", label: "Instructions", tabs: [{ id: "project_file", label: "Instructions" }] },
     { id: "rules", label: "Rules", tabs: [{ id: "rules", label: "Rules" }] },
     { id: "skills", label: "Skills", tabs: [{ id: "skills", label: "Skills" }] },
+    { id: "integrations", label: "Integrations", tabs: [{ id: "integrations", label: "Integrations" }] },
     { id: "mcp_servers", label: "MCP", tabs: [{ id: "mcp_servers", label: "MCP" }] },
     { id: "custom_agents", label: "Agents", tabs: [{ id: "custom_agents", label: "Agents" }] },
     { id: "commands", label: "Commands", tabs: [{ id: "commands", label: "Commands" }] },
@@ -1039,7 +1052,7 @@ export function ProjectEditor({
   // After a project is selected via the router, switch to the requested tab.
   useEffect(() => {
     if (!initialProjectTab) return;
-    const validTabs = ["summary", "agents", "skills", "mcp_servers", "commands", "hooks", "custom_agents", "groups", "profiles", "contexts", "project_file", "rules", "memory", "activity", "recommendations", "settings"] as const;
+    const validTabs = ["summary", "agents", "skills", "integrations", "mcp_servers", "commands", "hooks", "custom_agents", "groups", "profiles", "contexts", "project_file", "rules", "memory", "activity", "recommendations", "settings"] as const;
     type ProjectTab = typeof validTabs[number];
     if (validTabs.includes(initialProjectTab as ProjectTab)) {
       selectTab(initialProjectTab as ProjectTab);
@@ -2312,6 +2325,12 @@ export function ProjectEditor({
         hooks: stored.hooks || [],
         profiles: stored.profiles || [],
         profile_contributions: stored.profile_contributions || {},
+        integrations: stored.integrations || [],
+        integration_contributions: stored.integration_contributions || {},
+        local_confirmed_integrations: stored.local_confirmed_integrations || [],
+        local_ignored_integrations: stored.local_ignored_integrations || [],
+        local_integration_accounts: stored.local_integration_accounts || {},
+        pending_integrations: stored.pending_integrations || [],
         contexts: stored.contexts || [],
         group_context_contributions: stored.group_context_contributions || {},
         group_profile_contributions: stored.group_profile_contributions || {},
@@ -2452,6 +2471,12 @@ export function ProjectEditor({
         hooks: parsed.hooks || [],
         profiles: parsed.profiles || [],
         profile_contributions: parsed.profile_contributions || {},
+        integrations: parsed.integrations || [],
+        integration_contributions: parsed.integration_contributions || {},
+        local_confirmed_integrations: parsed.local_confirmed_integrations || [],
+        local_ignored_integrations: parsed.local_ignored_integrations || [],
+        local_integration_accounts: parsed.local_integration_accounts || {},
+        pending_integrations: parsed.pending_integrations || [],
         contexts: parsed.contexts || [],
         group_context_contributions: parsed.group_context_contributions || {},
         group_profile_contributions: parsed.group_profile_contributions || {},
@@ -4668,6 +4693,25 @@ export function ProjectEditor({
                     onNavigateToSkill={onNavigateToSkill}
                     onNavigateToSkillStore={onNavigateToSkillStore}
                     onNavigateToSkillStoreWithResult={onNavigateToSkillStoreWithResult}
+                  />
+                )}
+
+                {/* ── Integrations tab ─────────────────────────────────── */}
+                {projectTab === "integrations" && project && selectedKey && !isCreating && (
+                  <IntegrationsPanel
+                    project={project}
+                    projectKey={selectedKey}
+                    integrations={integrations}
+                    readOnly={readOnly}
+                    archived={archived}
+                    dirty={dirty || projectFileDirty}
+                    onChanged={async () => {
+                      await refreshCheckoutDecisions(selectedKey);
+                      // An integration adds servers and skills to the library.
+                      await Promise.all([integrations.reload(), loadAvailableMcpServers(), loadAvailableSkills()]);
+                    }}
+                    onOpenInLibrary={onNavigateToIntegration}
+                    onOpenInDiscover={onNavigateToDiscoverIntegration}
                   />
                 )}
 

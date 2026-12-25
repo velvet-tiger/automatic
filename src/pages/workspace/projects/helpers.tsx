@@ -15,7 +15,8 @@ import {
   Brain,
   GitCommitHorizontal,
 } from "lucide-react";
-import type { Project, ProjectDriftState, ProjectProfile, ProjectToolEntry, ProfileLockMap } from "./types";
+import type { ItemProvider } from "../../../components/ProtectionBadge";
+import type { ProfileContribution, Project, ProjectDriftState, ProjectProfile, ProjectToolEntry, ProfileLockMap } from "./types";
 import { PROFILE_RESOURCE_KINDS } from "./types";
 
 /**
@@ -187,6 +188,8 @@ export function emptyProject(name: string): Project {
     custom_commands: [],
     profiles: [],
     profile_contributions: {},
+    integrations: [],
+    integration_contributions: {},
     contexts: [],
     group_context_contributions: {},
     group_profile_contributions: {},
@@ -219,22 +222,30 @@ export function normaliseProfile(name: string, parsed: Partial<ProjectProfile>):
 }
 
 /**
- * Invert `profile_contributions` into "resource name → providing profile"
- * per kind, so panels can lock and badge inherited entries with one lookup.
+ * Invert `profile_contributions` and `integration_contributions` into
+ * "resource name → provider" per kind, so panels can lock and badge inherited
+ * entries with one lookup. A profile wins an entry both provide.
+ * `integrationNames` maps an integration id to its display name.
  */
 export function profileLockMap(
-  project: Pick<Project, "profile_contributions"> | null | undefined,
+  project: Pick<Project, "profile_contributions" | "integration_contributions"> | null | undefined,
+  integrationNames: ReadonlyMap<string, string> = new Map(),
 ): ProfileLockMap {
   const map = Object.fromEntries(
-    PROFILE_RESOURCE_KINDS.map((kind) => [kind, {} as Record<string, string>]),
+    PROFILE_RESOURCE_KINDS.map((kind) => [kind, {} as Record<string, ItemProvider>]),
   ) as ProfileLockMap;
-  const contributions = project?.profile_contributions ?? {};
-  for (const [profile, contribution] of Object.entries(contributions)) {
+  const lock = (contribution: ProfileContribution, by: ItemProvider) => {
     for (const kind of PROFILE_RESOURCE_KINDS) {
       for (const name of contribution[kind] ?? []) {
-        if (!(name in map[kind])) map[kind][name] = profile;
+        if (!(name in map[kind])) map[kind][name] = by;
       }
     }
+  };
+  for (const [name, contribution] of Object.entries(project?.profile_contributions ?? {})) {
+    lock(contribution, { kind: "profile", name });
+  }
+  for (const [id, contribution] of Object.entries(project?.integration_contributions ?? {})) {
+    lock(contribution, { kind: "integration", name: integrationNames.get(id) ?? null });
   }
   return map;
 }

@@ -33,6 +33,7 @@ describe("McpServerProjectsTab with archived projects", () => {
         acceptedIds={{}}
         scopeBusy={false}
         dirty={false}
+        integrationNames={new Map()}
         onChangeScope={() => Promise.resolve()}
         onError={() => {}}
       />,
