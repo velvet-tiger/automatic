@@ -529,6 +529,27 @@ pub fn revoke_oauth_secrets(server_name: &str, url: &str) -> Result<(), String> 
     delete_oauth_token(server_name, url)
 }
 
+/// Delete every OAuth secret of a server, for an account being disconnected.
+///
+/// Like [`revoke_oauth_secrets`], and a server that is already signed out is
+/// a success, so a disconnect that stopped half way can run again. A store
+/// that cannot confirm the secrets are gone is an error.
+pub(crate) fn remove_oauth_sign_in(server_name: &str, url: &str) -> Result<(), String> {
+    let _lock = lock_oauth_secrets()?;
+    delete_legacy_oauth_secrets(server_name)?;
+    delete_oauth_credentials(server_name, url)?;
+    let entries = oauth_entries(server_name, url)?;
+    let problem = remove_secret(&entries.token).problem();
+    remember_discarded_token(&entries.token, problem.is_none());
+    match problem {
+        None => Ok(()),
+        Some(problem) => Err(format!(
+            "could not delete the OAuth token for '{}': {}",
+            server_name, problem
+        )),
+    }
+}
+
 /// Delete the OAuth bearer token issued to a server for `url`.
 ///
 /// Returns an error when none is stored, matching the store. A revoke relies

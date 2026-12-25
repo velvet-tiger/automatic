@@ -29,6 +29,8 @@ pub enum Protection {
     Required,
     /// A Codex OpenAI sub-agent.
     Codex,
+    /// An MCP server that holds an account of the named integration.
+    Integration(String),
 }
 
 impl Protection {
@@ -41,6 +43,7 @@ impl Protection {
             Protection::Plugin(None) => "plugin".to_string(),
             Protection::Required => "required".to_string(),
             Protection::Codex => "codex".to_string(),
+            Protection::Integration(name) => format!("integration:{}", name),
         }
     }
 }
@@ -85,13 +88,36 @@ pub fn protection_of(kind: LibraryAssetKind, name: &str) -> Result<Option<Protec
     Ok(protection)
 }
 
+/// The integration whose account the MCP server `name` holds, as a
+/// protection. This is about deleting only, so [`protection_of`] leaves it
+/// out: a remote source may still update a server the user connected.
+fn account_protection(name: &str) -> Result<Option<Protection>, String> {
+    Ok(super::integrations::integration_using_server(name)?.map(Protection::Integration))
+}
+
+/// Refuse to delete the MCP server `name` while it holds an account.
+pub(crate) fn ensure_no_account(name: &str) -> Result<(), String> {
+    match account_protection(name)? {
+        Some(protection) => Err(refusal(LibraryAssetKind::McpServer, name, protection)),
+        None => Ok(()),
+    }
+}
+
 /// Refuse to delete an asset that Automatic or a plugin provides, as
-/// [`protection_of`] lists. The error says why.
+/// [`protection_of`] lists, and an MCP server that holds an integration's
+/// account. The error says why.
 pub fn ensure_deletable(kind: LibraryAssetKind, name: &str) -> Result<(), String> {
-    let Some(protection) = protection_of(kind, name)? else {
-        return Ok(());
-    };
-    Err(match protection {
+    if let Some(protection) = protection_of(kind, name)? {
+        return Err(refusal(kind, name, protection));
+    }
+    if kind == LibraryAssetKind::McpServer {
+        ensure_no_account(name)?;
+    }
+    Ok(())
+}
+
+fn refusal(kind: LibraryAssetKind, name: &str, protection: Protection) -> String {
+    match protection {
         Protection::BuiltIn if kind == LibraryAssetKind::Skill => {
             format!("Cannot delete built-in skill '{}'", name)
         }
@@ -112,7 +138,11 @@ pub fn ensure_deletable(kind: LibraryAssetKind, name: &str) -> Result<(), String
             name
         ),
         Protection::Codex => "Cannot delete Codex OpenAI agents.".to_string(),
-    })
+        Protection::Integration(integration) => format!(
+            "Cannot delete MCP server '{}' — it holds a {} account. Disconnect the account in Integrations first.",
+            name, integration
+        ),
+    }
 }
 
 /// Whether the stored rule `name` names a plugin as its owner. A rule that

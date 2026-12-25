@@ -660,7 +660,18 @@ pub fn delete_mcp_server_config(name: &str) -> Result<(), String> {
 
 /// Like [`delete_mcp_server_config`], and return a description of each
 /// OAuth secret the store would not delete, for a caller that reports them.
+///
+/// Refuses a server that holds an integration's account. The commands check
+/// that before they start, and this covers the deletes that have no command,
+/// such as one a cloud sync delivers.
 pub fn delete_mcp_server_config_reporting(name: &str) -> Result<Vec<String>, String> {
+    super::deletion_guards::ensure_no_account(name)?;
+    remove_mcp_server_entry(name)
+}
+
+/// Delete a server entry and its OAuth secrets with no check of who uses it.
+/// Only an integration that is removing its own account calls this directly.
+pub(crate) fn remove_mcp_server_entry(name: &str) -> Result<Vec<String>, String> {
     if !is_valid_name(name) {
         return Err("Invalid server name".into());
     }
@@ -739,8 +750,21 @@ pub fn rename_mcp_server_config(old_name: &str, new_name: &str) -> Result<Vec<St
                 old_name, e
             )
         })?;
+    // The same order, for the same reason: an account must never name an
+    // entry that is not its own.
+    if let Err(e) = super::integrations::follow_server_rename(old_name, new_name) {
+        return Err(undo_provenance_move(
+            old_name,
+            new_name,
+            moved_provenance,
+            std::io::Error::other(e),
+        ));
+    }
 
     if let Err(rename_error) = fs::rename(&old_path, &new_path) {
+        if let Err(e) = super::integrations::follow_server_rename(new_name, old_name) {
+            eprintln!("[automatic] integrations could not follow '{}' back: {}", old_name, e);
+        }
         return Err(undo_provenance_move(
             old_name,
             new_name,

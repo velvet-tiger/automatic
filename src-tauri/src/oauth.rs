@@ -229,19 +229,73 @@ pub async fn register_client(
 
 // ── Authorization flow ───────────────────────────────────────────────────────
 
-/// Perform the full OAuth 2.1 PKCE flow for a remote MCP server:
+/// A completed sign-in that is not stored yet. It holds the tokens, so it has
+/// no `Debug`.
+pub struct SignedIn(StoredOAuthCredentials);
+
+#[cfg(test)]
+impl SignedIn {
+    /// A sign-in for a test that must not open a browser.
+    pub(crate) fn fixture(token: &str) -> Self {
+        Self(StoredOAuthCredentials {
+            client_id: "client".to_string(),
+            client_secret: None,
+            access_token: token.to_string(),
+            refresh_token: Some("refresh".to_string()),
+            token_endpoint: "https://auth.invalid/token".to_string(),
+            expires_in: None,
+            acquired_at: 0,
+        })
+    }
+}
+
+/// Sign in to a saved remote MCP server and store its token.
+///
+/// A server that holds an integration's account asks for exactly the scopes
+/// the definition lists. Every other server asks for what it offers. Returns
+/// the access token.
+pub async fn authorize_server(server_name: &str, mcp_url: &str) -> Result<String, String> {
+    ensure_saved_url(server_name, mcp_url)?;
+    let scopes = crate::core::integrations::sign_in_scopes(server_name, mcp_url)?;
+    let signed_in = obtain_sign_in(mcp_url, scopes.as_deref()).await?;
+    store_sign_in(server_name, mcp_url, &signed_in)?;
+    Ok(signed_in.0.access_token)
+}
+
+/// Store a sign-in for a server, filed under the URL it was issued for.
+pub(crate) fn store_sign_in(
+    server_name: &str,
+    mcp_url: &str,
+    signed_in: &SignedIn,
+) -> Result<(), String> {
+    let credentials = &signed_in.0;
+    crate::proxy::store_oauth_token(server_name, mcp_url, &credentials.access_token)?;
+
+    // Best-effort: store full credentials for future refresh.
+    // If this fails the access token is already saved, so auth succeeded —
+    // the only downside is that silent refresh won't be available.
+    if let Ok(creds_json) = serde_json::to_string(credentials) {
+        if let Err(e) = crate::proxy::store_oauth_credentials(server_name, mcp_url, &creds_json) {
+            eprintln!("warning: could not store OAuth credentials for refresh: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// Perform the full OAuth 2.1 PKCE flow for the MCP server at `mcp_url`:
 ///
 /// 1. Discover metadata
 /// 2. Register client (dynamic registration)
 /// 3. Open browser for authorization
 /// 4. Listen for callback on localhost
 /// 5. Exchange code for token
-/// 6. Store token in keychain
 ///
-/// Returns the access token on success.
-pub async fn authorize_server(server_name: &str, mcp_url: &str) -> Result<String, String> {
-    ensure_saved_url(server_name, mcp_url)?;
-
+/// `scopes` are the only ones asked for. `None` asks for every scope the
+/// server advertises. Stores nothing.
+pub(crate) async fn obtain_sign_in(
+    mcp_url: &str,
+    scopes: Option<&[String]>,
+) -> Result<SignedIn, String> {
     // 1. Discover OAuth metadata.
     let metadata = discover_auth_server(mcp_url).await?;
 
@@ -274,13 +328,8 @@ pub async fn authorize_server(server_name: &str, mcp_url: &str) -> Result<String
         .append_pair("state", &state)
         .append_pair("resource", mcp_url);
 
-    // Add scopes if the server advertises any.
-    if let Some(scopes) = &metadata.scopes_supported {
-        if !scopes.is_empty() {
-            auth_url
-                .query_pairs_mut()
-                .append_pair("scope", &scopes.join(" "));
-        }
+    if let Some(scope) = requested_scope(scopes, metadata.scopes_supported.as_deref()) {
+        auth_url.query_pairs_mut().append_pair("scope", &scope);
     }
 
     // 5. Open browser.
@@ -311,30 +360,26 @@ pub async fn authorize_server(server_name: &str, mcp_url: &str) -> Result<String
     )
     .await?;
 
-    // 8. Store in keychain, filed under the URL the token was issued for.
-    crate::proxy::store_oauth_token(server_name, mcp_url, &token_response.access_token)?;
-
-    // Best-effort: store full credentials for future refresh.
-    // If this fails the access token is already saved, so auth succeeded —
-    // the only downside is that silent refresh won't be available.
-    if let Ok(creds_json) = serde_json::to_string(&StoredOAuthCredentials {
+    Ok(SignedIn(StoredOAuthCredentials {
         client_id: registration.client_id,
         client_secret: registration.client_secret.filter(|s| !s.is_empty()),
-        access_token: token_response.access_token.clone(),
+        access_token: token_response.access_token,
         refresh_token: token_response.refresh_token,
-        token_endpoint: metadata.token_endpoint.clone(),
+        token_endpoint: metadata.token_endpoint,
         expires_in: token_response.expires_in,
         acquired_at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0),
-    }) {
-        if let Err(e) = crate::proxy::store_oauth_credentials(server_name, mcp_url, &creds_json) {
-            eprintln!("warning: could not store OAuth credentials for refresh: {e}");
-        }
-    }
+    }))
+}
 
-    Ok(token_response.access_token)
+/// The `scope` parameter of a sign-in: `listed` and nothing else when a
+/// definition lists scopes, or else what the server advertises. `None` leaves
+/// the parameter out.
+fn requested_scope(listed: Option<&[String]>, advertised: Option<&[String]>) -> Option<String> {
+    let scopes = listed.or(advertised)?;
+    (!scopes.is_empty()).then(|| scopes.join(" "))
 }
 
 /// Refuse to sign in at a URL that is not the one saved for the server.
@@ -764,6 +809,20 @@ mod tests {
         let verifier = generate_code_verifier();
         assert_eq!(verifier.len(), 43);
         assert!(verifier.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+    }
+
+    #[test]
+    fn a_listed_scope_is_asked_for_exactly_and_others_follow_the_server() {
+        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let advertised = list(&["read", "write", "admin"]);
+        let listed = list(&["read", "offline_access"]);
+        assert_eq!(
+            requested_scope(Some(&listed), Some(&advertised)).as_deref(),
+            Some("read offline_access")
+        );
+        assert_eq!(requested_scope(Some(&[]), Some(&advertised)), None);
+        assert_eq!(requested_scope(None, Some(&advertised)).as_deref(), Some("read write admin"));
+        assert_eq!(requested_scope(None, None), None);
     }
 
     #[test]

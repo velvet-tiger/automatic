@@ -5,17 +5,64 @@
 //! - `store` keeps two copies of each one. The library writes the available
 //!   copy. Everything else uses the active copy, and an update that widens
 //!   access waits for the user before it becomes active.
+//! - `items` puts the skills and open servers of one in the library.
+//! - `connections` records the accounts, one signed-in library server each.
 //!
 //! A library release holds the definitions, so there may be none at all.
 
+mod connections;
 mod definition;
+mod items;
 mod store;
 
+pub use connections::{
+    adopt_integration_server, adoptable_servers, connect_integration, connection_using_server,
+    connections_of, disconnect_integration, integration_using_server, list_connections,
+    read_connection, rename_integration_connection, sign_in_again_at, sign_in_scopes,
+    IntegrationConnection, SignInRequest,
+};
 pub use definition::{
     is_valid_integration_id, DefinedServer, DefinedSkill, IntegrationDefinition, Provides, SignIn,
     SignInMethod,
 };
+pub use items::install_integration_items;
 pub use store::{
     activate_available, active_definition, active_definitions, install_bundled_integrations,
     install_integrations, waiting_update, IntegrationUpdate,
 };
+
+/// Whether `id` has an account or items in the library, so an update to it has
+/// something to bring up to date.
+pub fn is_in_use(id: &str) -> Result<bool, String> {
+    Ok(items::has_installed_items(id)? || !connections_of(id)?.is_empty())
+}
+
+/// Bring the library entries of `id` in step with the copy in use: the servers
+/// Automatic created, and the skills and open servers once they were
+/// installed. What the user deleted stays deleted. Returns whether any changed.
+pub fn bring_library_up_to_date(id: &str) -> Result<bool, String> {
+    let _writes = crate::core::hold_library_writes();
+    let definition =
+        active_definition(id)?.ok_or_else(|| format!("There is no integration '{}'", id))?;
+    let servers_changed = connections::update_created_servers(&definition)?;
+    let items_changed = items::has_installed_items(id)? && items::update_integration_items(id)?;
+    Ok(servers_changed || items_changed)
+}
+
+/// Follow a library server that is being renamed, in the account and the
+/// integration records that name it. Swap the names to undo it. On an error
+/// nothing has changed.
+pub(crate) fn follow_server_rename(old: &str, new: &str) -> Result<(), String> {
+    connections::rename_connection_server(old, new)?;
+    if let Err(e) = items::rename_shared_server(old, new) {
+        connections::rename_connection_server(new, old)?;
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod fixtures {
+    pub(crate) use super::connections::fixtures::*;
+    pub(crate) use super::store::fixtures::*;
+}
