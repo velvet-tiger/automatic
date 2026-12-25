@@ -1,4 +1,4 @@
-import { projectSaveKey, saveProject, takeSaveTurn } from "../../../../lib/projectSaves";
+import { projectSaveKey, savesWaiting, saveProject, takeSaveTurn } from "../../../../lib/projectSaves";
 import { useState, useEffect, useRef, useMemo, type ReactNode } from "react";
 import { DropdownMenu } from "../../../../components/DropdownMenu";
 import type { AgentOptions } from "../../../../components/AgentSelector";
@@ -622,6 +622,10 @@ export function ProjectEditor({
   selectedKeyRef.current = selectedKey;
   /** Counts selections, so the reply of a slow read cannot replace a project opened after it. */
   const selectionSeq = useRef(0);
+  /** Gives back the save turn that the read after an integration change holds. */
+  const releaseRead = useRef<(() => void) | null>(null);
+  /** Counts reads and saves of the docs index, so the reply of an older read cannot undo a save. */
+  const docsSeq = useRef(0);
   const projectFileBusy = useRef(false);
   projectFileBusy.current = projectFileDirty || projectFileEditing;
 
@@ -1067,12 +1071,16 @@ export function ProjectEditor({
   // SEAM 1 — load the active project whenever `selectedKey` changes (not in create flow),
   // and again after each change to its integrations.
   useEffect(() => {
-    selectionSeq.current += 1;
-    if (!selectedKey || isCreating) return;
+    // Abandons the read that may still run, however it ends.
+    const abandon = () => {
+      selectionSeq.current += 1;
+      releaseRead.current?.();
+    };
+    if (!selectedKey || isCreating) return abandon;
     if (integrationsChanging(selectedKey)) {
       setProject(null);
       setDirty(false);
-      return;
+      return abandon;
     }
     if (integrationChange.reads > 0) {
       // An integration adds servers and skills to the library.
@@ -1080,6 +1088,7 @@ export function ProjectEditor({
       void loadAvailableSkills();
     }
     void selectProject(selectedKey);
+    return abandon;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedKey, integrationChange.reads]);
 
@@ -1652,6 +1661,7 @@ export function ProjectEditor({
       if (available.status === "fulfilled") {
         setAllGroups(available.value.sort((a, b) => a.localeCompare(b)));
       }
+      if (selectedKeyRef.current !== projectKey) return;
       if (memberships.status === "rejected") throw memberships.reason;
       if (available.status === "rejected") throw available.reason;
       setProjectGroupMemberships(memberships.value);
@@ -1659,7 +1669,7 @@ export function ProjectEditor({
       console.error("Failed to load groups:", err);
       setError(`Failed to load groups: ${err}`);
     } finally {
-      setLoadingGroups(false);
+      if (selectedKeyRef.current === projectKey) setLoadingGroups(false);
     }
   };
 
@@ -1853,9 +1863,13 @@ export function ProjectEditor({
   };
 
   const loadDocs = async (projectKey: string) => {
+    const request = ++docsSeq.current;
+    const outdated = () => docsSeq.current !== request || selectedKeyRef.current !== projectKey;
     try {
-      setProjectDocs(JSON.parse(await invoke<string>("get_project_docs", { name: projectKey })));
+      const docs = JSON.parse(await invoke<string>("get_project_docs", { name: projectKey }));
+      if (!outdated()) setProjectDocs(docs);
     } catch (err: unknown) {
+      if (outdated()) return;
       console.error("Failed to load project docs:", err);
       setProjectDocs({});
     }
@@ -1875,6 +1889,7 @@ export function ProjectEditor({
     newDocs: ProjectDocsData
   ): Promise<void> => {
     if (!selectedKey) return;
+    docsSeq.current += 1;
     const updated = JSON.stringify(newDocs, null, 2);
     await invoke("save_project_docs_raw", { name: selectedKey, content: updated });
     setProjectDocs(newDocs);
@@ -2039,16 +2054,20 @@ export function ProjectEditor({
         invoke<ProjectRecommendation[]>("list_recommendations_by_source", { project: projectKey, source: "automatic-ai-skills" }),
         invoke<ProjectRecommendation[]>("list_recommendations_by_source", { project: projectKey, source: "automatic-ai-mcp" }),
       ]);
+      if (selectedKeyRef.current !== projectKey) return;
       setRecommendations(recs);
       setAiSkillsSuggestions(skillRecs);
       setAiMcpSuggestions(mcpRecs);
       // Fetch the last AI run timestamp (non-blocking, best-effort).
       invoke<string | null>("get_ai_recommendations_timestamp", { project: projectKey })
-        .then((ts) => setAiRecsLastRunAt(ts ?? null))
+        .then((ts) => {
+          if (selectedKeyRef.current === projectKey) setAiRecsLastRunAt(ts ?? null);
+        })
         .catch(() => {});
       // Notify the global Recommendations view so it re-fetches from the DB.
       window.dispatchEvent(new CustomEvent("recommendations-updated"));
     } catch (err: any) {
+      if (selectedKeyRef.current !== projectKey) return;
       console.error("Failed to evaluate recommendations:", err);
       // Non-fatal — clear so stale data isn't shown
       setRecommendations([]);
@@ -2148,9 +2167,11 @@ export function ProjectEditor({
     }
   };
 
-  const loadProjectFiles = async (name: string) => {
+  /** Loads the instruction files. A reply that comes once `isWanted` is false changes nothing. */
+  const loadProjectFiles = async (name: string, isWanted: () => boolean = () => true) => {
     try {
       const raw: string = await invoke("get_project_file_info", { name });
+      if (!isWanted()) return;
       const files: ProjectFileInfo[] = JSON.parse(raw);
       setProjectFiles(files);
       // Auto-select first file if none selected or previous one isn't available
@@ -2158,7 +2179,7 @@ export function ProjectEditor({
         const currentValid = activeProjectFile && files.some(f => f.filename === activeProjectFile);
         const filename = currentValid ? activeProjectFile! : files[0].filename;
         setActiveProjectFile(filename);
-        await loadProjectFileContent(name, filename);
+        await loadProjectFileContent(name, filename, isWanted);
       } else {
         setActiveProjectFile(null);
         setProjectFileContent("");
@@ -2166,19 +2187,22 @@ export function ProjectEditor({
         setProjectFileDirty(false);
       }
     } catch {
+      if (!isWanted()) return;
       setProjectFiles([]);
       setActiveProjectFile(null);
       setProjectFileContent("");
     }
   };
 
-  const loadProjectFileContent = async (projectKey: string, filename: string) => {
+  const loadProjectFileContent = async (projectKey: string, filename: string, isWanted: () => boolean = () => true) => {
     try {
       const content: string = await invoke("read_project_file", { name: projectKey, filename });
+      if (!isWanted()) return;
       setProjectFileContent(content);
       setProjectFileEditing(false);
       setProjectFileDirty(false);
     } catch {
+      if (!isWanted()) return;
       setProjectFileContent("");
       setProjectFileEditing(false);
       setProjectFileDirty(false);
@@ -2292,7 +2316,16 @@ export function ProjectEditor({
       await cancelCreate();
     }
     const selection = ++selectionSeq.current;
+    const isCurrent = () => selectionSeq.current === selection;
+    releaseRead.current?.();
     const endRead = integrationRead(projectKey);
+    // After a change to the integrations, no save may land between this read and the unlock.
+    const release = endRead ? await takeSaveTurn(projectSaveKey(projectKey)) : null;
+    if (!isCurrent()) {
+      release?.();
+      return;
+    }
+    releaseRead.current = release;
     try {
       // Fetch both the stored state and the autodetected state in parallel so
       // we can tell whether detection found anything new that hasn't been saved.
@@ -2300,7 +2333,7 @@ export function ProjectEditor({
         invoke<string>("autodetect_project_dependencies", { name: projectKey }),
         invoke<string>("read_project", { name: projectKey, includePending: true }),
       ]);
-      if (selectionSeq.current !== selection || integrationsChanging(projectKey)) return;
+      if (!isCurrent() || integrationsChanging(projectKey)) return;
       const parsed = JSON.parse(rawDetected);
       const stored = JSON.parse(rawStored);
 
@@ -2402,7 +2435,8 @@ export function ProjectEditor({
       setError(null);
       // Load project files for this project
       if (data.directory && data.agents.length > 0) {
-        await loadProjectFiles(projectKey);
+        await loadProjectFiles(projectKey, isCurrent);
+        if (!isCurrent()) return;
       } else {
         setProjectFiles([]);
         setActiveProjectFile(null);
@@ -2410,11 +2444,6 @@ export function ProjectEditor({
         setProjectFileEditing(false);
         setProjectFileDirty(false);
       }
-      await loadMemories(projectKey);
-      await loadGroups(projectKey);
-      await loadActivity(projectKey);
-      await loadRecommendations(projectKey);
-      await loadDocs(projectKey);
       // Reset activity tab pagination for the newly selected project
       setActivityPage(0);
       setActivityPageEntries([]);
@@ -2424,11 +2453,24 @@ export function ProjectEditor({
       // selectedKey effect above has already started reloading it. Clearing here can win
       // the race against that load and wipe the top-level tool tabs (e.g. Build).
       setToolTab(null);
+      if (endRead && savesWaiting(projectSaveKey(projectKey))) {
+        // A save has queued up behind this read, which does not show it. Let it land and read again.
+        void selectProject(projectKey);
+        return;
+      }
       endRead?.();
+      // The rest does not hold the project locked, and one slow load does not hold up the others.
+      void loadMemories(projectKey);
+      void loadGroups(projectKey);
+      void loadActivity(projectKey);
+      void loadRecommendations(projectKey);
+      void loadDocs(projectKey);
     } catch (err: any) {
-      if (selectionSeq.current !== selection) return;
+      if (!isCurrent()) return;
       if (endRead) endRead(String(err));
       else setError(`Failed to read project: ${err}`);
+    } finally {
+      release?.();
     }
   };
 
@@ -3936,29 +3978,31 @@ export function ProjectEditor({
 
             {/* ── Notice list: problems, warnings and notices ──────── */}
             {!isCreating && selectedKey && project && (
-              <ProjectNoticeList
-                key={selectedKey}
-                projectKey={selectedKey}
-                notices={notices}
-                renderNotice={(notice) => (
-                  <ProjectNoticeView
-                    notice={notice}
-                    project={project}
-                    selectedKey={selectedKey}
-                    readOnly={readOnly || archived}
-                    dirty={dirty || projectFileDirty}
-                    syncing={syncStatus === "syncing"}
-                    onSync={handleSync}
-                    onRelinkFolder={() => void handleRelinkFolder()}
-                    onRemoveProject={() => handleRemove(selectedKey, project.name)}
-                    onOpenDriftFile={(file, agentLabel) => setDriftDiffFile({ file, agentLabel })}
-                    onOpenInstructionConflict={setInstructionConflict}
-                    onOpenCustomConflict={setCustomAssetConflict}
-                    reloadProject={refreshCheckoutDecisions}
-                    refreshProblems={() => refreshProblemsReport(selectedKey)}
-                  />
-                )}
-              />
+              <div className="flex-shrink-0 inert:opacity-60" inert={locked}>
+                <ProjectNoticeList
+                  key={selectedKey}
+                  projectKey={selectedKey}
+                  notices={notices}
+                  renderNotice={(notice) => (
+                    <ProjectNoticeView
+                      notice={notice}
+                      project={project}
+                      selectedKey={selectedKey}
+                      readOnly={readOnly || archived}
+                      dirty={dirty || projectFileDirty}
+                      syncing={syncStatus === "syncing"}
+                      onSync={handleSync}
+                      onRelinkFolder={() => void handleRelinkFolder()}
+                      onRemoveProject={() => handleRemove(selectedKey, project.name)}
+                      onOpenDriftFile={(file, agentLabel) => setDriftDiffFile({ file, agentLabel })}
+                      onOpenInstructionConflict={setInstructionConflict}
+                      onOpenCustomConflict={setCustomAssetConflict}
+                      reloadProject={refreshCheckoutDecisions}
+                      refreshProblems={() => refreshProblemsReport(selectedKey)}
+                    />
+                  )}
+                />
+              </div>
             )}
 
             {/* ── New project wizard (7 steps) ─────────────────────── */}

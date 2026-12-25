@@ -3,13 +3,14 @@ import { Loader2 } from "lucide-react";
 import { ErrorNote } from "../../../../components/integrations/ErrorNote";
 import { isLocked, retryIntegrationRead, type IntegrationChange } from "../../../../lib/projectIntegrationChanges";
 
-/** How long a change runs before the message says that it is slow. */
+/** How long the command, or the read after it, runs before the message says that it is slow. */
 const SLOW_AFTER_MS = 30_000;
 
-/** Whether the change has run for longer than usual. */
-function useSlow({ phase, startedAt }: IntegrationChange): boolean {
+/** Whether the command, or the read after it, has run for longer than usual. */
+function useSlow(change: IntegrationChange): boolean {
+  const { startedAt } = change;
   const [slowStart, setSlowStart] = useState<number | null>(null);
-  const running = phase === "running";
+  const running = isLocked(change);
   useEffect(() => {
     if (!running) return;
     const timer = window.setTimeout(() => setSlowStart(startedAt), Math.max(0, startedAt + SLOW_AFTER_MS - Date.now()));
@@ -26,21 +27,40 @@ function useSlow({ phase, startedAt }: IntegrationChange): boolean {
 export function ProjectLockNotice({ projectKey, change }: { projectKey: string; change: IntegrationChange }) {
   const slow = useSlow(change);
   const locked = isLocked(change);
+  const working = locked && change.readError === null;
   return (
     <div className="flex-shrink-0">
-      <div role="status">
-        {locked && change.readError === null && (
-          <p className="flex items-center gap-2 border-b border-border-strong/35 bg-bg-input px-6 py-2 text-[12px] text-text-base ui2:border-line">
-            <Loader2 size={12} className="flex-shrink-0 animate-spin text-text-muted" aria-hidden="true" />
-            <span className="min-w-0 break-words">
-              Updating {change.name}…{" "}
-              <span className="text-text-muted">
-                {slow
-                  ? "This is taking longer than usual. You can edit this project again when it is done."
-                  : "You can edit this project again in a moment."}
+      <div
+        className={
+          working
+            ? "flex items-center justify-between gap-3 border-b border-border-strong/35 bg-bg-input px-6 py-2 text-[12px] text-text-base ui2:border-line"
+            : undefined
+        }
+      >
+        <div role="status" className="min-w-0">
+          {working && (
+            <p className="flex items-center gap-2">
+              <Loader2 size={12} className="flex-shrink-0 animate-spin text-text-muted" aria-hidden="true" />
+              <span className="min-w-0 break-words">
+                Updating {change.name}…{" "}
+                <span className="text-text-muted">
+                  {slow
+                    ? "This is taking longer than usual. You can edit this project again when it is done."
+                    : "You can edit this project again in a moment."}
+                </span>
               </span>
-            </span>
-          </p>
+            </p>
+          )}
+        </div>
+        {/* While the command runs there is nothing to try again: it may still write. */}
+        {working && slow && change.phase === "reading" && (
+          <button
+            type="button"
+            onClick={() => retryIntegrationRead(projectKey)}
+            className="flex-shrink-0 font-medium underline underline-offset-2"
+          >
+            Try again
+          </button>
         )}
       </div>
       {locked && change.readError !== null && (

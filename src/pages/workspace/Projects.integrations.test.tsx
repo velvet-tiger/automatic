@@ -1,5 +1,5 @@
 /** The project editor's Integrations tab, and what a save sends back about integrations. */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../test/tauriMock";
 import { renderProjects } from "../../test/renderProjects";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -294,14 +294,34 @@ describe("Project editor while an integration changes", () => {
     cleanup();
     view = null;
     resetIntegrationChanges();
+    vi.useRealTimers();
   });
 
   it("takes no edits on any tab until the project has been read again", async () => {
     const { command, stored } = backend();
+    // Each of these puts a notice with actions above the tabs.
+    stored["key-alpha"] = {
+      ...stored["key-alpha"]!,
+      directory_missing: true,
+      local_awaiting_confirmation: true,
+      pending_profiles: ["team"],
+      pending_contexts: ["handbook"],
+    };
     await openProject("alpha");
+    const notices = await screen.findByRole("region", { name: "Needs attention" });
+    const actions = () => within(notices).getAllByRole("button");
+    expect(actions().length).toBeGreaterThan(4);
     await attach();
     expect(await screen.findByText(LOCKED)).toBeInTheDocument();
     expect(screen.getByText(LOCKED).closest("[role=status]")).not.toBeNull();
+    const sent = invokeMock.mock.calls.length;
+    for (const action of actions()) {
+      expect(isLocked(action), action.textContent ?? "").toBe(true);
+      click(action);
+    }
+    await quiet();
+    const reading = /^(get|list|read|check|evaluate|groups_for)_/;
+    expect(invokeMock.mock.calls.slice(sent).filter(([name]) => !reading.test(name))).toEqual([]);
     for (const name of ["Remove project", "In Sync", "Rebuild", "Attach Profile"]) {
       await openTab("Summary");
       expect(isLocked(await screen.findByRole("button", { name }))).toBe(true);
@@ -536,6 +556,110 @@ describe("Project editor while an integration changes", () => {
     await openTab("MCP");
     expect(await screen.findByText("Integration: Linear")).toBeInTheDocument();
   });
+
+  it("keeps a save that lands while the project is read again", async () => {
+    const { command, stored } = backend();
+    // The folder picker was open before the change, and answers during the read after it.
+    const picker = deferred<string>();
+    const answer = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((name: string, args: InvokeArgs) =>
+      name === "open_directory_dialog" ? picker.promise : answer(name, args),
+    );
+    await openProject("alpha");
+    fireEvent.click(screen.getByTitle("Click to change directory"));
+    await attach();
+    const reread = holdReply("read_project", (args) => args?.name === "key-alpha");
+    await act(async () => command.resolve());
+    await waitFor(() => expect(reread.used()).toBe(true));
+    await act(async () => picker.resolve("/tmp/moved"));
+    await quiet();
+    await reread.release();
+    await unlocked();
+    expect(screen.getByTitle("Click to change directory")).toHaveTextContent("/tmp/moved");
+    await openTab("MCP");
+    await removeServer("own-one");
+    await waitFor(() => expect(servers("key-alpha", stored)).toEqual(["own-two", "linear-work"]));
+    expect(stored["key-alpha"]!.directory).toBe("/tmp/moved");
+  });
+
+  it.each([
+    "get_project_memories",
+    "groups_for_project",
+    "get_project_activity",
+    "evaluate_project_recommendations",
+    "get_project_docs",
+  ])("unlocks although %s never answers", async (slow) => {
+    const { command, stored } = backend();
+    await openProject("alpha");
+    await attach();
+    const hung = holdReply(slow);
+    await act(async () => command.resolve());
+    await waitFor(() => expect(hung.used()).toBe(true));
+    await unlocked();
+    await openTab("MCP");
+    expect(await screen.findByText("Integration: Linear")).toBeInTheDocument();
+    await removeServer("own-one");
+    await waitFor(() => expect(servers("key-alpha", stored)).toEqual(["own-two", "linear-work"]));
+  });
+
+  it("does not show a project's late side data on the project opened after it", async () => {
+    const { command } = backend();
+    await openProject("alpha");
+    await attach();
+    const answer = invokeMock.getMockImplementation()!;
+    const late: Record<string, unknown> = {
+      groups_for_project: ["Alpha team"],
+      get_project_docs: JSON.stringify({ "alpha-guide": { path: "alpha-guide.md", summary: "" } }),
+      evaluate_project_recommendations: Array.from({ length: 7 }, (_, id) => ({ id, project: "key-alpha", title: `Alpha tip ${id}`, body: "", kind: "x", priority: "low", status: "pending", source: "x" })),
+    };
+    invokeMock.mockImplementation((name: string, args: InvokeArgs) =>
+      name in late && (args?.project ?? args?.projectName ?? args?.name) === "key-alpha" ? Promise.resolve(late[name]) : answer(name, args),
+    );
+    const held = Object.keys(late).map((name) => holdReply(name, (args) => (args?.project ?? args?.projectName ?? args?.name) === "key-alpha"));
+    await act(async () => command.resolve());
+    await unlocked();
+    await waitFor(() => expect(held.every((reply) => reply.used())).toBe(true));
+    await openProject("beta");
+    await quiet();
+    for (const reply of held) await reply.release();
+    await quiet();
+    expect(screen.queryByText("Alpha team")).toBeNull();
+    expect(screen.getByRole("button", { name: /^Insights/ })).toHaveTextContent(/^Insights$/);
+    await openTab("Documentation");
+    expect(screen.queryByText(/alpha-guide/)).toBeNull();
+  });
+
+  it.each(["read_project", "autodetect_project_dependencies", "get_project_file_info", "read_project_file"])(
+    "reads the project again on Try again when %s never answers, and ignores its late reply",
+    async (slow) => {
+      const { command, stored } = backend();
+      await openProject("alpha");
+      await attach();
+      await openTab("Instructions");
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const hung = holdReply(slow, (args) => args?.name === "key-alpha");
+      await act(async () => command.resolve());
+      await waitFor(() => expect(hung.used()).toBe(true));
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      expect(screen.getByText(/longer than usual/)).toBeInTheDocument();
+      click(screen.getByRole("button", { name: "Try again" }));
+      await unlocked();
+      // The save turn is free again, so an edit saves.
+      await openTab("MCP");
+      await removeServer("own-one");
+      await waitFor(() => expect(servers("key-alpha", stored)).toEqual(["own-two", "linear-work"]));
+      await openTab("Instructions");
+      click(await screen.findByRole("button", { name: /Edit/ }));
+      fireEvent.change(await screen.findByDisplayValue("Old text"), { target: { value: "New text" } });
+      await hung.release();
+      await quiet();
+      expect(screen.getByDisplayValue("New text")).toBeInTheDocument();
+      await openTab("MCP");
+      expect(screen.queryByText("own-one")).toBeNull();
+      expect(await screen.findByText("Integration: Linear")).toBeInTheDocument();
+    },
+  );
 
   it("puts focus back in the project once it unlocks", async () => {
     const { command, attachBeforehand } = backend();

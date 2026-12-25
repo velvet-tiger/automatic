@@ -21,7 +21,7 @@ export interface IntegrationChange {
   phase: Phase;
   /** The integration's name. */
   name: string;
-  /** When the command started, in milliseconds. */
+  /** When the command, or the read after it, started, in milliseconds. */
   startedAt: number;
   /** Why the last change failed, or null. */
   error: string | null;
@@ -77,7 +77,7 @@ export function dismissIntegrationChangeError(projectKey: string): void {
   update(projectKey, { error: null });
 }
 
-/** Asks the open editor to read the project again, after a read that failed. */
+/** Asks the open editor to read the project again, after a read that failed or is slow. */
 export function retryIntegrationRead(projectKey: string): void {
   update(projectKey, { readError: null, reads: changeOf(projectKey).reads + 1 });
 }
@@ -99,13 +99,14 @@ export function useReportUnsaved(projectKey: string | null, hasEdits: boolean): 
 }
 
 /**
- * For an editor that starts to read the project. Returns null when no change
- * waits for that read. Otherwise call the result once the project is shown,
+ * Records that an editor starts to read the project. Returns null when no
+ * change waits for that read. Otherwise call the result once the project is shown,
  * which unlocks it, or with the reason the read failed, which does not.
  */
 export function integrationRead(projectKey: string): ((failure?: string) => void) | null {
   const { phase, reads } = changeOf(projectKey);
   if (phase !== "reading") return null;
+  update(projectKey, { startedAt: Date.now() });
   return (failure) => {
     const now = changeOf(projectKey);
     // Another change, or another read, has taken over.
