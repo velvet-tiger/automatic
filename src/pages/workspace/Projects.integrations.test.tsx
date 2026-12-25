@@ -355,6 +355,32 @@ describe("Project editor while an integration changes", () => {
     expect(stored["key-alpha"]!.custom_skills ?? []).toEqual([]);
   });
 
+  it("does not start while instruction text typed meanwhile is not saved", async () => {
+    const { command, stored } = backend();
+    stored["key-alpha"] = { ...stored["key-alpha"]!, custom_skills: [{ name: "old-skill", content: "x" }] };
+    await openProject("alpha");
+    await openTab("Skills");
+    const saving = holdReply("save_project");
+    fireEvent.click(await screen.findByTitle("Delete"));
+    await openTab("Integrations");
+    fireEvent.click(await screen.findByRole("button", { name: "Add from Library" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Linear/ }));
+    await openTab("Instructions");
+    click(await screen.findByRole("button", { name: /Edit/ }));
+    fireEvent.change(await screen.findByDisplayValue("Old text"), { target: { value: "New text" } });
+    await saving.release();
+    await quiet();
+    await quiet();
+    expect(invokeMock).not.toHaveBeenCalledWith("attach_integration_to_project", expect.anything());
+    expect(screen.getByDisplayValue("New text")).toBeInTheDocument();
+
+    click(screen.getAllByRole("button", { name: "Save" }).at(-1)!);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("attach_integration_to_project", expect.anything()));
+    expect(invokeMock).toHaveBeenCalledWith("save_project_file", expect.objectContaining({ content: "New text" }));
+    await act(async () => command.resolve());
+    await unlocked();
+  });
+
   it("keeps a skill saved after an attach, which the project's next save must not drop", async () => {
     const { command, stored } = backend();
     stored["key-alpha"] = { ...stored["key-alpha"]!, custom_skills: [{ name: "old-skill", content: "x" }] };
