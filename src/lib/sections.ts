@@ -24,8 +24,8 @@ export const ALL_PULLS_TAB = "all-pulls";
 
 export const SECTION_TABS: Record<Section, string[]> = {
   projects: ["projects", "project-groups", ALL_SESSIONS_TAB, ALL_MAP_TAB, ALL_PULLS_TAB],
-  library: ["library-home", "templates", "profiles", "contexts", "instructions", "rules", "subagents", "commands", "hooks", "skills", "mcp", "providers", "tools"],
-  discover: ["discover-home", "community-featured", "discover-templates", "skill-store", "discover-mcp"],
+  library: ["library-home", "templates", "profiles", "contexts", "instructions", "rules", "subagents", "commands", "hooks", "skills", "integrations", "mcp", "providers", "tools"],
+  discover: ["discover-home", "community-featured", "discover-integrations", "discover-templates", "skill-store", "discover-mcp"],
   tools: ["tools-home", "library-generator", "token-estimator", "ai-playground", "recommendations", "mcp-setup", "dev-servers", "maildev", "github-prs"],
 };
 

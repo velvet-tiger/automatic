@@ -6,6 +6,7 @@ import {
   Layers,
   LayoutTemplate,
   MessagesSquare,
+  Plug,
   ScrollText,
   Server,
   Terminal,
@@ -51,6 +52,7 @@ export const LIBRARY_GROUPS = [
   {
     title: "Connect",
     sections: [
+      { tab: "integrations", title: "Integrations", description: "Apps your agents can use, with one sign-in", icon: Plug },
       { tab: "mcp", title: "MCP Servers", description: "Databases, APIs and search for agents", icon: Server },
       { tab: "providers", title: "Providers", description: "The coding agents you use", icon: Bot },
       { tab: "tools", title: "Tools", description: "Developer tools found on this computer", icon: Wrench },

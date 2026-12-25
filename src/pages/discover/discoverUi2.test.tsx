@@ -98,7 +98,9 @@ describe("Discover overview", () => {
     render(<Discover onNavigate={onNavigate} />);
     fireEvent.click(await screen.findByRole("button", { name: /^MCP Servers\s*3/ }));
     expect(onNavigate).toHaveBeenCalledWith("discover-mcp");
-    expect(screen.getAllByRole("button")).toHaveLength(3);
+    expect(screen.getAllByRole("button")).toHaveLength(4);
+    fireEvent.click(screen.getByRole("button", { name: /^Integrations/ }));
+    expect(onNavigate).toHaveBeenLastCalledWith("discover-integrations");
   });
 });
 
