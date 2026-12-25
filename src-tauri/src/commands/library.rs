@@ -33,17 +33,18 @@ pub async fn check_library_updates() -> Result<Option<core::library_refresh::Lib
 }
 
 /// Install a verified library, then queue the update of the projects whose
-/// integrations it changed.
+/// integrations it changed. Also when part of the install failed: the rest
+/// of it is in use already.
 pub(crate) fn apply_verified_library(
     verified: &core::library_refresh::VerifiedLibrary,
 ) -> Result<(), String> {
-    core::library_refresh::apply(verified)?;
+    let applied = core::library_refresh::apply(verified);
     super::project_sweeps::queue_sweep(
         Some("integrations".to_string()),
         "updated integrations".to_string(),
         super::integrations::follow_active_integrations,
     );
-    Ok(())
+    applied
 }
 
 /// End-to-end refresh triggered by the Settings UI's "check now" button
