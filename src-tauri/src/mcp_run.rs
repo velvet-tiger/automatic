@@ -117,7 +117,9 @@ fn prepare(
     let cwd = match config.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()) {
         Some(cwd) => {
             let filled = fill_references(cwd, &|name| value_for_reference(&config, name, &environment));
-            Some(existing_folder(&noted("the working folder", cwd, filled, &mut notes), folder)?)
+            let filled = noted("the working folder", cwd, filled, &mut notes);
+            // Shown as configured. Filled in, it can hold a stored value.
+            Some(existing_folder(&filled, folder).ok_or_else(|| format!("its working folder {} does not exist", cwd))?)
         }
         None => None,
     };
@@ -210,14 +212,11 @@ fn same_name(left: &OsStr, right: &str) -> bool {
     }
 }
 
-/// `path` as a folder that exists, read against `base` when it is relative.
-fn existing_folder(path: &str, base: Option<&Path>) -> Result<PathBuf, String> {
+/// `path` as a folder, read against `base` when it is relative. `None` when
+/// there is no such folder.
+fn existing_folder(path: &str, base: Option<&Path>) -> Option<PathBuf> {
     let folder = against(path, base);
-    if folder.is_dir() {
-        Ok(folder)
-    } else {
-        Err(format!("its working folder {} does not exist", folder.display()))
-    }
+    folder.is_dir().then_some(folder)
 }
 
 fn against(path: &str, base: Option<&Path>) -> PathBuf {
@@ -484,6 +483,8 @@ mod tests {
         start(json!({"command": "tools/server"})).expect("relative to the agent's folder");
         let error = start(json!({"command": "tools/server", "cwd": "gone"})).unwrap_err();
         assert!(error.contains("does not exist"), "{error}");
+        let error = start(json!({"command": "tools/server", "cwd": "${KEY}/gone", "env": {"KEY": "sentinel"}})).unwrap_err();
+        assert!(error.contains("${KEY}/gone") && !error.contains("sentinel"), "{error}");
     }
 
     #[test]
