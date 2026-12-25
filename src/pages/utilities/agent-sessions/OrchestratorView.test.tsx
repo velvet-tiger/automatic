@@ -456,7 +456,7 @@ describe("OrchestratorView trust review", () => {
     key,
     name,
     ignored: false,
-    trust: { folder: `/work/${key}`, trusted: false, settings, fingerprint: `fp-${key}`, git: { state: "noRepository" }, project: null },
+    trust: { folder: `/work/${key}`, trusted: false, settings, fingerprint: `fp-${key}`, git: { state: "noRepository" }, project: null, projectDiffers: [] },
   });
   const hook = { file: ".claude/settings.json", kind: "hook" as const, detail: "npm run lint", addedByAutomatic: false };
 

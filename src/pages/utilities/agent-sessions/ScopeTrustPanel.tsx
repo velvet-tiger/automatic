@@ -20,7 +20,8 @@ import { FolderGitList, TrustSettingsList } from "./TrustReview";
  * What showed when the panel opened is what was reviewed.
  * `projects` is read again while it is open, so a project whose settings or
  * git changed since, or one listed later, is marked changed and left out until
- * the user checks it again, which reviews what it shows now. A trust only
+ * the user checks it again, which reviews what it shows now. The same goes
+ * for one that was ignored then: an ignored project comes without its git. A trust only
  * ever sends fingerprints the user saw. A project that changed
  * on disk after that is refused by the backend and shows why, in
  * `failures`.
@@ -48,8 +49,10 @@ export default function ScopeTrustPanel({
   const [showIgnored, setShowIgnored] = useState(false);
   // Project key to the fingerprint of everything the user reviewed.
   const [reviewed, setReviewed] = useState<Map<string, string>>(
-    () => new Map(projects.map((p) => [p.key, reviewFingerprint(p.trust)])),
+    () => new Map(projects.filter((p) => !p.ignored).map((p) => [p.key, reviewFingerprint(p.trust)])),
   );
+  // Listed without what they would run, so none of these was reviewed.
+  const [ignoredAtOpen] = useState<ReadonlySet<string>>(() => new Set(projects.filter((p) => p.ignored).map((p) => p.key)));
   const active = projects.filter((p) => !p.ignored);
   const ignored = projects.filter((p) => p.ignored);
   const changed = (p: UntrustedProject) => reviewed.get(p.key) !== reviewFingerprint(p.trust);
@@ -119,7 +122,9 @@ export default function ScopeTrustPanel({
                 </div>
                 {isChanged && (
                   <p className="text-warning">
-                    Its settings changed after you opened this list. Check them again, then tick it to trust it.
+                    {!reviewed.has(project.key) && ignoredAtOpen.has(project.key)
+                      ? "You have not reviewed this folder yet. Check what it would run, then tick it to trust it."
+                      : "Its settings changed after you opened this list. Check them again, then tick it to trust it."}
                   </p>
                 )}
                 <p className="font-mono text-[11px] text-text-muted break-all">{project.trust.folder}</p>

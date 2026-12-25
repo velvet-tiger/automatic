@@ -1,7 +1,7 @@
 //! Queued merges on real repositories in temporary folders.
 
 use super::*;
-use crate::agent_sessions::trust::settings_fingerprint;
+use crate::agent_sessions::trust::{settings_fingerprint, TrustedFolders};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -474,16 +474,19 @@ fn a_folder_trusted_before_reviews_covered_git_merges_from_the_queue_and_preview
         return;
     }
     let f = Fixture::new();
-    let trust_for_sessions_only = || {
+    let trust_before_the_pass = || {
         f.store.forget(&f.project).unwrap();
         f.store.trust(&f.project, &settings_fingerprint(&f.project)).unwrap();
+        // As before the one-time pass, which gives it its git trust here.
+        f.store.save(&TrustedFolders { git_adoption: None, ..f.store.load().unwrap() }).unwrap();
+        crate::agent_sessions::git_trust_pass::tests::launch(&f.store);
     };
     let queued = f.session("one", "b.txt", "b\n");
-    trust_for_sessions_only();
+    trust_before_the_pass();
     let (_, preview) =
         crate::agent_sessions::session_git::session_merge_preview(&f.store, &f.checkout("one"), MergeHints::default()).unwrap();
     assert_eq!(preview.block, None);
-    trust_for_sessions_only();
+    trust_before_the_pass();
     assert!(matches!(f.merge("one", &queued), QueueStep::Settled(SessionEvent::GitActed { .. })));
     assert!(f.project.join("b.txt").exists());
 }

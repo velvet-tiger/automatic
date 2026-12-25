@@ -305,6 +305,8 @@ export interface FolderTrust extends FolderSettings {
   git: FolderGit | null;
   /** For a session worktree to review: its project folder, when that needs trust too. */
   project: FolderTrust | null;
+  /** The settings files that are not the same in `project` as here. The rows leave out some values. */
+  projectDiffers: string[];
 }
 
 /** What the user was shown of one folder, sent back to trust it. Mirrors `ShownFolder`. */

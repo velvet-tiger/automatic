@@ -126,6 +126,10 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             }
             answer_other_copies(other_copies, app.handle().clone());
 
+            // Before the sessions resume, so their agents have not yet run.
+            // Nothing here waits for it.
+            agent_sessions::git_trust_pass::start();
+
             // Resume the agent sessions that were running when the app last
             // quit or crashed. Only when the beta is on: otherwise they
             // stay live and resume at the first start with the beta on.

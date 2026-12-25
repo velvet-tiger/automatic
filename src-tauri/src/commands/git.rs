@@ -236,8 +236,7 @@ pub struct GitTrustState {
 }
 
 /// Whether git actions may run in `project`'s folder, or with `session` in
-/// the session's checkout, and what they would run there. A main checkout
-/// trusted before reviews covered git has its git trust recorded here.
+/// the session's checkout, and what they would run there.
 #[tauri::command]
 pub async fn git_trust(project: String, session: Option<String>) -> Result<Option<GitTrustState>, String> {
     let store = TrustStore::default_location()?;
@@ -272,6 +271,7 @@ pub async fn git_trust_folder(
 ) -> Result<(), String> {
     let store = TrustStore::default_location()?;
     let done = read_at(project, session, move |repo, _| {
+        let watched = store.watch(repo.dir())?;
         // Read before the store's lock is taken: no git runs under it.
         let now = repo.trust_scan()?;
         if let Some(reason) = now.untrustable {
@@ -283,7 +283,7 @@ pub async fn git_trust_folder(
                     .to_string(),
             );
         }
-        store.trust_git(repo.dir(), settings_fingerprint.as_deref(), &now.fingerprint)
+        store.trust_git_watched(&watched, settings_fingerprint.as_deref(), &now.fingerprint)
     })
     .await?;
     done.ok_or_else(|| "This project's folder is not in a git repository.".to_string())

@@ -182,7 +182,7 @@ describe("AgentSessions", () => {
       trusted: false,
       fingerprint: "fp-1",
       git: { state: "noRepository" },
-      project: null,
+      project: null, projectDiffers: [],
       settings: [
         { file: ".mcp.json", kind: "mcpServer", detail: "github: npx gh", addedByAutomatic: false },
         { file: ".claude/settings.json", kind: "allowedTool", detail: "Runs without asking: Bash(*)", addedByAutomatic: false },
@@ -228,7 +228,7 @@ describe("AgentSessions", () => {
       folder: "/work/app/.automatic/worktrees/fix-1",
       branch: "fix/1",
       warnings: [],
-      trust: { folder: "/work/app/.automatic/worktrees/fix-1", trusted: false, fingerprint: "wt-fp", settings: [], git: NO_REPOSITORY, project: null },
+      trust: { folder: "/work/app/.automatic/worktrees/fix-1", trusted: false, fingerprint: "wt-fp", settings: [], git: NO_REPOSITORY, project: null, projectDiffers: [] },
     };
     mockInvoke(
       routes({
@@ -285,7 +285,7 @@ describe("AgentSessions", () => {
       trusted: false,
       fingerprint: "wt-fp-2",
       git: NO_REPOSITORY,
-      project: null,
+      project: null, projectDiffers: [],
       settings: [{ file: ".mcp.json", kind: "mcpServer", detail: "github: https://example.test/mcp", addedByAutomatic: false }],
     };
     const CHANGED = "The folder's agent settings changed while you were reviewing them. Review them again.";
@@ -296,7 +296,7 @@ describe("AgentSessions", () => {
           folder,
           branch: "fix/1",
           warnings: [],
-          trust: { folder, trusted: false, fingerprint: "wt-fp-1", settings: [], git: NO_REPOSITORY, project: null },
+          trust: { folder, trusted: false, fingerprint: "wt-fp-1", settings: [], git: NO_REPOSITORY, project: null, projectDiffers: [] },
         }),
         agent_session_trust_worktree: (args: InvokeArgs) =>
           (args?.shown as ShownFolder).fingerprint === "wt-fp-2" ? undefined : Promise.reject(CHANGED),
@@ -419,9 +419,9 @@ describe("AgentSessions", () => {
           folder,
           branch: "fix/1",
           warnings: [],
-          trust: { folder, trusted: false, fingerprint: "wt-fp-1", settings: [], git: NO_REPOSITORY, project: null },
+          trust: { folder, trusted: false, fingerprint: "wt-fp-1", settings: [], git: NO_REPOSITORY, project: null, projectDiffers: [] },
         }),
-        agent_session_worktree_trust: { folder, trusted: true, fingerprint: "wt-fp-2", settings: [], git: null, project: null },
+        agent_session_worktree_trust: { folder, trusted: true, fingerprint: "wt-fp-2", settings: [], git: null, project: null, projectDiffers: [] },
         agent_session_start: SESSION_ID,
         agent_session_prompt: null,
       }),
@@ -452,7 +452,7 @@ describe("AgentSessions", () => {
           folder,
           branch: "fix/1",
           warnings: [],
-          trust: { folder, trusted: true, fingerprint: "wt-fp", settings: [], git: null, project: null },
+          trust: { folder, trusted: true, fingerprint: "wt-fp", settings: [], git: null, project: null, projectDiffers: [] },
         }),
         agent_session_start: SESSION_ID,
         agent_session_prompt: null,
@@ -515,7 +515,7 @@ describe("AgentSessions", () => {
   });
 
   it("keeps each model's effort in the project when the model is switched", async () => {
-    mockInvoke(routes({ agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [], git: null, project: null } }));
+    mockInvoke(routes({ agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [], git: null, project: null, projectDiffers: [] } }));
     render(page());
     await screen.findByRole("button", { name: "Model" });
     await chooseModel("Opus");
@@ -551,7 +551,7 @@ describe("AgentSessions", () => {
     mockInvoke(
       routes({
         agent_session_models: () => Promise.reject(new Error("Claude Code is not installed")),
-        agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [], git: null, project: null },
+        agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [], git: null, project: null, projectDiffers: [] },
         agent_session_start: SESSION_ID,
         agent_session_prompt: "sent",
       }),
@@ -576,7 +576,7 @@ describe("AgentSessions", () => {
   it("starts at once in a trusted folder", async () => {
     mockInvoke(
       routes({
-        agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [], git: null, project: null },
+        agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [], git: null, project: null, projectDiffers: [] },
         agent_session_start: SESSION_ID,
         agent_session_prompt: "sent",
       }),
@@ -594,7 +594,7 @@ describe("AgentSessions", () => {
     let started = false;
     mockInvoke(
       routes({
-        agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [], git: null, project: null },
+        agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [], git: null, project: null, projectDiffers: [] },
         agent_session_start: () => {
           started = true;
           return SESSION_ID;
@@ -617,7 +617,7 @@ describe("AgentSessions", () => {
     let finishSend: (status: string) => void = () => {};
     mockInvoke(
       routes({
-        agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [], git: null, project: null },
+        agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [], git: null, project: null, projectDiffers: [] },
         agent_session_start: () => {
           started = true;
           return SESSION_ID;
@@ -862,7 +862,7 @@ describe("AgentSessions", () => {
   });
 
   it("starts a new line on Shift+Enter instead of sending", async () => {
-    mockInvoke(routes({ agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [], git: null, project: null } }));
+    mockInvoke(routes({ agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [], git: null, project: null, projectDiffers: [] } }));
     render(page());
     await screen.findByRole("button", { name: "Model" });
     const box = screen.getByRole("textbox", { name: "Message" });

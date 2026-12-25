@@ -1022,7 +1022,7 @@ pub struct TrustFailure {
 
 /// The projects in `projects` whose folders `store` does not trust, with
 /// each folder's settings and git. A project whose key is in `ignored` is marked
-/// `ignored`, and still listed. Trusted projects are left out whatever
+/// `ignored`, and still listed, without its git. Trusted projects are left out whatever
 /// `ignored` says. `folder_of` finds a project's folder. A project with no
 /// folder, or whose folder cannot be read, is left out and logged: there is
 /// nothing to trust, and a worker start there reports the problem itself.
@@ -1036,13 +1036,18 @@ fn untrusted_projects(
     projects
         .iter()
         .filter_map(|project| {
-            let trust = folder_of(&project.key).and_then(|folder| store.review(&folder, None));
+            let is_ignored = ignored.contains(&project.key);
+            let trust = folder_of(&project.key).and_then(|folder| {
+                // The list is read on every change, and an ignored project's
+                // git is never shown, so git is not run for it.
+                if is_ignored { store.folder_trust(&folder) } else { store.review(&folder, None) }
+            });
             match trust {
                 Ok(trust) if trust.trusted => None,
                 Ok(trust) => Some(UntrustedProject {
                     key: project.key.clone(),
                     name: project.name.clone(),
-                    ignored: ignored.contains(&project.key),
+                    ignored: is_ignored,
                     trust,
                 }),
                 Err(e) => {
@@ -1777,6 +1782,7 @@ mod tests {
 
         let listed = untrusted_projects(&store, &projects, &ignored, &folder_of);
         assert_eq!(listed.iter().map(|p| (p.key.as_str(), p.ignored)).collect::<Vec<_>>(), [("a", true), ("b", false)]);
+        assert_eq!(listed.iter().map(|p| p.trust.git.is_some()).collect::<Vec<_>>(), [false, true], "git is not read for an ignored project");
     }
 
     #[test]

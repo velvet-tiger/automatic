@@ -50,7 +50,7 @@ pub struct ShownFolder {
     pub git: Option<ShownGit>,
 }
 
-const SETTINGS_CHANGED: &str = "The folder's agent settings changed while you were reviewing them. Review them again.";
+pub(super) const SETTINGS_CHANGED: &str = "The folder's agent settings changed while you were reviewing them. Review them again.";
 const GIT_CHANGED: &str = "The repository's git settings or hooks changed while you were reviewing them. Review them again.";
 
 impl ShownFolder {
@@ -84,18 +84,24 @@ pub fn read_folder_git(folder: &Path) -> FolderGit {
 /// [`read_folder_git`] with `git`, the install to run, or `None` when there
 /// is no usable git.
 fn read_folder_git_with(folder: &Path, git: Option<&GitInstall>) -> FolderGit {
+    // Every checkout has a `.git`, so one that git does not see, or cannot be
+    // asked about, is told apart from no repository. A dangling link counts.
+    let marked = folder.ancestors().find(|dir| dir.join(".git").symlink_metadata().is_ok());
     if git.is_none() {
-        // Without git nothing can say whether this is a repository, except
-        // the `.git` every checkout has.
-        if folder.ancestors().any(|dir| dir.join(".git").exists()) {
-            return FolderGit::Unavailable { reason: "Git is not installed, or Automatic cannot use it.".to_string() };
-        }
-        return FolderGit::NoRepository;
+        return match marked {
+            Some(_) => FolderGit::Unavailable { reason: "Git is not installed, or Automatic cannot use it.".to_string() },
+            None => FolderGit::NoRepository,
+        };
     }
     let scan = GitRepo::open_with(folder, git, "use git actions")
         .and_then(|repo| repo.map(|repo| repo.trust_scan()).transpose());
     match scan {
-        Ok(None) => FolderGit::NoRepository,
+        Ok(None) => match marked {
+            Some(dir) => FolderGit::Unavailable {
+                reason: format!("Git does not recognise {} as a repository. It may be damaged.", dir.join(".git").display()),
+            },
+            None => FolderGit::NoRepository,
+        },
         Ok(Some(scan)) => match scan.untrustable {
             Some(reason) => FolderGit::Unavailable { reason },
             None => FolderGit::Scanned { scan: Box::new(scan) },
@@ -119,4 +125,4 @@ impl ShownFolder {
 
 #[cfg(test)]
 #[path = "folder_git_tests.rs"]
-mod tests;
+pub(crate) mod tests;

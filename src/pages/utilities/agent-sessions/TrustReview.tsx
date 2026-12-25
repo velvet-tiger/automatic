@@ -106,6 +106,11 @@ function ProjectFolderReview({ worktree, project }: { worktree: FolderTrust; pro
   const settings = onlyIn(project.settings, worktree.settings, settingKey);
   const git = projectGitAdds(project.git, worktree.git);
   const adds = settings.length > 0 || (git?.state === "scanned" && git.scan.items.length > 0);
+  // The rows leave out values and file contents, so only the fingerprints
+  // can say that two folders are the same.
+  const settingsDiffer = project.fingerprint !== worktree.fingerprint;
+  const gitDiffers =
+    project.git?.state === "scanned" && worktree.git?.state === "scanned" && project.git.scan.fingerprint !== worktree.git.scan.fingerprint;
   return (
     <section aria-label="Project folder" className="space-y-3 border-t border-border-strong/40 ui2:border-line pt-3">
       <p className="text-[12px] text-text-base">
@@ -113,8 +118,24 @@ function ProjectFolderReview({ worktree, project }: { worktree: FolderTrust; pro
         then start without another review.
       </p>
       <p className="font-mono text-[11px] text-text-muted break-all">{project.folder}</p>
+      {settingsDiffer && (
+        <p className="text-[12px] text-warning break-words">
+          Its agent settings are not the same as the worktree's
+          {worktree.projectDiffers.length > 0 && <>. These files differ: <span className="font-mono text-[11px]">{worktree.projectDiffers.join(", ")}</span></>}
+          . This review does not show every value in them, so open the files to compare them.
+        </p>
+      )}
+      {gitDiffers && (
+        <p className="text-[12px] text-warning">
+          Its git settings or hooks are not the same as the worktree's. This review does not show what is inside a hook,
+          or a password in an address.
+        </p>
+      )}
       {settings.length === 0 && git === null ? (
-        <p className="text-[12px] text-text-base">It has no settings or hooks beyond those listed above.</p>
+        !settingsDiffer &&
+        !gitDiffers && (
+          <p className="text-[12px] text-text-base">It has no settings or hooks beyond those listed above.</p>
+        )
       ) : (
         <>
           {adds && <p className="text-[12px] text-text-base">Only the project folder has these:</p>}

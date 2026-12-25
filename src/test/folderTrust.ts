@@ -30,5 +30,5 @@ export function scannedGit(fingerprint: string, items: GitTrustItem[] = []): Fol
 
 /** An untrusted folder with no settings, in no repository, unless `over` says so. */
 export function untrustedFolder(folder: string, fingerprint: string, over: Partial<FolderTrust> = {}): FolderTrust {
-  return { folder, trusted: false, settings: [], fingerprint, git: NO_REPOSITORY, project: null, ...over };
+  return { folder, trusted: false, settings: [], fingerprint, git: NO_REPOSITORY, project: null, projectDiffers: [], ...over };
 }

@@ -71,6 +71,33 @@ describe("TrustReview", () => {
   it("says so when the project folder adds nothing", () => {
     show(untrustedFolder("/w", "s", { git: scannedGit("g1"), project: untrustedFolder("/p", "s", { git: scannedGit("g1") }) }));
     expect(screen.getByText("It has no settings or hooks beyond those listed above.")).toBeTruthy();
+    expect(screen.queryByText(/not the same as the worktree's/)).toBeNull();
+  });
+
+  it("names the files that differ when every row is the same", () => {
+    const env: RepoSetting = { file: ".claude/settings.json", kind: "env", detail: "Sets FOO", addedByAutomatic: false };
+    show(
+      untrustedFolder("/w", "s1", {
+        settings: [env],
+        git: scannedGit("g"),
+        project: untrustedFolder("/p", "s2", { settings: [env], git: scannedGit("g") }),
+        projectDiffers: [".claude/settings.json", ".codex/rules/a.rules"],
+      }),
+    );
+    const section = screen.getByRole("region", { name: "Project folder" });
+    expect(within(section).getByText(/agent settings are not the same as the worktree's.*open the files to compare/s)).toBeTruthy();
+    expect(within(section).getByText(".claude/settings.json, .codex/rules/a.rules")).toBeTruthy();
+    expect(within(section).queryByText(/git settings or hooks are not the same/)).toBeNull();
+    expect(within(section).queryByText(/no settings or hooks beyond/)).toBeNull();
+  });
+
+  it("says that git differs when every row is the same", () => {
+    const git = (print: string) => scannedGit(print, [hook("pre-commit")]);
+    show(untrustedFolder("/w", "s", { git: git("g1"), project: untrustedFolder("/p", "s", { git: git("g2") }) }));
+    const section = screen.getByRole("region", { name: "Project folder" });
+    expect(within(section).getByText(/git settings or hooks are not the same as the worktree's/)).toBeTruthy();
+    expect(within(section).queryByText(/agent settings are not the same/)).toBeNull();
+    expect(within(section).queryByText(/no settings or hooks beyond/)).toBeNull();
   });
 });
 

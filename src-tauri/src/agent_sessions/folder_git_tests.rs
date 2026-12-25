@@ -9,13 +9,13 @@ use std::fs;
 use std::path::PathBuf;
 
 /// A repository `app` with one commit, and an empty trust list.
-struct Fixture {
+pub(crate) struct Fixture {
     _tmp: tempfile::TempDir,
-    app: PathBuf,
-    store: TrustStore,
+    pub(crate) app: PathBuf,
+    pub(crate) store: TrustStore,
 }
 
-fn fixture() -> Fixture {
+pub(crate) fn fixture() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let base = fs::canonicalize(tmp.path()).unwrap();
     let app = base.join("app");
@@ -26,42 +26,42 @@ fn fixture() -> Fixture {
 }
 
 impl Fixture {
-    fn review(&self, folder: &Path) -> FolderTrust {
+    pub(crate) fn review(&self, folder: &Path) -> FolderTrust {
         self.store.review(folder, None).unwrap()
     }
 
-    fn list(&self) -> TrustedFolders {
+    pub(crate) fn list(&self) -> TrustedFolders {
         self.store.load().unwrap()
     }
 
-    fn git_trusted(&self, folder: &Path) -> bool {
+    pub(crate) fn git_trusted(&self, folder: &Path) -> bool {
         self.store.is_git_trusted(folder, &scan(folder).fingerprint).unwrap()
     }
 
     /// Trust `folder` for sessions only, as reviews did before they covered git.
-    fn trust_before_git(&self, folder: &Path) {
+    pub(crate) fn trust_before_git(&self, folder: &Path) {
         self.store.trust(folder, &settings_fingerprint(folder)).unwrap();
     }
 
-    fn linked_worktree(&self, name: &str, branch: &str) -> PathBuf {
+    pub(crate) fn linked_worktree(&self, name: &str, branch: &str) -> PathBuf {
         let folder = self.app.join(".automatic/worktrees").join(name);
         git(&self.app, &["worktree", "add", "-q", "-b", branch, folder.to_str().unwrap()]);
         folder
     }
 }
 
-fn scan(folder: &Path) -> GitTrustScan {
+pub(crate) fn scan(folder: &Path) -> GitTrustScan {
     GitRepo::open(folder).unwrap().unwrap().trust_scan().unwrap()
 }
 
-fn add_hook(repo: &Path) {
+pub(crate) fn add_hook(repo: &Path) {
     let hooks = repo.join(".git/hooks");
     fs::create_dir_all(&hooks).unwrap();
     fs::write(hooks.join("pre-commit"), "#!/bin/sh\n").unwrap();
 }
 
 /// Make the scan of `repo` one that cannot be trusted: a hook too large to check.
-fn make_untrustable(repo: &Path) {
+pub(crate) fn make_untrustable(repo: &Path) {
     add_hook(repo);
     fs::File::options().write(true).open(repo.join(".git/hooks/pre-commit")).unwrap().set_len(crate::core::git_ops::fingerprint::MAX_HOOK_BYTES + 1).unwrap();
 }
@@ -198,94 +198,38 @@ fn the_page_sends_back_the_states_it_was_given() {
 }
 
 #[test]
-fn a_main_checkout_trusted_before_git_was_covered_is_adopted_once() {
+fn a_git_check_never_records_trust_the_folder_did_not_have() {
     if !git_available() {
         return;
     }
     let f = fixture();
+    let worktree = f.linked_worktree("session-one", "session/one");
     f.trust_before_git(&f.app);
-    assert!(!f.git_trusted(&f.app));
-    GitCheckout::Own(f.app.clone()).carry_over_trust(&f.store).unwrap();
-    assert!(f.git_trusted(&f.app));
+    f.trust_before_git(&worktree);
     let list = f.list();
-    // From then on a change asks, as for any other record.
-    add_hook(&f.app);
-    GitCheckout::Own(f.app.clone()).carry_over_trust(&f.store).unwrap();
-    assert!(!f.git_trusted(&f.app));
+    for checkout in [
+        GitCheckout::Own(f.app.clone()),
+        GitCheckout::Own(worktree.clone()),
+        GitCheckout::SessionWorktree { worktree: worktree.clone(), project: f.app.clone() },
+    ] {
+        checkout.carry_over_trust(&f.store).unwrap();
+        assert!(!checkout.git_trusted(&f.store, &scan(checkout.dir())).unwrap());
+    }
     assert_eq!(f.list(), list);
 }
 
 #[test]
-fn adoption_leaves_out_everything_but_a_trusted_main_checkout_with_no_record() {
+fn a_damaged_repository_is_told_apart_from_no_repository() {
     if !git_available() {
         return;
     }
-    // Not trusted.
-    let f = fixture();
-    carry_over_git_trust(&f.store, &f.app).unwrap();
-    assert_eq!(f.list(), TrustedFolders::default());
-
-    // A linked worktree.
-    let worktree = f.linked_worktree("session-one", "session/one");
-    f.trust_before_git(&worktree);
-    carry_over_git_trust(&f.store, &worktree).unwrap();
-    assert!(!f.store.git_recorded(&worktree).unwrap());
-
-    // A scan that cannot be trusted.
-    f.trust_before_git(&f.app);
-    make_untrustable(&f.app);
-    carry_over_git_trust(&f.store, &f.app).unwrap();
-    assert!(!f.store.git_recorded(&f.app).unwrap());
-
-    // A changed record, and one of a form too old to compare.
-    for form in [None, Some(1)] {
-        let f = fixture();
-        f.store.trust_git(&f.app, Some(&settings_fingerprint(&f.app)), "before").unwrap();
-        let mut list = f.list();
-        if let Some(form) = form {
-            list.git.values_mut().for_each(|r| r.form = form);
-            f.store.save(&list).unwrap();
-        }
-        carry_over_git_trust(&f.store, &f.app).unwrap();
-        assert_eq!(f.list(), list, "form {form:?}");
-        // The recheck under the lock refuses too.
-        assert!(!f.store.adopt_git_trust(&f.app, &scan(&f.app)).unwrap());
-    }
-}
-
-#[test]
-fn a_repository_inside_a_trusted_folder_needs_its_own_trust() {
-    if !git_available() {
-        return;
-    }
-    let f = fixture();
-    let suite = f.app.parent().unwrap().to_path_buf();
-    f.trust_before_git(&suite);
-    let checkout = GitCheckout::SessionWorktree { worktree: f.linked_worktree("session-one", "session/one"), project: suite.clone() };
-    checkout.carry_over_trust(&f.store).unwrap();
-    carry_over_git_trust(&f.store, &f.app).unwrap();
-    assert!(f.list().git.is_empty());
-    assert!(!checkout.git_trusted(&f.store, &scan(checkout.dir())).unwrap());
-}
-
-#[test]
-fn a_session_worktree_adopts_its_project_folders_trust() {
-    if !git_available() {
-        return;
-    }
-    // With no record of its own, then with a current one.
-    for own_record in [false, true] {
-        let f = fixture();
-        let worktree = f.linked_worktree("session-one", "session/one");
-        f.trust_before_git(&f.app);
-        if own_record {
-            f.store.trust_git(&worktree, Some(&settings_fingerprint(&worktree)), "stale").unwrap();
-        }
-        let checkout = GitCheckout::SessionWorktree { worktree: worktree.clone(), project: f.app.clone() };
-        assert!(!checkout.git_trusted(&f.store, &scan(&worktree)).unwrap());
-        checkout.carry_over_trust(&f.store).unwrap();
-        assert!(f.git_trusted(&f.app), "own record {own_record}");
-        assert!(checkout.git_trusted(&f.store, &scan(&worktree)).unwrap(), "own record {own_record}");
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = fs::canonicalize(tmp.path()).unwrap().join("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("sub")).unwrap();
+    for folder in [repo.clone(), repo.join("sub")] {
+        let FolderGit::Unavailable { reason } = read_folder_git(&folder) else { panic!("{}", folder.display()) };
+        assert!(reason.contains("may be damaged") && reason.contains(repo.to_str().unwrap()), "{reason}");
     }
 }
 

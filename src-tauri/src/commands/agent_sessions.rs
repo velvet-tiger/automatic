@@ -40,7 +40,7 @@ use crate::agent_sessions::account::AgentAccount;
 use crate::agent_sessions::setup::{self, AgentSetup, ProgramChoice};
 use crate::agent_sessions::transcript::{self, Recorder, SavedEvent, SessionRecord, TranscriptStore};
 use crate::agent_sessions::folder_git::ShownFolder;
-use crate::agent_sessions::trust::{FolderTrust, TrustStore};
+use crate::agent_sessions::trust::{differing_settings_files, FolderTrust, TrustStore};
 use crate::orchestrators::control::WorktreeProblem;
 use crate::agent_sessions::AgentKind;
 use crate::orchestrators::control::RunAccess;
@@ -344,10 +344,17 @@ fn create_worktree(
 }
 
 /// Refuse `branch` for a new session worktree when pull request worktrees
-/// use its name, since those never take the project folder's trust.
+/// use its name, or the name of the folder it would get, since those never
+/// take the project folder's trust.
 fn refuse_pull_request_branch(branch: &str) -> Result<(), String> {
     if crate::sync::is_pull_request_branch(branch.trim()) {
         return Err(format!("'{}' is kept for pull request worktrees. Choose another branch name.", branch.trim()));
+    }
+    if crate::sync::takes_pull_request_folder_name(branch.trim()) {
+        return Err(format!(
+            "A worktree on '{}' would get the folder name kept for a pull request worktree. Choose another branch name.",
+            branch.trim()
+        ));
     }
     Ok(())
 }
@@ -364,6 +371,7 @@ fn worktree_review(trust: &TrustStore, project_dir: &Path, worktree: &Path, kind
     }
     let project = trust.review(project_dir, kind)?;
     if !project.trusted {
+        review.project_differs = differing_settings_files(worktree, project_dir);
         review.project = Some(Box::new(project));
     }
     Ok(review)
@@ -4277,7 +4285,8 @@ esac
     fn a_first_worktrees_review_trusts_the_project_folder_too_and_merges_to_main() {
         let _home = crate::core::temp_test_home();
         let tmp = tempfile::tempdir().unwrap();
-        let (main, _) = registered_repository(&tmp, "first-worktree");
+        let (main, mut project) = registered_repository(&tmp, "first-worktree");
+        crate::sync::sync_project_without_autodetect(&mut project).expect("sync");
         for (key, value) in [("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgSign", "false")] {
             git(&main, &["config", key, value]);
         }
@@ -4312,6 +4321,15 @@ esac
         )
         .expect("merge to main");
         assert!(main.join("new.txt").exists());
+
+        // A later worktree with the same config asks for nothing.
+        let second = create_worktree("first-worktree", &main, "session/y", None, None, &trust).expect("second worktree");
+        let second_folder = PathBuf::from(&second.created.folder);
+        assert!(second.trust.trusted, "{:?}", second.trust);
+        assert!(!trust.git_recorded(&second_folder).unwrap(), "it has no git record of its own");
+        let scan = crate::core::git_ops::GitRepo::open(&second_folder).unwrap().unwrap().trust_scan().unwrap();
+        let second_checkout = GitCheckout::SessionWorktree { worktree: second_folder, project: main.clone() };
+        assert!(second_checkout.git_trusted(&trust, &scan).unwrap(), "the project folder's trust answers for it");
 
         // Now trusted, the project folder is left out of a later review.
         std::fs::write(folder.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"y"}}}"#).unwrap();
@@ -4376,6 +4394,22 @@ esac
         assert_eq!(list.folders.len(), 1, "only the worktree is trusted");
         assert_eq!(list.git.keys().collect::<Vec<_>>(), list.folders.keys().collect::<Vec<_>>());
         assert!(create_worktree("pull-only", &main, "fix/pr-9", None, None, &trust).is_err());
+    }
+
+    #[test]
+    fn a_branch_that_would_look_like_a_pull_requests_worktree_is_refused() {
+        for branch in ["fix/pr-12", "review/pr-1", "fix-pr-12", "review-pr-1", "fix pr-3", " .fix-pr-4 ", "-review/pr-5"] {
+            assert!(refuse_pull_request_branch(branch).unwrap_err().contains("Choose another branch name."), "{branch}");
+        }
+        for branch in ["fix/pr-12-more", "fix-pr-", "fix-pr-x", "feature/fix-pr-12", "review-pr", "session/fix-pr-1"] {
+            refuse_pull_request_branch(branch).unwrap_or_else(|e| panic!("{branch}: {e}"));
+        }
+        // Names Automatic makes: `session/<date>-<four hex digits>`, here
+        // and in `defaultWorktreeBranch`.
+        for _ in 0..50 {
+            refuse_pull_request_branch(&crate::commands::orchestrators::worktree_branch()).unwrap();
+        }
+        refuse_pull_request_branch("session/20261224-0012").unwrap();
     }
 
     #[test]

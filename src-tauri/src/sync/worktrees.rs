@@ -1542,19 +1542,31 @@ fn holds_pull_request(own: &str, checked_out: Option<&str>) -> bool {
     is_pull_request_branch(own) || checked_out.is_some_and(is_pull_request_branch)
 }
 
+/// Whether the last part of `folder` is the name a pull request worktree
+/// gets: `review-pr-<number>` or `fix-pr-<number>`.
+pub fn has_pull_request_folder_name(folder: &Path) -> bool {
+    folder.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+        [PullRequestPurpose::Review, PullRequestPurpose::Fix].iter().any(|purpose| {
+            let number = name.strip_prefix(purpose.word()).and_then(|rest| rest.strip_prefix("-pr-"));
+            number.is_some_and(|n| is_pull_request_branch(&format!("{}/pr-{}", purpose.word(), n)))
+        })
+    })
+}
+
+/// Whether a worktree made on `branch` would get the folder name of a pull
+/// request worktree, as `fix-pr-12` does, so [`is_pull_request_worktree`]
+/// would take it for one.
+pub fn takes_pull_request_folder_name(branch: &str) -> bool {
+    worktree_folder_name(branch).is_ok_and(|name| has_pull_request_folder_name(Path::new(&name)))
+}
+
 /// Whether the worktree `folder` holds a pull request, so it must never use
 /// or give the project folder's trust: it is on a pull request's branch, or
 /// has the folder name of one, which stays when an agent switches branch in
 /// it. A worktree whose branch git cannot read counts as one, so a problem
 /// with git never widens trust.
 pub fn is_pull_request_worktree(folder: &Path) -> bool {
-    let named = folder.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
-        [PullRequestPurpose::Review, PullRequestPurpose::Fix].iter().any(|purpose| {
-            let number = name.strip_prefix(purpose.word()).and_then(|rest| rest.strip_prefix("-pr-"));
-            number.is_some_and(|n| is_pull_request_branch(&format!("{}/pr-{}", purpose.word(), n)))
-        })
-    });
-    if named {
+    if has_pull_request_folder_name(folder) {
         return true;
     }
     let head = git_guard::git_install()

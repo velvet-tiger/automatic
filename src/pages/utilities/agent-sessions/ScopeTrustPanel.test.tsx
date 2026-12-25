@@ -22,6 +22,7 @@ const project = (key: string, fingerprint: string, detail = "npm run lint"): Unt
     fingerprint,
     git: { state: "noRepository" },
     project: null,
+    projectDiffers: [],
   },
 });
 
@@ -138,6 +139,25 @@ describe("ScopeTrustPanel", () => {
     expect(screen.getByText("/work/b")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Stop ignoring" }));
     expect(onIgnore).toHaveBeenCalledWith(["b"], false);
+  });
+
+  it("asks for a review of a project the user stops ignoring, and trusts only what it then shows", () => {
+    const onTrust = vi.fn();
+    const props = { busy: false, failures: [], onTrust, onIgnore: vi.fn(), onClose: vi.fn() };
+    const base = project("b", "2");
+    // An ignored project comes without its git.
+    const ignored: UntrustedProject = { ...base, ignored: true, trust: { ...base.trust, git: null } };
+    const { rerender } = render(<ScopeTrustPanel {...props} projects={[ignored]} />);
+    const now: UntrustedProject = { ...base, trust: { ...base.trust, git: scannedGit("g", [hook("pre-push")]) } };
+    rerender(<ScopeTrustPanel {...props} projects={[now]} />);
+    expect(screen.getByText("pre-push hook")).toBeTruthy();
+    expect(screen.getByText(/You have not reviewed this folder yet/)).toBeTruthy();
+    expect(screen.queryByText(/Its settings changed/)).toBeNull();
+    const box = screen.getByRole("checkbox", { name: "B" }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole("button", { name: "Trust all" }));
+    expect(onTrust).toHaveBeenCalledWith([now]);
   });
 
   it("hides the trust button and says so when every project is ignored", () => {

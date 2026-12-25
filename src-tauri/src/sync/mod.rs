@@ -62,7 +62,7 @@ pub use instruction_preview::{
     preview_instruction_files, InstructionFilePreview, InstructionPreview,
 };
 pub use worktrees::{
-    check_out_session_worktree, copy_session_worktree_config, ensure_session_worktree_place, is_pull_request_branch, is_pull_request_worktree, create_review_worktree, create_session_worktree, remove_session_worktree, undo_session_worktree, session_worktree_branch, restore_session_worktree, session_repositories, sync_linked_worktree, unsynced_linked_worktree,
+    check_out_session_worktree, copy_session_worktree_config, ensure_session_worktree_place, has_pull_request_folder_name, is_pull_request_branch, is_pull_request_worktree, takes_pull_request_folder_name, create_review_worktree, create_session_worktree, remove_session_worktree, undo_session_worktree, session_worktree_branch, restore_session_worktree, session_repositories, sync_linked_worktree, unsynced_linked_worktree,
     BranchRemoval, CreatedWorktree, pull_request_base_ref, PullRequestCheckout, PullRequestPurpose, Remember, RestoredWorktree, review_worktree_folder, SessionRepositories, SessionWorktreeRemoval, UntrackedFiles, WorktreeRemoval, WorktreeSync, WorktreeWatch,
 };
 pub(crate) use worktrees::{checked_out_branch, holds_only_ds_store, linked_worktrees, lost_git_record, main_checkout_of, shown_path};
