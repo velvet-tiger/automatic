@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, Copy, PanelLeft, Search } from "lucide-react";
+import { Check, Copy, PanelLeft, Search, X } from "lucide-react";
 import DiffBodyView from "../../../utilities/agent-sessions/changes/DiffBodyView";
 import { layoutLanes, type LaneRow, type LaneSegment } from "./lanes";
 import {
@@ -92,7 +92,7 @@ export function laneColor(index: number): string {
 
 /**
  * The History tab: the branches, a List or Tree of the chosen branch's
- * commits, a find box and the chosen commit's detail. Only the rows on screen draw, and the
+ * commits, a find box and, once a commit is chosen, its detail. Only the rows on screen draw, and the
  * next page loads as the list nears its end. The loaded pages read again
  * when a branch or HEAD moves.
  */
@@ -176,6 +176,11 @@ export default function HistoryTab({ projectKey, status, tick, links }: { projec
     setSelected(hash);
     const index = byHash.get(hash);
     if (index !== undefined) scrollTo.current?.(index);
+  };
+  /** Hide the detail pane. Focus goes to the commit's row, when it is drawn, as the close button is about to go. */
+  const closeDetail = () => {
+    commitsRef.current?.querySelector<HTMLElement>('li[data-hash] button[aria-current="true"]')?.focus({ preventScroll: true });
+    setSelected(null);
   };
 
   return (
@@ -286,16 +291,30 @@ export default function HistoryTab({ projectKey, status, tick, links }: { projec
               />
             )}
           </Box>
-          <PaneDivider label="Resize commit details" pane={detailPane} />
-          <div className="min-h-0 flex shrink-0" style={{ width: detailPane.width }}>
-            <Box className="min-h-0 flex-1 overflow-y-auto custom-scrollbar">
-              {selected === null ? (
-                <EmptyLine>Choose a commit to see its details.</EmptyLine>
-              ) : (
-                <CommitDetailPane projectKey={projectKey} hash={selected} commits={history.commits} status={status} onSelect={selectCommit} />
-              )}
-            </Box>
-          </div>
+          {selected !== null && (
+            <>
+              <PaneDivider label="Resize commit details" pane={detailPane} />
+              <div className="min-h-0 flex shrink-0" style={{ width: detailPane.width }}>
+                <Box className="min-h-0 flex-1 flex flex-col">
+                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-strong/40 py-1.5 pl-3 pr-1.5">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wider text-text-muted">Commit</span>
+                    <button
+                      type="button"
+                      aria-label="Close commit details"
+                      title="Close"
+                      onClick={closeDetail}
+                      className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted hover:bg-surface-hover hover:text-text-base"
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-y-auto custom-scrollbar">
+                    <CommitDetailPane projectKey={projectKey} hash={selected} commits={history.commits} status={status} onSelect={selectCommit} />
+                  </div>
+                </Box>
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>
