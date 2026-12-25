@@ -2847,6 +2847,7 @@ export type WorktreeRemoval =
   | "gone_kept_unpushed_submodule"
   | "gone_kept_record"
   | "kept_in_use"
+  | "stopped_part_way"
   | "failed";
 
 /** Mirrors `BranchRemoval` in `sync/worktrees.rs`: what archiving did with the session's branch. */
@@ -2879,6 +2880,7 @@ const WORKTREE_REMOVALS: readonly WorktreeRemoval[] = [
   "gone_kept_unpushed_submodule",
   "gone_kept_record",
   "kept_in_use",
+  "stopped_part_way",
   "failed",
 ];
 
@@ -2984,8 +2986,11 @@ function worktreeSentence(cleanup: Pick<ArchiveCleanup, "worktree" | "keptFiles"
       return "The worktree folder was already gone. Kept git's record of it because no branch was checked out in it or a git operation in it was not finished, so it may have the only trace of some commits.";
     case "kept_in_use":
       return "Kept the worktree because a session still uses it.";
+    case "stopped_part_way":
+      return `Removing the worktree did not finish, so some of its files may be left.${other}`;
     case "failed":
-      // git's record is gone only when the removal stopped part way.
+      // Chats saved before "stopped_part_way" existed name another branch
+      // only when the removal stopped part way.
       return other === ""
         ? "Kept the worktree because removing it failed."
         : `Removing the worktree did not finish, so some of its files may be left.${other}`;

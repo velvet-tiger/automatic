@@ -1942,6 +1942,7 @@ describe("archive cleanup", () => {
       "gone_kept_unpushed_submodule",
       "gone_kept_record",
       "kept_in_use",
+      "stopped_part_way",
       "failed",
     ] as const;
     const branches = ["deleted", "already_gone", "kept_unmerged", "kept_with_worktree", "failed"] as const;
@@ -2042,6 +2043,16 @@ describe("archive cleanup message", () => {
     expect(
       archiveCleanupMessage(cleanup({ worktree: "failed", branch: "kept_with_worktree", otherBranch: "feature/y", problem: "git refused" })),
     ).toBe(
+      "Removing the worktree did not finish, so some of its files may be left. Branch feature/y was checked out in it and is kept. git refused.",
+    );
+  });
+
+  it("does not say the worktree was kept when its removal stopped part way", () => {
+    const stopped = { worktree: "stopped_part_way", branch: "kept_with_worktree", problem: "git refused" } as const;
+    expect(archiveCleanupMessage(cleanup(stopped))).toBe(
+      "Removing the worktree did not finish, so some of its files may be left. git refused.",
+    );
+    expect(archiveCleanupMessage(cleanup({ ...stopped, otherBranch: "feature/y" }))).toBe(
       "Removing the worktree did not finish, so some of its files may be left. Branch feature/y was checked out in it and is kept. git refused.",
     );
   });
