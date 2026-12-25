@@ -374,7 +374,8 @@ describe("Project editor while an integration changes", () => {
     expect(invokeMock).not.toHaveBeenCalledWith("attach_integration_to_project", expect.anything());
     expect(screen.getByDisplayValue("New text")).toBeInTheDocument();
 
-    click(screen.getAllByRole("button", { name: "Save" }).at(-1)!);
+    const saveButtons = screen.getAllByRole("button", { name: "Save" });
+    click(saveButtons[saveButtons.length - 1]!);
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("attach_integration_to_project", expect.anything()));
     expect(invokeMock).toHaveBeenCalledWith("save_project_file", expect.objectContaining({ content: "New text" }));
     await act(async () => command.resolve());

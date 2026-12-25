@@ -3631,7 +3631,7 @@ export function ProjectEditor({
               <div className="flex items-center">{topBarAccessory}</div>
 
               {project && (
-              <div className="flex items-center gap-2" inert={locked}>
+              <div className="flex items-center gap-2 inert:opacity-60" inert={locked}>
                 {syncStatus && syncStatus !== "syncing" && (
                   <span className={`text-[12px] ${syncStatus.startsWith("Sync failed") ? "text-danger" : "text-success"}`}>
                     {syncStatus}
