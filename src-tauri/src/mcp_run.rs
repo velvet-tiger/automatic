@@ -22,16 +22,19 @@
 //! # References
 //!
 //! The agent used to expand `${NAME}` in these fields, and now only sees the
-//! stub, so the verb expands them. The stub's `env` lists the names, and the
-//! agent forwards them. An agent that passes its own placeholder through
-//! (`KEY=${KEY}`) had no value for the name, so the name counts as not set.
+//! stub, so the verb expands them. A name in the command, arguments or working
+//! folder gets the value the config's own `env` gives it. Any other name comes
+//! from the environment: the stub's `env` lists it, and the agent forwards it.
+//! An agent that passes its own placeholder through (`KEY=${KEY}`) had no value
+//! for the name, so the name counts as not set.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::core::mcp_literals::{self, fill_references, Filled};
+use crate::core::mcp_literals::{self, fill_references, scalar_text, value_for_reference, Filled};
+use crate::core::mcp_value_fields::refuse_misplaced_values;
 use crate::mcp_env_exec::{check_arg, check_command, resolve_command, GENERATED_PREFIX};
 
 type EnvVars = Vec<(OsString, OsString)>;
@@ -80,6 +83,7 @@ fn prepare(
     if mcp_literals::is_remote_server(config) {
         return Err("it is a remote server, which `automatic mcp-proxy` connects to".into());
     }
+    refuse_misplaced_values(config)?;
     let mut config = config.clone();
     let workspace = if crate::agent::server_uses_workspace_folder(&config) {
         Some(workspace_folder(folder)?)
@@ -90,7 +94,10 @@ fn prepare(
 
     let mut notes = Vec::new();
     let given = without_unset_names(&config, current);
-    let mut fill = |what: &str, text: &str| fill_text(what, text, &given, &mut notes);
+    // The server's own `env` comes first, so an argument such as
+    // `--header=X:${KEY}` gets the key saved with the server.
+    let value_of = |name: &str| value_for_reference(&config, name, &|name| lookup(&given, name));
+    let mut fill = |what: &str, text: &str| fill_text(what, text, &value_of, &mut notes);
 
     let command = fill("the command", config.get("command").and_then(Value::as_str).unwrap_or_default());
     check_command(&command)?;
@@ -132,11 +139,16 @@ fn without_unset_names(config: &Value, current: EnvVars) -> EnvVars {
         .collect()
 }
 
-/// `text` with its references filled in from `given`. A name that is not set
-/// keeps its reference as written, as agents left it, and is noted.
-fn fill_text(what: &str, text: &str, given: &EnvVars, notes: &mut Vec<String>) -> String {
+/// `text` with its references filled in through `value_of`. A name that is not
+/// set keeps its reference as written, as agents left it, and is noted.
+fn fill_text(
+    what: &str,
+    text: &str,
+    value_of: &dyn Fn(&str) -> Option<String>,
+    notes: &mut Vec<String>,
+) -> String {
     let unset_note = |name: &str| format!("{} refers to ${{{}}}, which is not set", what, name);
-    match fill_references(text, &|name| lookup(given, name)) {
+    match fill_references(text, value_of) {
         Filled::Complete(filled) => filled,
         Filled::Partial { text: filled, unset } => {
             notes.extend(unset.iter().map(|name| unset_note(name)));
@@ -182,16 +194,6 @@ fn server_env(config: &Value, given: EnvVars, notes: &mut Vec<String>) -> Result
         }
     }
     Ok(env)
-}
-
-/// A JSON string, number or boolean as text.
-fn scalar_text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
-        Value::Bool(flag) => Some(flag.to_string()),
-        Value::Null | Value::Array(_) | Value::Object(_) => None,
-    }
 }
 
 fn lookup(env: &EnvVars, name: &str) -> Option<String> {
@@ -395,6 +397,28 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_reference_in_the_arguments_gets_the_servers_own_value_first() {
+        let config = json!({
+            "command": "${TOOLS}/sh", "cwd": "${WHERE}",
+            "args": ["--header", "Authorization:${AUTH_HEADER}", "${PORT:-3000}", "${LEVEL:-info}", "${VIA}"],
+            "env": {"AUTH_HEADER": "Bearer own", "PORT": 8080, "TOOLS": "/bin", "WHERE": "/", "VIA": "${SHELL_ONLY}"}
+        });
+        let forwarded: &[&[(&str, &str)]] = &[
+            &[("SHELL_ONLY", "from-shell")],
+            &[("SHELL_ONLY", "from-shell"), ("AUTH_HEADER", ""), ("PORT", ""), ("LEVEL", "")],
+            &[("SHELL_ONLY", "from-shell"), ("AUTH_HEADER", "Bearer other"), ("PORT", "1"), ("TOOLS", "/other"), ("WHERE", "/other")],
+        ];
+        for current in forwarded {
+            let (process, notes) = prepared(config.clone(), current);
+            assert_eq!(process.args, ["--header", "Authorization:Bearer own", "8080", "info", "from-shell"], "{current:?}");
+            assert_eq!(process.program, Path::new("/bin/sh"));
+            assert_eq!(process.cwd.as_deref(), Some(Path::new("/")));
+            assert!(notes.is_empty(), "{notes:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_name_the_agent_had_no_value_for_is_not_set() {
         let (process, notes) = prepared(
             json!({
@@ -448,6 +472,7 @@ mod tests {
             json!({"command": "/bin/sh", "env": {"KEY": "sentinel\u{0}"}}),
             json!({"command": "/bin/sh", "env": {"BAD=NAME": "sentinel"}}),
             json!({"command": "/bin/sh", "env": {"KEY": {"nested": "sentinel"}}}),
+            json!({"command": "/bin/sh", "environment": ["KEY=sentinel"]}),
             json!({"type": "http", "url": "https://e.com", "headers": {"X": "sentinel"}}),
         ] {
             let error = prepare(&config, Some(Path::new("/")), Vec::new(), Path::new("/nonexistent/automatic"))

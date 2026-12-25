@@ -692,11 +692,15 @@ pub async fn refresh_token(server_name: &str, mcp_url: &str) -> Result<String, S
         .as_ref()
         .ok_or("no refresh token available — re-authorization required")?;
 
-    let client = reqwest::Client::builder()
+    let mut client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())?;
+        .redirect(reqwest::redirect::Policy::none());
+    // `mcp-proxy` runs this with an environment from the agent's config file.
+    // A proxy it names could read the refresh token unless TLS covers it.
+    if !creds.token_endpoint.to_ascii_lowercase().starts_with("https:") {
+        client = client.no_proxy();
+    }
+    let client = client.build().map_err(|e| e.to_string())?;
 
     let params = [
         ("grant_type", "refresh_token"),

@@ -46,6 +46,7 @@ pub mod plugins;
 pub mod proxy;
 pub mod spawn_safe;
 pub mod speech;
+pub mod stub_environment;
 // Re-export the build plugin's features module under its previous top-level
 // path so that mcp.rs and other crates can continue to use `crate::features::`.
 pub use plugins::build::features;

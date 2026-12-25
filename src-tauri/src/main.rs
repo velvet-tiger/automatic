@@ -27,6 +27,9 @@ fn main() {
         }
     }
 
+    // Before anything that starts a thread or opens the secret store.
+    automatic_lib::stub_environment::prepare(launch);
+
     // A mistyped AUTOMATIC_KEYCHAIN would otherwise read as "no secrets
     // stored" for the whole run.
     if let Err(e) = automatic_lib::core::check_secret_store_config() {

@@ -15,6 +15,7 @@ use std::io::{self, BufRead};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::core::mcp_literals::{self, fill_references, Filled};
+use crate::core::mcp_value_fields::refuse_misplaced_values;
 use crate::mcp_relay::{Limits, OAuthAccess, RemoteServer, RemoteTransport, SseParser};
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -1080,10 +1081,10 @@ fn stdin_lines() -> tokio::sync::mpsc::Receiver<io::Result<String>> {
 /// that made sync write the stub. A server with none of these is signed out,
 /// and the error says so.
 fn remote_server(server_name: &str, config: &Value) -> Result<RemoteServer, String> {
-    let saved_url = config
-        .get("url")
-        .and_then(Value::as_str)
+    let not_started = |e: String| format!("MCP server '{}' could not start: {}", server_name, e);
+    let saved_url = mcp_literals::remote_url(config)
         .ok_or_else(|| format!("server config '{}' has no 'url' field", server_name))?;
+    refuse_misplaced_values(config).map_err(not_started)?;
     let token = load_oauth_token_if_present(server_name, saved_url)
         .map_err(|e| unreadable_oauth_token_message(server_name, &e))?;
     let has_headers = config.get("headers").and_then(Value::as_object).is_some_and(|headers| !headers.is_empty());
@@ -1094,24 +1095,19 @@ fn remote_server(server_name: &str, config: &Value) -> Result<RemoteServer, Stri
     let environment = |name: &str| {
         std::env::var(name).ok().filter(|value| !mcp_literals::is_unexpanded_placeholder(name, value))
     };
-    let lookup = |name: &str| value_for_reference(config, name, &environment);
-    let (headers, unset) = library_headers(config, &lookup)
-        .map_err(|e| format!("MCP server '{}' could not start: {}", server_name, e))?;
+    let url = mcp_literals::fill_url(config, &environment).map_err(not_started)?;
+    let lookup = |name: &str| mcp_literals::value_for_reference(config, name, &environment);
+    let (headers, unset) = library_headers(config, &lookup).map_err(not_started)?;
     for (header, name) in unset {
         eprintln!(
             "mcp-proxy: MCP server '{}': the '{}' header is not sent, because ${{{}}} is not set",
             server_name, header, name
         );
     }
-    let url = match fill_references(saved_url, &lookup) {
-        Filled::Complete(url) => url,
-        Filled::Partial { unset, .. } => return Err(unset_url_message(server_name, &unset.join(", "))),
-        Filled::Unset(name) => return Err(unset_url_message(server_name, &name)),
-    };
     Ok(RemoteServer {
         name: server_name.to_string(),
-        url: reqwest::Url::parse(url.trim()).map_err(|e| format!("the URL of '{}' is not valid: {}", server_name, e))?,
-        transport: match config.get("type").and_then(Value::as_str) {
+        url,
+        transport: match ["type", "transport", "transportType"].iter().find_map(|key| config.get(*key)?.as_str()) {
             Some("sse") => RemoteTransport::LegacySse,
             _ => RemoteTransport::StreamableHttp,
         },
@@ -1121,28 +1117,6 @@ fn remote_server(server_name: &str, config: &Value) -> Result<RemoteServer, Stri
             token: tokio::sync::Mutex::new(token),
         }),
     })
-}
-
-fn unset_url_message(server_name: &str, names: &str) -> String {
-    format!("the URL of '{}' uses variables that are not set: {}", server_name, names)
-}
-
-/// The value of `${name}` in a header or URL of `config`: the config's own
-/// `env` value first, then the agent's environment. The own value may be one
-/// more reference into the environment.
-fn value_for_reference(
-    config: &Value,
-    name: &str,
-    environment: &dyn Fn(&str) -> Option<String>,
-) -> Option<String> {
-    let own = config.get("env").and_then(|env| env.get(name)).and_then(Value::as_str).filter(|own| !own.is_empty());
-    let Some(own) = own else {
-        return environment(name);
-    };
-    match fill_references(own, environment) {
-        Filled::Complete(value) => Some(value),
-        Filled::Partial { .. } | Filled::Unset(_) => None,
-    }
 }
 
 /// The library's headers with their references filled in, and the headers
@@ -2308,7 +2282,7 @@ mod tests {
         let environment = |name: &str| {
             environment.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string())
         };
-        let lookup = |name: &str| value_for_reference(&config, name, &environment);
+        let lookup = |name: &str| mcp_literals::value_for_reference(&config, name, &environment);
         let (headers, left_out) = library_headers(&config, &lookup).expect("valid headers");
         assert!(headers.values().all(HeaderValue::is_sensitive), "a debug print must not show them");
         let headers =
