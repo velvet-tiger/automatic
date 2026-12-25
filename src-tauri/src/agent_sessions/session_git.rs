@@ -7,7 +7,12 @@
 //! only while its own git fingerprint, worktree-scope settings included,
 //! is exactly the one the user trusted there, or differs from it only by
 //! the worktree's own submodule git folders mirroring the project's. Anything else needs the
-//! worktree's own trust, through the usual trust notice.
+//! worktree's own trust, through the usual trust notice. A pull request's
+//! worktree never uses the project folder's trust.
+//!
+//! The review that trusts a folder for sessions records its git trust too
+//! ([`TrustStore::accept`]). Folders trusted before that get theirs from one
+//! pass at launch ([`super::git_trust_pass`]), never from a check here.
 //!
 //! "Merge to main" runs in the folder where the main branch is checked
 //! out, usually the project folder, with that folder's own git trust.
@@ -77,7 +82,8 @@ impl GitCheckout {
     /// or with the one the main checkout would have when the worktree adds
     /// nothing but its own submodule git folders
     /// ([`GitTrustScan::main_checkout_fingerprint`]), and the two share one
-    /// repository. Runs git only in that last case.
+    /// repository. A pull request's worktree may not. Runs git only to
+    /// check those last two.
     pub fn git_trusted(&self, store: &TrustStore, scan: &GitTrustScan) -> Result<bool, String> {
         match self {
             Self::Own(dir) => store.is_git_trusted(dir, &scan.fingerprint),
@@ -90,12 +96,17 @@ impl GitCheckout {
                         Some(main) => store.is_git_trusted(project, main)?,
                         None => false,
                     };
-                if !project_trusted {
-                    return Ok(false);
-                }
-                shares_repository(worktree, project)
+                Ok(project_trusted && self.may_use_projects_trust() && shares_repository(worktree, project)?)
             }
         }
+    }
+
+    /// Whether the project folder's trust may answer for this checkout: it
+    /// is a session worktree that holds no pull request. A pull request's
+    /// files come from its author, so its worktree needs its own trust.
+    /// Runs git.
+    fn may_use_projects_trust(&self) -> bool {
+        matches!(self, Self::SessionWorktree { worktree, .. } if !crate::sync::is_pull_request_worktree(worktree))
     }
 
     /// Carry over the git trust this checkout relies on, its own and a
@@ -117,7 +128,7 @@ impl GitCheckout {
     /// Whether the user ever trusted this checkout, or the project folder a
     /// session worktree relies on, for git actions.
     pub fn trust_recorded(&self, store: &TrustStore) -> Result<bool, String> {
-        Ok(store.git_recorded(self.dir())? || store.git_recorded(self.project_dir())?)
+        Ok(store.git_recorded(self.dir())? || (self.may_use_projects_trust() && store.git_recorded(self.project_dir())?))
     }
 
     /// Whether this checkout needs git trust again because Automatic's
@@ -126,7 +137,9 @@ impl GitCheckout {
     /// folder's, so that record answers for it.
     pub fn check_changed(&self, store: &TrustStore) -> Result<bool, String> {
         match self {
-            Self::SessionWorktree { worktree, project } if !store.git_recorded(worktree)? => store.git_record_outdated(project),
+            Self::SessionWorktree { worktree, project } if !store.git_recorded(worktree)? => {
+                Ok(self.may_use_projects_trust() && store.git_record_outdated(project)?)
+            }
             _ => store.git_record_outdated(self.dir()),
         }
     }
@@ -288,11 +301,21 @@ pub enum MainCheckoutTrust {
     Untrustable(String),
 }
 
+/// Whether `repo` is a main checkout, not a linked worktree: its git folder
+/// is the repository's common one.
+pub(super) fn is_main_checkout(repo: &GitRepo) -> Result<bool, String> {
+    let paths = repo.write_paths()?;
+    let canonical = |p: &Path| std::fs::canonicalize(p).map_err(|e| format!("Could not find {}: {}", p.display(), e));
+    Ok(canonical(&paths.git_dir)? == canonical(&paths.common_dir)?)
+}
+
 /// Move `folder`'s git trust record to the current check when it was made
 /// with an older one and the folder has not changed since
 /// ([`TrustStore::carry_git_trust`]). Runs git only for a record it
-/// can compare.
+/// can compare. Never records trust the folder did not have. Waits for the
+/// one-time pass that does ([`super::git_trust_pass`]). Blocks.
 pub(super) fn carry_over_git_trust(store: &TrustStore, folder: &Path) -> Result<(), String> {
+    super::git_trust_pass::wait();
     if !store.git_record_carriable(folder)? {
         return Ok(());
     }

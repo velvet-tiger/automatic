@@ -191,7 +191,7 @@ pub struct RunStart {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeProblem {
     /// The worktree is still there. False: it is gone, and a later step
-    /// failed.
+    /// failed or some of its files are left.
     pub kept: bool,
     pub problem: String,
 }

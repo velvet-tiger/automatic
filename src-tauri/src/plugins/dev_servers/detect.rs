@@ -1,51 +1,53 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::types::{NpmScriptEntry, PackageManager};
+use super::types::PackageManager;
 
-/// Detect which package manager governs a directory, from its lockfile.
-/// Falls back to npm when only `package.json` is present (no lockfile
-/// committed yet). Returns `None` when there is no `package.json` at all.
-pub fn detect_package_manager(dir: &Path) -> Option<PackageManager> {
-    if dir.join("pnpm-lock.yaml").is_file() {
-        return Some(PackageManager::Pnpm);
-    }
-    if dir.join("yarn.lock").is_file() {
-        return Some(PackageManager::Yarn);
-    }
-    if dir.join("package-lock.json").is_file() {
-        return Some(PackageManager::Npm);
-    }
-    if dir.join("package.json").is_file() {
-        return Some(PackageManager::Npm);
-    }
-    None
+pub const DENO_FILES: &[&str] = &["deno.json", "deno.jsonc"];
+pub const JUST_FILES: &[&str] = &["justfile", "Justfile", "JUSTFILE", ".justfile"];
+/// The names go-task looks for, in its order.
+pub const TASK_FILES: &[&str] = &[
+    "Taskfile.yml",
+    "taskfile.yml",
+    "Taskfile.yaml",
+    "taskfile.yaml",
+    "Taskfile.dist.yml",
+    "taskfile.dist.yml",
+    "Taskfile.dist.yaml",
+    "taskfile.dist.yaml",
+];
+/// The names GNU make looks for, in its order.
+pub const MAKE_FILES: &[&str] = &["GNUmakefile", "makefile", "Makefile"];
+
+/// Files that show which runner a folder uses, most specific first. A
+/// `package.json` outranks the general task runners, which such projects
+/// often carry as well.
+const SIGNALS: &[(&[&str], PackageManager)] = &[
+    (&["pnpm-lock.yaml"], PackageManager::Pnpm),
+    (&["yarn.lock"], PackageManager::Yarn),
+    (&["bun.lock", "bun.lockb"], PackageManager::Bun),
+    (&["package-lock.json", "package.json"], PackageManager::Npm),
+    (DENO_FILES, PackageManager::Deno),
+    (JUST_FILES, PackageManager::Just),
+    (TASK_FILES, PackageManager::Task),
+    (MAKE_FILES, PackageManager::Make),
+    (&["composer.json"], PackageManager::Composer),
+    (&["uv.lock"], PackageManager::Uv),
+    (&["poetry.lock"], PackageManager::Poetry),
+    (&["Cargo.toml"], PackageManager::Cargo),
+];
+
+/// The first of `names` that is a file in `dir`.
+pub fn first_file(dir: &Path, names: &[&str]) -> Option<PathBuf> {
+    names.iter().map(|name| dir.join(name)).find(|path| path.is_file())
 }
 
-/// Read the `scripts` object from a directory's `package.json`, sorted by
-/// name (this crate's `serde_json` is built without the `preserve_order`
-/// feature, so object key order is not preserved from the source file).
-pub fn list_npm_scripts(dir: &Path) -> Result<Vec<NpmScriptEntry>, String> {
-    let path = dir.join("package.json");
-    if !path.is_file() {
-        return Err(format!("No package.json in '{}'", dir.display()));
-    }
-    let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let value: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| format!("Invalid package.json: {}", e))?;
-
-    let Some(scripts) = value.get("scripts").and_then(|s| s.as_object()) else {
-        return Ok(Vec::new());
-    };
-
-    Ok(scripts
+/// Detect which runner a directory uses, from the files in it. Returns
+/// `None` when it has none of them.
+pub fn detect_package_manager(dir: &Path) -> Option<PackageManager> {
+    SIGNALS
         .iter()
-        .filter_map(|(name, command)| {
-            command.as_str().map(|command| NpmScriptEntry {
-                name: name.clone(),
-                command: command.to_string(),
-            })
-        })
-        .collect())
+        .find(|(names, _)| first_file(dir, names).is_some())
+        .map(|(_, package_manager)| *package_manager)
 }
 
 #[cfg(test)]
@@ -86,32 +88,45 @@ mod tests {
         assert_eq!(detect_package_manager(tmp.path()), None);
     }
 
+    /// Every signal file present at once, removed one at a time, must show
+    /// the runners in this order.
     #[test]
-    fn lists_scripts_by_name() {
+    fn detects_runners_in_order() {
         let tmp = TempDir::new().unwrap();
-        write(
-            tmp.path(),
-            "package.json",
-            r#"{"scripts": {"dev": "vite", "build": "vite build"}}"#,
-        );
-        let scripts = list_npm_scripts(tmp.path()).unwrap();
-        assert_eq!(scripts.len(), 2);
-        assert_eq!(scripts[0].name, "build");
-        assert_eq!(scripts[0].command, "vite build");
-        assert_eq!(scripts[1].name, "dev");
-        assert_eq!(scripts[1].command, "vite");
+        let order = [
+            ("pnpm-lock.yaml", PackageManager::Pnpm),
+            ("yarn.lock", PackageManager::Yarn),
+            ("bun.lock", PackageManager::Bun),
+            ("bun.lockb", PackageManager::Bun),
+            ("package-lock.json", PackageManager::Npm),
+            ("package.json", PackageManager::Npm),
+            ("deno.json", PackageManager::Deno),
+            ("deno.jsonc", PackageManager::Deno),
+            ("justfile", PackageManager::Just),
+            (".justfile", PackageManager::Just),
+            ("Taskfile.yml", PackageManager::Task),
+            ("taskfile.dist.yaml", PackageManager::Task),
+            ("GNUmakefile", PackageManager::Make),
+            ("Makefile", PackageManager::Make),
+            ("composer.json", PackageManager::Composer),
+            ("uv.lock", PackageManager::Uv),
+            ("poetry.lock", PackageManager::Poetry),
+            ("Cargo.toml", PackageManager::Cargo),
+        ];
+        for (name, _) in order {
+            write(tmp.path(), name, "");
+        }
+        for (name, expected) in order {
+            assert_eq!(detect_package_manager(tmp.path()), Some(expected), "{name}");
+            std::fs::remove_file(tmp.path().join(name)).unwrap();
+        }
+        assert_eq!(detect_package_manager(tmp.path()), None);
     }
 
     #[test]
-    fn empty_scripts_when_key_missing() {
+    fn a_folder_named_like_a_signal_file_is_ignored() {
         let tmp = TempDir::new().unwrap();
-        write(tmp.path(), "package.json", "{}");
-        assert_eq!(list_npm_scripts(tmp.path()).unwrap(), Vec::new());
-    }
-
-    #[test]
-    fn errors_without_package_json() {
-        let tmp = TempDir::new().unwrap();
-        assert!(list_npm_scripts(tmp.path()).is_err());
+        std::fs::create_dir(tmp.path().join("Makefile")).unwrap();
+        assert_eq!(detect_package_manager(tmp.path()), None);
     }
 }

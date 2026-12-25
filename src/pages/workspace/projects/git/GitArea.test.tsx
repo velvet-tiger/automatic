@@ -244,7 +244,9 @@ describe("GitArea", () => {
     try {
       render(<GitArea projectKey="key-a" />);
       fireEvent.click(await screen.findByRole("tab", { name: "History" }));
-      const divider = await screen.findByRole("separator", { name: "Resize commit details" });
+      const list = await screen.findByRole("list", { name: "Commits" });
+      fireEvent.click(within(list).getByRole("button", { name: /Merge branch 'x'/ }));
+      const divider = screen.getByRole("separator", { name: "Resize commit details" });
       expect(divider).toHaveAttribute("aria-valuenow", "450");
       // Showing it narrower does not change the saved width.
       expect(localStorage.getItem("automatic.git.historyDetailWidth")).toBe("520");
@@ -256,6 +258,27 @@ describe("GitArea", () => {
       area.mockRestore();
       localStorage.clear();
     }
+  });
+
+  it("shows the commit details only while a commit is chosen", async () => {
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    const list = await screen.findByRole("list", { name: "Commits" });
+    expect(screen.queryByRole("separator", { name: "Resize commit details" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close commit details" })).toBeNull();
+
+    const row = within(list).getByRole("button", { name: /Merge branch 'x'/ });
+    fireEvent.click(row);
+    expect(screen.getByRole("separator", { name: "Resize commit details" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Copy hash" })).toBeInTheDocument();
+
+    const close = screen.getByRole("button", { name: "Close commit details" });
+    close.focus();
+    fireEvent.click(close);
+    expect(screen.queryByRole("separator", { name: "Resize commit details" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy hash" })).toBeNull();
+    expect(row).not.toHaveAttribute("aria-current");
+    expect(row).toHaveFocus();
   });
 
   it("marks a closed folder that holds the current branch, and makes the shown branch's folder the Tab stop", async () => {

@@ -6,6 +6,7 @@
  * automatic-meta/general/plans/orchestrators/plan.md.
  */
 import { invoke } from "@tauri-apps/api/core";
+import { shownFolder } from "./agentSessions";
 import type { AgentId, FolderTrust, PermissionMode, SessionSummary } from "./agentSessions";
 
 /** The window event sent when an orchestrator's state changes. Its payload is the orchestrator id. */
@@ -615,7 +616,7 @@ export interface TrustFailure {
 
 /**
  * The projects in orchestrator `id`'s scope whose folders are not trusted,
- * with what each folder's settings do. Ignored projects are included, with
+ * with what each folder's settings and git do. Ignored projects are included, with
  * `ignored` set.
  */
 export async function untrustedProjects(id: string): Promise<UntrustedProject[]> {
@@ -632,12 +633,12 @@ export async function ignoreScopeProjects(id: string, keys: string[], ignored: b
 }
 
 /**
- * Trust the folders of `projects`, each with the fingerprint the user
- * reviewed. Only projects in orchestrator `id`'s scope are trusted. Returns
+ * Trust the folders of `projects` for sessions and git actions, each as the
+ * user reviewed it. Only projects in orchestrator `id`'s scope are trusted. Returns
  * the ones that were not, and why.
  */
 export async function trustScopeProjects(id: string, projects: UntrustedProject[]): Promise<TrustFailure[]> {
-  const requests = projects.map((p) => ({ project: p.key, fingerprint: p.trust.fingerprint }));
+  const requests = projects.map((p) => ({ project: p.key, shown: shownFolder(p.trust) }));
   return (await invoke<TrustFailure[] | undefined>("orchestrator_trust_projects", { id, projects: requests })) ?? [];
 }
 

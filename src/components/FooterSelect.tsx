@@ -50,6 +50,7 @@ export function FooterSelect<T extends string>({
   value,
   options,
   onChange,
+  onRepick,
   disabled = false,
   iconOnly = false,
   display,
@@ -57,6 +58,7 @@ export function FooterSelect<T extends string>({
   valueClassName,
   align = "start",
   size = "default",
+  overPage = false,
   id,
 }: {
   /** Accessible name, such as "Project". Also the tooltip when `iconOnly`. */
@@ -65,6 +67,8 @@ export function FooterSelect<T extends string>({
   value: T;
   options: FooterSelectOption<T>[];
   onChange: (value: T) => void;
+  /** Called instead of `onChange` when the user picks the value already shown. */
+  onRepick?: () => void;
   disabled?: boolean;
   /** Show only the icon. Needs `icon`. */
   iconOnly?: boolean;
@@ -79,13 +83,15 @@ export function FooterSelect<T extends string>({
   align?: "start" | "end";
   /** "heading" fits the picker into a line of heading text. "field" draws a form field. */
   size?: "default" | "heading" | "field";
+  /** Draw the list over the page in either look, for a picker in a dialog that could cut it off. */
+  overPage?: boolean;
   /** Id of the button, so a `<label htmlFor>` can point at it. */
   id?: string;
 }) {
   const heading = size === "heading";
   const field = size === "field";
   // UI 2.0 draws the list over the page, so a card or pane around the picker cannot cut it off.
-  const floating = useUi2();
+  const floating = useUi2() || overPage;
   const [open, setOpen] = useState(false);
   const isOpen = open && !disabled;
   const rootRef = useRef<HTMLDivElement>(null);
@@ -137,6 +143,7 @@ export function FooterSelect<T extends string>({
   const pick = (next: T) => {
     close(true);
     if (next !== value) onChange(next);
+    else onRepick?.();
   };
 
   const onTriggerKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {

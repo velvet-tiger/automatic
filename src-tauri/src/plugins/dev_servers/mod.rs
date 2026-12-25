@@ -1,10 +1,12 @@
+mod arguments;
 pub mod commands;
 mod detect;
 mod process;
 pub(crate) mod registry;
+mod suggestions;
 mod types;
 
-pub use types::{DevServerStatus, LogLine, LogStream, NpmScriptEntry, PackageManager, ServerConfig};
+pub use types::{DevServerStatus, LogLine, LogStream, PackageManager, ScriptSuggestion, ServerConfig};
 
 use crate::core::tools::ToolKind;
 use crate::core::{PluginCategory, PluginManifest, PluginToolDeclaration};
@@ -26,14 +28,13 @@ pub fn adopt_legacy_project(old_name: &str, store_key: &str) -> Result<(), Strin
 /// Automatic plugin registry. Called by `core::app_plugins::bundled_plugins()`.
 ///
 /// Declares a "dev-servers" tool that, when added to a project, gives it a
-/// Servers tab for starting, stopping, and monitoring npm, pnpm, and yarn
-/// dev servers. Enabling the plugin also surfaces a cross-project "Servers"
+/// Servers tab for starting, stopping, and monitoring dev servers. Enabling the plugin also surfaces a cross-project "Servers"
 /// view under the global Tools section.
 pub fn manifest() -> PluginManifest {
     PluginManifest {
         id: "dev-servers".to_string(),
         name: "Dev Servers".to_string(),
-        description: "Start, stop, and monitor npm, pnpm, and yarn dev servers for a project. \
+        description: "Start, stop, and monitor dev servers for a project. \
                       Adds a Servers tab to each project and a cross-project view under Tools."
             .to_string(),
         version: "1.0.0".to_string(),
@@ -42,7 +43,7 @@ pub fn manifest() -> PluginManifest {
         tool: Some(PluginToolDeclaration {
             name: "dev-servers".to_string(),
             display_name: "Servers".to_string(),
-            description: "Start, stop, and monitor npm, pnpm, and yarn dev servers.".to_string(),
+            description: "Start, stop, and monitor dev servers.".to_string(),
             url: "https://github.com/velvet-tiger/automatic".to_string(),
             github_repo: Some("velvet-tiger/automatic".to_string()),
             kind: ToolKind::Server,

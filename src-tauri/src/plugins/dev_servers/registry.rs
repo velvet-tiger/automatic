@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use super::types::{PackageManager, ServerConfig};
+use super::types::ServerConfig;
 
 /// Directory holding one JSON file per project, each containing that
 /// project's list of configured dev servers. Self-contained under this
@@ -54,13 +54,16 @@ pub fn find_config(project: &str, id: &str) -> Result<ServerConfig, String> {
 /// A blank name is stored as empty, so the server is shown by its command
 /// line (`ServerConfig::display_name`) and stays in step if the command
 /// changes later.
+///
+/// Errors when the script is blank, or is an argument line with unbalanced
+/// quotes, which could never start.
 pub fn save_config(project: &str, mut config: ServerConfig) -> Result<ServerConfig, String> {
     config.name = config.name.trim().to_string();
     if config.script.trim().is_empty() {
-        return Err(match config.package_manager {
-            PackageManager::Command => "Command cannot be empty".into(),
-            _ => "Script cannot be empty".into(),
-        });
+        return Err(format!("{} cannot be empty", config.package_manager.script_label()));
+    }
+    if let Some(runner) = config.package_manager.runner() {
+        runner.arguments(&config.script)?;
     }
 
     let mut configs = list_configs(project)?;
@@ -258,6 +261,7 @@ pub fn remove_project(project: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::core::with_test_home;
+    use crate::plugins::dev_servers::PackageManager;
     use tempfile::TempDir;
 
     fn tmp() -> TempDir {
@@ -339,6 +343,26 @@ mod tests {
             let mut script = sample();
             script.script = String::new();
             assert_eq!(save_config("demo", script).unwrap_err(), "Script cannot be empty");
+
+            let mut target = sample();
+            target.package_manager = PackageManager::Make;
+            target.script = " ".into();
+            assert_eq!(save_config("demo", target).unwrap_err(), "Target cannot be empty");
+        });
+    }
+
+    #[test]
+    fn save_rejects_unbalanced_quotes_and_writes_nothing() {
+        let tmp = tmp();
+        with_test_home(tmp.path().to_path_buf(), || {
+            for pm in [PackageManager::Cargo, PackageManager::Uv, PackageManager::Poetry] {
+                let mut config = sample();
+                config.package_manager = pm;
+                config.script = r#"run "api"#.into();
+                let err = save_config("demo", config).unwrap_err();
+                assert!(err.contains("quote"), "{err}");
+            }
+            assert!(list_configs("demo").unwrap().is_empty());
         });
     }
 

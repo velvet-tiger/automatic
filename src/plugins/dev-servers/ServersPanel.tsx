@@ -18,6 +18,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { FooterSelect } from "../../components/FooterSelect";
 import { openExternalUrl } from "../../lib/externalLinks";
 import { terminalChatMessage } from "../../lib/terminal";
 import {
@@ -28,16 +29,24 @@ import {
   describeServerDetails,
   packageManagerBadge,
   packageManagerLabel,
+  scriptFieldExample,
+  scriptFieldHint,
+  scriptFieldLabel,
+  scriptRequiredMessage,
   serverDisplayName,
+  suggestedServerName,
+  suggestionSource,
   type DevServerStatus,
   type LogLine,
-  type NpmScriptEntry,
   type PackageManager,
+  type ScriptSuggestion,
   type ServerConfig,
 } from "./types";
 
 const STATUS_POLL_MS = 2000;
 const LOG_POLL_MS = 1500;
+
+const RUNNER_OPTIONS = PACKAGE_MANAGERS.map((pm) => ({ value: pm, label: packageManagerLabel(pm) }));
 
 interface ServersPanelProps {
   /** The project's local_key. */
@@ -55,7 +64,14 @@ interface FormState {
   id: string;
   name: string;
   packageManager: PackageManager;
+  /** The user picked the runner, or it was saved. Detection must then leave it alone. */
+  userChoseRunner: boolean;
   script: string;
+  /**
+   * The script text that came, or may have come, from the project's files.
+   * It must not reach the shell line of a custom command.
+   */
+  suggestedScript: string | null;
   subdirectory: string;
   port: string;
 }
@@ -64,10 +80,39 @@ const EMPTY_FORM: FormState = {
   id: "",
   name: "",
   packageManager: "npm",
+  userChoseRunner: false,
   script: "",
+  suggestedScript: null,
   subdirectory: "",
   port: "",
 };
+
+/** The runner a folder's files point to, or null when none do. */
+function detectRunner(projectDir: string, subdirectory: string): Promise<PackageManager | null> {
+  return invoke<PackageManager | null>("detect_dev_server_package_manager", {
+    projectDir,
+    subdirectory: subdirectory || undefined,
+  });
+}
+
+/** What `packageManager` can start in a folder. Empty when its file is missing or cannot be read. */
+async function listSuggestions(
+  projectDir: string,
+  subdirectory: string,
+  packageManager: PackageManager
+): Promise<ScriptSuggestion[]> {
+  try {
+    return await invoke<ScriptSuggestion[]>("list_dev_server_scripts", {
+      projectDir,
+      subdirectory: subdirectory || undefined,
+      packageManager,
+    });
+  } catch (err) {
+    // Suggestions are optional: the user can still type the value.
+    console.warn(`No ${packageManager} suggestions:`, err);
+    return [];
+  }
+}
 
 function statusFor(statuses: DevServerStatus[], id: string): DevServerStatus | undefined {
   return statuses.find((s) => s.id === id);
@@ -82,14 +127,17 @@ export default function ServersPanel({ projectKey, projectDirectory, onSendToAge
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [logLines, setLogLines] = useState<LogLine[]>([]);
   const [form, setForm] = useState<FormState | null>(null);
-  const [detectedScripts, setDetectedScripts] = useState<NpmScriptEntry[]>([]);
+  const [detectedScripts, setDetectedScripts] = useState<ScriptSuggestion[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // Counts the form's suggestion requests, so a late answer to an earlier
+  // one can be told apart and dropped.
+  const suggestionRequest = useRef(0);
 
   // Quick-add suggestions shown in the empty state, detected from the
-  // project root's package.json. Only relevant while no servers are
+  // project root's files. Only relevant while no servers are
   // configured yet — once one exists, the suggestions are no longer shown.
-  const [suggestedScripts, setSuggestedScripts] = useState<NpmScriptEntry[]>([]);
+  const [suggestedScripts, setSuggestedScripts] = useState<ScriptSuggestion[]>([]);
   const [suggestedPackageManager, setSuggestedPackageManager] = useState<PackageManager>("npm");
   const [addingScript, setAddingScript] = useState<string | null>(null);
 
@@ -165,18 +213,10 @@ export default function ServersPanel({ projectKey, projectDirectory, onSendToAge
     let cancelled = false;
     (async () => {
       try {
-        const [pm, scripts] = await Promise.all([
-          invoke<PackageManager | null>("detect_dev_server_package_manager", {
-            projectDir: projectDirectory,
-            subdirectory: undefined,
-          }),
-          invoke<NpmScriptEntry[]>("list_dev_server_scripts", {
-            projectDir: projectDirectory,
-            subdirectory: undefined,
-          }).catch(() => []),
-        ]);
+        const pm = await detectRunner(projectDirectory, "");
+        const scripts = pm ? await listSuggestions(projectDirectory, "", pm) : [];
         if (cancelled) return;
-        setSuggestedPackageManager(pm ?? "npm");
+        if (pm) setSuggestedPackageManager(pm);
         setSuggestedScripts(scripts);
       } catch {
         if (!cancelled) setSuggestedScripts([]);
@@ -187,13 +227,13 @@ export default function ServersPanel({ projectKey, projectDirectory, onSendToAge
     };
   }, [loading, configs.length, projectDirectory]);
 
-  const handleQuickAdd = async (script: NpmScriptEntry) => {
+  const handleQuickAdd = async (script: ScriptSuggestion) => {
     setAddingScript(script.name);
     setError(null);
     try {
       const payload: ServerConfig = {
         id: "",
-        name: script.name,
+        name: suggestedServerName(suggestedPackageManager, script.name),
         package_manager: suggestedPackageManager,
         script: script.name,
         subdirectory: "",
@@ -256,28 +296,29 @@ export default function ServersPanel({ projectKey, projectDirectory, onSendToAge
     }
   };
 
-  const runDetection = useCallback(
-    async (subdirectory: string) => {
-      try {
-        const [pm, scripts] = await Promise.all([
-          invoke<PackageManager | null>("detect_dev_server_package_manager", {
-            projectDir: projectDirectory,
-            subdirectory: subdirectory || undefined,
-          }),
-          invoke<NpmScriptEntry[]>("list_dev_server_scripts", {
-            projectDir: projectDirectory,
-            subdirectory: subdirectory || undefined,
-          }).catch(() => []),
-        ]);
-        setDetectedScripts(scripts);
-        if (pm) {
-          setForm((prev) =>
-            prev ? { ...prev, packageManager: applyDetectedPackageManager(prev.packageManager, pm) } : prev
-          );
+  /**
+   * Refresh the form's suggestions for its runner and folder, first
+   * detecting the runner if the user has not chosen one. The old suggestions
+   * stay until the new ones arrive, so a click that also leaves the
+   * subdirectory field does not have its target move away.
+   */
+  const refreshSuggestions = useCallback(
+    async ({ packageManager, userChoseRunner, subdirectory }: FormState) => {
+      const request = ++suggestionRequest.current;
+      const isStale = () => request !== suggestionRequest.current;
+      const folder = subdirectory.trim();
+      let runner = packageManager;
+      if (!userChoseRunner) {
+        try {
+          runner = applyDetectedPackageManager(runner, await detectRunner(projectDirectory, folder), userChoseRunner);
+        } catch (err) {
+          console.warn("Failed to detect how the project runs:", err);
         }
-      } catch {
-        setDetectedScripts([]);
+        if (isStale()) return;
+        setForm((prev) => (prev ? { ...prev, packageManager: runner } : prev));
       }
+      const scripts = await listSuggestions(projectDirectory, folder, runner);
+      if (!isStale()) setDetectedScripts(scripts);
     },
     [projectDirectory]
   );
@@ -297,30 +338,46 @@ export default function ServersPanel({ projectKey, projectDirectory, onSendToAge
     setFormError(null);
     setForm({ ...EMPTY_FORM });
     setDetectedScripts([]);
-    void runDetection("");
+    void refreshSuggestions(EMPTY_FORM);
   };
 
   const openEditForm = (config: ServerConfig) => {
     setFormError(null);
-    setForm({
+    const saved: FormState = {
       id: config.id,
       name: config.name,
       packageManager: config.package_manager,
+      userChoseRunner: true,
       script: config.script,
+      // A saved server does not record whether its script was typed or picked.
+      suggestedScript: config.package_manager === "command" ? null : config.script,
       subdirectory: config.subdirectory,
       port: config.port ? String(config.port) : "",
-    });
+    };
+    setForm(saved);
     setDetectedScripts([]);
-    void runDetection(config.subdirectory);
+    void refreshSuggestions(saved);
   };
 
   const closeForm = () => {
+    suggestionRequest.current += 1;
     setForm(null);
     setFormError(null);
   };
 
   const handleSubdirectoryBlur = () => {
-    if (form) void runDetection(form.subdirectory.trim());
+    if (form) void refreshSuggestions(form);
+  };
+
+  const handleRunnerChange = (packageManager: PackageManager) => {
+    if (!form) return;
+    const next: FormState = { ...form, packageManager, userChoseRunner: true };
+    if (packageManager === "command" && form.script.trim() === form.suggestedScript?.trim()) {
+      next.script = "";
+    }
+    setForm(next);
+    setDetectedScripts([]);
+    void refreshSuggestions(next);
   };
 
   const handleSave = async () => {
@@ -330,7 +387,7 @@ export default function ServersPanel({ projectKey, projectDirectory, onSendToAge
     const name = form.name.trim();
     const script = form.script.trim();
     if (!script) {
-      setFormError(form.packageManager === "command" ? "Command is required." : "Script is required.");
+      setFormError(scriptRequiredMessage(form.packageManager));
       return;
     }
     let port: number | null = null;
@@ -384,7 +441,7 @@ export default function ServersPanel({ projectKey, projectDirectory, onSendToAge
           <div>
             <h2 className="text-[15px] font-semibold text-text-base">Servers</h2>
             <p className="text-[12px] text-text-muted mt-0.5 max-w-xl">
-              Start, stop, and monitor npm, pnpm, and yarn dev servers for this project.
+              Start, stop, and monitor dev servers for this project.
             </p>
           </div>
         </div>
@@ -420,12 +477,12 @@ export default function ServersPanel({ projectKey, projectDirectory, onSendToAge
             <ServerIcon size={24} className="text-text-muted mb-3" />
             <p className="text-[13px] text-text-base font-medium mb-1">No servers configured</p>
             <p className="text-[12px] text-text-muted max-w-sm">
-              Add a server to run an npm, pnpm, or yarn script, or any command such as make serve, for this project and monitor its output here.
+              Add a server to run a package script, a make target or any other command for this project, and monitor its output here.
             </p>
             {suggestedScripts.length > 0 && (
               <div className="mt-5 w-full max-w-sm">
                 <p className="text-[11px] text-text-muted mb-2">
-                  Detected in package.json — add as a server:
+                  Detected in {suggestionSource(suggestedPackageManager)}. Add as a server:
                 </p>
                 <div className="flex flex-wrap justify-center gap-1.5">
                   {suggestedScripts.map((s) => (
@@ -478,6 +535,7 @@ export default function ServersPanel({ projectKey, projectDirectory, onSendToAge
           error={formError}
           saving={saving}
           isEditing={!!form.id}
+          onRunnerChange={handleRunnerChange}
           onSubdirectoryBlur={handleSubdirectoryBlur}
           onCancel={closeForm}
           onSave={handleSave}
@@ -754,10 +812,11 @@ function ServerRow({
 interface ServerFormDialogProps {
   form: FormState;
   setForm: (updater: (prev: FormState | null) => FormState | null) => void;
-  detectedScripts: NpmScriptEntry[];
+  detectedScripts: ScriptSuggestion[];
   error: string | null;
   saving: boolean;
   isEditing: boolean;
+  onRunnerChange: (packageManager: PackageManager) => void;
   onSubdirectoryBlur: () => void;
   onCancel: () => void;
   onSave: () => void;
@@ -770,18 +829,20 @@ function ServerFormDialog({
   error,
   saving,
   isEditing,
+  onRunnerChange,
   onSubdirectoryBlur,
   onCancel,
   onSave,
 }: ServerFormDialogProps) {
   const update = (patch: Partial<FormState>) => setForm((prev) => (prev ? { ...prev, ...patch } : prev));
-  const isCommand = form.packageManager === "command";
+  const fieldHint = scriptFieldHint(form.packageManager);
+  const example = scriptFieldExample(form.packageManager);
   // Show the command as the name placeholder, since a blank name defaults to it.
-  const namePlaceholder = form.script.trim()
-    ? serverDisplayName({ name: "", package_manager: form.packageManager, script: form.script })
-    : isCommand
-      ? "make serve"
-      : "npm run dev";
+  const namePlaceholder = serverDisplayName({
+    name: "",
+    package_manager: form.packageManager,
+    script: form.script.trim() || example,
+  });
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
@@ -820,44 +881,39 @@ function ServerFormDialog({
 
           <div>
             <label className="block text-[11px] font-medium text-text-muted mb-1">Run with</label>
-            <div className="relative">
-              <select
-                value={form.packageManager}
-                onChange={(e) => update({ packageManager: e.target.value as PackageManager })}
-                className="w-full appearance-none text-[12px] text-text-base bg-bg-input border border-border-strong/50 rounded-md px-2.5 pr-7 py-1.5 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors"
-              >
-                {PACKAGE_MANAGERS.map((pm) => (
-                  <option key={pm} value={pm}>
-                    {packageManagerLabel(pm)}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />
-            </div>
+            <FooterSelect
+              size="field"
+              label="Run with"
+              overPage
+              value={form.packageManager}
+              options={RUNNER_OPTIONS}
+              onChange={onRunnerChange}
+              onRepick={() => onRunnerChange(form.packageManager)}
+            />
           </div>
 
           <div>
             <label className="block text-[11px] font-medium text-text-muted mb-1">
-              {isCommand ? "Command" : "Script"}
-              {isCommand && <span className="text-text-muted/60"> (runs in your shell from the server's folder)</span>}
+              {scriptFieldLabel(form.packageManager)}
+              {fieldHint && <span className="text-text-muted/60"> ({fieldHint})</span>}
             </label>
             <input
               type="text"
               value={form.script}
               onChange={(e) => update({ script: e.target.value })}
-              placeholder={isCommand ? "make serve" : "dev"}
+              placeholder={example}
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}
               className="w-full text-[12px] text-text-base bg-bg-input border border-border-strong/50 rounded-md px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors"
             />
-            {!isCommand && detectedScripts.length > 0 && (
+            {detectedScripts.length > 0 && (
               <div className="flex flex-wrap gap-1.5 mt-2">
                 {detectedScripts.map((s) => (
                   <button
                     key={s.name}
                     type="button"
-                    onClick={() => update({ script: s.name })}
+                    onClick={() => update({ script: s.name, suggestedScript: s.name })}
                     title={s.command}
                     className={`px-2 py-0.5 rounded text-[11px] border transition-colors ${
                       form.script === s.name

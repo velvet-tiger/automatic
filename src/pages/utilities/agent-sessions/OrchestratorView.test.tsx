@@ -456,7 +456,7 @@ describe("OrchestratorView trust review", () => {
     key,
     name,
     ignored: false,
-    trust: { folder: `/work/${key}`, trusted: false, settings, fingerprint: `fp-${key}` },
+    trust: { folder: `/work/${key}`, trusted: false, settings, fingerprint: `fp-${key}`, git: { state: "noRepository" }, project: null, projectDiffers: [] },
   });
   const hook = { file: ".claude/settings.json", kind: "hook" as const, detail: "npm run lint", addedByAutomatic: false };
 
@@ -489,8 +489,8 @@ describe("OrchestratorView trust review", () => {
     expect(trusted[0]).toEqual({
       id: "o1",
       projects: [
-        { project: "kelpie", fingerprint: "fp-kelpie" },
-        { project: "portly", fingerprint: "fp-portly" },
+        { project: "kelpie", shown: { fingerprint: "fp-kelpie", git: { state: "noRepository" } } },
+        { project: "portly", shown: { fingerprint: "fp-portly", git: { state: "noRepository" } } },
       ],
     });
     // Checked again after trusting: the skipped project still waits.

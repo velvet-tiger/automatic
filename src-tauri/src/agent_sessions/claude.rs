@@ -244,6 +244,10 @@ pub struct ClaudeProtocol {
     steers: HashSet<String>,
     /// The user asked for a compaction and its turn has not ended.
     compacting: bool,
+    /// The last [`SessionEvent::CompactingChanged`] said a compaction is
+    /// running, and nothing has ended it since. True for the user's
+    /// compactions and for those Claude starts itself.
+    compacting_reported: bool,
 }
 
 /// A `user` message carrying `text`, then one block per attached image.
@@ -857,8 +861,12 @@ impl AgentProtocol for ClaudeProtocol {
         self.turn_active = true;
         // `/compact` with instructions for the summary comes as a message.
         self.compacting = is_compact_command(text);
+        let mut events = vec![SessionEvent::TurnStarted];
+        if self.compacting {
+            events.extend(self.report_compacting(true));
+        }
         Ok(Step {
-            events: vec![SessionEvent::TurnStarted],
+            events,
             send: vec![message],
         })
     }
@@ -917,8 +925,10 @@ impl AgentProtocol for ClaudeProtocol {
         self.follow_up_due = false;
         self.turn_active = true;
         self.compacting = true;
+        let mut events = vec![SessionEvent::TurnStarted];
+        events.extend(self.report_compacting(true));
         Ok(Step {
-            events: vec![SessionEvent::TurnStarted],
+            events,
             send: vec![user_message(COMPACT_COMMAND, &[], &uuid)],
         })
     }
@@ -1019,6 +1029,13 @@ impl AgentProtocol for ClaudeProtocol {
                     self.turn_active = true;
                     events.push(SessionEvent::TurnStarted);
                 }
+                // Claude names what it is doing in `status`, and sends null
+                // when that is over. A mode change has no `status` at all.
+                if str_at(message, "subtype") == Some("status") {
+                    if let Some(status) = message.get("status") {
+                        events.extend(self.report_compacting(status.as_str() == Some("compacting")));
+                    }
+                }
                 let mut step = Step {
                     events,
                     send: Vec::new(),
@@ -1037,6 +1054,7 @@ impl AgentProtocol for ClaudeProtocol {
                 send: Vec::new(),
             },
             Some("system") if str_at(message, "subtype") == Some("compact_boundary") => {
+                self.compacting_reported = false;
                 Step::event(compacted(message))
             }
             // A subagent's own message. One whose subagent this session
@@ -1079,6 +1097,7 @@ impl AgentProtocol for ClaudeProtocol {
             Some("result") => {
                 self.turn_active = false;
                 self.compacting = false;
+                self.compacting_reported = false;
                 let mut events = self.resolve_turn_permissions();
                 events.push(turn_ended(message));
                 Step {
@@ -1098,6 +1117,14 @@ impl AgentProtocol for ClaudeProtocol {
 }
 
 impl ClaudeProtocol {
+    /// Record whether a compaction is running. Returns the event to report,
+    /// or None when that is what was last reported.
+    fn report_compacting(&mut self, active: bool) -> Option<SessionEvent> {
+        let changed = self.compacting_reported != active;
+        self.compacting_reported = active;
+        changed.then_some(SessionEvent::CompactingChanged { active })
+    }
+
     /// A `command_lifecycle` message about one of the user's messages.
     /// A steer Claude starts after its turn ended begins a follow-up turn,
     /// which ends with a `result` of its own. Any state past `queued`
@@ -2903,8 +2930,15 @@ mod tests {
     fn compact_sends_the_command_and_reports_the_boundary() {
         let mut claude = ClaudeProtocol::new();
         let step = claude.compact().unwrap();
-        assert_eq!(step.events, vec![SessionEvent::TurnStarted]);
+        assert_eq!(step.events, vec![SessionEvent::TurnStarted, SessionEvent::CompactingChanged { active: true }]);
         assert_eq!(step.send[0]["message"]["content"][0]["text"], "/compact");
+        // Recorded from Claude Code 2.1.358, ids removed. The start was
+        // reported when the user asked.
+        assert_eq!(claude.on_message(&compact_status(json!("compacting"))).events, Vec::new());
+        assert_eq!(
+            claude.on_message(&compact_status(Value::Null)).events,
+            vec![SessionEvent::CompactingChanged { active: false }]
+        );
         // Recorded from Claude Code 2.1.332, ids removed.
         let boundary = claude.on_message(&json!({ "type": "system", "subtype": "compact_boundary",
             "compact_metadata": { "trigger": "manual", "pre_tokens": 19691, "post_tokens": 6267 } }));
@@ -2917,6 +2951,38 @@ mod tests {
         let ended = claude.on_message(&json!({ "type": "result", "subtype": "success", "is_error": false }));
         assert!(matches!(ended.events.last(), Some(SessionEvent::TurnEnded { stop: TurnStop::Completed, .. })));
         assert!(!claude.compacting);
+    }
+
+    fn compact_status(status: Value) -> Value {
+        json!({ "type": "system", "subtype": "status", "status": status })
+    }
+
+    #[test]
+    fn compact_with_instructions_reports_that_it_is_compacting() {
+        let mut claude = ClaudeProtocol::new();
+        let step = claude.prompt("/compact keep the plan", &[]).unwrap();
+        assert_eq!(step.events, vec![SessionEvent::TurnStarted, SessionEvent::CompactingChanged { active: true }]);
+        // The turn's end is the end of the compaction too, so the next one is reported again.
+        claude.on_message(&json!({ "type": "result", "subtype": "success", "is_error": false }));
+        assert!(claude.compact().unwrap().events.contains(&SessionEvent::CompactingChanged { active: true }));
+    }
+
+    #[test]
+    fn an_automatic_compaction_reports_its_start_and_an_end_without_a_boundary() {
+        let mut claude = ClaudeProtocol::new();
+        assert_eq!(claude.prompt("go", &[]).unwrap().events, vec![SessionEvent::TurnStarted]);
+        assert_eq!(
+            claude.on_message(&compact_status(json!("compacting"))).events,
+            vec![SessionEvent::CompactingChanged { active: true }]
+        );
+        // A status without the field is about the mode, not the compaction.
+        let mode = json!({ "type": "system", "subtype": "status", "permissionMode": "default" });
+        assert!(!claude.on_message(&mode).events.contains(&SessionEvent::CompactingChanged { active: false }));
+        assert_eq!(
+            claude.on_message(&compact_status(Value::Null)).events,
+            vec![SessionEvent::CompactingChanged { active: false }]
+        );
+        assert_eq!(claude.on_message(&compact_status(Value::Null)).events, Vec::new());
     }
 
     #[test]

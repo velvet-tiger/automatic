@@ -10,6 +10,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { NextStepState } from "../pages/utilities/agent-sessions/nextStep";
 import { shortHash } from "../pages/workspace/projects/git/logic";
+import type { GitTrustScan } from "./gitTrust";
 
 // ── Backend shapes ───────────────────────────────────────────────────────────
 
@@ -282,12 +283,36 @@ export interface RepoSetting {
   addedByAutomatic: boolean;
 }
 
-export interface FolderTrust {
+/** A folder's trust and its own agent settings. */
+export interface FolderSettings {
   folder: string;
   trusted: boolean;
   settings: RepoSetting[];
   /** Sent back unchanged to trust the folder. */
   fingerprint: string;
+}
+
+/** A folder's git repository, as a review shows it. Mirrors `FolderGit` in `agent_sessions/folder_git.rs`. */
+export type FolderGit =
+  | { state: "noRepository" }
+  | { state: "scanned"; scan: GitTrustScan }
+  /** Git could not be checked, so git actions stay read-only in the folder. */
+  | { state: "unavailable"; reason: string };
+
+/** Mirrors `FolderTrust` in `agent_sessions/trust.rs`. */
+export interface FolderTrust extends FolderSettings {
+  /** What git would run in the folder. Null when it is trusted. */
+  git: FolderGit | null;
+  /** For a session worktree to review: its project folder, when that needs trust too. */
+  project: FolderTrust | null;
+  /** The settings files that are not the same in `project` as here. The rows leave out some values. */
+  projectDiffers: string[];
+}
+
+/** What the user was shown of one folder, sent back to trust it. Mirrors `ShownFolder`. */
+export interface ShownFolder {
+  fingerprint: string;
+  git: { state: "noRepository" } | { state: "scanned"; fingerprint: string } | { state: "unavailable" } | null;
 }
 
 export type ToolStatus = "completed" | "failed" | "declined";
@@ -822,6 +847,9 @@ export type SessionEvent =
       limits: UsageLimit[] | null;
       context: ContextUsage | null;
     }
+  /** The agent started or stopped compacting the conversation. `compacted`
+   * and `turnEnded` end it too. */
+  | { type: "compactingChanged"; active: boolean }
   /** The agent replaced the conversation so far with a summary. The token
    * counts are the context size before and after, when the agent reports
    * them. `trigger`: the user asked, or the agent did it on its own. */
@@ -1623,7 +1651,7 @@ export function announcedAgentClis(event: Event): AgentSetup[] | null {
 
 /**
  * Whether `project`'s folder is trusted for a session of `agent` (any agent
- * when null), and what its settings would do. A folder trusted before
+ * when null), and what its settings and git would do. A folder trusted before
  * Automatic showed Cursor's settings needs trust again for Cursor when it
  * holds any.
  */
@@ -1631,9 +1659,25 @@ export function folderTrust(project: string, agent: AgentId | null = null): Prom
   return invoke<FolderTrust>("agent_session_folder_trust", { project, agent });
 }
 
-/** Trust `project`'s folder. Fails if its settings changed since `fingerprint`. */
-export function trustFolder(project: string, fingerprint: string): Promise<void> {
-  return invoke<void>("agent_session_trust_folder", { project, fingerprint });
+/** What `trust` showed the user of its folder, to send back. Leaves out the project folder. */
+export function shownFolder({ fingerprint, git }: FolderTrust): ShownFolder {
+  if (git === null) return { fingerprint, git: null };
+  switch (git.state) {
+    case "scanned":
+      return { fingerprint, git: { state: "scanned", fingerprint: git.scan.fingerprint } };
+    default:
+      return { fingerprint, git: { state: git.state } };
+  }
+}
+
+/** One text for everything `trust` showed, its project folder included, so two reviews can be compared. */
+export function reviewFingerprint(trust: FolderTrust): string {
+  return JSON.stringify([shownFolder(trust), trust.project ? shownFolder(trust.project) : null]);
+}
+
+/** Trust `project`'s folder for sessions and git actions. Fails if it changed since `trust` was read. */
+export function trustFolder(project: string, trust: FolderTrust): Promise<void> {
+  return invoke<void>("agent_session_trust_folder", { project, shown: shownFolder(trust) });
 }
 
 /** The models `agent` offers on `plan`, with the effort levels each accepts. */
@@ -1723,14 +1767,23 @@ export function finishWorktree(project: string, worktree: string, agent: AgentId
   return invoke<SessionWorktree>("agent_session_finish_worktree", { project, worktree, agent });
 }
 
-/** Whether a worktree of `project` is trusted for `agent` (any when null), and what its settings would do now. */
+/** Whether a worktree of `project` is trusted for `agent` (any when null), and what its settings and git would do now. */
 export function worktreeTrust(project: string, worktree: string, agent: AgentId | null = null): Promise<FolderTrust> {
   return invoke<FolderTrust>("agent_session_worktree_trust", { project, worktree, agent });
 }
 
-/** Trust a worktree of `project`. Fails if its settings changed since `fingerprint`. */
-export function trustWorktree(project: string, worktree: string, fingerprint: string): Promise<void> {
-  return invoke<void>("agent_session_trust_worktree", { project, worktree, fingerprint });
+/**
+ * Trust a worktree of `project` for sessions and git actions, and the
+ * project folder when `trust` showed it. Fails, trusting neither, if either
+ * changed since `trust` was read.
+ */
+export function trustWorktree(project: string, worktree: string, trust: FolderTrust): Promise<void> {
+  return invoke<void>("agent_session_trust_worktree", {
+    project,
+    worktree,
+    shown: shownFolder(trust),
+    shownProject: trust.project ? shownFolder(trust.project) : null,
+  });
 }
 
 /** A default branch name for a session worktree: `session/<date>-<4 hex>`. */
@@ -2794,6 +2847,7 @@ export type WorktreeRemoval =
   | "gone_kept_unpushed_submodule"
   | "gone_kept_record"
   | "kept_in_use"
+  | "stopped_part_way"
   | "failed";
 
 /** Mirrors `BranchRemoval` in `sync/worktrees.rs`: what archiving did with the session's branch. */
@@ -2826,6 +2880,7 @@ const WORKTREE_REMOVALS: readonly WorktreeRemoval[] = [
   "gone_kept_unpushed_submodule",
   "gone_kept_record",
   "kept_in_use",
+  "stopped_part_way",
   "failed",
 ];
 
@@ -2931,8 +2986,11 @@ function worktreeSentence(cleanup: Pick<ArchiveCleanup, "worktree" | "keptFiles"
       return "The worktree folder was already gone. Kept git's record of it because no branch was checked out in it or a git operation in it was not finished, so it may have the only trace of some commits.";
     case "kept_in_use":
       return "Kept the worktree because a session still uses it.";
+    case "stopped_part_way":
+      return `Removing the worktree did not finish, so some of its files may be left.${other}`;
     case "failed":
-      // git's record is gone only when the removal stopped part way.
+      // Chats saved before "stopped_part_way" existed name another branch
+      // only when the removal stopped part way.
       return other === ""
         ? "Kept the worktree because removing it failed."
         : `Removing the worktree did not finish, so some of its files may be left.${other}`;
@@ -3249,6 +3307,8 @@ export interface SessionView {
    * Missing: none seen yet. */
   agentPlan?: string | null;
   turnActive: boolean;
+  /** The agent is compacting the conversation. Only true during a turn. */
+  compacting: boolean;
   exited: boolean;
   /** Null until the CLI reports usage, and again once it exits: a saved
    * session's numbers are out of date. */
@@ -3277,6 +3337,7 @@ export const EMPTY_SESSION: SessionView = {
   choice: null,
   agent: null,
   turnActive: false,
+  compacting: false,
   exited: false,
   usage: null,
   entries: [],
@@ -3310,7 +3371,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ],
       };
     case "turnStarted":
-      return { ...view, turnActive: true, interruptedTurn: false };
+      return { ...view, turnActive: true, compacting: false, interruptedTurn: false };
     case "messageChunk":
     case "thoughtChunk":
     case "toolCall":
@@ -3459,12 +3520,19 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         },
       };
     }
+    case "compactingChanged":
+      return { ...view, compacting: event.active };
     case "compacted":
-      return { ...view, entries: [...view.entries, compactNotice(event.trigger, event.tokensBefore, event.tokensAfter)] };
+      return {
+        ...view,
+        compacting: false,
+        entries: [...view.entries, compactNotice(event.trigger, event.tokensBefore, event.tokensAfter)],
+      };
     case "turnEnded":
       return {
         ...view,
         turnActive: false,
+        compacting: false,
         entries: event.stop === "completed" ? view.entries : [...view.entries, turnEndNotice(event.stop, event.message)],
       };
     case "retryScheduled":
@@ -3500,6 +3568,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return {
         ...view,
         turnActive: false,
+        compacting: false,
         exited: false,
         interruptedTurn,
         permissions: [],
@@ -3550,6 +3619,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return {
         ...view,
         turnActive: false,
+        compacting: false,
         exited: true,
         interruptedTurn: false,
         usage: null,

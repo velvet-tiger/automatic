@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertCircle, Copy, Folder, FolderGit2, GitBranch, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
+import { AlertCircle, Copy, Folder, FolderGit2, GitBranch, RefreshCw } from "lucide-react";
 import {
   canStartWith,
   checkAttachments,
@@ -29,10 +29,8 @@ import {
   sendPrompt,
   PROMPT_PENDING_NOTICE,
   resolveStart,
-  settingFiles,
+  reviewFingerprint,
   settingsDefaultChoice,
-  settingLabel,
-  sortTrustSettings,
   startSession,
   trustFolder,
   trustWorktree,
@@ -46,11 +44,9 @@ import {
   type ModelChoice,
   type ModelOption,
   type PermissionMode,
-  type RepoSetting,
   type SessionRepositories,
   type SessionWorktree,
   type SessionSummary,
-  type SettingTone,
 } from "../../../lib/agentSessions";
 import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
 import { saveFavourites, useFavouriteProjects, withFavourite } from "../../../lib/favouriteProjects";
@@ -65,6 +61,7 @@ import Composer, { DropOverlay } from "./Composer";
 import { FooterSelect } from "../../../components/FooterSelect";
 import ModeSelect from "./ModeSelect";
 import SkillsModal from "./SkillsModal";
+import { TrustReview } from "./TrustReview";
 import { useFileDrop } from "./useFileDrop";
 import { useDictation } from "../../../lib/dictation";
 import type { SessionDraft } from "./AgentSessionsProvider";
@@ -640,9 +637,10 @@ export default function NewSession({
     inWorktree && worktree ? worktreeTrust(chosenProject, worktree.folder, agent) : folderTrust(chosenProject, agent);
 
   /**
-   * After a failed trust, show the folder's settings as they are now when
-   * they changed since the review was shown. Without this the review keeps
-   * the old fingerprint, and every later try fails the same way.
+   * After a failed trust, show the folder as it is now when anything the
+   * review showed changed since: agent settings, git, or the project folder.
+   * Without this the review keeps the old fingerprints, and every later try
+   * fails the same way.
    */
   const showChangedSettings = async (shown: FolderTrust) => {
     let now: FolderTrust;
@@ -653,7 +651,7 @@ export default function NewSession({
       console.warn("[agent-sessions] could not read the folder's settings again", e);
       return;
     }
-    if (now.fingerprint === shown.fingerprint) return;
+    if (reviewFingerprint(now) === reviewFingerprint(shown)) return;
     setReview(now);
     if (inWorktree && worktree) setWorktree({ ...worktree, trust: now });
   };
@@ -661,10 +659,10 @@ export default function NewSession({
   const trustAndStart = (trust: FolderTrust) =>
     run(async () => {
       try {
-        if (inWorktree && worktree) {
-          await trustWorktree(chosenProject, worktree.folder, trust.fingerprint);
-        } else {
-          await trustFolder(chosenProject, trust.fingerprint);
+        // Read again after a refusal, it may have been trusted elsewhere since.
+        if (!trust.trusted) {
+          if (inWorktree && worktree) await trustWorktree(chosenProject, worktree.folder, trust);
+          else await trustFolder(chosenProject, trust);
         }
       } catch (e: unknown) {
         await showChangedSettings(trust);
@@ -1007,91 +1005,5 @@ function SettingsLink() {
     >
       Open Coding agents settings
     </button>
-  );
-}
-
-const TONE_CLASS: Record<SettingTone, string> = {
-  danger: "text-danger",
-  warning: "text-warning",
-  neutral: "text-text-muted",
-};
-
-/** Ask the user to trust a folder, listing what its own settings do. */
-export function TrustReview({
-  trust,
-  busy,
-  onTrust,
-  onCancel,
-}: {
-  trust: FolderTrust;
-  busy: boolean;
-  onTrust: () => void;
-  onCancel: () => void;
-}) {
-  return (
-    <div className="rounded-lg border border-border-strong/40 bg-bg-input p-4 space-y-3">
-      <div className="flex items-center gap-2 text-[13px] font-medium text-text-base">
-        <ShieldAlert size={15} className="text-warning" />
-        Trust this folder?
-      </div>
-      <p className="text-[12px] text-text-muted">
-        The agent applies this folder's own settings as soon as it starts. Trust it only if you trust everyone who
-        can change it.
-      </p>
-      <p className="font-mono text-[11px] text-text-muted break-all">{trust.folder}</p>
-      <TrustSettingsList trust={trust} />
-      <p className="text-[11px] text-text-muted">You are asked once per folder on this computer.</p>
-
-      <div className="flex justify-end gap-2">
-        <button
-          onClick={onCancel}
-          disabled={busy}
-          className="px-3 py-1.5 rounded-md text-[12px] border border-border-strong/40 text-text-base hover:bg-surface-hover"
-        >
-          Cancel
-        </button>
-        <button
-          onClick={onTrust}
-          disabled={busy}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white disabled:opacity-40"
-        >
-          {busy && <Loader2 size={12} className="animate-spin" />}
-          Trust and start
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/** What a folder's own agent settings do, riskiest first, and the files they came from. */
-export function TrustSettingsList({ trust }: { trust: FolderTrust }) {
-  const settings = sortTrustSettings(trust.settings);
-  if (settings.length === 0) {
-    return <p className="text-[12px] text-text-base">This folder has no agent settings of its own.</p>;
-  }
-  return (
-    <>
-      <div className="rounded-md border border-border-strong/40 divide-y divide-border-strong/40 max-h-72 overflow-y-auto custom-scrollbar">
-        {settings.map((setting, i) => (
-          <SettingRow key={i} setting={setting} />
-        ))}
-      </div>
-      <p className="text-[11px] text-text-muted">From {settingFiles(trust.settings).join(", ")}.</p>
-    </>
-  );
-}
-
-function SettingRow({ setting }: { setting: RepoSetting }) {
-  const { label, tone } = settingLabel(setting.kind);
-  return (
-    <div className="flex gap-3 px-3 py-1.5 text-[12px]">
-      <span className={`shrink-0 w-[120px] ${TONE_CLASS[tone]}`}>{label}</span>
-      <span className="font-mono text-[11px] text-text-base break-all">
-        {setting.detail}
-        {setting.addedByAutomatic && (
-          <span className="ml-2 font-sans text-text-muted">(marked as written by Automatic)</span>
-        )}
-      </span>
-    </div>
   );
 }

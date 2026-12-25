@@ -52,6 +52,9 @@ pub enum NodeSelection {
     /// The version file says `system`: use whatever Node is already on `PATH`.
     System(VersionRequest),
     Nvm(NvmNode),
+    /// The project's Node could not be selected, for the reason given, and
+    /// the command does not need it: leave `PATH` alone.
+    Unavailable(String),
 }
 
 impl NodeSelection {
@@ -69,6 +72,9 @@ impl NodeSelection {
                 node.version,
                 file_label(&node.request.file)
             )),
+            NodeSelection::Unavailable(reason) => {
+                Some(format!("The project's Node version is not on PATH for this server: {reason}"))
+            }
         }
     }
 }

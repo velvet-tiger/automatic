@@ -1844,6 +1844,19 @@ describe("compaction", () => {
     expect(auto.entries).toEqual([{ kind: "notice", topic: "compacted", text: "The agent compacted the conversation." }]);
   });
 
+  it("is compacting until anything ends the compaction or its turn", () => {
+    const active = [{ type: "turnStarted" } as const, { type: "compactingChanged", active: true } as const].reduce(applyEvent, EMPTY_SESSION);
+    expect(active.compacting).toBe(true);
+    const ends: SessionEvent[] = [
+      { type: "compactingChanged", active: false },
+      { type: "compacted", trigger: "manual", tokensBefore: null, tokensAfter: null },
+      { type: "turnEnded", stop: "cancelled", message: null },
+      { type: "exited", code: 0 },
+      { type: "resumedAfterRestart", interruptedTurn: true },
+    ];
+    for (const end of ends) expect(applyEvent(active, end).compacting, end.type).toBe(false);
+  });
+
   it("takes only the bare command with no files as a compaction", () => {
     expect(isCompactCommand(" /compact\n", 0)).toBe(true);
     expect(isCompactCommand("/compact", 1)).toBe(false);
@@ -1929,6 +1942,7 @@ describe("archive cleanup", () => {
       "gone_kept_unpushed_submodule",
       "gone_kept_record",
       "kept_in_use",
+      "stopped_part_way",
       "failed",
     ] as const;
     const branches = ["deleted", "already_gone", "kept_unmerged", "kept_with_worktree", "failed"] as const;
@@ -2029,6 +2043,16 @@ describe("archive cleanup message", () => {
     expect(
       archiveCleanupMessage(cleanup({ worktree: "failed", branch: "kept_with_worktree", otherBranch: "feature/y", problem: "git refused" })),
     ).toBe(
+      "Removing the worktree did not finish, so some of its files may be left. Branch feature/y was checked out in it and is kept. git refused.",
+    );
+  });
+
+  it("does not say the worktree was kept when its removal stopped part way", () => {
+    const stopped = { worktree: "stopped_part_way", branch: "kept_with_worktree", problem: "git refused" } as const;
+    expect(archiveCleanupMessage(cleanup(stopped))).toBe(
+      "Removing the worktree did not finish, so some of its files may be left. git refused.",
+    );
+    expect(archiveCleanupMessage(cleanup({ ...stopped, otherBranch: "feature/y" }))).toBe(
       "Removing the worktree did not finish, so some of its files may be left. Branch feature/y was checked out in it and is kept. git refused.",
     );
   });
