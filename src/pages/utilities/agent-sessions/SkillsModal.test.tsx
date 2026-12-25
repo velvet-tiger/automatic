@@ -7,6 +7,7 @@ import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import Composer from "./Composer";
 import SkillsModal from "./SkillsModal";
+import { GENERAL_WORK_TYPE } from "../../../lib/workTypes";
 
 function renderModal(props: Partial<Parameters<typeof SkillsModal>[0]> = {}) {
   const onRun = vi.fn();
@@ -142,6 +143,37 @@ describe("SkillsModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Run git-commit" }));
     // Sent by its text: the run's folder has no synced skill to name.
     await waitFor(() => expect(onRun).toHaveBeenCalledWith(expect.stringContaining("Commit it.")));
+  });
+
+  it("has no work type picker for a session that is already open", async () => {
+    renderModal();
+    await screen.findByText("git-commit");
+    expect(screen.queryByRole("button", { name: "Work type" })).toBeNull();
+  });
+
+  it("picks a work type, and Escape closes only its list", async () => {
+    const onChange = vi.fn();
+    const types = [GENERAL_WORK_TYPE, { ...GENERAL_WORK_TYPE, id: "bug-fix", name: "Bug fix" }];
+    const { onClose } = renderModal({ workType: { value: "general", types, onChange } });
+    const picker = await screen.findByRole("button", { name: "Work type" });
+    expect(picker).toHaveTextContent("Work type: General");
+    fireEvent.click(picker);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("listbox", { name: "Work type" })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole("option", { name: /Bug fix/ }));
+    expect(onChange).toHaveBeenCalledWith("bug-fix");
+  });
+
+  it("locks the work type while a library skill is read", async () => {
+    mockInvoke({ ...PROJECT_ROUTES, get_skill_run_brief: () => new Promise(() => {}) });
+    renderModal({ workType: { value: "general", types: [GENERAL_WORK_TYPE], onChange: vi.fn() } });
+    await screen.findByText("git-commit");
+    fireEvent.click(screen.getByRole("tab", { name: /Library Skills/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Run unrelated" }));
+    expect(screen.getByRole("button", { name: "Work type" })).toBeDisabled();
   });
 
   it("says so when the project has no skills", async () => {

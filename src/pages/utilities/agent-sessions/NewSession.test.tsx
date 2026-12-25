@@ -943,6 +943,29 @@ describe("NewSession work types", () => {
     expect(screen.getByText("New feature set effort to High. You can change it.")).toBeTruthy();
   });
 
+  it("runs a skill with the work type picked in the Skills list", async () => {
+    await renderWithTypes();
+    const answer = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string, args: InvokeArgs) => {
+      if (cmd === "read_project") return Promise.resolve(JSON.stringify({ name: "App", skills: ["release-prep"] }));
+      if (cmd === "get_skills") return Promise.resolve([{ name: "release-prep", description: null }]);
+      return answer(cmd, args);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Skills" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Skills in App" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Work type" }));
+    fireEvent.click(dialog.getByRole("option", { name: /New feature/ }));
+    expect(dialog.getByRole("button", { name: "Work type" })).toHaveTextContent("New feature");
+    expect(whereButton()).toHaveTextContent("New worktree");
+    // The project folder keeps this test clear of the worktree steps.
+    pick("Where", /Project folder/);
+
+    fireEvent.click(await dialog.findByRole("button", { name: "Run release-prep" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("agent_session_start", expect.objectContaining({ workType: "new-feature", effort: "high" })),
+    );
+  });
+
   it("opens the editor without changing the type", async () => {
     await renderWithTypes();
     let page: unknown = null;

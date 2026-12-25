@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { AlertCircle, Loader2, Play, Search, Sparkles, X } from "lucide-react";
+import { AlertCircle, Briefcase, Loader2, Play, Search, Sparkles, X } from "lucide-react";
 import { providerLabel, type AgentId } from "../../../lib/agentSessions";
+import { FooterSelect } from "../../../components/FooterSelect";
+import type { WorkType } from "../../../lib/workTypes";
 import {
   loadSessionSkills,
   skillInvocation,
@@ -23,6 +25,9 @@ const TABS: { scope: SkillScope; label: string }[] = [
  * the skill's input. `canRun` false keeps the list readable but turns Run
  * off, and `blockedReason` says why. Without a project there are no tabs,
  * only the library's skills.
+ *
+ * With `workType`, a picker above the footer sets how the new session works.
+ * A session that is already open has a fixed type, so it passes none.
  */
 export default function SkillsModal({
   project,
@@ -31,6 +36,7 @@ export default function SkillsModal({
   args,
   canRun,
   blockedReason,
+  workType,
   onRun,
   onClose,
 }: {
@@ -43,6 +49,12 @@ export default function SkillsModal({
   canRun: boolean;
   /** Shown when `canRun` is false. */
   blockedReason: string;
+  /** The work type a new session starts with, and the types on offer. */
+  workType?: {
+    value: string;
+    types: readonly WorkType[];
+    onChange: (id: string) => void;
+  };
   /** Called with the message that runs the chosen skill. */
   onRun: (message: string) => void;
   onClose: () => void;
@@ -261,6 +273,22 @@ export default function SkillsModal({
             </ul>
           )}
         </div>
+
+        {workType && (
+          <div className="flex items-center px-3.5 py-2 border-t border-border-strong/40 text-[12px] text-text-muted shrink-0">
+            <FooterSelect
+              label="Work type"
+              prefix="Work type"
+              icon={<Briefcase size={13} className="shrink-0" />}
+              value={workType.value}
+              options={workType.types.map((t) => ({ value: t.id, label: t.name, help: t.summary }))}
+              onChange={workType.onChange}
+              // The run being prepared starts with the type chosen when it was pressed.
+              disabled={preparing !== null}
+              overPage
+            />
+          </div>
+        )}
 
         <div className="px-5 py-2.5 border-t border-border-strong/40 text-[11px] text-text-muted shrink-0">
           {footerText(tab, canRun, blockedReason, providerLabel(agent), args.trim() !== "")}

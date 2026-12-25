@@ -155,7 +155,8 @@ const NO_SESSIONS: readonly SessionSummary[] = [];
  *
  * Skills lists the project's skills. Running one starts the session the
  * same way Send does, with the skill as the first message and the text
- * typed so far as its input.
+ * typed so far as its input. The list has the same work type picker as
+ * this screen, so the type can be set before the skill runs.
  *
  * A `draft` made elsewhere in the app, such as the Memory tab's tidy-up,
  * picks its project and replaces the message box text. Nothing is sent
@@ -963,6 +964,7 @@ export default function NewSession({
           args={text}
           canRun={canSend && !busy}
           blockedReason={startBlockedReason(setup, inWorktree)}
+          workType={{ value: workType.id, types: workTypes.types, onChange: pickWorkType }}
           onRun={runSkill}
           onClose={() => setSkillsOpen(false)}
         />
