@@ -85,7 +85,10 @@ fn record_path() -> Result<PathBuf, String> {
 /// configs. Reads the encryption key, which can show a keychain dialog, so
 /// only the desktop app calls it. When the key cannot be read, nothing is
 /// changed.
+///
+/// Every start also closes the library's MCP server folder to other accounts.
 pub fn replace_plain_text_values() -> Result<Vec<String>, String> {
+    core::close_mcp_servers_dir_to_others()?;
     let mut remaining = match Remaining::load()? {
         Some(remaining) => remaining,
         None => {

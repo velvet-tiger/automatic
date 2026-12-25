@@ -501,6 +501,22 @@ fn the_cleanup_replaces_old_values_once_and_leaves_read_only_and_archived_projec
     assert_eq!(fs::read_to_string(mcp_json(1)).unwrap(), untouched[0]);
 }
 
+#[cfg(unix)]
+#[test]
+fn the_library_folder_and_its_new_files_are_for_the_user_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let _home = core::temp_test_home();
+    assert_eq!(replace_plain_text_values(), Ok(vec![]), "no folder yet");
+    core::create_mcp_server_config("pt-created", r#"{"command":"npx"}"#).expect("create");
+    let dir = core::get_mcp_servers_dir().unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&dir.join("pt-created.json")), 0o600);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    // The record is empty by now, and the folder is closed all the same.
+    assert_eq!(replace_plain_text_values(), Ok(vec![]));
+    assert_eq!(mode(&dir), 0o700);
+}
+
 #[test]
 fn the_cleanup_waits_for_a_project_whose_folder_is_missing() {
     let _home = core::temp_test_home();

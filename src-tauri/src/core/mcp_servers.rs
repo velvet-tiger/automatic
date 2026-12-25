@@ -313,9 +313,11 @@ pub(crate) fn create_mcp_server_config(name: &str, data: &str) -> Result<(), Str
     let dir = get_mcp_servers_dir()?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{}.json", name));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
         .open(&path)
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists => {
@@ -333,6 +335,25 @@ pub(crate) fn create_mcp_server_config(name: &str, data: &str) -> Result<(), Str
     }
     super::invalidate_connection_status(name);
     record_recently_added("mcp_servers", name);
+    Ok(())
+}
+
+/// Close the library's MCP server folder to other accounts (0700). Older
+/// versions left it and its files readable, and a file can hold an OAuth
+/// client secret as text. Does nothing when there is no folder yet, or off
+/// Unix. Safe to run again.
+pub(crate) fn close_mcp_servers_dir_to_others() -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = get_mcp_servers_dir()?;
+        match fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("Could not make {} private: {}", dir.display(), e));
+            }
+            _ => {}
+        }
+    }
     Ok(())
 }
 

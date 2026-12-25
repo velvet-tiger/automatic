@@ -30,14 +30,15 @@
 //! A name the config's own `env` gives a value is different. In the command
 //! and arguments the reference stays as written, because every account can read
 //! a command line. The server has the value in its environment. In the working
-//! folder the reference gets that value.
+//! folder the reference gets that value. The command also follows a value that
+//! is itself only a reference, which holds nothing stored.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::core::mcp_literals::{self, fill_command_line, fill_references, scalar_text, value_for_reference, Filled};
+use crate::core::mcp_literals::{self, fill_argument, fill_command, fill_references, scalar_text, value_for_reference, Filled};
 use crate::core::mcp_value_fields::refuse_misplaced_values;
 use crate::mcp_env_exec::{check_arg, check_command, resolve_command, GENERATED_PREFIX};
 
@@ -101,12 +102,12 @@ fn prepare(
     let environment = |name: &str| lookup(&given, name);
 
     let command = config.get("command").and_then(Value::as_str).unwrap_or_default();
-    let command = noted("the command", command, fill_command_line(&config, command, &environment), &mut notes);
+    let command = noted("the command", command, fill_command(&config, command, &environment), &mut notes);
     check_command(&command)?;
     let mut args = Vec::new();
     for (index, arg) in config.get("args").and_then(Value::as_array).into_iter().flatten().enumerate() {
         let text = scalar_text(arg).ok_or_else(|| format!("argument {} is not text", index + 1))?;
-        let arg = noted("an argument", &text, fill_command_line(&config, &text, &environment), &mut notes);
+        let arg = noted("an argument", &text, fill_argument(&config, &text, &environment), &mut notes);
         if check_arg(&arg).is_err() {
             // The argument is not shown. It may hold a forwarded value.
             return Err(format!("argument {} holds a NUL character", index + 1));
@@ -422,6 +423,22 @@ mod tests {
             assert_eq!(process.cwd.as_deref(), Some(Path::new("/")));
             assert!(notes.is_empty(), "{notes:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_command_follows_an_own_value_that_is_only_a_reference() {
+        let config = |tools: &str| {
+            json!({"command": "${TOOLS}/sh", "args": ["${TOOLS}"], "env": {"TOOLS": tools, "KEY": "SENTINEL"}})
+        };
+        for own in ["${TOOLS}", "${ELSEWHERE}"] {
+            let (process, notes) = prepared(config(own), &[("TOOLS", "/bin"), ("ELSEWHERE", "/bin")]);
+            assert_eq!(process.program, Path::new("/bin/sh"), "{own}");
+            assert_eq!(process.args, ["${TOOLS}"], "an argument stays as written");
+            assert!(notes.is_empty(), "{notes:?}");
+        }
+        let error = prepare(&config("/bin"), None, vec![], Path::new("/nonexistent/automatic")).expect_err("a stored value stays off the command line");
+        assert!(!error.contains("/bin"), "{error}");
     }
 
     #[cfg(unix)]
