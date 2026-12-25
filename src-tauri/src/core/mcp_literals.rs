@@ -125,13 +125,6 @@ pub(crate) fn is_remote_server(config: &Value) -> bool {
     }
 }
 
-/// Whether the stub of a server works only when the agent starts it in the
-/// project folder. The runner takes `${workspaceFolder}` from the folder it is
-/// started in, and a server limited to one project starts only there.
-pub(crate) fn starts_in_project_folder(config: &Value) -> bool {
-    crate::core::config_scope(config).is_some() || crate::agent::server_uses_workspace_folder(config)
-}
-
 // ── References ───────────────────────────────────────────────────────────────
 
 /// One piece of a value the runner or the proxy fills in.
@@ -258,6 +251,40 @@ fn own_value(config: &Value, name: &str) -> Option<String> {
     config.get("env")?.get(name).and_then(scalar_text).filter(|own| !own.is_empty())
 }
 
+/// `text`, the command or an argument of `config`, with its references filled
+/// from the agent's `environment`.
+///
+/// A reference to a name the config's own `env` gives a value stays as it is
+/// written, default included. Every account can read a command line, so a
+/// stored value must not be put there. The server has the name in its
+/// environment, where a tool such as `mcp-remote` looks it up itself.
+pub(crate) fn fill_command_line(
+    config: &Value,
+    text: &str,
+    environment: &dyn Fn(&str) -> Option<String>,
+) -> Filled {
+    let mut filled = String::new();
+    let mut unset = Vec::new();
+    for piece in pieces(text) {
+        match piece {
+            Piece::Text(literal) => filled.push_str(literal),
+            Piece::Reference { name, written, .. } if own_value(config, name).is_some() => filled.push_str(written),
+            Piece::Reference { name, written, .. } => match fill_references(written, environment) {
+                Filled::Complete(value) => filled.push_str(&value),
+                Filled::Partial { .. } | Filled::Unset(_) => {
+                    unset.push(name.to_string());
+                    filled.push_str(written);
+                }
+            },
+        }
+    }
+    if unset.is_empty() {
+        Filled::Complete(filled)
+    } else {
+        Filled::Partial { text: filled, unset }
+    }
+}
+
 /// The value of `${name}` in a field of `config`: the config's own `env`
 /// value first, then the agent's environment. The own value may be one more
 /// reference into the environment.
@@ -360,7 +387,7 @@ pub(crate) fn is_unexpanded_placeholder(name: &str, value: &str) -> bool {
 /// The variables an agent must forward to the stub of a local server: the
 /// ones the server inherits, and the ones its command, arguments, working
 /// folder and env values refer to. A name the config's own `env` gives a value
-/// is not one of them, because the runner uses that value.
+/// is not one of them, because the runner never asks the environment for it.
 pub(crate) fn forwarded_names_for_run(config: &Value) -> BTreeSet<String> {
     let args = config.get("args").and_then(Value::as_array).into_iter().flatten();
     let mut names: BTreeSet<String> = ["command", "cwd"]

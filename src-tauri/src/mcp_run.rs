@@ -22,18 +22,22 @@
 //! # References
 //!
 //! The agent used to expand `${NAME}` in these fields, and now only sees the
-//! stub, so the verb expands them. A name in the command, arguments or working
-//! folder gets the value the config's own `env` gives it. Any other name comes
-//! from the environment: the stub's `env` lists it, and the agent forwards it.
-//! An agent that passes its own placeholder through (`KEY=${KEY}`) had no value
-//! for the name, so the name counts as not set.
+//! stub, so the verb expands them from its environment: the stub's `env` lists
+//! the names, and the agent forwards them. An agent that passes its own
+//! placeholder through (`KEY=${KEY}`) had no value for the name, so the name
+//! counts as not set.
+//!
+//! A name the config's own `env` gives a value is different. In the command
+//! and arguments the reference stays as written, because every account can read
+//! a command line. The server has the value in its environment. In the working
+//! folder the reference gets that value.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::core::mcp_literals::{self, fill_references, scalar_text, value_for_reference, Filled};
+use crate::core::mcp_literals::{self, fill_command_line, fill_references, scalar_text, value_for_reference, Filled};
 use crate::core::mcp_value_fields::refuse_misplaced_values;
 use crate::mcp_env_exec::{check_arg, check_command, resolve_command, GENERATED_PREFIX};
 
@@ -94,17 +98,15 @@ fn prepare(
 
     let mut notes = Vec::new();
     let given = without_unset_names(&config, current);
-    // The server's own `env` comes first, so an argument such as
-    // `--header=X:${KEY}` gets the key saved with the server.
-    let value_of = |name: &str| value_for_reference(&config, name, &|name| lookup(&given, name));
-    let mut fill = |what: &str, text: &str| fill_text(what, text, &value_of, &mut notes);
+    let environment = |name: &str| lookup(&given, name);
 
-    let command = fill("the command", config.get("command").and_then(Value::as_str).unwrap_or_default());
+    let command = config.get("command").and_then(Value::as_str).unwrap_or_default();
+    let command = noted("the command", command, fill_command_line(&config, command, &environment), &mut notes);
     check_command(&command)?;
     let mut args = Vec::new();
     for (index, arg) in config.get("args").and_then(Value::as_array).into_iter().flatten().enumerate() {
         let text = scalar_text(arg).ok_or_else(|| format!("argument {} is not text", index + 1))?;
-        let arg = fill("an argument", &text);
+        let arg = noted("an argument", &text, fill_command_line(&config, &text, &environment), &mut notes);
         if check_arg(&arg).is_err() {
             // The argument is not shown. It may hold a forwarded value.
             return Err(format!("argument {} holds a NUL character", index + 1));
@@ -112,7 +114,10 @@ fn prepare(
         args.push(arg);
     }
     let cwd = match config.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()) {
-        Some(cwd) => Some(existing_folder(&fill("the working folder", cwd), folder)?),
+        Some(cwd) => {
+            let filled = fill_references(cwd, &|name| value_for_reference(&config, name, &environment));
+            Some(existing_folder(&noted("the working folder", cwd, filled, &mut notes), folder)?)
+        }
         None => None,
     };
     let env = server_env(&config, given, &mut notes)?;
@@ -139,16 +144,11 @@ fn without_unset_names(config: &Value, current: EnvVars) -> EnvVars {
         .collect()
 }
 
-/// `text` with its references filled in through `value_of`. A name that is not
-/// set keeps its reference as written, as agents left it, and is noted.
-fn fill_text(
-    what: &str,
-    text: &str,
-    value_of: &dyn Fn(&str) -> Option<String>,
-    notes: &mut Vec<String>,
-) -> String {
+/// `filled`, which came from `text`, as text. A name that is not set keeps its
+/// reference as written, as agents left it, and is noted.
+fn noted(what: &str, text: &str, filled: Filled, notes: &mut Vec<String>) -> String {
     let unset_note = |name: &str| format!("{} refers to ${{{}}}, which is not set", what, name);
-    match fill_references(text, value_of) {
+    match filled {
         Filled::Complete(filled) => filled,
         Filled::Partial { text: filled, unset } => {
             notes.extend(unset.iter().map(|name| unset_note(name)));
@@ -397,20 +397,27 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_reference_in_the_arguments_gets_the_servers_own_value_first() {
+    fn a_stored_value_reaches_the_servers_environment_and_never_its_command_line() {
         let config = json!({
             "command": "${TOOLS}/sh", "cwd": "${WHERE}",
-            "args": ["--header", "Authorization:${AUTH_HEADER}", "${PORT:-3000}", "${LEVEL:-info}", "${VIA}"],
-            "env": {"AUTH_HEADER": "Bearer own", "PORT": 8080, "TOOLS": "/bin", "WHERE": "/", "VIA": "${SHELL_ONLY}"}
+            "args": ["--header", "Authorization:${AUTH_HEADER}", "${PORT:-3000}", "${LEVEL:-info}", "${VIA}/${TOOLS}"],
+            "env": {"AUTH_HEADER": "SENTINEL", "PORT": 8080, "WHERE": "/", "VIA": "${SHELL_ONLY}"}
         });
         let forwarded: &[&[(&str, &str)]] = &[
-            &[("SHELL_ONLY", "from-shell")],
-            &[("SHELL_ONLY", "from-shell"), ("AUTH_HEADER", ""), ("PORT", ""), ("LEVEL", "")],
-            &[("SHELL_ONLY", "from-shell"), ("AUTH_HEADER", "Bearer other"), ("PORT", "1"), ("TOOLS", "/other"), ("WHERE", "/other")],
+            &[("TOOLS", "/bin"), ("SHELL_ONLY", "from-shell")],
+            &[("TOOLS", "/bin"), ("SHELL_ONLY", "from-shell"), ("AUTH_HEADER", ""), ("PORT", ""), ("LEVEL", "")],
+            &[("TOOLS", "/bin"), ("SHELL_ONLY", "from-shell"), ("AUTH_HEADER", "other"), ("PORT", "1"), ("WHERE", "/other")],
         ];
         for current in forwarded {
             let (process, notes) = prepared(config.clone(), current);
-            assert_eq!(process.args, ["--header", "Authorization:Bearer own", "8080", "info", "from-shell"], "{current:?}");
+            assert_eq!(
+                process.args,
+                ["--header", "Authorization:${AUTH_HEADER}", "${PORT:-3000}", "info", "${VIA}//bin"],
+                "{current:?}"
+            );
+            for (name, value) in [("AUTH_HEADER", "SENTINEL"), ("PORT", "8080"), ("VIA", "from-shell")] {
+                assert_eq!(lookup(&process.env, name).as_deref(), Some(value), "{current:?}");
+            }
             assert_eq!(process.program, Path::new("/bin/sh"));
             assert_eq!(process.cwd.as_deref(), Some(Path::new("/")));
             assert!(notes.is_empty(), "{notes:?}");
