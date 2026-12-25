@@ -302,6 +302,7 @@ fn sync_to_directory_inner(
     // OAuth token, so it also runs before anything is written.
     let selected_servers = build_selected_servers(
         automatic_project_env_value(project),
+        &project.directory,
         &enabled_mcp_servers,
         &mcp_config,
         StoreRead::Now,

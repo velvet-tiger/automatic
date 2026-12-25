@@ -252,7 +252,7 @@ fn an_old_file_of_a_removed_agent_is_reported() {
 // ── The folder a stub starts in ──────────────────────────────────────────────
 
 #[test]
-fn a_stub_names_the_project_folder_only_when_its_server_needs_it() {
+fn a_stub_names_the_project_folder_only_when_its_server_uses_it() {
     let _home = core::temp_test_home();
     for (name, config) in [
         ("pt-folder", json!({"command": "npx", "args": ["${workspaceFolder}"], "env": {"K": ENV_VALUE}})),
@@ -264,27 +264,28 @@ fn a_stub_names_the_project_folder_only_when_its_server_needs_it() {
     let names: Vec<String> = ["pt-folder", "pt-scoped", "pt-plain"].map(str::to_string).to_vec();
     let configs = super::helpers::load_mcp_server_configs(&names).unwrap();
     let built =
-        super::helpers::build_selected_servers("p-1", &names, &configs, core::store_reads::StoreRead::Now).unwrap();
-    let dir = Path::new("/work/project");
+        super::helpers::build_selected_servers("p-1", "/work/project", &names, &configs, core::store_reads::StoreRead::Now).unwrap();
+    // Where the files go in Silent mode, which is not where a server starts.
+    let dir = Path::new("/work/project/.automatic/silent");
     let mut with_field = Vec::new();
     for agent in agent::all() {
         let prepared = agent::prepare_mcp_servers(agent, &built, dir);
         let folder_of = |name: &str| ["cwd", "working_directory"].iter().find_map(|field| prepared[name].get(*field));
         assert_eq!(folder_of("pt-plain"), None, "{}", agent.id());
-        for name in ["pt-folder", "pt-scoped"] {
-            let expected = agent.mcp_start_folder_field().map(|field| (field, json!("/work/project")));
-            let found = expected.as_ref().and_then(|(field, _)| prepared[name].get(*field));
-            assert_eq!(found, expected.as_ref().map(|(_, value)| value), "{}: {name}", agent.id());
-            assert_eq!(folder_of(name).is_some(), expected.is_some(), "{}: {name}", agent.id());
-        }
-        let Some(field) = agent.mcp_start_folder_field() else { continue };
+        // A copy of this entry in another checkout must still be refused.
+        assert_eq!(folder_of("pt-scoped"), None, "{}", agent.id());
+        let Some(field) = agent.mcp_start_folder_field() else {
+            assert_eq!(folder_of("pt-folder"), None, "{}", agent.id());
+            continue;
+        };
+        assert_eq!(prepared["pt-folder"][field], "/work/project", "{}", agent.id());
         with_field.push(agent.id());
 
         // The writer passes the field on.
         let out = tempfile::tempdir().unwrap();
         let written = agent.write_mcp_config(out.path(), &prepared).expect("write");
         let text = fs::read_to_string(&written).unwrap();
-        assert_eq!(text.matches("/work/project").count(), 2, "{}: {text}", agent.id());
+        assert_eq!(text.matches("/work/project").count(), 1, "{}: {text}", agent.id());
         assert!(text.contains(field), "{}: {text}", agent.id());
 
         // A global config has no project folder.
@@ -298,20 +299,46 @@ fn a_stub_names_the_project_folder_only_when_its_server_needs_it() {
     );
 }
 
+/// Sync and drift both use the project's own folder in Silent mode.
 #[test]
-fn an_agent_that_cannot_name_the_folder_gets_a_note() {
+fn a_stub_in_silent_mode_starts_in_the_project_folder() {
+    let _home = core::temp_test_home();
+    let config = json!({"command": "npx", "args": ["${workspaceFolder}"], "env": {"K": ENV_VALUE}});
+    core::save_mcp_server_config("pt-folder", &config.to_string()).expect("save");
+    for (agent, file) in [("codex", ".codex/config.toml"), ("gemini", ".gemini/settings.json")] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = project_for(agent, dir.path(), &format!("pt-silent-{agent}"));
+        project.mcp_servers = vec!["pt-folder".into()];
+        project.mode = core::ProjectMode::Silent;
+        sync_project(&project).expect("sync");
+        let text = fs::read_to_string(dir.path().join(".automatic/silent").join(file)).expect("written");
+        let (_, entry) = text.split_once("cwd").unwrap_or_else(|| panic!("{agent}: {text}"));
+        assert!(entry.lines().next().unwrap().contains(&format!("\"{}\"", dir.path().display())), "{agent}: {text}");
+        assert!(!check_project_drift(&project).expect("drift").drifted, "{agent}");
+    }
+}
+
+#[test]
+fn a_server_whose_entry_does_not_name_the_folder_gets_a_note() {
     let _home = core::temp_test_home();
     let config = json!({"command": "npx", "args": ["${workspaceFolder}"], "env": {"K": ENV_VALUE}});
     core::save_mcp_server_config("pt-folder", &config.to_string()).expect("save");
     core::save_mcp_server_config("pt-plain", &json!({"command": "npx", "env": {"K": ENV_VALUE}}).to_string()).expect("save");
     let dir = tempfile::tempdir().unwrap();
+    let scoped = json!({"command": "npx", "env": {"K": ENV_VALUE}, "_project": "p-1"});
+    core::save_mcp_server_config("pt-scoped", &scoped.to_string()).expect("save");
     let notes = |agent: &str| {
         let mut project = project_for(agent, dir.path(), "pt-folder-note");
-        project.mcp_servers = vec!["pt-folder".into(), "pt-plain".into()];
+        project.id = "p-1".into();
+        project.local_confirmed_project_servers_id = Some("p-1".into());
+        project.mcp_servers = vec!["pt-folder".into(), "pt-plain".into(), "pt-scoped".into()];
         super::project_sync_warnings(&project).expect("warnings").notes
     };
     let claude = notes("claude");
     assert!(claude.iter().any(|note| note.contains("Claude Code") && note.contains("`pt-folder`")), "{claude:?}");
+    for agent in ["claude", "codex"] {
+        assert!(notes(agent).iter().any(|note| note.contains("`pt-scoped`")), "{agent}");
+    }
     assert!(!claude.iter().any(|note| note.contains("pt-plain")), "{claude:?}");
     for agent in ["codex", "goose", "cline"] {
         assert!(!notes(agent).iter().any(|note| note.contains("pt-folder")), "{agent}");

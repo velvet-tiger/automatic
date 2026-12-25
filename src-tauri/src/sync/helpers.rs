@@ -1046,8 +1046,8 @@ fn server_entry(
 /// that has one becomes an `mcp-run` stub and a remote one an `mcp-proxy`
 /// stub. A remote server with a stored OAuth token is an `mcp-proxy` stub
 /// too. The stub names the server, and Automatic adds the values when the
-/// agent starts it. A stub whose server needs the project folder has it as its
-/// `cwd`, because an agent may start servers in another folder.
+/// agent starts it. A stub whose server uses `${workspaceFolder}` has the project
+/// folder as its `cwd`, because an agent may start servers in another folder.
 ///
 /// Both `engine.rs` and `drift.rs` must use this function to ensure the
 /// expected config matches what is actually written to disk.
@@ -1064,14 +1064,16 @@ fn server_entry(
 /// `read` says who is asking. A sync passes [`StoreRead::Now`]. The drift
 /// check runs on a timer and passes [`StoreRead::Background`], so it does not
 /// ask a store that has just failed.
+///
+/// `project_folder` is the project's own folder. In Silent mode it is not the
+/// folder the config files go to, so a stub's start folder is set here.
 pub(crate) fn build_selected_servers(
     automatic_project: &str,
+    project_folder: &str,
     server_names: &[String],
     mcp_config: &Map<String, Value>,
     read: StoreRead,
 ) -> Result<Map<String, Value>, String> {
-    use crate::core::mcp_literals::starts_in_project_folder;
-
     let mut selected_servers = Map::new();
 
     // Always include the Automatic MCP server
@@ -1082,10 +1084,14 @@ pub(crate) fn build_selected_servers(
             continue;
         };
         if let Some(mut entry) = server_entry(server_name, server_config, read, LiteralValues::Stub)? {
-            // `prepare_mcp_servers` fills in the folder, and drops the field
-            // for an agent that has none.
-            if crate::agent::is_automatic_stub(server_name, &entry) && starts_in_project_folder(server_config) {
-                entry["cwd"] = json!("${workspaceFolder}");
+            // `prepare_mcp_servers` drops the field for an agent that has
+            // none. A server that is only limited to the project does not get
+            // it: a copy of the file in another checkout would then pass the
+            // check in `mcp_access`.
+            if crate::agent::is_automatic_stub(server_name, &entry)
+                && crate::agent::server_uses_workspace_folder(server_config)
+            {
+                entry["cwd"] = json!(project_folder);
             }
             selected_servers.insert(server_name.clone(), entry);
         }
@@ -1935,7 +1941,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(automatic_project_env_value(&project), project.id);
-        let servers = build_selected_servers(automatic_project_env_value(&project), &[], &Map::new(), StoreRead::Now)
+        let servers = build_selected_servers(automatic_project_env_value(&project), &project.directory, &[], &Map::new(), StoreRead::Now)
             .expect("no servers to check");
         assert_eq!(
             servers["automatic"]["env"]["AUTOMATIC_PROJECT"],
@@ -2084,6 +2090,7 @@ mod tests {
 
         let signed_in = build_selected_servers(
             "sync-stub-project",
+            "/work/project",
             &names,
             &registry("https://mcp.example.com/mcp"),
             StoreRead::Now,
@@ -2093,6 +2100,7 @@ mod tests {
 
         let other_url = build_selected_servers(
             "sync-stub-project",
+            "/work/project",
             &names,
             &registry("https://other.example/mcp"),
             StoreRead::Now,
@@ -2124,7 +2132,7 @@ mod tests {
         let entry = crate::proxy::oauth_token_entry(server, url);
 
         set_test_fault(&entry, Some(TestFault::Unreadable));
-        let built = build_selected_servers("sync-stub-project", &names, &registry, StoreRead::Now);
+        let built = build_selected_servers("sync-stub-project", "/work/project", &names, &registry, StoreRead::Now);
         set_test_fault(&entry, None);
 
         let err = built.expect_err("unreadable");
@@ -2145,7 +2153,7 @@ mod tests {
         crate::core::secret_store::store_secret(&entry, "token").expect("store token");
 
         set_test_fault(&entry, Some(TestFault::Unreadable));
-        let project = build_selected_servers("sync-stub-project", &names, &registry, StoreRead::Now);
+        let project = build_selected_servers("sync-stub-project", "/work/project", &names, &registry, StoreRead::Now);
         let global = build_global_selected_servers(&names, &registry);
         set_test_fault(&entry, None);
 
@@ -2156,7 +2164,7 @@ mod tests {
         }
 
         // The failed read was not cached as "no token".
-        let project = build_selected_servers("sync-stub-project", &names, &registry, StoreRead::Now).expect("build");
+        let project = build_selected_servers("sync-stub-project", "/work/project", &names, &registry, StoreRead::Now).expect("build");
         assert_eq!(project[server]["args"], json!(["mcp-proxy", server]));
         let global = build_global_selected_servers(&names, &registry).expect("build");
         assert_eq!(global[server]["args"], json!(["mcp-proxy", server]));

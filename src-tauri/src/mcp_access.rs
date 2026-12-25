@@ -14,10 +14,16 @@ use serde_json::Value;
 /// Fail unless an agent running in `folder` may use the stored server
 /// `server_name`.
 ///
-/// The check uses the working directory the agent starts the verb in. A plain
-/// copied config does not carry it. An agent that reads a `cwd` field from its
-/// config (Codex, VS Code) lets a config name another folder, so this check
-/// cannot stop a config that names the absolute path of an accepted checkout.
+/// The check uses the working directory the agent starts the verb in. An agent
+/// that reads a `cwd` field from its config (Codex, VS Code) lets a config
+/// name another folder, so this check cannot stop a config that names the
+/// absolute path of an accepted checkout.
+///
+/// Sync writes such a config itself for a server that uses
+/// `${workspaceFolder}`, because the server needs the folder. A copy of that
+/// file in another checkout on this machine starts the server in the project it
+/// was written for. The entry of a server that is only limited to a project
+/// does not name the folder, so a copy of it is refused.
 ///
 /// A project server is served only to the registered checkout around
 /// `folder`, and only when that checkout accepted its id's project servers.

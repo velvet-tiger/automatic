@@ -378,6 +378,7 @@ pub fn project_sync_warnings(project: &Project) -> Result<ProjectSyncWarnings, S
     } = project_mcp_selection(project)?;
     let selected_servers = build_selected_servers(
         automatic_project_env_value(project),
+        &project.directory,
         &enabled_mcp_servers,
         &mcp_config,
         StoreRead::Background,
@@ -409,7 +410,7 @@ pub fn project_sync_warnings(project: &Project) -> Result<ProjectSyncWarnings, S
                 .notes
                 .extend(project_client_secret_notes(agent_instance, &selected_servers));
         }
-        warnings.notes.extend(start_folder_note(agent_instance, &selected_servers));
+        warnings.notes.extend(start_folder_note(agent_instance, &selected_servers, &mcp_config));
         let prepared = agent::prepare_mcp_servers(agent_instance, &selected_servers, &dir);
         for (name, server) in &prepared {
             if let Some(reason) = agent_instance.mcp_unsupported_reason(server) {
@@ -448,20 +449,34 @@ pub fn project_sync_warnings(project: &Project) -> Result<ProjectSyncWarnings, S
 }
 
 /// A note naming the servers that work only when `agent_instance` starts them
-/// in the project folder, for an agent whose config has no field for that
-/// folder. `None` when there are no such servers.
-fn start_folder_note(agent_instance: &dyn agent::Agent, servers: &Map<String, Value>) -> Option<String> {
-    if !agent_instance.capabilities().mcp_servers || agent_instance.mcp_start_folder_field().is_some() {
+/// in the project folder, and whose entry does not name that folder. `None`
+/// when there are no such servers.
+///
+/// A server that uses `${workspaceFolder}` is one when the agent's config has
+/// no field for the folder. A server limited to the project always is, because
+/// sync leaves the folder out of its entry. `library` holds the servers'
+/// library configs.
+fn start_folder_note(
+    agent_instance: &dyn agent::Agent,
+    selected: &Map<String, Value>,
+    library: &Map<String, Value>,
+) -> Option<String> {
+    if !agent_instance.capabilities().mcp_servers {
         return None;
     }
-    let names: Vec<String> = servers
+    let has_field = agent_instance.mcp_start_folder_field().is_some();
+    let names: Vec<String> = selected
         .iter()
-        .filter(|(name, server)| server.get("cwd").is_some() && agent::is_automatic_stub(name, server))
+        .filter(|(name, entry)| agent::is_automatic_stub(name, entry))
+        .filter(|(name, entry)| match entry.get("cwd") {
+            Some(_) => !has_field,
+            None => library.get(name.as_str()).is_some_and(|config| crate::core::config_scope(config).is_some()),
+        })
         .map(|(name, _)| name.clone())
         .collect();
     (!names.is_empty()).then(|| {
         format!(
-            "{label} MCP servers {names}: these need the project folder, and {label}'s config cannot name it. They start only when {label} runs in the project folder.",
+            "{label} MCP servers {names}: these need the project folder, and their entries do not name it. They start only when {label} runs in the project folder.",
             label = agent_instance.label(),
             names = code_list(&names),
         )
@@ -1005,6 +1020,7 @@ pub fn check_project_drift(project: &Project) -> Result<DriftReport, String> {
     // not ask a secret store that has just failed.
     let selected_servers = build_selected_servers(
         automatic_project_env_value(project),
+        &project.directory,
         &enabled_mcp_servers,
         &mcp_config,
         StoreRead::Background,
@@ -1015,6 +1031,7 @@ pub fn check_project_drift(project: &Project) -> Result<DriftReport, String> {
         .map(|ident| {
             build_selected_servers(
                 ident,
+                &project.directory,
                 &enabled_mcp_servers,
                 &mcp_config,
                 StoreRead::Background,
@@ -4922,7 +4939,7 @@ mod tests {
         let project = identity_project();
         let no_servers = Map::new();
         let expected =
-            build_selected_servers(automatic_project_env_value(&project), &[], &no_servers, StoreRead::Now)
+            build_selected_servers(automatic_project_env_value(&project), &project.directory, &[], &no_servers, StoreRead::Now)
                 .expect("no servers to check");
         assert_eq!(
             expected["automatic"]["env"]["AUTOMATIC_PROJECT"],
@@ -4932,7 +4949,7 @@ mod tests {
         let own = summary_of(&project, &project.name, &project.id, &project.local_key);
         let alternates: Vec<Map<String, Value>> = equivalent_project_idents(&project, &[own])
             .iter()
-            .map(|ident| build_selected_servers(ident, &[], &no_servers, StoreRead::Now).expect("no servers to check"))
+            .map(|ident| build_selected_servers(ident, &project.directory, &[], &no_servers, StoreRead::Now).expect("no servers to check"))
             .collect();
         assert_eq!(alternates.len(), 2, "the local key and the name");
 
@@ -4941,7 +4958,7 @@ mod tests {
         for (agent_instance, file) in agents {
             for legacy_value in [project.name.as_str(), project.local_key.as_str()] {
                 let dir = tempdir().unwrap();
-                let legacy = build_selected_servers(legacy_value, &[], &no_servers, StoreRead::Now)
+                let legacy = build_selected_servers(legacy_value, &project.directory, &[], &no_servers, StoreRead::Now)
                     .expect("no servers to check");
                 agent_instance.write_mcp_config(dir.path(), &legacy).unwrap();
                 let mut files: Vec<DriftedFile> = Vec::new();
@@ -4956,7 +4973,7 @@ mod tests {
             }
 
             let dir = tempdir().unwrap();
-            let stranger = build_selected_servers("someone-else", &[], &no_servers, StoreRead::Now)
+            let stranger = build_selected_servers("someone-else", &project.directory, &[], &no_servers, StoreRead::Now)
                 .expect("no servers to check");
             agent_instance.write_mcp_config(dir.path(), &stranger).unwrap();
             let mut files: Vec<DriftedFile> = Vec::new();
