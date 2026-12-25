@@ -131,10 +131,13 @@ Kinds are `skill`, `rule`, `instruction`, `subagent`, `hook`, `integration`, and
 
 An integration is one outside service: its MCP servers, its sign-in and the skills that go with it. The code is in `src-tauri/src/core/integrations/`. A library may hold none.
 
-- **A bad definition is skipped.** The app logs it, keeps the earlier copy and installs the others. It never stops the start or a refresh. Skill files pass the same security scan as other library skills.
+- **A bad definition is skipped.** The app logs it, keeps the earlier copy and installs the others. It never stops the start or a refresh. Skill files pass the same security scan as other library skills. A server may set only `type`, `url` and `headers`.
 - **Two copies.** An install or refresh writes `available/`. Everything else reads `active/`.
-- **A wider update waits.** A changed or added server, a changed sign-in method and an added scope wait for the user. Any other update, such as a new skill, becomes active by itself.
-- **Items arrive on first use.** The skills and the servers that need no sign-in enter the library when a project attaches the integration. An existing item of the user's is used unchanged, and a later update does not bring back an item the user deleted.
+- **A wider update waits.** A changed or added server, a changed sign-in method and an added scope wait for the user. Any other update, such as a new skill, becomes active by itself. An approval names the digest of the files the user saw, and is refused when they changed since.
+- **Items arrive on first use.** The skills and the servers that need no sign-in enter the library when a project attaches the integration. An existing item of the user's is used unchanged, also a skill in another folder Automatic reads. A server entry that is signed in is never shared. A later update does not bring back an item the user deleted.
+- **A changed entry is the user's.** Automatic records a digest of each server config it writes. An update replaces the entry only while it still matches.
+- **An account belongs to the projects that picked it.** Each account has a server entry whose name ends with part of the account's id, so a name is never used again. Sync, global agent configs and the MCP proxy leave that server out unless the checkout confirmed the integration and picked that account. An adopted server was the user's before, and stays open to every project.
+- **Disconnecting.** It deletes the sign-in, the entry Automatic created and the record, and asks the service to revoke the tokens when it lists an endpoint for that. An entry the user pointed at another service stays, with its sign-in.
 - **Attaching works like a profile.** `Project.integrations` is committed. `integration_contributions` records what each one provides, in `.automatic/project.json`. An id waits for approval on each checkout, and that approval and the chosen account live only in the registry pointer. An item stays while a profile or another integration still provides it. See [Profiles](profiles.md).
 
 ## Retired assets
