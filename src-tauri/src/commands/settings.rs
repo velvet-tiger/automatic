@@ -60,6 +60,8 @@ pub fn reinstall_defaults() -> Result<(), String> {
     let label = "reinstalled defaults".to_string();
     crate::commands::project_sweeps::run_sweep_and_wait(label, |progress| {
         core::reinstall_defaults()?;
+        // First, because it can change which items projects list.
+        crate::commands::follow_active_integrations(progress);
         // Bundled skills/rules/instructions/subagents were just force-overwritten
         // in the library. Propagate them to every configured project so the update
         // never surfaces as drift.
