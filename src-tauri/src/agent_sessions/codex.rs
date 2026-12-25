@@ -865,6 +865,14 @@ impl CodexProtocol {
                 if str_at(item, "type") == Some("subAgentActivity") {
                     return subagent_activity(item).map(Step::event).unwrap_or_default();
                 }
+                if str_at(item, "type") == Some("contextCompaction") {
+                    // The user's own was reported when they asked for it.
+                    return if self.compact_requested {
+                        Step::default()
+                    } else {
+                        Step::event(SessionEvent::CompactingChanged { active: true })
+                    };
+                }
                 tool_call(item, None).map(Step::event).unwrap_or_default()
             }
             "item/completed" => {
@@ -1093,7 +1101,7 @@ impl AgentProtocol for CodexProtocol {
         self.compact_requested = true;
         // An open question stays open: compacting does not answer it.
         Ok(Step {
-            events: vec![SessionEvent::TurnStarted],
+            events: vec![SessionEvent::TurnStarted, SessionEvent::CompactingChanged { active: true }],
             send: vec![self.request(Pending::Compact, "thread/compact/start", json!({ "threadId": thread_id }))],
         })
     }
@@ -2659,7 +2667,7 @@ pub(crate) mod tests {
     fn compact_runs_as_a_turn_and_reports_the_compaction() {
         let (mut protocol, _) = ready(PermissionMode::Ask, None);
         let step = protocol.compact().unwrap();
-        assert_eq!(step.events, vec![SessionEvent::TurnStarted]);
+        assert_eq!(step.events, vec![SessionEvent::TurnStarted, SessionEvent::CompactingChanged { active: true }]);
         assert_eq!(methods(&step.send), vec!["thread/compact/start"]);
         assert_eq!(step.send[0]["params"], json!({ "threadId": "t" }));
         let id = step.send[0]["id"].as_u64().unwrap();
@@ -2667,6 +2675,9 @@ pub(crate) mod tests {
         assert_eq!(protocol.on_message(&json!({ "id": id, "result": {} })), Step::default());
         protocol.on_message(&json!({ "method": "turn/started", "params": { "threadId": "t", "turn": { "id": "c1" } } }));
         assert_eq!(protocol.turn_id.as_deref(), Some("c1"));
+        let started = protocol.on_message(&json!({ "method": "item/started", "params": {
+            "threadId": "t", "turnId": "c1", "item": { "type": "contextCompaction", "id": "i1" } } }));
+        assert_eq!(started, Step::default(), "the start was reported when the user asked");
         let done = protocol.on_message(&json!({ "method": "item/completed", "params": {
             "threadId": "t", "turnId": "c1", "item": { "type": "contextCompaction", "id": "i1" } } }));
         assert_eq!(done.events, vec![SessionEvent::Compacted {
@@ -2681,6 +2692,9 @@ pub(crate) mod tests {
     fn a_compaction_codex_starts_by_itself_is_automatic() {
         let (mut protocol, _) = ready(PermissionMode::Ask, None);
         protocol.prompt("go", &[]).unwrap();
+        let started = protocol.on_message(&json!({ "method": "item/started", "params": {
+            "threadId": "t", "item": { "type": "contextCompaction", "id": "i1" } } }));
+        assert_eq!(started.events, vec![SessionEvent::CompactingChanged { active: true }]);
         let step = protocol.on_message(&json!({ "method": "item/completed", "params": {
             "threadId": "t", "item": { "type": "contextCompaction", "id": "i1" } } }));
         assert!(matches!(step.events.as_slice(), [SessionEvent::Compacted { trigger: CompactTrigger::Auto, .. }]));

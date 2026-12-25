@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -27,7 +27,7 @@ use regex::Regex;
 
 use super::registry;
 use crate::node_runtime::NodeSelection;
-use super::types::{DevServerStatus, LogLine, LogStream, PackageManager, ServerConfig};
+use super::types::{DevServerStatus, LogLine, LogStream, ServerConfig};
 
 /// Cap on captured log lines per server, so a long-running dev server cannot
 /// grow memory usage without bound.
@@ -147,27 +147,49 @@ fn processes() -> &'static Mutex<HashMap<String, RunningServer>> {
     PROCESSES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// File endings that `Command` can start on this OS, in the order Windows
+/// itself tries them.
 #[cfg(windows)]
-fn build_command(pm: PackageManager, script: &str) -> Command {
-    // `Command::new(pm.binary())` cannot find npm/pnpm/yarn on Windows —
-    // they are `.cmd` shims, and `CreateProcess` (unlike cmd.exe's own PATH
-    // search) does not probe for that extension. Routing through `cmd /C`
-    // gets the same shim resolution cmd.exe itself would apply.
+const PROGRAM_ENDINGS: &[&str] = &[".exe", ".com", ".cmd", ".bat"];
+#[cfg(not(windows))]
+const PROGRAM_ENDINGS: &[&str] = &[""];
+
+/// The full path of `binary` in `dir`, with the first of `endings` it has there.
+fn program_in(dir: &Path, binary: &str, endings: &[&str]) -> Option<PathBuf> {
+    endings.iter().map(|ending| dir.join(format!("{binary}{ending}"))).find(|path| path.is_file())
+}
+
+/// Find a runner's program: the selected Node's folder first, then `$PATH`.
+/// Only a full path is returned, so the project folder, where the server
+/// runs, is never searched for a program of the same name.
+fn find_program(binary: &str, nvm_bin: Option<&Path>) -> Result<PathBuf, String> {
+    nvm_bin
+        .and_then(|dir| program_in(dir, binary, PROGRAM_ENDINGS))
+        .or_else(|| crate::core::tools::find_binary_on_path_or_reprobe(binary))
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| format!("'{}' was not found on $PATH", binary))
+}
+
+/// A command that starts `program` directly. On Windows `Command` runs a
+/// `.cmd` or `.bat` shim, such as npm's, through `cmd.exe`, and escapes or
+/// refuses arguments that `cmd.exe` would read as syntax.
+fn program_command(program: &Path, arguments: &[String]) -> Command {
+    let mut cmd = crate::core::git_guard::console_free_command(program);
+    cmd.args(arguments);
+    cmd
+}
+
+/// A command that runs a custom command line as written.
+#[cfg(windows)]
+fn shell_command(line: &str) -> Command {
+    use std::os::windows::process::CommandExt;
     let mut cmd = crate::core::git_guard::console_free_command("cmd");
-    match pm.binary() {
-        Some(binary) => {
-            cmd.args(["/C", binary, "run", script]);
-        }
-        // `raw_arg` passes the line through untouched. Rust's own quoting
-        // would wrap it in quotes, and cmd.exe would then try to run the
-        // whole line as one program name. `/S` with one outer pair of quotes
-        // makes cmd strip exactly that pair, so a line such as
-        // `"C:\My Tools\run.bat" "arg one"` keeps its own quotes.
-        None => {
-            use std::os::windows::process::CommandExt;
-            cmd.raw_arg(windows_command_line(script));
-        }
-    }
+    // `raw_arg` passes the line through untouched. Rust's own quoting would
+    // wrap it in quotes, and cmd.exe would then try to run the whole line as
+    // one program name. `/S` with one outer pair of quotes makes cmd strip
+    // exactly that pair, so a line such as
+    // `"C:\My Tools\run.bat" "arg one"` keeps its own quotes.
+    cmd.raw_arg(windows_command_line(line));
     cmd
 }
 
@@ -177,29 +199,36 @@ fn windows_command_line(script: &str) -> String {
     format!("/S /C \"{}\"", script)
 }
 
+/// A command that runs a custom command line as written.
 #[cfg(not(windows))]
-fn build_command(pm: PackageManager, script: &str) -> Command {
-    // A plain `Command`: never built on Windows, so no console window to hide.
-    match pm.binary() {
-        Some(binary) => {
-            let mut cmd = Command::new(binary);
-            cmd.args(["run", script]);
-            cmd
+fn shell_command(line: &str) -> Command {
+    // The same shell the app adopted its `PATH` from. Not a login or
+    // interactive shell: that `PATH` is already in this process's
+    // environment, and re-running the profile on every start would be
+    // slow and could print noise into the server log. A plain `Command`:
+    // never built on Windows, so no console window to hide.
+    let mut cmd = Command::new(crate::path_env::user_shell());
+    cmd.args(["-c", line]);
+    cmd
+}
+
+/// The command that starts `config`. Errors when its program is not
+/// installed or its argument line has unbalanced quotes.
+fn build_command(config: &ServerConfig, nvm_bin: Option<&Path>) -> Result<Command, String> {
+    match config.package_manager.runner() {
+        Some(runner) => {
+            let arguments = runner.arguments(&config.script)?;
+            Ok(program_command(&find_program(runner.binary, nvm_bin)?, &arguments))
         }
-        // The same shell the app adopted its `PATH` from. Not a login or
-        // interactive shell: that `PATH` is already in this process's
-        // environment, and re-running the profile on every start would be
-        // slow and could print noise into the server log.
-        None => {
-            let mut cmd = Command::new(crate::path_env::user_shell());
-            cmd.args(["-c", script]);
-            cmd
-        }
+        // There is no program to look for. The shell resolves it, and a
+        // missing one shows as the shell's own error in the log, which the
+        // start watch reports.
+        None => Ok(shell_command(&config.script)),
     }
 }
 
 /// The app's `PATH` with `dir` placed first.
-fn path_with_prefix(dir: &std::path::Path) -> Result<OsString, String> {
+fn path_with_prefix(dir: &Path) -> Result<OsString, String> {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let dirs = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&inherited));
     std::env::join_paths(dirs).map_err(|e| format!("Could not add '{}' to PATH: {}", dir.display(), e))
@@ -358,17 +387,11 @@ fn start_with_grace(
 
     let nvm_bin = match node {
         NodeSelection::Nvm(selected) => Some(selected.bin_dir.as_path()),
-        NodeSelection::NotRequested | NodeSelection::System(_) => None,
+        NodeSelection::NotRequested | NodeSelection::System(_) | NodeSelection::Unavailable(_) => None,
     };
-    // A custom command has no package manager to look for. The shell
-    // resolves it, and a missing program shows as the shell's own error in
-    // the log, which the start watch below reports.
-    if let Some(binary) = config.package_manager.binary() {
-        let in_nvm_bin = nvm_bin.is_some_and(|dir| dir.join(binary).is_file());
-        if !in_nvm_bin && crate::core::tools::find_binary_on_path_or_reprobe(binary).is_none() {
-            return Err(format!("'{}' was not found on $PATH", binary));
-        }
-    }
+    // Built before the registry lock is taken, because looking for the
+    // program can block for several seconds.
+    let mut command = build_command(config, nvm_bin)?;
 
     let mut map = processes().lock().unwrap();
     if let Some(existing) = map.get_mut(&config.id) {
@@ -390,18 +413,17 @@ fn start_with_grace(
         }
     }
 
-    let mut command = build_command(config.package_manager, &config.script);
     command
         .current_dir(&working_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // New process group so `stop` can signal the whole tree (npm/pnpm/yarn
-    // spawn the actual dev server as a child process, not exec into it).
+    // and most other runners start the actual dev server as a child process
+    // and do not exec into it).
     #[cfg(unix)]
     command.process_group(0);
-    // `Command` searches the child's PATH when one is set, so the package
-    // manager itself also resolves from the selected Node's bin folder.
+    // For what the program starts in turn, such as npm in a make target.
     if let Some(dir) = nvm_bin {
         command.env("PATH", path_with_prefix(dir)?);
     }
@@ -702,6 +724,7 @@ pub fn forget(id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::dev_servers::PackageManager;
     use tempfile::TempDir;
 
     fn config_created_at(created_at: &str) -> ServerConfig {
@@ -1283,14 +1306,131 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn custom_command_runs_through_the_user_shell() {
-        let cmd = build_command(PackageManager::Command, "make serve");
+        let cmd = build_command(&command_config("shell", "make serve"), None).unwrap();
         assert_eq!(cmd.get_program(), std::ffi::OsStr::new(&crate::path_env::user_shell()));
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args, ["-c", "make serve"]);
+    }
 
-        let npm = build_command(PackageManager::Npm, "dev");
-        assert_eq!(npm.get_program(), "npm");
-        assert_eq!(npm.get_args().collect::<Vec<_>>(), ["run", "dev"]);
+    /// A folder with an empty file for each of `names`, and the config of a
+    /// server that `package_manager` runs.
+    #[cfg(unix)]
+    fn program_fixture(names: &[&str], package_manager: PackageManager, script: &str) -> (TempDir, ServerConfig) {
+        let dir = TempDir::new().unwrap();
+        for name in names {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        (dir, ServerConfig { package_manager, ..command_config("program", script) })
+    }
+
+    /// Starting a bare name would leave the lookup to the OS, which on
+    /// Windows tries the project folder first (SEC-5).
+    #[cfg(unix)]
+    #[test]
+    fn a_runner_is_started_by_its_full_path() {
+        let (bin, npm) = program_fixture(&["npm"], PackageManager::Npm, "dev");
+        let cmd = build_command(&npm, Some(bin.path())).unwrap();
+        assert_eq!(cmd.get_program(), bin.path().join("npm"));
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["run", "dev"]);
+
+        let make = ServerConfig { package_manager: PackageManager::Make, ..npm };
+        if let Ok(cmd) = build_command(&make, Some(bin.path())) {
+            assert!(Path::new(cmd.get_program()).is_absolute(), "{:?}", cmd.get_program());
+        }
+    }
+
+    #[test]
+    fn a_program_is_found_by_the_first_ending_it_has() {
+        let dir = TempDir::new().unwrap();
+        for name in ["npm", "npm.cmd", "uv.bat", "uv.exe"] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        let endings = [".exe", ".com", ".cmd", ".bat"];
+        // npm's extensionless file is a script for Git Bash.
+        assert_eq!(program_in(dir.path(), "npm", &endings), Some(dir.path().join("npm.cmd")));
+        assert_eq!(program_in(dir.path(), "uv", &endings), Some(dir.path().join("uv.exe")));
+        assert_eq!(program_in(dir.path(), "yarn", &endings), None);
+    }
+
+    /// An argument line is split here and never reaches a shell.
+    #[cfg(unix)]
+    #[test]
+    fn an_argument_runner_is_started_without_a_shell() {
+        let (bin, cargo) = program_fixture(&["cargo"], PackageManager::Cargo, "run --bin 'my api'; echo $HOME");
+        let cmd = build_command(&cargo, Some(bin.path())).unwrap();
+        assert_eq!(cmd.get_program(), bin.path().join("cargo"));
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["run", "--bin", "my api;", "echo", "$HOME"]);
+        let open_quote = ServerConfig { script: "run 'api".to_string(), ..cargo };
+        assert!(build_command(&open_quote, Some(bin.path())).unwrap_err().contains("quote"));
+    }
+
+    /// The real spawn and kill path for a make target. Skips when make is
+    /// not on `$PATH`.
+    #[cfg(unix)]
+    #[test]
+    fn make_target_starts_captures_its_url_and_stops_the_tree() {
+        if crate::core::tools::find_binary_on_path("make").is_none() {
+            eprintln!("skipping: make not found on $PATH");
+            return;
+        }
+        let tmp = TempDir::new().unwrap();
+        // The odd sleep length is the marker: it names the child in `pgrep`.
+        let child_marker = "sleep 3000.4326";
+        std::fs::write(
+            tmp.path().join("Makefile"),
+            format!("serve:\n\t@echo 'Local: http://localhost:4326/'; {child_marker}; true\n"),
+        )
+        .unwrap();
+        let config = ServerConfig {
+            package_manager: PackageManager::Make,
+            ..command_config("test-make-target", "serve")
+        };
+
+        let status = start("test-project", tmp.path().to_str().unwrap(), &config, &NodeSelection::NotRequested)
+            .expect("make target should start");
+        assert!(status.running);
+        assert_eq!(status.urls, vec!["http://localhost:4326/".to_string()]);
+        assert!(pgrep_matches(child_marker), "the recipe's child should be running");
+
+        let stopped = stop(&config.id).expect("stop should succeed");
+        assert!(!stopped.running);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!pgrep_matches(child_marker), "stop should kill the recipe's child");
+        forget(&config.id).unwrap();
+    }
+
+    /// A make target that calls npm gets the one from the selected Node. A
+    /// fake `npm` script stands in for the real one.
+    #[cfg(unix)]
+    #[test]
+    fn make_target_finds_the_selected_node_on_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if crate::core::tools::find_binary_on_path("make").is_none() {
+            eprintln!("skipping: make not found on $PATH");
+            return;
+        }
+        let tmp = TempDir::new().unwrap();
+        let bin_dir = tmp.path().join("bin");
+        std::fs::create_dir(&bin_dir).unwrap();
+        let fake_npm = bin_dir.join("npm");
+        std::fs::write(&fake_npm, "#!/bin/sh\necho 'Local: http://localhost:4327/'\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&fake_npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(tmp.path().join("Makefile"), "dev:\n\t@npm run dev\n").unwrap();
+        let node = NodeSelection::Nvm(crate::node_runtime::NvmNode {
+            version: semver::Version::new(99, 0, 0),
+            bin_dir,
+            request: crate::node_runtime::VersionRequest { file: PathBuf::from(".nvmrc"), spec: "99".into() },
+        });
+        let config = ServerConfig {
+            package_manager: PackageManager::Make,
+            ..command_config("test-make-nvm", "dev")
+        };
+
+        let status = start("test-project", tmp.path().to_str().unwrap(), &config, &node).expect("make should start");
+        stop(&config.id).expect("stop should succeed");
+        forget(&config.id).unwrap();
+        assert_eq!(status.urls, vec!["http://localhost:4327/".to_string()]);
     }
 
     /// The whole spawn path for a custom command: the shell runs a compound

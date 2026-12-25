@@ -199,9 +199,8 @@ function confirmNote(session: SessionSummary, action: SessionAction): string {
  * offers Orchestrator: one heading per orchestrator, then "Started by you".
  * Rows under an orchestrator heading drop "via".
  *
- * UI 2.0 puts New session first, gives each heading a count, and shows the
- * project as plain text. A row names its agent only when the rows on screen
- * use more than one.
+ * UI 2.0 puts New session first and gives each heading a count. A row names
+ * its agent only when the rows on screen use more than one.
  */
 export default function SessionList() {
   const ui2 = useUi2();
@@ -298,6 +297,16 @@ export default function SessionList() {
     );
   };
 
+  /** The session's project on its own colour, so rows from one project stand out together. */
+  const projectPill = (session: SessionSummary) => (
+    <span
+      data-project-pill
+      className={`inline-block max-w-[60%] align-bottom truncate px-1.5 rounded text-[10px] font-medium leading-4 text-text-base ${projectPillClass(session.project)}`}
+    >
+      {projectName(session.project)}
+    </span>
+  );
+
   /**
    * What a row says after its state. Until UI 2.0: the agent, "via", then the
    * project pill. In UI 2.0: the parts that tell this row from the others,
@@ -313,12 +322,7 @@ export default function SessionList() {
           {showProject && (
             <>
               {" "}
-              <span
-                data-project-pill
-                className={`inline-block max-w-[60%] align-bottom truncate px-1.5 rounded text-[10px] font-medium leading-4 text-text-base ${projectPillClass(session.project)}`}
-              >
-                {projectName(session.project)}
-              </span>
+              {projectPill(session)}
             </>
           )}
         </>
@@ -327,7 +331,7 @@ export default function SessionList() {
     const orchestrator = showVia && session.orchestratorId ? orchestratorName(session.orchestratorId) : null;
     const parts: { key: string; node: ReactNode }[] = [];
     if (agentsShown.size > 1) parts.push({ key: "agent", node: agentLabel(session.agent) });
-    if (showProject) parts.push({ key: "project", node: <span data-project>{projectName(session.project)}</span> });
+    if (showProject) parts.push({ key: "project", node: projectPill(session) });
     if (orchestrator !== null) parts.push({ key: "via", node: <span data-via-orchestrator>via {orchestrator}</span> });
     if (nested) {
       const words = parts.length === 0 ? REVIEWING.charAt(0).toUpperCase() + REVIEWING.slice(1) : REVIEWING;

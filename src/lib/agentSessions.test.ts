@@ -1278,11 +1278,11 @@ describe("grouping by project", () => {
     expect(groupSessionsByProject([], name)).toEqual([]);
   });
 
-  it("gives a project the same pill colour every time, from the chart palette", () => {
+  it("gives a project the same pill colour every time, and uses all twelve colours", () => {
     expect(projectPillClass("automatic-app")).toBe(projectPillClass("automatic-app"));
-    expect(projectPillClass("automatic-app")).toMatch(/^bg-chart-[a-z]+\/20$/);
-    const colours = new Set(["a", "b", "c", "d", "e", "f", "g", "h"].map(projectPillClass));
-    expect(colours.size).toBeGreaterThan(1);
+    const colours = new Set(Array.from({ length: 200 }, (_, i) => projectPillClass(`project-${i}`)));
+    expect(colours.size).toBe(12);
+    for (const colour of colours) expect(colour).toMatch(/^bg-(chart-[a-z]+|project-[1-6])\/20$/);
   });
 
   it("remembers the grouping, and reads an unknown one as Status", () => {
@@ -1842,6 +1842,19 @@ describe("compaction", () => {
     ]);
     const auto = applyEvent(EMPTY_SESSION, { type: "compacted", trigger: "auto", tokensBefore: null, tokensAfter: null });
     expect(auto.entries).toEqual([{ kind: "notice", topic: "compacted", text: "The agent compacted the conversation." }]);
+  });
+
+  it("is compacting until anything ends the compaction or its turn", () => {
+    const active = [{ type: "turnStarted" } as const, { type: "compactingChanged", active: true } as const].reduce(applyEvent, EMPTY_SESSION);
+    expect(active.compacting).toBe(true);
+    const ends: SessionEvent[] = [
+      { type: "compactingChanged", active: false },
+      { type: "compacted", trigger: "manual", tokensBefore: null, tokensAfter: null },
+      { type: "turnEnded", stop: "cancelled", message: null },
+      { type: "exited", code: 0 },
+      { type: "resumedAfterRestart", interruptedTurn: true },
+    ];
+    for (const end of ends) expect(applyEvent(active, end).compacting, end.type).toBe(false);
   });
 
   it("takes only the bare command with no files as a compaction", () => {

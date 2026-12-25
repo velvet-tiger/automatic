@@ -9,7 +9,7 @@ import { act, render, screen, fireEvent, waitFor, within } from "@testing-librar
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs, type InvokeRoute } from "../../../test/tauriMock";
 import { AgentSessionsProvider } from "./AgentSessionsProvider";
 import SessionList from "./SessionList";
-import type { AgentSetup, SessionSummary } from "../../../lib/agentSessions";
+import { projectPillClass, type AgentSetup, type SessionSummary } from "../../../lib/agentSessions";
 import { agentSetup } from "../../../test/agentSetup";
 import { setUi2 } from "../../../lib/ui2";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
@@ -282,7 +282,7 @@ describe("SessionList with All projects selected", () => {
     expect(tones).toEqual(["text-warning", "text-brand", "text-text-muted"]);
     await waitFor(() => expect(container.querySelectorAll("[data-project-pill]")).toHaveLength(3));
     expect(screen.getAllByText("App")).toHaveLength(2);
-    expect(screen.getByText("Docs").className).toMatch(/bg-chart-/);
+    expect(screen.getByText("Docs")).toHaveClass(projectPillClass("key-docs"));
   });
 
   it("groups by project when chosen, most urgent first, without pills, and remembers it", async () => {
@@ -713,6 +713,19 @@ describe("SessionList in UI 2.0", () => {
     expect(row(FIX)).not.toHaveTextContent("Claude Code");
     expect(row(FIX)).toHaveTextContent("App");
     expect(row(NOTES)).toHaveTextContent("Docs");
+  });
+
+  it("shows each row's project as a coloured pill, but not inside one project", async () => {
+    const mine = [session({}), session({ id: NOTES, title: "Write notes", project: "key-docs" })];
+    const { unmount } = renderList(mine);
+    await screen.findByText("Fix the build");
+    await waitFor(() => expect(row(NOTES).querySelector("[data-project-pill]")).toHaveTextContent(/^Docs$/));
+    expect(row(FIX).querySelector("[data-project-pill]")).toHaveClass(projectPillClass("key-app"));
+    expect(row(NOTES).querySelector("[data-project-pill]")).toHaveClass(projectPillClass("key-docs"));
+    unmount();
+    renderList(mine, {}, "key-app");
+    await screen.findByText("Fix the build");
+    await waitFor(() => expect(document.querySelectorAll("[data-project-pill]")).toHaveLength(0));
   });
 
   it("names every agent once two agents are listed", async () => {

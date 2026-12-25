@@ -46,3 +46,19 @@ describe("FooterSelect sections", () => {
     expect(onChange).toHaveBeenCalledWith("app");
   });
 });
+
+describe("FooterSelect list placement", () => {
+  const openList = (overPage?: boolean) => {
+    render(<FooterSelect label="Project" value="web" options={OPTIONS} onChange={vi.fn()} overPage={overPage} />);
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    return screen.getByRole("listbox").parentElement!;
+  };
+
+  it("is drawn over the page when asked, so a dialog cannot cut it off", () => {
+    expect(openList(true).style.position).toBe("fixed");
+  });
+
+  it("stays in its box otherwise", () => {
+    expect(openList().style.position).toBe("");
+  });
+});

@@ -18,6 +18,7 @@ pub mod cli_install;
 pub mod cloud_sync;
 pub mod cloud_sync_diff;
 pub mod cloud_sync_reconcile;
+pub(crate) mod commented_json;
 pub mod cloud_sync_state;
 mod commands;
 mod context_sources;

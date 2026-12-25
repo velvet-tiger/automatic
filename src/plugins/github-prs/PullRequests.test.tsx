@@ -15,6 +15,7 @@ import { loadPullRequestRefreshRates, resetPullRequestRefreshRatesForTests } fro
 import type { PullScope } from "./logic";
 import type { Inbox, MergeOutcome } from "./types";
 import { agentSetup } from "../../test/agentSetup";
+import { untrustedFolder } from "../../test/folderTrust";
 
 function page(
   scope?: PullScope,
@@ -879,7 +880,7 @@ describe("scoped lists", () => {
 });
 
 describe("Review with agent", () => {
-  const untrusted = { folder: "/web/.automatic/worktrees/review-pr-1", trusted: false, settings: [], fingerprint: "fp" };
+  const untrusted = untrustedFolder("/web/.automatic/worktrees/review-pr-1", "fp");
   const worktree = { folder: untrusted.folder, branch: "review/pr-1", warnings: [], trust: untrusted };
   const worktreeCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "agent_session_create_review_worktree").length;
 

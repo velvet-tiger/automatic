@@ -431,6 +431,10 @@ pub enum SessionEvent {
         limits: Option<Vec<UsageLimit>>,
         context: Option<ContextUsage>,
     },
+    /// The agent started or stopped compacting the conversation. An active
+    /// one is also over at [`SessionEvent::Compacted`] and at the end of
+    /// the turn, so no inactive event has to come before those.
+    CompactingChanged { active: bool },
     /// The agent compacted the conversation: it replaced the messages so
     /// far with a summary. The token counts are the context size before
     /// and after, when the agent reports them. Codex does not.
@@ -1227,6 +1231,10 @@ mod tests {
             (
                 SessionEvent::BackgroundTasksChanged { count: 2 },
                 json!({ "type": "backgroundTasksChanged", "count": 2 }),
+            ),
+            (
+                SessionEvent::CompactingChanged { active: true },
+                json!({ "type": "compactingChanged", "active": true }),
             ),
             (
                 SessionEvent::ChoiceChanged { model: Some("opus".into()), effort: None, next_turn: false },

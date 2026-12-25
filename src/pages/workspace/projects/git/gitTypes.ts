@@ -5,7 +5,10 @@
  */
 
 import { parseDiffBody, type DiffBody } from "../../../utilities/agent-sessions/changes/changes";
-import type { FolderTrust, RepoSetting, SettingKind } from "../../../../lib/agentSessions";
+import type { FolderSettings, RepoSetting, SettingKind } from "../../../../lib/agentSessions";
+import type { GitTrustScan } from "../../../../lib/gitTrust";
+
+export type { GitTrustItem, GitTrustScan, LocalRemote } from "../../../../lib/gitTrust";
 
 export type EntryKind = "added" | "modified" | "deleted" | "renamed" | "copied" | "typeChanged" | "untracked" | "conflicted";
 export type Operation = "merge" | "rebase" | "cherryPick" | "revert";
@@ -154,39 +157,6 @@ export interface TagInfo {
   subject: string;
 }
 
-/** A repository-scope git setting or hook file that git actions would run. */
-export interface GitTrustItem {
-  kind: "setting" | "hook";
-  /** The setting, such as `core.sshcommand`, or the hook's file name. */
-  name: string;
-  /** The setting's value, or the hook file's path. */
-  detail: string;
-  /** The submodule's path when the setting or hook is a submodule's. */
-  submodule: string | null;
-  /** Known to run a program, read other files or send traffic elsewhere. Shown first. */
-  risky: boolean;
-}
-
-/** A remote whose address is a folder on this computer. */
-export interface LocalRemote {
-  name: string;
-  path: string;
-}
-
-export interface GitTrustScan {
-  items: GitTrustItem[];
-  hooksTruncated: boolean;
-  /** Why git actions can never run here, such as a hook too large to check. */
-  untrustable: string | null;
-  hooksPath: string;
-  /** Submodule git folders the scan read. */
-  submodules: number;
-  /** Remotes that are folders on this computer. */
-  localRemotes: LocalRemote[];
-  /** Sent back unchanged to trust the folder. */
-  fingerprint: string;
-}
-
 /** Whether git actions may run in the folder, as `git_trust` reports it. */
 export interface GitTrustState {
   trusted: boolean;
@@ -194,7 +164,7 @@ export interface GitTrustState {
   changed: boolean;
   /** Trusted once, but Automatic changed how it checks git settings since then. */
   checkChanged: boolean;
-  folder: FolderTrust;
+  folder: FolderSettings;
   git: GitTrustScan;
 }
 
