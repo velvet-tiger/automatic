@@ -1358,11 +1358,13 @@ mod tests {
         assert_eq!(revoked_at(older), ["/revoke", "/revoke"]);
 
         // The service names another token endpoint than the stored one.
-        let changed = |base: &str| Revocation {
-            token_endpoint: "https://auth.example/token".to_string(),
-            ..older(base)
-        };
-        assert_eq!(revoked_at(changed), Vec::<String>::new());
+        for stored in ["https://auth.example/token", "{base}/tenant/token"] {
+            let changed = |base: &str| Revocation {
+                token_endpoint: stored.replace("{base}", base),
+                ..older(base)
+            };
+            assert_eq!(revoked_at(changed), Vec::<String>::new(), "{stored}");
+        }
 
         // `localhost` reaches the same service, and is another origin.
         let (_, requests) = fixtures::with_service(
@@ -1436,9 +1438,10 @@ mod tests {
             }
             let long = format!(r#"{{"error":"{}"}}"#, "a".repeat(49));
             assert_eq!(error_when(path, "400 Bad Request", &long), format!("{} (HTTP 400)", failed));
-            // One that parses as the wrong type.
-            let unread = error_when(path, "200 OK", r#"{"access_token":["SECRET"],"client_id":["SECRET"]}"#);
-            assert!(unread.contains("(HTTP 200") && !unread.contains("SECRET"), "{unread}");
+            // A parse error quotes the value that has the wrong type.
+            let wrong = r#"{"client_id":987654,"access_token":987654,"token_type":"Bearer"}"#;
+            let unread = error_when(path, "200 OK", wrong);
+            assert!(unread.contains("(HTTP 200") && !unread.contains("987654"), "{unread}");
         }
     }
 
