@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { migrateSavedTab } from "./savedNavigation";
+import { COLLECTIONS_REPLACEMENT_TAB, migrateSavedTab } from "./savedNavigation";
 import { ALL_MAP_TAB, ALL_PULLS_TAB, knownTabs, SECTION_LABELS, SECTIONS, sectionForTab } from "./sections";
 
 describe("sections", () => {
@@ -15,6 +15,15 @@ describe("sections", () => {
     expect(migrateSavedTab(ALL_PULLS_TAB, knownTabs(SECTIONS))).toBe(ALL_PULLS_TAB);
     expect(knownTabs(SECTIONS).has(ALL_MAP_TAB)).toBe(true);
     expect(migrateSavedTab(ALL_MAP_TAB, knownTabs(SECTIONS))).toBe(ALL_MAP_TAB);
+  });
+
+  it("opens Discover Integrations for a saved Collections tab", () => {
+    const tabs = knownTabs(SECTIONS);
+    expect(tabs.has("discover-collections")).toBe(false);
+    expect(tabs.has(COLLECTIONS_REPLACEMENT_TAB)).toBe(true);
+    const opened = migrateSavedTab("discover-collections", tabs);
+    expect(opened).toBe("discover-integrations");
+    expect(sectionForTab(opened)).toBe("discover");
   });
 
   it("puts project tabs, and unknown tabs, in Workspace", () => {

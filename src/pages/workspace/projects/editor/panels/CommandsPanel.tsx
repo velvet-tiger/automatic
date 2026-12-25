@@ -373,7 +373,7 @@ export function CommandsPanel(props: CommandsPanelProps) {
                         className={`text-text-muted flex-shrink-0 transition-transform ${isExpanded ? "rotate-90" : ""}`}
                       />
                     </button>
-                    {inheritedFrom && <InheritedBadge profile={inheritedFrom} />}
+                    {inheritedFrom && <InheritedBadge by={inheritedFrom} />}
                     {!inheritedFrom && (
                       <button
                         onClick={() => {
@@ -391,7 +391,7 @@ export function CommandsPanel(props: CommandsPanelProps) {
                         <X size={12} />
                       </button>
                     )}
-                    {inheritedFrom && <LockedRemoveButton profile={inheritedFrom} />}
+                    {inheritedFrom && <LockedRemoveButton by={inheritedFrom} />}
                   </div>
 
                   {isExpanded && (

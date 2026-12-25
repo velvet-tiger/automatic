@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { inSaveOrder, takeSaveTurn } from "./projectSaves";
+import { beforeEach, describe, expect, it } from "vitest";
+import { invokeMock, mockInvoke, resetInvokeMock } from "../test/tauriMock";
+import { inSaveOrder, saveProject, saveProjectInTurn, takeSaveTurn } from "./projectSaves";
 
 function deferred() {
   let resolve: () => void = () => {};
@@ -60,5 +61,33 @@ describe("project save order", () => {
     await later;
 
     expect(order).toEqual(["turn", "later"]);
+  });
+});
+
+describe("saving a project under its own key", () => {
+  const data = (localKey?: string) => JSON.stringify({ name: "beta", local_key: localKey });
+
+  beforeEach(() => {
+    resetInvokeMock();
+    mockInvoke({ save_project: "key-beta" });
+  });
+
+  it.each([
+    ["saveProject", saveProject],
+    ["saveProjectInTurn", saveProjectInTurn],
+  ])("%s refuses another project's data, and says why", async (_, save) => {
+    await expect(save("key-alpha", data("key-beta"))).rejects.toThrow(/belongs to another project/);
+    // A name says nothing about whose data it is.
+    await expect(save("beta", data("key-beta"))).rejects.toThrow(/belongs to another project/);
+    expect(invokeMock).not.toHaveBeenCalled();
+    // The refusal gives the turn back.
+    await expect(save("key-beta", data("key-beta"))).resolves.toBe("key-beta");
+  });
+
+  it("sends data that has no key yet, and a new project's data", async () => {
+    await saveProject("beta", data());
+    await saveProject("beta", data(""));
+    await saveProject("beta", data("key-old"), true);
+    expect(invokeMock).toHaveBeenCalledTimes(3);
   });
 });

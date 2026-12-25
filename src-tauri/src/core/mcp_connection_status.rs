@@ -92,7 +92,7 @@ pub struct McpConnectionStatus {
 }
 
 impl McpConnectionStatus {
-    fn local(state: McpConnectionState, message: Option<String>) -> Self {
+    pub(crate) fn local(state: McpConnectionState, message: Option<String>) -> Self {
         Self {
             state,
             message,

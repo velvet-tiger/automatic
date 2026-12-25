@@ -510,7 +510,7 @@ impl Drop for OAuthSecretsLock {
 /// An adoption reads the old token, then writes it under the new entry. It
 /// can run in the GUI and in each agent's `mcp-proxy` at once, so an
 /// in-process mutex is not enough. The lock is advisory and lives on its own
-/// file, as `with_collections_lock` in `core::discover_data` does. A nested
+/// file, as `with_sources_lock` in `core::remote_sources` does. A nested
 /// call on the same thread would wait on itself forever, so it is refused
 /// with an error instead.
 fn lock_oauth_secrets() -> Result<OAuthSecretsLock, String> {
@@ -548,6 +548,51 @@ pub fn revoke_oauth_secrets(server_name: &str, url: &str) -> Result<(), String> 
     delete_legacy_oauth_secrets(server_name)?;
     delete_oauth_credentials(server_name, url)?;
     delete_oauth_token(server_name, url)
+}
+
+/// Store what a sign-in or a refresh brought back, unless it is out of date.
+///
+/// Both take time, and the user can disconnect the account, delete the server
+/// or point it elsewhere meanwhile. `store` runs only while the entry still
+/// has `url` and still belongs to `account`, the integration connection it
+/// belonged to at the start. It runs under [`lock_oauth_secrets`], which every
+/// delete of these secrets takes too.
+pub(crate) fn store_if_current<T>(
+    server_name: &str,
+    url: &str,
+    account: Option<&str>,
+    store: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _lock = lock_oauth_secrets()?;
+    let same_account = crate::core::integrations::account_of_server(server_name)?.as_deref() == account;
+    if !same_account || !crate::core::mcp_server_url_is(server_name, url)? {
+        return Err(format!(
+            "MCP server '{}' was changed or disconnected meanwhile, so this sign-in was not kept. Sign in again.",
+            server_name
+        ));
+    }
+    store()
+}
+
+/// Delete every OAuth secret of a server, for an account being disconnected.
+///
+/// Like [`revoke_oauth_secrets`], and a server that is already signed out is
+/// a success, so a disconnect that stopped half way can run again. A store
+/// that cannot confirm the secrets are gone is an error.
+pub(crate) fn remove_oauth_sign_in(server_name: &str, url: &str) -> Result<(), String> {
+    let _lock = lock_oauth_secrets()?;
+    delete_legacy_oauth_secrets(server_name)?;
+    delete_oauth_credentials(server_name, url)?;
+    let entries = oauth_entries(server_name, url)?;
+    let problem = remove_secret(&entries.token).problem();
+    remember_discarded_token(&entries.token, problem.is_none());
+    match problem {
+        None => Ok(()),
+        Some(problem) => Err(format!(
+            "could not delete the OAuth token for '{}': {}",
+            server_name, problem
+        )),
+    }
 }
 
 /// Delete the OAuth bearer token issued to a server for `url`.

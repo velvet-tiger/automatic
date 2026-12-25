@@ -347,9 +347,11 @@ pub fn mcp_config_sync_notes(project: &Project) -> Result<McpConfigSyncNotes, St
         names: enabled_mcp_servers,
         configs: mcp_config,
         other_project,
+        needs_integration,
     } = project_mcp_selection(project)?;
     let mut notes = collect_mcp_config_notes(&enabled_mcp_servers, &mcp_config);
     notes.other_project = other_project;
+    notes.needs_integration = needs_integration;
     Ok(notes)
 }
 
@@ -606,6 +608,20 @@ fn mcp_config_problems(notes: &McpConfigSyncNotes) -> Vec<ProjectProblem> {
             reference_url: None,
             agents: Vec::new(),
             resources: notes.other_project.clone(),
+        });
+    }
+    if !notes.needs_integration.is_empty() {
+        problems.push(ProjectProblem {
+            kind: ProjectProblemKind::McpServerConfigInvalid,
+            title: "MCP servers that need an integration".to_string(),
+            description: "These servers hold an account of an integration, and this project does not use that account on this machine. Automatic leaves them out of every agent config file.".to_string(),
+            solution: vec![
+                "Open Integrations, attach the integration to this project and choose the account.".to_string(),
+                "If the project does not need the account, remove the server from it.".to_string(),
+            ],
+            reference_url: None,
+            agents: Vec::new(),
+            resources: notes.needs_integration.clone(),
         });
     }
     if !notes.warnings.is_empty() {

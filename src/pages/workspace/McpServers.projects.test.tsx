@@ -6,6 +6,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mockInvoke, resetInvokeMock, invokeMock } from "../../test/tauriMock";
 import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { account, integration } from "../../test/integrationFixtures";
 import McpServers from "./McpServers";
 
 const AIKIDO = { type: "stdio", command: "npx", args: ["-y", "@aikidosec/mcp@latest"], _author: { name: "Aikido Security" } };
@@ -58,6 +59,48 @@ describe("McpServers Projects tab", () => {
     expect(screen.getByText("From profile base")).toBeInTheDocument();
     expect(screen.getByText("Disabled")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Remove from profile base" })).toBeInTheDocument();
+  });
+
+  it("names the integration that provides the server, and does not offer to remove it", async () => {
+    const usage = {
+      projects: [
+        { name: "app", local_key: "app-key", directory: "/work/app", enabled: true, profiles: [], integrations: ["linear-id"], read_only: false },
+        { name: "web", local_key: "web-key", directory: "/work/web", enabled: true, profiles: ["base"], integrations: ["linear-id"], read_only: false },
+        { name: "api", local_key: "api-key", directory: "/work/api", enabled: true, profiles: [], integrations: ["unknown-id"], read_only: false },
+      ],
+      profiles: [],
+    };
+    mockInvoke(routes(AIKIDO, { get_mcp_server_usage: usage, list_integrations: [integration()] }));
+    render(<McpServers initialServer="aikido-security" />);
+
+    expect(await screen.findByText("From integration Linear")).toBeInTheDocument();
+    expect(screen.getByText("From profile base · From integration Linear")).toBeInTheDocument();
+    expect(screen.getByText("From an integration")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Remove from/ })).toBeNull();
+  });
+
+  it("locks a server that holds an integration's account", async () => {
+    const connected = integration({ connections: [account("a", "Work", { server: "linear-work" })] });
+    mockInvoke(routes(AIKIDO, { list_mcp_server_configs: ["aikido-security", "linear-work"], list_integrations: [connected] }));
+    render(<McpServers />);
+
+    expect(
+      await screen.findByTitle("Holds your Linear account. Disconnect it in Integrations to delete this server."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Select linear-work" })).toBeNull();
+    expect(screen.getAllByTitle("Delete server")).toHaveLength(1);
+  });
+
+  it("shows an account's server by its readable title, with its real name", async () => {
+    const connected = integration({ connections: [account("a", "Work", { server: "linear-work-91aaa57e" })] });
+    mockInvoke(routes(AIKIDO, { list_mcp_server_configs: ["aikido-security", "linear-work-91aaa57e"], list_integrations: [connected] }));
+    render(<McpServers />);
+
+    const title = await screen.findByText("Linear: Work");
+    expect(screen.getByText("linear-work-91aaa57e")).toBeInTheDocument();
+    fireEvent.click(title);
+    expect(await screen.findByRole("heading", { name: "Linear: Work" })).toBeInTheDocument();
+    expect(screen.getByLabelText("MCP server name")).toHaveValue("linear-work-91aaa57e");
   });
 
   it("adds the server to a project and a profile that do not use it yet", async () => {

@@ -245,6 +245,8 @@ pub fn rename_mcp_server_config(old_name: &str, new_name: &str) -> Result<Vec<St
     if core::is_builtin_mcp_server(old_name) {
         return Err(format!("Cannot rename built-in MCP server '{}'", old_name));
     }
+    // An account's server may be renamed.
+    let _changed = super::integrations::IntegrationsChanged::on_finish();
     let (old_name, new_name) = (old_name.to_string(), new_name.to_string());
     run_sweep_and_wait(format!("renamed MCP server {new_name}"), move |progress| {
         // The rename can rewrite projects that reference the server.
@@ -272,6 +274,8 @@ pub fn rename_mcp_server_config(old_name: &str, new_name: &str) -> Result<Vec<St
 #[tauri::command(async)]
 pub fn delete_mcp_server_config(name: &str) -> Result<(), String> {
     core::ensure_deletable(core::LibraryAssetKind::McpServer, name)?;
+    // An account with no usable definition goes with its server.
+    let _changed = super::integrations::IntegrationsChanged::on_finish();
     let server = name.to_string();
     run_delete_and_wait(
         format!("mcp:{server}"),
@@ -360,13 +364,6 @@ pub fn fix_mcp_docker_args(command: String, args: Vec<String>) -> Vec<String> {
 #[tauri::command]
 pub fn search_discover_mcp(query: &str) -> Result<String, String> {
     core::search_discover_mcp(query)
-}
-
-/// Return all collections matching `query` as a JSON array.
-/// When `query` is blank, all entries are returned.
-#[tauri::command]
-pub fn search_collections(query: &str) -> Result<String, String> {
-    core::search_collections(query)
 }
 
 #[cfg(test)]

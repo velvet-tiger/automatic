@@ -323,7 +323,7 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
                       {agentId}
                     </div>
                   </div>
-                  {inheritedFrom && <InheritedBadge profile={inheritedFrom} />}
+                  {inheritedFrom && <InheritedBadge by={inheritedFrom} />}
                   {!inheritedFrom && (
                     <button
                       onClick={() => {
@@ -337,7 +337,7 @@ export function CustomAgentsPanel(props: CustomAgentsPanelProps) {
                       <X size={12} />
                     </button>
                   )}
-                  {inheritedFrom && <LockedRemoveButton profile={inheritedFrom} />}
+                  {inheritedFrom && <LockedRemoveButton by={inheritedFrom} />}
                 </div>
               );
             })}

@@ -27,7 +27,9 @@ pub use drift::{
 pub use plain_text_cleanup::replace_plain_text_values;
 pub use helpers::{CustomAssetConflict, CustomAssetKind, McpConfigSyncNotes, McpServerNote};
 pub(crate) use helpers::{automatic_project_env_value, automatic_server_entry};
-pub(crate) use helpers::{build_servers_with_values, load_mcp_server_configs};
+pub(crate) use helpers::{
+    build_servers_with_values, load_mcp_server_configs, strip_internal_fields,
+};
 // Contained project reads and writes, shared with the agent writers and the
 // core instruction and rule writers.
 pub(crate) use helpers::{

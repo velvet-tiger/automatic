@@ -445,6 +445,28 @@ pub fn saved_mcp_server_url(name: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// The config saved for `name` with its values in plain text and nothing added
+/// to it, or `None` when there is none.
+///
+/// Values that cannot be decrypted are an error, never a config that looks
+/// changed.
+pub(crate) fn stored_mcp_server_config(name: &str) -> Result<Option<serde_json::Value>, String> {
+    if !is_valid_name(name) {
+        return Err("Invalid server name".into());
+    }
+    let path = get_mcp_servers_dir()?.join(format!("{}.json", name));
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Failed to read MCP server '{}': {}", name, e)),
+    };
+    let mut config = serde_json::from_str(&raw)
+        .map_err(|e| format!("The config of MCP server '{}' is not valid JSON: {}", name, e))?;
+    env_crypto::decrypt_config_values(&mut config)
+        .map_err(|e| format!("The values of MCP server '{}' could not be decrypted: {}", name, e))?;
+    Ok(Some(config))
+}
+
 /// Whether `url` is the URL saved for the server `name`. False when the
 /// server is not stored or has no URL.
 ///
@@ -709,14 +731,38 @@ pub fn delete_mcp_server_config(name: &str) -> Result<(), String> {
 
 /// Like [`delete_mcp_server_config`], and return a description of each
 /// OAuth secret the store would not delete, for a caller that reports them.
+///
+/// Refuses a server that holds an integration's account. The commands check
+/// that before they start, and this covers the deletes that have no command,
+/// such as one a cloud sync delivers. When the integration's definition is
+/// gone, nothing else can disconnect the account, so this does it first.
 pub fn delete_mcp_server_config_reporting(name: &str) -> Result<Vec<String>, String> {
+    super::deletion_guards::ensure_no_account(name)?;
+    if let Some(account) = super::integrations::account_of_server(name)? {
+        super::integrations::disconnect_integration(&account)?;
+        for (project, error) in super::forget_account_everywhere(&account) {
+            eprintln!("[automatic] '{}' still names a removed account: {}", project, error);
+        }
+    }
+    remove_mcp_server_entry(name)
+}
+
+/// Delete a server entry and its OAuth secrets with no check of who uses it.
+/// Only an integration that is removing its own account calls this directly.
+pub(crate) fn remove_mcp_server_entry(name: &str) -> Result<Vec<String>, String> {
     if !is_valid_name(name) {
         return Err("Invalid server name".into());
     }
     record_legacy_oauth_urls()?;
     let dir = get_mcp_servers_dir()?;
     let path = dir.join(format!("{}.json", name));
-    let secret_problems = match stored_server_url(&path)? {
+    let stored_url = stored_server_url(&path)?;
+    // The entry goes first. A token refresh stores nothing for an entry that
+    // is gone, so none can put a token back after the secrets are deleted.
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
+    let secret_problems = match stored_url {
         StoredUrl::Known(Some(url)) => crate::proxy::forget_oauth_secrets_reporting(name, &url),
         StoredUrl::Known(None) => Vec::new(),
         // The server may have had a URL once, under an older version.
@@ -724,10 +770,6 @@ pub fn delete_mcp_server_config_reporting(name: &str) -> Result<Vec<String>, Str
             crate::proxy::forget_legacy_oauth_secrets_reporting(name)
         }
     };
-
-    if path.exists() {
-        fs::remove_file(&path).map_err(|e| e.to_string())?;
-    }
     super::invalidate_connection_status(name);
 
     remove_recently_added("mcp_servers", name);
@@ -788,8 +830,21 @@ pub fn rename_mcp_server_config(old_name: &str, new_name: &str) -> Result<Vec<St
                 old_name, e
             )
         })?;
+    // The same order, for the same reason: an account must never name an
+    // entry that is not its own.
+    if let Err(e) = super::integrations::follow_server_rename(old_name, new_name) {
+        return Err(undo_provenance_move(
+            old_name,
+            new_name,
+            moved_provenance,
+            std::io::Error::other(e),
+        ));
+    }
 
     if let Err(rename_error) = fs::rename(&old_path, &new_path) {
+        if let Err(e) = super::integrations::follow_server_rename(new_name, old_name) {
+            eprintln!("[automatic] integrations could not follow '{}' back: {}", old_name, e);
+        }
         return Err(undo_provenance_move(
             old_name,
             new_name,

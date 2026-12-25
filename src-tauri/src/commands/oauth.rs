@@ -2,6 +2,7 @@
 
 use serde::Serialize;
 
+use super::integrations::IntegrationsChanged;
 use crate::core::{self, McpTransport};
 
 /// How long the detail panel's token check may take. It runs for one server
@@ -23,13 +24,24 @@ pub struct McpOAuthTokenStatus {
 /// that reference this server so the proxy config is written immediately.
 #[tauri::command]
 pub async fn authorize_mcp_server(server_name: String, mcp_url: String) -> Result<String, String> {
+    // The server may hold an integration's account.
+    let _changed = IntegrationsChanged::on_finish();
     let token = crate::oauth::authorize_server(&server_name, &mcp_url).await;
+    follow_sign_in(&server_name, token)
+}
+
+/// Bring the server's status, and what is written for it, in step with a
+/// sign-in that ended with `token`.
+pub(super) fn follow_sign_in(
+    server_name: &str,
+    token: Result<String, String>,
+) -> Result<String, String> {
     // A failed sign-in may still have changed what is stored.
-    core::invalidate_connection_status(&server_name);
+    core::invalidate_connection_status(server_name);
     let token = token?;
     // Storing a token flips the rendered config from direct-entry to a
     // local `mcp-proxy` stub, so global assignments must re-emit too.
-    crate::commands::mcp_servers::queue_mcp_server_sweep(&server_name);
+    crate::commands::mcp_servers::queue_mcp_server_sweep(server_name);
     Ok(token)
 }
 
@@ -127,6 +139,7 @@ fn token_status_of(outcome: &core::ProbeOutcome) -> McpOAuthTokenStatus {
 /// that were left behind.
 #[tauri::command]
 pub fn revoke_mcp_oauth_token(server_name: String) -> Result<(), String> {
+    let _changed = IntegrationsChanged::on_finish();
     let url = saved_url(&server_name)?;
     let revoked = crate::proxy::revoke_oauth_secrets(&server_name, &url);
     // After the deletes, whether or not they all worked, so a list check that
@@ -148,6 +161,7 @@ fn saved_url(server_name: &str) -> Result<String, String> {
 /// Attempt to refresh an expired OAuth token using stored credentials.
 #[tauri::command]
 pub async fn refresh_mcp_oauth_token(server_name: String) -> Result<String, String> {
+    let _changed = IntegrationsChanged::on_finish();
     let url = saved_url(&server_name)?;
     let token = crate::oauth::refresh_token(&server_name, &url).await;
     core::invalidate_connection_status(&server_name);

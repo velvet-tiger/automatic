@@ -1,6 +1,6 @@
 # Featured Community Items
 
-The Community > Featured page showcases up to 6 curated items from the AI coding community. Items can be skills, MCP servers, collections, templates, commands, instructions, rules, sub-agents, hooks, plugins, or external third-party tools.
+The Community > Featured page showcases up to 6 curated items from the AI coding community. Items can be skills, MCP servers, templates, commands, instructions, rules, sub-agents, hooks, plugins, or external third-party tools.
 
 ## Source file
 
@@ -68,7 +68,6 @@ Determines the badge shown on the card. One of:
 | Value | Label |
 |---|---|
 | `"skill"` | Skill |
-| `"collection"` | Collection |
 | `"template"` | Template |
 | `"mcp-server"` | MCP Server |
 | `"command"` | Command |
@@ -129,7 +128,7 @@ For items that exist in the Marketplace tabs. Set to `null` when the item is not
 
 | Field | Description |
 |---|---|
-| `tab` | One of: `"skill-store"`, `"mcp-marketplace"`, `"template-marketplace"`, `"collection-marketplace"` |
+| `tab` | One of: `"skill-store"`, `"mcp-marketplace"`, `"template-marketplace"` |
 | `id` | The item's identifier within that marketplace |
 
 ### `app_target`

@@ -126,7 +126,6 @@ Library items — skills, commands, rules, and sub-agents — can also be drafte
 
 Browse, search, and install community resources:
 
-- **Collections** — curated bundles of skills, MCP servers, and templates grouped by workflow or domain
 - **Templates** — pre-built project configurations ready to import
 - **Skills** — community skills from the [skills.sh](https://skills.sh) registry
 - **MCP Servers** — a curated directory of Model Context Protocol servers

@@ -316,7 +316,7 @@ impl ProfileResourceKind {
         ProfileResourceKind::Context,
     ];
 
-    fn profile_list<'a>(&self, profile: &'a ProjectProfile) -> &'a Vec<String> {
+    pub(crate) fn profile_list<'a>(&self, profile: &'a ProjectProfile) -> &'a Vec<String> {
         match self {
             Self::Skill => &profile.skills,
             Self::McpServer => &profile.mcp_servers,
@@ -344,7 +344,7 @@ impl ProfileResourceKind {
         }
     }
 
-    fn contribution<'a>(&self, c: &'a ProfileContribution) -> &'a Vec<String> {
+    pub(crate) fn contribution<'a>(&self, c: &'a ProfileContribution) -> &'a Vec<String> {
         match self {
             Self::Skill => &c.skills,
             Self::McpServer => &c.mcp_servers,
@@ -358,7 +358,7 @@ impl ProfileResourceKind {
         }
     }
 
-    fn contribution_mut<'a>(&self, c: &'a mut ProfileContribution) -> &'a mut Vec<String> {
+    pub(crate) fn contribution_mut<'a>(&self, c: &'a mut ProfileContribution) -> &'a mut Vec<String> {
         match self {
             Self::Skill => &mut c.skills,
             Self::McpServer => &mut c.mcp_servers,
@@ -374,7 +374,7 @@ impl ProfileResourceKind {
 
     /// The project list this kind lives in. Rules live under
     /// `file_rules["_project"]`, created on demand.
-    fn project_list_mut<'a>(&self, project: &'a mut Project) -> &'a mut Vec<String> {
+    pub(crate) fn project_list_mut<'a>(&self, project: &'a mut Project) -> &'a mut Vec<String> {
         match self {
             Self::Skill => &mut project.skills,
             Self::McpServer => &mut project.mcp_servers,
@@ -394,14 +394,14 @@ impl ProfileResourceKind {
     /// Name equality for this kind. MCP server names are matched without
     /// case, mirroring `enrich_project` (the registry is keyed by filename on
     /// a case-insensitive filesystem).
-    fn same(&self, a: &str, b: &str) -> bool {
+    pub(crate) fn same(&self, a: &str, b: &str) -> bool {
         match self {
             Self::McpServer => a.eq_ignore_ascii_case(b),
             _ => a == b,
         }
     }
 
-    fn contains(&self, list: &[String], item: &str) -> bool {
+    pub(crate) fn contains(&self, list: &[String], item: &str) -> bool {
         list.iter().any(|x| self.same(x, item))
     }
 }
@@ -454,6 +454,9 @@ pub struct ProfileReconcileReport {
 /// - An item another attached profile already records stays with that
 ///   profile. An item another attached profile still lists is never removed;
 ///   its record is handed to that profile instead.
+/// - Integrations follow, by the same rules. An item stays while a profile or
+///   an integration provides it. They run here so that no caller can bring
+///   one in step without the other.
 ///
 /// Only touches the in-memory project. Callers persist and sync.
 pub fn reconcile_project_profiles(project: &mut Project) -> ProfileReconcileReport {
@@ -561,6 +564,7 @@ pub fn reconcile_project_profiles(project: &mut Project) -> ProfileReconcileRepo
         project.file_rules.remove(PROJECT_RULES_KEY);
     }
 
+    report.changed |= super::integrations::reconcile_project_integrations(project, &loaded);
     report
 }
 
@@ -586,7 +590,9 @@ pub fn release_profile(project: &mut Project, name: &str) -> bool {
 /// Drop `item` from the project because `from` no longer provides it. When
 /// another attached profile still lists the item it stays, and the record
 /// moves to that profile. A context a group records also stays: the group
-/// reconcile decides about it. Keeping a slug grants nothing.
+/// reconcile decides about it. Keeping a slug grants nothing. So does an item
+/// an attached integration records, which the integration reconcile decides
+/// about.
 fn release_item(
     project: &mut Project,
     loaded: &[ProjectProfile],
@@ -609,6 +615,9 @@ fn release_item(
         return;
     }
     if kind == ProfileResourceKind::Context && group_records_context(project, item) {
+        return;
+    }
+    if super::integrations::is_recorded(project, kind, item) {
         return;
     }
 
@@ -737,7 +746,8 @@ fn rename_in_list(kind: ProfileResourceKind, list: &mut Vec<String>, old: &str, 
     true
 }
 
-/// Forget `name` in every contribution record on `project`. Used alongside
+/// Forget `name` in every contribution record on `project`, those of profiles
+/// and of integrations. Used alongside
 /// the `prune_*_from_projects` helpers so a deleted asset leaves no stale
 /// provenance behind. Returns `true` when anything changed.
 pub(crate) fn strip_contribution(
@@ -746,19 +756,22 @@ pub(crate) fn strip_contribution(
     name: &str,
 ) -> bool {
     let mut changed = false;
-    project.profile_contributions.retain(|_, contribution| {
-        let list = kind.contribution_mut(contribution);
-        let before = list.len();
-        list.retain(|x| !kind.same(x, name));
-        if list.len() != before {
-            changed = true;
-        }
-        !contribution.is_empty()
-    });
+    for records in [&mut project.profile_contributions, &mut project.integration_contributions] {
+        records.retain(|_, contribution| {
+            let list = kind.contribution_mut(contribution);
+            let before = list.len();
+            list.retain(|x| !kind.same(x, name));
+            if list.len() != before {
+                changed = true;
+            }
+            !contribution.is_empty()
+        });
+    }
     changed
 }
 
-/// Rename `old` to `new` in every contribution record on `project`.
+/// Rename `old` to `new` in every contribution record on `project`, those of
+/// profiles and of integrations.
 pub(crate) fn rename_contribution(
     project: &mut Project,
     kind: ProfileResourceKind,
@@ -766,7 +779,11 @@ pub(crate) fn rename_contribution(
     new: &str,
 ) -> bool {
     let mut changed = false;
-    for contribution in project.profile_contributions.values_mut() {
+    let records = project
+        .profile_contributions
+        .values_mut()
+        .chain(project.integration_contributions.values_mut());
+    for contribution in records {
         if rename_in_list(kind, kind.contribution_mut(contribution), old, new) {
             changed = true;
         }

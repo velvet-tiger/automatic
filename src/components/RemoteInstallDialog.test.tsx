@@ -20,7 +20,6 @@ const manifest = {
   templates: [],
   commands: [],
   agents: [],
-  collections: [{ path: "c.json", slug: "starter", name: "Starter" }],
 };
 
 const conflicts = [
@@ -71,7 +70,6 @@ describe("RemoteInstallDialog", () => {
     expect(screen.getByLabelText("Install automatic")).toBeDisabled();
     expect(screen.getByLabelText("Install style")).not.toBeChecked();
     expect(screen.getByLabelText("Install fresh")).toBeChecked();
-    expect(screen.getByLabelText("Install starter")).toBeChecked();
 
     // Group clicks clear and refill only the conflict-free rules. They never
     // confirm the conflict.
@@ -90,6 +88,25 @@ describe("RemoteInstallDialog", () => {
     const selected = JSON.parse(installs[0]?.selected as string);
     expect(selected.rules.sort()).toEqual(["fresh", "style"]);
     expect(selected.mcp_servers).toEqual(["github"]);
-    expect(selected.collections).toEqual(["starter"]);
+    expect(selected).not.toHaveProperty("collections");
+  });
+
+  it("says collections are not supported only when the source has them, and still installs the rest", async () => {
+    const notice = "Collections are no longer supported.";
+    mockInvoke({
+      fetch_remote_source: JSON.stringify({ ...manifest, collections: true }),
+      check_source_conflicts: "[]",
+    });
+    const { unmount } = render(
+      <RemoteInstallDialog isOpen repo="acme/toolkit" onClose={() => {}} onInstalled={vi.fn()} />,
+    );
+    expect(await screen.findByText(notice)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Install (4)" })).toBeEnabled();
+    unmount();
+
+    mockInvoke({ fetch_remote_source: JSON.stringify(manifest), check_source_conflicts: "[]" });
+    render(<RemoteInstallDialog isOpen repo="acme/toolkit" onClose={() => {}} onInstalled={vi.fn()} />);
+    await screen.findByLabelText("Install fresh");
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
   });
 });

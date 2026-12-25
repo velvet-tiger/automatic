@@ -6,11 +6,13 @@
 import { invoke } from "@tauri-apps/api/core";
 
 const tails = new Map<string, Promise<void>>();
+/** How many hold or wait for each key's turn. */
+const queued = new Map<string, number>();
 
 /**
  * Wait for `key`'s turn. Call the returned function when finished, or every
  * later save for `key` waits for ever. Use it for a turn that spans more than
- * one call; otherwise use {@link inSaveOrder}.
+ * one call; otherwise use {@link inSaveOrder}. Calling it again does nothing.
  */
 export async function takeSaveTurn(key: string): Promise<() => void> {
   const previous = tails.get(key) ?? Promise.resolve();
@@ -19,11 +21,23 @@ export async function takeSaveTurn(key: string): Promise<() => void> {
     release = resolve;
   });
   tails.set(key, tail);
+  queued.set(key, (queued.get(key) ?? 0) + 1);
   await previous;
+  let held = true;
   return () => {
+    if (!held) return;
+    held = false;
+    const left = (queued.get(key) ?? 1) - 1;
+    if (left > 0) queued.set(key, left);
+    else queued.delete(key);
     if (tails.get(key) === tail) tails.delete(key);
     release();
   };
+}
+
+/** Whether anyone waits for `key`'s turn. Ask while holding it. */
+export function savesWaiting(key: string): boolean {
+  return (queued.get(key) ?? 0) > 1;
 }
 
 /** Run `save` after every earlier save for `key` has settled. */
@@ -41,9 +55,21 @@ export function projectSaveKey(name: string): string {
   return `project:${name}`;
 }
 
-/** `save_project`, in order with every other save of this project. */
+/**
+ * `save_project`, for a caller that holds the project's turn. A save replaces
+ * the whole project, folder included, so it is refused when `data` belongs to
+ * another project than `name`. Data without a `local_key` has never been
+ * stored, and a new project gets a fresh one.
+ */
+export async function saveProjectInTurn<T = unknown>(name: string, data: string, creating = false): Promise<T> {
+  const { local_key: owner } = JSON.parse(data) as { local_key?: string };
+  if (!creating && owner && owner !== name) {
+    throw new Error("The project was not saved, because the data belongs to another project. Open the project again.");
+  }
+  return invoke<T>("save_project", { name, data, ...(creating ? { creating: true } : {}) });
+}
+
+/** {@link saveProjectInTurn}, in order with every other save of this project. */
 export function saveProject<T = unknown>(name: string, data: string, creating = false): Promise<T> {
-  return inSaveOrder(projectSaveKey(name), () =>
-    invoke<T>("save_project", { name, data, ...(creating ? { creating: true } : {}) }),
-  );
+  return inSaveOrder(projectSaveKey(name), () => saveProjectInTurn<T>(name, data, creating));
 }

@@ -446,6 +446,11 @@ pub fn install_plugin_marketplace() -> Result<String, String> {
         .to_str()
         .ok_or("Plugin path contains invalid UTF-8")?;
 
+    // The CLI changes the real Claude Code of whoever runs the tests.
+    if cfg!(test) {
+        return Ok("skipped in tests".into());
+    }
+
     // Locate the claude CLI — skip silently if not installed yet.
     let claude = match find_claude_binary() {
         Some(p) => p,

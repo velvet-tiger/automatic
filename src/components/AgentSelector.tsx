@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Bot, ChevronDown, Plus, Search, Trash2, X } from "lucide-react";
 import { AgentIcon } from "./AgentIcon";
-import { InheritedBadge, LockedRemoveButton } from "./ProtectionBadge";
+import { InheritedBadge, LockedRemoveButton, type ItemProvider } from "./ProtectionBadge";
 import { UI2_PANEL_BOX, UI2_PANEL_HEADING, UI2_PANEL_TEXT_ACTION } from "../lib/ui2Classes";
 
 export interface AgentCapabilities {
@@ -105,8 +105,8 @@ interface AgentSelectorProps {
   /** Called when an option changes for a specific agent */
   onOptionChange?: (agentId: string, patch: Partial<AgentOptions>) => void;  /** Agent ids that cannot be removed (e.g. provided by a profile). */
   lockedAgents?: string[];
-  /** Name of the profile that provides an agent, when one does. Renders a badge. */
-  lockedLabel?: (id: string) => string | undefined;
+  /** The profile or integration that provides an agent, when one does. Renders a badge. */
+  lockedLabel?: (id: string) => ItemProvider | undefined;
 }
 
 /**
@@ -228,7 +228,7 @@ export function AgentSelector({
                   )}
                 </div>
 
-                {inheritedFrom && <InheritedBadge profile={inheritedFrom} />}
+                {inheritedFrom && <InheritedBadge by={inheritedFrom} />}
 
                 {/* Chevron indicator for agents with options */}
                 {hasOptions && (
@@ -248,7 +248,7 @@ export function AgentSelector({
                     <Trash2 size={12} />
                   </button>
                 )}
-                {isLocked && <LockedRemoveButton profile={inheritedFrom} padding="p-1" />}
+                {isLocked && <LockedRemoveButton by={inheritedFrom} padding="p-1" />}
               </div>
 
               {/* Collapsed settings panel */}

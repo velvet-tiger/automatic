@@ -32,6 +32,21 @@ pub async fn check_library_updates() -> Result<Option<core::library_refresh::Lib
     core::library_refresh::check_for_update().await
 }
 
+/// Install a verified library, then queue the update of the projects whose
+/// integrations it changed. Also when part of the install failed: the rest
+/// of it is in use already.
+pub(crate) fn apply_verified_library(
+    verified: &core::library_refresh::VerifiedLibrary,
+) -> Result<(), String> {
+    let applied = core::library_refresh::apply(verified);
+    super::project_sweeps::queue_sweep(
+        Some("integrations".to_string()),
+        "updated integrations".to_string(),
+        super::integrations::follow_active_integrations,
+    );
+    applied
+}
+
 /// End-to-end refresh triggered by the Settings UI's "check now" button
 /// or by the background scheduler. Combines check_for_update →
 /// download_and_verify → apply.
@@ -48,7 +63,7 @@ pub async fn apply_library_update() -> Result<Option<String>, String> {
     let version = verified.version.clone();
     // apply is synchronous fs work; spawn_blocking keeps it off the
     // async executor when called from a Tauri command.
-    tokio::task::spawn_blocking(move || core::library_refresh::apply(&verified))
+    tokio::task::spawn_blocking(move || apply_verified_library(&verified))
         .await
         .map_err(|e| format!("apply task panicked: {}", e))??;
     Ok(Some(version))

@@ -28,6 +28,7 @@ In the library:
 - **Instructions** — `instructions/{name}.md`.
 - **Subagents** — `subagents/{pack}/{name}.md`.
 - **Hooks** — `hooks/{name}.json`. See the security section below.
+- **Integrations** — `integrations/{id}/integration.json`, with the skills it owns in `integrations/{id}/skills/`. See [Integrations](#integrations).
 
 Not in the library:
 
@@ -59,6 +60,11 @@ Everything stays under the existing `<root>/library/` tree. The library location
     skills/…                 # written by install_default_skills_inner
     rules/…                  # written by install_default_rules_inner
     instructions/…           # written by install_default_instructions_inner
+    integrations/{id}/
+      available/…            # the last copy the library delivered
+      active/…               # the copy in use
+      installed.json         # the library items Automatic installed for it
+  connections/{uuid}.json    # one account each, never a secret
   agents/…                   # written by install_default_subagents_inner
 ```
 
@@ -106,12 +112,38 @@ User edits are preserved across upgrades and (once Phase 3 lands) library refres
       "id": "session-start-log",
       "path": "hooks/session-start-log.json",
       "sha256": "…"
+    },
+    {
+      "kind": "integration",
+      "id": "linear",
+      "root": "integrations/linear",
+      "files": [
+        { "path": "integrations/linear/integration.json", "sha256": "…" }
+      ]
     }
   ]
 }
 ```
 
-Kinds are `skill`, `rule`, `instruction`, `subagent`, `hook`, and `manifest-fragment`. A fragment is a loose top-level file like `skills/skill.json` that the library owns but that is not itself an asset the app installs.
+Kinds are `skill`, `rule`, `instruction`, `subagent`, `hook`, `integration`, and `manifest-fragment`. A fragment is a loose top-level file like `skills/skill.json` that the library owns but that is not itself an asset the app installs.
+
+## Integrations
+
+An integration is one outside service: its MCP servers, its sign-in and the skills that go with it. The code is in `src-tauri/src/core/integrations/`. A library may hold none.
+
+- **A bad definition is skipped.** The app logs it, keeps the earlier copy and installs the others. It never stops the start or a refresh. Skill files pass the same security scan as other library skills. A server may set only `type`, `url` and `headers`.
+- **Two copies.** An install or refresh writes `available/`. Everything else reads `active/`.
+- **A wider update waits.** A changed or added server, a changed sign-in method and an added scope wait for the user. Any other update, such as a new skill, becomes active by itself. An approval names the digest of the files the user saw, and is refused when they changed since.
+- **Items arrive on first use.** The skills and the servers that need no sign-in enter the library when a project attaches the integration. An existing item of the user's is used unchanged, also a skill in another folder Automatic reads. A server entry that is signed in is never shared. A later update does not bring back an item the user deleted.
+- **A changed entry is the user's.** Automatic records a digest of each server config it writes. An update replaces the entry only while it still matches.
+- **An account belongs to the projects that picked it.** Each account has a server entry whose name ends with part of the account's id, so a name is never used again. Sync, global agent configs and the MCP proxy leave that server out unless the checkout confirmed the integration and picked that account. An adopted server was the user's before, and stays open to every project.
+- **Disconnecting.** It deletes the sign-in, the entry Automatic created and the record, and asks the service to revoke the tokens at the address it gave at sign-in. A sign-in stored without that address is revoked only at the host that issued it. An entry the user pointed at another service stays, with its sign-in.
+- **Attaching works like a profile.** `Project.integrations` is committed. `integration_contributions` records what each one provides, in `.automatic/project.json`. An id waits for approval on each checkout, and that approval and the chosen account live only in the registry pointer. An item stays while a profile or another integration still provides it. See [Profiles](profiles.md).
+- **A project save never changes an attachment.** It takes `integrations` and `integration_contributions` from storage, because the editor's copy can be older than an attach or a detach. What only the old copy's records name leaves the project. Attaching without naming an account uses none, whatever accounts there are.
+- **A damaged file is never saved over.** A save is refused, and names the file, when the project's registry entry, `.automatic.json` or `.automatic/project.json` is there and cannot be read.
+- **A damaged account record stops only its own server.** A record that names its server stops that one until a project picked the account. One that names none stops the servers that could be its own: one with the account's name, or one at an address where an integration signs in. It stops every server delete, and every remote server while a definition cannot be read as well.
+- **A sign-in can be cancelled.** The interface gives each one an attempt id. A cancel closes the port that waits for the browser. Either nothing is stored, or the cancel returns the account that was recorded first.
+- **The screens hear of changes.** Each command that can change an account, an attachment or an active copy emits `integrations-changed` when it has finished, also after a failure.
 
 ## Retired assets
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { isAdded, type Integration } from "../../lib/integrations";
 import { useUi2 } from "../../lib/ui2";
 import { LIBRARY_GROUPS, type LibraryTab } from "../../lib/libraryGroups";
 import {
@@ -13,6 +14,7 @@ import {
   LayoutTemplate,
   Library as LibraryIcon,
   MessagesSquare,
+  Plug,
   ScrollText,
   Server,
   Terminal,
@@ -60,6 +62,7 @@ type Counts = {
   commands: number | null;
   hooks: number | null;
   skills: number | null;
+  integrations: number | null;
   mcp: number | null;
   providers: number | null;
   tools: number | null;
@@ -214,6 +217,17 @@ const ASSET_CARDS: AssetCard[] = [
     ctaLabel: "Manage skills",
   },
   {
+    tab: "integrations",
+    title: "Integrations",
+    description:
+      "Apps such as issue trackers and code hosts. Connect an account once, then use the app's servers and skills in any project.",
+    icon: Plug,
+    classes: STYLE_MCP,
+    countKey: "integrations",
+    countLabel: "integrations added",
+    ctaLabel: "Manage integrations",
+  },
+  {
     tab: "mcp",
     title: "MCP Servers",
     description:
@@ -259,6 +273,7 @@ const COUNT_KEYS: Record<LibraryTab, keyof Counts> = {
   commands: "commands",
   hooks: "hooks",
   skills: "skills",
+  integrations: "integrations",
   mcp: "mcp",
   providers: "providers",
   tools: "tools",
@@ -312,6 +327,7 @@ export default function Library({ onNavigate }: LibraryProps) {
     commands: null,
     hooks: null,
     skills: null,
+    integrations: null,
     mcp: null,
     providers: null,
     tools: null,
@@ -329,6 +345,7 @@ export default function Library({ onNavigate }: LibraryProps) {
         commands,
         hooks,
         skills,
+        integrations,
         mcp,
         providers,
         tools,
@@ -342,6 +359,7 @@ export default function Library({ onNavigate }: LibraryProps) {
         safeArrayLength(() => invoke<unknown[]>("get_user_commands")),
         safeArrayLength(() => invoke<unknown[]>("get_hooks")),
         safeArrayLength(() => invoke<unknown[]>("get_skills")),
+        safeArrayLength(async () => (await invoke<Integration[]>("list_integrations")).filter(isAdded)),
         safeArrayLength(() => invoke<string[]>("list_mcp_server_configs")),
         safeJsonArrayLength(() => invoke<string>("list_agents_with_projects")),
         safeArrayLength(() => invoke<string[]>("list_tools")),
@@ -356,6 +374,7 @@ export default function Library({ onNavigate }: LibraryProps) {
         commands,
         hooks,
         skills,
+        integrations,
         mcp,
         providers,
         tools,

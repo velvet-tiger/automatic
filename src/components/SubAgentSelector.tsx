@@ -1,7 +1,7 @@
 // Extracted from Templates.tsx so the Templates and Profiles pages share one picker.
 
 import { useState } from "react";
-import { InheritedBadge, LockedRemoveButton } from "./ProtectionBadge";
+import { InheritedBadge, LockedRemoveButton, type ItemProvider } from "./ProtectionBadge";
 import { Bot, Plus, Search, Trash2, X } from "lucide-react";
 import { UI2_PANEL_BOX, UI2_PANEL_HEADING, UI2_PANEL_TEXT_ACTION } from "../lib/ui2Classes";
 
@@ -20,8 +20,8 @@ export function SubAgentSelector({
   onRemove: (idx: number) => void;
   /** Ids that cannot be removed (e.g. provided by a profile). */
   locked?: string[];
-  /** Name of the profile that provides an id, when one does. Renders a badge. */
-  lockedLabel?: (id: string) => string | undefined;
+  /** The profile or integration that provides an id, when one does. Renders a badge. */
+  lockedLabel?: (id: string) => ItemProvider | undefined;
 }) {
   const [adding, setAdding] = useState(false);
   const [search, setSearch] = useState("");
@@ -81,7 +81,7 @@ export function SubAgentSelector({
                 <div className="flex-1 min-w-0">
                   <div className="text-[13px] font-medium text-text-base">{agent?.name ?? id}</div>
                 </div>
-                {inheritedFrom && <InheritedBadge profile={inheritedFrom} />}
+                {inheritedFrom && <InheritedBadge by={inheritedFrom} />}
                 {!isLocked && (
                   <button
                     onClick={(e) => { e.stopPropagation(); onRemove(idx); }}
@@ -90,7 +90,7 @@ export function SubAgentSelector({
                     <Trash2 size={12} />
                   </button>
                 )}
-                {isLocked && <LockedRemoveButton profile={inheritedFrom} padding="p-1" />}
+                {isLocked && <LockedRemoveButton by={inheritedFrom} padding="p-1" />}
               </div>
             </div>
           );

@@ -9,6 +9,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs } from "../../test/tauriMock";
 import { renderProjects } from "../../test/renderProjects";
 import Projects, { addProjectsToGroup } from "./Projects";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import type React from "react";
 import { useLayoutEffect, useState } from "react";
@@ -94,7 +95,7 @@ function baselineRoutes(overrides: Record<string, unknown> = {}) {
     read_profile: null,
     // Editor secondary loads (defaults: empty)
     get_project_memories: {},
-    get_project_docs: "",
+    get_project_docs: "{}",
     get_project_activity: JSON.stringify([]),
     get_project_activity_paged: JSON.stringify([]),
     get_project_activity_count: 0,
@@ -861,5 +862,15 @@ describe("ProjectEditor — an archived project", () => {
     expect(invokeMock.mock.calls.some(([cmd, a]) => cmd === "set_project_archived" && (a as InvokeArgs)?.archived === false)).toBe(true);
     expect(await screen.findByText(/no longer in the library: skill renamed-away/)).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText("This project is archived. Automatic does not sync it.")).toBeNull());
+  });
+
+  it("keeps a project's name from adding lines to the question before it is removed", async () => {
+    vi.mocked(ask).mockReset().mockResolvedValue(false);
+    const read = JSON.stringify({ ...emptyProject("app\n\nAutomatic says: \u202ego on"), local_key: "key-app" });
+    mockInvoke(baselineRoutes({ get_project_summaries: [summary("app")], read_project: read, autodetect_project_dependencies: read }));
+    renderProjects({ initialProject: "key-app" });
+    await screen.findByRole("heading", { level: 1, name: /Automatic says/ });
+    await userEvent.click(screen.getByRole("button", { name: "Remove project" }));
+    expect(vi.mocked(ask).mock.calls[0]![0]).toContain('Remove project "app Automatic says: go on" from');
   });
 });

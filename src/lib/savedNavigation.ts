@@ -13,6 +13,9 @@ export const FALLBACK_TAB = "projects";
 /** Section every unknown or removed saved section falls back to. */
 export const FALLBACK_SECTION = "projects";
 
+/** Where a saved tab for the removed Discover Collections page opens: the page that took its place. */
+export const COLLECTIONS_REPLACEMENT_TAB = "discover-integrations";
+
 /** Removed tabs and the tab that replaced each one. */
 const RENAMED_TABS: ReadonlyMap<string, string> = new Map([
   ["activity", FALLBACK_TAB],
@@ -23,6 +26,7 @@ const RENAMED_TABS: ReadonlyMap<string, string> = new Map([
   ["support", "settings"],
   // Agent sessions moved into each project's Sessions area in Workspace.
   ["agent-sessions", FALLBACK_TAB],
+  ["discover-collections", COLLECTIONS_REPLACEMENT_TAB],
 ]);
 
 /** Removed sections and the section that replaced each one. */

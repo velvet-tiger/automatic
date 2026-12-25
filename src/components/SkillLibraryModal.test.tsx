@@ -10,8 +10,8 @@ const librarySkills = [
   { name: "gamma", sources: ["library"], has_resources: false },
 ];
 
-// Skill collections group library skills by source, usually a GitHub
-// repository. "delta" is in the collection but not in the library. It must be
+// Skill groups hold library skills by source, usually a GitHub
+// repository. "delta" is in the group but not in the library. It must be
 // skipped, never imported. "gone/repo" names only deleted skills, so it is hidden.
 const skillCollections = [
   { name: "acme/starter-skills", skills: ["alpha", "beta", "delta"] },
@@ -72,9 +72,9 @@ describe("SkillLibraryModal", () => {
     expect(onAddMany).toHaveBeenCalledWith(["beta"]);
   });
 
-  it("adds only library skills from a collection and reports the rest", async () => {
+  it("adds only library skills from a group and reports the rest", async () => {
     const { onAddMany } = setup(["alpha"]);
-    await userEvent.click(await screen.findByRole("button", { name: /collections/i }));
+    await userEvent.click(await screen.findByRole("button", { name: /groups/i }));
     await userEvent.click(await screen.findByText("acme/starter-skills"));
 
     expect(await screen.findByText(/1 skill is not in your library and will be skipped/)).toBeInTheDocument();
@@ -84,22 +84,22 @@ describe("SkillLibraryModal", () => {
     expect(onAddMany).not.toHaveBeenCalledWith(expect.arrayContaining(["delta"]));
   });
 
-  it("lists skill collections, not Discover collections, and hides empty ones", async () => {
+  it("lists skill groups and hides empty ones", async () => {
     setup();
-    const tab = await screen.findByRole("button", { name: "Collections (1)" });
+    const tab = await screen.findByRole("button", { name: "Groups (1)" });
     await userEvent.click(tab);
     expect(await screen.findByText("acme/starter-skills")).toBeInTheDocument();
     expect(screen.queryByText("gone/repo")).not.toBeInTheDocument();
   });
 
-  it("finds a collection by the name of a skill in it", async () => {
+  it("finds a group by the name of a skill in it", async () => {
     setup();
-    await userEvent.click(await screen.findByRole("button", { name: /collections/i }));
+    await userEvent.click(await screen.findByRole("button", { name: /groups/i }));
     await screen.findByText("acme/starter-skills");
-    await userEvent.type(screen.getByPlaceholderText(/search collections/i), "beta");
+    await userEvent.type(screen.getByPlaceholderText(/search groups/i), "beta");
     expect(screen.getByText("acme/starter-skills")).toBeInTheDocument();
-    await userEvent.clear(screen.getByPlaceholderText(/search collections/i));
-    await userEvent.type(screen.getByPlaceholderText(/search collections/i), "nomatch");
+    await userEvent.clear(screen.getByPlaceholderText(/search groups/i));
+    await userEvent.type(screen.getByPlaceholderText(/search groups/i), "nomatch");
     expect(screen.queryByText("acme/starter-skills")).not.toBeInTheDocument();
   });
 

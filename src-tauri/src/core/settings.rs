@@ -925,17 +925,16 @@ fn delete_all_gateway_tokens() -> Result<(), String> {
 ///
 /// Every bundled file ends up matching the current binary. Most are
 /// force-overwritten. The Discover MCP and template catalogues are rewritten
-/// only when they differ, which gives the same result. Bundled Discover
-/// collections are restored and collections from remote sources are kept.
-/// This is equivalent to
+/// only when they differ, which gives the same result. This is equivalent to
 /// what happens on a version upgrade but scoped only to the factory-supplied
 /// content.
 pub fn reinstall_defaults() -> Result<(), String> {
-    super::init_discover_files(true)?;
+    super::init_discover_files()?;
     super::install_default_rules_inner(true)?;
     super::install_default_instructions_inner(true)?;
     super::install_default_skills_inner(true)?;
     super::install_default_subagents_inner(true)?;
+    super::install_bundled_integrations(true)?;
     super::ensure_automatic_in_global_mcp()?;
     Ok(())
 }
@@ -951,6 +950,29 @@ fn remove_entry(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Delete the OAuth secrets of every server in the library, and return what
+/// could not be deleted.
+///
+/// A secret is filed under its server's name and address, which only the
+/// library knows, so this runs before the library goes.
+fn forget_every_oauth_secret() -> Vec<String> {
+    let servers = match super::list_mcp_server_configs() {
+        Ok(servers) => servers,
+        Err(e) => return vec![e],
+    };
+    let mut kept = super::integrations::forget_every_sign_in();
+    for server in servers {
+        // An entry that is not valid JSON has no known address. Its account,
+        // if it has one, went above.
+        match super::saved_mcp_server_url(&server) {
+            Ok(Some(url)) => kept.extend(crate::proxy::forget_oauth_secrets_reporting(&server, &url)),
+            Ok(None) => {}
+            Err(e) => eprintln!("[automatic] {}", e),
+        }
+    }
+    kept
+}
+
 /// Erase Automatic's data. Returns what stayed in Claude Code's settings.
 ///
 /// The gateway comes first, because its record is in the folder being erased.
@@ -962,6 +984,7 @@ pub fn erase_app_data() -> Result<ClearedCustomGateway, String> {
         return Err(error);
     }
     delete_all_gateway_tokens()?;
+    let kept_secrets = forget_every_oauth_secret();
 
     let automatic_dir = get_automatic_dir()?;
     if automatic_dir.exists() {
@@ -979,17 +1002,25 @@ pub fn erase_app_data() -> Result<ClearedCustomGateway, String> {
     // defaults (rules/instruction templates/skill registry metadata) without
     // requiring a restart.
     write_settings(&Settings::default())?;
-    super::init_discover_files(false)?;
+    super::init_discover_files()?;
     super::install_default_rules()?;
     super::install_default_instructions()?;
     super::install_default_skills()?;
     super::install_default_subagents()?;
+    super::install_bundled_integrations(false)?;
     // The erase has already happened, so a missing profile must not report
     // it as failed. The next launch tries again.
     if let Err(e) = super::seed_default_profile() {
         eprintln!("[automatic] default profile error: {}", e);
     }
 
+    if !kept_secrets.is_empty() {
+        return Err(format!(
+            "App data was erased, but some MCP server sign-ins could not be removed from the \
+             keychain: {}",
+            kept_secrets.join("; ")
+        ));
+    }
     match gateway {
         GatewayErase::Cleared(cleared) => Ok(cleared),
         GatewayErase::TokenNotDeleted(error) => Err(format!(

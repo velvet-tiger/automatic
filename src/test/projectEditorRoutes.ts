@@ -1,0 +1,33 @@
+import type { InvokeRoute } from "./tauriMock";
+
+/** Answers for what the project editor reads apart from the project itself: an empty library and no findings. */
+export const EDITOR_ROUTES: Record<string, InvokeRoute> = {
+  check_project_drift: JSON.stringify({ drifted: false, files: [] }),
+  check_project_problems: JSON.stringify({ problems: [] }),
+  read_settings: { default_agents: [], default_agent_options: {} },
+  list_agents: [],
+  get_skills: [],
+  list_mcp_server_configs: [],
+  list_mcp_server_scopes: {},
+  get_subagents: [],
+  get_user_commands: [],
+  get_hooks: [],
+  get_instructions: [],
+  get_rules: [],
+  get_templates: [],
+  list_groups: [],
+  groups_for_project: [],
+  list_tools_with_detection: [],
+  check_installed_editors: [],
+  get_plugin_locked_resources: { skills: [], rules: [] },
+  get_project_profiles: [],
+  get_project_memories: {},
+  get_project_docs: "{}",
+  get_project_activity: "[]",
+  get_project_activity_paged: "[]",
+  get_project_activity_count: 0,
+  get_project_file_info: "[]",
+  evaluate_project_recommendations: [],
+  list_recommendations_by_source: [],
+  get_ai_recommendations_timestamp: null,
+};

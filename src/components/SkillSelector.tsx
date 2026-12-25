@@ -3,7 +3,7 @@ import { Code, Plus, Trash2, X, ExternalLink, GitFork, ChevronRight } from "luci
 import { SkillLibraryModal } from "./SkillLibraryModal";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { TokenPill } from "./TokenPill";
-import { InheritedBadge, LockedRemoveButton } from "./ProtectionBadge";
+import { InheritedBadge, LockedRemoveButton, type ItemProvider } from "./ProtectionBadge";
 import { SkillLabel } from "./SkillLabel";
 import { skillDisplayName } from "../lib/skillDisplayName";
 import { UI2_PANEL_COUNT, UI2_PANEL_HEADING, UI2_PANEL_TEXT_ACTION } from "../lib/ui2Classes";
@@ -33,8 +33,8 @@ interface SkillSelectorProps {
   showDisplayNames?: boolean;
   /** Skill names that cannot be removed (e.g. provided by a plugin). */
   lockedSkills?: string[];
-  /** Name of the profile that provides a skill, when one does. Renders a badge. */
-  lockedLabel?: (skill: string) => string | undefined;
+  /** The profile or integration that provides a skill, when one does. Renders a badge. */
+  lockedLabel?: (skill: string) => ItemProvider | undefined;
 }
 
 /**
@@ -42,7 +42,7 @@ interface SkillSelectorProps {
  * Renders:
  *   - A section header with an "Add from Library" trigger
  *   - The current list of skills as compact rows
- *   - A library modal (search, collections, skill details) when adding
+ *   - A library modal (search, groups, skill details) when adding
  *   - (optional) Inline skill preview with "View in library" and "Fork" actions
  */
 export function SkillSelector({
@@ -232,7 +232,7 @@ export function SkillSelector({
                 )}
 
                 <TokenPill text={skillContentCache[skill] ?? ""} />
-                {inheritedFrom && <InheritedBadge profile={inheritedFrom} />}
+                {inheritedFrom && <InheritedBadge by={inheritedFrom} />}
 
                 {!isLocked && (
                   <button
@@ -243,7 +243,7 @@ export function SkillSelector({
                     {showRemoveButtonAlways ? <Trash2 size={12} /> : <X size={12} />}
                   </button>
                 )}
-                {isLocked && <LockedRemoveButton profile={inheritedFrom} />}
+                {isLocked && <LockedRemoveButton by={inheritedFrom} />}
               </div>
 
               {/* Expanded preview panel */}

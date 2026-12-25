@@ -18,6 +18,12 @@ describe("migrateSavedTab", () => {
     expect(migrateSavedTab("agent-sessions", KNOWN_TABS)).toBe("projects");
   });
 
+  it("opens Discover Integrations for a saved Collections tab", () => {
+    expect(migrateSavedTab("discover-collections", new Set([...KNOWN_TABS, "discover-integrations"]))).toBe(
+      "discover-integrations",
+    );
+  });
+
   it("sends older removed tabs to their replacements", () => {
     expect(migrateSavedTab("dashboard", KNOWN_TABS)).toBe("projects");
     expect(migrateSavedTab("activity", KNOWN_TABS)).toBe("projects");

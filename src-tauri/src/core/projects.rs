@@ -253,6 +253,28 @@ pub fn read_project(name: &str) -> Result<String, String> {
     serde_json::to_string_pretty(&project).map_err(|e| e.to_string())
 }
 
+/// The project stored for `ident`, or `None` when nothing is registered under
+/// it. An error when its registry entry or a file in its folder is there and
+/// cannot be read, naming that file. A save must not take that for a new
+/// project: it would replace the file with whatever the caller holds.
+///
+/// [`read_project`] reads a damaged registry entry as an empty project.
+pub fn stored_project(ident: &str) -> Result<Option<Project>, String> {
+    if !is_valid_name(ident) {
+        return Ok(None);
+    }
+    let Some(entry) = resolve_registry_entry(ident)? else {
+        return Ok(None);
+    };
+    let parsed = entry.contents.and_then(|contents| {
+        serde_json::from_value::<Project>(contents)
+            .map_err(|e| format!("Failed to parse {}: {}", entry.path.display(), e))
+    });
+    parsed.map_err(|e| format!("Invalid project registry data: {}", e))?;
+    let raw = read_project(ident)?;
+    serde_json::from_str(&raw).map(Some).map_err(|e| format!("Invalid project data: {}", e))
+}
+
 /// [`read_project`] plus `pending_project_mcp_servers`, for the app's
 /// project editor and its notice.
 ///
@@ -358,6 +380,7 @@ fn resolve_project(name: &str) -> Result<ResolvedProject, String> {
     // must not decide what reconcile removes here. Reconcile rebuilds them.
     if !registry_keys.local_key.is_empty() && project.local_key != registry_keys.local_key {
         project.profile_contributions.clear();
+        project.integration_contributions.clear();
         project.group_profile_contributions.clear();
         project.group_context_contributions.clear();
     }
@@ -372,6 +395,7 @@ fn resolve_project(name: &str) -> Result<ResolvedProject, String> {
     drop(joined);
     project.pending_profiles = pending_profiles;
     project.pending_contexts = pending_contexts;
+    project.pending_integrations = integrations::pending_integration_ids(&project);
     // A folder inside a read-only project is read-only too. A failed check
     // is logged and left to the writers, which re-check strictly.
     project.read_only_owner = if local_read_only {
@@ -1006,12 +1030,13 @@ pub fn save_project(name: &str, data: &str) -> Result<(), String> {
         serde_json::from_str(data).map_err(|e| format!("Invalid project data: {}", e))?;
     validate_custom_asset_names(&project)?;
     validate_merge_branch(&project)?;
-    // directory_missing, read_only_owner and pending_profiles are computed at
+    // directory_missing, read_only_owner and the pending lists are computed at
     // read time — never persist them.
     project.directory_missing = false;
     project.read_only_owner = None;
     project.pending_profiles.clear();
     project.pending_contexts.clear();
+    project.pending_integrations.clear();
 
     let projects_dir = get_projects_dir()?;
     if !projects_dir.exists() {

@@ -57,9 +57,10 @@ export function mergeLiveStatus(
 export const MCP_CONNECTION_STATUS_EVENT = "mcp-connection-status";
 export const MCP_CONNECTION_STATUS_DONE_EVENT = "mcp-connection-status-done";
 
-type Tone = "good" | "neutral" | "warning" | "danger";
+/** How a status reads at a glance. */
+export type StatusTone = "good" | "neutral" | "warning" | "danger";
 
-const STATE_DISPLAY: Record<McpConnectionState, { label: string; tone: Tone }> = {
+const STATE_DISPLAY: Record<McpConnectionState, { label: string; tone: StatusTone }> = {
   signed_in: { label: "Signed in", tone: "good" },
   sign_in_needed: { label: "Sign-in needed", tone: "warning" },
   api_key: { label: "API key", tone: "neutral" },
@@ -71,19 +72,42 @@ const STATE_DISPLAY: Record<McpConnectionState, { label: string; tone: Tone }> =
   check_failed: { label: "Check failed", tone: "warning" },
 };
 
-const DOT_CLASS: Record<Tone, string> = {
+const DOT_CLASS: Record<StatusTone, string> = {
   good: "bg-success",
   neutral: "bg-text-muted",
   warning: "bg-warning",
   danger: "bg-danger",
 };
 
-const TEXT_CLASS: Record<Tone, string> = {
+const TEXT_CLASS: Record<StatusTone, string> = {
   good: "text-success ui2:text-success-text",
   neutral: "text-text-muted",
   warning: "text-warning ui2:text-warning-text",
   danger: "text-danger ui2:text-danger-text",
 };
+
+/** A dot and a short label. `pulse` marks a check in progress. */
+export function StatusDotLabel({
+  label,
+  tone,
+  title,
+  pulse = false,
+}: {
+  label: string;
+  tone: StatusTone;
+  title: string;
+  pulse?: boolean;
+}) {
+  return (
+    <span
+      className={`shrink-0 inline-flex items-center gap-1.5 text-[10px] font-medium leading-none ${TEXT_CLASS[tone]}`}
+      title={title}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${DOT_CLASS[tone]} ${pulse ? "animate-pulse" : ""}`} />
+      {label}
+    </span>
+  );
+}
 
 /**
  * A dot and a short label for a server's connection status. `checking` adds a
@@ -100,28 +124,12 @@ export function McpConnectionBadge({
 }) {
   if (!status) {
     if (!checking) return null;
-    return (
-      <span
-        className="shrink-0 inline-flex items-center gap-1.5 text-[10px] font-medium text-text-muted leading-none"
-        title="Checking the connection…"
-      >
-        <span className="h-1.5 w-1.5 rounded-full bg-text-muted animate-pulse" />
-        Checking…
-      </span>
-    );
+    return <StatusDotLabel label="Checking…" tone="neutral" title="Checking the connection…" pulse />;
   }
 
   const { label, tone } = STATE_DISPLAY[status.state];
   const title = checking
     ? `${status.message ?? label} Checking again…`
     : status.message ?? label;
-  return (
-    <span
-      className={`shrink-0 inline-flex items-center gap-1.5 text-[10px] font-medium leading-none ${TEXT_CLASS[tone]}`}
-      title={title}
-    >
-      <span className={`h-1.5 w-1.5 rounded-full ${DOT_CLASS[tone]} ${checking ? "animate-pulse" : ""}`} />
-      {label}
-    </span>
-  );
+  return <StatusDotLabel label={label} tone={tone} title={title} pulse={checking} />;
 }

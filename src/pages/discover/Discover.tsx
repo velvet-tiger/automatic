@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import type { Integration } from "../../lib/integrations";
 import { useUi2 } from "../../lib/ui2";
 import {
   ArrowRight,
   Layers,
-  PackageOpen,
+  Plug,
   Puzzle,
   Server,
   Sparkles,
@@ -44,7 +45,8 @@ interface AssetCard {
 }
 
 type Counts = {
-  collections: number | null;
+  /** Null while no integration is installed, so the card does not say 0. */
+  integrations: number | null;
   templates: number | null;
   skills: number | null;
   mcp: number | null;
@@ -52,11 +54,11 @@ type Counts = {
 
 const ASSET_CARDS: AssetCard[] = [
   {
-    tab: "discover-collections",
-    title: "Collections",
+    tab: "discover-integrations",
+    title: "Integrations",
     description:
-      "Curated bundles of skills, MCP servers, and templates grouped around a workflow or stack. Install everything in one click.",
-    icon: PackageOpen,
+      "Connect the apps you work with, such as issue trackers and code hosts. One sign-in sets up the servers and skills your agents need.",
+    icon: Plug,
     classes: {
       cardHover: "hover:border-icon-agent/50",
       iconBg: "bg-icon-agent/10",
@@ -66,9 +68,9 @@ const ASSET_CARDS: AssetCard[] = [
       countText: "text-icon-agent",
       ctaText: "text-icon-agent",
     },
-    countKey: "collections",
-    countLabel: "collections available",
-    ctaLabel: "Browse collections",
+    countKey: "integrations",
+    countLabel: "integrations available",
+    ctaLabel: "Browse integrations",
   },
   {
     tab: "discover-templates",
@@ -131,7 +133,7 @@ const ASSET_CARDS: AssetCard[] = [
 
 /** The cards of the UI 2.0 overview. */
 const OVERVIEW_CARDS = [
-  { tab: "discover-collections", title: "Collections", description: "Bundles of skills, servers and templates for one kind of work.", icon: PackageOpen, countKey: "collections" },
+  { tab: "discover-integrations", title: "Integrations", description: "Connect the apps you work with, with one sign-in.", icon: Plug, countKey: "integrations" },
   { tab: "discover-templates", title: "Templates", description: "Ready-made project setups for common stacks.", icon: Layers, countKey: "templates" },
   { tab: "skill-store", title: "Skills", description: "Reusable workflows, searched live on skills.sh.", icon: Puzzle, countKey: "skills" },
   { tab: "discover-mcp", title: "MCP Servers", description: "Give agents access to databases, APIs and search.", icon: Server, countKey: "mcp" },
@@ -144,7 +146,7 @@ function DiscoverOverview({ counts, onNavigate }: DiscoverProps & { counts: Coun
       <div className="mx-auto max-w-[800px] px-5 py-7">
         <h1 className="text-[19px] font-semibold tracking-tight text-text-base">Discover</h1>
         <p className="mt-1 text-[13px] text-text-subtle">
-          Find skills, servers and templates. Anything you install goes to your Library.
+          Find integrations, skills, servers and templates. Anything you install goes to your Library.
         </p>
         <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
           {OVERVIEW_CARDS.map(({ tab, title, description, icon: Icon, countKey }) => (
@@ -175,7 +177,7 @@ function DiscoverOverview({ counts, onNavigate }: DiscoverProps & { counts: Coun
 export default function Discover({ onNavigate }: DiscoverProps) {
   const ui2 = useUi2();
   const [counts, setCounts] = useState<Counts>({
-    collections: null,
+    integrations: null,
     templates: null,
     skills: null,
     mcp: null,
@@ -183,9 +185,6 @@ export default function Discover({ onNavigate }: DiscoverProps) {
 
   useEffect(() => {
     async function loadCounts() {
-      const collections = await safeCount(() =>
-        invoke<string>("search_collections", { query: "" })
-      );
       const templates = await safeCount(() =>
         invoke<string>("list_bundled_templates")
       );
@@ -203,7 +202,8 @@ export default function Discover({ onNavigate }: DiscoverProps) {
       } catch {
         skills = null;
       }
-      setCounts({ collections, templates, skills, mcp });
+      const integrations = await installedIntegrations();
+      setCounts({ integrations, templates, skills, mcp });
     }
     loadCounts();
   }, []);
@@ -221,8 +221,8 @@ export default function Discover({ onNavigate }: DiscoverProps) {
           <div>
             <h1 className="text-2xl font-semibold text-text-base mb-2">Discover</h1>
             <p className="text-text-muted text-[13px] leading-relaxed max-w-2xl">
-              Browse community-curated catalogues of skills, project templates, MCP servers,
-              and ready-made collections. Anything you install from Discover lands in your
+              Connect integrations, and browse community-curated catalogues of skills,
+              project templates, and MCP servers. Anything you install from Discover lands in your
               local Library, where you can edit, sync to projects, or remove it at any time.
             </p>
           </div>
@@ -278,7 +278,7 @@ export default function Discover({ onNavigate }: DiscoverProps) {
         {/* Footer note */}
         <div className="bg-bg-input border border-border-strong/40 rounded-xl p-5">
           <p className="text-[12px] text-text-muted leading-relaxed">
-            The Collections, Templates, and MCP Servers catalogues ship with each
+            The Integrations, Templates and MCP Servers catalogues ship with each
             Automatic release and refresh on upgrade. Skills are searched live against
             the <span className="text-text-base">skills.sh</span> community registry.
             Anything you install lands in your local Library, where you can edit it,
@@ -288,6 +288,17 @@ export default function Discover({ onNavigate }: DiscoverProps) {
       </div>
     </div>
   );
+}
+
+/** How many integrations are installed, or null when there are none or the count could not be read. */
+async function installedIntegrations(): Promise<number | null> {
+  try {
+    const installed = await invoke<Integration[]>("list_integrations");
+    return installed.length === 0 ? null : installed.length;
+  } catch (err: unknown) {
+    console.warn("Could not count the integrations:", err);
+    return null;
+  }
 }
 
 async function safeCount(fetch: () => Promise<string>): Promise<number | null> {

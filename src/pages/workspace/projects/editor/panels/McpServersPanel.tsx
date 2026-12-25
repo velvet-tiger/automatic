@@ -25,6 +25,8 @@ interface McpServersPanelProps {
   onNavigateToDiscoverMcp?: (slug: string) => void;
   /** Server name → id of the project it is limited to, for project servers. */
   mcpServerScopes: Record<string, string>;
+  /** Server name to a readable title, for servers that hold an integration's account. */
+  serverTitles: ReadonlyMap<string, string>;
   /** local_key of the open project, or null while it is being created. */
   projectKey: string | null;
   /** Reload the server list after this panel created a project server. */
@@ -215,6 +217,7 @@ export function McpServersPanel({
   onNavigateToMcpServer,
   onNavigateToDiscoverMcp,
   mcpServerScopes,
+  serverTitles,
   projectKey,
   onMcpServersChanged,
   onProjectServersAccepted,
@@ -292,6 +295,7 @@ export function McpServersPanel({
         emptyMessage={allNoMcp ? "Add other agent tools to enable MCP server syncing." : "No MCP servers attached."}
         onNavigateToMcpServer={onNavigateToMcpServer}
         projectServers={projectServers}
+        serverTitles={serverTitles}
         headerActions={
           projectId !== "" && projectKey && !creatingProjectServer ? (
             <button

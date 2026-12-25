@@ -315,6 +315,23 @@ pub fn save_project(name: &str, data: &str, creating: Option<bool>) -> Result<St
     )
 }
 
+/// Fail when `local_key`, from the data to save under `name`, is the key of
+/// another registered project. A save replaces the whole project, folder
+/// included, so it would point `name` at the other project's folder and
+/// overwrite the settings there.
+///
+/// A key that no project has passes: an editor may hold one from before the
+/// key changed, and the save keeps the stored key.
+fn ensure_not_another_projects_data(name: &str, local_key: &str) -> Result<(), String> {
+    if local_key.is_empty() || core::resolve_project_ident(local_key)?.as_deref() != Some(local_key) {
+        return Ok(());
+    }
+    if core::resolve_project_ident(name)?.as_deref() == Some(local_key) {
+        return Ok(());
+    }
+    Err("The project was not saved, because the data belongs to another project. Open the project again.".into())
+}
+
 /// [`save_reconciled_project`], with what the save takes out of `contexts`
 /// forgotten first, so a failed save or sync cannot leave it trusted.
 fn save_project_with(
@@ -325,12 +342,14 @@ fn save_project_with(
 ) -> Result<String, String> {
     let _writes = hold_library_writes();
     let requested = serde_json::from_str::<core::Project>(data)
-        .map_err(|e| format!("Invalid project data: {}", e))?
-        .contexts;
+        .map_err(|e| format!("Invalid project data: {}", e))?;
+    if !creating {
+        ensure_not_another_projects_data(name, &requested.local_key)?;
+    }
     let edits = if creating {
         core::ContextEdits::default()
     } else {
-        core::context_edits(name, &requested)
+        core::context_edits(name, &requested.contexts)
     };
     core::record_context_edits(name, &edits)?;
     save_reconciled_project(name, data, creating, recommendations)
@@ -379,11 +398,15 @@ fn save_reconciled_project(
     let member_groups = core::groups_listing(name);
     // Read once: the group reconcile, the new-project check and the agent
     // diff below all compare against the project as stored before this save.
-    let stored_raw = core::read_project(name);
-    let stored = stored_raw
-        .as_ref()
-        .ok()
-        .and_then(|raw| serde_json::from_str::<core::Project>(raw).ok());
+    // Files that are there and cannot be read stop the save, before anything
+    // is written: it would replace them.
+    let stored = core::stored_project(name).map_err(|e| {
+        format!("The project was not saved, because its stored copy could not be read. Repair the file, then save again. {}", e)
+    })?;
+    // Before the reconciles, which act on the integrations.
+    if let Some(stored) = &stored {
+        core::integrations::keep_stored_integrations(&mut incoming, stored);
+    }
     if let Err(e) = &member_groups {
         eprintln!("Skipping the group reconcile for '{}': {}", name, e);
         if let Some(stored) = &stored {
@@ -413,7 +436,7 @@ fn save_reconciled_project(
     }
 
     // Detect whether this is a brand-new project (no existing registry entry).
-    let is_new = stored_raw.is_err();
+    let is_new = stored.is_none();
 
     if is_new {
         // ── Case 1: Project is being added for the first time ─────────────
@@ -2006,6 +2029,29 @@ pub(crate) fn reconcile_projects_referencing_profile(
         },
         |_, project| sync_configured_project(project),
     );
+}
+
+/// Bring every project that attaches the integration `id` in step with it,
+/// and re-sync the ones that changed. Called after an account is added or
+/// removed, and after an update becomes active.
+pub(crate) fn reconcile_projects_using_integration(id: &str, progress: &SweepProgress) {
+    sweep_project_changes(
+        all_project_idents(progress),
+        progress,
+        Unreadable::Log,
+        "integration reconcile",
+        |_, project| {
+            project.integrations.iter().any(|attached| attached == id)
+                && core::reconcile_project_profiles(project).changed
+        },
+        |_, project| sync_configured_project(project),
+    );
+}
+
+/// Re-sync every project the integration `id` provides something to, after
+/// the content of an item changed under the same name.
+pub(crate) fn sync_projects_using_integration(id: &str, progress: &SweepProgress) {
+    sync_projects_where(progress, |project| project.integration_contributions.contains_key(id));
 }
 
 /// Bring the profiles of each named project in step with its groups, then

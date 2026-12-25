@@ -181,6 +181,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             // Library saves queue their project updates on this worker, so
             // start it before the window can send one.
             commands::project_sweeps::start_sweep_worker(app.handle().clone());
+            commands::start_integration_events(app.handle().clone());
 
             // Ensure plugin marketplace exists on disk; register with Claude
             // Code if the CLI is available.  Runs on a background thread so
@@ -231,7 +232,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
                                 Ok(verified) => {
                                     let version = verified.version.clone();
                                     let res = tokio::task::spawn_blocking(move || {
-                                        core::library_refresh::apply(&verified)
+                                        commands::apply_verified_library(&verified)
                                     })
                                     .await;
                                     match res {
@@ -377,6 +378,18 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             get_projects_referencing_profile,
             attach_profile_to_project,
             ignore_project_profile,
+            list_integrations,
+            connect_integration,
+            cancel_integration_sign_in,
+            adopt_integration_server,
+            sign_in_integration,
+            rename_integration_connection,
+            disconnect_integration,
+            approve_integration_update,
+            attach_integration_to_project,
+            detach_integration_from_project,
+            set_project_integration_account,
+            ignore_project_integration,
             detach_profile_from_project,
             get_project_file_info,
             preview_instruction_files,
@@ -420,7 +433,6 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             validate_stored_mcp_server_configs,
             fix_mcp_docker_args,
             search_discover_mcp,
-            search_collections,
             get_global_mcp_state,
             list_global_eligible_mcp_servers,
             preview_global_mcp_apply,

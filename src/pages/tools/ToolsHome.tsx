@@ -73,7 +73,7 @@ const BASE_CARDS: ToolCard[] = [
     tab: "recommendations",
     title: "Insights",
     description:
-      "Review tailored recommendations for skills, MCP servers, templates, and collections based on your projects.",
+      "Review tailored recommendations for skills, MCP servers, and templates based on your projects.",
     summary: "See what your projects could add or improve.",
     icon: Lightbulb,
     classes: {

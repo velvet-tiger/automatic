@@ -19,6 +19,7 @@ import ProjectGroups from "./pages/workspace/ProjectGroups";
 import Templates from "./pages/workspace/Templates";
 import Profiles from "./pages/workspace/Profiles";
 import Contexts from "./pages/workspace/Contexts";
+import Integrations from "./pages/workspace/Integrations";
 import McpServers from "./pages/workspace/McpServers";
 import Instructions from "./pages/workspace/Instructions";
 import Rules from "./pages/workspace/Rules";
@@ -42,8 +43,8 @@ import Library from "./pages/library/Library";
 import { LIBRARY_GROUPS } from "./lib/libraryGroups";
 import Discover from "./pages/discover/Discover";
 import DiscoverTemplates from "./pages/discover/DiscoverTemplates";
+import DiscoverIntegrations from "./pages/discover/DiscoverIntegrations";
 import DiscoverMcp from "./pages/discover/DiscoverMcp";
-import DiscoverCollections from "./pages/discover/DiscoverCollections";
 import FirstRunWizard from "./pages/FirstRunWizard";
 import { TaskLogProvider, useTaskLog } from "./contexts/TaskLogContext";
 import TaskLog from "./components/TaskLog";
@@ -71,7 +72,7 @@ import { InboxTaskLog } from "./plugins/github-prs/InboxTaskLog";
 import { clearInbox } from "./plugins/github-prs/inboxStore";
 import { onOpenPullRequested } from "./plugins/github-prs/openPull";
 import { usePlugin, usePluginState } from "./plugins/usePlugin";
-import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail, GitPullRequest } from "lucide-react";
+import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, Plug, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail, GitPullRequest } from "lucide-react";
 import { flag } from "./lib/flags";
 import { useAgentSessionsEnabled } from "./lib/agentSessionsSetting";
 import { useAgentMapEnabled } from "./lib/agentMapSetting";
@@ -378,15 +379,16 @@ function App() {
   const [projectsResetKey, setProjectsResetKey] = useState(0);
   const [skillStoreResetKey, setSkillStoreResetKey] = useState(0);
   const [discoverTemplatesResetKey, setDiscoverTemplatesResetKey] = useState(0);
+  const [discoverIntegrationsResetKey, setDiscoverIntegrationsResetKey] = useState(0);
   const [discoverMcpResetKey, setDiscoverMcpResetKey] = useState(0);
-  const [discoverCollectionsResetKey, setDiscoverCollectionsResetKey] = useState(0);
   const [pendingSkillStoreId, setPendingSkillStoreId] = useState<string | null>(null);
   const [pendingSkillStoreQuery, setPendingSkillStoreQuery] = useState<string | null>(null);
   const [pendingSkillStoreResult, setPendingSkillStoreResult] = useState<{ id: string; name: string; source: string; installs: number } | null>(null);
   const [pendingMcpSlug, setPendingMcpSlug] = useState<string | null>(null);
   const [pendingMcpQuery, setPendingMcpQuery] = useState<string | null>(null);
-  const [pendingCollectionQuery, setPendingCollectionQuery] = useState<string | null>(null);
   const [pendingDiscoverTemplate, setPendingDiscoverTemplate] = useState<string | null>(null);
+  const [pendingIntegration, setPendingIntegration] = useState<string | null>(null);
+  const [pendingDiscoverIntegration, setPendingDiscoverIntegration] = useState<string | null>(null);
   const [pendingMcpServer, setPendingMcpServer] = useState<string | null>(null);
   const [pendingGroup, setPendingGroup] = useState<string | null>(null);
   const [pendingCommand, setPendingCommand] = useState<string | null>(null);
@@ -617,6 +619,17 @@ function App() {
     setActiveTabWithSection("mcp");
   };
 
+  const navigateToIntegration = (id: string) => {
+    setPendingIntegration(id);
+    setActiveTabWithSection("integrations");
+  };
+
+  /** Null opens the grid of integrations. */
+  const navigateToDiscoverIntegration = (id: string | null) => {
+    setPendingDiscoverIntegration(id);
+    setActiveTabWithSection("discover-integrations");
+  };
+
   const navigateToGroup = (groupName: string) => {
     setPendingGroup(groupName);
     setActiveTabWithSection("project-groups");
@@ -666,18 +679,13 @@ function App() {
     setActiveTabWithSection("discover-templates");
   };
 
-  const navigateToDiscoverCollections = (query: string) => {
-    setPendingCollectionQuery(query);
-    setActiveTabWithSection("discover-collections");
-  };
-
   // ── Tab click + double-click refresh ─────────────────────────────────────
   const REFRESHABLE_TABS: Record<string, () => void> = {
     "projects": () => setProjectsResetKey((k) => k + 1),
     "skill-store": () => setSkillStoreResetKey((k) => k + 1),
     "discover-templates": () => setDiscoverTemplatesResetKey((k) => k + 1),
+    "discover-integrations": () => setDiscoverIntegrationsResetKey((k) => k + 1),
     "discover-mcp": () => setDiscoverMcpResetKey((k) => k + 1),
-    "discover-collections": () => setDiscoverCollectionsResetKey((k) => k + 1),
   };
 
   const handleTabClick = (id: string) => {
@@ -866,6 +874,12 @@ function App() {
               Discover Templates
             </button>
           )}
+          {activeTab === "integrations" && (
+            <button onClick={() => navigateToDiscoverIntegration(null)} className={discoverButtonClass(ui2)}>
+              <Store size={13} />
+              Discover Integrations
+            </button>
+          )}
           {activeTab === "mcp" && (
             <button
               onClick={() => setActiveTabWithSection("discover-mcp")}
@@ -962,6 +976,7 @@ function App() {
                   <NavItem id="commands" icon={Terminal} label="Commands" />
                   <NavItem id="hooks" icon={Webhook} label="Hooks" />
                   <NavItem id="skills" icon={Code} label="Skills" />
+                  <NavItem id="integrations" icon={Plug} label="Integrations" />
                   <NavItem id="mcp" icon={Server} label="MCP Servers" />
                   <NavItem id="providers" icon={Bot} label="Providers" />
                   <NavItem id="tools" icon={Wrench} label="Tools" />
@@ -975,7 +990,7 @@ function App() {
             <ul className="space-y-0.5">
               <NavItem id="discover-home" icon={Sparkles} label="Overview" />
               <NavItem id="community-featured" icon={Star} label="Featured" />
-              <NavItem id="discover-collections" icon={PackageOpen} label="Collections" />
+              <NavItem id="discover-integrations" icon={Plug} label="Integrations" />
               <NavItem id="discover-templates" icon={Layers} label="Templates" />
               <NavItem id="skill-store" icon={Puzzle} label="Skills" />
               <NavItem id="discover-mcp" icon={Server} label="MCP Servers" />
@@ -1046,6 +1061,8 @@ function App() {
                 onNavigateToSkillStore={navigateToSkillStore}
                 onNavigateToSkillStoreWithResult={navigateToSkillStoreWithResult}
                 onNavigateToDiscoverMcp={navigateToDiscoverMcp}
+                onNavigateToIntegration={navigateToIntegration}
+                onNavigateToDiscoverIntegration={navigateToDiscoverIntegration}
                 onNavigateToGroup={navigateToGroup}
                 onNavigateToCommand={navigateToCommand}
                 onNavigateToRule={navigateToRule}
@@ -1104,7 +1121,6 @@ function App() {
                 onNavigateToSkillStoreWithResult={navigateToSkillStoreWithResult}
                 onNavigateToDiscoverMcp={navigateToDiscoverMcp}
                 onNavigateToDiscoverTemplates={navigateToDiscoverTemplates}
-                onNavigateToDiscoverCollections={navigateToDiscoverCollections}
               />
             </div>
           )}
@@ -1245,6 +1261,16 @@ function App() {
               />
             </div>
           )}
+          {activeTab === "discover-integrations" && (
+            <div className="flex-1 h-full">
+              <DiscoverIntegrations
+                key={discoverIntegrationsResetKey}
+                initialIntegration={pendingDiscoverIntegration}
+                onInitialIntegrationConsumed={() => setPendingDiscoverIntegration(null)}
+                onOpenInLibrary={navigateToIntegration}
+              />
+            </div>
+          )}
           {activeTab === "discover-mcp" && (
             <div className="flex-1 h-full">
               <DiscoverMcp
@@ -1254,15 +1280,6 @@ function App() {
                 initialQuery={pendingMcpQuery}
                 onInitialQueryConsumed={() => setPendingMcpQuery(null)}
                 onNavigateToMcpServer={navigateToMcpServer}
-              />
-            </div>
-          )}
-          {activeTab === "discover-collections" && (
-            <div className="flex-1 h-full">
-              <DiscoverCollections
-                resetKey={discoverCollectionsResetKey}
-                initialQuery={pendingCollectionQuery}
-                onInitialQueryConsumed={() => setPendingCollectionQuery(null)}
               />
             </div>
           )}
@@ -1300,6 +1317,15 @@ function App() {
           {activeTab === "hooks" && (
             <div className="flex-1 h-full">
               <Hooks />
+            </div>
+          )}
+          {activeTab === "integrations" && (
+            <div className="flex-1 h-full">
+              <Integrations
+                initialIntegration={pendingIntegration}
+                onInitialIntegrationConsumed={() => setPendingIntegration(null)}
+                onBrowseDiscover={() => navigateToDiscoverIntegration(null)}
+              />
             </div>
           )}
           {activeTab === "mcp" && (

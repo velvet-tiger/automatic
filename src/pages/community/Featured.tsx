@@ -89,7 +89,6 @@ function brandfetchUrl(domain: string, px: number): string {
 
 const TYPE_LABELS: Record<string, string> = {
   skill: "Skill",
-  collection: "Collection",
   template: "Template",
   "mcp-server": "MCP Server",
   command: "Command",

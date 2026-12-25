@@ -407,6 +407,16 @@ pub struct Project {
     /// record and the first reconcile builds it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub profile_contributions: BTreeMap<String, ProfileContribution>,
+    /// Ids of the integrations attached to this project, in attach order. See
+    /// `core::integrations`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub integrations: Vec<String>,
+    /// What each attached integration provides to this project's lists, keyed
+    /// by id. Works like `profile_contributions`, except that an item can be
+    /// in several records. Local to each checkout, because the account behind
+    /// a server is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub integration_contributions: BTreeMap<String, ProfileContribution>,
     /// Context slugs attached to this project. Each references
     /// `~/.automatic/library/contexts/{slug}.json`. Agents read contexts on
     /// demand through the MCP server; nothing is written into the project.
@@ -546,6 +556,22 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_ignored_contexts: Vec<String>,
 
+    /// Ids in `integrations` this checkout has accepted. Stored only in the
+    /// registry pointer, so a repository can never grant one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_confirmed_integrations: Vec<String>,
+
+    /// Pending ids whose notice this checkout has hidden. Stored only in the
+    /// registry pointer. They stay pending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_ignored_integrations: Vec<String>,
+
+    /// The account each integration uses here: integration id to connection
+    /// id. Stored only in the registry pointer, so a repository can never
+    /// choose an account.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_integration_accounts: BTreeMap<String, String>,
+
     /// "Allow agents to edit other folders": absolute folders Claude Code may edit
     /// from this checkout, besides group members. Machine-specific paths, so
     /// stored only in the registry pointer. See `core::claude_dirs`.
@@ -597,6 +623,11 @@ pub struct Project {
     /// them. Never persisted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_profiles: Vec<String>,
+
+    /// Computed at read-time: ids in `integrations` that this checkout has not
+    /// confirmed, so they provide nothing. Never persisted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_integrations: Vec<String>,
 
     /// Computed only by `read_project_for_app`, for the app's notice: library
     /// servers limited to this project's `id` that this checkout has not
@@ -779,9 +810,10 @@ pub struct CustomSkill {
     pub content: String,
 }
 
-/// The items one attached profile provides to a project, whether it added
-/// them or adopted entries the project already had. Stored on
-/// `Project::profile_contributions` under the profile's name. Every field
+/// The items one attached profile or integration provides to a project,
+/// whether it added them or adopted entries the project already had. Stored on
+/// `Project::profile_contributions` under the profile's name, or on
+/// `Project::integration_contributions` under the integration's id. Every field
 /// holds machine names; `rules` are the entries the profile provides in
 /// `file_rules["_project"]`, and `contexts` are context slugs in
 /// `Project::contexts`.

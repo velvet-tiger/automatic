@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask, message } from "@tauri-apps/plugin-dialog";
 import { Archive, ChevronDown, ChevronRight, Layers, LayoutGrid, Lock, Plus, ShieldAlert, Star, Trash2 } from "lucide-react";
 import { trackProjectDeleted } from "../lib/analytics";
 import { resolveGroupDrop, UNGROUPED_DROP_TARGET } from "../lib/groupDrop";
@@ -16,6 +16,8 @@ import {
   projectLabelText,
   projectNameForKey,
 } from "../lib/projectIdentity";
+import { dialogName } from "../lib/dialogName";
+import { integrationsChanging } from "../lib/projectIntegrationChanges";
 import { ProjectNameLabel } from "./ProjectNameLabel";
 import { useProjectGroups } from "../lib/useProjectGroups";
 import { useShowArchivedProjects } from "../lib/showArchivedProjects";
@@ -352,9 +354,16 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
     event.preventDefault();
     event.stopPropagation();
     const projectName = nameForKey(projectKey);
+    if (integrationsChanging(projectKey)) {
+      await message(`"${dialogName(projectLabelText(labelForKey(projectKey)))}" is being updated. Remove it when the update is done.`, {
+        title: "Remove Project",
+        kind: "warning",
+      });
+      return;
+    }
 
     const confirmed = await ask(
-      `Remove project "${projectLabelText(labelForKey(projectKey))}" from Automatic?\n\n(This only removes the project from this app. Your actual project files will NOT be deleted.)`,
+      `Remove project "${dialogName(projectLabelText(labelForKey(projectKey)))}" from Automatic?\n\n(This only removes the project from this app. Your actual project files will NOT be deleted.)`,
       { title: "Remove Project", kind: "warning" },
     );
     if (!confirmed) return;

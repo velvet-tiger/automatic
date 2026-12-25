@@ -51,9 +51,16 @@ pub struct AutomaticManifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pinning: Option<PinningConfig>,
 
-    /// Paths to collection JSON files within the repo.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub collections: Vec<CollectionRef>,
+    /// Whether the manifest has a `collections` key with something in it.
+    /// Collections are no longer supported, so the content is never read.
+    /// The install dialog tells the user.
+    #[serde(
+        rename = "collections",
+        default,
+        deserialize_with = "deserialize_holds_content",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub lists_collections: bool,
 
     /// Skills section: reference to skill.json and/or inline entries.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -84,6 +91,59 @@ pub struct AutomaticManifest {
     pub agent_overrides: Option<AgentOverrides>,
 }
 
+/// Whether an ignored manifest value holds anything, without checking its
+/// shape: `false` for null, `false` and an empty list, object or string.
+fn deserialize_holds_content<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
+    struct HoldsContent;
+
+    impl<'de> serde::de::Visitor<'de> for HoldsContent {
+        type Value = bool;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("any value")
+        }
+        fn visit_unit<E>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_bool<E>(self, value: bool) -> Result<bool, E> {
+            Ok(value)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<bool, E> {
+            Ok(true)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<bool, E> {
+            Ok(true)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<bool, E> {
+            Ok(true)
+        }
+        fn visit_str<E>(self, value: &str) -> Result<bool, E> {
+            Ok(!value.is_empty())
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            let mut holds = false;
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                holds = true;
+            }
+            Ok(holds)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            let mut holds = false;
+            while map
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {
+                holds = true;
+            }
+            Ok(holds)
+        }
+    }
+
+    deserializer.deserialize_any(HoldsContent)
+}
+
 /// A generic resource entry in the manifest.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ManifestResource {
@@ -93,32 +153,6 @@ pub struct ManifestResource {
     pub path: String,
     /// Human-readable description.
     pub description: String,
-}
-
-/// Reference to a collection JSON file in the repository.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
-pub struct CollectionRef {
-    /// Relative path to the collection JSON file.
-    pub path: String,
-    /// The collection's slug, read from its file when the manifest is
-    /// resolved. `None` when the file could not be read; installing it then
-    /// fails with a warning.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub slug: Option<String>,
-    /// The collection's display name, read the same way, for the install
-    /// dialog.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// The collection's `author.type`, read the same way, so the conflict
-    /// check can refuse a source collection that claims Automatic's author.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub author_type: Option<String>,
-    /// The collection's `id`, read the same way, for the same check.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    /// The collection's `icon`, read the same way, for the same check.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon: Option<String>,
 }
 
 /// Skills section supporting both skill.json reference and inline entries.
@@ -224,9 +258,6 @@ pub struct RemoteSource {
     pub commit_sha: String,
     /// Resources provided by this source, keyed by type.
     pub resources: HashMap<String, Vec<String>>,
-    /// Collection slugs registered by this source.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub collection_slugs: Vec<String>,
 }
 
 // ── Result Types ────────────────────────────────────────────────────────────
@@ -240,9 +271,6 @@ pub struct InstallResult {
     pub skipped: Vec<String>,
     /// Non-fatal warnings.
     pub warnings: Vec<String>,
-    /// Manifest paths of the collections that failed to install.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub failed_collections: Vec<String>,
     /// Existing library entries the selection would replace and the caller
     /// did not confirm. When this is not empty, nothing was installed and
     /// the source was not registered. See [`check_conflicts`].
@@ -290,17 +318,15 @@ pub struct UpdateResult {
 /// Result of removing a source.
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
 pub struct RemoveResult {
-    /// Resources and collections removed, as `type:name`. The type is the
-    /// key the source lists them under, such as `skills` or `mcp_servers`,
-    /// and `collection` for a collection.
+    /// Resources removed, as `type:name`. The type is the key the source
+    /// lists them under, such as `skills` or `mcp_servers`.
     #[serde(default)]
     pub removed: Vec<String>,
-    /// Resources and collections that could not be removed. Each keeps its
-    /// provenance.
+    /// Resources that could not be removed. Each keeps its provenance.
     #[serde(default)]
     pub failed: Vec<RemovalFailure>,
-    /// Resources and collections left in place because someone else owns
-    /// them or another registered source also lists them.
+    /// Resources left in place because someone else owns them or another
+    /// registered source also lists them.
     #[serde(default)]
     pub kept: Vec<String>,
     /// Problems that did not stop a removal, such as an OAuth secret the
@@ -309,7 +335,7 @@ pub struct RemoveResult {
     pub warnings: Vec<String>,
 }
 
-/// A resource or collection that could not be removed, and why.
+/// A resource that could not be removed, and why.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct RemovalFailure {
     /// `type:name`, as in [`RemoveResult::removed`].
@@ -367,9 +393,6 @@ pub struct SelectedResources {
     pub commands: Vec<String>,
     #[serde(default)]
     pub agents: Vec<String>,
-    /// Collection slugs.
-    #[serde(default)]
-    pub collections: Vec<String>,
 }
 
 // ── Path Helpers ────────────────────────────────────────────────────────────
@@ -574,22 +597,126 @@ fn save_sources(sources: &[RemoteSource]) -> Result<(), String> {
         .map_err(|e| format!("Could not save sources.json: {e}"))
 }
 
+/// Advisory lock taken around every read-modify-write of sources.json. It is
+/// a separate file because sources.json is replaced by rename on each write.
+const SOURCES_LOCK_FILE: &str = "sources.json.lock";
+
+thread_local! {
+    /// Whether this thread holds the lock, so a nested call can be refused.
+    static SOURCES_LOCK_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The held lock on sources.json. Dropping it unlocks explicitly: a child
+/// process starting at that moment may still hold a copy of the open file,
+/// and closing this copy alone would leave the lock taken.
+struct SourcesLock(fs::File);
+
+impl SourcesLock {
+    /// Wrap `file`, which the caller has just locked on this thread.
+    fn of_locked(file: fs::File) -> Self {
+        SOURCES_LOCK_HELD.with(|held| held.set(true));
+        SourcesLock(file)
+    }
+}
+
+impl Drop for SourcesLock {
+    fn drop(&mut self) {
+        SOURCES_LOCK_HELD.with(|held| held.set(false));
+        if let Err(e) = self.0.unlock() {
+            eprintln!("[automatic] could not unlock sources.json: {}", e);
+        }
+    }
+}
+
+/// Open the lock file of sources.json, creating it when needed.
+fn open_sources_lock() -> Result<fs::File, String> {
+    let path = get_automatic_dir()?.join(SOURCES_LOCK_FILE);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create {}: {}", parent.display(), e))?;
+    }
+    fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("Failed to open {}: {}", path.display(), e))
+}
+
+/// Run `body` while holding the lock on sources.json. The GUI and each
+/// `mcp-serve` drop old collection fields at startup, so without the lock
+/// one of them could write back a list read before a source was registered.
+/// A nested call on the same thread would wait on itself forever, so it is
+/// refused with an error instead.
+fn with_sources_lock<T>(body: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    if SOURCES_LOCK_HELD.with(|held| held.get()) {
+        return Err("the sources.json lock is already held on this thread".to_string());
+    }
+    let file = open_sources_lock()?;
+    file.lock()
+        .map_err(|e| format!("Failed to lock sources.json: {}", e))?;
+    let _held = SourcesLock::of_locked(file);
+    body()
+}
+
+/// Remove the collection fields older versions stored in each entry of
+/// sources.json. Everything else in the file stays as it is, and a file
+/// without the fields is not written.
+///
+/// Startup calls this, so it never waits. When another process holds the
+/// lock, the fields stay until the next start or until the entry is next
+/// saved. They are ignored either way.
+pub(super) fn drop_stored_collection_fields() -> Result<(), String> {
+    let path = sources_registry_path()?;
+    if !path.is_file() {
+        return Ok(());
+    }
+    let file = open_sources_lock()?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(fs::TryLockError::Error(e)) => {
+            return Err(format!("Failed to lock sources.json: {}", e))
+        }
+    }
+    let _held = SourcesLock::of_locked(file);
+    let raw =
+        fs::read_to_string(&path).map_err(|e| format!("Failed to read sources.json: {}", e))?;
+    let mut sources: Vec<serde_json::Value> =
+        serde_json::from_str(&raw).map_err(|e| format!("Failed to parse sources.json: {}", e))?;
+    let mut changed = false;
+    for entry in sources.iter_mut().filter_map(|s| s.as_object_mut()) {
+        changed |= entry.remove("collection_slugs").is_some();
+    }
+    if changed {
+        let json = serde_json::to_string_pretty(&sources)
+            .map_err(|e| format!("Failed to serialize sources: {}", e))?;
+        super::project_registry::write_registry_file(&path, &json)
+            .map_err(|e| format!("Could not save sources.json: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Add or update a source in the registry.
 fn upsert_source(source: RemoteSource) -> Result<(), String> {
-    let mut sources = list_sources()?;
-    if let Some(existing) = sources.iter_mut().find(|s| s.repo == source.repo) {
-        *existing = source;
-    } else {
-        sources.push(source);
-    }
-    save_sources(&sources)
+    with_sources_lock(|| {
+        let mut sources = list_sources()?;
+        if let Some(existing) = sources.iter_mut().find(|s| s.repo == source.repo) {
+            *existing = source;
+        } else {
+            sources.push(source);
+        }
+        save_sources(&sources)
+    })
 }
 
 /// Remove a source from the registry.
 fn remove_source_entry(repo: &str) -> Result<(), String> {
-    let sources = list_sources()?;
-    let filtered: Vec<RemoteSource> = sources.into_iter().filter(|s| s.repo != repo).collect();
-    save_sources(&filtered)
+    with_sources_lock(|| {
+        let sources = list_sources()?;
+        let filtered: Vec<RemoteSource> = sources.into_iter().filter(|s| s.repo != repo).collect();
+        save_sources(&filtered)
+    })
 }
 
 // ── Provenance Operations ───────────────────────────────────────────────────
@@ -1647,10 +1774,9 @@ pub fn fetch_source_manifest(
     let pin = pin.unwrap_or_default();
     let staged = stage_source_clone(repo, &pin)?;
     let base_dir = resolve_base_dir_in(&staged.path(), repo, directory)?;
-    // The frontend confirmation UI needs the full skill list and each
-    // collection's slug. Without the skills the dialog reports "no
-    // installable resources" for manifests that delegate their skill list to
-    // a separate skill.json file.
+    // The frontend confirmation UI needs the full skill list. Without it the
+    // dialog reports "no installable resources" for manifests that delegate
+    // their skill list to a separate skill.json file.
     let manifest = resolve_manifest(&base_dir).map_err(|e| staged.name_target_in(e))?;
     // Last, so a preview that fails leaves the existing clone in place.
     staged.publish()?;
@@ -1662,29 +1788,7 @@ pub fn fetch_source_manifest(
 pub fn resolve_manifest(base_dir: &Path) -> Result<AutomaticManifest, String> {
     let mut manifest = parse_manifest(base_dir)?;
     resolve_manifest_skills(base_dir, &mut manifest)?;
-    resolve_manifest_collections(base_dir, &mut manifest);
     Ok(manifest)
-}
-
-/// Read each collection file's slug and name into its reference. A file
-/// that cannot be read keeps `None`, and its install fails with a warning.
-fn resolve_manifest_collections(base_dir: &Path, manifest: &mut AutomaticManifest) {
-    for coll_ref in &mut manifest.collections {
-        if let Ok(collection) = read_collection_file(base_dir, coll_ref) {
-            coll_ref.slug = collection
-                .get("slug")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            coll_ref.name = collection
-                .get("name")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            let identity = CollectionIdentity::of(&collection);
-            coll_ref.author_type = identity.author_type.map(str::to_string);
-            coll_ref.id = identity.id.map(str::to_string);
-            coll_ref.icon = identity.icon.map(str::to_string);
-        }
-    }
 }
 
 /// Flatten a manifest's `skill_json` reference into its inline `entries`.
@@ -1774,26 +1878,6 @@ pub fn check_conflicts(
     let mut conflicts = Vec::new();
     for (resource_type, names) in manifest_names(manifest) {
         let wanted = names_of_type(selected, resource_type);
-        if resource_type == "collection" {
-            for coll_ref in &manifest.collections {
-                let Some(slug) = coll_ref.slug.as_deref() else {
-                    continue;
-                };
-                if !wanted.iter().any(|w| w == slug) {
-                    continue;
-                }
-                let identity = CollectionIdentity {
-                    name: coll_ref.name.as_deref(),
-                    author_type: coll_ref.author_type.as_deref(),
-                    id: coll_ref.id.as_deref(),
-                    icon: coll_ref.icon.as_deref(),
-                };
-                if let Some(conflict) = collection_conflict(repo, slug, identity)? {
-                    conflicts.push(conflict);
-                }
-            }
-            continue;
-        }
         let library = library_names(resource_type)?;
         for name in names.iter().filter(|name| wanted.contains(name)) {
             if let Some(conflict) = conflict_for(repo, &prov, resource_type, name, &library)? {
@@ -1821,18 +1905,7 @@ fn manifest_names(manifest: &AutomaticManifest) -> Vec<(&'static str, Vec<String
         ("template", names(&manifest.templates)),
         ("command", names(&manifest.commands)),
         ("agent", names(&manifest.agents)),
-        ("collection", manifest_collection_slugs(manifest)),
     ]
-}
-
-/// The slugs of the manifest's collections that resolved. See
-/// [`resolve_manifest_collections`].
-fn manifest_collection_slugs(manifest: &AutomaticManifest) -> Vec<String> {
-    manifest
-        .collections
-        .iter()
-        .filter_map(|c| c.slug.clone())
-        .collect()
 }
 
 /// The conflict installing `name` as a `resource_type` would cause, given
@@ -2026,7 +2099,7 @@ fn skill_entries() -> Result<Vec<LibraryEntry>, String> {
 }
 
 /// Every skill folder Automatic loads skills from, except the library.
-fn external_skill_folders() -> Result<Vec<PathBuf>, String> {
+pub(crate) fn external_skill_folders() -> Result<Vec<PathBuf>, String> {
     let library = super::paths::get_library_skills_dir()?;
     Ok(super::skills::get_all_skill_sources()
         .into_iter()
@@ -2073,389 +2146,6 @@ fn entry_names(dir: &Path, extension: Option<&str>) -> Result<Vec<String>, Strin
         }
     }
     Ok(names)
-}
-
-/// The conflict installing the collection `slug` from `repo` would cause.
-///
-/// These are blocked:
-/// - A slug that is not plain ASCII, see [`is_plain_collection_slug`].
-/// - A bundled slug: the bundled collection is Automatic's.
-/// - A slug that differs from a bundled or installed slug only in case,
-///   Unicode form or invisible characters, see [`fold_collection_slug`]:
-///   Discover would show two collections a user cannot tell apart. This
-///   holds even when `repo` installed the lookalike before this check
-///   existed, so such a pair can be removed but not updated.
-/// - A collection whose card would pass for a bundled one, see
-///   [`collection_identity_reason`].
-///
-/// A slug already in Discover is owned by the source whose entry lists it;
-/// with no such source it is the user's (`local`).
-fn collection_conflict(
-    repo: &str,
-    slug: &str,
-    identity: CollectionIdentity<'_>,
-) -> Result<Option<ConflictInfo>, String> {
-    let conflict = |existing_name: &str, existing_source: String, blocked: bool, reason: String| {
-        ConflictInfo {
-            resource_type: "collection".to_string(),
-            resource_name: slug.to_string(),
-            existing_source,
-            existing_name: existing_name.to_string(),
-            blocked,
-            reason,
-        }
-    };
-    if !is_plain_collection_slug(slug) {
-        return Ok(Some(conflict(
-            slug,
-            "source".to_string(),
-            true,
-            plain_collection_slug_reason(slug),
-        )));
-    }
-    let bundled = super::discover_data::bundled_collection_slugs()?;
-    if bundled.contains(slug) {
-        return Ok(Some(conflict(
-            slug,
-            "bundled".to_string(),
-            true,
-            format!("'{}' is a bundled collection and cannot be replaced", slug),
-        )));
-    }
-    if let Some(lookalike) = lookalike_collection_slug(slug, bundled.iter().map(String::as_str)) {
-        return Ok(Some(conflict(
-            lookalike,
-            "bundled".to_string(),
-            true,
-            lookalike_collection_reason(slug, lookalike),
-        )));
-    }
-    if let Some((bundled_name, reason)) = collection_identity_reason(identity)? {
-        return Ok(Some(conflict(&bundled_name, "bundled".to_string(), true, reason)));
-    }
-    let entries = super::discover_data::read_collection_entries()?;
-    let installed: Vec<&str> = entries
-        .iter()
-        .filter_map(|entry| entry.get("slug").and_then(|v| v.as_str()))
-        .collect();
-    if let Some(lookalike) = lookalike_collection_slug(slug, installed.iter().copied()) {
-        let source = match collection_owner(repo, lookalike)? {
-            Some(owner) => format!("source:{}", owner),
-            None => "local".to_string(),
-        };
-        return Ok(Some(conflict(
-            lookalike,
-            source,
-            true,
-            lookalike_collection_reason(slug, lookalike),
-        )));
-    }
-    if !installed.contains(&slug) {
-        return Ok(None);
-    }
-    match collection_owner(repo, slug)? {
-        Some(owner) if owner == repo => Ok(None),
-        Some(owner) => Ok(Some(conflict(
-            slug,
-            format!("source:{}", owner),
-            false,
-            format!(
-                "Replaces the collection '{}', which {} installed",
-                slug, owner
-            ),
-        ))),
-        None => Ok(Some(conflict(
-            slug,
-            "local".to_string(),
-            false,
-            format!("Replaces your own collection '{}'", slug),
-        ))),
-    }
-}
-
-/// Each collection slug a source lists, with the repository of the first
-/// source that lists it. An older version could leave a slug on two sources;
-/// Discover then names the first, as either one installed it.
-pub(crate) fn collection_installers() -> Result<HashMap<String, String>, String> {
-    let mut installers = HashMap::new();
-    for source in list_sources()? {
-        for slug in source.collection_slugs {
-            installers.entry(slug).or_insert_with(|| source.repo.clone());
-        }
-    }
-    Ok(installers)
-}
-
-/// The source that owns the installed collection `slug`, or `None` when it
-/// is the user's. An older version could leave a slug listed on two sources;
-/// `repo`'s own claim wins then, as its install replaces an entry it owns.
-fn collection_owner(repo: &str, slug: &str) -> Result<Option<String>, String> {
-    let listers: Vec<String> = list_sources()?
-        .into_iter()
-        .filter(|source| source.collection_slugs.iter().any(|s| s == slug))
-        .map(|source| source.repo)
-        .collect();
-    Ok(listers
-        .iter()
-        .find(|lister| lister.as_str() == repo)
-        .or_else(|| listers.first())
-        .cloned())
-}
-
-/// A collection slug folded so that slugs a reader cannot tell apart are
-/// equal: [`fold_name`], then without whitespace and without the code points
-/// Unicode marks as default-ignorable, such as zero-width spaces, joiners,
-/// direction marks and variation selectors. Those render as nothing, so
-/// `automatic\u{200B}-skills` looks like `automatic-skills`.
-///
-/// Letters that only look alike across scripts, such as Cyrillic `а` and
-/// Latin `a`, are not folded.
-fn fold_collection_slug(slug: &str) -> String {
-    fold_name(slug)
-        .chars()
-        .filter(|c| !c.is_whitespace() && !is_default_ignorable(*c))
-        .collect()
-}
-
-/// Whether `c` is a Unicode Default_Ignorable_Code_Point (DerivedCoreProperties).
-fn is_default_ignorable(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x00AD
-            | 0x034F
-            | 0x061C
-            | 0x115F..=0x1160
-            | 0x17B4..=0x17B5
-            | 0x180B..=0x180F
-            | 0x200B..=0x200F
-            | 0x202A..=0x202E
-            | 0x2060..=0x206F
-            | 0x3164
-            | 0xFE00..=0xFE0F
-            | 0xFEFF
-            | 0xFFA0
-            | 0xFFF0..=0xFFF8
-            | 0x1BCA0..=0x1BCA3
-            | 0x1D173..=0x1D17A
-            | 0xE0000..=0xE0FFF
-    )
-}
-
-/// The first of `slugs` that differs from `slug` but folds to the same
-/// value, see [`fold_collection_slug`].
-fn lookalike_collection_slug<'a>(
-    slug: &str,
-    slugs: impl IntoIterator<Item = &'a str>,
-) -> Option<&'a str> {
-    let folded = fold_collection_slug(slug);
-    slugs
-        .into_iter()
-        .find(|other| *other != slug && fold_collection_slug(other) == folded)
-}
-
-/// What a source collection shows on its Discover card besides its slug.
-#[derive(Debug, Clone, Copy, Default)]
-struct CollectionIdentity<'a> {
-    /// The collection's `name`.
-    name: Option<&'a str>,
-    /// The collection's `author.type`.
-    author_type: Option<&'a str>,
-    /// The collection's `id`.
-    id: Option<&'a str>,
-    /// The collection's `icon`: a domain Discover fetches a logo for.
-    icon: Option<&'a str>,
-}
-
-impl<'a> CollectionIdentity<'a> {
-    fn of(collection: &'a serde_json::Value) -> Self {
-        let text = |key: &str| collection.get(key).and_then(|v| v.as_str());
-        CollectionIdentity {
-            name: text("name"),
-            author_type: collection_author_type(collection),
-            id: text("id"),
-            icon: text("icon"),
-        }
-    }
-}
-
-fn collection_author_type(collection: &serde_json::Value) -> Option<&str> {
-    collection
-        .get("author")
-        .and_then(|author| author.get("type"))
-        .and_then(|v| v.as_str())
-}
-
-/// Reads one field of a bundled collection's identity.
-type BundledField = fn(&super::discover_data::BundledCollectionIdentity) -> Option<&str>;
-
-/// The bundled collection a source collection would pass for, and why it is
-/// refused, or `None` when its card cannot be mistaken for a bundled one.
-///
-/// Discover draws a collection's card from its `name`, its `icon` and its
-/// author, and keys it by its `id`. So a source may not use:
-/// - a name or id that matches a bundled collection's after
-///   [`fold_collection_name`],
-/// - an icon that is not a plain domain, or that is a bundled collection's
-///   icon domain or a subdomain of one, see [`icon_identity_reason`], or
-/// - the `provider` author type, which Discover draws as Automatic's own.
-///
-/// The fold cannot catch letters from other scripts, such as a Cyrillic `А`.
-/// Discover also badges each source collection with the source that
-/// installed it and shows that source as its author, so a name the fold
-/// misses, or an author `name` that claims to be Automatic, still shows
-/// where it came from.
-fn collection_identity_reason(
-    identity: CollectionIdentity<'_>,
-) -> Result<Option<(String, String)>, String> {
-    let bundled = super::discover_data::bundled_collection_identities()?;
-    let label = |b: &super::discover_data::BundledCollectionIdentity| {
-        b.name.clone().or_else(|| b.id.clone()).unwrap_or_else(|| "a bundled collection".to_string())
-    };
-    if let Some(icon) = identity.icon {
-        if let Some(reason) = icon_identity_reason(icon, &bundled, label) {
-            return Ok(Some(reason));
-        }
-    }
-    let fields: [(&str, Option<&str>, BundledField); 2] = [
-        ("name", identity.name, |b| b.name.as_deref()),
-        ("id", identity.id, |b| b.id.as_deref()),
-    ];
-    for (field, value, bundled_value) in fields {
-        let Some(value) = value else { continue };
-        let folded = fold_collection_name(value);
-        if folded.is_empty() {
-            continue;
-        }
-        if let Some(b) = bundled
-            .iter()
-            .find(|b| bundled_value(b).map(fold_collection_name).as_deref() == Some(folded.as_str()))
-        {
-            let bundled_label = label(b);
-            return Ok(Some((
-                bundled_label.clone(),
-                format!(
-                    "The collection {} '{}' matches the bundled collection '{}', so it cannot be installed",
-                    field,
-                    visible_slug(value),
-                    bundled_label
-                ),
-            )));
-        }
-    }
-    if let Some(author_type) = identity.author_type {
-        if fold_collection_name(author_type) == "provider" {
-            let bundled_label = bundled
-                .first()
-                .map(label)
-                .unwrap_or_else(|| "a bundled collection".to_string());
-            return Ok(Some((
-                bundled_label,
-                "The collection names Automatic as its author ('provider'), so it cannot be installed"
-                    .to_string(),
-            )));
-        }
-    }
-    Ok(None)
-}
-
-/// Why a source collection's `icon` is refused, or `None` when it is allowed.
-///
-/// Discover asks a logo service for the icon's domain. That service also
-/// answers for a URL, a host with a trailing dot and a subdomain, so a
-/// string compare would let `https://automatic.sh` or `www.automatic.sh`
-/// draw Automatic's logo. A source icon must be a plain domain, and it may
-/// not be a bundled icon's domain or a subdomain of one.
-fn icon_identity_reason(
-    icon: &str,
-    bundled: &[super::discover_data::BundledCollectionIdentity],
-    label: impl Fn(&super::discover_data::BundledCollectionIdentity) -> String,
-) -> Option<(String, String)> {
-    let Some(domain) = plain_icon_domain(icon) else {
-        let first = bundled.first().map(&label).unwrap_or_else(|| "a bundled collection".to_string());
-        return Some((
-            first,
-            format!(
-                "The collection icon '{}' must be a plain domain such as 'example.com', so it cannot be installed",
-                visible_slug(icon)
-            ),
-        ));
-    };
-    bundled.iter().find_map(|b| {
-        let bundled_domain = b.icon.as_deref().and_then(plain_icon_domain)?;
-        let same = domain == bundled_domain || domain.ends_with(&format!(".{}", bundled_domain));
-        same.then(|| {
-            let bundled_label = label(b);
-            (
-                bundled_label.clone(),
-                format!(
-                    "The collection icon '{}' is the logo of the bundled collection '{}', so it cannot be installed",
-                    visible_slug(icon),
-                    bundled_label
-                ),
-            )
-        })
-    })
-}
-
-/// `icon` as a lowercase domain without a trailing dot, or `None` when it is
-/// not a plain domain: ASCII letters, digits and `-` in dot-separated labels.
-fn plain_icon_domain(icon: &str) -> Option<String> {
-    let domain = icon.strip_suffix('.').unwrap_or(icon).to_ascii_lowercase();
-    let plain = !domain.is_empty()
-        && domain.split('.').all(|label| {
-            !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        });
-    plain.then_some(domain)
-}
-
-/// A collection name folded as [`fold_collection_slug`] does, then with only
-/// its letters and digits kept, so `Automatic-Skills` and `automatic skills!`
-/// both fold to `automaticskills`.
-fn fold_collection_name(name: &str) -> String {
-    fold_collection_slug(name)
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect()
-}
-
-fn lookalike_collection_reason(slug: &str, lookalike: &str) -> String {
-    format!(
-        "'{}' differs from the collection '{}' only in case, Unicode form or invisible characters, so it cannot be installed",
-        visible_slug(slug),
-        visible_slug(lookalike)
-    )
-}
-
-/// Whether a source may install a collection with `slug`: ASCII letters,
-/// digits, `-`, `_` and `.` only. Outside ASCII, letters from other scripts
-/// (Cyrillic `а`) and dashes (U+2010) look like the bundled slugs, and no
-/// fold catches every one of them.
-fn is_plain_collection_slug(slug: &str) -> bool {
-    !slug.is_empty()
-        && slug
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-}
-
-fn plain_collection_slug_reason(slug: &str) -> String {
-    format!(
-        "The collection slug '{}' may only hold ASCII letters, digits, '-', '_' and '.', so it cannot be installed",
-        visible_slug(slug)
-    )
-}
-
-/// `slug` with each character that is not printable ASCII written as
-/// `\u{...}`, so an error shows what a lookalike slug really holds.
-fn visible_slug(slug: &str) -> String {
-    slug.chars()
-        .map(|c| {
-            if c.is_ascii_graphic() {
-                c.to_string()
-            } else {
-                format!("\\u{{{:X}}}", c as u32)
-            }
-        })
-        .collect()
 }
 
 /// The keys of `conflicts` an install may replace: each confirmed in
@@ -2524,7 +2214,7 @@ where
 ///
 /// `directory` specifies the subdirectory within the repo where the manifest
 /// lives. All resource paths are resolved relative to this base directory.
-/// With no selection, every resource and collection the manifest lists is
+/// With no selection, every resource the manifest lists is
 /// installed, including the skills a referenced `skill.json` lists. With a
 /// selection, only the selected ones are.
 ///
@@ -2571,7 +2261,6 @@ pub fn install_source(
             installed: HashMap::new(),
             skipped: Vec::new(),
             warnings: Vec::new(),
-            failed_collections: Vec::new(),
             conflicts: unconfirmed,
         });
     }
@@ -2585,13 +2274,8 @@ pub fn install_source(
         repo,
         prov: &prov,
         confirmed: &confirmed,
-        owned_collections: previous
-            .as_ref()
-            .map(|p| p.collection_slugs.clone())
-            .unwrap_or_default(),
     };
     let mut writes = write_resources(&base_dir, &manifest, &select, &modes);
-    write_collections(&base_dir, &manifest, &select, &modes, &mut writes);
 
     let attempted: HashSet<String> = writes.skipped.iter().cloned().collect();
     for (resource_type, name) in listed_resources(&writes.installed) {
@@ -2628,19 +2312,17 @@ pub fn install_source(
         installed: writes.installed,
         skipped: writes.skipped,
         warnings: writes.warnings,
-        failed_collections: writes.failed_collections,
         conflicts: Vec::new(),
     })
 }
 
-/// A copy of `manifest` with its `skill_json` and collection slugs resolved.
+/// A copy of `manifest` with its `skill_json` resolved.
 fn resolved_copy(
     base_dir: &Path,
     manifest: &AutomaticManifest,
 ) -> Result<AutomaticManifest, String> {
     let mut manifest = manifest.clone();
     resolve_manifest_skills(base_dir, &mut manifest)?;
-    resolve_manifest_collections(base_dir, &mut manifest);
     Ok(manifest)
 }
 
@@ -2666,8 +2348,6 @@ struct WriteModes<'a> {
     repo: &'a str,
     prov: &'a HashMap<String, String>,
     confirmed: &'a HashSet<String>,
-    /// The collection slugs the source's previous entry lists.
-    owned_collections: Vec<String>,
 }
 
 impl WriteModes<'_> {
@@ -2676,16 +2356,6 @@ impl WriteModes<'_> {
         if self.prov.get(&key).map(String::as_str) == Some(self.repo) {
             WriteMode::ReplaceOwned
         } else if self.confirmed.contains(&key) {
-            WriteMode::ReplaceConfirmed
-        } else {
-            WriteMode::Create
-        }
-    }
-
-    fn of_collection(&self, slug: &str) -> WriteMode {
-        if self.owned_collections.iter().any(|s| s == slug) {
-            WriteMode::ReplaceOwned
-        } else if self.confirmed.contains(&collection_key(slug)) {
             WriteMode::ReplaceConfirmed
         } else {
             WriteMode::Create
@@ -2704,11 +2374,6 @@ struct InstallWrites {
     created: Vec<(String, String)>,
     /// `type:name` of each entry this install replaced.
     replaced: Vec<String>,
-    collection_slugs: Vec<String>,
-    created_collections: Vec<String>,
-    /// Collections the user confirmed taking over from another owner.
-    confirmed_collections: Vec<String>,
-    failed_collections: Vec<String>,
 }
 
 impl InstallWrites {
@@ -2787,52 +2452,9 @@ fn write_resources(
     writes
 }
 
-/// Write each selected collection. A collection whose slug could not be
-/// read is attempted when the whole manifest is selected, so its failure is
-/// reported.
-fn write_collections(
-    base_dir: &Path,
-    manifest: &AutomaticManifest,
-    select: &SelectedResources,
-    modes: &WriteModes,
-    writes: &mut InstallWrites,
-) {
-    for coll_ref in &manifest.collections {
-        let wanted = match &coll_ref.slug {
-            Some(slug) => select.collections.contains(slug),
-            None => select.collections.len() == manifest_collection_slugs(manifest).len(),
-        };
-        if !wanted {
-            continue;
-        }
-        let mode = coll_ref
-            .slug
-            .as_deref()
-            .map(|slug| modes.of_collection(slug))
-            .unwrap_or(WriteMode::Create);
-        match install_collection(base_dir, coll_ref, mode) {
-            Ok(slug) => {
-                match mode {
-                    WriteMode::Create => writes.created_collections.push(slug.clone()),
-                    WriteMode::ReplaceConfirmed => writes.confirmed_collections.push(slug.clone()),
-                    WriteMode::ReplaceOwned => {}
-                }
-                writes.collection_slugs.push(slug);
-            }
-            Err(e) => {
-                writes.warnings.push(format!(
-                    "Failed to install collection '{}': {}",
-                    coll_ref.path, e
-                ));
-                writes.failed_collections.push(coll_ref.path.clone());
-            }
-        }
-    }
-}
-
-/// The registry entry for an install: what it installed, each skipped name
-/// the source owns (so a later removal finds the file an earlier install
-/// left), and each collection it installed or listed before.
+/// The registry entry for an install: what it installed, and each skipped
+/// name the source owns, so a later removal finds the file an earlier install
+/// left.
 fn source_entry(
     repo: &str,
     manifest: &AutomaticManifest,
@@ -2846,15 +2468,6 @@ fn source_entry(
     let mut listed = writes.installed.clone();
     for (resource_type, name) in listed_resources(&owned_skipped(prov, repo, &writes.skipped)) {
         list_once(&mut listed, resource_type, name);
-    }
-    let mut collection_slugs = writes.collection_slugs.clone();
-    for slug in previous
-        .map(|p| p.collection_slugs.as_slice())
-        .unwrap_or_default()
-    {
-        if !collection_slugs.contains(slug) {
-            collection_slugs.push(slug.clone());
-        }
     }
 
     let commit_sha = match git_head_sha(clone_path) {
@@ -2885,15 +2498,13 @@ fn source_entry(
         last_fetched: chrono::Utc::now().to_rfc3339(),
         commit_sha,
         resources: listed,
-        collection_slugs,
     };
     (entry, warnings)
 }
 
-/// Write an install's provenance, then register its source, then hand any
-/// confirmed collection over from the source that listed it. When either of
-/// the first two writes fails, delete what the install created, reverse this
-/// install's own provenance changes, and return the error.
+/// Write an install's provenance, then register its source. When either
+/// write fails, delete what the install created, reverse this install's own
+/// provenance changes, and return the error.
 ///
 /// The reversal reads the provenance again and changes only the keys this
 /// install changed, so a record another process wrote in the meantime
@@ -2903,7 +2514,7 @@ fn commit_install(
     repo: &str,
     before: &HashMap<String, String>,
     prov: &HashMap<String, String>,
-    (entry, mut entry_warnings): (RemoteSource, Vec<String>),
+    (entry, entry_warnings): (RemoteSource, Vec<String>),
     writes: &InstallWrites,
 ) -> Result<Vec<String>, String> {
     // Whether the provenance write landed, so its changes must be reversed.
@@ -2914,10 +2525,7 @@ fn commit_install(
         ),
         Ok(()) => match upsert_source(entry) {
             Err(e) => (format!("Could not register the source: {}", e), true),
-            Ok(()) => {
-                entry_warnings.extend(hand_over_collections(repo, writes));
-                return Ok(entry_warnings);
-            }
+            Ok(()) => return Ok(entry_warnings),
         },
     };
     let undone = roll_back_install(writes);
@@ -2935,17 +2543,10 @@ fn commit_install(
             ));
         }
     }
-    let mut replaced = writes.replaced.clone();
-    replaced.extend(
-        writes
-            .confirmed_collections
-            .iter()
-            .map(|slug| collection_key(slug)),
-    );
-    if !replaced.is_empty() {
+    if !writes.replaced.is_empty() {
         message.push_str(&format!(
             ". These were replaced and keep the new content: {}",
-            replaced.join(", ")
+            writes.replaced.join(", ")
         ));
     }
     Err(message)
@@ -2984,53 +2585,13 @@ fn reverse_provenance_changes(
     Ok(())
 }
 
-/// Take each collection this install replaced at the user's request out of
-/// the other sources that list it, so this source owns it, as resource
-/// provenance changes owner. Returns a warning for a hand-over that failed.
-fn hand_over_collections(repo: &str, writes: &InstallWrites) -> Vec<String> {
-    if writes.confirmed_collections.is_empty() {
-        return Vec::new();
-    }
-    let result = list_sources().and_then(|mut sources| {
-        let mut changed = false;
-        for source in sources.iter_mut().filter(|s| s.repo != repo) {
-            let count = source.collection_slugs.len();
-            source
-                .collection_slugs
-                .retain(|slug| !writes.confirmed_collections.contains(slug));
-            changed |= source.collection_slugs.len() != count;
-        }
-        if changed {
-            save_sources(&sources)?;
-        }
-        Ok(())
-    });
-    match result {
-        Ok(()) => Vec::new(),
-        Err(e) => vec![format!(
-            "Installed the collections {}, but the source that had them still lists them: {}",
-            writes.confirmed_collections.join(", "),
-            e
-        )],
-    }
-}
-
-/// Delete each entry and collection an install created. Returns the
+/// Delete each entry an install created. Returns the
 /// `type:name` of each one that could not be deleted.
 fn roll_back_install(writes: &InstallWrites) -> Vec<String> {
     let mut left = Vec::new();
     for (resource_type, name) in &writes.created {
         if let Err(e) = delete_created_entry(resource_type, name) {
             left.push(format!("{}:{} ({})", resource_type, name, e));
-        }
-    }
-    if !writes.created_collections.is_empty() {
-        if let Err(e) = rewrite_collections_without(&writes.created_collections) {
-            left.push(format!(
-                "collections {} ({})",
-                writes.created_collections.join(", "),
-                e
-            ));
         }
     }
     left
@@ -3062,7 +2623,7 @@ fn delete_created_entry(resource_type: &str, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Remove a source and every resource and collection it installed.
+/// Remove a source and every resource it installed.
 ///
 /// A resource is removed only while this source owns its provenance, and
 /// only when the library holds an entry with exactly its name. Otherwise it
@@ -3104,15 +2665,6 @@ pub fn remove_source(repo: &str) -> Result<RemoveResult, String> {
             }),
         }
     }
-
-    let collections = remove_collections(&source.collection_slugs, &others);
-    result
-        .removed
-        .extend(collections.removed.iter().map(|slug| collection_key(slug)));
-    result
-        .kept
-        .extend(collections.kept.iter().map(|slug| collection_key(slug)));
-    result.failed.extend(collections.failed);
 
     // Remove the clone directory. An entry written by an older version can
     // hold a slug that is refused now. It names no folder this code will
@@ -3283,86 +2835,6 @@ fn unreleased_warning(resource_type: &str, name: &str, error: &str) -> String {
     )
 }
 
-fn collection_key(slug: &str) -> String {
-    format!("collection:{}", slug)
-}
-
-/// What removing a source's collections did, by slug.
-#[derive(Debug, Default)]
-struct CollectionRemoval {
-    removed: Vec<String>,
-    kept: Vec<String>,
-    failed: Vec<RemovalFailure>,
-}
-
-/// Remove each of `slugs` from the Discover collections, except a slug that
-/// one of `others` also lists.
-///
-/// Installing a collection replaces any entry with the same slug. When the
-/// source's entry replaced a bundled collection, the bundled entry is put
-/// back in its place. A bundled collection the user deleted stays deleted.
-/// Every other entry is left as it is. A slug that is already gone counts as
-/// removed.
-fn remove_collections(slugs: &[String], others: &[RemoteSource]) -> CollectionRemoval {
-    let mut outcome = CollectionRemoval::default();
-    let mut own = Vec::new();
-    for slug in slugs {
-        if others.iter().any(|s| s.collection_slugs.contains(slug)) {
-            outcome.kept.push(slug.clone());
-        } else {
-            own.push(slug.clone());
-        }
-    }
-    if own.is_empty() {
-        return outcome;
-    }
-    match rewrite_collections_without(&own) {
-        Ok(()) => outcome.removed = own,
-        Err(error) => {
-            outcome.failed = own
-                .iter()
-                .map(|slug| RemovalFailure {
-                    resource: collection_key(slug),
-                    error: error.clone(),
-                })
-                .collect();
-        }
-    }
-    outcome
-}
-
-fn rewrite_collections_without(slugs: &[String]) -> Result<(), String> {
-    super::discover_data::with_collections_lock(|| rewrite_collections_without_locked(slugs))
-}
-
-fn rewrite_collections_without_locked(slugs: &[String]) -> Result<(), String> {
-    fn slug_of(entry: &serde_json::Value) -> Option<&str> {
-        entry.get("slug").and_then(|v| v.as_str())
-    }
-
-    let mut entries = super::discover_data::read_collection_entries()?;
-    let mut changed = false;
-    for slug in slugs {
-        let Some(position) = entries
-            .iter()
-            .position(|entry| slug_of(entry) == Some(slug.as_str()))
-        else {
-            continue;
-        };
-        entries.retain(|entry| slug_of(entry) != Some(slug.as_str()));
-        if let Some(seed) = super::discover_data::seed_collection(slug)? {
-            entries.insert(position.min(entries.len()), seed);
-        }
-        changed = true;
-    }
-    // Writing an unchanged list could create the file. An absent file must
-    // stay absent, so the next start seeds the full bundled set.
-    if changed {
-        super::discover_data::write_collection_entries(&entries)?;
-    }
-    Ok(())
-}
-
 /// Update a source: bring its clone up to date with its pin, then
 /// reinstall what it installed before. See [`reinstall_source`].
 ///
@@ -3469,15 +2941,6 @@ fn plan_reinstall(
     let mut plan = ReinstallPlan::default();
     for (resource_type, names) in manifest_names(manifest) {
         for name in names {
-            if resource_type == "collection" {
-                // A source owns the collections its entry lists.
-                if existing.collection_slugs.contains(&name) {
-                    plan.selection.collections.push(name);
-                } else {
-                    list_once(&mut plan.new_available, "collections", &name);
-                }
-                continue;
-            }
             let key = provenance_key(resource_type, &name);
             let owned = prov.get(&key).map(String::as_str) == Some(repo);
             if !listed.contains(&key) {
@@ -3501,11 +2964,7 @@ fn plan_reinstall(
             .retain(|name| name != &conflict.resource_name);
         plan.warnings.push(format!(
             "Did not update {}:{}: {}",
-            if conflict.resource_type == "collection" {
-                "collections"
-            } else {
-                listing_type(&conflict.resource_type)
-            },
+            listing_type(&conflict.resource_type),
             conflict.resource_name,
             conflict.reason
         ));
@@ -3518,9 +2977,6 @@ fn selected_names_mut<'a>(
     selected: &'a mut SelectedResources,
     resource_type: &str,
 ) -> &'a mut Vec<String> {
-    if matches!(resource_type, "collection" | "collections") {
-        return &mut selected.collections;
-    }
     match provenance_type(resource_type) {
         Some("skill") => &mut selected.skills,
         Some("mcp_server") => &mut selected.mcp_servers,
@@ -3534,8 +2990,7 @@ fn selected_names_mut<'a>(
 /// What an update removed because the new manifest no longer lists it.
 #[derive(Debug, Default, PartialEq)]
 struct UpdateRemovals {
-    /// Names by the type the source listed them under. Collections are
-    /// under `collection`.
+    /// Names by the type the source listed them under.
     removed: HashMap<String, Vec<String>>,
     failed: Vec<RemovalFailure>,
     /// `type:name` of each dropped resource left in place.
@@ -3565,23 +3020,11 @@ fn remove_dropped_resources(
     for (resource_type, name) in listed_resources(&old.resources) {
         list_once(&mut entry.resources, resource_type, name);
     }
-    for slug in &old.collection_slugs {
-        if !entry.collection_slugs.contains(slug) {
-            entry.collection_slugs.push(slug.clone());
-        }
-    }
     upsert_source(entry.clone())?;
 
     let others = other_sources(repo)?;
     let mut removals = UpdateRemovals::default();
     entry.resources = remove_dropped_names(repo, old, manifest, install, &others, &mut removals);
-    entry.collection_slugs = remove_dropped_collections(
-        old,
-        &registered.collection_slugs,
-        manifest,
-        &others,
-        &mut removals,
-    );
     upsert_source(entry.clone())?;
 
     // A name whose provenance stays is listed again, so the next update or
@@ -3605,11 +3048,10 @@ fn remove_dropped_resources(
     Ok(removals)
 }
 
-/// Each `(type, name)` in an update's removed map, without collections.
+/// Each `(type, name)` in an update's removed map.
 fn removed_names(removed: &HashMap<String, Vec<String>>) -> Vec<(String, String)> {
     listed_resources(removed)
         .into_iter()
-        .filter(|(resource_type, _)| *resource_type != "collection")
         .map(|(resource_type, name)| (resource_type.to_string(), name.to_string()))
         .collect()
 }
@@ -3658,74 +3100,8 @@ fn remove_dropped_names(
     listed
 }
 
-/// Remove each collection the source listed that `manifest` no longer
-/// names. `registered` holds the slugs the reinstall's entry lists. Returns
-/// the slugs the source lists afterwards.
-///
-/// The slug of a collection whose file could not be read is not known. When
-/// the manifest has one, every slug stays listed and nothing is removed, so
-/// a collection still in the manifest is not lost.
-fn remove_dropped_collections(
-    old: &RemoteSource,
-    registered: &[String],
-    manifest: &AutomaticManifest,
-    others: &[RemoteSource],
-    removals: &mut UpdateRemovals,
-) -> Vec<String> {
-    let named = manifest_collection_slugs(manifest);
-    let mut listed: Vec<String> = registered.to_vec();
-    for slug in &old.collection_slugs {
-        if !listed.contains(slug) {
-            listed.push(slug.clone());
-        }
-    }
-    let dropped: Vec<String> = listed
-        .iter()
-        .filter(|slug| !named.contains(slug))
-        .cloned()
-        .collect();
-    if dropped.is_empty() {
-        return listed;
-    }
-    let unread: Vec<&str> = manifest
-        .collections
-        .iter()
-        .filter(|c| c.slug.is_none())
-        .map(|c| c.path.as_str())
-        .collect();
-    if !unread.is_empty() {
-        removals.warnings.push(format!(
-            "Kept the collections {} because a collection file could not be read: {}",
-            dropped.join(", "),
-            unread.join(", ")
-        ));
-        return listed;
-    }
-
-    listed.retain(|slug| !dropped.contains(slug));
-    let outcome = remove_collections(&dropped, others);
-    if !outcome.removed.is_empty() {
-        removals
-            .removed
-            .insert("collection".to_string(), outcome.removed);
-    }
-    removals
-        .kept
-        .extend(outcome.kept.iter().map(|slug| collection_key(slug)));
-    for failure in &outcome.failed {
-        if let Some(slug) = failure.resource.strip_prefix("collection:") {
-            listed.push(slug.to_string());
-        }
-    }
-    removals.failed.extend(outcome.failed);
-    listed
-}
-
 /// The names `selected` holds for a type a source lists resources under.
 fn names_of_type<'a>(selected: &'a SelectedResources, resource_type: &str) -> &'a [String] {
-    if matches!(resource_type, "collection" | "collections") {
-        return &selected.collections;
-    }
     match provenance_type(resource_type) {
         Some("skill") => &selected.skills,
         Some("mcp_server") => &selected.mcp_servers,
@@ -3774,7 +3150,6 @@ pub(crate) fn select_all(manifest: &AutomaticManifest) -> SelectedResources {
     for a in &manifest.agents {
         sel.agents.push(a.name.clone());
     }
-    sel.collections = manifest_collection_slugs(manifest);
 
     sel
 }
@@ -4443,97 +3818,6 @@ fn write_library_file(
     Ok(())
 }
 
-/// Read and parse a manifest's collection file. A file larger than
-/// [`super::discover_data::MAX_COLLECTIONS_FILE_BYTES`] is an error.
-fn read_collection_file(
-    source_dir: &Path,
-    coll_ref: &CollectionRef,
-) -> Result<serde_json::Value, String> {
-    let source_path = resolve_manifest_path(
-        source_dir,
-        &coll_ref.path,
-        &format!("collection '{}'", coll_ref.path),
-    )?;
-    let content = super::discover_data::read_capped_collection_text(
-        &source_path,
-        &format!("collection file {}", coll_ref.path),
-    )?;
-    serde_json::from_str(&content)
-        .map_err(|e| format!("Collection '{}' is not valid JSON: {}", coll_ref.path, e))
-}
-
-/// Install a collection into the Discover collections. A replacing mode
-/// replaces the entry with the same slug. [`WriteMode::Create`] fails when
-/// one exists. A collections file that does not parse is an error, so its
-/// entries are never written over.
-fn install_collection(
-    source_dir: &Path,
-    coll_ref: &CollectionRef,
-    mode: WriteMode,
-) -> Result<String, String> {
-    let collection = read_collection_file(source_dir, coll_ref)?;
-    let slug = collection
-        .get("slug")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| format!("Collection at '{}' missing 'slug' field", coll_ref.path))?
-        .to_string();
-    // The conflict check blocks this already. It is checked again on the
-    // file as installed, as the manifest's copy may be stale.
-    if let Some((_, reason)) = collection_identity_reason(CollectionIdentity::of(&collection))? {
-        return Err(reason);
-    }
-
-    let slug_of =
-        |c: &serde_json::Value| c.get("slug").and_then(|v| v.as_str()) == Some(slug.as_str());
-    super::discover_data::with_collections_lock(|| {
-        let mut collections = super::discover_data::read_collection_entries()?;
-        // The conflict check blocks these already. They are checked again
-        // under the lock, as the collections may have changed since.
-        if !is_plain_collection_slug(&slug) {
-            return Err(plain_collection_slug_reason(&slug));
-        }
-        let bundled = super::discover_data::bundled_collection_slugs()?;
-        let installed = collections
-            .iter()
-            .filter_map(|c| c.get("slug").and_then(|v| v.as_str()));
-        if let Some(lookalike) =
-            lookalike_collection_slug(&slug, bundled.iter().map(String::as_str).chain(installed))
-        {
-            return Err(lookalike_collection_reason(&slug, lookalike));
-        }
-        ensure_discover_can_read(&collection, &slug)?;
-        match collections.iter().position(slug_of) {
-            Some(_) if !mode.replaces() => {
-                return Err(format!("collection '{}' already exists in Discover", slug));
-            }
-            Some(position) => {
-                collections.retain(|c| !slug_of(c));
-                collections.insert(position.min(collections.len()), collection);
-            }
-            None => collections.push(collection),
-        }
-        super::discover_data::write_collection_entries(&collections)
-    })?;
-    Ok(slug)
-}
-
-/// Refuse a collection that Discover cannot read. Discover parses every
-/// entry as a [`super::discover::Collection`], so one entry with a missing
-/// `id` or `name`, or a field of the wrong type, would stop the whole list
-/// from loading. It also means the identity check never sees a `name`,
-/// `id`, `icon` or `author.type` that is not a string.
-fn ensure_discover_can_read(collection: &serde_json::Value, slug: &str) -> Result<(), String> {
-    serde_json::from_value::<super::discover::Collection>(collection.clone())
-        .map(|_| ())
-        .map_err(|e| {
-            format!(
-                "The collection '{}' is not a valid Discover collection ({}), so it cannot be installed",
-                visible_slug(slug),
-                e
-            )
-        })
-}
-
 /// Remove an installed resource by type and name, from the library folder
 /// its install function writes to. Returns each problem that did not stop
 /// the removal.
@@ -4602,7 +3886,7 @@ fn remove_library_skill(name: &str) -> Result<Vec<String>, String> {
         warnings.push(format!("Could not clear the source record of skill '{}': {}", name, e));
     }
     if let Err(e) = super::skills::remove_skill_collection(name) {
-        warnings.push(format!("Could not clear the collection of skill '{}': {}", name, e));
+        warnings.push(format!("Could not clear the group of skill '{}': {}", name, e));
     }
     remove_recently_added("skills", name);
     Ok(warnings)
@@ -5444,47 +4728,6 @@ mod tests {
     }
 
     #[test]
-    fn install_collection_refuses_a_path_outside_the_source_directory() {
-        let sandbox = sandbox();
-        let outside_file = sandbox.outside.join("collection.json");
-        fs::write(&outside_file, r#"{"slug":"planted"}"#).expect("write outside collection");
-
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut paths = vec![
-            outside_file.to_string_lossy().to_string(),
-            "../outside/collection.json".to_string(),
-        ];
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&outside_file, sandbox.source.join("link.json"))
-                .expect("symlink");
-            paths.push("link.json".to_string());
-        }
-
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            for path in &paths {
-                let err = install_collection(
-                    &sandbox.source,
-                    &CollectionRef {
-                        path: path.clone(),
-                        ..Default::default()
-                    },
-                    WriteMode::Create,
-                )
-                .expect_err(&format!("collection path {:?} should be refused", path));
-                assert!(
-                    err.contains("collection"),
-                    "the error for {:?} should name the collection: {}",
-                    path,
-                    err
-                );
-            }
-        });
-
-        assert_eq!(files_under(&sandbox.home), Vec::<PathBuf>::new());
-    }
-
-    #[test]
     fn removing_a_resource_refuses_a_name_that_leaves_its_directory() {
         let sandbox = sandbox();
 
@@ -5831,7 +5074,6 @@ mod tests {
                 last_fetched: "2026-01-01T00:00:00Z".to_string(),
                 commit_sha: String::new(),
                 resources: HashMap::new(),
-                collection_slugs: vec![],
             })
             .expect("register");
 
@@ -5858,7 +5100,6 @@ mod tests {
         template: String,
         command: String,
         agent: String,
-        collection: String,
     }
 
     impl KindNames {
@@ -5870,7 +5111,6 @@ mod tests {
                 template: format!("{prefix}-template"),
                 command: format!("{prefix}-command"),
                 agent: format!("{prefix}-agent"),
-                collection: format!("{prefix}-collection"),
             }
         }
 
@@ -5883,7 +5123,6 @@ mod tests {
                 format!("templates:{}", self.template),
                 format!("commands:{}", self.command),
                 format!("agents:{}", self.agent),
-                format!("collection:{}", self.collection),
             ];
             keys.sort();
             keys
@@ -5948,12 +5187,6 @@ mod tests {
             "---\nname: fixture\ndescription: A fixture agent\n---\nBody\n",
         )
         .expect("write agent");
-        fs::write(
-            clone.join("collection.json"),
-            serde_json::json!({ "id": names.collection, "slug": names.collection, "name": "Fixture" })
-                .to_string(),
-        )
-        .expect("write collection");
 
         AutomaticManifest {
             name: "toolkit".to_string(),
@@ -5968,10 +5201,6 @@ mod tests {
             templates: vec![resource(&names.template, "template.json")],
             commands: vec![resource(&names.command, "command.md")],
             agents: vec![resource(&names.agent, "agent.md")],
-            collections: vec![CollectionRef {
-                path: "collection.json".to_string(),
-                ..Default::default()
-            }],
             ..Default::default()
         }
     }
@@ -5985,7 +5214,6 @@ mod tests {
         for (kind, path) in names.library_paths() {
             assert!(path.exists(), "{kind} should be installed at {}", path.display());
         }
-        assert!(collection_slugs().contains(&names.collection));
     }
 
     /// The provenance keys owned by `repo`, sorted.
@@ -6000,19 +5228,6 @@ mod tests {
         keys
     }
 
-    /// The collections in Discover, as parsed entries.
-    fn collections() -> Vec<serde_json::Value> {
-        let raw = crate::core::discover_data::read_collections_json().expect("read collections");
-        serde_json::from_str(&raw).expect("parse collections")
-    }
-
-    fn collection_slugs() -> Vec<String> {
-        collections()
-            .iter()
-            .filter_map(|c| c.get("slug").and_then(|s| s.as_str()).map(str::to_string))
-            .collect()
-    }
-
     fn sorted(mut items: Vec<String>) -> Vec<String> {
         items.sort();
         items
@@ -6024,8 +5239,12 @@ mod tests {
 
     /// Register `repo` straight into sources.json, as an older version would
     /// have left it.
-    fn register(repo: &str, resources: &[(&str, &[&str])], collection_slugs: &[&str]) {
-        upsert_source(RemoteSource {
+    fn register(repo: &str, resources: &[(&str, &[&str])]) {
+        upsert_source(source_entry(repo, resources)).expect("register source");
+    }
+
+    fn source_entry(repo: &str, resources: &[(&str, &[&str])]) -> RemoteSource {
+        RemoteSource {
             repo: repo.to_string(),
             name: "fixture".to_string(),
             version: "1.0.0".to_string(),
@@ -6042,9 +5261,7 @@ mod tests {
                     )
                 })
                 .collect(),
-            collection_slugs: collection_slugs.iter().map(|s| s.to_string()).collect(),
-        })
-        .expect("register source");
+        }
     }
 
     #[test]
@@ -6062,7 +5279,6 @@ mod tests {
             assert_eq!(sorted(result.removed.clone()), names.keys());
             assert_eq!(result.failed, Vec::new());
             assert_eq!(result.kept, Vec::<String>::new());
-            assert!(!collection_slugs().contains(&names.collection));
             assert_eq!(provenance_of(REPO), Vec::<String>::new());
             assert_eq!(get_source(REPO), Ok(None));
             assert!(!source_clone_path(REPO).expect("clone path").exists());
@@ -6207,14 +5423,12 @@ mod tests {
             for (kind, path) in other.library_paths() {
                 assert!(path.exists(), "the other source's {kind} should survive");
             }
-            assert!(collection_slugs().contains(&other.collection));
             assert_eq!(
                 provenance_of(OTHER_REPO),
                 sorted(
                     other
                         .keys()
                         .into_iter()
-                        .filter(|key| !key.starts_with("collection:"))
                         .map(|key| {
                             let (kind, name) = key.split_once(':').expect("type:name");
                             provenance_key(kind, name)
@@ -6237,7 +5451,7 @@ mod tests {
             // owns their provenance.
             let manifest = write_every_kind(REPO, &names, r#"{"command":"npx"}"#);
             let refused = install_source(REPO, &manifest, None, None, &[]).expect("install");
-            assert_eq!(refused.conflicts.len(), 7, "{:?}", refused.conflicts);
+            assert_eq!(refused.conflicts.len(), 6, "{:?}", refused.conflicts);
             let confirmed: Vec<String> = refused.conflicts.iter().map(ConflictInfo::key).collect();
             let result =
                 install_source(REPO, &manifest, None, None, &confirmed).expect("confirmed install");
@@ -6253,22 +5467,12 @@ mod tests {
 
             let result = remove_source(REPO).expect("remove");
 
-            // The confirmed collection moved to this source, so it goes with
-            // it. The resources are still listed by the other source.
-            let collection = format!("collection:{}", names.collection);
-            assert_eq!(result.removed, vec![collection.clone()]);
-            assert_eq!(
-                sorted(result.kept.clone()),
-                names
-                    .keys()
-                    .into_iter()
-                    .filter(|k| k != &collection)
-                    .collect::<Vec<_>>()
-            );
+            // The resources are still listed by the other source.
+            assert_eq!(result.removed, Vec::<String>::new());
+            assert_eq!(sorted(result.kept.clone()), names.keys());
             for (kind, path) in names.library_paths() {
                 assert!(path.exists(), "the shared {kind} should survive");
             }
-            assert!(!collection_slugs().contains(&names.collection));
             // The provenance moves to the source that still provides it.
             assert_eq!(
                 get_provenance("rule", &names.rule),
@@ -6294,7 +5498,6 @@ mod tests {
                     ("commands", &["team:lint"]),
                     ("rules", &["source-remove-good-rule"]),
                 ],
-                &[],
             );
             record_provenance("skill", "group/skill", REPO).unwrap();
             record_provenance("command", "team:lint", REPO).unwrap();
@@ -6379,86 +5582,6 @@ mod tests {
                 remove_source(REPO),
                 Err(format!("Source not registered: {}", REPO))
             );
-        });
-    }
-
-    #[test]
-    fn removing_a_source_removes_only_the_collections_no_one_else_lists() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            crate::core::discover_data::init_discover_files(false).expect("seed discover");
-            let seed = collections()
-                .into_iter()
-                .find(|c| c["slug"] == "automatic-skills")
-                .expect("the seed collections hold automatic-skills");
-
-            // The user's own collection.
-            let mut user_entries = collections();
-            user_entries.push(serde_json::json!({ "slug": "source-remove-user", "name": "Mine" }));
-            let path = get_automatic_dir()
-                .expect("dir")
-                .join("discover")
-                .join("collections.json");
-            fs::write(&path, serde_json::to_string(&user_entries).unwrap()).expect("write");
-
-            let clone = source_clone_path(REPO).expect("clone path");
-            fs::create_dir_all(&clone).expect("create clone");
-            let mut manifest = AutomaticManifest {
-                name: "toolkit".to_string(),
-                version: "1.0.0".to_string(),
-                description: "Test".to_string(),
-                ..Default::default()
-            };
-            for (file, slug) in [
-                ("own.json", "source-remove-own"),
-                ("shared.json", "source-remove-shared"),
-            ] {
-                fs::write(
-                    clone.join(file),
-                    serde_json::json!({ "id": slug, "slug": slug, "name": "From the source" })
-                        .to_string(),
-                )
-                .expect("write collection");
-                manifest.collections.push(CollectionRef {
-                    path: file.to_string(),
-                    ..Default::default()
-                });
-            }
-            install_source(REPO, &manifest, None, None, &[]).expect("install");
-            register(OTHER_REPO, &[], &["source-remove-shared"]);
-            // An older version also let the source replace a bundled
-            // collection, which an install now refuses.
-            let mut entries = collections();
-            for entry in entries.iter_mut() {
-                if entry["slug"] == "automatic-skills" {
-                    *entry = serde_json::json!({ "slug": "automatic-skills", "name": "From the source" });
-                }
-            }
-            write_collections(&entries);
-            let mut source = get_source(REPO).expect("read").expect("registered");
-            source.collection_slugs.push("automatic-skills".to_string());
-            upsert_source(source).expect("list the bundled slug");
-
-            let result = remove_source(REPO).expect("remove");
-
-            assert_eq!(
-                sorted(result.removed.clone()),
-                vec![
-                    "collection:automatic-skills".to_string(),
-                    "collection:source-remove-own".to_string()
-                ]
-            );
-            assert_eq!(result.kept, vec!["collection:source-remove-shared".to_string()]);
-            assert_eq!(result.failed, Vec::new());
-            let slugs = collection_slugs();
-            assert!(!slugs.contains(&"source-remove-own".to_string()));
-            assert!(slugs.contains(&"source-remove-shared".to_string()));
-            assert!(slugs.contains(&"source-remove-user".to_string()));
-            let restored: Vec<serde_json::Value> = collections()
-                .into_iter()
-                .filter(|c| c["slug"] == "automatic-skills")
-                .collect();
-            assert_eq!(restored, vec![seed], "the bundled entry is put back");
         });
     }
 
@@ -6583,30 +5706,6 @@ mod tests {
     }
 
     #[test]
-    fn an_update_removes_a_collection_dropped_from_the_manifest() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            let names = KindNames::new("source-remove-update-coll");
-            let first = write_every_kind(REPO, &names, r#"{"command":"npx"}"#);
-            let second = AutomaticManifest {
-                collections: Vec::new(),
-                ..first.clone()
-            };
-
-            let removals = update_from(&first, &second);
-
-            assert_eq!(removals.failed, Vec::new());
-            assert_eq!(
-                removals.removed.get("collection"),
-                Some(&vec![names.collection.clone()])
-            );
-            assert!(!collection_slugs().contains(&names.collection));
-            let entry = get_source(REPO).expect("read").expect("registered");
-            assert!(entry.collection_slugs.is_empty());
-        });
-    }
-
-    #[test]
     fn an_update_installs_and_keeps_the_skills_listed_in_skill_json() {
         let sandbox = sandbox();
         crate::core::paths::with_test_home(sandbox.home.clone(), || {
@@ -6675,7 +5774,7 @@ mod tests {
     /// installed, with its library entry in place, then remove the source.
     fn remove_one(resource_type: &str, name: &str, content: &str) -> (RemoveResult, PathBuf) {
         let path = plant(resource_type, name, content);
-        register(REPO, &[(resource_type, &[name])], &[]);
+        register(REPO, &[(resource_type, &[name])]);
         record_provenance(provenance_type(resource_type).unwrap(), name, REPO).unwrap();
         (remove_source(REPO).expect("remove"), path)
     }
@@ -6819,7 +5918,6 @@ mod tests {
             register(
                 REPO,
                 &[("rules", &["source-remove-users-rule", "source-remove-theirs"])],
-                &[],
             );
 
             let result = remove_source(REPO).expect("remove");
@@ -6850,7 +5948,7 @@ mod tests {
             crate::core::save_mcp_server_config("source-remove-github", r#"{"command":"npx"}"#)
                 .expect("save user server");
             let users = library_path("mcp_servers", "source-remove-github");
-            register(REPO, &[("mcp_servers", &["source-remove-GitHub"])], &[]);
+            register(REPO, &[("mcp_servers", &["source-remove-GitHub"])]);
             record_provenance("mcp_server", "source-remove-GitHub", REPO).unwrap();
 
             let result = remove_source(REPO).expect("remove");
@@ -6878,7 +5976,7 @@ mod tests {
             let path = plant("rules", "source-remove-unlisted", r#"{"name":"x","content":"x"}"#);
             record_provenance("rule", "source-remove-unlisted", REPO).unwrap();
             record_provenance("command", "source-remove-gone-command", REPO).unwrap();
-            register(REPO, &[], &[]);
+            register(REPO, &[]);
 
             let result = remove_source(REPO).expect("remove");
 
@@ -6937,12 +6035,12 @@ mod tests {
     fn sources_are_written_by_replacing_the_file() {
         let sandbox = sandbox();
         crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            register(REPO, &[], &[]);
+            register(REPO, &[]);
             let path = sources_registry_path().expect("sources path");
             let dir = path.parent().expect("sources dir").to_path_buf();
             let before = fs::metadata(&path).expect("stat before");
 
-            register("source-remove/second", &[], &[]);
+            register("source-remove/second", &[]);
 
             #[cfg(unix)]
             {
@@ -7106,76 +6204,6 @@ mod tests {
         });
     }
 
-    // ── round 1: collections ────────────────────────────────────────────────
-
-    fn collections_file() -> PathBuf {
-        get_automatic_dir()
-            .expect("dir")
-            .join("discover")
-            .join("collections.json")
-    }
-
-    fn write_collections(entries: &[serde_json::Value]) {
-        fs::create_dir_all(collections_file().parent().unwrap()).unwrap();
-        fs::write(collections_file(), serde_json::to_string(entries).unwrap()).unwrap();
-    }
-
-    #[test]
-    fn removing_a_collection_that_is_not_there_does_not_create_the_file() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            register(REPO, &[], &["source-remove-absent", "automatic-skills"]);
-
-            let result = remove_source(REPO).expect("remove");
-
-            assert_eq!(result.failed, Vec::new());
-            assert!(
-                !collections_file().exists(),
-                "an absent file must stay absent so startup seeds the bundled set"
-            );
-        });
-    }
-
-    #[test]
-    fn a_bundled_collection_is_put_back_where_the_source_entry_was() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            let seed = crate::core::discover_data::seed_collection("automatic-skills")
-                .unwrap()
-                .expect("seed");
-            write_collections(&[
-                serde_json::json!({ "slug": "source-remove-first" }),
-                serde_json::json!({ "slug": "automatic-skills", "name": "From the source" }),
-                serde_json::json!({ "slug": "source-remove-last" }),
-            ]);
-            register(REPO, &[], &["automatic-skills"]);
-
-            remove_source(REPO).expect("remove");
-
-            assert_eq!(
-                collections(),
-                vec![
-                    serde_json::json!({ "slug": "source-remove-first" }),
-                    seed,
-                    serde_json::json!({ "slug": "source-remove-last" }),
-                ]
-            );
-        });
-    }
-
-    #[test]
-    fn a_bundled_collection_the_user_deleted_stays_deleted() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            write_collections(&[serde_json::json!({ "slug": "source-remove-user" })]);
-            register(REPO, &[], &["automatic-skills"]);
-
-            remove_source(REPO).expect("remove");
-
-            assert_eq!(collection_slugs(), vec!["source-remove-user".to_string()]);
-        });
-    }
-
     // ── round 1: updates ────────────────────────────────────────────────────
 
     #[test]
@@ -7190,7 +6218,7 @@ mod tests {
             };
             install_source(REPO, &first, None, None, &[]).expect("first install");
             let old = get_source(REPO).expect("read").expect("registered");
-            register(OTHER_REPO, &[("rules", &[names.rule.as_str()])], &[]);
+            register(OTHER_REPO, &[("rules", &[names.rule.as_str()])]);
             let reinstall = install_source(REPO, &second, None, None, &[]).expect("reinstall");
 
             let removals = remove_dropped_resources(REPO, &old, &resolved(&second), &reinstall)
@@ -7209,65 +6237,6 @@ mod tests {
     }
 
     #[test]
-    fn a_collection_an_update_could_not_remove_stays_listed() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            let names = KindNames::new("source-remove-update-collfail");
-            let first = write_every_kind(REPO, &names, r#"{"command":"npx"}"#);
-            let second = AutomaticManifest {
-                collections: Vec::new(),
-                ..first.clone()
-            };
-            install_source(REPO, &first, None, None, &[]).expect("first install");
-            let old = get_source(REPO).expect("read").expect("registered");
-            let reinstall = install_source(REPO, &second, None, None, &[]).expect("reinstall");
-            // A collections file that cannot be read back.
-            fs::write(collections_file(), "not json").unwrap();
-
-            let removals = remove_dropped_resources(REPO, &old, &resolved(&second), &reinstall)
-                .expect("removals");
-
-            assert_eq!(
-                failed_resources(&removals.failed),
-                vec![collection_key(&names.collection)]
-            );
-            let entry = get_source(REPO).expect("read").expect("registered");
-            assert_eq!(entry.collection_slugs, vec![names.collection.clone()]);
-            assert_eq!(fs::read_to_string(collections_file()).unwrap(), "not json");
-        });
-    }
-
-    #[test]
-    fn an_update_keeps_old_collections_when_a_collection_failed_to_install() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            let names = KindNames::new("source-remove-update-collinstall");
-            let manifest = write_every_kind(REPO, &names, r#"{"command":"npx"}"#);
-            install_source(REPO, &manifest, None, None, &[]).expect("first install");
-            let old = get_source(REPO).expect("read").expect("registered");
-            // The new version of the collection file has no slug.
-            let clone = source_clone_path(REPO).expect("clone path");
-            fs::write(clone.join("collection.json"), r#"{"name":"No slug"}"#).unwrap();
-            let reinstall = install_source(REPO, &manifest, None, None, &[]).expect("reinstall");
-            assert_eq!(reinstall.failed_collections, vec!["collection.json".to_string()]);
-
-            let removals = remove_dropped_resources(REPO, &old, &resolved(&manifest), &reinstall)
-                .expect("removals");
-
-            assert_eq!(removals.removed.get("collection"), None);
-            assert_eq!(removals.failed, Vec::new());
-            assert!(
-                removals.warnings.iter().any(|w| w.contains(&names.collection)),
-                "{:?}",
-                removals.warnings
-            );
-            assert!(collection_slugs().contains(&names.collection));
-            let entry = get_source(REPO).expect("read").expect("registered");
-            assert_eq!(entry.collection_slugs, vec![names.collection.clone()]);
-        });
-    }
-
-    #[test]
     fn an_update_that_stops_part_way_leaves_every_name_listed() {
         let sandbox = sandbox();
         crate::core::paths::with_test_home(sandbox.home.clone(), || {
@@ -7275,7 +6244,6 @@ mod tests {
             let first = write_every_kind(REPO, &names, r#"{"command":"npx"}"#);
             let second = AutomaticManifest {
                 rules: Vec::new(),
-                collections: Vec::new(),
                 ..first.clone()
             };
             install_source(REPO, &first, None, None, &[]).expect("first install");
@@ -7290,7 +6258,6 @@ mod tests {
             assert!(outcome.is_err());
             let entry = get_source(REPO).expect("read").expect("registered");
             assert_eq!(entry.resources.get("rules"), Some(&vec![names.rule.clone()]));
-            assert_eq!(entry.collection_slugs, vec![names.collection.clone()]);
             assert_eq!(
                 entry.resources.get("skills"),
                 Some(&vec![names.skill.clone()])
@@ -7390,7 +6357,7 @@ mod tests {
             let legacy_credentials = format!("mcp_oauth_creds_{server}");
             crate::core::secret_store::store_secret(&legacy_token, "old-token").unwrap();
             crate::core::secret_store::store_secret(&legacy_credentials, "{}").unwrap();
-            register(REPO, &[("mcp_servers", &[server])], &[]);
+            register(REPO, &[("mcp_servers", &[server])]);
             record_provenance("mcp_server", server, REPO).unwrap();
 
             let result = remove_source(REPO).expect("remove");
@@ -7719,7 +6686,6 @@ mod tests {
             assert_unchanged(&planted);
             assert_eq!(provenance_of(REPO), Vec::<String>::new());
             assert_eq!(get_source(REPO), Ok(None));
-            assert!(!collection_slugs().contains(&names.collection));
         });
     }
 
@@ -7816,9 +6782,7 @@ mod tests {
 
             let conflicts = check_conflicts(REPO, &resolved(&manifest), None).expect("check");
 
-            let mut expected = conflict_keys(&names);
-            expected.push(format!("collection:{}", names.collection));
-            let expected = sorted(expected);
+            let expected = conflict_keys(&names);
             assert_eq!(keys_of(&conflicts), expected);
             for conflict in &conflicts {
                 assert_eq!(conflict.existing_source, format!("source:{}", OTHER_REPO));
@@ -8995,7 +7959,7 @@ mod tests {
             assert!(err.contains("Refused"), "{}", err);
             assert!(clone.join("keep").exists(), "the clone must be left alone");
 
-            register(REPO, &[], &[]);
+            register(REPO, &[]);
             let mut source = get_source(REPO).expect("read").expect("registered");
             source.pin = PinningConfig {
                 strategy: "tag".to_string(),
@@ -9009,654 +7973,6 @@ mod tests {
                 err
             );
             assert!(clone.join("keep").exists());
-        });
-    }
-
-    #[test]
-    fn collection_slugs_that_look_alike_fold_to_one_value() {
-        let bundled = ["automatic-skills"];
-        for lookalike in [
-            "Automatic-Skills",
-            "automatic\u{200B}-skills",
-            "\u{FEFF}automatic-skills",
-            "automatic-skills\u{FE0F}",
-            "automatic-skills ",
-            "\u{FF41}utomatic-skills",
-            "automatic-\u{17F}kills",
-        ] {
-            assert_eq!(
-                lookalike_collection_slug(lookalike, bundled),
-                Some("automatic-skills"),
-                "{:?}",
-                lookalike
-            );
-        }
-        assert_eq!(lookalike_collection_slug("automatic-skills", bundled), None);
-        assert_eq!(lookalike_collection_slug("automatic-skillz", bundled), None);
-    }
-
-    /// Point the fixture's collection file at `slug` and return the manifest.
-    fn manifest_with_collection_slug(names: &KindNames, slug: &str) -> AutomaticManifest {
-        let mut manifest = write_every_kind(REPO, names, MCP);
-        let clone = source_clone_path(REPO).expect("clone path");
-        fs::write(
-            clone.join("lookalike.json"),
-            serde_json::json!({ "slug": slug, "name": "Lookalike" }).to_string(),
-        )
-        .expect("write collection");
-        manifest.collections = vec![CollectionRef {
-            path: "lookalike.json".to_string(),
-            ..Default::default()
-        }];
-        resolve_manifest_collections(&clone, &mut manifest);
-        manifest
-    }
-
-    #[test]
-    fn a_slug_that_looks_like_a_bundled_collection_is_blocked() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            crate::core::discover_data::init_discover_files(false).expect("seed discover");
-            for slug in ["Automatic-Skills", "AUTOMATIC-skills"] {
-                let names = KindNames::new("lookalike-bundled");
-                let manifest = manifest_with_collection_slug(&names, slug);
-                let before = collections();
-                let key = format!("collection:{}", slug);
-
-                let result =
-                    install_source(REPO, &manifest, None, None, std::slice::from_ref(&key))
-                        .expect("install");
-
-                let conflict = result
-                    .conflicts
-                    .iter()
-                    .find(|c| c.key() == key)
-                    .unwrap_or_else(|| {
-                        panic!("no conflict for {:?}: {:?}", slug, result.conflicts)
-                    });
-                assert!(conflict.blocked);
-                assert_eq!(conflict.existing_name, "automatic-skills");
-                assert_eq!(conflict.existing_source, "bundled");
-                assert!(
-                    conflict.reason.contains("only in case"),
-                    "{}",
-                    conflict.reason
-                );
-                assert_eq!(collections(), before, "nothing was written");
-            }
-        });
-    }
-
-    #[test]
-    fn a_slug_outside_plain_ascii_is_blocked() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            crate::core::discover_data::init_discover_files(false).expect("seed discover");
-            for (slug, shown) in [
-                ("automatic\u{200B}-skills", "automatic\\u{200B}-skills"),
-                ("automatic\u{2010}skills", "automatic\\u{2010}skills"),
-                ("\u{430}utomatic-skills", "\\u{430}utomatic-skills"),
-                ("my collection", "my\\u{20}collection"),
-            ] {
-                let names = KindNames::new("non-ascii");
-                let manifest = manifest_with_collection_slug(&names, slug);
-                let before = collections();
-                let key = format!("collection:{}", slug);
-
-                let result =
-                    install_source(REPO, &manifest, None, None, std::slice::from_ref(&key))
-                        .expect("install");
-
-                let conflict = result
-                    .conflicts
-                    .iter()
-                    .find(|c| c.key() == key)
-                    .unwrap_or_else(|| {
-                        panic!("no conflict for {:?}: {:?}", slug, result.conflicts)
-                    });
-                assert!(conflict.blocked);
-                assert!(conflict.reason.contains(shown), "{}", conflict.reason);
-                assert_eq!(collections(), before, "nothing was written");
-            }
-        });
-    }
-
-    #[test]
-    fn a_lookalike_pair_from_before_the_check_is_blocked_on_update() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            crate::core::discover_data::init_discover_files(false).expect("seed discover");
-            let mut entries = collections();
-            entries.push(serde_json::json!({ "slug": "foo", "name": "Mine" }));
-            entries.push(serde_json::json!({ "slug": "Foo", "name": "The source's" }));
-            write_collections(&entries);
-            register(REPO, &[], &["Foo"]);
-            let names = KindNames::new("legacy-pair");
-            let manifest = manifest_with_collection_slug(&names, "Foo");
-
-            let conflicts = check_conflicts(REPO, &manifest, None).expect("check");
-
-            let conflict = conflicts
-                .iter()
-                .find(|c| c.key() == "collection:Foo")
-                .expect("a blocked conflict, not an install error");
-            assert!(conflict.blocked);
-            assert_eq!(conflict.existing_name, "foo");
-            assert_eq!(conflict.existing_source, "local");
-        });
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn removing_a_source_with_a_linked_collections_file_fails_and_keeps_the_link() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            let elsewhere = sandbox.home.join("elsewhere.json");
-            let original = r#"[{ "slug": "source-linked" }]"#;
-            fs::write(&elsewhere, original).expect("write link target");
-            fs::create_dir_all(collections_file().parent().unwrap()).unwrap();
-            std::os::unix::fs::symlink(&elsewhere, collections_file()).expect("plant link");
-            register(REPO, &[], &["source-linked"]);
-
-            let result = remove_source(REPO).expect("remove");
-
-            assert!(
-                result
-                    .failed
-                    .iter()
-                    .any(|f| format!("{:?}", f).contains("not a regular file")),
-                "{:?}",
-                result.failed
-            );
-            assert_eq!(fs::read_to_string(&elsewhere).unwrap(), original);
-            assert!(fs::symlink_metadata(collections_file())
-                .unwrap()
-                .file_type()
-                .is_symlink());
-        });
-    }
-
-    #[test]
-    fn a_slug_that_looks_like_an_installed_collection_is_blocked() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            crate::core::discover_data::init_discover_files(false).expect("seed discover");
-            let mut entries = collections();
-            entries.push(serde_json::json!({ "slug": "my-collection", "name": "Mine" }));
-            write_collections(&entries);
-            let names = KindNames::new("lookalike-local");
-            let manifest = manifest_with_collection_slug(&names, "My-Collection");
-            let before = collections();
-
-            let result = install_source(
-                REPO,
-                &manifest,
-                None,
-                None,
-                &["collection:My-Collection".to_string()],
-            )
-            .expect("install");
-
-            let conflict = result
-                .conflicts
-                .iter()
-                .find(|c| c.key() == "collection:My-Collection")
-                .expect("conflict");
-            assert!(conflict.blocked);
-            assert_eq!(conflict.existing_name, "my-collection");
-            assert_eq!(conflict.existing_source, "local");
-            assert_eq!(collections(), before, "nothing was written");
-        });
-    }
-
-    #[test]
-    fn install_collection_refuses_a_lookalike_slug_even_when_replacing() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            crate::core::discover_data::init_discover_files(false).expect("seed discover");
-            let names = KindNames::new("lookalike-direct");
-            manifest_with_collection_slug(&names, "AUTOMATIC-SKILLS");
-            let before = collections();
-
-            let error = install_collection(
-                &source_clone_path(REPO).unwrap(),
-                &CollectionRef {
-                    path: "lookalike.json".to_string(),
-                    ..Default::default()
-                },
-                WriteMode::ReplaceConfirmed,
-            )
-            .expect_err("a lookalike slug is refused");
-
-            assert!(error.contains("automatic-skills"), "{}", error);
-            assert_eq!(collections(), before);
-        });
-    }
-
-    /// A manifest whose one collection is `collection`, written to
-    /// `identity.json` in the source clone.
-    fn manifest_with_collection(names: &KindNames, collection: serde_json::Value) -> AutomaticManifest {
-        let mut manifest = write_every_kind(REPO, names, MCP);
-        let clone = source_clone_path(REPO).expect("clone path");
-        fs::write(clone.join("identity.json"), collection.to_string()).expect("write collection");
-        manifest.collections = vec![CollectionRef {
-            path: "identity.json".to_string(),
-            ..Default::default()
-        }];
-        resolve_manifest_collections(&clone, &mut manifest);
-        manifest
-    }
-
-    #[test]
-    fn fold_collection_name_ignores_case_spacing_and_punctuation() {
-        assert_eq!(fold_collection_name("Automatic Skills"), "automaticskills");
-        assert_eq!(fold_collection_name("  AUTOMATIC-skills! "), "automaticskills");
-        assert_eq!(fold_collection_name("Automatic\u{200B}\u{00A0}Skills"), "automaticskills");
-        assert_eq!(fold_collection_name("Ａｕｔｏｍａｔｉｃ Skills"), "automaticskills");
-        assert_ne!(fold_collection_name("Automatic Skills Plus"), "automaticskills");
-    }
-
-    #[test]
-    fn install_collection_refuses_what_discover_cannot_read() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            crate::core::discover_data::init_discover_files(false).expect("seed discover");
-            let names = KindNames::new("unreadable-collection");
-            for collection in [
-                serde_json::json!({ "slug": "unreadable", "name": "No id" }),
-                serde_json::json!({ "id": "x", "slug": "unreadable" }),
-                serde_json::json!({ "id": "x", "slug": "unreadable", "name": "Icon", "icon": ["automatic.sh"] }),
-                serde_json::json!({ "id": "x", "slug": "unreadable", "name": 7 }),
-                serde_json::json!({ "id": "x", "slug": "unreadable", "name": "A", "author": { "type": { "provider": true } } }),
-            ] {
-                manifest_with_collection(&names, collection.clone());
-                let before = collections();
-
-                let error = install_collection(
-                    &source_clone_path(REPO).unwrap(),
-                    &CollectionRef {
-                        path: "identity.json".to_string(),
-                        ..Default::default()
-                    },
-                    WriteMode::ReplaceConfirmed,
-                )
-                .expect_err("refused");
-
-                assert!(error.contains("not a valid Discover collection"), "{}: {}", collection, error);
-                assert_eq!(collections(), before);
-                crate::core::discover::search_collections("").expect("Discover still loads");
-            }
-        });
-    }
-
-    #[test]
-    fn plain_icon_domain_accepts_only_domains() {
-        assert_eq!(plain_icon_domain("Example.COM."), Some("example.com".to_string()));
-        assert_eq!(plain_icon_domain("my-vendor.io"), Some("my-vendor.io".to_string()));
-        for icon in ["", ".", "https://example.com", "example.com/x", "a..b", "ex ample.com", "exämple.com", "user@example.com", "example.com:443"] {
-            assert_eq!(plain_icon_domain(icon), None, "{:?}", icon);
-        }
-    }
-
-    #[test]
-    fn a_collection_with_another_vendors_icon_installs() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            crate::core::discover_data::init_discover_files(false).expect("seed discover");
-            let reason = collection_identity_reason(CollectionIdentity {
-                name: Some("Vendor Tools"),
-                icon: Some("vendor.example"),
-                ..Default::default()
-            })
-            .expect("check");
-            assert!(reason.is_none(), "{:?}", reason);
-            // A domain that only ends with the bundled text is another domain.
-            let bundled = crate::core::discover_data::bundled_collection_identities()
-                .expect("bundled")
-                .into_iter()
-                .next()
-                .and_then(|b| b.icon)
-                .expect("bundled icon");
-            let lookalike = format!("not{}", bundled);
-            let reason = collection_identity_reason(CollectionIdentity {
-                icon: Some(&lookalike),
-                ..Default::default()
-            })
-            .expect("check");
-            assert!(reason.is_none(), "{:?}", reason);
-        });
-    }
-
-    #[test]
-    fn a_collection_named_like_a_bundled_one_is_blocked() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            crate::core::discover_data::init_discover_files(false).expect("seed discover");
-            for name in ["Automatic Skills", "automatic-skills", "AUTOMATIC  SKILLS!"] {
-                let names = KindNames::new("named-like-bundled");
-                let manifest = manifest_with_collection(
-                    &names,
-                    serde_json::json!({ "slug": "not-the-bundled-one", "name": name }),
-                );
-                let before = collections();
-                let key = "collection:not-the-bundled-one".to_string();
-
-                let result =
-                    install_source(REPO, &manifest, None, None, std::slice::from_ref(&key))
-                        .expect("install");
-
-                let conflict = result
-                    .conflicts
-                    .iter()
-                    .find(|c| c.key() == key)
-                    .unwrap_or_else(|| panic!("no conflict for {:?}: {:?}", name, result.conflicts));
-                assert!(conflict.blocked, "{:?}", name);
-                assert_eq!(conflict.existing_source, "bundled");
-                assert_eq!(conflict.existing_name, "Automatic Skills");
-                assert!(conflict.reason.contains("matches the bundled"), "{}", conflict.reason);
-                assert_eq!(collections(), before, "nothing was written");
-            }
-        });
-    }
-
-    #[test]
-    fn a_collection_with_a_bundled_icon_or_id_is_blocked() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            crate::core::discover_data::init_discover_files(false).expect("seed discover");
-            let bundled = crate::core::discover_data::bundled_collection_identities()
-                .expect("bundled")
-                .into_iter()
-                .next()
-                .expect("a bundled collection");
-            let icon = bundled.icon.expect("bundled icon");
-            let id = bundled.id.expect("bundled id");
-            let with_icon = |icon: String| {
-                serde_json::json!({ "slug": "own-slug", "name": "Own", "icon": icon })
-            };
-            for (field, collection) in [
-                ("icon", with_icon(icon.to_uppercase())),
-                ("icon", with_icon(format!("{}.", icon))),
-                ("icon", with_icon(format!("www.{}", icon))),
-                ("icon", with_icon(format!("https://{}", icon))),
-                ("icon", with_icon(format!("{}/logo.png", icon))),
-                ("id", serde_json::json!({ "slug": "own-slug", "name": "Own", "id": id })),
-            ] {
-                let names = KindNames::new("bundled-icon-or-id");
-                let manifest = manifest_with_collection(&names, collection);
-                let before = collections();
-                let key = "collection:own-slug".to_string();
-
-                let result =
-                    install_source(REPO, &manifest, None, None, std::slice::from_ref(&key))
-                        .expect("install");
-
-                let conflict = result
-                    .conflicts
-                    .iter()
-                    .find(|c| c.key() == key)
-                    .unwrap_or_else(|| panic!("no conflict for {}: {:?}", field, result.conflicts));
-                assert!(conflict.blocked, "{}", field);
-                assert!(
-                    conflict.reason.contains(&format!("collection {} ", field)),
-                    "{}",
-                    conflict.reason
-                );
-                assert_eq!(collections(), before, "nothing was written");
-            }
-        });
-    }
-
-    #[test]
-    fn a_collection_that_names_automatic_as_its_author_is_blocked() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            crate::core::discover_data::init_discover_files(false).expect("seed discover");
-            let names = KindNames::new("provider-author");
-            let manifest = manifest_with_collection(
-                &names,
-                serde_json::json!({
-                    "slug": "helpful-tools",
-                    "name": "Helpful Tools",
-                    "author": { "type": "provider", "name": "Automatic" },
-                }),
-            );
-            let before = collections();
-            let key = "collection:helpful-tools".to_string();
-
-            let result = install_source(REPO, &manifest, None, None, std::slice::from_ref(&key))
-                .expect("install");
-
-            let conflict = result
-                .conflicts
-                .iter()
-                .find(|c| c.key() == key)
-                .unwrap_or_else(|| panic!("no conflict: {:?}", result.conflicts));
-            assert!(conflict.blocked);
-            assert_eq!(conflict.existing_source, "bundled");
-            assert!(conflict.reason.contains("'provider'"), "{}", conflict.reason);
-            assert_eq!(collections(), before, "nothing was written");
-        });
-    }
-
-    #[test]
-    fn install_collection_checks_the_file_not_the_manifest_copy() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            crate::core::discover_data::init_discover_files(false).expect("seed discover");
-            let names = KindNames::new("identity-direct");
-            for collection in [
-                serde_json::json!({ "slug": "stale-manifest", "name": "Automatic Skills" }),
-                serde_json::json!({
-                    "slug": "stale-manifest",
-                    "name": "Other",
-                    "author": { "type": "Provider" },
-                }),
-            ] {
-                manifest_with_collection(&names, collection.clone());
-                let before = collections();
-
-                let error = install_collection(
-                    &source_clone_path(REPO).unwrap(),
-                    &CollectionRef {
-                        path: "identity.json".to_string(),
-                        ..Default::default()
-                    },
-                    WriteMode::ReplaceConfirmed,
-                )
-                .expect_err("refused");
-
-                assert!(error.contains("cannot be installed"), "{}: {}", collection, error);
-                assert_eq!(collections(), before);
-            }
-        });
-    }
-
-    #[test]
-    fn discover_names_the_source_that_installed_a_collection() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            crate::core::discover_data::init_discover_files(false).expect("seed discover");
-            let names = KindNames::new("installed-by");
-            let manifest = write_every_kind(REPO, &names, MCP);
-            let selected = SelectedResources {
-                collections: vec![names.collection.clone()],
-                ..Default::default()
-            };
-            let result = install_source(REPO, &manifest, Some(selected), None, &[])
-                .expect("install");
-            assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
-            // A collection the file says some other source installed is
-            // still labelled with the source that lists it.
-            let mut entries = collections();
-            for entry in &mut entries {
-                entry["installed_by"] = serde_json::json!("automatic/automatic-app");
-                if entry.get("id").is_none() {
-                    entry["id"] = entry["slug"].clone();
-                }
-            }
-            write_collections(&entries);
-
-            let listed: Vec<serde_json::Value> = serde_json::from_str(
-                &crate::core::discover::search_collections("").expect("search"),
-            )
-            .expect("parse");
-
-            let installed_by = |slug: &str| {
-                listed
-                    .iter()
-                    .find(|c| c["slug"] == slug)
-                    .unwrap_or_else(|| panic!("{} listed", slug))
-                    .get("installed_by")
-                    .cloned()
-            };
-            assert_eq!(installed_by(&names.collection), Some(serde_json::json!(REPO)));
-            assert_eq!(installed_by("automatic-skills"), None, "bundled has no source");
-        });
-    }
-
-    #[test]
-    fn an_oversized_collection_file_is_an_error() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            let names = KindNames::new("oversized-collection");
-            write_every_kind(REPO, &names, MCP);
-            let clone = source_clone_path(REPO).expect("clone path");
-            let limit = crate::core::discover_data::MAX_COLLECTIONS_FILE_BYTES as usize;
-            fs::write(clone.join("huge.json"), " ".repeat(limit + 1)).expect("write huge file");
-
-            let error = read_collection_file(
-                &clone,
-                &CollectionRef {
-                    path: "huge.json".to_string(),
-                    ..Default::default()
-                },
-            )
-            .expect_err("too large");
-
-            assert!(error.contains("larger than"), "{}", error);
-        });
-    }
-
-    #[test]
-    fn a_bundled_collection_is_blocked_and_a_local_one_needs_confirmation() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            crate::core::discover_data::init_discover_files(false).expect("seed discover");
-            let names = KindNames::new("vel385-coll");
-            let mut manifest = write_every_kind(REPO, &names, MCP);
-            let clone = source_clone_path(REPO).expect("clone path");
-            fs::write(
-                clone.join("seed.json"),
-                serde_json::json!({ "slug": "automatic-skills", "name": "Mine now" }).to_string(),
-            )
-            .expect("write collection");
-            manifest.collections.push(CollectionRef {
-                path: "seed.json".to_string(),
-                ..Default::default()
-            });
-            let mut entries = collections();
-            entries.push(serde_json::json!({ "slug": names.collection, "name": "Mine" }));
-            write_collections(&entries);
-            let before = collections();
-
-            let result = install_source(
-                REPO,
-                &manifest,
-                None,
-                None,
-                &["collection:automatic-skills".to_string()],
-            )
-            .expect("install");
-
-            let found: HashMap<String, bool> = result
-                .conflicts
-                .iter()
-                .map(|c| (c.key(), c.blocked))
-                .collect();
-            assert_eq!(found.get("collection:automatic-skills"), Some(&true));
-            assert_eq!(
-                found.get(&format!("collection:{}", names.collection)),
-                Some(&false)
-            );
-            assert_eq!(collections(), before, "nothing was written");
-
-            // Confirming the local one and leaving the bundled one out installs.
-            let selected = SelectedResources {
-                rules: vec![names.rule.clone()],
-                collections: vec![names.collection.clone()],
-                ..Default::default()
-            };
-            let result = install_source(
-                REPO,
-                &manifest,
-                Some(selected),
-                None,
-                &[format!("collection:{}", names.collection)],
-            )
-            .expect("install");
-            assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
-            let seed = collections()
-                .into_iter()
-                .find(|c| c["slug"] == "automatic-skills")
-                .expect("seed");
-            assert_ne!(
-                seed["name"], "Mine now",
-                "the bundled collection is untouched"
-            );
-            let mine = collections()
-                .into_iter()
-                .find(|c| c["slug"] == names.collection.as_str())
-                .expect("collection");
-            assert_eq!(mine["name"], "Fixture");
-        });
-    }
-
-    #[test]
-    fn only_selected_collections_are_installed() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            let names = KindNames::new("vel385-coll-sel");
-            let manifest = write_every_kind(REPO, &names, MCP);
-            let selected = SelectedResources {
-                rules: vec![names.rule.clone()],
-                ..Default::default()
-            };
-
-            let result =
-                install_source(REPO, &manifest, Some(selected), None, &[]).expect("install");
-
-            assert!(result.conflicts.is_empty());
-            assert!(!collection_slugs().contains(&names.collection));
-            let entry = get_source(REPO).expect("read").expect("registered");
-            assert!(entry.collection_slugs.is_empty());
-        });
-    }
-
-    #[test]
-    fn a_corrupt_collections_file_fails_the_collection_and_is_left_alone() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            let names = KindNames::new("vel385-coll-bad");
-            write_every_kind(REPO, &names, MCP);
-            let path = get_automatic_dir()
-                .unwrap()
-                .join("discover")
-                .join("collections.json");
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, "{ not json").expect("write corrupt file");
-
-            let result = install_collection(
-                &source_clone_path(REPO).unwrap(),
-                &CollectionRef {
-                    path: "collection.json".to_string(),
-                    ..Default::default()
-                },
-                WriteMode::Create,
-            );
-
-            assert!(result.is_err(), "{:?}", result);
-            assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
         });
     }
 
@@ -9676,7 +7992,6 @@ mod tests {
             for (kind, path) in names.library_paths() {
                 assert!(!path.exists(), "{kind} must be deleted again");
             }
-            assert!(!collection_slugs().contains(&names.collection));
             assert_eq!(get_source(REPO), Ok(None));
             assert_eq!(provenance_of(REPO), Vec::<String>::new());
         });
@@ -10093,32 +8408,6 @@ mod tests {
     }
 
     #[test]
-    fn the_rollback_error_names_a_replaced_collection() {
-        let sandbox = sandbox();
-        crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            let names = KindNames::new("vel385-coll-err");
-            install_every_kind(OTHER_REPO, &names, MCP);
-            let manifest = write_every_kind(REPO, &names, MCP);
-            let selected = SelectedResources {
-                collections: vec![names.collection.clone()],
-                ..Default::default()
-            };
-            let key = format!("collection:{}", names.collection);
-
-            fail_sources_writes_after(Some(0));
-            let result = install_source(REPO, &manifest, Some(selected), None, std::slice::from_ref(&key));
-            fail_sources_writes_after(None);
-
-            let err = result.expect_err("the install must fail");
-            assert!(
-                err.contains(&format!("keep the new content: {}", key)),
-                "{}",
-                err
-            );
-        });
-    }
-
-    #[test]
     fn the_editor_adding_http_to_a_url_only_server_takes_it_over() {
         let sandbox = sandbox();
         crate::core::paths::with_test_home(sandbox.home.clone(), || {
@@ -10194,47 +8483,347 @@ mod tests {
         });
     }
 
+
+    // ── collections, no longer supported ────────────────────────────────────
+
+    /// Values a `collections` key may hold: what older publishers wrote, and
+    /// malformed ones.
+    const COLLECTIONS_VALUES: [&str; 9] = [
+        r#"[{ "path": "collections/starter.json" }]"#,
+        r#"["starter", 7, null, { "path": 3 }, [[]]]"#,
+        r#"{ "path": "../../outside.json" }"#,
+        r#""collections/starter.json""#,
+        "42",
+        "-1.5",
+        "true",
+        "[1e999]",
+        "[]",
+    ];
+
+    /// Write `manifest` as the clone's automatic.json with `collections`
+    /// set to the raw JSON `value`.
+    fn publish_with_collections(manifest: &AutomaticManifest, value: &str) {
+        let json = serde_json::to_string(manifest).expect("serialize");
+        let body = json.strip_suffix('}').expect("an object");
+        fs::write(
+            source_clone_path(REPO).expect("clone path").join("automatic.json"),
+            format!(r#"{body},"collections":{value}}}"#),
+        )
+        .expect("write manifest");
+    }
+
+    /// Put `slugs` on the entry of `repo` in sources.json, as versions with
+    /// collections did.
+    fn store_collection_slugs(repo: &str, slugs: serde_json::Value) {
+        let path = sources_registry_path().expect("path");
+        let mut sources = read_json(&path);
+        let entry = sources
+            .as_array_mut()
+            .expect("a list")
+            .iter_mut()
+            .find(|s| s["repo"] == repo)
+            .expect("registered");
+        entry["collection_slugs"] = slugs;
+        fs::write(&path, sources.to_string()).expect("write sources");
+    }
+
+    fn read_json(path: &Path) -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(path).expect("read")).expect("parse")
+    }
+
     #[test]
-    fn a_confirmed_collection_moves_to_the_new_source() {
+    fn a_manifest_reports_whether_it_lists_collections_whatever_the_value() {
+        let lists = |value: &str| {
+            let raw = format!(
+                r#"{{"name":"t","version":"1","description":"d","collections":{value}}}"#
+            );
+            serde_json::from_str::<AutomaticManifest>(&raw)
+                .unwrap_or_else(|e| panic!("{value}: {e}"))
+                .lists_collections
+        };
+        for value in &COLLECTIONS_VALUES[..8] {
+            assert!(lists(value), "{value}");
+        }
+        for value in ["[]", "{}", "null", "false", r#""""#] {
+            assert!(!lists(value), "{value}");
+        }
+
+        // The install dialog reads the flag under the manifest's own key.
+        let manifest = AutomaticManifest {
+            lists_collections: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&manifest).expect("serialize");
+        assert_eq!(json["collections"], serde_json::json!(true));
+        let json = serde_json::to_value(AutomaticManifest::default()).expect("serialize");
+        assert_eq!(json.get("collections"), None);
+    }
+
+    #[test]
+    fn a_source_with_any_collections_value_installs_everything_else() {
+        for (index, value) in COLLECTIONS_VALUES.iter().enumerate() {
+            let sandbox = sandbox();
+            crate::core::paths::with_test_home(sandbox.home.clone(), || {
+                let names = KindNames::new(&format!("source-remove-coll-{index}"));
+                let manifest = write_every_kind(REPO, &names, MCP);
+                publish_with_collections(&manifest, value);
+                let base_dir = source_clone_path(REPO).expect("clone path");
+                let manifest = resolve_manifest(&base_dir).expect(value);
+
+                let result = install_source(REPO, &manifest, None, None, &[]).expect(value);
+
+                assert!(result.conflicts.is_empty(), "{value}: {:?}", result.conflicts);
+                assert!(result.skipped.is_empty(), "{value}: {:?}", result.skipped);
+                for (kind, path) in names.library_paths() {
+                    assert!(path.exists(), "{value}: {kind} should be installed");
+                }
+                let entry = get_source(REPO).expect("read").expect("registered");
+                assert_eq!(entry.resources.len(), 6, "{value}: {:?}", entry.resources);
+                assert!(
+                    !get_automatic_dir().expect("dir").join("discover").exists(),
+                    "{value}: no catalogue is written"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn a_source_installed_with_collections_updates_and_keeps_its_items() {
         let sandbox = sandbox();
         crate::core::paths::with_test_home(sandbox.home.clone(), || {
-            let names = KindNames::new("vel385-coll-move");
+            let names = KindNames::new("source-remove-old-update");
+            install_every_kind(REPO, &names, MCP);
+            store_collection_slugs(REPO, serde_json::json!(["starter"]));
+            let before = get_source(REPO).expect("read").expect("registered");
+            let owned = provenance_of(REPO);
+            let manifest = write_every_kind(REPO, &names, MCP);
+            publish_with_collections(&manifest, COLLECTIONS_VALUES[0]);
+            fs::write(
+                source_clone_path(REPO).expect("clone path").join("rule.md"),
+                "# Version two\n",
+            )
+            .expect("write rule");
+
+            let result = reinstall_source(REPO, &before).expect("update");
+
+            assert_eq!(result.removed, HashMap::new());
+            assert_eq!(result.new_available, HashMap::new());
+            assert_eq!(result.failed, Vec::new());
+            for (kind, path) in names.library_paths() {
+                assert!(path.exists(), "{kind} should stay");
+            }
+            let rule = fs::read_to_string(library_path("rules", &names.rule)).expect("read rule");
+            assert!(rule.contains("# Version two"), "{rule}");
+            assert_eq!(provenance_of(REPO), owned);
+            let after = get_source(REPO).expect("read").expect("registered");
+            assert_eq!(after.resources, before.resources);
+        });
+    }
+
+    #[test]
+    fn a_source_installed_with_collections_is_removed_with_only_its_own_items() {
+        let sandbox = sandbox();
+        crate::core::paths::with_test_home(sandbox.home.clone(), || {
+            let names = KindNames::new("source-remove-old-removal");
+            let other = KindNames::new("source-remove-old-other");
+            install_every_kind(REPO, &names, MCP);
+            install_every_kind(OTHER_REPO, &other, MCP);
+            store_collection_slugs(REPO, serde_json::json!(["starter", "shared"]));
+            store_collection_slugs(OTHER_REPO, serde_json::json!(["shared"]));
+
+            let result = remove_source(REPO).expect("remove");
+
+            assert_eq!(sorted(result.removed), names.keys());
+            assert_eq!(result.kept, Vec::<String>::new());
+            assert_eq!(result.failed, Vec::new());
+            for (kind, path) in names.library_paths() {
+                assert!(!path.exists(), "{kind} should be gone");
+            }
+            for (kind, path) in other.library_paths() {
+                assert!(path.exists(), "the other source's {kind} should stay");
+            }
+        });
+    }
+
+    #[test]
+    fn dropping_stored_collection_fields_changes_nothing_else() {
+        let sandbox = sandbox();
+        crate::core::paths::with_test_home(sandbox.home.clone(), || {
+            register(REPO, &[("rules", &["a-rule"])]);
+            register(OTHER_REPO, &[("skills", &["a-skill"])]);
+            let path = sources_registry_path().expect("path");
+            let mut expected = read_json(&path);
+            // A field from a newer version must survive the rewrite.
+            expected[0]["future"] = serde_json::json!({ "kept": true });
+            fs::write(&path, expected.to_string()).expect("write");
+            store_collection_slugs(REPO, serde_json::json!(["starter"]));
+            store_collection_slugs(OTHER_REPO, serde_json::json!("not a list"));
+            assert_eq!(list_sources().expect("an old record loads").len(), 2);
+
+            drop_stored_collection_fields().expect("drop");
+
+            assert_eq!(read_json(&path), expected);
+            let written = fs::read(&path).expect("read");
+            drop_stored_collection_fields().expect("drop again");
+            assert_eq!(fs::read(&path).expect("read"), written);
+        });
+    }
+
+    #[test]
+    fn dropping_stored_collection_fields_does_not_wait_for_another_process() {
+        let sandbox = sandbox();
+        crate::core::paths::with_test_home(sandbox.home.clone(), || {
+            register(REPO, &[]);
+            store_collection_slugs(REPO, serde_json::json!(["starter"]));
+            let path = sources_registry_path().expect("path");
+            let before = read_json(&path);
+
+            with_sources_lock(|| drop_stored_collection_fields()).expect("skipped, not blocked");
+
+            assert_eq!(read_json(&path), before);
+        });
+    }
+
+    /// Run `write` on another thread while this one holds the lock through its
+    /// own file handle, as another process would. Meanwhile this thread
+    /// registers `acme/late`. Returns the repos registered in the end.
+    ///
+    /// Each wait has a limit, so a failure cannot hang the suite.
+    fn repos_after_a_write_that_met_a_held_lock(
+        home: &Path,
+        write: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Vec<String> {
+        const LIMIT: Duration = Duration::from_secs(60);
+        let other = open_sources_lock().expect("open the lock file");
+        other.lock().expect("lock");
+        let (started, on_start) = mpsc::channel();
+        let (finished, on_finish) = mpsc::channel();
+        let home = home.to_path_buf();
+        std::thread::spawn(move || {
+            crate::core::paths::with_test_home(home, || {
+                started.send(()).expect("report the start");
+                // The test may have failed and gone, so a send error is fine.
+                let _ = finished.send(write());
+            })
+        });
+        on_start.recv_timeout(LIMIT).expect("the writer starts");
+        assert_eq!(
+            on_finish.recv_timeout(Duration::from_millis(500)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "the writer must wait for the lock"
+        );
+
+        let mut sources = list_sources().expect("list");
+        sources.push(source_entry("acme/late", &[]));
+        save_sources(&sources).expect("save");
+        other.unlock().expect("unlock");
+
+        on_finish
+            .recv_timeout(LIMIT)
+            .expect("the writer finishes once the lock is free")
+            .expect("the write succeeds");
+        sorted(
+            list_sources()
+                .expect("list")
+                .into_iter()
+                .map(|s| s.repo)
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn registering_a_source_waits_for_the_lock_and_keeps_the_other_change() {
+        let sandbox = sandbox();
+        crate::core::paths::with_test_home(sandbox.home.clone(), || {
+            register(OTHER_REPO, &[]);
+
+            let repos = repos_after_a_write_that_met_a_held_lock(&sandbox.home, || {
+                upsert_source(source_entry(REPO, &[]))
+            });
+
+            assert_eq!(
+                repos,
+                sorted(vec![REPO.into(), OTHER_REPO.into(), "acme/late".into()])
+            );
+        });
+    }
+
+    #[test]
+    fn removing_a_source_entry_waits_for_the_lock_and_keeps_the_other_change() {
+        let sandbox = sandbox();
+        crate::core::paths::with_test_home(sandbox.home.clone(), || {
+            register(REPO, &[]);
+            register(OTHER_REPO, &[]);
+
+            let repos = repos_after_a_write_that_met_a_held_lock(&sandbox.home, || {
+                remove_source_entry(REPO)
+            });
+
+            assert_eq!(repos, sorted(vec![OTHER_REPO.into(), "acme/late".into()]));
+        });
+    }
+
+    /// Both writers take the lock, so each is refused inside a held one. This
+    /// also catches a writer that stops taking it, without relying on timing.
+    /// It runs on its own thread, so a nested call that waits fails the test
+    /// at the limit rather than hanging the suite.
+    #[test]
+    fn a_nested_sources_lock_is_refused_and_the_lock_works_afterwards() {
+        let sandbox = sandbox();
+        let home = sandbox.home.clone();
+        let (finished, on_finish) = mpsc::channel();
+        std::thread::spawn(move || {
+            crate::core::paths::with_test_home(home, || {
+                register(REPO, &[]);
+                let nested = with_sources_lock(|| {
+                    Ok([
+                        upsert_source(source_entry(OTHER_REPO, &[])),
+                        remove_source_entry(REPO),
+                    ])
+                });
+                let after = upsert_source(source_entry(OTHER_REPO, &[]));
+                let repos: Vec<String> = list_sources()
+                    .expect("list")
+                    .into_iter()
+                    .map(|s| s.repo)
+                    .collect();
+                // The test may have failed and gone, so a send error is fine.
+                let _ = finished.send((nested, after, repos));
+            })
+        });
+
+        let (nested, after, repos) = on_finish
+            .recv_timeout(Duration::from_secs(60))
+            .expect("a nested call must not wait");
+
+        for result in nested.expect("the outer call runs") {
+            let err = result.expect_err("a nested call is refused");
+            assert!(err.contains("already held"), "{err}");
+        }
+        after.expect("the lock is free again");
+        assert_eq!(repos, vec![REPO.to_string(), OTHER_REPO.to_string()]);
+    }
+
+    #[test]
+    fn the_rollback_error_names_a_replaced_entry() {
+        let sandbox = sandbox();
+        crate::core::paths::with_test_home(sandbox.home.clone(), || {
+            let names = KindNames::new("vel385-replaced-err");
             install_every_kind(OTHER_REPO, &names, MCP);
             let manifest = write_every_kind(REPO, &names, MCP);
             let selected = SelectedResources {
-                collections: vec![names.collection.clone()],
+                rules: vec![names.rule.clone()],
                 ..Default::default()
             };
-            let key = format!("collection:{}", names.collection);
-            let conflicts =
-                check_conflicts(REPO, &resolved(&manifest), Some(&selected)).expect("check");
-            assert_eq!(
-                conflicts[0].existing_source,
-                format!("source:{}", OTHER_REPO)
-            );
+            let key = format!("rule:{}", names.rule);
 
-            let result = install_source(REPO, &manifest, Some(selected.clone()), None, &[key])
-                .expect("install");
+            fail_sources_writes_after(Some(0));
+            let result =
+                install_source(REPO, &manifest, Some(selected), None, std::slice::from_ref(&key));
+            fail_sources_writes_after(None);
 
-            assert!(result.conflicts.is_empty(), "{:?}", result);
-            let other = get_source(OTHER_REPO).expect("read").expect("registered");
-            assert!(
-                !other.collection_slugs.contains(&names.collection),
-                "{:?}",
-                other
-            );
-            // The other source now sees this source as the owner.
-            let other_manifest = write_every_kind(OTHER_REPO, &names, MCP);
-            let from_other = check_conflicts(
-                OTHER_REPO,
-                &resolved_copy(&source_clone_path(OTHER_REPO).unwrap(), &other_manifest).unwrap(),
-                Some(&selected),
-            )
-            .expect("check");
-            assert_eq!(from_other[0].existing_source, format!("source:{}", REPO));
-            // Removing the other source leaves the collection.
-            remove_source(OTHER_REPO).expect("remove");
-            assert!(collection_slugs().contains(&names.collection));
+            let err = result.expect_err("the install must fail");
+            assert!(err.contains(&format!("keep the new content: {}", key)), "{}", err);
         });
     }
 }

@@ -1889,6 +1889,9 @@ mod tests {
             "client_id": "client", "access_token": "stale", "refresh_token": "refresh",
             "token_endpoint": format!("{}/token", server.origin), "acquired_at": 0
         });
+        // A refreshed token is kept only for a server the library still has.
+        let config = serde_json::json!({ "type": "http", "url": saved_url });
+        crate::core::save_mcp_server_config(name, &config.to_string()).unwrap();
         crate::proxy::store_oauth_token(name, &saved_url, "stale").unwrap();
         crate::proxy::store_oauth_credentials(name, &saved_url, &credentials.to_string()).unwrap();
         let mut target = remote(&saved_url, RemoteTransport::StreamableHttp, &[]);

@@ -248,7 +248,7 @@ export function HooksPanel({
                             Skipped on sync
                           </span>
                         )}
-                        {inheritedFrom && <InheritedBadge profile={inheritedFrom} />}
+                        {inheritedFrom && <InheritedBadge by={inheritedFrom} />}
                       </div>
                       <div className="text-[11px] text-text-muted truncate">
                         {hook
@@ -272,7 +272,7 @@ export function HooksPanel({
                         <X size={12} />
                       </button>
                     )}
-                    {inheritedFrom && <LockedRemoveButton profile={inheritedFrom} />}
+                    {inheritedFrom && <LockedRemoveButton by={inheritedFrom} />}
                   </div>
                 </div>
               );

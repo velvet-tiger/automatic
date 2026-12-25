@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
-use super::helpers::{build_global_selected_servers, load_mcp_server_configs};
+use super::helpers::{account_servers, build_global_selected_servers, load_mcp_server_configs};
 use crate::agent::{self, GlobalMcpWriteReport};
 use crate::core::global_mcp::{
     global_mcp_state_key, load_global_mcp_state, save_global_mcp_state, AgentGlobalMcp,
@@ -603,9 +603,17 @@ fn build_prepared_desired(
     let mut rejected: Vec<RejectedServer> = Vec::new();
     let mut effective_names: Vec<String> = Vec::with_capacity(selection.len());
     let mut seen = std::collections::HashSet::new();
+    let accounts = account_servers(selection, mcp_config)?;
 
     for name in selection {
         if !seen.insert(name.clone()) {
+            continue;
+        }
+        if accounts.contains(name) {
+            rejected.push(RejectedServer {
+                name: name.clone(),
+                reason: "This server holds an integration's account. Attach the integration to a project instead.".to_string(),
+            });
             continue;
         }
         if name == "automatic" {

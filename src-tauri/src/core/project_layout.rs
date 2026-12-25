@@ -58,6 +58,9 @@ const STATE_FIELDS: &[&str] = &[
     // record would make each machine's reconcile remove what the other's
     // profile added.
     "profile_contributions",
+    // The same for integrations. The record also names the server entry of the
+    // account this machine uses.
+    "integration_contributions",
     // This machine's own registry entries. Teammates can record a skill
     // differently, and these entries carry per-install timestamps and hashes,
     // so each save would rewrite the other machine's values. A committed
@@ -90,17 +93,21 @@ const TRANSIENT_FIELDS: &[&str] = &[
     "local_auto_commit",
     "local_confirmed_contexts",
     "local_confirmed_groups",
+    "local_confirmed_integrations",
     "local_departed_groups",
     "local_releasing_profiles",
     "local_confirmed_profiles",
     "local_confirmed_project_servers_id",
     "local_ignored_contexts",
+    "local_ignored_integrations",
     "local_ignored_profiles",
     "local_ignored_project_servers_id",
+    "local_integration_accounts",
     "local_read_only",
     "local_writable_folders",
     "local_writable_folders_notice_hidden",
     "pending_contexts",
+    "pending_integrations",
     "pending_profiles",
     "pending_project_mcp_servers",
     "read_only_owner",
@@ -276,7 +283,15 @@ pub fn read_project_files(
         fields.insert("name".into(), Value::String(fallback_name.to_string()));
     }
     let project: Project = serde_json::from_value(Value::Object(fields))
-        .map_err(|e| format!("Invalid project config in {}: {}", directory, e))?;
+        .map_err(|e| {
+            // The fields are merged, so either file can hold the bad one.
+            let files: Vec<String> = existing_config_path(directory)
+                .into_iter()
+                .chain(Some(project_state_path(directory)).filter(|path| path.is_file()))
+                .map(|path| path.display().to_string())
+                .collect();
+            format!("Invalid project config in {}: {}", files.join(" or "), e)
+        })?;
     // A cloned repo controls these names, and sync turns them into paths.
     super::validate_custom_asset_names(&project).map_err(|e| {
         let file = project_config_source_path(directory)
@@ -328,7 +343,7 @@ pub fn split_project(project: &Project) -> Result<(ProjectFields, ProjectFields)
 /// `preserve_order` feature, and sorts otherwise. Sorting here makes the
 /// written order independent of that feature, so a dependency change cannot
 /// reorder every committed config.
-fn sort_keys(value: &Value) -> Value {
+pub(crate) fn sort_keys(value: &Value) -> Value {
     match value {
         Value::Object(map) => {
             let mut entries: Vec<(&String, &Value)> = map.iter().collect();
@@ -503,6 +518,14 @@ mod tests {
                 "baseline".into(),
                 ProfileContribution {
                     skills: vec!["a-skill".into()],
+                    ..Default::default()
+                },
+            )]),
+            integrations: vec!["alpha".into()],
+            integration_contributions: BTreeMap::from([(
+                "alpha".into(),
+                ProfileContribution {
+                    mcp_servers: vec!["alpha-acme".into()],
                     ..Default::default()
                 },
             )]),
