@@ -41,7 +41,7 @@ describe("Library overview in UI 2.0", () => {
       within(section(title)).getAllByRole("button").map((b) => b.querySelector("span")?.textContent);
     expect(names("Set up projects")).toEqual(["Templates", "Profiles", "Contexts"]);
     expect(names("Guide agents")).toEqual(["Instructions", "Rules", "Sub-Agents", "Commands", "Hooks", "Skills"]);
-    expect(names("Connect")).toEqual(["MCP Servers", "Providers", "Tools"]);
+    expect(names("Connect")).toEqual(["Integrations", "MCP Servers", "Providers", "Tools"]);
   });
 
   it("shows a section's count, and none when it could not be read", async () => {

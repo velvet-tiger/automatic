@@ -22,6 +22,7 @@ describe("McpServerProjectsTab", () => {
         acceptedIds={{}}
         scopeBusy={false}
         dirty={false}
+        integrationNames={new Map()}
         onChangeScope={() => Promise.resolve()}
         onError={() => {}}
       />,

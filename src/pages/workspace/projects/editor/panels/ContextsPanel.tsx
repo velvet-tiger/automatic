@@ -239,7 +239,7 @@ export function ContextsPanel({
                     </button>
                   </>
                 )}
-                {profile && <InheritedBadge profile={profile} />}
+                {profile && <InheritedBadge by={profile} />}
                 {group ? (
                   <button
                     onClick={() => onNavigateToGroup?.(group)}
@@ -249,7 +249,7 @@ export function ContextsPanel({
                     <Layers size={10} /> From group: {group}
                   </button>
                 ) : profile ? (
-                  <LockedRemoveButton profile={profile} padding="p-1" />
+                  <LockedRemoveButton by={profile} padding="p-1" />
                 ) : (
                   <button
                     onClick={() => void detach(slug)}

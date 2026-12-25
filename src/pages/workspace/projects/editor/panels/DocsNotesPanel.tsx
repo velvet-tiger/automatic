@@ -3,19 +3,17 @@
 import { Check, FileText, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { LineNumberedTextarea } from "../../../../../components/LineNumberedTextarea";
 import type { Project } from "../../types";
+import type { OpenNote } from "../useDocDrafts";
 
 type DocEntry = { path: string; summary?: string };
 
 interface DocsNotesPanelProps {
   project: Project;
   docs: Record<string, DocEntry>;
-  docNoteSelected: string | null;
-  docNoteContent: string;
-  setDocNoteContent: (v: string) => void;
-  docNoteDirty: boolean;
-  setDocNoteDirty: (v: boolean) => void;
+  note: OpenNote | null;
+  /** Replaces the open note's text, which is then unsaved. */
+  editNote: (content: string) => void;
   docNoteSaving: boolean;
-  docNoteLoading: boolean;
   docNewNoteCreating: boolean;
   setDocNewNoteCreating: (v: boolean) => void;
   docNewNoteName: string;
@@ -29,13 +27,9 @@ interface DocsNotesPanelProps {
 export function DocsNotesPanel({
   project,
   docs,
-  docNoteSelected,
-  docNoteContent,
-  setDocNoteContent,
-  docNoteDirty,
-  setDocNoteDirty,
+  note,
+  editNote,
   docNoteSaving,
-  docNoteLoading,
   docNewNoteCreating,
   setDocNewNoteCreating,
   docNewNoteName,
@@ -119,12 +113,12 @@ export function DocsNotesPanel({
                   <div
                     key={key}
                     className={`group flex items-center gap-2 px-3 py-2 cursor-pointer transition-colors ${
-                      docNoteSelected === key
+                      note?.key === key
                         ? "bg-brand/10 text-text-base"
                         : "hover:bg-surface-hover text-text-muted hover:text-text-base"
                     }`}
                     onClick={() => {
-                      if (docNoteSelected !== key) loadDocNote(key);
+                      if (note?.key !== key) loadDocNote(key);
                     }}
                   >
                     <FileText size={12} className="flex-shrink-0" />
@@ -147,14 +141,14 @@ export function DocsNotesPanel({
 
           {/* Right panel: editor */}
           <div className="flex-1 flex flex-col min-h-0">
-            {docNoteSelected === null ? (
+            {note === null ? (
               <div className="flex-1 flex items-center justify-center text-center p-8">
                 <div>
                   <FileText size={28} className="mx-auto mb-3 text-text-muted opacity-40" strokeWidth={1.5} />
                   <p className="text-[13px] text-text-muted">Select a note to edit, or create a new one.</p>
                 </div>
               </div>
-            ) : docNoteLoading ? (
+            ) : note.loading ? (
               <div className="flex-1 flex items-center justify-center text-text-muted">
                 <RefreshCw size={14} className="animate-spin mr-2" />
                 <span className="text-[13px]">Loading…</span>
@@ -164,12 +158,12 @@ export function DocsNotesPanel({
                 {/* Note toolbar */}
                 <div className="flex items-center justify-between px-4 h-9 bg-bg-input border-b border-border-strong/40 flex-shrink-0">
                   <span className="text-[11px] text-text-muted font-mono">
-                    .automatic/docs/{docNoteSelected}.md
-                    {docNoteDirty ? " (unsaved)" : ""}
+                    .automatic/docs/{note.key}.md
+                    {note.dirty ? " (unsaved)" : ""}
                   </span>
                   <button
                     onClick={saveDocNote}
-                    disabled={!docNoteDirty || docNoteSaving}
+                    disabled={!note.dirty || docNoteSaving}
                     className="flex items-center gap-1 px-2 py-0.5 text-[11px] text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Check size={10} /> {docNoteSaving ? "Saving…" : "Save"}
@@ -177,11 +171,8 @@ export function DocsNotesPanel({
                 </div>
                 {/* Markdown textarea */}
                 <LineNumberedTextarea
-                  value={docNoteContent}
-                  onChange={(v) => {
-                    setDocNoteContent(v);
-                    setDocNoteDirty(true);
-                  }}
+                  value={note.content}
+                  onChange={editNote}
                   className="flex-1 min-h-0"
                   placeholder="Write Markdown here…"
                 />

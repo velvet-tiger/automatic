@@ -1,4 +1,4 @@
-import { projectSaveKey, saveProject, takeSaveTurn } from "../../../../lib/projectSaves";
+import { projectSaveKey, savesWaiting, saveProject, takeSaveTurn } from "../../../../lib/projectSaves";
 import { useState, useEffect, useRef, useMemo, type ReactNode } from "react";
 import { DropdownMenu } from "../../../../components/DropdownMenu";
 import type { AgentOptions } from "../../../../components/AgentSelector";
@@ -10,9 +10,18 @@ import Features from "../../../../plugins/build/Features";
 import ServersPanel from "../../../../plugins/dev-servers/ServersPanel";
 import { invoke } from "@tauri-apps/api/core";
 import { ask, message } from "@tauri-apps/plugin-dialog";
+import { dialogName } from "../../../../lib/dialogName";
 import { handleExternalLinkClick } from "../../../../lib/externalLinks";
 import { useProjectNavLayout } from "../../../../lib/projectNavLayout";
 import { useProjectSweepFinished } from "../../../../lib/projectSweeps";
+import {
+  integrationRead,
+  integrationsChanging,
+  isLocked,
+  useIntegrationChange,
+  useReportUnsaved,
+} from "../../../../lib/projectIntegrationChanges";
+import { useIntegrations } from "../../../../lib/useIntegrations";
 import {
   loadProjectSummaries,
   projectLabelFor,
@@ -101,6 +110,7 @@ import {
 } from "./panels/ContextsPanel";
 import { ActivityPanel } from "./panels/ActivityPanel";
 import { RecommendationsPanel } from "./panels/RecommendationsPanel";
+import { DocsArea } from "./panels/DocsArea";
 import { DocsFilesPanel } from "./panels/DocsFilesPanel";
 import { DocsLinksPanel } from "./panels/DocsLinksPanel";
 import { DocsNotesPanel } from "./panels/DocsNotesPanel";
@@ -108,8 +118,12 @@ import { SummaryPanel } from "./panels/SummaryPanel";
 import { useAgentSessionsEnabled } from "../../../../lib/agentSessionsSetting";
 import { useAgentSessions } from "../../../utilities/agent-sessions/AgentSessionsProvider";
 import { useProjectActivity } from "./useProjectActivity";
+import { useProjectDocs } from "./useProjectDocs";
+import { NO_DRAFTS, useDocDrafts } from "./useDocDrafts";
 import { AgentsPanel } from "./panels/AgentsPanel";
 import { SkillsPanel } from "./panels/SkillsPanel";
+import { IntegrationsPanel } from "./panels/IntegrationsPanel";
+import { ProjectLockNotice, useFocusAfterLock } from "./ProjectLock";
 import { McpServersPanel } from "./panels/McpServersPanel";
 import { ToolsPanel } from "./panels/ToolsPanel";
 import { RulesPanel } from "./panels/RulesPanel";
@@ -226,6 +240,10 @@ interface ProjectEditorProps {
   onNavigateToSkillStore?: (skillId: string) => void;
   onNavigateToSkillStoreWithResult?: (result: { id: string; name: string; source: string; installs: number }) => void;
   onNavigateToDiscoverMcp?: (slug: string) => void;
+  /** Opens the integration in Library > Integrations. */
+  onNavigateToIntegration?: (id: string) => void;
+  /** Opens the integration's Discover page, or the Discover grid for null. */
+  onNavigateToDiscoverIntegration?: (id: string | null) => void;
   onNavigateToGroup?: (groupName: string) => void;
   onNavigateToCommand?: (commandId: string) => void;
   onNavigateToRule?: (ruleId: string) => void;
@@ -269,6 +287,8 @@ export function ProjectEditor({
   onNavigateToSkillStore,
   onNavigateToSkillStoreWithResult,
   onNavigateToDiscoverMcp,
+  onNavigateToIntegration,
+  onNavigateToDiscoverIntegration,
   onNavigateToGroup,
   onNavigateToCommand,
   onNavigateToRule,
@@ -282,7 +302,10 @@ export function ProjectEditor({
   const { userId } = useCurrentUser();
   const { log, update } = useTaskLog();
 
-  const [project, setProject] = useState<Project | null>(initialProject);
+  // A project opened while its integrations change shows none: the copy is about to be replaced.
+  const [project, setProject] = useState<Project | null>(() =>
+    selectedKey && integrationsChanging(selectedKey) ? null : initialProject,
+  );
   const [dirty, setDirty] = useState(false);
   const [newName, setNewName] = useState("");
   // Wizard step 1 name handling. The name follows the folder basename until
@@ -468,9 +491,13 @@ export function ProjectEditor({
   const [pluginLockedSkills, setPluginLockedSkills] = useState<string[]>([]);
   const [pluginLockedRules, setPluginLockedRules] = useState<string[]>([]);
 
-  // Profile-provided resources — entries an attached profile provides. They
-  // carry a badge and lose their remove controls; the profile owns them.
-  const profileLocks = useMemo(() => profileLockMap(project), [project?.profile_contributions]);
+  const integrations = useIntegrations();
+  // Entries an attached profile or an integration provides. They carry a
+  // badge and lose their remove controls; the provider owns them.
+  const profileLocks = useMemo(
+    () => profileLockMap(project, new Map(integrations.items?.map((item) => [item.id, item.name]))),
+    [project?.profile_contributions, project?.integration_contributions, integrations.items],
+  );
   const [availableProfiles, setAvailableProfiles] = useState<string[]>([]);
   const [availableProfileData, setAvailableProfileData] = useState<ProjectProfile[]>([]);
   const [showAttachProfilePicker, setShowAttachProfilePicker] = useState(false);
@@ -597,8 +624,20 @@ export function ProjectEditor({
   const editSeq = useRef(0);
   const selectedKeyRef = useRef(selectedKey);
   selectedKeyRef.current = selectedKey;
+  /** Counts selections, so the reply of a slow read cannot replace a project opened after it. */
+  const selectionSeq = useRef(0);
+  /** Gives back the save turn that the read after an integration change holds. */
+  const releaseRead = useRef<(() => void) | null>(null);
   const projectFileBusy = useRef(false);
   projectFileBusy.current = projectFileDirty || projectFileEditing;
+
+  // While its integrations change, the project takes no edits: every area that
+  // can change it is `inert`. It unlocks once SEAM 1 has read it again.
+  const integrationChange = useIntegrationChange(isCreating ? "" : (selectedKey ?? ""));
+  const locked = isLocked(integrationChange);
+  const editorBody = useRef<HTMLDivElement>(null);
+  useReportUnsaved(isCreating ? null : selectedKey, dirty || projectFileDirty);
+  useFocusAfterLock(selectedKey, locked, editorBody);
 
   // A read-only project is shown but never saved. An edit to it is undone
   // by reloading the stored project, and the header label says why.
@@ -654,8 +693,8 @@ export function ProjectEditor({
   const { startDraft } = useAgentSessions();
 
   // Tab navigation within a project
-  type ProjectTab = "summary" | "agents" | "commands" | "hooks" | "custom_agents" | "skills" | "mcp_servers" | "groups" | "profiles" | "contexts" | "project_file" | "rules" | "docs_files" | "docs_links" | "docs_notes" | "memory" | "activity" | "recommendations" | "tools" | "settings";
-  type ProjectGroup = "summary" | "project_file" | "rules" | "skills" | "mcp_servers" | "custom_agents" | "commands" | "hooks" | "contexts" | "configuration" | "documentation" | "memory" | "activity" | "insights";
+  type ProjectTab = "summary" | "agents" | "commands" | "hooks" | "custom_agents" | "skills" | "integrations" | "mcp_servers" | "groups" | "profiles" | "contexts" | "project_file" | "rules" | "docs_files" | "docs_links" | "docs_notes" | "memory" | "activity" | "recommendations" | "tools" | "settings";
+  type ProjectGroup = "summary" | "project_file" | "rules" | "skills" | "integrations" | "mcp_servers" | "custom_agents" | "commands" | "hooks" | "contexts" | "configuration" | "documentation" | "memory" | "activity" | "insights";
 
   const PROJECT_GROUPS: {
     id: ProjectGroup;
@@ -666,6 +705,7 @@ export function ProjectEditor({
     { id: "project_file", label: "Instructions", tabs: [{ id: "project_file", label: "Instructions" }] },
     { id: "rules", label: "Rules", tabs: [{ id: "rules", label: "Rules" }] },
     { id: "skills", label: "Skills", tabs: [{ id: "skills", label: "Skills" }] },
+    { id: "integrations", label: "Integrations", tabs: [{ id: "integrations", label: "Integrations" }] },
     { id: "mcp_servers", label: "MCP", tabs: [{ id: "mcp_servers", label: "MCP" }] },
     { id: "custom_agents", label: "Agents", tabs: [{ id: "custom_agents", label: "Agents" }] },
     { id: "commands", label: "Commands", tabs: [{ id: "commands", label: "Commands" }] },
@@ -888,35 +928,22 @@ export function ProjectEditor({
   const [loadingActivityPage, setLoadingActivityPage] = useState(false);
   const ACTIVITY_PAGE_SIZE = 50;
 
-  type ProjectDocsData = Record<string, { path: string; summary: string }>;
-  const [projectDocs, setProjectDocs] = useState<ProjectDocsData>({});
+  const projectDocs = useProjectDocs(selectedKey);
+  const { loadDocs, saveDocs } = projectDocs;
 
-  // Documentation tab state
-  // Inline form state for adding a new file/dir path entry
-  const [docNewPath, setDocNewPath] = useState("");
-  const [docNewPathSummary, setDocNewPathSummary] = useState("");
-  // Inline form state for adding a new link entry
-  const [docNewLinkUrl, setDocNewLinkUrl] = useState("");
-  const [docNewLinkLabel, setDocNewLinkLabel] = useState("");
-  // Note editor state
-  const [docNoteSelected, setDocNoteSelected] = useState<string | null>(null);
-  const [docNoteContent, setDocNoteContent] = useState("");
-  const [docNoteDirty, setDocNoteDirty] = useState(false);
-  const [docNoteSaving, setDocNoteSaving] = useState(false);
-  const [docNoteLoading, setDocNoteLoading] = useState(false);
-  const [docNewNoteName, setDocNewNoteName] = useState("");
-  const [docNewNoteCreating, setDocNewNoteCreating] = useState(false);
-  // Controls whether the inline add-form is visible for each doc sub-tab
-  const [showDocPathForm, setShowDocPathForm] = useState(false);
-  const [showDocLinkForm, setShowDocLinkForm] = useState(false);
+  const { drafts: docDrafts, updateDrafts } = useDocDrafts(selectedKey);
+  /** Changes the drafts of the project this render shows, which may not be the open one when slow work ends. */
+  const changeDocDrafts = (change: Parameters<typeof updateDrafts>[1]) => {
+    if (selectedKey !== null) updateDrafts(selectedKey, change);
+  };
 
   const fileDocEntries = useMemo(
-    () => Object.entries(projectDocs).filter(([, entry]) => !isHttpDocPath(entry.path) && !isManagedDocNotePath(entry.path)),
-    [projectDocs],
+    () => Object.entries(projectDocs.docs ?? {}).filter(([, entry]) => !isHttpDocPath(entry.path) && !isManagedDocNotePath(entry.path)),
+    [projectDocs.docs],
   );
   const linkDocEntries = useMemo(
-    () => Object.entries(projectDocs).filter(([, entry]) => isHttpDocPath(entry.path)),
-    [projectDocs],
+    () => Object.entries(projectDocs.docs ?? {}).filter(([, entry]) => isHttpDocPath(entry.path)),
+    [projectDocs.docs],
   );
   // Custom rule editing state (for inline project rules in the Rules tab)
   const [customRuleEditingIdx, setCustomRuleEditingIdx] = useState<number | null>(null);
@@ -1030,16 +1057,34 @@ export function ProjectEditor({
     return () => document.removeEventListener("mousedown", handler);
   }, [openInDropdownOpen]);
 
-  // SEAM 1 — load the active project whenever `selectedKey` changes (not in create flow).
+  // SEAM 1 — load the active project whenever `selectedKey` changes (not in create flow),
+  // and again after each change to its integrations.
   useEffect(() => {
-    if (selectedKey && !isCreating) void selectProject(selectedKey);
+    // Abandons the read that may still run, however it ends.
+    const abandon = () => {
+      selectionSeq.current += 1;
+      releaseRead.current?.();
+    };
+    if (!selectedKey || isCreating) return abandon;
+    if (integrationsChanging(selectedKey)) {
+      setProject(null);
+      setDirty(false);
+      return abandon;
+    }
+    if (integrationChange.reads > 0) {
+      // An integration adds servers and skills to the library.
+      void loadAvailableMcpServers();
+      void loadAvailableSkills();
+    }
+    void selectProject(selectedKey);
+    return abandon;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedKey]);
+  }, [selectedKey, integrationChange.reads]);
 
   // After a project is selected via the router, switch to the requested tab.
   useEffect(() => {
     if (!initialProjectTab) return;
-    const validTabs = ["summary", "agents", "skills", "mcp_servers", "commands", "hooks", "custom_agents", "groups", "profiles", "contexts", "project_file", "rules", "memory", "activity", "recommendations", "settings"] as const;
+    const validTabs = ["summary", "agents", "skills", "integrations", "mcp_servers", "commands", "hooks", "custom_agents", "groups", "profiles", "contexts", "project_file", "rules", "memory", "activity", "recommendations", "settings"] as const;
     type ProjectTab = typeof validTabs[number];
     if (validTabs.includes(initialProjectTab as ProjectTab)) {
       selectTab(initialProjectTab as ProjectTab);
@@ -1605,6 +1650,7 @@ export function ProjectEditor({
       if (available.status === "fulfilled") {
         setAllGroups(available.value.sort((a, b) => a.localeCompare(b)));
       }
+      if (selectedKeyRef.current !== projectKey) return;
       if (memberships.status === "rejected") throw memberships.reason;
       if (available.status === "rejected") throw available.reason;
       setProjectGroupMemberships(memberships.value);
@@ -1612,7 +1658,7 @@ export function ProjectEditor({
       console.error("Failed to load groups:", err);
       setError(`Failed to load groups: ${err}`);
     } finally {
-      setLoadingGroups(false);
+      if (selectedKeyRef.current === projectKey) setLoadingGroups(false);
     }
   };
 
@@ -1805,52 +1851,28 @@ export function ProjectEditor({
     window.dispatchEvent(new CustomEvent("groups-updated"));
   };
 
-  const loadDocs = async (projectKey: string) => {
-    try {
-      setProjectDocs(JSON.parse(await invoke<string>("get_project_docs", { name: projectKey })));
-    } catch (err: unknown) {
-      console.error("Failed to load project docs:", err);
-      setProjectDocs({});
-    }
-  };
-
   // ── Documentation tab helpers ─────────────────────────────────────────────
 
-  /**
-   * Return the docs index loaded from `.automatic/docs.json`.
-   */
-  const parsedDocs = (): ProjectDocsData => projectDocs;
-
-  /**
-   * Persist an updated docs index to `.automatic/docs.json`.
-   */
-  const saveDocsToContext = async (
-    newDocs: ProjectDocsData
-  ): Promise<void> => {
-    if (!selectedKey) return;
-    const updated = JSON.stringify(newDocs, null, 2);
-    await invoke("save_project_docs_raw", { name: selectedKey, content: updated });
-    setProjectDocs(newDocs);
-  };
-
   /** Add or update a file/dir entry in the docs map. */
-  const addDocPath = async (path: string, summary: string): Promise<void> => {
-    if (!path.trim()) return;
-    const docs = parsedDocs();
+  const addDocPath = async (path: string, summary: string): Promise<boolean> => {
+    if (!path.trim()) return false;
+    const docs = projectDocs.docs ?? {};
     // Use the basename as the key (de-duplicating with a suffix if needed)
     const base = path.split("/").pop() ?? path;
     const key = docs[base] ? `${base}_${Date.now()}` : base;
-    await saveDocsToContext({ ...docs, [key]: { path: path.trim(), summary: summary.trim() } });
+    return await saveDocs({ ...docs, [key]: { path: path.trim(), summary: summary.trim() } });
   };
 
   /** Add or update a link entry in the docs map. */
-  const addDocLink = async (url: string, label: string): Promise<void> => {
-    if (!url.trim()) return;
-    const docs = parsedDocs();
+  const addDocLink = async (url: string, label: string): Promise<boolean> => {
+    if (!url.trim()) return false;
+    const docs = projectDocs.docs ?? {};
     const key = (label.trim() || url.trim().replace(/https?:\/\//, "").split("/")[0]) ?? "link";
     const safeKey = docs[key] ? `${key}_${Date.now()}` : key;
-    await saveDocsToContext({ ...docs, [safeKey]: { path: url.trim(), summary: label.trim() } });
+    return await saveDocs({ ...docs, [safeKey]: { path: url.trim(), summary: label.trim() } });
   };
+
+  const setDocPath = (path: string) => changeDocDrafts((d) => ({ path: { ...d.path, path } }));
 
   const handleBrowseDocPath = async (): Promise<void> => {
     let picked: string | null = null;
@@ -1859,7 +1881,7 @@ export function ProjectEditor({
     } catch (err) {
       console.error("open_directory_dialog failed:", err);
     }
-    if (picked) setDocNewPath(picked);
+    if (picked) setDocPath(picked);
   };
 
   const handleBrowseDocFile = async (): Promise<void> => {
@@ -1869,41 +1891,31 @@ export function ProjectEditor({
     } catch (err) {
       console.error("open_file_dialog failed:", err);
     }
-    if (picked) setDocNewPath(picked);
+    if (picked) setDocPath(picked);
   };
 
   const handleAddDocPath = async (): Promise<void> => {
-    if (!docNewPath.trim()) return;
-    await addDocPath(docNewPath, docNewPathSummary);
-    setDocNewPath("");
-    setDocNewPathSummary("");
-    setShowDocPathForm(false);
+    const { path, summary } = docDrafts.path;
+    if (await addDocPath(path, summary)) changeDocDrafts(() => ({ path: NO_DRAFTS.path }));
   };
 
   const handleAddDocLink = async (): Promise<void> => {
-    if (!docNewLinkUrl.trim()) return;
-    await addDocLink(docNewLinkUrl, docNewLinkLabel);
-    setDocNewLinkUrl("");
-    setDocNewLinkLabel("");
-    setShowDocLinkForm(false);
+    const { url, label } = docDrafts.link;
+    if (await addDocLink(url, label)) changeDocDrafts(() => ({ link: NO_DRAFTS.link }));
   };
 
   /** Remove a doc entry by key. Also deletes the note file if it's a note entry. */
   const removeDocEntry = async (key: string, isNote: boolean): Promise<void> => {
     if (!selectedKey) return;
-    const docs = parsedDocs();
+    const docs = projectDocs.docs ?? {};
     const { [key]: _removed, ...rest } = docs;
-    await saveDocsToContext(rest);
+    if (!(await saveDocs(rest))) return;
     if (isNote) {
+      changeDocDrafts((d) => (d.note?.key === key ? { note: null } : {}));
       try {
         await invoke("delete_doc_note", { name: selectedKey, noteName: key + ".md" });
       } catch {
         // best-effort — file may not exist yet
-      }
-      if (docNoteSelected === key) {
-        setDocNoteSelected(null);
-        setDocNoteContent("");
-        setDocNoteDirty(false);
       }
     }
   };
@@ -1911,38 +1923,32 @@ export function ProjectEditor({
   /** Load the content of a note file into the editor. */
   const loadDocNote = async (key: string): Promise<void> => {
     if (!selectedKey) return;
-    setDocNoteLoading(true);
-    setDocNoteSelected(key);
-    setDocNoteDirty(false);
+    const note = { key, content: "", dirty: false, loading: true };
+    // Another note may have been chosen when the text arrives.
+    const show = (content: string) =>
+      changeDocDrafts((d) => (d.note === note ? { note: { ...note, content, loading: false } } : {}));
+    changeDocDrafts(() => ({ note }));
     try {
-      const content: string = await invoke("read_doc_note", {
-        name: selectedKey,
-        noteName: key + ".md",
-      });
-      setDocNoteContent(content);
+      show(await invoke<string>("read_doc_note", { name: selectedKey, noteName: key + ".md" }));
     } catch (err) {
       console.error("Failed to load doc note:", err);
-      setDocNoteContent("");
-    } finally {
-      setDocNoteLoading(false);
+      show("");
     }
   };
 
   /** Save the current note editor content to disk. */
   const saveDocNote = async (): Promise<void> => {
-    if (!selectedKey || !docNoteSelected) return;
-    setDocNoteSaving(true);
+    const { note } = docDrafts;
+    if (!selectedKey || !note) return;
+    changeDocDrafts(() => ({ noteSaving: true }));
     try {
-      await invoke("save_doc_note", {
-        name: selectedKey,
-        noteName: docNoteSelected + ".md",
-        content: docNoteContent,
-      });
-      setDocNoteDirty(false);
+      await invoke("save_doc_note", { name: selectedKey, noteName: note.key + ".md", content: note.content });
+      // Text typed during the save is not saved yet.
+      changeDocDrafts((d) => (d.note === note ? { note: { ...note, dirty: false } } : {}));
     } catch (err) {
       console.error("Failed to save doc note:", err);
     } finally {
-      setDocNoteSaving(false);
+      changeDocDrafts(() => ({ noteSaving: false }));
     }
   };
 
@@ -1956,21 +1962,21 @@ export function ProjectEditor({
       .replace(/\s+/g, "-")
       .replace(/[^a-z0-9-]/g, "");
     if (!slug) return;
-    const docs = parsedDocs();
+    const docs = projectDocs.docs ?? {};
     if (docs[slug]) {
       // Already exists — just select it
       await loadDocNote(slug);
       return;
     }
-    await saveDocsToContext({
+    const saved = await saveDocs({
       ...docs,
       [slug]: { path: `.automatic/docs/${slug}.md`, summary: noteName.trim() },
     });
-    setDocNoteContent("");
-    setDocNoteDirty(false);
-    setDocNoteSelected(slug);
-    setDocNewNoteName("");
-    setDocNewNoteCreating(false);
+    if (!saved) return;
+    changeDocDrafts(() => ({
+      note: { key: slug, content: "", dirty: false, loading: false },
+      newNote: NO_DRAFTS.newNote,
+    }));
   };
 
   // ── End documentation tab helpers ────────────────────────────────────────
@@ -1992,16 +1998,20 @@ export function ProjectEditor({
         invoke<ProjectRecommendation[]>("list_recommendations_by_source", { project: projectKey, source: "automatic-ai-skills" }),
         invoke<ProjectRecommendation[]>("list_recommendations_by_source", { project: projectKey, source: "automatic-ai-mcp" }),
       ]);
+      if (selectedKeyRef.current !== projectKey) return;
       setRecommendations(recs);
       setAiSkillsSuggestions(skillRecs);
       setAiMcpSuggestions(mcpRecs);
       // Fetch the last AI run timestamp (non-blocking, best-effort).
       invoke<string | null>("get_ai_recommendations_timestamp", { project: projectKey })
-        .then((ts) => setAiRecsLastRunAt(ts ?? null))
+        .then((ts) => {
+          if (selectedKeyRef.current === projectKey) setAiRecsLastRunAt(ts ?? null);
+        })
         .catch(() => {});
       // Notify the global Recommendations view so it re-fetches from the DB.
       window.dispatchEvent(new CustomEvent("recommendations-updated"));
     } catch (err: any) {
+      if (selectedKeyRef.current !== projectKey) return;
       console.error("Failed to evaluate recommendations:", err);
       // Non-fatal — clear so stale data isn't shown
       setRecommendations([]);
@@ -2101,9 +2111,11 @@ export function ProjectEditor({
     }
   };
 
-  const loadProjectFiles = async (name: string) => {
+  /** Loads the instruction files. A reply that comes once `isWanted` is false changes nothing. */
+  const loadProjectFiles = async (name: string, isWanted: () => boolean = () => true) => {
     try {
       const raw: string = await invoke("get_project_file_info", { name });
+      if (!isWanted()) return;
       const files: ProjectFileInfo[] = JSON.parse(raw);
       setProjectFiles(files);
       // Auto-select first file if none selected or previous one isn't available
@@ -2111,7 +2123,7 @@ export function ProjectEditor({
         const currentValid = activeProjectFile && files.some(f => f.filename === activeProjectFile);
         const filename = currentValid ? activeProjectFile! : files[0].filename;
         setActiveProjectFile(filename);
-        await loadProjectFileContent(name, filename);
+        await loadProjectFileContent(name, filename, isWanted);
       } else {
         setActiveProjectFile(null);
         setProjectFileContent("");
@@ -2119,19 +2131,22 @@ export function ProjectEditor({
         setProjectFileDirty(false);
       }
     } catch {
+      if (!isWanted()) return;
       setProjectFiles([]);
       setActiveProjectFile(null);
       setProjectFileContent("");
     }
   };
 
-  const loadProjectFileContent = async (projectKey: string, filename: string) => {
+  const loadProjectFileContent = async (projectKey: string, filename: string, isWanted: () => boolean = () => true) => {
     try {
       const content: string = await invoke("read_project_file", { name: projectKey, filename });
+      if (!isWanted()) return;
       setProjectFileContent(content);
       setProjectFileEditing(false);
       setProjectFileDirty(false);
     } catch {
+      if (!isWanted()) return;
       setProjectFileContent("");
       setProjectFileEditing(false);
       setProjectFileDirty(false);
@@ -2244,6 +2259,17 @@ export function ProjectEditor({
     if (isCreating) {
       await cancelCreate();
     }
+    const selection = ++selectionSeq.current;
+    const isCurrent = () => selectionSeq.current === selection;
+    releaseRead.current?.();
+    const endRead = integrationRead(projectKey);
+    // After a change to the integrations, no save may land between this read and the unlock.
+    const release = endRead ? await takeSaveTurn(projectSaveKey(projectKey)) : null;
+    if (!isCurrent()) {
+      release?.();
+      return;
+    }
+    releaseRead.current = release;
     try {
       // Fetch both the stored state and the autodetected state in parallel so
       // we can tell whether detection found anything new that hasn't been saved.
@@ -2251,6 +2277,7 @@ export function ProjectEditor({
         invoke<string>("autodetect_project_dependencies", { name: projectKey }),
         invoke<string>("read_project", { name: projectKey, includePending: true }),
       ]);
+      if (!isCurrent() || integrationsChanging(projectKey)) return;
       const parsed = JSON.parse(rawDetected);
       const stored = JSON.parse(rawStored);
 
@@ -2312,6 +2339,12 @@ export function ProjectEditor({
         hooks: stored.hooks || [],
         profiles: stored.profiles || [],
         profile_contributions: stored.profile_contributions || {},
+        integrations: stored.integrations || [],
+        integration_contributions: stored.integration_contributions || {},
+        local_confirmed_integrations: stored.local_confirmed_integrations || [],
+        local_ignored_integrations: stored.local_ignored_integrations || [],
+        local_integration_accounts: stored.local_integration_accounts || {},
+        pending_integrations: stored.pending_integrations || [],
         contexts: stored.contexts || [],
         group_context_contributions: stored.group_context_contributions || {},
         group_profile_contributions: stored.group_profile_contributions || {},
@@ -2346,7 +2379,8 @@ export function ProjectEditor({
       setError(null);
       // Load project files for this project
       if (data.directory && data.agents.length > 0) {
-        await loadProjectFiles(projectKey);
+        await loadProjectFiles(projectKey, isCurrent);
+        if (!isCurrent()) return;
       } else {
         setProjectFiles([]);
         setActiveProjectFile(null);
@@ -2354,11 +2388,6 @@ export function ProjectEditor({
         setProjectFileEditing(false);
         setProjectFileDirty(false);
       }
-      await loadMemories(projectKey);
-      await loadGroups(projectKey);
-      await loadActivity(projectKey);
-      await loadRecommendations(projectKey);
-      await loadDocs(projectKey);
       // Reset activity tab pagination for the newly selected project
       setActivityPage(0);
       setActivityPageEntries([]);
@@ -2368,8 +2397,24 @@ export function ProjectEditor({
       // selectedKey effect above has already started reloading it. Clearing here can win
       // the race against that load and wipe the top-level tool tabs (e.g. Build).
       setToolTab(null);
+      if (endRead && savesWaiting(projectSaveKey(projectKey))) {
+        // A save has queued up behind this read, which does not show it. Let it land and read again.
+        void selectProject(projectKey);
+        return;
+      }
+      endRead?.();
+      // The rest does not hold the project locked, and one slow load does not hold up the others.
+      void loadMemories(projectKey);
+      void loadGroups(projectKey);
+      void loadActivity(projectKey);
+      void loadRecommendations(projectKey);
+      void loadDocs(projectKey);
     } catch (err: any) {
-      setError(`Failed to read project: ${err}`);
+      if (!isCurrent()) return;
+      if (endRead) endRead(String(err));
+      else setError(`Failed to read project: ${err}`);
+    } finally {
+      release?.();
     }
   };
 
@@ -2427,8 +2472,10 @@ export function ProjectEditor({
   };
 
   const reloadProject = async (projectKey: string) => {
+    const selection = selectionSeq.current;
     try {
       const raw: string = await invoke("read_project", { name: projectKey, includePending: true });
+      if (selectionSeq.current !== selection) return;
       const parsed = JSON.parse(raw);
       const data: Project = {
         name: parsed.name || projectKey,
@@ -2452,6 +2499,12 @@ export function ProjectEditor({
         hooks: parsed.hooks || [],
         profiles: parsed.profiles || [],
         profile_contributions: parsed.profile_contributions || {},
+        integrations: parsed.integrations || [],
+        integration_contributions: parsed.integration_contributions || {},
+        local_confirmed_integrations: parsed.local_confirmed_integrations || [],
+        local_ignored_integrations: parsed.local_ignored_integrations || [],
+        local_integration_accounts: parsed.local_integration_accounts || {},
+        pending_integrations: parsed.pending_integrations || [],
         contexts: parsed.contexts || [],
         group_context_contributions: parsed.group_context_contributions || {},
         group_profile_contributions: parsed.group_profile_contributions || {},
@@ -2721,7 +2774,7 @@ export function ProjectEditor({
   /** Remove a project. `name` is its local_key; `displayName` is shown to the user. */
   const handleRemove = async (name: string, displayName: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    const confirmed = await ask(`Remove project "${displayName}" from Automatic?\n\n(This only removes the project from this app. Your actual project files will NOT be deleted.)`, { title: "Remove Project", kind: "warning" });
+    const confirmed = await ask(`Remove project "${dialogName(displayName)}" from Automatic?\n\n(This only removes the project from this app. Your actual project files will NOT be deleted.)`, { title: "Remove Project", kind: "warning" });
     if (!confirmed) return;
     try {
       await invoke("delete_project", { name });
@@ -3564,7 +3617,7 @@ export function ProjectEditor({
               <div className="flex items-center">{topBarAccessory}</div>
 
               {project && (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 inert:opacity-60" inert={locked}>
                 {syncStatus && syncStatus !== "syncing" && (
                   <span className={`text-[12px] ${syncStatus.startsWith("Sync failed") ? "text-danger" : "text-success"}`}>
                     {syncStatus}
@@ -3727,10 +3780,12 @@ export function ProjectEditor({
             {/* The editor body stays mounted under `areaContent`, so unsaved edits and the open tab are kept. */}
             {project && (
             <div className={areaContent === undefined ? "flex flex-1 min-h-0 flex-col" : "hidden"}>
+            {selectedKey && !isCreating && <ProjectLockNotice projectKey={selectedKey} change={integrationChange} />}
             {/* ── Archived notice ─────────────────────────────────── */}
             {archived && (
               <div
                 role="status"
+                inert={locked}
                 className="flex flex-shrink-0 items-center justify-between gap-3 border-b border-border-strong/35 bg-bg-input px-6 py-2 text-[12px] text-text-muted"
               >
                 <span className="flex min-w-0 items-center gap-1.5">
@@ -3753,6 +3808,7 @@ export function ProjectEditor({
             {!archived && missingAfterUnarchive.length > 0 && (
               <div
                 role="status"
+                inert={locked}
                 className="flex flex-shrink-0 items-start justify-between gap-3 border-b border-border-strong/35 bg-bg-input px-6 py-2 text-[12px] text-warning"
               >
                 <span className="min-w-0">
@@ -3770,7 +3826,10 @@ export function ProjectEditor({
             )}
             {/* ── Project title ───────────────────────────────────── */}
             {!isCreating && (
-              <div className="flex flex-shrink-0 items-start justify-between gap-4 border-b border-border-strong/35 px-6 pt-4 pb-3">
+              <div
+                className="flex flex-shrink-0 items-start justify-between gap-4 border-b border-border-strong/35 px-6 pt-4 pb-3 inert:opacity-60"
+                inert={locked}
+              >
                 {/* Left: name + directory */}
                 <div className="min-w-0 flex-1">
                   {isRenaming ? (
@@ -3863,29 +3922,31 @@ export function ProjectEditor({
 
             {/* ── Notice list: problems, warnings and notices ──────── */}
             {!isCreating && selectedKey && project && (
-              <ProjectNoticeList
-                key={selectedKey}
-                projectKey={selectedKey}
-                notices={notices}
-                renderNotice={(notice) => (
-                  <ProjectNoticeView
-                    notice={notice}
-                    project={project}
-                    selectedKey={selectedKey}
-                    readOnly={readOnly || archived}
-                    dirty={dirty || projectFileDirty}
-                    syncing={syncStatus === "syncing"}
-                    onSync={handleSync}
-                    onRelinkFolder={() => void handleRelinkFolder()}
-                    onRemoveProject={() => handleRemove(selectedKey, project.name)}
-                    onOpenDriftFile={(file, agentLabel) => setDriftDiffFile({ file, agentLabel })}
-                    onOpenInstructionConflict={setInstructionConflict}
-                    onOpenCustomConflict={setCustomAssetConflict}
-                    reloadProject={refreshCheckoutDecisions}
-                    refreshProblems={() => refreshProblemsReport(selectedKey)}
-                  />
-                )}
-              />
+              <div className="flex-shrink-0 inert:opacity-60" inert={locked}>
+                <ProjectNoticeList
+                  key={selectedKey}
+                  projectKey={selectedKey}
+                  notices={notices}
+                  renderNotice={(notice) => (
+                    <ProjectNoticeView
+                      notice={notice}
+                      project={project}
+                      selectedKey={selectedKey}
+                      readOnly={readOnly || archived}
+                      dirty={dirty || projectFileDirty}
+                      syncing={syncStatus === "syncing"}
+                      onSync={handleSync}
+                      onRelinkFolder={() => void handleRelinkFolder()}
+                      onRemoveProject={() => handleRemove(selectedKey, project.name)}
+                      onOpenDriftFile={(file, agentLabel) => setDriftDiffFile({ file, agentLabel })}
+                      onOpenInstructionConflict={setInstructionConflict}
+                      onOpenCustomConflict={setCustomAssetConflict}
+                      reloadProject={refreshCheckoutDecisions}
+                      refreshProblems={() => refreshProblemsReport(selectedKey)}
+                    />
+                  )}
+                />
+              </div>
             )}
 
             {/* ── New project wizard (7 steps) ─────────────────────── */}
@@ -4423,6 +4484,7 @@ export function ProjectEditor({
             })()}
 
             {/* Tab content */}
+            <div ref={editorBody} tabIndex={-1} inert={locked} className="flex min-h-0 flex-1 flex-col outline-none inert:opacity-60">
 
             {/* ── Project File tab (full-bleed layout) ──────────── */}
             {projectTab === "project_file" && project && (
@@ -4671,6 +4733,21 @@ export function ProjectEditor({
                   />
                 )}
 
+                {/* ── Integrations tab ─────────────────────────────────── */}
+                {projectTab === "integrations" && project && selectedKey && !isCreating && (
+                  <IntegrationsPanel
+                    key={selectedKey}
+                    project={project}
+                    projectKey={selectedKey}
+                    integrations={integrations}
+                    readOnly={readOnly}
+                    archived={archived}
+                    dirty={dirty || projectFileDirty}
+                    onOpenInLibrary={onNavigateToIntegration}
+                    onOpenInDiscover={onNavigateToDiscoverIntegration}
+                  />
+                )}
+
                 {/* ── MCP Servers tab ──────────────────────────────────── */}
                 {projectTab === "mcp_servers" && project && (
                   <McpServersPanel
@@ -4710,60 +4787,62 @@ export function ProjectEditor({
 
                 {/* ── Documentation: Files & Dirs tab ─────────────── */}
                 {projectTab === "docs_files" && project && (
-                  <DocsFilesPanel
-                    project={project}
-                    fileDocEntries={fileDocEntries}
-                    showDocPathForm={showDocPathForm}
-                    setShowDocPathForm={setShowDocPathForm}
-                    docNewPath={docNewPath}
-                    setDocNewPath={setDocNewPath}
-                    docNewPathSummary={docNewPathSummary}
-                    setDocNewPathSummary={setDocNewPathSummary}
-                    handleAddDocPath={handleAddDocPath}
-                    handleBrowseDocPath={handleBrowseDocPath}
-                    handleBrowseDocFile={handleBrowseDocFile}
-                    removeDocEntry={removeDocEntry}
-                  />
+                  <DocsArea projectDocs={projectDocs} hasFolder={Boolean(project.directory)} onRetry={() => selectedKey && void loadDocs(selectedKey)}>
+                    <DocsFilesPanel
+                      project={project}
+                      fileDocEntries={fileDocEntries}
+                      showDocPathForm={docDrafts.path.open}
+                      setShowDocPathForm={(open) => changeDocDrafts((d) => ({ path: { ...d.path, open } }))}
+                      docNewPath={docDrafts.path.path}
+                      setDocNewPath={setDocPath}
+                      docNewPathSummary={docDrafts.path.summary}
+                      setDocNewPathSummary={(summary) => changeDocDrafts((d) => ({ path: { ...d.path, summary } }))}
+                      handleAddDocPath={handleAddDocPath}
+                      handleBrowseDocPath={handleBrowseDocPath}
+                      handleBrowseDocFile={handleBrowseDocFile}
+                      removeDocEntry={removeDocEntry}
+                    />
+                  </DocsArea>
                 )}
 
                  {/* ── Documentation: Links tab ─────────────────────── */}
                  {projectTab === "docs_links" && project && (
-                   <DocsLinksPanel
-                     project={project}
-                     linkDocEntries={linkDocEntries}
-                     showDocLinkForm={showDocLinkForm}
-                     setShowDocLinkForm={setShowDocLinkForm}
-                     docNewLinkUrl={docNewLinkUrl}
-                     setDocNewLinkUrl={setDocNewLinkUrl}
-                     docNewLinkLabel={docNewLinkLabel}
-                     setDocNewLinkLabel={setDocNewLinkLabel}
-                     handleAddDocLink={handleAddDocLink}
-                     removeDocEntry={removeDocEntry}
-                     handleExternalLinkClick={handleExternalLinkClick}
-                   />
+                   <DocsArea projectDocs={projectDocs} hasFolder={Boolean(project.directory)} onRetry={() => selectedKey && void loadDocs(selectedKey)}>
+                     <DocsLinksPanel
+                       project={project}
+                       linkDocEntries={linkDocEntries}
+                       showDocLinkForm={docDrafts.link.open}
+                       setShowDocLinkForm={(open) => changeDocDrafts((d) => ({ link: { ...d.link, open } }))}
+                       docNewLinkUrl={docDrafts.link.url}
+                       setDocNewLinkUrl={(url) => changeDocDrafts((d) => ({ link: { ...d.link, url } }))}
+                       docNewLinkLabel={docDrafts.link.label}
+                       setDocNewLinkLabel={(label) => changeDocDrafts((d) => ({ link: { ...d.link, label } }))}
+                       handleAddDocLink={handleAddDocLink}
+                       removeDocEntry={removeDocEntry}
+                       handleExternalLinkClick={handleExternalLinkClick}
+                     />
+                   </DocsArea>
                  )}
 
                 {/* ── Documentation: Notes tab ─────────────────────── */}
                 {projectTab === "docs_notes" && project && (
-                  <DocsNotesPanel
-                    project={project}
-                    docs={parsedDocs()}
-                    docNoteSelected={docNoteSelected}
-                    docNoteContent={docNoteContent}
-                    setDocNoteContent={setDocNoteContent}
-                    docNoteDirty={docNoteDirty}
-                    setDocNoteDirty={setDocNoteDirty}
-                    docNoteSaving={docNoteSaving}
-                    docNoteLoading={docNoteLoading}
-                    docNewNoteCreating={docNewNoteCreating}
-                    setDocNewNoteCreating={setDocNewNoteCreating}
-                    docNewNoteName={docNewNoteName}
-                    setDocNewNoteName={setDocNewNoteName}
-                    createDocNote={createDocNote}
-                    loadDocNote={loadDocNote}
-                    saveDocNote={saveDocNote}
-                    removeDocEntry={removeDocEntry}
-                  />
+                  <DocsArea projectDocs={projectDocs} hasFolder={Boolean(project.directory)} onRetry={() => selectedKey && void loadDocs(selectedKey)}>
+                    <DocsNotesPanel
+                      project={project}
+                      docs={projectDocs.docs ?? {}}
+                      note={docDrafts.note}
+                      editNote={(content) => changeDocDrafts((d) => (d.note ? { note: { ...d.note, content, dirty: true } } : {}))}
+                      docNoteSaving={docDrafts.noteSaving}
+                      docNewNoteCreating={docDrafts.newNote.open}
+                      setDocNewNoteCreating={(open) => changeDocDrafts((d) => ({ newNote: { ...d.newNote, open } }))}
+                      docNewNoteName={docDrafts.newNote.name}
+                      setDocNewNoteName={(name) => changeDocDrafts((d) => ({ newNote: { ...d.newNote, name } }))}
+                      createDocNote={createDocNote}
+                      loadDocNote={loadDocNote}
+                      saveDocNote={saveDocNote}
+                      removeDocEntry={removeDocEntry}
+                    />
+                  </DocsArea>
                 )}
 
                 {/* ── Contexts tab ─────────────────────────────────── */}
@@ -4896,6 +4975,7 @@ export function ProjectEditor({
               </div>
             </div>
             )}
+            </div>
                 </>
               );
               if (navLayout === "sidebar" && !isSecondaryActive) {
@@ -4983,12 +5063,14 @@ export function ProjectEditor({
           // Loading: SEAM 1 (selectProject) or SEAM 2 (startCreate) will
           // populate `project` shortly. Render an empty pane to avoid flashing
           // the old "No Project Selected" empty state — the router now owns
-          // the no-selection screen (ProjectsOverview).
-          null
+          // the no-selection screen (ProjectsOverview). A project that is
+          // locked says so.
+          selectedKey && !isCreating && <ProjectLockNotice projectKey={selectedKey} change={integrationChange} />
         )}
       </div>
     </div>
 
+    {!locked && <>
     {/* ── Drift diff modal ─────────────────────────────────────────────── */}
     {driftDiffFile && (
       <DriftDiffModal
@@ -5145,6 +5227,7 @@ export function ProjectEditor({
         }}
       />
     )}
+    </>}
 
     </>
   );

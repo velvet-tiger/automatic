@@ -40,6 +40,8 @@ interface ProjectsProps {
   onNavigateToSkillStore?: (skillId: string) => void;
   onNavigateToSkillStoreWithResult?: (result: { id: string; name: string; source: string; installs: number }) => void;
   onNavigateToDiscoverMcp?: (slug: string) => void;
+  onNavigateToIntegration?: (id: string) => void;
+  onNavigateToDiscoverIntegration?: (id: string | null) => void;
   onNavigateToGroup?: (groupName: string) => void;
   onNavigateToCommand?: (commandId: string) => void;
   onNavigateToRule?: (ruleId: string) => void;
@@ -103,6 +105,8 @@ export default function Projects({
   onNavigateToSkillStore,
   onNavigateToSkillStoreWithResult,
   onNavigateToDiscoverMcp,
+  onNavigateToIntegration,
+  onNavigateToDiscoverIntegration,
   onNavigateToGroup,
   onNavigateToCommand,
   onNavigateToRule,
@@ -445,6 +449,8 @@ export default function Projects({
     onNavigateToSkillStore,
     onNavigateToSkillStoreWithResult,
     onNavigateToDiscoverMcp,
+    onNavigateToIntegration,
+    onNavigateToDiscoverIntegration,
     onNavigateToGroup,
     onNavigateToCommand,
     onNavigateToRule,

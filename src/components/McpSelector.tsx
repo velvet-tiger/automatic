@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { DropdownMenu } from "./DropdownMenu";
 import { invoke } from "@tauri-apps/api/core";
-import { InheritedBadge, LockedRemoveButton } from "./ProtectionBadge";
+import { InheritedBadge, LockedRemoveButton, type ItemProvider } from "./ProtectionBadge";
 import {
   Plus,
   Server,
@@ -66,8 +66,8 @@ interface McpSelectorProps {
   onToggleEnabled?: (serverName: string, enabled: boolean) => void | Promise<void>;
   /** Server names that cannot be removed or toggled (e.g. provided by a profile). */
   lockedServers?: string[];
-  /** Name of the profile that provides a server, when one does. Renders a badge. */
-  lockedLabel?: (serverName: string) => string | undefined;
+  /** The profile or integration that provides a server, when one does. Renders a badge. */
+  lockedLabel?: (serverName: string) => ItemProvider | undefined;
   /** Server names that only this project can see. Renders a "Project" badge. */
   projectServers?: string[];
   /** Extra controls shown beside "Add from Library". */
@@ -487,7 +487,7 @@ export function McpSelector({
 
                 <McpAvailabilityPill name={srv} />
                 {projectServers.includes(srv) && <ProjectServerBadge />}
-                {inheritedFrom && <InheritedBadge profile={inheritedFrom} />}
+                {inheritedFrom && <InheritedBadge by={inheritedFrom} />}
 
                 {canToggleEnabled && (
                   <button
@@ -517,7 +517,7 @@ export function McpSelector({
                     {showRemoveButtonAlways ? <Trash2 size={12} /> : <X size={12} />}
                   </button>
                 )}
-                {isLocked && <LockedRemoveButton profile={inheritedFrom} />}
+                {isLocked && <LockedRemoveButton by={inheritedFrom} />}
               </div>
 
               {/* Inline config card */}

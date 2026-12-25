@@ -13,8 +13,8 @@ export const FALLBACK_TAB = "projects";
 /** Section every unknown or removed saved section falls back to. */
 export const FALLBACK_SECTION = "projects";
 
-/** Where a saved tab for the removed Discover Collections page opens. */
-export const COLLECTIONS_REPLACEMENT_TAB = "discover-home";
+/** Where a saved tab for the removed Discover Collections page opens: the page that took its place. */
+export const COLLECTIONS_REPLACEMENT_TAB = "discover-integrations";
 
 /** Removed tabs and the tab that replaced each one. */
 const RENAMED_TABS: ReadonlyMap<string, string> = new Map([

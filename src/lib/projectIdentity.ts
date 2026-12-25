@@ -10,7 +10,11 @@
  * See automatic-meta/general/plans/projects/project-identity.md, stage 3b.
  */
 import { invoke } from "@tauri-apps/api/core";
-import type { ProfileContribution, ProjectSummary } from "../pages/workspace/projects/types";
+import {
+  PROFILE_RESOURCE_KINDS,
+  type ProfileContribution,
+  type ProjectSummary,
+} from "../pages/workspace/projects/types";
 import { migrateProjectStorageOnce } from "./projectStorageMigration";
 
 /**
@@ -88,6 +92,12 @@ interface CheckoutDecisions {
   profiles?: string[];
   group_profile_contributions?: Record<string, string[]>;
   profile_contributions?: Record<string, ProfileContribution>;
+  integrations?: string[];
+  integration_contributions?: Record<string, ProfileContribution>;
+  local_confirmed_integrations?: string[];
+  local_ignored_integrations?: string[];
+  local_integration_accounts?: Record<string, string>;
+  pending_integrations?: string[];
   local_awaiting_confirmation?: boolean;
   local_writable_folders?: string[];
   local_writable_folders_notice_hidden?: boolean;
@@ -130,6 +140,34 @@ export function mergeProfileContributions(
   return { ...Object.fromEntries(released), ...fresh };
 }
 
+/** Every entry either record lists, per kind. */
+function unionContribution(held: ProfileContribution, fresh: ProfileContribution): ProfileContribution {
+  const union: ProfileContribution = {};
+  for (const kind of PROFILE_RESOURCE_KINDS) {
+    const names = [...new Set([...(held[kind] ?? []), ...(fresh[kind] ?? [])])];
+    if (names.length > 0) union[kind] = names;
+  }
+  return union;
+}
+
+/**
+ * The integration records an editor with unsaved edits should hold. An
+ * integration provides a different server after its account changes, and none
+ * once it is removed, while the held lists still name the old one. Every held
+ * entry stays recorded, so the next save releases it instead of adopting it as
+ * the project's own.
+ */
+export function mergeIntegrationContributions(
+  held: Record<string, ProfileContribution>,
+  fresh: Record<string, ProfileContribution>,
+): Record<string, ProfileContribution> {
+  const merged = { ...held };
+  for (const [id, contribution] of Object.entries(fresh)) {
+    merged[id] = unionContribution(held[id] ?? {}, contribution);
+  }
+  return merged;
+}
+
 /**
  * `held` with the per-checkout decisions of `fresh`. For an editor holding
  * unsaved edits, which a full reload would discard. `base` is the stored
@@ -161,6 +199,15 @@ export function withCheckoutDecisions<T extends CheckoutDecisions>(
       fresh.profile_contributions ?? {},
       fresh.profiles ?? [],
     ),
+    integrations: fresh.integrations ?? [],
+    integration_contributions: mergeIntegrationContributions(
+      held.integration_contributions ?? {},
+      fresh.integration_contributions ?? {},
+    ),
+    local_confirmed_integrations: fresh.local_confirmed_integrations ?? [],
+    local_ignored_integrations: fresh.local_ignored_integrations ?? [],
+    local_integration_accounts: fresh.local_integration_accounts ?? {},
+    pending_integrations: fresh.pending_integrations ?? [],
     local_awaiting_confirmation: fresh.local_awaiting_confirmation === true,
     local_writable_folders: fresh.local_writable_folders ?? [],
     local_writable_folders_notice_hidden: fresh.local_writable_folders_notice_hidden === true,

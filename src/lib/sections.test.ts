@@ -17,12 +17,12 @@ describe("sections", () => {
     expect(migrateSavedTab(ALL_MAP_TAB, knownTabs(SECTIONS))).toBe(ALL_MAP_TAB);
   });
 
-  it("opens the Discover overview for a saved Collections tab", () => {
+  it("opens Discover Integrations for a saved Collections tab", () => {
     const tabs = knownTabs(SECTIONS);
     expect(tabs.has("discover-collections")).toBe(false);
-    expect(COLLECTIONS_REPLACEMENT_TAB).toBe("discover-home");
+    expect(tabs.has(COLLECTIONS_REPLACEMENT_TAB)).toBe(true);
     const opened = migrateSavedTab("discover-collections", tabs);
-    expect(opened).toBe("discover-home");
+    expect(opened).toBe("discover-integrations");
     expect(sectionForTab(opened)).toBe("discover");
   });
 

@@ -142,6 +142,23 @@ vi.mock("./pages/workspace/Subagents", () => ({ default: () => <h1>Sub-Agents pa
 vi.mock("./pages/workspace/Commands", () => ({ default: () => <h1>Commands page</h1> }));
 vi.mock("./pages/workspace/Hooks", () => ({ default: () => <h1>Hooks page</h1> }));
 vi.mock("./pages/workspace/Skills", () => ({ default: () => <h1>Skills page</h1> }));
+vi.mock("./pages/workspace/Integrations", () => ({
+  default: ({ initialIntegration, onBrowseDiscover }: { initialIntegration?: string | null; onBrowseDiscover: () => void }) => (
+    <>
+      <h1>Integrations page</h1>
+      <p>open: {initialIntegration ?? "none"}</p>
+      <button onClick={onBrowseDiscover}>browse</button>
+    </>
+  ),
+}));
+vi.mock("./pages/discover/DiscoverIntegrations", () => ({
+  default: ({ onOpenInLibrary }: { onOpenInLibrary: (id: string) => void }) => (
+    <>
+      <h1>Discover Integrations page</h1>
+      <button onClick={() => onOpenInLibrary("linear-id")}>view linear</button>
+    </>
+  ),
+}));
 vi.mock("./pages/workspace/McpServers", () => ({ default: () => <h1>MCP Servers page</h1> }));
 vi.mock("./pages/workspace/Providers", () => ({ default: () => <h1>Providers page</h1> }));
 vi.mock("./pages/workspace/Tools", () => ({ default: () => <h1>Tools page</h1> }));
@@ -217,6 +234,21 @@ describe("App Workspace navigation", () => {
     provider.project = null;
   });
 
+  it("opens Discover Integrations for a saved Collections tab, and leads on to the Library", async () => {
+    localStorage.setItem("automatic.activeTab", "discover-collections");
+    localStorage.setItem("automatic.activeSection", "discover");
+    mockInvoke(appRoutes(false, false, true));
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Discover Integrations page" })).toBeInTheDocument();
+    expect(localStorage.getItem("automatic.activeTab")).toBe("discover-integrations");
+
+    fireEvent.click(screen.getByRole("button", { name: "view linear" }));
+    expect(screen.getByRole("heading", { name: "Integrations page" })).toBeInTheDocument();
+    expect(screen.getByText("open: linear-id")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "browse" }));
+    expect(screen.getByRole("heading", { name: "Discover Integrations page" })).toBeInTheDocument();
+  });
+
   it("keeps the project tree one width in every area, activates sessions only in a Sessions area, and never remounts the tree", async () => {
     localStorage.setItem("automatic.sessionColumns", JSON.stringify({ projects: 260, sessions: 300 }));
     await mountApp(true);
@@ -287,7 +319,7 @@ describe("App Workspace navigation", () => {
     try {
       expect(screen.queryByText("My Library")).toBeNull();
       const group = screen.getByText("Connect").parentElement!;
-      expect(within(group).getAllByRole("button").map((b) => b.textContent)).toEqual(["MCP Servers", "Providers", "Tools"]);
+      expect(within(group).getAllByRole("button").map((b) => b.textContent)).toEqual(["Integrations", "MCP Servers", "Providers", "Tools"]);
       expect(screen.getByTestId("library")).toBe(overview);
     } finally {
       act(() => setUi2(false));
@@ -315,7 +347,7 @@ describe("App Workspace navigation", () => {
     it("draws the top bar's Discover links without the brand fill", async () => {
       await mountApp(true);
       fireEvent.click(screen.getByRole("button", { name: "Library" }));
-      for (const [item, link] of [["Skills", "Skill Store"], ["Templates", "Discover Templates"], ["MCP Servers", "Discover MCP Servers"]]) {
+      for (const [item, link] of [["Skills", "Skill Store"], ["Templates", "Discover Templates"], ["Integrations", "Discover Integrations"], ["MCP Servers", "Discover MCP Servers"]]) {
         fireEvent.click(screen.getByRole("button", { name: item }));
         // Themes style .bg-brand outside the layers, so a ui2: class cannot undo it.
         expect(screen.getByRole("button", { name: link })).not.toHaveClass("bg-brand");
