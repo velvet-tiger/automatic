@@ -314,6 +314,24 @@ pub async fn authorize_server(server_name: &str, mcp_url: &str) -> Result<String
     Ok(signed_in.0.access_token)
 }
 
+/// Sign in again to the account `connection_id`, whose server is
+/// `server_name`, as [`authorize_server`] does. Stores nothing when `attempt`
+/// is cancelled, or when the server no longer belongs to that account.
+pub(crate) async fn authorize_account(
+    connection_id: &str,
+    server_name: &str,
+    mcp_url: &str,
+    attempt: &crate::core::integrations::SignInAttempt,
+) -> Result<String, String> {
+    ensure_saved_url(server_name, mcp_url)?;
+    let scopes = crate::core::integrations::sign_in_scopes(server_name, mcp_url)?;
+    let signed_in = attempt.unless_cancelled(obtain_sign_in(mcp_url, scopes.as_deref())).await?;
+    attempt.record(connection_id, || {
+        store_sign_in(server_name, mcp_url, Some(connection_id), &signed_in)
+    })?;
+    Ok(signed_in.0.access_token)
+}
+
 /// Store a sign-in for a server, filed under the URL it was issued for.
 /// `account` is the connection the server belonged to when the sign-in began.
 /// Refused when the server changed since, as [`crate::proxy::store_if_current`]
@@ -1051,9 +1069,10 @@ pub(crate) mod fixtures {
         let port = callback.port().expect("port");
         let state = query["state"].clone();
         std::thread::spawn(move || {
-            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
-            write!(stream, "GET /callback?code=c&state={} HTTP/1.1\r\nHost: x\r\n\r\n", state)
-                .expect("send");
+            // A cancelled sign-in has closed the port.
+            let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) else { return };
+            let _ =
+                write!(stream, "GET /callback?code=c&state={} HTTP/1.1\r\nHost: x\r\n\r\n", state);
             let _ = stream.read_to_end(&mut Vec::new());
         });
     }

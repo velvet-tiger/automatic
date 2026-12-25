@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::attempts::SignInAttempt;
 use super::definition::{is_valid_integration_id, IntegrationDefinition, SignInMethod};
 use super::items::{
     config_digest, global_server_at, label_slug, same_name, update_created_entry,
@@ -256,10 +257,12 @@ fn checked_label(integration: &str, label: &str, except: Option<&str>) -> Result
 ///
 /// `sign_in` runs first and nothing is written until it succeeds, so a failed
 /// or cancelled sign-in, or an app that quits meanwhile, leaves nothing. No
-/// lock is held while the user is in the browser.
+/// lock is held while the user is in the browser. A cancel of `attempt` stops
+/// the sign-in, or finds the account already recorded.
 pub async fn connect_integration<F, Fut>(
     id: &str,
     label: &str,
+    attempt: &SignInAttempt,
     sign_in: F,
 ) -> Result<IntegrationConnection, String>
 where
@@ -271,8 +274,8 @@ where
         checked_label(id, label, None)?;
         sign_in_request(&definition)?
     };
-    let signed_in = sign_in(request.clone()).await?;
-    record_new_account(id, label, &request, &signed_in)
+    let signed_in = attempt.unless_cancelled(sign_in(request.clone())).await?;
+    record_new_account(id, label, &request, &signed_in, attempt)
 }
 
 fn sign_in_request(definition: &IntegrationDefinition) -> Result<SignInRequest, String> {
@@ -285,13 +288,14 @@ fn sign_in_request(definition: &IntegrationDefinition) -> Result<SignInRequest, 
     })
 }
 
-/// Write the entry, its token and the record of a sign-in that succeeded. A
-/// failure takes back the ones already written.
+/// Record a sign-in that succeeded as a new account, unless the user
+/// cancelled `attempt`.
 fn record_new_account(
     id: &str,
     label: &str,
     request: &SignInRequest,
     signed_in: &SignedIn,
+    attempt: &SignInAttempt,
 ) -> Result<IntegrationConnection, String> {
     let _writes = hold_library_writes();
     // Read again: the user may have spent minutes in the browser.
@@ -303,22 +307,33 @@ fn record_new_account(
     let server = definition.sign_in_server().ok_or("The sign-in server is gone.")?;
     let config = Value::Object(server.config.clone());
     let mut connection = new_connection(&definition, label, String::new(), &request.url);
-    let name = created_server_name(&server.name, &connection.label, &connection.id);
-    connection.server = name.clone();
+    connection.server = created_server_name(&server.name, &connection.label, &connection.id);
     connection.written = Some(config_digest(&config));
-    create_mcp_server_config(&name, &config.to_string())?;
+    attempt.record(&connection.id, || write_account(&connection, &config, &request.url, signed_in))?;
+    crate::core::invalidate_connection_status(&connection.server);
+    Ok(connection)
+}
 
+/// Write the entry, the token and the record of `connection`. A failure takes
+/// back the ones already written.
+fn write_account(
+    connection: &IntegrationConnection,
+    config: &Value,
+    url: &str,
+    signed_in: &SignedIn,
+) -> Result<(), String> {
+    let name = &connection.server;
+    create_mcp_server_config(name, &config.to_string())?;
     // The record is not written yet, so the server has no account.
-    let stored = crate::oauth::store_sign_in(&name, &request.url, None, signed_in)
-        .and_then(|()| write_connection(&connection));
+    let stored = crate::oauth::store_sign_in(name, url, None, signed_in)
+        .and_then(|()| write_connection(connection));
     if let Err(error) = stored {
-        if let Err(e) = remove_mcp_server_entry(&name) {
+        if let Err(e) = remove_mcp_server_entry(name) {
             eprintln!("[automatic] could not take back the MCP server '{}': {}", name, e);
         }
         return Err(error);
     }
-    crate::core::invalidate_connection_status(&name);
-    Ok(connection)
+    Ok(())
 }
 
 // ── Adopt ────────────────────────────────────────────────────────────────────
@@ -548,6 +563,20 @@ pub(super) fn has_usable_server(
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::*;
+    use crate::core::integrations::fixtures::{definition, deliver};
+    use serde_json::json;
+
+    pub(crate) fn new_attempt() -> std::sync::Arc<SignInAttempt> {
+        SignInAttempt::begin(&uuid::Uuid::new_v4().to_string()).expect("attempt")
+    }
+
+    /// Deliver `id` with its sign-in server at `base`, a service on this machine.
+    pub(crate) fn deliver_at(id: &str, base: &str) {
+        crate::core::integrations::definition::loopback::allow_on_this_thread();
+        let mut local = definition(id);
+        local["provides"]["mcp_servers"][0]["config"]["url"] = json!(format!("{}/mcp", base));
+        deliver(&[local]);
+    }
 
     /// Run `connect_integration` with `answer` in place of the browser.
     pub(crate) fn connect_with(
@@ -558,7 +587,9 @@ pub(crate) mod fixtures {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime")
-            .block_on(connect_integration(id, label, |request| async move { answer(request) }))
+            .block_on(connect_integration(id, label, &new_attempt(), |request| async move {
+                answer(request)
+            }))
     }
 
     /// Connect an account whose token is `<label>-token`.
@@ -904,12 +935,25 @@ mod tests {
         });
     }
 
-    /// Deliver `id` with its sign-in server at `base`.
-    fn deliver_at(id: &str, base: &str) {
-        super::super::definition::loopback::allow_on_this_thread();
-        let mut local = definition(id);
-        local["provides"]["mcp_servers"][0]["config"]["url"] = json!(format!("{}/mcp", base));
-        deliver(&[local]);
+    #[test]
+    fn a_cancel_after_the_browser_and_before_the_store_leaves_nothing() {
+        with_temp_home(|| {
+            deliver(&[definition("con-cancel")]);
+            let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+            let attempt = SignInAttempt::begin("con-cancel").expect("begin");
+            let result = runtime.block_on(connect_integration(
+                "con-cancel",
+                "Acme",
+                &attempt,
+                |_| async {
+                    assert_eq!(crate::core::integrations::cancel_sign_in("con-cancel"), None);
+                    Ok(SignedIn::fixture("t"))
+                },
+            ));
+            assert!(result.expect_err("cancelled").contains("cancelled"));
+            assert_eq!(servers(), Vec::<String>::new());
+            assert_eq!(list_connections().expect("list"), []);
+        });
     }
 
     #[test]
@@ -927,7 +971,7 @@ mod tests {
                 |_| {},
                 |base| async move {
                     deliver_at("con-again", &base);
-                    let account = connect_integration("con-again", "Acme", |_| async {
+                    let account = connect_integration("con-again", "Acme", &new_attempt(), |_| async {
                         Ok(SignedIn::fixture("first"))
                     })
                     .await?;
@@ -956,7 +1000,7 @@ mod tests {
                             save_server("mine", &url);
                             adopt_integration_server(id, "mine", "Mine").expect("adopt")
                         } else {
-                            connect_integration(id, "Acme", |_| async {
+                            connect_integration(id, "Acme", &new_attempt(), |_| async {
                                 Ok(SignedIn::fixture("first"))
                             })
                             .await

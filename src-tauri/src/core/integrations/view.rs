@@ -122,6 +122,21 @@ pub fn connection_view(connection: IntegrationConnection) -> Result<ConnectionVi
     Ok(Statuses::read()?.view(connection))
 }
 
+/// `connection` as the interface shows it when `problem` kept its status from
+/// being read.
+pub fn unchecked_connection_view(
+    connection: IntegrationConnection,
+    problem: String,
+) -> ConnectionView {
+    ConnectionView {
+        status: McpConnectionStatus::local(McpConnectionState::CheckFailed, Some(problem)),
+        id: connection.id,
+        label: connection.label,
+        server: connection.server,
+        adopted: connection.adopted,
+    }
+}
+
 /// Every integration in use, sorted by name.
 pub fn list_integrations() -> Result<Vec<IntegrationView>, String> {
     let definitions = active_definitions()?;

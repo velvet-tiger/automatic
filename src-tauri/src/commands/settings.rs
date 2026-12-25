@@ -72,6 +72,7 @@ pub fn reinstall_defaults() -> Result<(), String> {
 
 #[tauri::command]
 pub fn erase_app_data() -> Result<core::ClearedCustomGateway, String> {
+    let _changed = super::integrations::IntegrationsChanged::on_finish();
     core::erase_app_data()
 }
 

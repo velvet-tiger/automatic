@@ -3,8 +3,14 @@
 //! The rules live in `core::integrations`. What is here saves a project,
 //! records the decision and brings the affected projects in step.
 
+use std::sync::OnceLock;
+
+use serde::Serialize;
+
 use crate::core;
-use crate::core::integrations::{self, ConnectionView, IntegrationConnection, IntegrationView};
+use crate::core::integrations::{
+    self, ConnectionView, IntegrationConnection, IntegrationView, SignInAttempt,
+};
 
 use super::mcp_servers::prune_mcp_server_references;
 use super::project_sweeps::{
@@ -15,6 +21,43 @@ use super::projects::{
     sync_projects_referencing_mcp_server, sync_projects_using_integration, with_each_project_mut,
 };
 
+/// Tauri event, with no payload, that an account, an attachment or an active
+/// copy may have changed.
+const CHANGED_EVENT: &str = "integrations-changed";
+
+static CHANGED_APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+/// Send [`CHANGED_EVENT`] through `app` from here on. Without an app, as in
+/// `mcp-serve`, there is no window to tell.
+pub(crate) fn start_integration_events(app: tauri::AppHandle) {
+    let _ = CHANGED_APP.set(app);
+}
+
+/// Tells the interface to read the integrations again when it goes out of
+/// scope, so a command that stops half way tells it too. Create it before any
+/// lock is taken: the interface reads at once.
+#[must_use]
+pub(crate) struct IntegrationsChanged(());
+
+impl IntegrationsChanged {
+    pub(crate) fn on_finish() -> Self {
+        Self(())
+    }
+}
+
+impl Drop for IntegrationsChanged {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        tests::EMITTED.with_borrow_mut(|emitted| emitted.push(core::holds_library_writes()));
+        if let Some(app) = CHANGED_APP.get() {
+            use tauri::Emitter;
+            if let Err(e) = app.emit(CHANGED_EVENT, ()) {
+                eprintln!("[automatic] could not report a changed integration: {}", e);
+            }
+        }
+    }
+}
+
 /// Every integration this machine has, with its accounts and projects.
 #[tauri::command(async)]
 pub fn list_integrations() -> Result<Vec<IntegrationView>, String> {
@@ -23,17 +66,61 @@ pub fn list_integrations() -> Result<Vec<IntegrationView>, String> {
 
 // ── Accounts ─────────────────────────────────────────────────────────────────
 
+/// A new account. `warning` says what failed after it was recorded.
+#[derive(Debug, Serialize)]
+pub struct ConnectedAccount {
+    pub connection: ConnectionView,
+    pub warning: Option<String>,
+}
+
+/// What a cancel found. `None` means nothing was stored.
+#[derive(Debug, Serialize)]
+pub struct CancelledSignIn {
+    pub recorded_connection_id: Option<String>,
+}
+
 /// Sign in to a new account in the browser and record it. Nothing is written
-/// when the sign-in fails or is cancelled.
+/// when the sign-in fails or is cancelled. An error means no account was
+/// added.
+///
+/// `attempt_id` is new for each call, and [`cancel_integration_sign_in`]
+/// takes it.
 #[tauri::command]
-pub async fn connect_integration(id: String, label: String) -> Result<ConnectionView, String> {
-    let connection = integrations::connect_integration(&id, &label, |request| async move {
+pub async fn connect_integration(
+    id: String,
+    label: String,
+    attempt_id: String,
+) -> Result<ConnectedAccount, String> {
+    let _changed = IntegrationsChanged::on_finish();
+    let attempt = SignInAttempt::begin(&attempt_id)?;
+    let connection = integrations::connect_integration(&id, &label, &attempt, |request| async move {
         crate::oauth::obtain_sign_in(&request.url, request.scopes.as_deref()).await
     })
     .await?;
-    tokio::task::spawn_blocking(move || use_new_connection(connection))
-        .await
-        .map_err(|e| format!("The account was added, but projects were not updated: {}", e))?
+    let recorded = connection.clone();
+    Ok(run_blocking(move || use_new_connection(connection)).await.unwrap_or_else(|e| {
+        ConnectedAccount {
+            connection: integrations::unchecked_connection_view(recorded, e.clone()),
+            warning: Some(format!("The account was added, but projects were not updated: {}", e)),
+        }
+    }))
+}
+
+/// Run `work`, which waits on the sweep worker, off the async threads.
+async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    // A test's home and its stand-in for the browser belong to its thread.
+    #[cfg(test)]
+    return Ok(work());
+    #[cfg(not(test))]
+    tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string())
+}
+
+/// Stop the sign-in `attempt_id`. The browser page can no longer finish it.
+#[tauri::command(async)]
+pub fn cancel_integration_sign_in(attempt_id: &str) -> CancelledSignIn {
+    CancelledSignIn { recorded_connection_id: integrations::cancel_sign_in(attempt_id) }
 }
 
 /// Use a server already in the library as an account. Its config and its
@@ -44,23 +131,52 @@ pub fn adopt_integration_server(
     server: &str,
     label: &str,
 ) -> Result<ConnectionView, String> {
-    use_new_connection(integrations::adopt_integration_server(id, server, label)?)
+    let _changed = IntegrationsChanged::on_finish();
+    let added = use_new_connection(integrations::adopt_integration_server(id, server, label)?);
+    if let Some(warning) = added.warning {
+        eprintln!("[automatic] {}", warning);
+    }
+    Ok(added.connection)
 }
 
 /// Give the first account of an integration to the projects that wait for
-/// one. With a second account the user chooses, project by project.
-fn use_new_connection(connection: IntegrationConnection) -> Result<ConnectionView, String> {
-    if integrations::connections_of(&connection.integration)?.len() == 1 {
-        let (id, account) = (connection.integration.clone(), connection.id.clone());
-        run_sweep_and_wait(format!("connected account {}", connection.label), move |progress| {
-            for (project, error) in give_account_to_waiting_projects(&id, &account) {
-                progress.report_failure(&project, error);
+/// one. With a second account the user chooses, project by project. The
+/// account is recorded already, so a failure is a warning.
+fn use_new_connection(connection: IntegrationConnection) -> ConnectedAccount {
+    let mut problems = Vec::new();
+    match integrations::connections_of(&connection.integration) {
+        Ok(accounts) if accounts.len() == 1 => {
+            if let Err(e) = give_to_waiting_projects(&connection) {
+                problems.push(e);
             }
-            reconcile_projects_using_integration(&id, progress);
-            Ok(())
-        })?;
+        }
+        Ok(_) => {}
+        Err(e) => problems.push(format!("Projects that wait for it were not updated. {}", e)),
     }
-    integrations::connection_view(connection)
+    let view = integrations::connection_view(connection.clone()).unwrap_or_else(|e| {
+        problems.push(format!("Its status could not be read. {}", e));
+        integrations::unchecked_connection_view(connection, e)
+    });
+    let warning =
+        (!problems.is_empty()).then(|| format!("The account was added. {}", problems.join(" ")));
+    ConnectedAccount { connection: view, warning }
+}
+
+fn give_to_waiting_projects(connection: &IntegrationConnection) -> Result<(), String> {
+    let (id, account) = (connection.integration.clone(), connection.id.clone());
+    run_sweep_and_wait(format!("connected account {}", connection.label), move |progress| {
+        let failures = give_account_to_waiting_projects(&id, &account);
+        reconcile_projects_using_integration(&id, progress);
+        let failed: Vec<String> =
+            failures.iter().map(|(project, error)| format!("'{}' ({})", project, error)).collect();
+        for (project, error) in failures {
+            progress.report_failure(&project, error);
+        }
+        if failed.is_empty() {
+            return Ok(());
+        }
+        Err(format!("These projects could not take it: {}.", failed.join(", ")))
+    })
 }
 
 /// Record `account` for each writable project that confirmed `id` and has no
@@ -84,15 +200,22 @@ fn give_account_to_waiting_projects(id: &str, account: &str) -> Vec<(String, Str
 }
 
 /// Sign in again to an account whose sign-in ran out or was refused.
+///
+/// `attempt_id` is new for each call, and [`cancel_integration_sign_in`]
+/// takes it.
 #[tauri::command]
-pub async fn sign_in_integration(connection_id: String) -> Result<(), String> {
+pub async fn sign_in_integration(connection_id: String, attempt_id: String) -> Result<(), String> {
+    let _changed = IntegrationsChanged::on_finish();
+    let attempt = SignInAttempt::begin(&attempt_id)?;
     let (server, url) = integrations::sign_in_again_at(&connection_id)?;
-    super::oauth::authorize_mcp_server(server, url).await.map(|_| ())
+    let token = crate::oauth::authorize_account(&connection_id, &server, &url, &attempt).await;
+    super::oauth::follow_sign_in(&server, token).map(|_| ())
 }
 
 /// Give an account another label.
 #[tauri::command(async)]
 pub fn rename_integration_connection(connection_id: &str, label: &str) -> Result<(), String> {
+    let _changed = IntegrationsChanged::on_finish();
     integrations::rename_integration_connection(connection_id, label)
 }
 
@@ -100,6 +223,7 @@ pub fn rename_integration_connection(connection_id: &str, label: &str) -> Result
 /// integration and need connecting. Returns their names.
 #[tauri::command(async)]
 pub fn disconnect_integration(connection_id: &str) -> Result<Vec<String>, String> {
+    let _changed = IntegrationsChanged::on_finish();
     let connection = integrations::read_connection(connection_id)?
         .ok_or("This account is no longer connected.")?;
     let label = format!("disconnected account {}", connection.label);
@@ -147,6 +271,7 @@ fn disconnect(
 /// update that changed since the user saw it is refused.
 #[tauri::command(async)]
 pub fn approve_integration_update(id: &str, digest: &str) -> Result<(), String> {
+    let _changed = IntegrationsChanged::on_finish();
     let (id, digest) = (id.to_string(), digest.to_string());
     run_sweep_and_wait(format!("updated integration {id}"), move |progress| {
         {
@@ -169,6 +294,7 @@ pub fn approve_integration_update(id: &str, digest: &str) -> Result<(), String> 
 /// An integration nobody uses is left alone, and one with nothing new costs
 /// only the look.
 pub(crate) fn follow_active_integrations(progress: &SweepProgress) {
+    let _changed = IntegrationsChanged::on_finish();
     let definitions = match integrations::active_definitions() {
         Ok(definitions) => definitions,
         Err(e) => {
@@ -234,6 +360,7 @@ pub fn attach_integration_to_project(
     id: &str,
     connection_id: Option<String>,
 ) -> Result<(), String> {
+    let _changed = IntegrationsChanged::on_finish();
     let _writes = hold_library_writes();
     let ident = writable_project(project_name)?;
     if let Some(account) = &connection_id {
@@ -251,6 +378,7 @@ pub fn set_project_integration_account(
     id: &str,
     connection_id: &str,
 ) -> Result<(), String> {
+    let _changed = IntegrationsChanged::on_finish();
     let _writes = hold_library_writes();
     let ident = writable_project(project_name)?;
     let project = read_project(&ident)?;
@@ -279,6 +407,7 @@ fn attach(ident: &str, id: &str, account: Option<&str>) -> Result<(), String> {
 /// pending one, by taking its id out of the project's config.
 #[tauri::command(async)]
 pub fn detach_integration_from_project(project_name: &str, id: &str) -> Result<(), String> {
+    let _changed = IntegrationsChanged::on_finish();
     let _writes = hold_library_writes();
     let ident = writable_project(project_name)?;
     let mut project = read_project(&ident)?;
@@ -297,6 +426,7 @@ pub fn detach_integration_from_project(project_name: &str, id: &str) -> Result<(
 /// in the committed config and stays pending.
 #[tauri::command(async)]
 pub fn ignore_project_integration(project_name: &str, id: &str) -> Result<(), String> {
+    let _changed = IntegrationsChanged::on_finish();
     let _writes = hold_library_writes();
     core::ignore_project_integration(&core::canonical_project_ident(project_name)?, id)
 }
@@ -308,11 +438,22 @@ mod tests {
     use super::super::projects::propagation_tests::{make_project, read_back, with_temp_home};
     use super::*;
     use crate::core::integrations::fixtures::*;
+    use crate::oauth::fixtures::{approve_in_browser, with_service};
     use serde_json::json;
     use std::path::{Path, PathBuf};
 
     fn attach_to(project: &str, id: &str, account: Option<&str>) {
         attach_integration_to_project(project, id, account.map(str::to_string)).expect("attach");
+    }
+
+    thread_local! {
+        /// Whether the library lock was held at each [`CHANGED_EVENT`].
+        pub(super) static EMITTED: std::cell::RefCell<Vec<bool>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn use_account(connection: IntegrationConnection) {
+        assert_eq!(use_new_connection(connection).warning, None);
     }
 
     /// A folder as a clone leaves it, imported the way the app imports it.
@@ -519,13 +660,13 @@ mod tests {
             assert_eq!(list_integrations().expect("list")[0].projects[0].connection_id, None);
 
             let account = connect("cmd-wait", "Acme");
-            use_new_connection(account.clone()).expect("use");
+            use_account(account.clone());
             assert_eq!(read_back("wait").mcp_servers, ["cmd-wait-docs", account.server.as_str()]);
             let view = &list_integrations().expect("list")[0];
             assert_eq!(view.projects[0].connection_id.as_deref(), Some(account.id.as_str()));
 
             // A second account changes no project.
-            use_new_connection(connect("cmd-wait", "Beta")).expect("use");
+            use_account(connect("cmd-wait", "Beta"));
             assert_eq!(read_back("wait").local_integration_accounts["cmd-wait"], account.id);
         });
     }
@@ -610,7 +751,7 @@ mod tests {
             project.local_integration_accounts.insert("cmd-clone".into(), account.id.clone());
             save(&key, &mut project).expect("save");
             assert_pending();
-            use_new_connection(account.clone()).expect("use");
+            use_account(account.clone());
             assert_pending();
             set_project_integration_account(&key, "cmd-clone", &account.id).expect_err("pending");
 
@@ -674,7 +815,7 @@ mod tests {
                 let before = files_in(&dir);
 
                 let account = connect("cmd-shut", "Acme");
-                use_new_connection(account.clone()).expect("use");
+                use_account(account.clone());
                 attach_integration_to_project("shut", "cmd-shut", None).expect_err("attach");
                 set_project_integration_account("shut", "cmd-shut", &account.id).expect_err("switch");
                 detach_integration_from_project("shut", "cmd-shut").expect_err("detach");
@@ -1273,6 +1414,294 @@ mod tests {
             for server in [account.server.as_str(), torn.server.as_str(), "erase-plain"] {
                 assert_eq!(crate::proxy::has_oauth_token(server, url), Ok(false), "{server}");
             }
+        });
+    }
+
+    /// An account of `id` at the service at `base`, with a token and an entry
+    /// that Automatic created or the user had.
+    async fn account_at(id: &str, base: &str, adopted: bool) -> IntegrationConnection {
+        deliver_at(id, base);
+        if !adopted {
+            return integrations::connect_integration(id, "Acme", &new_attempt(), |_| async {
+                Ok(crate::oauth::SignedIn::fixture("first"))
+            })
+            .await
+            .expect("connect");
+        }
+        let url = format!("{base}/mcp");
+        let server = format!("{id}-own");
+        core::save_mcp_server_config(&server, &json!({ "type": "http", "url": url }).to_string())
+            .expect("save");
+        integrations::adopt_integration_server(id, &server, "Mine").expect("adopt")
+    }
+
+    #[test]
+    fn no_sign_in_stores_a_token_for_an_account_that_has_gone() {
+        for (adopted, from_mcp_page) in [(false, false), (false, true), (true, false), (true, true)] {
+            with_temp_home(|_| {
+                let id = &format!("cmd-gone-{adopted}-{from_mcp_page}");
+                approve_in_browser(|_| {
+                    let account = integrations::list_connections().expect("list").remove(0);
+                    disconnect_integration(&account.id).expect("disconnect");
+                });
+                let ((result, stored), _) = with_service(
+                    |_| {},
+                    |base| async move {
+                        let account = account_at(id, &base, adopted).await;
+                        let (server, url) = (account.server.clone(), format!("{base}/mcp"));
+                        let result = if from_mcp_page {
+                            let (server, url) = (server.clone(), url.clone());
+                            crate::commands::authorize_mcp_server(server, url).await.map(|_| ())
+                        } else {
+                            sign_in_integration(account.id, format!("{id}-attempt")).await
+                        };
+                        (result, crate::proxy::has_oauth_token(&server, &url))
+                    },
+                );
+                let case = format!("adopted: {adopted}, MCP page: {from_mcp_page}");
+                assert!(result.expect_err(&case).contains("disconnected"), "{case}");
+                assert_eq!(stored, Ok(false), "{case}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_sign_in_never_reaches_another_account_that_took_the_server() {
+        with_temp_home(|_| {
+            approve_in_browser(|_| {
+                let account = integrations::list_connections().expect("list").remove(0);
+                disconnect_integration(&account.id).expect("disconnect");
+                adopt_integration_server("cmd-taken", &account.server, "Other").expect("adopt");
+            });
+            let ((result, stored), _) = with_service(
+                |_| {},
+                |base| async move {
+                    let account = account_at("cmd-taken", &base, true).await;
+                    let result = sign_in_integration(account.id, "cmd-taken".into()).await;
+                    (result, crate::proxy::has_oauth_token(&account.server, &format!("{base}/mcp")))
+                },
+            );
+            result.expect_err("another account");
+            assert_eq!(stored, Ok(false));
+        });
+    }
+
+    /// The port a sign-in waits on, from the address the browser opens.
+    fn callback_port(url: &str) -> u16 {
+        let url = reqwest::Url::parse(url).expect("url");
+        let (_, redirect) = url.query_pairs().find(|(key, _)| key == "redirect_uri").expect("redirect");
+        reqwest::Url::parse(&redirect).expect("url").port().expect("port")
+    }
+
+    #[test]
+    fn a_cancel_before_the_callback_closes_the_port_and_stores_nothing() {
+        for again in [false, true] {
+            with_temp_home(|_| {
+                let id = &format!("cmd-cancel-{again}");
+                let port = std::rc::Rc::new(std::cell::Cell::new(0));
+                let (seen, attempt) = (port.clone(), id.clone());
+                approve_in_browser(move |url| {
+                    seen.set(callback_port(url));
+                    assert_eq!(cancel_integration_sign_in(&attempt).recorded_connection_id, None);
+                });
+                let (stored, requests) = with_service(
+                    |_| {},
+                    |base| async move {
+                        if again {
+                            let account = account_at(id, &base, true).await;
+                            sign_in_integration(account.id, id.clone()).await.expect_err("cancelled");
+                            return crate::proxy::has_oauth_token(&account.server, &format!("{base}/mcp"));
+                        }
+                        deliver_at(id, &base);
+                        connect_integration(id.clone(), "Acme".into(), id.clone())
+                            .await
+                            .expect_err("cancelled");
+                        assert_eq!(integrations::list_connections().expect("list"), []);
+                        assert_eq!(core::list_mcp_server_configs().expect("list"), Vec::<String>::new());
+                        Ok(false)
+                    },
+                );
+                assert_eq!(stored, Ok(false));
+                assert!(!requests.iter().any(|r| r.starts_with("POST /token")), "{requests:?}");
+                std::net::TcpStream::connect(("127.0.0.1", port.get())).expect_err("closed");
+            });
+        }
+    }
+
+    #[test]
+    fn a_cancel_while_the_token_is_fetched_stores_nothing() {
+        for again in [false, true] {
+            with_temp_home(|_| {
+                let id = &format!("cmd-fetch-{again}");
+                approve_in_browser(|_| {});
+                with_service(
+                    |request| {
+                        if request.starts_with("POST /token") {
+                            assert_eq!(cancel_integration_sign_in(id).recorded_connection_id, None);
+                        }
+                    },
+                    |base| async move {
+                        if again {
+                            let account = account_at(id, &base, true).await;
+                            sign_in_integration(account.id, id.clone()).await.expect_err("cancelled");
+                            let url = format!("{base}/mcp");
+                            assert_eq!(crate::proxy::has_oauth_token(&account.server, &url), Ok(false));
+                        } else {
+                            deliver_at(id, &base);
+                            connect_integration(id.clone(), "Acme".into(), id.clone())
+                                .await
+                                .expect_err("cancelled");
+                            assert_eq!(integrations::list_connections().expect("list"), []);
+                        }
+                    },
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn a_cancel_after_recording_names_the_account() {
+        with_temp_home(|_| {
+            approve_in_browser(|_| {});
+            with_service(
+                |_| {},
+                |base| async move {
+                    deliver_at("cmd-late", &base);
+                    let _keep = make_project("late", |_| {});
+                    attach_to("late", "cmd-late", None);
+                    let added =
+                        connect_integration("cmd-late".into(), "Acme".into(), "cmd-late-1".into())
+                            .await
+                            .expect("connect");
+                    assert_eq!(added.warning, None);
+                    let id = &added.connection.id;
+                    assert_eq!(read_back("late").local_integration_accounts["cmd-late"], *id);
+
+                    let found = cancel_integration_sign_in("cmd-late-1");
+                    assert_eq!(
+                        serde_json::to_value(&found).expect("json"),
+                        json!({ "recorded_connection_id": id })
+                    );
+                    assert!(integrations::read_connection(id).expect("read").is_some());
+
+                    sign_in_integration(id.clone(), "cmd-late-2".into()).await.expect("sign in");
+                    let found = cancel_integration_sign_in("cmd-late-2");
+                    assert_eq!(found.recorded_connection_id.as_ref(), Some(id));
+                    assert_eq!(
+                        serde_json::to_value(cancel_integration_sign_in("cmd-unknown")).expect("json"),
+                        json!({ "recorded_connection_id": null })
+                    );
+                },
+            );
+        });
+    }
+
+    #[test]
+    fn a_failure_after_the_account_is_recorded_is_a_warning() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-warn")]);
+            let account = connect("cmd-warn", "Acme");
+            let records = core::get_automatic_dir().expect("dir").join("connections");
+            std::fs::rename(&records, records.with_extension("away")).expect("move");
+            std::fs::write(&records, "").expect("a file in its place");
+            let added = use_new_connection(account.clone());
+            assert_eq!(added.connection.id, account.id);
+            let warning = added.warning.expect("warns");
+            assert!(warning.starts_with("The account was added."), "{warning}");
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_that_could_not_take_the_first_account_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-deny")]);
+            let _keep = make_project("denied", |_| {});
+            attach_to("denied", "cmd-deny", None);
+            let account = connect("cmd-deny", "Acme");
+            let registry = core::get_projects_dir().expect("dir");
+            let allow = |mode| {
+                std::fs::set_permissions(&registry, std::fs::Permissions::from_mode(mode)).expect("mode")
+            };
+            allow(0o555);
+            let added = use_new_connection(account);
+            allow(0o755);
+            let warning = added.warning.expect("warns");
+            assert!(warning.contains("'denied'"), "{warning}");
+        });
+    }
+
+    #[test]
+    fn every_command_that_changes_an_integration_says_so_when_it_has_finished() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-tell")]);
+            let _keep = make_project("tell", |_| {});
+            let account = connect("cmd-tell", "Acme");
+            let own = json!({ "type": "http", "url": "https://cmd-tell.dev/mcp" }).to_string();
+            core::save_mcp_server_config("tell-own", &own).expect("save");
+            let told = |what: &str, command: &dyn Fn()| {
+                EMITTED.take();
+                command();
+                let held = EMITTED.take();
+                assert!(!held.is_empty(), "{what} says nothing");
+                assert!(!held.contains(&true), "{what} says so while it holds the lock");
+            };
+            let run = |future: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>| {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+                runtime.expect("runtime").block_on(future)
+            };
+            let (id, first) = ("cmd-tell", account.id.as_str());
+
+            told("adopt", &|| drop(adopt_integration_server(id, "tell-own", "Own").expect("adopt")));
+            told("rename", &|| rename_integration_connection(first, "Work").expect("rename"));
+            told("attach", &|| attach_to("tell", id, Some(first)));
+            told("switch", &|| set_project_integration_account("tell", id, first).expect("switch"));
+            told("a failed switch", &|| {
+                set_project_integration_account("tell", id, "none").expect_err("unknown")
+                    .clear()
+            });
+            told("ignore", &|| ignore_project_integration("tell", id).expect("ignore"));
+            told("detach", &|| detach_integration_from_project("tell", id).expect("detach"));
+            told("approve", &|| approve_integration_update(id, "none").expect_err("nothing").clear());
+            told("a library update", &|| follow_active_integrations(&SweepProgress::silent()));
+            told("a renamed server", &|| {
+                crate::commands::rename_mcp_server_config("tell-own", "tell-mine").map(drop).expect("rename")
+            });
+            told("a deleted server", &|| {
+                core::save_mcp_server_config("tell-spare", &own).expect("save");
+                crate::commands::delete_mcp_server_config("tell-spare").expect("delete")
+            });
+            told("a sign-out", &|| {
+                crate::commands::revoke_mcp_oauth_token(account.server.clone()).expect("sign out")
+            });
+            // Each fails: no browser, no service, no token.
+            told("connect", &|| {
+                run(Box::pin(async {
+                    connect_integration("none".into(), "A".into(), "cmd-tell-1".into())
+                        .await
+                        .expect_err("fails");
+                }))
+            });
+            told("sign in", &|| {
+                run(Box::pin(async {
+                    sign_in_integration("none".into(), "cmd-tell-2".into()).await.expect_err("fails");
+                }))
+            });
+            told("a sign-in on the MCP page", &|| {
+                run(Box::pin(async {
+                    crate::commands::authorize_mcp_server("none".into(), "https://none.dev/mcp".into())
+                        .await
+                        .expect_err("fails");
+                }))
+            });
+            told("a refresh", &|| {
+                run(Box::pin(async {
+                    crate::commands::refresh_mcp_oauth_token("none".into()).await.expect_err("fails");
+                }))
+            });
+            told("disconnect", &|| drop(disconnect_integration(first).expect("disconnect")));
+            told("an erase", &|| drop(crate::commands::erase_app_data().expect("erase")));
         });
     }
 }

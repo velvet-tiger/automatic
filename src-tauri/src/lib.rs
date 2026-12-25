@@ -172,6 +172,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             // Library saves queue their project updates on this worker, so
             // start it before the window can send one.
             commands::project_sweeps::start_sweep_worker(app.handle().clone());
+            commands::start_integration_events(app.handle().clone());
 
             // Ensure plugin marketplace exists on disk; register with Claude
             // Code if the CLI is available.  Runs on a background thread so
@@ -369,6 +370,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             ignore_project_profile,
             list_integrations,
             connect_integration,
+            cancel_integration_sign_in,
             adopt_integration_server,
             sign_in_integration,
             rename_integration_connection,
