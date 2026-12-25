@@ -87,8 +87,10 @@ export function IntegrationsPanel({
   const addable = all.filter((item) => isAdded(item) && !attached.includes(item.id));
   const unknown = items === null ? 0 : attached.filter((id) => !all.some((item) => item.id === id)).length;
 
-  const run = (action: () => Promise<unknown>, failure: string) =>
-    changeProjectIntegrations(projectKey, failure, action, reload);
+  const run = async (action: () => Promise<unknown>, failure: string) => {
+    await changeProjectIntegrations(projectKey, failure, action);
+    await reload();
+  };
 
   /** `connectionId` is the account the screen named, or null when there is none to give. */
   const use = (item: Integration, connectionId: string | null) =>

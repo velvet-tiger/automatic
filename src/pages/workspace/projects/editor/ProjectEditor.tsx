@@ -13,8 +13,8 @@ import { ask, message } from "@tauri-apps/plugin-dialog";
 import { handleExternalLinkClick } from "../../../../lib/externalLinks";
 import { useProjectNavLayout } from "../../../../lib/projectNavLayout";
 import { useProjectSweepFinished } from "../../../../lib/projectSweeps";
+import { useIntegrationChangeEnd } from "../../../../lib/projectIntegrationChanges";
 import { useIntegrations } from "../../../../lib/useIntegrations";
-import { integrationCatchUp, integrationChangesEnded, useIntegrationChangeRead } from "../../../../lib/projectIntegrationChanges";
 import {
   loadProjectSummaries,
   projectLabelFor,
@@ -610,6 +610,8 @@ export function ProjectEditor({
   const editSeq = useRef(0);
   const selectedKeyRef = useRef(selectedKey);
   selectedKeyRef.current = selectedKey;
+  /** Counts selections, so the reply of a slow read cannot replace a project opened after it. */
+  const selectionSeq = useRef(0);
   const projectFileBusy = useRef(false);
   projectFileBusy.current = projectFileDirty || projectFileEditing;
 
@@ -1046,6 +1048,7 @@ export function ProjectEditor({
 
   // SEAM 1 — load the active project whenever `selectedKey` changes (not in create flow).
   useEffect(() => {
+    selectionSeq.current += 1;
     if (selectedKey && !isCreating) void selectProject(selectedKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedKey]);
@@ -1152,9 +1155,7 @@ export function ProjectEditor({
     }
     // One save at a time: edits made meanwhile are covered by a single
     // follow-up save of the then-current project.
-    // An edit made while the project's integrations change saves on its own, in
-    // turn. The wait can be long, and the user can open another project in it.
-    if (autosaveInFlight.current && !integrationCatchUp(selectedKey, [])) {
+    if (autosaveInFlight.current) {
       autosaveQueued.current = true;
       return;
     }
@@ -1689,22 +1690,38 @@ export function ProjectEditor({
     setProject((held) => (held ? withCheckoutDecisions(held, fresh, base) : held));
   };
 
-  // Shows what a change to the project's integrations left. It keeps edits made
-  // meanwhile, and does nothing when the user has opened another project.
-  useIntegrationChangeRead((projectKey, fresh) => {
-    if (isCreating || selectedKeyRef.current !== projectKey) return;
-    const base = storedContexts.current;
-    storedContexts.current = fresh.contexts ?? [];
-    // Right after a switch, `held` is still the project that was open before.
-    setProject((held) =>
-      held && (held.local_key ?? projectKey) === projectKey ? withCheckoutDecisions(held, fresh, base) : held,
-    );
-    // An integration adds servers and skills to the library, and rules to the files.
-    void loadAvailableMcpServers();
-    void loadAvailableSkills();
-    if (fresh.directory && !projectFileBusy.current) void loadProjectFiles(projectKey);
-    notifyProjectUpdated();
-  });
+  // Shows what a change to the project's integrations left. Unsaved edits are
+  // left alone: their save goes out as it is, and the project is read after it.
+  const [integrationsChanged, setIntegrationsChanged] = useState<{ key: string } | null>(null);
+  useIntegrationChangeEnd((key) => setIntegrationsChanged({ key }));
+  const heldKey = project?.local_key ?? project?.name;
+  useEffect(() => {
+    const key = integrationsChanged?.key;
+    // Right after a switch, the held project is still the one open before.
+    if (!key || key !== selectedKey || key !== heldKey || isCreating || dirty) return;
+    let superseded = false;
+    invoke<string>("read_project", { name: key, includePending: true })
+      .then((raw) => {
+        if (superseded) return;
+        const fresh = JSON.parse(raw) as Project;
+        setIntegrationsChanged(null);
+        noteContextsSaved(fresh.contexts);
+        setProject(fresh);
+        setProjectDetailsMap((prev) => new Map(prev).set(key, fresh));
+        // An integration adds servers and skills to the library, and rules to the files.
+        void loadAvailableMcpServers();
+        void loadAvailableSkills();
+        if (fresh.directory && !projectFileBusy.current) void loadProjectFiles(key);
+        notifyProjectUpdated();
+      })
+      .catch((err: unknown) => {
+        if (!superseded) setError(`The project could not be read again: ${err}`);
+      });
+    return () => {
+      superseded = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [integrationsChanged, selectedKey, heldKey, isCreating, dirty]);
 
   /** A group change must not read as a failure because its refresh failed. */
   const refreshAfterGroupChange = async (projectKey: string) => {
@@ -2184,23 +2201,16 @@ export function ProjectEditor({
       // Flush the in-memory project config (including file_rules) to disk first,
       // so save_project_file on the backend reads up-to-date rule assignments.
       // This also handles the case where rules were toggled on a not-yet-existing file.
-      const catchUp = integrationCatchUp(selectedKey, storedContexts.current);
-      const current = catchUp ? await catchUp(project) : project;
-      const toSave = { ...current, updated_at: new Date().toISOString() };
+      const toSave = { ...project, updated_at: new Date().toISOString() };
       await saveProject(selectedKey, JSON.stringify(toSave, null, 2));
-      // The user can open another project while a change to the integrations runs.
-      const stillOpen = () => selectedKeyRef.current === selectedKey;
-      if (stillOpen()) {
-        noteContextsSaved(toSave.contexts);
-        setDirty(false);
-      }
+      noteContextsSaved(toSave.contexts);
+      setDirty(false);
 
       await invoke("save_project_file", {
         name: selectedKey,
         filename: activeProjectFile,
         content: projectFileContent,
       });
-      if (!stillOpen()) return;
       setProjectFileDirty(false);
 
       // Reload file list so the "exists" flag updates for newly created files
@@ -2284,19 +2294,15 @@ export function ProjectEditor({
     if (isCreating) {
       await cancelCreate();
     }
+    const selection = ++selectionSeq.current;
     try {
-      const changesEnded = integrationChangesEnded(projectKey);
       // Fetch both the stored state and the autodetected state in parallel so
       // we can tell whether detection found anything new that hasn't been saved.
       const [rawDetected, rawStored] = await Promise.all([
         invoke<string>("autodetect_project_dependencies", { name: projectKey }),
         invoke<string>("read_project", { name: projectKey, includePending: true }),
       ]);
-      if (integrationChangesEnded(projectKey) !== changesEnded) {
-        // The integrations changed during the read, so it can hold the state from before.
-        await selectProject(projectKey);
-        return;
-      }
+      if (selectionSeq.current !== selection) return;
       const parsed = JSON.parse(rawDetected);
       const stored = JSON.parse(rawStored);
 
@@ -2421,7 +2427,7 @@ export function ProjectEditor({
       // the race against that load and wipe the top-level tool tabs (e.g. Build).
       setToolTab(null);
     } catch (err: any) {
-      setError(`Failed to read project: ${err}`);
+      if (selectionSeq.current === selection) setError(`Failed to read project: ${err}`);
     }
   };
 
@@ -2479,8 +2485,10 @@ export function ProjectEditor({
   };
 
   const reloadProject = async (projectKey: string) => {
+    const selection = selectionSeq.current;
     try {
       const raw: string = await invoke("read_project", { name: projectKey, includePending: true });
+      if (selectionSeq.current !== selection) return;
       const parsed = JSON.parse(raw);
       const data: Project = {
         name: parsed.name || projectKey,
@@ -2622,16 +2630,6 @@ export function ProjectEditor({
       // template choices from step 3. Merge them into the project snapshot here so
       // the save is atomic — no React state-update timing issues.
       let effectiveProject = project;
-      const catchUp = isCreating ? null : integrationCatchUp(identifier, storedContexts.current);
-      if (catchUp) {
-        effectiveProject = await catchUp(project);
-        if (selectedKeyRef.current !== identifier) {
-          // Another project is open by now, so save this one and leave the page alone.
-          await saveProject(identifier, JSON.stringify({ ...effectiveProject, updated_at: new Date().toISOString() }, null, 2));
-          setSyncStatus(null);
-          return;
-        }
-      }
       if (isCreating && selectedProjectTemplates.length > 0) {
         const wizardTemplates = availableProjectTemplates.filter((t) =>
           selectedProjectTemplates.includes(t.name)
@@ -3111,12 +3109,10 @@ export function ProjectEditor({
     const name = isCreating ? (wizardStubKey.current ?? displayName) : selectedKey;
     if (!name || !displayName) return false;
     const seq = editSeq.current;
-    const catchUp = isCreating ? null : integrationCatchUp(name, storedContexts.current);
     // The turn covers the re-read, so `saved` is this save and not a later one.
     const release = await takeSaveTurn(projectSaveKey(name));
     try {
-      const current = catchUp ? await catchUp(snapshot) : snapshot;
-      const toSave = { ...current, name: displayName, updated_at: new Date().toISOString() };
+      const toSave = { ...snapshot, name: displayName, updated_at: new Date().toISOString() };
       await invoke("save_project", { name, data: JSON.stringify(toSave, null, 2) });
       // Re-read the project — the backend may have enriched it (e.g. plugin
       // skills/rules added when a plugin tool is toggled on).
@@ -3128,7 +3124,7 @@ export function ProjectEditor({
         reread = true;
       } catch { /* fall back to pre-save snapshot */ }
       setProjectDetailsMap((prev) => new Map(prev).set(name, saved));
-      if (selectedKeyRef.current === name) noteContextsSaved(saved.contexts);
+      if (name === selectedKey) noteContextsSaved(saved.contexts);
       // The user may have moved to another project, or edited this one again,
       // while the save ran. Either way the editor state is newer than `saved`.
       const stillOpen = isCreating || selectedKeyRef.current === name;
@@ -4744,8 +4740,8 @@ export function ProjectEditor({
                 {/* ── Integrations tab ─────────────────────────────────── */}
                 {projectTab === "integrations" && project && selectedKey && !isCreating && (
                   <IntegrationsPanel
-                    project={project}
                     key={selectedKey}
+                    project={project}
                     projectKey={selectedKey}
                     integrations={integrations}
                     readOnly={readOnly}

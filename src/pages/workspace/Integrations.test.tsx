@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { McpConnectionStatusEvent } from "../../components/McpConnectionBadge";
 import type { Integration } from "../../lib/integrations";
 import { resetSignIns } from "../../lib/integrationSignIns";
+import { resetIntegrationChanges } from "../../lib/projectIntegrationChanges";
 import { PROJECT_SWEEP_EVENT } from "../../lib/projectSweeps";
 import { setUi2 } from "../../lib/ui2";
 import { INTEGRATIONS_CHANGED_EVENT } from "../../lib/useIntegrations";
@@ -58,6 +59,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     cleanup();
     vi.mocked(listen).mockClear();
     resetSignIns();
+    resetIntegrationChanges();
     setUi2(false);
   });
 
@@ -428,6 +430,32 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     fireEvent.click(button("Try again"));
     await waitFor(() => expect(button("Project to add this integration to")).toBeEnabled());
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("turns off only the project that changes, until its command ends", async () => {
+    const running = deferred<void>();
+    let reads = 0;
+    const items = [
+      connected({
+        projects: [
+          { name: "web", local_key: "k-web", connection_id: "acc-1" },
+          { name: "api", local_key: "k-api", connection_id: "acc-1" },
+        ],
+      }),
+    ];
+    show(
+      // The list never loads again after the first time.
+      () => (reads++ === 0 ? items : new Promise(() => {})),
+      { detach_integration_from_project: () => running.promise },
+      "linear-id",
+    );
+    fireEvent.click(await screen.findByRole("tab", { name: /Projects/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Remove from web/ }));
+    await waitFor(() => expect(button(/^Remove from web/)).toBeDisabled());
+    expect(button(/^Remove from api/)).toBeEnabled();
+    await act(async () => running.reject("The folder is missing."));
+    expect(button(/^Remove from web/)).toBeEnabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Linear could not be removed from the project: The folder is missing.");
   });
 
   it("asks which account a project uses when there are several", async () => {

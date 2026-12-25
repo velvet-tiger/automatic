@@ -289,6 +289,17 @@ describe.each([false, true])("Project > Integrations, UI 2.0 %s", (ui2) => {
     expect(reload).toHaveBeenCalled();
   });
 
+  it.each(["succeeds", "fails"])("turns the actions on again once a command %s, before the list has loaded", async (end) => {
+    const running = deferred<void>();
+    const { reload } = show({ project: ASKED, routes: { ignore_project_integration: () => running.promise } });
+    reload.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(button("Ignore"));
+    expect(button("Ignore")).toBeDisabled();
+    await act(async () => (end === "fails" ? running.reject("No.") : running.resolve()));
+    expect(reload).toHaveBeenCalled();
+    expect(button("Ignore")).toBeEnabled();
+  });
+
   it("shows a refusal, and says when the project needs something this computer lacks", async () => {
     show({
       project: { ...USED, integrations: ["linear-id", "newer-id"] },

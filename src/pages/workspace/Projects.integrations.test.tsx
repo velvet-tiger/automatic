@@ -2,9 +2,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../test/tauriMock";
 import { renderProjects } from "../../test/renderProjects";
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { resetIntegrationChanges } from "../../lib/projectIntegrationChanges";
 import { account, deferred, integration } from "../../test/integrationFixtures";
+import { IntegrationProjects } from "./integrations/IntegrationProjects";
 import Projects from "./Projects";
 import { emptyProject } from "./projects/helpers";
 import type { Project } from "./projects/types";
@@ -115,10 +116,27 @@ describe("Project editor integrations", () => {
   });
 });
 
+const provided = (project: Project) =>
+  Object.values(project.integration_contributions ?? {}).flatMap((contribution) => contribution.mcp_servers ?? []);
+
 /**
- * Two projects in a backend that, like the real one, takes a project's
- * integrations from storage on every save.
+ * What the engine stores for a save. It takes the integrations from storage,
+ * drops a server that only the sent record names, and adds the stored ones back.
  */
+function savedOver(stored: Project, sent: Project): Project {
+  const now = provided(stored);
+  const own = stored.mcp_servers.filter((name) => !now.includes(name));
+  const released = provided(sent).filter((name) => !now.includes(name) && !own.includes(name));
+  const kept = sent.mcp_servers.filter((name) => !released.includes(name));
+  return {
+    ...sent,
+    integrations: stored.integrations,
+    integration_contributions: stored.integration_contributions,
+    mcp_servers: [...new Set([...kept, ...now])],
+  };
+}
+
+/** Two projects in a backend that saves as the engine does. */
 function backend() {
   const linear: Partial<Project> = {
     integrations: ["linear-id"],
@@ -176,8 +194,7 @@ function backend() {
     save_project: (args: InvokeArgs) => {
       const key = String(args!.name);
       const sent = JSON.parse(String(args!.data)) as Project;
-      const { integrations, integration_contributions } = stored[key]!;
-      stored[key] = { ...sent, integrations, integration_contributions };
+      stored[key] = savedOver(stored[key]!, sent);
       return key;
     },
   });
@@ -212,6 +229,21 @@ const attach = async () => {
     }),
   );
 };
+const servers = (key: string, stored: Record<string, Project>) => stored[key]!.mcp_servers;
+/** Holds the reply to the first call of `command` that `match` accepts. The backend still acts on it at once. */
+const holdReply = (command: string, match: (args: InvokeArgs) => boolean = () => true) => {
+  const held = deferred<void>();
+  const answer = invokeMock.getMockImplementation()!;
+  let used = false;
+  invokeMock.mockImplementation(async (name: string, args: InvokeArgs) => {
+    const hold = !used && name === command && match(args);
+    if (hold) used = true;
+    const reply = await answer(name, args);
+    if (hold) await held.promise;
+    return reply;
+  });
+  return { release: () => act(async () => held.resolve()), used: () => used };
+};
 /** Lets every read and save that is under way finish. */
 const quiet = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 60))));
 
@@ -226,62 +258,177 @@ describe("Project editor while an integration changes", () => {
     resetIntegrationChanges();
   });
 
-  it("saves edits made during an attach on top of it", async () => {
+  it("saves an edit while a command runs, and shows both once it ends", async () => {
     const { stored, command } = backend();
     await openProject("alpha");
     await attach();
     await openTab("MCP");
     await removeServer("own-one");
-    await removeServer("own-two");
-    await quiet();
-    expect(saves()).toEqual([]);
+    await waitFor(() => expect(servers("key-alpha", stored)).toEqual(["own-two"]));
 
     await act(async () => command.resolve());
-    await waitFor(() => expect(stored["key-alpha"]!.mcp_servers).toEqual(["linear-work"]));
-    await quiet();
-    expect(stored["key-alpha"]).toMatchObject({ mcp_servers: ["linear-work"], integrations: ["linear-id"] });
-    // The tab shows both the edit and what the integration brought.
     expect(await screen.findByText("Integration: Linear")).toBeInTheDocument();
     expect(screen.queryByText("own-one")).toBeNull();
-    for (const [, args] of saves()) {
-      expect(JSON.parse((args as { data: string }).data)).toMatchObject({ integrations: ["linear-id"] });
-    }
+    expect(stored["key-alpha"]).toMatchObject({ mcp_servers: ["own-two", "linear-work"], integrations: ["linear-id"] });
   });
 
-  it("does not bring back the server of an integration that is being removed", async () => {
+  it("saves every edit of a command that never returns, the last one last", async () => {
+    const { stored } = backend();
+    await openProject("alpha");
+    await attach();
+    await openTab("MCP");
+    const first = holdReply("save_project");
+    await removeServer("own-one");
+    await waitFor(() => expect(first.used()).toBe(true));
+    await removeServer("own-two");
+    await first.release();
+    await waitFor(() => expect(servers("key-alpha", stored)).toEqual([]));
+    await quiet();
+    expect(servers("key-alpha", stored)).toEqual([]);
+    expect(screen.queryByText("own-two")).toBeNull();
+  });
+
+  it("does not bring back the server of a removed integration when an older copy is saved after it", async () => {
     const { stored, command, attachBeforehand } = backend();
     attachBeforehand();
     await openProject("alpha");
     await openTab("Integrations");
     fireEvent.click(await screen.findByRole("button", { name: "Remove Linear" }));
     await openTab("MCP");
-    await removeServer("own-one");
+    // The refresh after the command never gets to the editor before the edit.
+    holdReply("read_project");
     await act(async () => command.resolve());
-    await waitFor(() => expect(saves().length).toBeGreaterThan(0));
-    await quiet();
+    await removeServer("own-one");
+    await waitFor(() => expect(saves()).toHaveLength(1));
+    // The engine releases the server because the older copy still names its integration.
+    expect(JSON.parse((saves()[0]![1] as { data: string }).data)).toMatchObject({
+      mcp_servers: ["own-two", "linear-work"],
+      integration_contributions: { "linear-id": { mcp_servers: ["linear-work"] } },
+    });
+    await waitFor(() => expect(screen.queryByText("linear-work")).toBeNull());
     expect(stored["key-alpha"]).toMatchObject({ mcp_servers: ["own-two"], integrations: [] });
-    expect(screen.queryByText("linear-work")).toBeNull();
   });
 
-  it("stays on the project the user has opened meanwhile, and saves both projects' edits", async () => {
+  it("leaves an unsaved edit alone when a command ends, and reads the project again after its save", async () => {
+    const { command } = backend();
+    await openProject("alpha");
+    await attach();
+    await openTab("MCP");
+    // The read after the save gets its answer from before the command ended.
+    const reread = holdReply("read_project");
+    await removeServer("own-one");
+    await waitFor(() => expect(reread.used()).toBe(true));
+    await act(async () => command.resolve());
+    await quiet();
+    expect(screen.queryByText("own-one")).toBeNull();
+    expect(screen.queryByText("Integration: Linear")).toBeNull();
+
+    await reread.release();
+    expect(await screen.findByText("Integration: Linear")).toBeInTheDocument();
+    expect(screen.queryByText("own-one")).toBeNull();
+  });
+
+  it("keeps an edit made while the project is read again", async () => {
+    const { stored, command } = backend();
+    await openProject("alpha");
+    await attach();
+    await openTab("MCP");
+    const refresh = holdReply("read_project");
+    await act(async () => command.resolve());
+    await waitFor(() => expect(refresh.used()).toBe(true));
+    const saving = holdReply("save_project");
+    await removeServer("own-one");
+    await refresh.release();
+    await quiet();
+    expect(screen.queryByText("own-one")).toBeNull();
+    await saving.release();
+    await waitFor(() => expect(servers("key-alpha", stored)).toEqual(["own-two", "linear-work"]));
+    expect(await screen.findByText("Integration: Linear")).toBeInTheDocument();
+    expect(screen.queryByText("own-one")).toBeNull();
+  });
+
+  it("saves another project's edit while a command runs, and stays on that project", async () => {
     const { stored, command } = backend();
     await openProject("alpha");
     await attach();
     await openTab("MCP");
     await removeServer("own-one");
     await openProject("beta");
-    // A change to another project does not hold this one's saves.
     await openTab("MCP");
     await removeServer("beta-server");
-    await waitFor(() => expect(stored["key-beta"]!.mcp_servers).toEqual([]));
-    expect(saves().map(([, args]) => (args as { name: string }).name)).not.toContain("key-alpha");
+    await waitFor(() => expect(servers("key-beta", stored)).toEqual([]));
 
     await act(async () => command.resolve());
-    await waitFor(() => expect(stored["key-alpha"]!.mcp_servers).toEqual(["own-two", "linear-work"]));
+    await waitFor(() => expect(servers("key-alpha", stored)).toEqual(["own-two", "linear-work"]));
     await quiet();
     expect(screen.getByRole("heading", { level: 1, name: "beta" })).toBeInTheDocument();
     expect(screen.queryByText("own-two")).toBeNull();
     expect(stored["key-beta"]).toMatchObject({ name: "beta", mcp_servers: [], integrations: [] });
+  });
+
+  it("shows a saved edit when the project is opened again during a command, and the next edit keeps it", async () => {
+    const { stored } = backend();
+    await openProject("alpha");
+    await attach();
+    await openTab("MCP");
+    await removeServer("own-one");
+    await openProject("beta");
+    await openProject("alpha");
+    await openTab("MCP");
+    expect(await screen.findByText("own-two")).toBeInTheDocument();
+    expect(screen.queryByText("own-one")).toBeNull();
+    await removeServer("own-two");
+    await waitFor(() => expect(servers("key-alpha", stored)).toEqual([]));
+  });
+
+  it("shows a change made from the Library in the open editor", async () => {
+    const { command } = backend();
+    await openProject("alpha");
+    await openTab("MCP");
+    await screen.findByText("own-one");
+    const library = render(
+      <IntegrationProjects
+        item={integration({ connections: [account("acc-1", "Work")], projects: [] })}
+        summaries={[{ name: "alpha", local_key: "key-alpha", id: "id-alpha", directory: "/tmp/alpha" }]}
+        summariesError={null}
+        onRetrySummaries={async () => {}}
+        projectName={(_, name) => name}
+        onChanged={async () => {}}
+      />,
+    );
+    const page = within(library.container);
+    fireEvent.click(page.getByRole("button", { name: "Project to add this integration to" }));
+    fireEvent.click(await screen.findByRole("option", { name: "alpha" }));
+    fireEvent.click(page.getByRole("button", { name: "Add" }));
+    expect(page.getByRole("button", { name: "Add" })).toBeDisabled();
+    await act(async () => command.resolve());
+    expect(await screen.findByText("Integration: Linear")).toBeInTheDocument();
+  });
+
+  it.each(["autodetect_project_dependencies", "read_project"])(
+    "keeps the project opened last when an earlier %s answers late",
+    async (command) => {
+      backend();
+      const slow = holdReply(command, (args) => args?.name === "key-alpha");
+      view = renderProjects({ initialProject: "key-alpha" });
+      await waitFor(() => expect(slow.used()).toBe(true));
+      await openProject("beta");
+      await slow.release();
+      await quiet();
+      expect(screen.getByRole("heading", { level: 1, name: "beta" })).toBeInTheDocument();
+    },
+  );
+
+  it("keeps the project opened last when a reload of an earlier one answers late", async () => {
+    backend();
+    await openProject("alpha");
+    const slow = holdReply("read_project", (args) => args?.name === "key-alpha");
+    act(() => void window.dispatchEvent(new CustomEvent("profiles-updated")));
+    await waitFor(() => expect(slow.used()).toBe(true));
+    await openProject("beta");
+    await slow.release();
+    await quiet();
+    expect(screen.getByRole("heading", { level: 1, name: "beta" })).toBeInTheDocument();
   });
 
   it("keeps every autosaved edit when the user leaves before the change ends", async () => {
@@ -309,22 +456,12 @@ describe("Project editor while an integration changes", () => {
     await attach();
     await openProject("beta");
     // The second look at alpha reads it from before the change, and gets the reply after it.
-    const slow = deferred<void>();
-    const answer = invokeMock.getMockImplementation()!;
-    let delayed = false;
-    invokeMock.mockImplementation(async (command: string, args: InvokeArgs) => {
-      const reply = await answer(command, args);
-      if (command === "autodetect_project_dependencies" && !delayed) {
-        delayed = true;
-        await slow.promise;
-      }
-      return reply;
-    });
+    const slow = holdReply("autodetect_project_dependencies");
     view!.rerender(<Projects initialProject="key-alpha" />);
     await quiet();
     await act(async () => command.resolve());
     await quiet();
-    await act(async () => slow.resolve());
+    await slow.release();
     await screen.findByRole("heading", { level: 1, name: "alpha" });
     await openTab("MCP");
     expect(await screen.findByText("Integration: Linear")).toBeInTheDocument();
