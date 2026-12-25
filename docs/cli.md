@@ -68,6 +68,20 @@ A server limited to one project starts only in that project's folder.
 | `automatic mcp-run <server>` | A local server with an environment value of its own |
 | `automatic mcp-proxy <server>` | A remote server with a header value of its own, or one you signed in to |
 
+The agent must start both in the project's folder when the server is limited to
+one project or uses `${workspaceFolder}`. Sync writes that folder into the entry
+for every agent whose config can name it. For any other agent, the project's
+problems list says which servers depend on it.
+
+Both commands fill in `${NAME}` references. A value the server has for `NAME` in
+its own environment settings comes first, and then the environment the agent
+gives. The scheme, user name, host and port of a remote server's URL are
+stricter: only the server's own settings can fill a reference there, because the
+agent's environment can come from a file in a repository.
+
+`mcp-proxy` ignores `SSL_CERT_FILE` and `SSL_CERT_DIR`, and uses `HTTPS_PROXY`
+only for `https` URLs.
+
 Errors go to stderr. They name the server and never show a value.
 
 ## Global flags

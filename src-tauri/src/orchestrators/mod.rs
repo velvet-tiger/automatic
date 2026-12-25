@@ -347,10 +347,16 @@ fn tools_server(access: &control::RunAccess) -> ExtraServer {
     }
 }
 
-/// The library servers `names`, with their real `env` and header values: a
-/// run hands them to its CLI without writing a file (`extra_mcp`). Refuses a name that
-/// is not in the library, or that sync would leave out (blocked, or kept
-/// for one project), so a run never starts without a server it was given.
+/// The library servers `names`, with their real `env` and header values. No
+/// agent config file gets them. A Codex run gets them in its environment. A
+/// Claude run is the one exception to "no value in a file": its CLI reads them
+/// from a `--mcp-config` file (`extra_mcp`), which only this user can read, in
+/// a folder only this user can open. It is removed when the run ends, and
+/// leftovers are cleared at startup.
+///
+/// Refuses a name that is not in the library, or that sync would leave out
+/// (blocked, or kept for one project), so a run never starts without a server
+/// it was given.
 fn library_servers(names: &[String]) -> Result<Vec<ExtraServer>, String> {
     if names.is_empty() {
         return Ok(Vec::new());

@@ -234,7 +234,7 @@ Automatic stores and manages local agent configuration on your machine.
 
 - All configuration is file-based and stored locally (no external database)
 - OAuth tokens and API keys are stored in the platform-native keychain
-- MCP server environment values and header values are encrypted at rest with AES-GCM
+- The library files on disk hold MCP server environment values and header values encrypted with AES-GCM
 - Agent config files never hold those values. A server that has one is written as an entry that only names it, and Automatic adds the values when the agent starts the server. A value that only refers to an environment variable, such as `${GITHUB_TOKEN}`, is written as it is. Values in a server's arguments or URL are not covered.
 - Analytics are opt-in only and can be disabled at any time
 

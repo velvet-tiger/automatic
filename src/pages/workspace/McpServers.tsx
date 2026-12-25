@@ -1994,7 +1994,7 @@ export default function McpServers({
                       </p>
                     )}
                     <p className="mt-2 text-[11px] text-text-muted leading-relaxed">
-                      Values are encrypted on this machine and added when an agent starts the server.
+                      Values are stored encrypted and added when an agent starts the server.
                       They are never written to your project. Leave a value empty to read it from your
                       shell instead.
                     </p>
@@ -2080,8 +2080,8 @@ export default function McpServers({
                         </p>
                       )}
                       <p className="mt-2 text-[11px] text-text-muted leading-relaxed">
-                        Values are encrypted on this machine and added when an agent connects. They are
-                        never written to your project.
+                        Values are stored encrypted and added when an agent connects. They are never
+                        written to your project.
                       </p>
                       {headerEnvReferences(config.headers || {}).length > 0 && (
                         <p className="mt-2 text-[11px] text-text-muted leading-relaxed">
