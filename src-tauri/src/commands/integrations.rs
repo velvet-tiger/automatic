@@ -816,4 +816,312 @@ mod tests {
             assert!(read_back("ren").mcp_servers.is_empty());
         });
     }
+
+    #[test]
+    fn a_created_server_reaches_only_a_checkout_that_picked_its_account() {
+        with_temp_home(|home| {
+            deliver(&[definition("cmd-guard")]);
+            let first = connect("cmd-guard", "Acme");
+            let second = connect("cmd-guard", "Beta");
+            // The committed list names both accounts' servers.
+            let config = json!({
+                "name": "demo",
+                "agents": ["claude"],
+                "integrations": ["cmd-guard"],
+                "mcp_servers": [first.server, second.server]
+            });
+            let (dir, key) = import_clone(home, config);
+            // The proxy asks with the canonical path of the agent's folder.
+            let dir = dir.canonicalize().expect("canonical");
+            let sync = || {
+                let mut project = read_back(&key);
+                crate::sync::sync_project_without_autodetect(&mut project).expect("sync");
+                assert_no_drift(&key);
+                synced_servers(&dir)
+            };
+            let may_use = |server: &str| crate::proxy::ensure_proxy_may_use(server, Some(&dir));
+
+            let synced = sync();
+            assert!(!synced.contains(&first.server) && !synced.contains(&second.server), "{synced:?}");
+            let notes = crate::sync::mcp_config_sync_notes(&read_back(&key)).expect("notes");
+            assert_eq!(notes.needs_integration, [first.server.clone(), second.server.clone()]);
+            let report = crate::sync::check_project_problems(&read_back(&key)).expect("problems");
+            let problems = serde_json::to_string(&report).expect("json");
+            assert!(problems.contains("attach the integration"), "{problems}");
+            let refused = may_use(&first.server).expect_err("not attached");
+            assert!(refused.contains("Attach the integration 'cmd-guard'"), "{refused}");
+
+            attach_to(&key, "cmd-guard", Some(&first.id));
+            let synced = sync();
+            assert!(synced.contains(&first.server) && !synced.contains(&second.server), "{synced:?}");
+            assert_eq!(may_use(&first.server), Ok(None));
+            may_use(&second.server).expect_err("another account");
+            crate::proxy::ensure_proxy_may_use(&first.server, Some(home)).expect_err("no project");
+            crate::proxy::ensure_proxy_may_use(&first.server, None).expect_err("no folder");
+        });
+    }
+
+    #[test]
+    fn an_adopted_server_stays_open_to_every_project_and_a_created_one_is_never_global() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-open")]);
+            let config = r#"{"type":"http","url":"https://cmd-open.dev/mcp"}"#;
+            core::save_mcp_server_config("mine", config).expect("save");
+            adopt_integration_server("cmd-open", "mine", "Mine").expect("adopt");
+            let created = connect("cmd-open", "Acme").server;
+            let (_keep, dir) = make_project("open", |p| p.mcp_servers = vec!["mine".into()]);
+            let selection = crate::sync::mcp_config_sync_notes(&read_back("open")).expect("notes");
+            assert!(selection.needs_integration.is_empty());
+            assert_eq!(crate::proxy::ensure_proxy_may_use("mine", Some(&dir)), Ok(None));
+
+            let names = ["mine".to_string(), created.clone()];
+            let configs = crate::sync::load_mcp_server_configs(&names).expect("configs");
+            let global = crate::sync::build_global_selected_servers(&names, &configs).expect("build");
+            assert_eq!(global.keys().collect::<Vec<_>>(), ["mine"]);
+        });
+    }
+
+    #[test]
+    fn an_entry_the_user_changed_is_left_alone() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-edit")]);
+            let account = connect("cmd-edit", "Acme");
+            let _keep = make_project("edit", |_| {});
+            attach_to("edit", "cmd-edit", None);
+            for server in [account.server.as_str(), "cmd-edit-docs"] {
+                let mine = json!({ "type": "http", "url": "https://mine.dev/mcp", "headers": { "x-key": "private" } });
+                core::user_writes::save_mcp_server(server, &mine.to_string()).expect("edit");
+                follow_active_integrations(&SweepProgress::silent());
+                assert_eq!(config_of(server), mine);
+            }
+            assert!(read_back("edit").mcp_servers.contains(&"cmd-edit-docs".to_string()));
+
+            // Nor does an approved update take them back.
+            let mut wider = definition("cmd-edit");
+            for server in [0, 1] {
+                wider["provides"]["mcp_servers"][server]["config"]["headers"] = json!({ "x-new": "1" });
+            }
+            deliver(&[wider]);
+            approve_waiting_update("cmd-edit");
+            for server in [account.server.as_str(), "cmd-edit-docs"] {
+                assert_eq!(config_of(server)["url"], "https://mine.dev/mcp");
+            }
+            let dir = core::get_automatic_dir().expect("dir");
+            for (path, text) in files_in(&dir.join("connections")).into_iter().chain(files_in(&dir.join("library/integrations"))) {
+                assert!(!text.contains("private"), "{}", path.display());
+            }
+        });
+    }
+
+    #[test]
+    fn an_approved_change_of_settings_reaches_the_entries_and_keeps_their_scope() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-head")]);
+            let account = connect("cmd-head", "Acme");
+            let _keep = make_project("head", |_| {});
+            attach_to("head", "cmd-head", None);
+            let servers = [account.server.as_str(), "cmd-head-docs"];
+            for server in servers {
+                let mut limited = config_of(server);
+                limited["_project"] = json!("p-1");
+                core::save_mcp_server_config(server, &limited.to_string()).expect("limit");
+            }
+            let mut update = definition("cmd-head");
+            for server in [0, 1] {
+                update["provides"]["mcp_servers"][server]["config"]["headers"] = json!({ "x-new": "1" });
+            }
+            deliver(&[update.clone()]);
+            approve_waiting_update("cmd-head");
+            for server in servers {
+                assert_eq!(config_of(server)["headers"], json!({ "x-new": "1" }));
+                assert_eq!(config_of(server)["_project"], "p-1", "{server}");
+            }
+            let url = "https://cmd-head.dev/mcp";
+            assert_eq!(crate::proxy::has_oauth_token(&account.server, url), Ok(true), "same address");
+
+            for server in [0, 1] {
+                update["provides"]["mcp_servers"][server]["config"]["url"] = json!(format!("https://cmd-headed-{server}.dev/mcp"));
+            }
+            deliver(&[update]);
+            approve_waiting_update("cmd-head");
+            for (index, server) in servers.iter().enumerate() {
+                assert_eq!(config_of(server)["url"], format!("https://cmd-headed-{index}.dev/mcp"));
+                assert_eq!(config_of(server)["_project"], "p-1", "{server}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_replaced_shared_server_does_not_pass_on_that_it_was_switched_off() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-swop")]);
+            let _keep = make_project("swop", |p| p.disabled_mcp_servers = vec!["cmd-swop-docs".into()]);
+            attach_to("swop", "cmd-swop", None);
+            let ident = core::canonical_project_ident("swop").expect("ident");
+            let mut project = read_back("swop");
+            project.disabled_mcp_servers = vec!["cmd-swop-docs".into()];
+            save(&ident, &mut project).expect("save");
+
+            let mut update = definition("cmd-swop");
+            update["provides"]["mcp_servers"][1] =
+                json!({ "name": "cmd-swop-new", "config": { "type": "http", "url": "https://new.cmd-swop.dev/mcp" } });
+            deliver(&[update]);
+            approve_waiting_update("cmd-swop");
+            assert_eq!(read_back("swop").mcp_servers, ["cmd-swop-new"]);
+            assert_eq!(read_back("swop").disabled_mcp_servers, Vec::<String>::new());
+        });
+    }
+
+    #[test]
+    fn switching_the_account_does_not_put_back_what_the_user_deleted() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-less")]);
+            let first = connect("cmd-less", "Acme");
+            let second = connect("cmd-less", "Beta");
+            let _keep = make_project("less", |_| {});
+            attach_to("less", "cmd-less", Some(&first.id));
+            core::delete_skill("cmd-less-skill").expect("delete");
+            core::delete_mcp_server_config("cmd-less-docs").expect("delete");
+
+            set_project_integration_account("less", "cmd-less", &second.id).expect("switch");
+            assert!(!core::skill_exists("cmd-less-skill"));
+            assert_eq!(read_back("less").mcp_servers, [second.server.as_str()]);
+            attach_to("less", "cmd-less", Some(&second.id));
+            assert!(core::skill_exists("cmd-less-skill"));
+        });
+    }
+
+    #[test]
+    fn a_save_that_drops_an_integration_forgets_its_decisions() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-drop")]);
+            connect("cmd-drop", "Acme");
+            let _keep = make_project("drop", |_| {});
+            attach_to("drop", "cmd-drop", None);
+            let ident = core::canonical_project_ident("drop").expect("ident");
+            let attached = read_back(&ident);
+
+            let mut without = attached.clone();
+            without.integrations.clear();
+            let text = serde_json::to_string(&without).expect("json");
+            crate::commands::save_project(&ident, &text, None).expect("save");
+            let project = read_back(&ident);
+            assert!(project.local_confirmed_integrations.is_empty());
+            assert!(project.local_integration_accounts.is_empty());
+
+            // A pull brings the id back.
+            let mut pulled = project;
+            pulled.integrations = attached.integrations;
+            save(&ident, &mut pulled).expect("save");
+            assert_eq!(read_back(&ident).pending_integrations, ["cmd-drop"]);
+        });
+    }
+
+    #[test]
+    fn a_users_skill_in_another_folder_is_what_the_project_gets() {
+        with_temp_home(|_| {
+            let folder = core::get_claude_skills_dir().expect("dir").join("cmd-ext-skill");
+            std::fs::create_dir_all(&folder).expect("mkdir");
+            std::fs::write(folder.join("SKILL.md"), "Mine.").expect("write");
+            deliver(&[definition("cmd-ext")]);
+            let (_keep, dir) = make_project("ext", |_| {});
+            attach_to("ext", "cmd-ext", None);
+            assert_eq!(read_back("ext").skills, ["cmd-ext-skill"]);
+            let copy = std::fs::read_to_string(dir.join(".claude/skills/cmd-ext-skill/SKILL.md"));
+            assert!(copy.expect("read").contains("Mine."));
+        });
+    }
+
+    /// Version 1.1.0 of the integration `id`, whose skill says "Better.".
+    fn assert_updated(id: &str, project_dir: &Path) {
+        let active = integrations::active_definition(id).expect("readable").expect("active");
+        assert_eq!(active.version, "1.1.0");
+        let skill = project_dir.join(format!(".claude/skills/{id}-skill/SKILL.md"));
+        assert!(std::fs::read_to_string(skill).expect("read").contains("Better."));
+    }
+
+    fn harmless_update(id: &str) -> serde_json::Value {
+        let mut update = definition(id);
+        update["version"] = json!("1.1.0");
+        update
+    }
+
+    #[test]
+    fn a_library_refresh_updates_the_projects() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-fresh")]);
+            let (_keep, dir) = make_project("fresh", |_| {});
+            attach_to("fresh", "cmd-fresh", None);
+            let (assets, files) = library_with(&[harmless_update("cmd-fresh")], "Better.");
+            let extracted = tempfile::tempdir().expect("tempdir");
+            let retired = ("retired.json".to_string(), br#"{"retired":[]}"#.to_vec());
+            for (path, bytes) in files.into_iter().chain([retired]) {
+                let path = extracted.path().join(path);
+                std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+                std::fs::write(path, bytes).expect("write");
+            }
+            let library = core::library_refresh::VerifiedLibrary {
+                extracted,
+                manifest: core::bundled_library::RawManifest {
+                    library_version: "9.9.9".to_string(),
+                    manifest_schema: 1,
+                    assets,
+                },
+                version: "9.9.9".to_string(),
+            };
+            crate::commands::library::apply_verified_library(&library).expect("apply");
+            assert_updated("cmd-fresh", &dir);
+        });
+    }
+
+    #[test]
+    fn a_start_after_an_app_update_updates_the_projects() {
+        use crate::core::bundled_library::fixtures::with_bundled;
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-boot")]);
+            let (_keep, dir) = make_project("boot", |_| {});
+            attach_to("boot", "cmd-boot", None);
+            let settings =
+                core::Settings { library_version: Some("0.0.1".to_string()), ..Default::default() };
+            core::write_settings(&settings).expect("settings");
+            with_bundled(library_with(&[harmless_update("cmd-boot")], "Better."), || {
+                crate::bootstrap::run_startup_housekeeping();
+            });
+            assert_updated("cmd-boot", &dir);
+        });
+    }
+
+    #[test]
+    fn reinstalling_the_defaults_updates_the_projects() {
+        use crate::core::bundled_library::fixtures::with_bundled;
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-again")]);
+            let (_keep, dir) = make_project("again", |_| {});
+            attach_to("again", "cmd-again", None);
+            with_bundled(library_with(&[harmless_update("cmd-again")], "Better."), || {
+                crate::commands::reinstall_defaults().expect("reinstall");
+            });
+            assert_updated("cmd-again", &dir);
+        });
+    }
+
+    #[test]
+    fn erasing_the_app_data_deletes_every_sign_in() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-erase")]);
+            let account = connect("cmd-erase", "Acme");
+            let torn = connect("cmd-erase", "Torn");
+            let url = "https://cmd-erase.dev/mcp";
+            core::save_mcp_server_config("erase-plain", &json!({ "type": "http", "url": url }).to_string())
+                .expect("save");
+            crate::proxy::store_oauth_token("erase-plain", url, "t").expect("token");
+            let entry = core::get_mcp_servers_dir().expect("dir").join(format!("{}.json", torn.server));
+            std::fs::write(entry, "{").expect("damage");
+
+            core::erase_app_data().expect("erase");
+            for server in [account.server.as_str(), torn.server.as_str(), "erase-plain"] {
+                assert_eq!(crate::proxy::has_oauth_token(server, url), Ok(false), "{server}");
+            }
+        });
+    }
 }
