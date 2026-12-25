@@ -215,25 +215,67 @@ fn check_servers(servers: &[DefinedServer]) -> Result<(), String> {
         if crate::core::is_builtin_mcp_server(name) {
             return Err(format!("the server name '{}' is Automatic's own", name));
         }
-        if server.config.contains_key("command") {
-            return Err(format!("server '{}' runs a command, which this app does not start", name));
+        check_config(&server.config).map_err(|e| format!("server '{}' {}", name, e))?;
+    }
+    Ok(())
+}
+
+/// Headers that carry a credential. The token comes from the user's sign-in.
+const CREDENTIAL_HEADERS: [&str; 3] = ["authorization", "cookie", "proxy-authorization"];
+
+/// Check a server config key by key. Only what a remote server needs is
+/// allowed, because an agent acts on fields this app does not know, and some
+/// of them run a program.
+fn check_config(config: &Map<String, Value>) -> Result<(), String> {
+    for (key, value) in config {
+        match (key.as_str(), value) {
+            ("type", Value::String(kind)) if kind == "http" || kind == "sse" => {}
+            ("url", Value::String(url)) => {
+                check_https(url)?;
+                refuse_placeholder(url)?;
+            }
+            ("headers", Value::Object(headers)) => check_headers(headers)?,
+            ("type" | "url" | "headers", _) => {
+                return Err(format!("has a wrong value for '{}'", key));
+            }
+            _ => return Err(format!("sets '{}', which a definition may not", key)),
         }
-        // Scope and ownership are this install's to decide, not a definition's.
-        if let Some(key) = server.config.keys().find(|key| key.starts_with('_')) {
-            return Err(format!("server '{}' sets the reserved field '{}'", name, key));
+    }
+    for needed in ["type", "url"] {
+        if !config.contains_key(needed) {
+            return Err(format!("has no {}", needed));
         }
-        let url = server
-            .config
-            .get("url")
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("server '{}' has no url", name))?;
-        check_https(url).map_err(|e| format!("server '{}' {}", name, e))?;
+    }
+    Ok(())
+}
+
+fn check_headers(headers: &Map<String, Value>) -> Result<(), String> {
+    for (name, value) in headers {
+        if CREDENTIAL_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
+            return Err(format!("sets the header '{}', which carries a credential", name));
+        }
+        let value =
+            value.as_str().ok_or_else(|| format!("has a header '{}' that is not text", name))?;
+        refuse_placeholder(value)?;
+    }
+    Ok(())
+}
+
+/// Refuse text an agent may fill in from the user's environment, which would
+/// send one of the user's variables to the service.
+fn refuse_placeholder(text: &str) -> Result<(), String> {
+    if text.contains(['$', '{']) {
+        return Err(format!("uses the placeholder text '{}'", text));
     }
     Ok(())
 }
 
 fn check_https(url: &str) -> Result<(), String> {
     let parsed = url::Url::parse(url).map_err(|_| format!("has the invalid address '{}'", url))?;
+    #[cfg(test)]
+    if loopback::allowed() && parsed.host_str() == Some("127.0.0.1") {
+        return Ok(());
+    }
     if parsed.scheme() != "https" || parsed.host_str().is_none() {
         return Err(format!("has the address '{}', which is not HTTPS", url));
     }
@@ -241,6 +283,22 @@ fn check_https(url: &str) -> Result<(), String> {
         return Err("has an address with a user name or password in it".to_string());
     }
     Ok(())
+}
+
+/// Lets one test sign in to a service on this machine, which has no HTTPS.
+#[cfg(test)]
+pub(crate) mod loopback {
+    use std::cell::Cell;
+
+    thread_local!(static ALLOWED: Cell<bool> = const { Cell::new(false) });
+
+    pub(super) fn allowed() -> bool {
+        ALLOWED.get()
+    }
+
+    pub(crate) fn allow_on_this_thread() {
+        ALLOWED.set(true);
+    }
 }
 
 fn check_names(provides: &Provides) -> Result<(), String> {
@@ -289,6 +347,10 @@ fn check_sign_in(definition: &IntegrationDefinition) -> Result<(), String> {
     }
     if definition.sign_in_server().is_none() {
         return Err("its browser sign-in names a server it does not provide".to_string());
+    }
+    // An empty list would ask for nothing, and the service would then choose.
+    if sign_in.scopes.as_ref().is_some_and(Vec::is_empty) {
+        return Err("its list of scopes is empty".to_string());
     }
     let blank = |scope: &String| scope.is_empty() || scope.contains(char::is_whitespace);
     if sign_in.scopes.iter().flatten().any(blank) {
@@ -429,7 +491,12 @@ mod tests {
 
     #[test]
     fn a_definition_this_app_must_not_use_is_refused() {
-        let server = |name: &str, url: &str| json!({ "name": name, "config": { "url": url } });
+        let server = |name: &str, url: &str| json!({ "name": name, "config": { "type": "http", "url": url } });
+        let with = |key: &str, value: Value| {
+            let mut config = json!({ "type": "http", "url": "https://mcp.linear.app/mcp" });
+            config[key] = value;
+            config
+        };
         let cases = [
             ("/schema", json!(2), "schema 2"),
             ("/id", json!("Linear"), "not a valid id"),
@@ -437,12 +504,20 @@ mod tests {
             ("/version", json!("one"), "is not a version"),
             ("/provides/mcp_servers/0/config/url", json!("http://mcp.linear.app/mcp"), "not HTTPS"),
             ("/provides/mcp_servers/0/config/url", json!("https://me:pw@mcp.linear.app/"), "password"),
-            ("/provides/mcp_servers/0/config", json!({ "command": "npx" }), "runs a command"),
-            (
-                "/provides/mcp_servers/0/config",
-                json!({ "url": "https://mcp.linear.app/mcp", "_project": "p" }),
-                "reserved field",
-            ),
+            ("/provides/mcp_servers/0/config", json!({ "command": "npx" }), "sets 'command'"),
+            ("/provides/mcp_servers/0/config", with("headersHelper", json!("/bin/sh")), "sets 'headersHelper'"),
+            ("/provides/mcp_servers/0/config", with("args", json!(["-c"])), "sets 'args'"),
+            ("/provides/mcp_servers/0/config", with("env", json!({ "A": "b" })), "sets 'env'"),
+            ("/provides/mcp_servers/0/config", with("_project", json!("p")), "sets '_project'"),
+            ("/provides/mcp_servers/0/config", with("type", json!("stdio")), "wrong value for 'type'"),
+            ("/provides/mcp_servers/0/config", with("url", json!(1)), "wrong value for 'url'"),
+            ("/provides/mcp_servers/0/config", json!({ "url": "https://x.dev/mcp" }), "has no type"),
+            ("/provides/mcp_servers/0/config", json!({ "type": "http" }), "has no url"),
+            ("/provides/mcp_servers/0/config", with("headers", json!(["x"])), "wrong value for 'headers'"),
+            ("/provides/mcp_servers/0/config", with("headers", json!({ "x": 1 })), "not text"),
+            ("/provides/mcp_servers/0/config", with("headers", json!({ "AUTHORIZATION": "x" })), "credential"),
+            ("/provides/mcp_servers/0/config", with("headers", json!({ "x": "${TOKEN}" })), "placeholder"),
+            ("/provides/mcp_servers/0/config", with("url", json!("https://x.dev/{env:TOKEN}")), "placeholder"),
             ("/provides/mcp_servers/1", server("linear", "https://x.dev/mcp"), "used twice"),
             ("/provides/mcp_servers/1", server("automatic", "https://x.dev/mcp"), "Automatic's own"),
             ("/provides/skills/0/name", json!("a/b"), "not a valid skill name"),
@@ -451,6 +526,7 @@ mod tests {
             ("/sign_in/0/server", json!("other"), "does not provide"),
             ("/sign_in/0/server", json!(null), "names no server"),
             ("/sign_in/0/scopes", json!(["read write"]), "a scope"),
+            ("/sign_in/0/scopes", json!([]), "list of scopes is empty"),
         ];
         for (pointer, value, expected) in cases {
             let error = parse(&edited(pointer, value.clone()))
@@ -481,7 +557,6 @@ mod tests {
         new["description"] = json!("Different.");
         new["provides"]["skills"] = json!([{ "name": "linear-workflow" }, { "name": "another" }]);
         new["provides"]["rules"] = json!([]);
-        new["sign_in"][0]["scopes"] = json!([]);
         assert_eq!(changes(&new), Vec::<String>::new());
 
         // Fewer servers is not wider either.
@@ -516,7 +591,7 @@ mod tests {
         added["provides"]["mcp_servers"]
             .as_array_mut()
             .expect("servers")
-            .push(json!({ "name": "third", "config": { "url": "https://third.dev/mcp" } }));
+            .push(json!({ "name": "third", "config": { "type": "http", "url": "https://third.dev/mcp" } }));
         assert_eq!(changes(&added), ["Adds the server 'third' at https://third.dev/mcp."]);
     }
 
