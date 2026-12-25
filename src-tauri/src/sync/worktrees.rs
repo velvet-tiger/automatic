@@ -739,7 +739,7 @@ fn clear_earlier_review(
     if folder_exists {
         let canonical = fs::canonicalize(folder).map_err(|_| kept(place.clone()))?;
         let main = fs::canonicalize(main).map_err(|e| format!("Cannot resolve {}: {}", main.display(), e))?;
-        if main_checkout_of(&canonical).ok() != Some(main) {
+        if main_checkout_of(&canonical).ok().as_ref() != Some(&main) {
             return Err(kept(place));
         }
         let old = WorktreeGit::open(&canonical, Some(git.install))?;
@@ -749,10 +749,7 @@ fn clear_earlier_review(
         if !own_changes(&old, &canonical, project, &ignored_paths(&old)?, None)?.is_empty() {
             return Err(kept(place));
         }
-        run_ok(
-            git.hookless_command()?.args(["worktree", "remove", "--force"]).arg(&canonical),
-            "remove the earlier worktree",
-        )?;
+        force_remove_worktree(git, &main, &canonical, "remove the earlier worktree")?;
     }
     // Before the branch: git does not delete one that a record has checked
     // out.
@@ -1720,6 +1717,9 @@ pub enum WorktreeRemoval {
     GoneKeptRecord,
     /// Kept: another session that is not archived runs in it.
     KeptInUse,
+    /// The removal stopped part way: git's record of it is gone, and files
+    /// are left in the folder, which is no worktree now. `problem` says why.
+    StoppedPartWay,
     /// Kept: a check or the removal failed. `problem` says why.
     Failed,
 }
@@ -1749,7 +1749,7 @@ pub struct SessionWorktreeRemoval {
     pub worktree: WorktreeRemoval,
     pub branch: BranchRemoval,
     /// What went wrong, for the user: git's or Automatic's reason when
-    /// `worktree` or `branch` is `Failed`, or a step after a removal that
+    /// `worktree` is `Failed` or `StoppedPartWay`, or `branch` is `Failed`, or a step after a removal that
     /// did not work.
     pub problem: Option<String>,
     /// For [`WorktreeRemoval::KeptChanges`], the first files that kept the
@@ -1815,7 +1815,9 @@ impl SessionWorktreeRemoval {
     /// repository or an agent chooses those names.
     pub fn left_behind(&self, folder: &Path, branch: &str) -> Option<String> {
         let mut left = Vec::new();
-        if !matches!(self.worktree, WorktreeRemoval::Removed | WorktreeRemoval::AlreadyGone) {
+        if self.worktree == WorktreeRemoval::StoppedPartWay {
+            left.push(format!("Removing the new worktree {} did not finish, so some of its files may be left.", folder.display()));
+        } else if !matches!(self.worktree, WorktreeRemoval::Removed | WorktreeRemoval::AlreadyGone) {
             let why = match self.worktree {
                 WorktreeRemoval::KeptChanges => "it has changes that are not committed",
                 WorktreeRemoval::KeptOffBranch => "no branch is checked out in it",
@@ -1920,10 +1922,11 @@ fn plan_session_worktree_removal(facts: SessionWorktreeFacts) -> (WorktreeRemova
 /// So it is when its branch changed, or a git operation started, meanwhile.
 ///
 /// A folder that holds only Finder's `.DS_Store` counts as already gone, and
-/// is cleared.
+/// is cleared. See [`force_remove_worktree`] for one written meanwhile.
 ///
 /// Never fails: a refusal or a git error comes back as
-/// [`WorktreeRemoval::Failed`] or [`BranchRemoval::Failed`] with the reason,
+/// [`WorktreeRemoval::Failed`], [`WorktreeRemoval::StoppedPartWay`] or
+/// [`BranchRemoval::Failed`] with the reason,
 /// and what could be kept is kept. Refused for a read-only project and for a
 /// folder that is not that branch's session worktree path, so the project
 /// folder and worktrees made by anything else are never touched.
@@ -2096,7 +2099,7 @@ fn try_remove_session_worktree(
         // Saved first: once git starts to remove the worktree, its record of
         // the branch goes even when a file in the folder cannot be deleted.
         remember(other.as_deref()).map_err(not_remembered)?;
-        let kept = match remove_checked_worktree(&git, folder, &state.head) {
+        let kept = match remove_checked_worktree(&git, &main, folder, &state.head) {
             Ok(None) => None,
             Ok(Some(kept)) => Some(SessionWorktreeRemoval::new(kept, BranchRemoval::KeptWithWorktree)),
             Err(e) => Some(SessionWorktreeRemoval::failed(e)),
@@ -2136,7 +2139,12 @@ fn not_remembered(error: String) -> String {
 
 /// Remove the worktree `folder` if it still has `checked` checked out.
 /// Returns why it was kept when that changed, or `None` when it is gone.
-fn remove_checked_worktree(git: &WorktreeGit, folder: &Path, checked: &CheckoutHead) -> Result<Option<WorktreeRemoval>, String> {
+fn remove_checked_worktree(
+    git: &WorktreeGit,
+    main: &Path,
+    folder: &Path,
+    checked: &CheckoutHead,
+) -> Result<Option<WorktreeRemoval>, String> {
     let head = read_checkout_head(git.install, folder)?;
     if head != *checked {
         return if head.unfinished_operation {
@@ -2147,18 +2155,86 @@ fn remove_checked_worktree(git: &WorktreeGit, folder: &Path, checked: &CheckoutH
             Err("The branch checked out in the worktree changed while Automatic checked it".to_string())
         };
     }
-    run_ok(
-        git.hookless_command()?.args(["worktree", "remove", "--force", "--"]).arg(folder),
-        "remove the session worktree",
-    )?;
+    force_remove_worktree(git, main, folder, "remove the session worktree")?;
     Ok(None)
+}
+
+/// Remove the linked worktree `folder` of the main checkout `main` with
+/// `git worktree remove --force`. The caller has checked that nothing in it
+/// can be lost. `doing` names the step in an error.
+///
+/// Finder can write a `.DS_Store` while git deletes the folder. git then
+/// drops its record of the worktree but reports that the folder is not empty.
+/// When that is all that is left, the removal is finished here. Any other
+/// file may be new since the check, so it stays and git's error is returned.
+fn force_remove_worktree(git: &WorktreeGit, main: &Path, folder: &Path, doing: &str) -> Result<(), String> {
+    let Err(stopped) = run_ok(git.hookless_command()?.args(["worktree", "remove", "--force", "--"]).arg(folder), doing) else {
+        return Ok(());
+    };
+    if !git_record_gone(main, folder) {
+        return Err(stopped);
+    }
+    // Finder may write its file again while this clears the folder.
+    const TRIES: usize = 3;
+    for _ in 0..TRIES {
+        match clear_finder_leftovers(folder) {
+            Ok(true) => return Ok(()),
+            Ok(false) => return Err(stopped),
+            Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => {}
+            Err(e) => return Err(format!("{} Clearing what was left failed too: {}", stopped, e)),
+        }
+    }
+    Err(stopped)
+}
+
+/// Delete `folder` when it holds nothing but folders and Finder's
+/// `.DS_Store` files, at any depth. Returns whether it is gone. False, with
+/// nothing deleted, when it holds anything else or is not a folder. Only
+/// those files and empty folders are ever deleted, so a file that appears
+/// meanwhile is an error and stays.
+fn clear_finder_leftovers(folder: &Path) -> std::io::Result<bool> {
+    match fs::symlink_metadata(folder) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    }
+    let (mut folders, mut files) = (vec![folder.to_path_buf()], Vec::new());
+    let mut next = 0;
+    while next < folders.len() {
+        for entry in fs::read_dir(&folders[next])? {
+            let entry = entry?;
+            // Of the entry itself, so a link is never followed.
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() && entry.file_name() == DS_STORE {
+                files.push(entry.path());
+            } else {
+                return Ok(false);
+            }
+        }
+        next += 1;
+    }
+    let gone_is_fine = |result: std::io::Result<()>| match result {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        other => other,
+    };
+    for file in &files {
+        gone_is_fine(fs::remove_file(file))?;
+    }
+    // Each folder was listed after the one that holds it.
+    for folder in folders.iter().rev() {
+        gone_is_fine(fs::remove_dir(folder))?;
+    }
+    Ok(true)
 }
 
 /// `kept`, the outcome for the worktree `folder` that was not removed, after
 /// what was saved about its branch is put right. A worktree git still knows
 /// has its own HEAD, so the saved branch is cleared. When git's record is
 /// gone, the saved branch is the only trace of `other`, so it stays and the
-/// outcome names it.
+/// outcome names it. A failure is then [`WorktreeRemoval::StoppedPartWay`].
 fn settle_kept_worktree(
     main: &Path,
     folder: &Path,
@@ -2167,6 +2243,9 @@ fn settle_kept_worktree(
     remember: Remember,
 ) -> SessionWorktreeRemoval {
     if !git_knows_worktree(main, folder) {
+        if kept.worktree == WorktreeRemoval::Failed && git_record_gone(main, folder) {
+            kept.worktree = WorktreeRemoval::StoppedPartWay;
+        }
         return kept.leaving(other);
     }
     if other.is_some() {
@@ -2181,6 +2260,12 @@ fn settle_kept_worktree(
 /// repository of the main checkout `main`. False when that cannot be read.
 fn git_knows_worktree(main: &Path, folder: &Path) -> bool {
     main_checkout_of(folder).is_ok() && worktree_records(main, folder).is_ok_and(|records| !records.is_empty())
+}
+
+/// Whether git certainly has no record of the worktree `folder` in the
+/// repository of the main checkout `main`. False when that cannot be read.
+fn git_record_gone(main: &Path, folder: &Path) -> bool {
+    worktree_records(main, folder).is_ok_and(|records| records.is_empty())
 }
 
 /// Whether git has lost its record of the worktree `folder`, as when a
@@ -6719,10 +6804,104 @@ mod tests {
         let removal = archive_noting(&project, &folder, &log);
 
         fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(removal.worktree, WorktreeRemoval::Failed, "{removal:?}");
+        assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::StoppedPartWay, BranchRemoval::KeptWithWorktree), "{removal:?}");
+        assert!(stuck.join("build.log").is_file(), "a file that is not Finder's was deleted");
+        let left = removal.left_behind(&folder, "session/x").unwrap();
+        assert!(left.contains("did not finish") && !left.contains("was kept because"), "{left}");
         assert!(worktree_records(&f.main, &folder).unwrap().is_empty(), "git kept its record, so this tests nothing");
         assert_eq!(removal.other_branch.as_deref(), Some("topic/y"));
         assert_eq!(*log.borrow(), [Some("topic/y".to_string())], "saved, and not cleared");
+    }
+
+    /// This git, run through a script in `dir` that lets `git worktree
+    /// remove` work, then makes `folder` again with the file `left` in it and
+    /// fails, as git does when Finder writes there meanwhile.
+    #[cfg(unix)]
+    fn git_leaving(dir: &Path, folder: &Path, left: &str) -> git_guard::GitInstall {
+        use std::os::unix::fs::PermissionsExt;
+        let real = git_guard::git_install().unwrap();
+        let wrapper = dir.join("git-leaving");
+        let script = format!(
+            "#!/bin/sh\n'{git}' \"$@\" || exit $?\ncase \" $* \" in *' worktree remove '*)\n\
+             mkdir -p \"$(dirname '{file}')\" && echo x > '{file}'\necho 'Directory not empty' >&2\nexit 255;;\nesac\n",
+            git = real.path_for_tests().display(),
+            file = folder.join(left).display(),
+        );
+        fs::write(&wrapper, script).unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        real.at_path(&wrapper)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_finder_wrote_into_is_finished_and_any_other_file_stays() {
+        let _home = core::temp_test_home();
+        for (name, left, finished) in [
+            ("wt-finder-top", DS_STORE, true),
+            ("wt-finder-deep", "src/.DS_Store", true),
+            ("wt-finder-notes", "notes.txt", false),
+        ] {
+            let (f, _project, folder) = removal_fixture(name);
+            let bin = tempfile::tempdir().unwrap();
+            let install = git_leaving(bin.path(), &folder, left);
+            let git = WorktreeGit::open(&f.main, Some(&install)).unwrap();
+
+            let removed = force_remove_worktree(&git, &f.main, &folder, "remove the session worktree");
+
+            assert!(git_record_gone(&f.main, &folder), "{name}: git kept its record, so this tests nothing");
+            assert_eq!(removed.is_ok(), finished, "{name}: {removed:?}");
+            assert_eq!(folder.exists(), !finished, "{name}");
+            if !finished {
+                assert!(folder.join(left).is_file(), "{name}");
+                assert!(removed.unwrap_err().contains("Directory not empty"), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_worktree_git_refuses_to_remove_is_left_alone() {
+        let _home = core::temp_test_home();
+        let (f, _project, folder) = removal_fixture("wt-finder-locked");
+        git(&f.main, &["worktree", "lock", folder.to_str().unwrap()]);
+        fs::write(folder.join(DS_STORE), "finder").unwrap();
+        let opened = WorktreeGit::open(&f.main, git_guard::git_install()).unwrap();
+
+        assert!(force_remove_worktree(&opened, &f.main, &folder, "remove the session worktree").is_err());
+
+        assert!(folder.join(DS_STORE).is_file() && main_checkout_of(&folder).is_ok());
+    }
+
+    #[test]
+    fn only_folders_and_finders_files_are_cleared_after_a_removal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("left");
+        assert!(clear_finder_leftovers(&folder).unwrap(), "already gone");
+        fs::create_dir_all(folder.join("src/deep")).unwrap();
+        fs::write(folder.join(DS_STORE), "finder").unwrap();
+        fs::write(folder.join("src/deep").join(DS_STORE), "finder").unwrap();
+
+        // Any other file keeps everything, Finder's files too.
+        let notes = folder.join("src/notes.txt");
+        fs::write(&notes, "mine").unwrap();
+        assert!(!clear_finder_leftovers(&folder).unwrap());
+        assert!(notes.is_file() && folder.join(DS_STORE).is_file());
+        fs::remove_file(&notes).unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside = tmp.path().join("outside");
+            fs::create_dir(&outside).unwrap();
+            fs::write(outside.join(DS_STORE), "finder").unwrap();
+            let link = folder.join("link");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(!clear_finder_leftovers(&folder).unwrap(), "a link inside");
+            assert!(!clear_finder_leftovers(&link).unwrap(), "a link itself");
+            assert!(outside.join(DS_STORE).is_file());
+            fs::remove_file(&link).unwrap();
+        }
+
+        assert!(clear_finder_leftovers(&folder).unwrap());
+        assert!(!folder.exists());
     }
 
     #[test]

@@ -2102,8 +2102,9 @@ impl ArchiveCleanup {
     /// What went wrong while removing the worktree or branch, if anything,
     /// and whether the worktree is still there.
     pub(crate) fn worktree_problem(&self) -> Option<WorktreeProblem> {
-        use crate::sync::WorktreeRemoval::{AlreadyGone, GoneKeptRecord, GoneKeptUnpushedSubmodule, Removed};
-        let gone = matches!(self.removal.worktree, Removed | AlreadyGone | GoneKeptRecord | GoneKeptUnpushedSubmodule);
+        use crate::sync::WorktreeRemoval::{AlreadyGone, GoneKeptRecord, GoneKeptUnpushedSubmodule, Removed, StoppedPartWay};
+        let gone =
+            matches!(self.removal.worktree, Removed | AlreadyGone | GoneKeptRecord | GoneKeptUnpushedSubmodule | StoppedPartWay);
         self.removal.problem.clone().map(|problem| WorktreeProblem { kept: !gone, problem })
     }
 
@@ -2259,7 +2260,8 @@ pub(crate) fn remove_worktree_of(
             | crate::sync::WorktreeRemoval::GoneKeptUnpushedSubmodule
             | crate::sync::WorktreeRemoval::GoneKeptRecord
     );
-    let stopped_part_way = removal.worktree == crate::sync::WorktreeRemoval::Failed && crate::sync::lost_git_record(&folder);
+    let stopped_part_way = removal.worktree == crate::sync::WorktreeRemoval::StoppedPartWay
+        || (removal.worktree == crate::sync::WorktreeRemoval::Failed && crate::sync::lost_git_record(&folder));
     if folder_gone || stopped_part_way {
         // A stale entry would trust a later worktree made at this path.
         if let Err(e) = TrustStore::default_location().and_then(|trust| trust.forget(&folder)) {
@@ -4652,8 +4654,8 @@ esac
         let cleanup = archive_cleanup(&SessionRegistry::default(), &record.id, true).expect("a report");
 
         std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(cleanup.removal.worktree, crate::sync::WorktreeRemoval::Failed);
-        assert!(cleanup.worktree_problem().unwrap().kept);
+        assert_eq!(cleanup.removal.worktree, crate::sync::WorktreeRemoval::StoppedPartWay);
+        assert!(!cleanup.worktree_problem().unwrap().kept, "files left behind are no worktree");
         assert!(!TrustStore::default_location().unwrap().is_trusted(&folder).unwrap(), "the trust of the lost worktree stayed");
         let mut saved = store.load_record(&record.id).unwrap();
         assert_eq!(saved.worktree_other_branch.as_deref(), Some("feature/y"));
