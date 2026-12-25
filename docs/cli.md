@@ -69,15 +69,29 @@ A server limited to one project starts only in that project's folder.
 | `automatic mcp-proxy <server>` | A remote server with a header value of its own, or one you signed in to |
 
 The agent must start both in the project's folder when the server is limited to
-one project or uses `${workspaceFolder}`. Sync writes that folder into the entry
-for every agent whose config can name it. For any other agent, the project's
-problems list says which servers depend on it.
+one project or uses `${workspaceFolder}`. For a server that uses
+`${workspaceFolder}`, sync writes that folder into the entry of every agent
+whose config can name it. In all other cases the project's problems list says
+which servers depend on the folder.
 
-Both commands fill in `${NAME}` references. A value the server has for `NAME` in
-its own environment settings comes first, and then the environment the agent
-gives. The scheme, user name, host and port of a remote server's URL are
-stricter: only the server's own settings can fill a reference there, because the
-agent's environment can come from a file in a repository.
+The limit to one project is checked against the folder the command runs in. An
+entry that names the folder of an accepted project passes the check from
+anywhere on this machine. That includes a copy, in another folder, of an entry
+sync wrote for a server that uses `${workspaceFolder}`. The copy starts the
+server in the project it was written for.
+
+`mcp-run` fills in `${NAME}` references in a server's command and arguments from
+the environment the agent gives. When the server has a value for `NAME` in its
+own environment settings, the reference stays as written, so a stored value is
+never on a command line that other accounts can read. The server finds the value
+in its environment. Tools such as `mcp-remote` fill in the reference themselves.
+A server that does not gets the reference as text.
+
+`mcp-proxy` fills in references in the URL and headers. A value the server has
+for `NAME` in its own environment settings comes first, and then the environment
+the agent gives. The scheme, user name, host and port of the URL are stricter:
+only the server's own settings can fill a reference there, because the agent's
+environment can come from a file in a repository.
 
 `mcp-proxy` ignores `SSL_CERT_FILE` and `SSL_CERT_DIR`, and uses `HTTPS_PROXY`
 only for `https` URLs.
