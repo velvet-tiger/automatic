@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { account, connectionStatus, integration } from "../test/integrationFixtures";
 import {
+  accountServerTitles,
   accountToShow,
   freeAccountName,
   isAdded,
@@ -22,6 +23,12 @@ describe("integrations", () => {
     expect(isAdded(integration({ projects: [{ name: "web", local_key: "w", connection_id: null }] }))).toBe(true);
     expect(isAdded(integration({ sign_in: [] }))).toBe(true);
     expect(needsAccount(integration({ sign_in: [{ method: "none", scopes: null }] }))).toBe(false);
+  });
+
+  it("titles the servers it created, and leaves the user's own names alone", () => {
+    const mine = account("b", "Side", { server: "my-linear", adopted: true });
+    const items = [integration({ connections: [account("a", "Work", { server: "linear-work-91aaa57e" }), mine] })];
+    expect([...accountServerTitles(items)]).toEqual([["linear-work-91aaa57e", "Linear: Work"]]);
   });
 
   it("describes what is included, leaving out empty kinds", () => {

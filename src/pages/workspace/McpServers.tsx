@@ -18,6 +18,7 @@ import { McpConfigFindings } from "../../components/McpConfigFindings";
 import { UrlTemplateFields } from "../../components/UrlTemplateFields";
 import { McpServerIcon } from "../../components/McpServerIcon";
 import { McpConnectionBadge, type McpConnectionStatus } from "../../components/McpConnectionBadge";
+import { accountServerTitles } from "../../lib/integrations";
 import { useIntegrations } from "../../lib/useIntegrations";
 import { useMcpConnectionChecks } from "../../lib/useMcpConnectionChecks";
 import { matchDiscoverEntry, tokenLinksFor, type SavedMcpConnection } from "../../lib/discoverMcpMatch";
@@ -774,6 +775,7 @@ export default function McpServers({
       new Map(integrations?.flatMap((item) => item.connections.map((account) => [account.server, item.name] as const))),
     [integrations],
   );
+  const serverTitles = useMemo(() => accountServerTitles(integrations ?? []), [integrations]);
 
   useEffect(() => {
     if (integrationsError) reportError(integrationsError);
@@ -1251,11 +1253,13 @@ export default function McpServers({
   const activeTab: DrawerTab = showTabs ? drawerTab : "connection";
 
   const searchLower = search.trim().toLowerCase();
-  const filteredServers = servers.filter(name => !searchLower || name.toLowerCase().includes(searchLower));
+  const filteredServers = servers.filter(name =>
+    !searchLower || `${name} ${serverTitles.get(name) ?? ""}`.toLowerCase().includes(searchLower));
 
   const isDeletable = (name: string) => !isBuiltInName(name) && !accountOwners.has(name);
   const selection = useBulkSelection(filteredServers, name => name, isDeletable);
   const drawerOpen = !!config;
+  const accountTitle = selectedName ? serverTitles.get(selectedName) : undefined;
 
   const renderTableRow = (name: string) => {
     const isRowSelected = selection.isSelected(name);
@@ -1301,7 +1305,10 @@ export default function McpServers({
         </td>
         <td className="px-3 py-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="text-[13px] font-medium text-text-base truncate">{name}</span>
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-text-base truncate">{serverTitles.get(name) ?? name}</div>
+              {serverTitles.has(name) && <div className="text-[11px] text-text-muted truncate">{name}</div>}
+            </div>
             {storedFindings[name] && storedFindings[name]!.findings.some((f) => f.severity !== "info") && (
               <span
                 className={`shrink-0 ${hasMcpConfigErrors(storedFindings[name]!) ? "text-danger ui2:text-danger-text" : "text-warning ui2:text-warning-text"}`}
@@ -1554,19 +1561,26 @@ export default function McpServers({
                 ) : isBuiltin ? (
                   <h3 className={`text-[14px] font-medium text-text-base ${UI2_DRAWER_TITLE}`}>{selectedName}</h3>
                 ) : (
-                  <input
-                    type="text"
-                    value={editName}
-                    onChange={(e) => {
-                      setEditName(e.target.value);
-                      setDirty(true);
-                    }}
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    aria-label="MCP server name"
-                    className={`bg-transparent border-none outline-none text-[14px] font-medium text-text-base placeholder-text-muted/50 w-64 ${UI2_DRAWER_TITLE}`}
-                  />
+                  <>
+                    {accountTitle && (
+                      <h3 className={`shrink-0 text-[14px] font-medium text-text-base ${UI2_DRAWER_TITLE}`}>{accountTitle}</h3>
+                    )}
+                    <input
+                      type="text"
+                      value={editName}
+                      onChange={(e) => {
+                        setEditName(e.target.value);
+                        setDirty(true);
+                      }}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      aria-label="MCP server name"
+                      className={`bg-transparent border-none outline-none placeholder-text-muted/50 w-64 ${
+                        accountTitle ? "text-[11px] text-text-muted" : `text-[14px] font-medium text-text-base ${UI2_DRAWER_TITLE}`
+                      }`}
+                    />
+                  </>
                 )}
               </div>
 

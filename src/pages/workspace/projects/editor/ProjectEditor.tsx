@@ -21,6 +21,7 @@ import {
   useIntegrationChange,
   useReportUnsaved,
 } from "../../../../lib/projectIntegrationChanges";
+import { accountServerTitles } from "../../../../lib/integrations";
 import { useIntegrations } from "../../../../lib/useIntegrations";
 import {
   loadProjectSummaries,
@@ -501,6 +502,7 @@ export function ProjectEditor({
   const [pluginLockedRules, setPluginLockedRules] = useState<string[]>([]);
 
   const integrations = useIntegrations();
+  const serverTitles = useMemo(() => accountServerTitles(integrations.items ?? []), [integrations.items]);
   // Entries an attached profile or an integration provides. They carry a
   // badge and lose their remove controls; the provider owns them.
   const profileLocks = useMemo(
@@ -4879,6 +4881,7 @@ export function ProjectEditor({
                       return !!project.id && owner === project.id && !pending.includes(name);
                     })}
                     mcpServerScopes={mcpServerScopes}
+                    serverTitles={serverTitles}
                     projectKey={selectedKey}
                     onMcpServersChanged={loadAvailableMcpServers}
                     onProjectServersAccepted={async () => {

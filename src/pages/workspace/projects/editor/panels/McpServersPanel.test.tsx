@@ -50,6 +50,7 @@ function renderPanel(projectKey: string | null = "key", overrides: Partial<Proje
       aiMcpLoading={false}
       handleSuggestMcpServers={vi.fn()}
       removeRecommendation={vi.fn()}
+      serverTitles={new Map()}
       mcpServerScopes={{ mine: "p-1", db: "p-1" }}
       projectKey={projectKey}
       onMcpServersChanged={vi.fn()}

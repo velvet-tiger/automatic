@@ -203,6 +203,21 @@ export function requestedPermissions(item: Integration): string[] | null {
   return scopes === null ? null : scopes.map(permissionInWords);
 }
 
+/**
+ * MCP server name to a title people can read, such as "Linear: My account",
+ * for each server Automatic created for an account. A server the user already
+ * had keeps the name they gave it, so it is not here.
+ */
+export function accountServerTitles(items: readonly Integration[]): Map<string, string> {
+  return new Map(
+    items.flatMap((item) =>
+      item.connections
+        .filter((account) => !account.adopted)
+        .map((account) => [account.server, `${item.name}: ${account.label}`] as const),
+    ),
+  );
+}
+
 /** The projects that get the integration's first account as soon as it is connected. */
 export function projectsWaitingForAccount(item: Integration): IntegrationProjectUse[] {
   return needsAccount(item) && item.connections.length === 0 ? item.projects : [];

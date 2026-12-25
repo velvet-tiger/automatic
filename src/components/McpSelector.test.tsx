@@ -39,6 +39,20 @@ describe("McpSelector", () => {
     expect(screen.getByText("github")).toBeInTheDocument();
   });
 
+  it("shows and finds a titled server by its title, and adds it by its name", () => {
+    const onAdd = vi.fn();
+    const titles = new Map([["linear-work-91aaa57e", "Linear: Work"]]);
+    render(
+      <McpSelector servers={[]} availableServers={["github", "linear-work-91aaa57e"]} serverTitles={titles} onAdd={onAdd} onRemove={() => {}} />,
+    );
+
+    fireEvent.click(screen.getByText("Add from Library"));
+    fireEvent.change(screen.getByPlaceholderText("Search MCP servers..."), { target: { value: "linear: w" } });
+    expect(screen.queryByText("github")).toBeNull();
+    fireEvent.click(screen.getByText("Linear: Work"));
+    expect(onAdd).toHaveBeenCalledWith("linear-work-91aaa57e");
+  });
+
   // The orchestrator editor renders this selector inside a <form>. An untyped
   // trigger submits that form, which saves and closes the editor.
   it("opens the library picker without submitting an enclosing form", () => {

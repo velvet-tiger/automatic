@@ -70,6 +70,8 @@ interface McpSelectorProps {
   lockedLabel?: (serverName: string) => ItemProvider | undefined;
   /** Server names that only this project can see. Renders a "Project" badge. */
   projectServers?: string[];
+  /** Server name to a title people can read, for servers whose own name is not meant to be read. */
+  serverTitles?: ReadonlyMap<string, string>;
   /** Extra controls shown beside "Add from Library". */
   headerActions?: ReactNode;
   /** Content shown between the header and the server list. */
@@ -335,6 +337,7 @@ export function McpSelector({
   lockedServers = [],
   lockedLabel,
   projectServers = [],
+  serverTitles,
   headerActions,
   headerPanel,
 }: McpSelectorProps) {
@@ -342,16 +345,19 @@ export function McpSelector({
   const [search, setSearch] = useState("");
   const [expandedServer, setExpandedServer] = useState<string | null>(null);
 
+  const titleOf = (server: string) => serverTitles?.get(server) ?? server;
+  const byTitle = (a: string, b: string) => titleOf(a).localeCompare(titleOf(b), undefined, { sensitivity: "base" });
+
   // Sort current servers alphabetically for display, keeping original indices for onRemove.
   const sortedServers = servers
     .map((srv, idx) => ({ srv, idx }))
-    .sort((a, b) => a.srv.localeCompare(b.srv, undefined, { sensitivity: "base" }));
+    .sort((a, b) => byTitle(a.srv, b.srv));
 
   const unaddedServers = availableServers
     .filter((s) => !servers.includes(s) && s !== "automatic")
-    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+    .sort(byTitle);
   const filteredServers = search.trim()
-    ? unaddedServers.filter((s) => s.toLowerCase().includes(search.toLowerCase()))
+    ? unaddedServers.filter((s) => `${titleOf(s)} ${s}`.toLowerCase().includes(search.toLowerCase()))
     : unaddedServers;
 
   function handleAdd(server: string) {
@@ -427,7 +433,8 @@ export function McpSelector({
                       >
                         <Server size={14} className="text-text-muted flex-shrink-0" />
                         <div className="min-w-0 flex-1">
-                          <div className="text-[12px] font-medium text-text-base truncate">{s}</div>
+                          <div className="text-[12px] font-medium text-text-base truncate">{titleOf(s)}</div>
+                          {serverTitles?.has(s) && <div className="text-[11px] text-text-muted truncate">{s}</div>}
                         </div>
                         {projectServers.includes(s) && <ProjectServerBadge />}
                       </button>
@@ -472,7 +479,8 @@ export function McpSelector({
                   onClick={() => toggleExpand(srv)}
                 >
                   <div className="flex-1 min-w-0">
-                    <div className="text-[13px] font-medium text-text-base truncate">{srv}</div>
+                    <div className="text-[13px] font-medium text-text-base truncate">{titleOf(srv)}</div>
+                    {serverTitles?.has(srv) && <div className="text-[11px] text-text-muted truncate">{srv}</div>}
                     {canToggleEnabled && !enabled && (
                       <div className="text-[11px] text-text-muted truncate">
                         Kept in Automatic only — not synced

@@ -91,6 +91,18 @@ describe("McpServers Projects tab", () => {
     expect(screen.getAllByTitle("Delete server")).toHaveLength(1);
   });
 
+  it("shows an account's server by its readable title, with its real name", async () => {
+    const connected = integration({ connections: [account("a", "Work", { server: "linear-work-91aaa57e" })] });
+    mockInvoke(routes(AIKIDO, { list_mcp_server_configs: ["aikido-security", "linear-work-91aaa57e"], list_integrations: [connected] }));
+    render(<McpServers />);
+
+    const title = await screen.findByText("Linear: Work");
+    expect(screen.getByText("linear-work-91aaa57e")).toBeInTheDocument();
+    fireEvent.click(title);
+    expect(await screen.findByRole("heading", { name: "Linear: Work" })).toBeInTheDocument();
+    expect(screen.getByLabelText("MCP server name")).toHaveValue("linear-work-91aaa57e");
+  });
+
   it("adds the server to a project and a profile that do not use it yet", async () => {
     mockInvoke(routes(AIKIDO, { attach_mcp_server_to_project: null, add_mcp_server_to_profile: null }));
     render(<McpServers initialServer="aikido-security" />);
