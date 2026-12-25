@@ -387,6 +387,18 @@ describe("SessionList linked orchestrator work", () => {
     expect(pill.compareDocumentPosition(badge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("does not cut a project's pill short, so its whole name shows", async () => {
+    // jsdom has no layout, so this pins the classes that clipped the name:
+    // `truncate` ellipsed it, and `max-w-[60%]` capped it at a share of its own width.
+    const { container } = renderList([session({ id: FIX, running: true, activity: "working" })]);
+    await screen.findByText("Fix the build");
+    await waitFor(() => expect(container.querySelector("[data-project-pill]")).not.toBeNull());
+    const pill = container.querySelector("[data-project-pill]")!;
+    expect(pill).not.toHaveClass("truncate");
+    expect(pill).not.toHaveClass("max-w-[60%]");
+    expect(pill).toHaveClass("whitespace-normal", "break-words");
+  });
+
   it("highlights the author and its reviewers while either row is hovered", async () => {
     const { container } = renderList([
       session({ id: FIX, running: true, activity: "working" }),

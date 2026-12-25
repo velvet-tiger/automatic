@@ -297,11 +297,14 @@ export default function SessionList() {
     );
   };
 
-  /** The session's project on its own colour, so rows from one project stand out together. */
+  /**
+   * The session's project on its own colour, so rows from one project stand out together.
+   * The whole name shows: a long name wraps at its hyphens instead of being cut off.
+   */
   const projectPill = (session: SessionSummary) => (
     <span
       data-project-pill
-      className={`inline-block max-w-[60%] align-bottom truncate px-1.5 rounded text-[10px] font-medium leading-4 text-text-base ${projectPillClass(session.project)}`}
+      className={`inline-block align-bottom whitespace-normal break-words px-1.5 rounded text-[10px] font-medium leading-4 text-text-base ${projectPillClass(session.project)}`}
     >
       {projectName(session.project)}
     </span>
