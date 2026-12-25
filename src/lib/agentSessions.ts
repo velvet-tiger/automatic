@@ -968,6 +968,9 @@ export interface SessionSummary {
   /** The branch of the worktree Automatic made for this session, when
    * `folder` is that worktree. Missing or null for a project-folder session. */
   worktreeBranch?: string | null;
+  /** The work type chosen at the start, with its name as it was then.
+   * Missing for General and in records saved before work types existed. */
+  workType?: { name: string } | null;
   running: boolean;
   /** What a running session is doing. Null when it is not running. */
   activity: SessionActivity | null;

@@ -4,6 +4,7 @@ import {
   ArrowDown,
   Bot,
   Brain,
+  Briefcase,
   CircleCheck,
   CircleHelp,
   CircleSlash,
@@ -887,7 +888,16 @@ export default function SessionPanel({
                       ? "This session has ended. Resume it to continue."
                       : "This session has ended."
               }
-              left={<FooterLabel icon={<Folder size={13} className="shrink-0" />}>{orchestratorScope ?? projectName}</FooterLabel>}
+              left={
+                <>
+                  <FooterLabel icon={<Folder size={13} className="shrink-0" />}>{orchestratorScope ?? projectName}</FooterLabel>
+                  {session.workType && (
+                    <FooterLabel icon={<Briefcase size={13} className="shrink-0" />} title={`Work type: ${session.workType.name}`}>
+                      {session.workType.name}
+                    </FooterLabel>
+                  )}
+                </>
+              }
               right={
                 <>
                   <VerbositySelect value={verbosity} onChange={pickVerbosity} />

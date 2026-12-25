@@ -4117,12 +4117,14 @@ esac
         store.save_record(&new.record().await.unwrap()).unwrap();
         let resumed = store.load_record(ID).unwrap();
         assert_eq!(resumed.work_type, Some(chosen.clone()));
+        let listed = serde_json::to_value(SessionSummary::new(resumed.clone(), None)).unwrap();
+        assert_eq!(listed["workType"]["name"], "Bug fix", "the open session shows this name");
         assert!(session_instructions(&facts_from(&resumed, launch_reads())).ends_with(&chosen.instructions));
 
         // General, and records saved before work types existed.
         store.save_record(&SessionRecord { work_type: None, ..resumed }).unwrap();
         let text = std::fs::read_to_string(folder.path().join("transcripts").join(format!("{ID}.json"))).unwrap();
-        assert!(!text.contains("work_type"));
+        assert!(!text.contains("workType"));
         assert_eq!(facts_from(&store.load_record(ID).unwrap(), launch_reads()).work_type, None);
     }
 
