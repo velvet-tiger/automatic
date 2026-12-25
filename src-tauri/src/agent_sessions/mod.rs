@@ -94,6 +94,7 @@ pub mod setup;
 pub mod transcript;
 pub mod trust;
 pub mod usage;
+pub mod work_types;
 
 use serde::{Deserialize, Serialize};
 

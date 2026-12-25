@@ -42,6 +42,8 @@ export interface FooterSelectOption<T extends string> {
   section?: string;
   /** Listed, but cannot be picked. */
   disabled?: boolean;
+  /** One line under the label that says what the choice does. */
+  help?: string;
 }
 
 export function FooterSelect<T extends string>({
@@ -54,6 +56,7 @@ export function FooterSelect<T extends string>({
   disabled = false,
   iconOnly = false,
   display,
+  prefix,
   className = "",
   valueClassName,
   align = "start",
@@ -75,6 +78,8 @@ export function FooterSelect<T extends string>({
   /** The text shown for the current value, when shorter than its option
    * label. The list still shows the option labels. */
   display?: string;
+  /** Names the picker beside its value, such as "Work type". */
+  prefix?: string;
   /** Extra classes, such as a text colour. */
   className?: string;
   /** Extra classes for the value text, such as one that hides it when narrow. Also adds a tooltip with the value. */
@@ -99,6 +104,7 @@ export function FooterSelect<T extends string>({
   const listRef = useRef<HTMLDivElement>(null);
   const typed = useRef({ text: "", at: 0 });
   const valueId = useId();
+  const hasHelp = options.some((o) => o.help !== undefined);
   const current = display ?? options.find((o) => o.value === value)?.label ?? value;
 
   // A press outside must close the list even when nothing has focus. Safari
@@ -203,7 +209,13 @@ export function FooterSelect<T extends string>({
               id={valueId}
               className={`truncate ${valueClassName ?? ""} ${field ? "min-w-0 flex-1" : ""} ${heading ? "underline decoration-dotted decoration-2 decoration-text-muted/50 underline-offset-[6px]" : ""}`}
             >
-              {current}
+              {prefix ? (
+                <>
+                  {prefix}: <span className="font-medium text-text-base">{current}</span>
+                </>
+              ) : (
+                current
+              )}
             </span>
             <ChevronDown
               size={heading ? 18 : 12}
@@ -216,7 +228,7 @@ export function FooterSelect<T extends string>({
       {isOpen && (
         <DropdownMenu
           floating={floating ? { matchWidth: field, onAnchorHidden: () => setOpen(false) } : undefined}
-          className={`absolute ${align === "end" ? "right-0" : "left-0"} z-50 ${field ? "min-w-full w-max" : "min-w-44"} max-w-72 max-h-72 overflow-y-auto py-1 rounded-md font-normal tracking-normal leading-normal bg-bg-input border border-border-strong/40 shadow-lg custom-scrollbar`}
+          className={`absolute ${align === "end" ? "right-0" : "left-0"} z-50 ${field ? "min-w-full w-max" : "min-w-44"} ${hasHelp ? "w-96 max-w-[calc(100vw-2rem)] max-h-[28rem]" : "max-w-72 max-h-72"} overflow-y-auto py-1 rounded-md font-normal tracking-normal leading-normal bg-bg-input border border-border-strong/40 shadow-lg custom-scrollbar`}
         >
           <div ref={listRef} role="listbox" aria-label={label} onKeyDown={onListKeyDown} className="flex flex-col">
             {sectionRuns(options).map((run, runIndex) => (
@@ -246,7 +258,7 @@ export function FooterSelect<T extends string>({
                       disabled={o.disabled}
                       title={o.label}
                       onClick={() => pick(o.value)}
-                      className={`flex w-full items-center gap-2 ${o.indent ? "pl-6 pr-3" : "px-3"} py-1.5 text-left text-[12px] transition-colors focus:outline-none disabled:cursor-default disabled:opacity-50 ${
+                      className={`flex w-full ${o.help ? "items-start" : "items-center"} gap-2 ${o.indent ? "pl-6 pr-3" : "px-3"} py-1.5 text-left text-[12px] transition-colors focus:outline-none disabled:cursor-default disabled:opacity-50 ${
                         o.group ? "font-semibold" : ""
                       } ${
                         selected
@@ -256,10 +268,17 @@ export function FooterSelect<T extends string>({
                     >
                       <Check
                         size={11}
-                        className={`shrink-0 ${selected ? "opacity-100 text-brand" : "opacity-0"}`}
+                        className={`shrink-0 ${o.help ? "mt-1" : ""} ${selected ? "opacity-100 text-brand" : "opacity-0"}`}
                         aria-hidden="true"
                       />
-                      <span className="truncate">{o.label}</span>
+                      {o.help ? (
+                        <span className="min-w-0">
+                          <span className="block truncate text-text-base">{o.label}</span>
+                          <span className="block text-[11px] text-text-muted ui2:text-text-subtle">{o.help}</span>
+                        </span>
+                      ) : (
+                        <span className="truncate">{o.label}</span>
+                      )}
                     </button>
                   );
                 })}

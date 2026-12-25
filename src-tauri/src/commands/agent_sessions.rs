@@ -42,6 +42,7 @@ use crate::agent_sessions::transcript::{self, Recorder, SavedEvent, SessionRecor
 use crate::agent_sessions::folder_git::ShownFolder;
 use crate::agent_sessions::trust::{differing_settings_files, FolderTrust, TrustStore};
 use crate::orchestrators::control::WorktreeProblem;
+use crate::agent_sessions::work_types::{ChosenWorkType, WorkType, WorkTypeList, WorkTypeStore};
 use crate::agent_sessions::AgentKind;
 use crate::orchestrators::control::RunAccess;
 use crate::orchestrators::work_list::WorkStatus;
@@ -758,7 +759,8 @@ pub async fn agent_session_default_choice(project: String, agent: String, plan: 
 /// of the project folder, from `agent_session_create_worktree`. `title`,
 /// when given, names the session instead of its first message. `external_ref`,
 /// when given, names the work it is for, such as `owner/repo#12` for a pull
-/// request review; session lists show it before the title.
+/// request review; session lists show it before the title. `work_type` is the
+/// id of the work type whose instructions the session gets; `None` is General.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_session_start(
@@ -773,12 +775,17 @@ pub async fn agent_session_start(
     worktree: Option<StartWorktree>,
     title: Option<String>,
     external_ref: Option<String>,
+    work_type: Option<String>,
 ) -> Result<String, String> {
     let kind = AgentKind::parse(&agent)?;
     let choice = ModelChoice { model, effort };
     choice.check(kind)?;
     let title = title.as_deref().map(transcript::chosen_title).transpose()?;
     let external_ref = external_ref.as_deref().map(start_external_ref).transpose()?;
+    let work_type = match work_type {
+        Some(id) => blocking(move || WorkTypeStore::default_location()?.choose(&id)).await?,
+        None => None,
+    };
     let project_dir = project_folder(&project)?;
     let (folder, worktree) = match worktree {
         Some(w) => {
@@ -802,10 +809,31 @@ pub async fn agent_session_start(
         worktree,
         title,
         external_ref,
+        work_type,
         requested_by: None,
     };
     launch(&app, &sessions, new.record().await?, None, Vec::new()).await?;
     Ok(id)
+}
+
+/// The work types a new session can use: the built-in ones, then the user's.
+#[tauri::command]
+pub async fn agent_session_work_types() -> Result<WorkTypeList, String> {
+    blocking(|| Ok(WorkTypeStore::default_location()?.list())).await
+}
+
+/// Save one of the user's work types. An empty id makes a new one. Returns
+/// it as saved. Sessions already started keep the text they started with.
+#[tauri::command]
+pub async fn agent_session_save_work_type(work_type: WorkType) -> Result<WorkType, String> {
+    blocking(move || WorkTypeStore::default_location()?.save(work_type)).await
+}
+
+/// Delete one of the user's work types. One that is already gone is not an
+/// error.
+#[tauri::command]
+pub async fn agent_session_delete_work_type(id: String) -> Result<(), String> {
+    blocking(move || WorkTypeStore::default_location()?.delete(&id)).await
 }
 
 /// A session about to start for the first time.
@@ -823,6 +851,8 @@ pub(crate) struct NewSession {
     pub worktree: Option<(String, Option<String>)>,
     pub title: Option<String>,
     pub external_ref: Option<String>,
+    /// The work type the user chose. `None`: General.
+    pub work_type: Option<ChosenWorkType>,
     /// The session whose request it was started for.
     pub requested_by: Option<String>,
 }
@@ -843,6 +873,7 @@ impl NewSession {
         record.plan = self.plan;
         record.title = self.title;
         record.external_ref = self.external_ref;
+        record.work_type = self.work_type;
         record.requested_by = self.requested_by;
         match self.worktree {
             Some((branch, start_branch)) => {
@@ -1756,6 +1787,7 @@ fn facts_from(record: &SessionRecord, reads: LaunchReads) -> SessionFacts {
         uncommitted_at_start,
         handover: record.handover_pending,
         moved_from: record.moved_from.clone(),
+        work_type: record.work_type.as_ref().map(|chosen| chosen.instructions.clone()),
         archive_removes_worktree: removable_worktree_branch(record, reads.archive_setting_on).is_some(),
         git_plugin: reads.git_plugin,
         // Known only once the launch has the tools; see `launch_spec_for`.
@@ -4042,6 +4074,7 @@ esac
                 uncommitted_at_start: Vec::new(),
                 handover: true,
                 moved_from: None,
+                work_type: None,
                 archive_removes_worktree: true,
                 git_plugin: true,
                 can_request_sessions: false,

@@ -1802,6 +1802,8 @@ export function defaultWorktreeBranch(now: Date = new Date()): string {
  * asks before it acts. `plan` is the agent's plan; null is its Default plan.
  * `labels.title` names the session instead of its first message, and
  * `labels.externalRef` names the work it is for, such as `owner/repo#12`.
+ * `workType` is the id of the work type whose instructions the session gets;
+ * null is General.
  * The backend refuses a title or reference that is not one short line.
  */
 export function startSession(
@@ -1812,6 +1814,7 @@ export function startSession(
   worktree: { folder: string; branch: string; startBranch?: string | null } | null = null,
   plan: string | null = null,
   labels: { title?: string; externalRef?: string } = {},
+  workType: string | null = null,
 ): Promise<string> {
   return invoke<string>("agent_session_start", {
     project,
@@ -1823,6 +1826,7 @@ export function startSession(
     worktree,
     title: labels.title ?? null,
     externalRef: labels.externalRef ?? null,
+    workType,
   });
 }
 

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertCircle, Copy, Folder, FolderGit2, GitBranch, RefreshCw } from "lucide-react";
+import { AlertCircle, Briefcase, Copy, Folder, FolderGit2, GitBranch, RefreshCw } from "lucide-react";
 import {
+  effortLabel,
+  effortsFor,
   canStartWith,
   checkAttachments,
   checkOutWorktree,
@@ -59,6 +61,7 @@ import ModelPicker from "./ModelPicker";
 import { addAttachments, fileName, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay } from "./Composer";
 import { FooterSelect } from "../../../components/FooterSelect";
+import { GENERAL_WORK_TYPE, useWorkTypes } from "../../../lib/workTypes";
 import ModeSelect from "./ModeSelect";
 import SkillsModal from "./SkillsModal";
 import { TrustReview } from "./TrustReview";
@@ -88,6 +91,9 @@ const WHERE_OPTIONS: { value: Where; label: string }[] = [
   { value: "project", label: "Project folder" },
   { value: "worktree", label: "New worktree" },
 ];
+
+/** The row of the work type list that opens the editor. No work type has this id. */
+const EDIT_WORK_TYPES = "edit";
 
 const NO_CHOICE: ModelChoice = { model: null, effort: null };
 
@@ -218,6 +224,12 @@ export default function NewSession({
   const [modes, setModes] = useState<Record<string, PermissionMode>>({});
   /** Where picked in this chat. Null: the default. */
   const [pickedWhere, setWhere] = useState<Where | null>(null);
+  const workTypes = useWorkTypes();
+  const [workTypeId, setWorkTypeId] = useState(GENERAL_WORK_TYPE.id);
+  // A type deleted since it was picked falls back to General.
+  const workType = workTypes.types.find((t) => t.id === workTypeId) ?? GENERAL_WORK_TYPE;
+  /** The work type's starting choices the user has since changed here. */
+  const [presetsOff, setPresetsOff] = useState({ effort: false, where: false });
   // Named up front, so a chat that starts in a worktree has a branch.
   const [branch, setBranch] = useState(() => defaultWorktreeBranch());
   /** The worktree made for this chat, once made and given the agent config. */
@@ -347,7 +359,10 @@ export default function NewSession({
   // user picked here stays, with the warning that says why it cannot start.
   const known = repositories[chosenProject];
   const hasNoRepository = known !== undefined && !known.projectIsRepository && known.repositories.length === 0;
-  const where: Where = pickedWhere ?? (startDefaults.worktree && !hasNoRepository ? "worktree" : "project");
+  const presetWorktree = presetsOff.where ? null : workType.worktree;
+  const presetWhere: Where | null =
+    presetWorktree === null || (presetWorktree && hasNoRepository) ? null : presetWorktree ? "worktree" : "project";
+  const where: Where = presetWhere ?? pickedWhere ?? (startDefaults.worktree && !hasNoRepository ? "worktree" : "project");
   // Each project keeps its own model and per-model efforts for each agent.
   const choiceKey = JSON.stringify([chosenProject, agent]);
   // Each plan reads its own user settings, so its defaults are kept apart.
@@ -359,12 +374,33 @@ export default function NewSession({
     lastDefaultModel(chosenProject, agent),
     null,
   ).model;
-  const choice = fitChoice(
+  const ownChoice = fitChoice(
     choices[choiceKey] ?? startingChoice(chosenProject, agent, agentModels, fallbacks, cliDefaultModel),
     agentModels,
     cliDefaultModel,
   );
+  // The work type's effort shows over the user's own without being saved as
+  // their last pick, so General brings theirs back.
+  const presetEffort =
+    !presetsOff.effort &&
+    workType.effort !== null &&
+    effortsFor(agentModels, ownChoice.model, cliDefaultModel).includes(workType.effort)
+      ? workType.effort
+      : null;
+  const choice = presetEffort === null ? ownChoice : { ...ownChoice, effort: presetEffort };
+  const pickWorkType = (next: string) => {
+    if (next === EDIT_WORK_TYPES) {
+      openSettingsPage("work-types");
+      return;
+    }
+    setWorkTypeId(next);
+    setPresetsOff({ effort: false, where: false });
+    if (branch === "") setBranch(defaultWorktreeBranch());
+  };
+  const presetNote = workTypeNote(workType.name, presetEffort, presetWhere);
   const choose = (next: ModelChoice) => {
+    // Same model: the user picked an effort, so the work type's gives way.
+    if (next.model === choice.model) setPresetsOff((off) => ({ ...off, effort: true }));
     // A new model starts at the effort it last used in this project.
     const picked =
       next.model === choice.model
@@ -454,6 +490,7 @@ export default function NewSession({
         : "Check the project, agent and branch above, then try again.";
 
   const chooseWhere = (next: Where) => {
+    setPresetsOff((off) => ({ ...off, where: true }));
     setWhere(next);
     if (next === "worktree" && branch === "") setBranch(defaultWorktreeBranch());
   };
@@ -527,7 +564,7 @@ export default function NewSession({
   const startAndSend = async (wt: SessionWorktree | null, message: string) => {
     const files = attachments.map((a) => a.path);
     const id = await step("start", () =>
-      startSession(chosenProject, agent, choice, mode, wt && { folder: wt.folder, branch: wt.branch, startBranch: wt.startBranch ?? null }, plan),
+      startSession(chosenProject, agent, choice, mode, wt && { folder: wt.folder, branch: wt.branch, startBranch: wt.startBranch ?? null }, plan, {}, workType.id),
     );
     update((p, now) => finishStep(p, "start", now));
     const problems: string[] = [];
@@ -796,6 +833,19 @@ export default function NewSession({
             <div className="flex items-center gap-2 min-w-0 px-2 pt-2 text-[12px] text-text-muted ui2:text-text-subtle">
               <div className="flex items-center gap-1 min-w-0">
                 <FooterSelect
+                  label="Work type"
+                  prefix="Work type"
+                  icon={<Briefcase size={13} className="shrink-0" />}
+                  value={workType.id}
+                  options={[
+                    ...workTypes.types.map((t) => ({ value: t.id, label: t.name, help: t.summary })),
+                    { value: EDIT_WORK_TYPES, label: "Edit work types…" },
+                  ]}
+                  onChange={pickWorkType}
+                  disabled={locked}
+                  overPage
+                />
+                <FooterSelect
                   label="Where"
                   icon={
                     inWorktree ? (
@@ -845,6 +895,12 @@ export default function NewSession({
                 <ModeSelect value={mode} onChange={pickMode} disabled={locked} agent={agent} />
               </div>
             </div>
+            {presetNote && (
+              <p role="status" className="mt-2 px-2 text-[12px] text-text-muted ui2:text-text-subtle">
+                {presetNote}
+              </p>
+            )}
+            {workTypes.problem && <Problem tone="warning">{workTypes.problem}</Problem>}
           </div>
 
           {progress && (
@@ -993,6 +1049,16 @@ function SetupNotice({
       </div>
     </div>
   );
+}
+
+/** Says which starting choices the work type made, or null when it made none. */
+function workTypeNote(name: string, effort: string | null, where: Where | null): string | null {
+  const set = [
+    ...(effort === null ? [] : [`effort to ${effortLabel(effort)}`]),
+    ...(where === null ? [] : [`the folder to ${WHERE_OPTIONS.find((o) => o.value === where)!.label}`]),
+  ];
+  if (set.length === 0) return null;
+  return `${name} set ${set.join(" and ")}. You can change ${set.length > 1 ? "either" : "it"}.`;
 }
 
 /** A link to Settings > Coding agents, where each agent's sign-in, version and location are fixed. */

@@ -17,12 +17,13 @@ import SettingsPlugins from "../plugins/SettingsPlugins";
 import { MarkdownPreview } from "../components/MarkdownPreview";
 import { flag } from "../lib/flags";
 import { handleExternalLinkClick } from "../lib/externalLinks";
-import { Bot, Sparkles, AppWindow, Palette, Puzzle, Shield, FileText, LifeBuoy, X, RefreshCw, UserCircle, LogOut, Terminal, Scale, SquareTerminal, Cpu } from "lucide-react";
+import { Bot, Sparkles, AppWindow, Palette, Puzzle, Shield, FileText, LifeBuoy, X, RefreshCw, UserCircle, LogOut, Terminal, Scale, SquareTerminal, Cpu, Briefcase } from "lucide-react";
 import SettingsAgents from "./settings/Agents";
 import { leftInPlaceNotice } from "./settings/CustomGatewaySection";
 import SettingsCommandLine from "./settings/CommandLine";
 import SettingsWorkspace from "./settings/Workspace";
 import SettingsCodingAgents from "./settings/CodingAgents";
+import SettingsWorkTypes from "./settings/WorkTypes";
 import { useAgentSessionsEnabled } from "../lib/agentSessionsSetting";
 import { ClaudeFoldersSettings } from "./settings/ClaudeFoldersSettings";
 import OpenSourceLicences from "./settings/OpenSourceLicences";
@@ -62,6 +63,7 @@ type SettingsPage =
   | "app"
   | "workspace"
   | "coding-agents"
+  | "work-types"
   | "plugins"
   | "cli"
   | "support";
@@ -76,6 +78,7 @@ const VALID_PAGES: SettingsPage[] = [
   "app",
   "workspace",
   "coding-agents",
+  "work-types",
   "plugins",
   "cli",
   "support",
@@ -186,6 +189,12 @@ const PAGES: { id: SettingsPage; label: string; icon: React.ReactNode; descripti
     description: "Sign-in, version & path",
   },
   {
+    id: "work-types",
+    label: "Work types",
+    icon: <Briefcase size={15} />,
+    description: "How new sessions work",
+  },
+  {
     id: "plugins",
     label: "Plugins",
     icon: <Puzzle size={15} />,
@@ -209,9 +218,12 @@ const PAGES: { id: SettingsPage; label: string; icon: React.ReactNode; descripti
 const MENU_GROUPS: readonly SettingsMenuGroup<SettingsPage>[] = [
   { title: "General", pages: ["account", "appearance", "app", "plugins"] },
   { title: "Projects", pages: ["sync", "providers"] },
-  { title: "Agents", pages: ["agents", "workspace", "coding-agents"] },
+  { title: "Agents", pages: ["agents", "workspace", "coding-agents", "work-types"] },
   { title: "Help and tools", pages: ["cli", "support"] },
 ];
+
+/** Pages that show only while agents are on. */
+const AGENT_SESSION_PAGES: readonly SettingsPage[] = ["coding-agents", "work-types"];
 
 interface SettingsProps {
   onOpenWizard?: () => void;
@@ -236,10 +248,10 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
     }
     onInitialPageConsumed?.();
   }, [initialPage, onInitialPageConsumed]);
-  // Coding agents shows only while agents are on, so a link to it opens the
+  // These pages show only while agents are on, so a link to one opens the
   // first page instead when they are off.
   useEffect(() => {
-    if (activePage === "coding-agents" && agentSessionsEnabled === false) setActivePage("sync");
+    if (AGENT_SESSION_PAGES.includes(activePage) && agentSessionsEnabled === false) setActivePage("sync");
   }, [activePage, agentSessionsEnabled]);
 
   const [settings, setSettings] = useState<AppSettings>({
@@ -582,7 +594,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
     return <div className="flex-1 p-8 bg-bg-base">Loading...</div>;
   }
 
-  const pages = PAGES.filter((page) => page.id !== "coding-agents" || agentSessionsEnabled === true);
+  const pages = PAGES.filter((page) => !AGENT_SESSION_PAGES.includes(page.id) || agentSessionsEnabled === true);
 
   return (
     <div className="flex flex-1 h-full bg-bg-base overflow-hidden text-text-base">
@@ -627,8 +639,8 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
       {/* Content area */}
       <div className="flex-1 overflow-y-auto h-full">
-        {/* Coding agents has a list beside a detail pane, so it needs more width. */}
-        <div className={`p-8 ui2:px-8 ui2:py-7 ${activePage === "coding-agents" ? "max-w-5xl" : "max-w-2xl"}`}>
+        {/* These have a list beside a detail pane, so they need more width. */}
+        <div className={`p-8 ui2:px-8 ui2:py-7 ${AGENT_SESSION_PAGES.includes(activePage) ? "max-w-5xl" : "max-w-2xl"}`}>
 
           {/* ── Account page (gated by `authentication` flag) ─────────── */}
           {activePage === "account" && flag("authentication") && (
@@ -819,6 +831,9 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
           {/* ── Coding agents page ─────────────────────────────────────── */}
           {activePage === "coding-agents" && agentSessionsEnabled === true && <SettingsCodingAgents />}
+
+          {/* ── Work types page ────────────────────────────────────────── */}
+          {activePage === "work-types" && agentSessionsEnabled === true && <SettingsWorkTypes />}
 
           {/* ── Plugins page ────────────────────────────────────────────── */}
           {activePage === "plugins" && <SettingsPlugins />}
