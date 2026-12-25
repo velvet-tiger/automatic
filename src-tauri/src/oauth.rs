@@ -681,8 +681,95 @@ async fn exchange_code(
 /// Attempt to refresh an expired token using stored credentials.
 ///
 /// `mcp_url` is the server's URL. The credentials are read from the entry
-/// for that URL, and the new token is filed under it.
+/// for that URL, and the new token is filed under it. Waits for another
+/// process that refreshes the same token, and then uses the credentials that
+/// one stored.
 pub async fn refresh_token(server_name: &str, mcp_url: &str) -> Result<String, String> {
+    let _lock = lock_refresh(server_name, mcp_url).await?;
+    refresh_stored_token(server_name, mcp_url).await
+}
+
+/// A token to use in place of one a server refused.
+#[derive(Debug)]
+pub(crate) struct NewerToken {
+    pub token: String,
+    /// Whether it was refreshed for this caller. Otherwise someone else stored
+    /// it earlier, and it can be out of date as well.
+    pub refreshed: bool,
+}
+
+/// A token for the server at `mcp_url` other than `refused`: the stored one
+/// if it has changed, or else a refreshed one.
+///
+/// Every agent runs its own proxy, and they see an expired token at the same
+/// moment. A provider that replaces the refresh token on each use can sign the
+/// user out when it gets an old one again. So only one process refreshes at a
+/// time, and the others use what it stored.
+pub(crate) async fn newer_token(server_name: &str, mcp_url: &str, refused: &str) -> Result<NewerToken, String> {
+    let lock = lock_refresh(server_name, mcp_url).await;
+    let stored = crate::proxy::reread_oauth_token(server_name, mcp_url)?;
+    if stored != refused {
+        return Ok(NewerToken { token: stored, refreshed: false });
+    }
+    let _lock = lock?;
+    let token = refresh_stored_token(server_name, mcp_url).await?;
+    Ok(NewerToken { token, refreshed: true })
+}
+
+/// The folder of the refresh locks, in Automatic's data folder.
+const REFRESH_LOCKS: &str = "oauth_locks";
+/// How long to wait for another process to refresh. The request it sends takes
+/// 15 seconds at most.
+const REFRESH_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Become the one that refreshes the token of the server at `mcp_url`, on this
+/// machine, until the returned file is dropped.
+///
+/// The system releases the lock when its holder ends for any reason. An error
+/// means a live holder kept it for [`REFRESH_LOCK_WAIT`]. `None` means the lock
+/// file cannot be used. The caller goes on without it, because a user who
+/// cannot refresh at all is worse off, and stderr says so.
+async fn lock_refresh(server_name: &str, mcp_url: &str) -> Result<Option<std::fs::File>, String> {
+    let without_lock = |e: String| {
+        eprintln!("[automatic] refreshing the token of '{}' without a lock: {}", server_name, e);
+        Ok(None)
+    };
+    let file = match open_refresh_lock(server_name, mcp_url) {
+        Ok(file) => file,
+        Err(e) => return without_lock(e),
+    };
+    let deadline = tokio::time::Instant::now() + REFRESH_LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(std::fs::TryLockError::Error(e)) => return without_lock(e.to_string()),
+            Err(std::fs::TryLockError::WouldBlock) if tokio::time::Instant::now() >= deadline => {
+                return Err(format!("another Automatic process is still refreshing the token of '{}'", server_name));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
+    }
+}
+
+/// Open the lock file for the token of the server at `mcp_url`, and create it
+/// when there is none. It stays empty.
+fn open_refresh_lock(server_name: &str, mcp_url: &str) -> Result<std::fs::File, String> {
+    let folder = crate::core::get_automatic_dir()?.join(REFRESH_LOCKS);
+    std::fs::create_dir_all(&folder).map_err(|e| format!("could not create {}: {}", folder.display(), e))?;
+    let path = folder.join(crate::proxy::oauth_lock_name(server_name, mcp_url)?);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("could not open {}: {}", path.display(), e))
+}
+
+/// Trade the stored refresh token for a new token, and store what comes back.
+/// The caller holds [`lock_refresh`].
+async fn refresh_stored_token(server_name: &str, mcp_url: &str) -> Result<String, String> {
     let creds_json = crate::proxy::load_oauth_credentials(server_name, mcp_url)?;
     let creds: StoredOAuthCredentials = serde_json::from_str(&creds_json)
         .map_err(|e| format!("invalid stored credentials: {}", e))?;
@@ -818,6 +905,32 @@ mod tests {
             .expect_err("no credentials for this url");
 
         assert!(!err.contains("refresh request failed"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn a_refresh_waits_for_a_live_holder_of_the_lock_and_not_for_one_that_ended() {
+        let home = tempfile::tempdir().expect("tempdir");
+        with_test_home(home.path().to_path_buf(), || {
+            let (server, url) = ("refresh-lock-fixture", "https://mcp.example.com/mcp");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .expect("runtime");
+            // The lock of another process is a handle of its own.
+            let holder = open_refresh_lock(server, url).expect("lock file");
+            holder.try_lock().expect("free");
+            runtime.block_on(async {
+                let started = tokio::time::Instant::now();
+                let error = lock_refresh(server, url).await.expect_err("it is held");
+                assert!(error.contains(server), "{error}");
+                assert!(started.elapsed() >= REFRESH_LOCK_WAIT && started.elapsed() < REFRESH_LOCK_WAIT * 2);
+                assert!(lock_refresh(server, "https://other.example/mcp").await.expect("free").is_some());
+                // The system does this when a process ends.
+                drop(holder);
+                assert!(lock_refresh(server, url).await.expect("free").is_some());
+            });
+        });
     }
 
     #[test]

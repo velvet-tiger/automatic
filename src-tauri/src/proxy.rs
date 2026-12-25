@@ -335,6 +335,21 @@ pub fn load_oauth_token(server_name: &str, url: &str) -> Result<String, String> 
     })
 }
 
+/// [`load_oauth_token`], read from the store even when this process remembers
+/// a value, because another process may have stored a newer one.
+pub(crate) fn reread_oauth_token(server_name: &str, url: &str) -> Result<String, String> {
+    forget_cached_oauth_token_value(server_name, url);
+    load_oauth_token(server_name, url)
+}
+
+/// The file name of the lock that guards refreshing a server's token at `url`.
+/// It is a digest, because a store entry's name can hold characters a file
+/// name cannot.
+pub(crate) fn oauth_lock_name(server_name: &str, url: &str) -> Result<String, String> {
+    let entries = oauth_entries(server_name, url)?;
+    Ok(format!("{}.lock", hex::encode(Sha256::digest(entries.token.as_bytes()))))
+}
+
 /// What a look for a server's token found.
 struct TokenLookup {
     token: Option<String>,

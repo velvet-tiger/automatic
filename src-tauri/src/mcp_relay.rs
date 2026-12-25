@@ -24,7 +24,9 @@
 //! repeats the agent's handshake and goes on. A message is sent again only
 //! when the server refused it (404 for a session it does not know, 401 or 403
 //! for a token). After a lost connection the server may already have run a
-//! tool call, so its request is answered with an error instead.
+//! tool call, so the call is never sent again. When the lost stream had event
+//! ids, the relay asks for the rest of it with a GET. Otherwise the request is
+//! answered with an error.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -34,15 +36,18 @@ use std::time::{Duration, Instant};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{redirect, StatusCode, Url};
 use serde_json::Value;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Notify};
 use tokio::task::JoinSet;
 
 use crate::core::describe_request_error;
+use crate::oauth::NewerToken;
 use crate::proxy::{
     is_token_expired, protocol_version_header_value, track_negotiated_protocol_version,
     track_requested_protocol_version, write_response, MCP_PROTOCOL_VERSION_HEADER, SESSION_HEADER,
 };
 
+/// The header that asks a server to continue a stream after an event.
+const LAST_EVENT_HEADER: &str = "last-event-id";
 /// The most redirects to follow within one origin.
 const MAX_REDIRECTS: usize = 10;
 /// How long a server may take to name its legacy SSE endpoint, or to answer a
@@ -52,8 +57,14 @@ const HANDSHAKE_WAIT: Duration = Duration::from_secs(30);
 /// The first and the longest wait before a stream is opened again.
 const FIRST_REOPEN_WAIT: Duration = Duration::from_millis(500);
 const LONGEST_REOPEN_WAIT: Duration = Duration::from_secs(60);
-/// How long requests still running may take to finish once the agent closes
-/// stdin.
+/// A stream that stayed open this long worked, so the waits start again. One
+/// that ends sooner counts as a failed attempt.
+const WORKING_STREAM: Duration = Duration::from_secs(1);
+/// How many attempts in a row to resume a call's stream may bring no new
+/// event.
+const MAX_RESUMES: u32 = 5;
+/// How long the relay goes on once the agent closes stdin, so that requests
+/// still running can finish.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 /// The JSON-RPC code for a request that got no HTTP answer. It is in the
 /// range the specification leaves to implementations.
@@ -115,7 +126,7 @@ pub(crate) fn without_protocol_headers(mut headers: HeaderMap) -> HeaderMap {
         "accept",
         SESSION_HEADER,
         MCP_PROTOCOL_VERSION_HEADER,
-        "last-event-id",
+        LAST_EVENT_HEADER,
         "content-length",
         "transfer-encoding",
         "connection",
@@ -183,6 +194,8 @@ struct Connection {
     /// The requests a legacy SSE server has not answered yet, by id. Always
     /// empty for the other transport.
     awaited: Mutex<Vec<Value>>,
+    /// Told when a message has to wait for a legacy stream to be opened again.
+    stream_wanted: Notify,
     out: Output,
 }
 
@@ -202,16 +215,47 @@ struct Messages {
     body: Vec<u8>,
     ready: VecDeque<SseEvent>,
     ended: bool,
+    /// The event this stream was asked to continue from.
+    resumed_from: Option<String>,
 }
 
 impl Messages {
     fn of(response: reqwest::Response) -> Self {
         let parser = is_event_stream(&response).then(SseParser::default);
-        Self { response, parser, body: Vec::new(), ready: VecDeque::new(), ended: false }
+        Self { response, parser, body: Vec::new(), ready: VecDeque::new(), ended: false, resumed_from: None }
     }
 
     fn is_stream(&self) -> bool {
         self.parser.is_some()
+    }
+
+    /// The id of the last whole event, if the server gave one it can continue
+    /// from.
+    fn last_event_id(&self) -> Option<HeaderValue> {
+        let id = self.parser.as_ref()?.last_id.as_deref()?;
+        HeaderValue::from_str(id).ok()
+    }
+
+    /// Whether this response brought an event after the one it was asked to
+    /// continue from.
+    fn has_new_event(&self) -> bool {
+        self.parser.as_ref().is_some_and(|parser| parser.last_id != self.resumed_from)
+    }
+
+    /// How long the server asks to be left before a stream is opened again.
+    fn retry(&self) -> Option<Duration> {
+        self.parser.as_ref()?.retry
+    }
+
+    /// This stream as the rest of `lost`. It can be continued from the same
+    /// event until it brings a newer one.
+    fn continuing(mut self, lost: &Messages) -> Self {
+        if let (Some(parser), Some(earlier)) = (&mut self.parser, &lost.parser) {
+            parser.last_id = earlier.last_id.clone();
+            parser.retry = earlier.retry;
+            self.resumed_from = earlier.last_id.clone();
+        }
+        self
     }
 
     /// The next message, or `None` after the last one. An error means the
@@ -232,7 +276,10 @@ impl Messages {
                 (Some(parser), Some(chunk)) => self.ready.extend(parser.push(&chunk)),
                 (Some(parser), None) => {
                     self.ended = true;
-                    self.ready.extend(std::mem::take(parser).finish());
+                    // A connection that is cut can look like the end of the
+                    // body, so the last event may be half a message.
+                    let last = parser.finish();
+                    self.ready.extend(last.filter(|event| serde_json::from_str::<Value>(&event.data).is_ok()));
                 }
                 (None, Some(chunk)) => self.body.extend_from_slice(&chunk),
                 (None, None) => {
@@ -248,21 +295,38 @@ impl Messages {
 }
 
 /// The waits between attempts to open a stream. They grow while attempts fail
-/// or streams end soon, and start again after a stream that lasted.
-struct ReopenWait(Duration);
+/// or streams end at once, and start again after a stream that worked.
+struct ReopenWait {
+    next: Duration,
+    /// When the last attempt started.
+    attempted: tokio::time::Instant,
+}
 
 impl ReopenWait {
     fn new() -> Self {
-        Self(FIRST_REOPEN_WAIT)
+        Self { next: FIRST_REOPEN_WAIT, attempted: tokio::time::Instant::now() }
     }
 
-    /// Wait before the next attempt. The last one lasted `lasted`.
-    async fn pause(&mut self, lasted: Duration) {
-        if lasted > LONGEST_REOPEN_WAIT {
-            self.0 = FIRST_REOPEN_WAIT;
+    /// Wait before the next attempt. The last stream was open for `lasted`,
+    /// which is zero when it did not open.
+    ///
+    /// A message that starts to wait for the stream ends the pause, and the
+    /// waits start again. Attempts still start at least
+    /// [`FIRST_REOPEN_WAIT`] apart.
+    async fn pause(&mut self, lasted: Duration, wanted: &Notify) {
+        if lasted >= WORKING_STREAM {
+            self.next = FIRST_REOPEN_WAIT;
         }
-        tokio::time::sleep(self.0).await;
-        self.0 = (self.0 * 2).min(LONGEST_REOPEN_WAIT);
+        let earliest = self.attempted + FIRST_REOPEN_WAIT;
+        let when_wanted = async {
+            wanted.notified().await;
+            tokio::time::sleep_until(earliest).await;
+        };
+        tokio::select! {
+            () = tokio::time::sleep(self.next) => self.next = (self.next * 2).min(LONGEST_REOPEN_WAIT),
+            () = when_wanted => self.next = FIRST_REOPEN_WAIT,
+        }
+        self.attempted = tokio::time::Instant::now();
     }
 }
 
@@ -278,38 +342,63 @@ fn request_headers(server: &RemoteServer, token: Option<&str>) -> Result<HeaderM
     Ok(headers)
 }
 
-/// Send the request `build` makes from the server's headers. When the server
-/// refuses an OAuth token, refresh it and send once more. A server with no
-/// token gets one attempt: its headers cannot be refreshed.
+/// Whether an answer to a message means the token was refused. Some servers
+/// answer an expired token with 403.
+fn refuses_message(status: StatusCode) -> bool {
+    is_token_expired(status.as_u16())
+}
+
+/// Whether an answer to the GET of an event stream means the token was
+/// refused. The relay opens streams without an agent asking, and a server can
+/// answer 403 because it offers none, so a 403 is not worth a refresh.
+fn refuses_stream(status: StatusCode) -> bool {
+    status == StatusCode::UNAUTHORIZED
+}
+
+/// Send the request `build` makes from the server's headers. When the answer
+/// is one `refuses_token` accepts, get a newer OAuth token and send again. A
+/// server with no token gets one attempt: its headers cannot be refreshed.
+///
+/// A newer token that someone else stored can be out of date as well, so then
+/// the request is sent a third time, with a token refreshed for it.
 async fn send_signed_in(
     server: &RemoteServer,
+    refuses_token: fn(StatusCode) -> bool,
     build: impl Fn(HeaderMap) -> reqwest::RequestBuilder,
 ) -> Result<reqwest::Response, String> {
     let Some(oauth) = &server.oauth else {
         return build(request_headers(server, None)?).send().await.map_err(describe_request_error);
     };
-    let token = oauth.token.lock().await.clone();
-    let response = build(request_headers(server, Some(&token))?).send().await.map_err(describe_request_error)?;
-    if !is_token_expired(response.status().as_u16()) {
-        return Ok(response);
-    }
-    match refreshed_token(server, oauth, &token).await {
-        Ok(token) => build(request_headers(server, Some(&token))?).send().await.map_err(describe_request_error),
-        Err(e) => {
-            eprintln!("mcp-proxy: the OAuth token of '{}' was refused and not refreshed: {}", server.name, e);
-            Ok(response)
+    let mut token = oauth.token.lock().await.clone();
+    let mut just_refreshed = false;
+    loop {
+        let response = build(request_headers(server, Some(&token))?).send().await.map_err(describe_request_error)?;
+        if just_refreshed || !refuses_token(response.status()) {
+            return Ok(response);
+        }
+        match newer_token(server, oauth, &token).await {
+            Ok(newer) => {
+                just_refreshed = newer.refreshed;
+                token = newer.token;
+            }
+            Err(e) => {
+                eprintln!("mcp-proxy: the OAuth token of '{}' was refused and not refreshed: {}", server.name, e);
+                return Ok(response);
+            }
         }
     }
 }
 
-/// A token newer than `refused`. Requests run side by side, so another may
-/// have refreshed it already.
-async fn refreshed_token(server: &RemoteServer, oauth: &OAuthAccess, refused: &str) -> Result<String, String> {
+/// A token newer than `refused`. Requests run side by side, and so do the
+/// proxies of other agents, so one of them may have refreshed it already.
+async fn newer_token(server: &RemoteServer, oauth: &OAuthAccess, refused: &str) -> Result<NewerToken, String> {
     let mut token = oauth.token.lock().await;
-    if *token == refused {
-        *token = crate::oauth::refresh_token(&server.name, &oauth.saved_url).await?;
+    if *token != refused {
+        return Ok(NewerToken { token: token.clone(), refreshed: false });
     }
-    Ok(token.clone())
+    let newer = crate::oauth::newer_token(&server.name, &oauth.saved_url, refused).await?;
+    *token = newer.token.clone();
+    Ok(newer)
 }
 
 /// The session a response starts or belongs to.
@@ -334,7 +423,7 @@ impl Connection {
     async fn post_in(&self, message: &str, session: Option<&str>) -> Result<reqwest::Response, String> {
         let version = self.protocol_version.lock().unwrap().clone();
         let url = self.post_to.lock().unwrap().clone();
-        send_signed_in(&self.server, |headers| {
+        send_signed_in(&self.server, refuses_message, |headers| {
             let mut headers = self.session_headers(headers, session, version.as_deref());
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             headers.insert(ACCEPT, HeaderValue::from_static("application/json, text/event-stream"));
@@ -484,6 +573,7 @@ impl Connection {
         }
 
         let mut messages = Messages::of(response);
+        let mut barren = 0;
         let ended = loop {
             if unanswered.is_empty() && messages.is_stream() {
                 // A server may keep the stream open for later messages. The
@@ -491,17 +581,53 @@ impl Connection {
                 self.pass_on_in_background(messages);
                 return Ok(());
             }
-            match messages.next().await {
-                Ok(Some(event)) if event.is_message() => self.deliver(&request, &event.data, &mut unanswered)?,
-                Ok(Some(_)) => {}
-                Ok(None) => break "its response ended without an answer".to_string(),
-                Err(e) => break e,
+            let ended = match messages.next().await {
+                Ok(Some(event)) => {
+                    if event.is_message() {
+                        self.deliver(&request, &event.data, &mut unanswered)?;
+                    }
+                    continue;
+                }
+                Ok(None) => "its response ended without an answer".to_string(),
+                Err(e) => e,
+            };
+            if unanswered.is_empty() {
+                break ended;
+            }
+            match self.resume(&messages, &mut barren).await {
+                Some(rest) => messages = rest,
+                None => break ended,
             }
         };
         if unanswered.is_empty() {
             return Ok(());
         }
         self.write_error(&unanswered, NOT_ANSWERED, &not_answered(ended))
+    }
+
+    /// The rest of a call's event stream, `lost`, that ended before the
+    /// answer. `None` when the server cannot continue it.
+    ///
+    /// A server may close a stream on purpose and expect this. It asks with a
+    /// GET that names the last event, so the call itself is not sent again.
+    /// `barren` counts the attempts since the last new event, and after
+    /// [`MAX_RESUMES`] of them the call is given up.
+    async fn resume(&self, lost: &Messages, barren: &mut u32) -> Option<Messages> {
+        let last_event = lost.last_event_id()?;
+        if lost.has_new_event() {
+            *barren = 0;
+        }
+        let mut wait = lost.retry().unwrap_or(FIRST_REOPEN_WAIT).clamp(FIRST_REOPEN_WAIT, LONGEST_REOPEN_WAIT);
+        while *barren < MAX_RESUMES {
+            *barren += 1;
+            tokio::time::sleep(wait).await;
+            match self.open_event_stream(Some(&last_event)).await {
+                Ok(rest) => return rest.map(|rest| rest.continuing(lost)),
+                Err(e) => eprintln!("mcp-proxy: a stream of '{}' was not resumed: {}", self.server.name, e),
+            }
+            wait = (wait * 2).min(LONGEST_REOPEN_WAIT);
+        }
+        None
     }
 
     /// Keep the session a response starts. Once there is one, only the answer
@@ -534,6 +660,9 @@ impl Connection {
     async fn await_on_stream(&self, ids: &[Value]) -> Result<(), String> {
         let mut open = self.stream_open.subscribe();
         loop {
+            if !*open.borrow() {
+                self.stream_wanted.notify_one();
+            }
             tokio::time::timeout(HANDSHAKE_WAIT, open.wait_for(|open| *open))
                 .await
                 .map_err(|_| "the connection was lost".to_string())?
@@ -587,31 +716,37 @@ impl Connection {
     async fn read_event_stream(&self) {
         let mut wait = ReopenWait::new();
         loop {
-            let started = Instant::now();
-            match self.open_event_stream().await {
+            let mut lasted = Duration::ZERO;
+            match self.open_event_stream(None).await {
                 Ok(None) => return,
                 Ok(Some(mut messages)) => {
+                    let opened = Instant::now();
                     while let Ok(Some(event)) = messages.next().await {
                         if event.is_message() && self.write(&event.data).is_err() {
                             return;
                         }
                     }
+                    lasted = opened.elapsed();
                 }
                 Err(e) => eprintln!("mcp-proxy: the event stream of '{}' is not open: {}", self.server.name, e),
             }
-            wait.pause(started.elapsed()).await;
+            wait.pause(lasted, &self.stream_wanted).await;
         }
     }
 
-    /// Ask for the event stream. `None` when the server refuses, as with 405,
+    /// Ask for the server's own event stream, or for the rest of the stream
+    /// that `last_event` was on. `None` when the server refuses, as with 405,
     /// or answers with something else. An error is worth another attempt.
-    async fn open_event_stream(&self) -> Result<Option<Messages>, String> {
+    async fn open_event_stream(&self, last_event: Option<&HeaderValue>) -> Result<Option<Messages>, String> {
         let version = self.protocol_version.lock().unwrap().clone();
         let session = self.session_id.lock().unwrap().clone();
         let url = self.server.url.clone();
-        let response = send_signed_in(&self.server, |headers| {
+        let response = send_signed_in(&self.server, refuses_stream, |headers| {
             let mut headers = self.session_headers(headers, session.as_deref(), version.as_deref());
             headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
+            if let Some(last_event) = last_event {
+                headers.insert(HeaderName::from_static(LAST_EVENT_HEADER), last_event.clone());
+            }
             self.client.get(url.clone()).headers(headers)
         })
         .await?;
@@ -690,6 +825,61 @@ fn answered_ids(message: &str) -> Vec<Value> {
 
 // ── The relay loop ───────────────────────────────────────────────────────────
 
+/// The agent's lines. They are read while other work goes on too, because
+/// that is the only way to see that the agent has gone.
+struct AgentLines {
+    receiver: mpsc::Receiver<std::io::Result<String>>,
+    /// Lines that arrived during other work.
+    early: VecDeque<std::io::Result<String>>,
+    /// When the agent closed stdin.
+    closed: Option<tokio::time::Instant>,
+}
+
+impl AgentLines {
+    fn new(receiver: mpsc::Receiver<std::io::Result<String>>) -> Self {
+        Self { receiver, early: VecDeque::new(), closed: None }
+    }
+
+    /// The next line, or `None` after the last one. Dropping the future loses
+    /// no line.
+    async fn next(&mut self) -> Option<std::io::Result<String>> {
+        if let Some(line) = self.early.pop_front() {
+            return Some(line);
+        }
+        if self.closed.is_none() {
+            let line = self.receiver.recv().await;
+            if line.is_some() {
+                return line;
+            }
+            self.closed = Some(tokio::time::Instant::now());
+        }
+        None
+    }
+
+    /// Run `work`, and keep lines that arrive meanwhile for [`Self::next`].
+    /// `None` when stdin closed and `work` did not end before
+    /// [`Self::last_moment`].
+    async fn read_during<T>(&mut self, work: impl std::future::Future<Output = T>) -> Option<T> {
+        tokio::pin!(work);
+        while self.closed.is_none() {
+            tokio::select! {
+                biased;
+                done = &mut work => return Some(done),
+                line = self.receiver.recv() => match line {
+                    Some(line) => self.early.push_back(line),
+                    None => self.closed = Some(tokio::time::Instant::now()),
+                },
+            }
+        }
+        tokio::time::timeout_at(self.last_moment(), work).await.ok()
+    }
+
+    /// When the relay must end: [`SHUTDOWN_WAIT`] after stdin closed.
+    fn last_moment(&self) -> tokio::time::Instant {
+        self.closed.unwrap_or_else(tokio::time::Instant::now) + SHUTDOWN_WAIT
+    }
+}
+
 /// Relay the agent's messages from `lines` to `server`, and what the server
 /// sends to `out`. Ends when `lines` does, after a short wait for requests
 /// still running.
@@ -701,23 +891,26 @@ fn answered_ids(message: &str) -> Vec<Value> {
 pub(crate) async fn relay(
     server: RemoteServer,
     limits: Limits,
-    mut lines: mpsc::Receiver<std::io::Result<String>>,
+    lines: mpsc::Receiver<std::io::Result<String>>,
     out: Output,
 ) -> Result<(), String> {
+    let mut lines = AgentLines::new(lines);
     let client = http_client(&server.url, limits, Some(limits.idle))?;
-    let (server, post_to, stream) = match server.transport {
-        RemoteTransport::StreamableHttp => {
-            let url = server.url.clone();
-            (server, url, None)
-        }
-        RemoteTransport::LegacySse => match open_legacy_stream(&server, limits).await? {
-            Some((endpoint, stream)) => (server, endpoint, Some(stream)),
-            // Some servers saved as SSE only speak the newer transport.
-            None => {
-                let url = server.url.clone();
-                (RemoteServer { transport: RemoteTransport::StreamableHttp, ..server }, url, None)
-            }
+    let legacy = match server.transport {
+        RemoteTransport::StreamableHttp => None,
+        RemoteTransport::LegacySse => match lines.read_during(open_legacy_stream(&server, limits)).await {
+            Some(opened) => opened?,
+            // The agent has gone.
+            None => return Ok(()),
         },
+    };
+    let (server, post_to, stream) = match legacy {
+        Some((endpoint, stream)) => (server, endpoint, Some(stream)),
+        // Some servers saved as SSE only speak the newer transport.
+        None => {
+            let url = server.url.clone();
+            (RemoteServer { transport: RemoteTransport::StreamableHttp, ..server }, url, None)
+        }
     };
     let connection = Arc::new(Connection {
         server,
@@ -731,6 +924,7 @@ pub(crate) async fn relay(
         listener: Mutex::new(None),
         stream_open: watch::Sender::new(true),
         awaited: Mutex::new(Vec::new()),
+        stream_wanted: Notify::new(),
         out,
     });
 
@@ -741,17 +935,20 @@ pub(crate) async fn relay(
     }
     loop {
         tokio::select! {
-            line = lines.recv() => {
+            line = lines.next() => {
                 let Some(line) = line else { break };
                 let line = line.map_err(|e| format!("could not read from the agent: {}", e))?;
-                accept_line(&connection, line.trim(), &mut running).await?;
+                let accepted = lines.read_during(accept_line(&connection, line.trim(), &mut running)).await;
+                // `None` when the agent has gone and the handshake has no answer.
+                let Some(accepted) = accepted else { break };
+                accepted?;
             }
             Some(finished) = running.join_next() => finished.map_err(|e| e.to_string())??,
             Some(ended) = listening.join_next() => return ended.map_err(|e| e.to_string())?,
         }
     }
     // A request that outlasts the wait is dropped: the agent has gone.
-    let _ = tokio::time::timeout(SHUTDOWN_WAIT, finish(&connection, &mut running)).await;
+    let _ = tokio::time::timeout_at(lines.last_moment(), finish(&connection, &mut running)).await;
     if let Some(listener) = connection.listener.lock().unwrap().take() {
         listener.abort();
     }
@@ -812,7 +1009,7 @@ async fn open_legacy_stream(
 ) -> Result<Option<(Url, Messages)>, String> {
     let failed = |why: String| format!("could not connect to MCP server '{}': {}", server.name, why);
     let client = http_client(&server.url, limits, None)?;
-    let request = send_signed_in(server, |mut headers| {
+    let request = send_signed_in(server, refuses_stream, |mut headers| {
         headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
         client.get(server.url.clone()).headers(headers)
     });
@@ -879,14 +1076,16 @@ async fn read_legacy_stream(connection: Arc<Connection>, mut stream: Messages) -
             let text = format!("MCP server '{}' closed the connection before it answered: {}", name, why);
             connection.write_error(&lost, NOT_ANSWERED, &text)?;
         }
+        let mut lasted = opened.elapsed();
         stream = loop {
-            wait.pause(opened.elapsed()).await;
-            opened = Instant::now();
+            wait.pause(lasted, &connection.stream_wanted).await;
             match connection.reopen_legacy_stream().await {
                 Ok(stream) => break stream,
                 Err(e) => eprintln!("mcp-proxy: {}", e),
             }
+            lasted = Duration::ZERO;
         };
+        opened = Instant::now();
         let _awaited = connection.awaited.lock().unwrap();
         connection.stream_open.send_replace(true);
     }
@@ -951,6 +1150,12 @@ pub(crate) struct SseParser {
     /// The bytes of the last line, which has no line end yet.
     partial: Vec<u8>,
     event: SseEvent,
+    /// The id the event being read gives, which counts once the event ends.
+    id: Option<String>,
+    /// The id of the last whole event that gave one. An empty id clears it.
+    last_id: Option<String>,
+    /// How long the server asks to be left before a stream is opened again.
+    retry: Option<Duration>,
 }
 
 impl SseParser {
@@ -969,14 +1174,23 @@ impl SseParser {
         events
     }
 
-    /// The event the body ended in the middle of, if it holds any data.
-    pub(crate) fn finish(mut self) -> Option<SseEvent> {
+    /// The event the body ended in the middle of, if it holds any data. Its id
+    /// does not count, because the event is not whole.
+    pub(crate) fn finish(&mut self) -> Option<SseEvent> {
         let last = std::mem::take(&mut self.partial);
-        self.read_line(&String::from_utf8_lossy(&last)).or_else(|| self.read_line(""))
+        // An empty rest is not the blank line that ends an event.
+        let ended = if last.is_empty() { None } else { self.read_line(&String::from_utf8_lossy(&last)) };
+        self.id = None;
+        ended.or_else(|| self.read_line(""))
     }
 
     fn read_line(&mut self, line: &str) -> Option<SseEvent> {
         if line.is_empty() {
+            // An event with an id and no data is not passed on, but its id
+            // counts. A server sends one to say where a stream can continue.
+            if let Some(id) = self.id.take() {
+                self.last_id = (!id.is_empty()).then_some(id);
+            }
             let event = std::mem::take(&mut self.event);
             return (!event.data.is_empty()).then_some(event);
         }
@@ -990,8 +1204,9 @@ impl SseParser {
                 self.event.data.push_str(value);
             }
             "event" => self.event.name = value.to_string(),
-            // `id` and `retry` are for resuming a stream, which the relay
-            // does not do. A line that starts with a colon is a comment.
+            "id" if !value.contains('\0') => self.id = Some(value.to_string()),
+            "retry" => self.retry = value.parse().ok().map(Duration::from_millis).or(self.retry),
+            // A line that starts with a colon is a comment.
             _ => {}
         }
         None
@@ -1683,7 +1898,240 @@ mod tests {
         assert_eq!((count(&server, "POST /mcp "), count(&server, "POST /token ")), (4, 1));
     }
 
+    /// Two agents each run a proxy for the same server, and both see the
+    /// expired token. The provider takes each refresh token once.
+    #[tokio::test]
+    async fn two_proxies_with_the_same_expired_token_refresh_it_once() {
+        let _home = crate::core::temp_test_home();
+        let server = serve_oauth();
+        let name = "relay-two-proxies-fixture";
+        let (first, second) = (signed_in(&server, name), signed_in(&server, name));
+        let third = signed_in(&server, name);
+        let (lines, later) = ([call(1)], [call(1)]);
+        let ((_, one), (_, two)) = tokio::join!(
+            relay_lines(first, Limits::default(), &lines),
+            relay_lines(second, Limits::default(), &lines)
+        );
+        for sent in [one, two] {
+            assert!(sent.len() == 1 && sent[0].get("error").is_none(), "{sent:?}");
+        }
+        assert_eq!(count(&server, "POST /token "), 1);
+
+        // One that was idle meanwhile still has the old token in memory, and
+        // what is stored has expired as well.
+        crate::proxy::store_oauth_token(name, &format!("{}/mcp", server.origin), "newer but expired").unwrap();
+        let (_, sent) = relay_lines(third, Limits::default(), &later).await;
+        assert!(sent[0].get("error").is_none(), "{sent:?}");
+        assert_eq!(count(&server, "POST /token "), 2);
+    }
+
+    #[tokio::test]
+    async fn a_403_on_the_event_stream_does_not_refresh_the_token() {
+        let _home = crate::core::temp_test_home();
+        let server = serve(|request, stream| {
+            if request.line.starts_with("GET") {
+                respond(stream, "403 Forbidden", "", "no stream here");
+            } else if request.id().is_null() {
+                respond(stream, "202 Accepted", "", "");
+            } else {
+                respond_result(stream, &request.id());
+            }
+        });
+        let agent = Agent::start(signed_in(&server, "relay-get-403-fixture"));
+        for line in [INITIALIZE, INITIALIZED, &call(1)] {
+            agent.send(line).await;
+        }
+        agent.wait_for("answer", |message| message["id"] == 1).await;
+        tokio::time::sleep(FIRST_REOPEN_WAIT).await;
+        assert_eq!((count(&server, "GET "), count(&server, "POST /token ")), (1, 0));
+        assert_eq!(agent.finish().await, Ok(()));
+    }
+
+    // ── A call whose stream ends early ───────────────────────────────────────
+
+    /// A server that closes the stream of the call with id 1 after an event
+    /// with an id. `resumed` answers each GET that names an event, which are
+    /// counted from 1.
+    fn serve_resumable(resumed: impl Fn(usize, &mut TcpStream) + Send + Sync + 'static) -> Server {
+        let gets = Mutex::new(0);
+        serve(move |request, stream| {
+            if request.header("last-event-id").is_some() {
+                let number = {
+                    let mut gets = gets.lock().unwrap();
+                    *gets += 1;
+                    *gets
+                };
+                resumed(number, stream);
+            } else if request.line.starts_with("GET") {
+                respond(stream, "405 Method Not Allowed", "", "");
+            } else {
+                open_events(stream);
+                send_event(stream, "id: first\nretry: 10\ndata:");
+                // Half an event. Its id does not count.
+                let _ = write!(stream, "id: half\ndata: {{\"jsonrpc\":");
+            }
+        })
+    }
+
+    fn last_events(server: &Server) -> Vec<String> {
+        server.requests().iter().filter_map(|request| request.header("last-event-id")).collect()
+    }
+
+    #[tokio::test]
+    async fn a_call_whose_stream_ends_early_is_resumed_and_not_sent_again() {
+        let server = serve_resumable(|number, stream| match number {
+            1 => {
+                open_events(stream);
+                send_event(stream, "id: second\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}");
+            }
+            2 => respond(stream, "503 Service Unavailable", "", ""),
+            _ => {
+                open_events(stream);
+                send_event(stream, "id: third\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}");
+            }
+        });
+        let target = remote(&format!("{}/mcp", server.origin), RemoteTransport::StreamableHttp, &[("x-api-key", KEY)]);
+        let (ended, sent) = relay_lines(target, Limits::default(), &[call(1)]).await;
+        assert_eq!(ended, Ok(()));
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0]["method"], "notifications/progress");
+        assert!(sent[1]["id"] == 1 && sent[1].get("error").is_none(), "{sent:?}");
+        assert_eq!(last_events(&server), ["first", "second", "second"]);
+        assert_eq!(count(&server, "POST "), 1, "the call was sent again");
+        assert!(server.requests()[1..].iter().all(|request| {
+            request.line.starts_with("GET /mcp ") && request.header("x-api-key").as_deref() == Some(KEY)
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_call_that_cannot_be_resumed_is_answered_with_an_error() {
+        // A stream that brings nothing new, over and over.
+        let empty = serve_resumable(|_, stream| open_events(stream));
+        let refused = serve_resumable(|_, stream| respond(stream, "400 Bad Request", "", ""));
+        for (server, attempts) in [(empty, MAX_RESUMES as usize), (refused, 1)] {
+            let target = remote(&server.origin, RemoteTransport::StreamableHttp, &[]);
+            let (_, sent) = relay_lines(target, Limits::default(), &[call(1)]).await;
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0]["error"]["code"], NOT_ANSWERED);
+            assert_eq!((last_events(&server).len(), count(&server, "POST ")), (attempts, 1));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_is_not_resumed_on_another_origin() {
+        let elsewhere = serve(|_, stream| open_events(stream));
+        let location = format!("Location: {}/mcp\r\n", elsewhere.origin);
+        let server = serve_resumable(move |_, stream| respond(stream, "307 Temporary Redirect", &location, ""));
+        let target = remote(&server.origin, RemoteTransport::StreamableHttp, &[("x-api-key", KEY)]);
+        let (_, sent) = relay_lines(target, Limits::default(), &[call(1)]).await;
+        assert_eq!(sent[0]["error"]["code"], NOT_ANSWERED);
+        assert!(elsewhere.requests().is_empty(), "nothing reached the other origin");
+    }
+
+    // ── The agent goes away ──────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn the_relay_ends_when_stdin_closes_during_a_handshake_nobody_answers() {
+        let server = serve(|_, _| std::thread::sleep(Duration::from_secs(120)));
+        let ends = |transport| {
+            let agent = Agent::start(remote(&server.origin, transport, &[]));
+            async move {
+                agent.send(INITIALIZE).await;
+                agent.send(&call(1)).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let closed = Instant::now();
+                assert_eq!(agent.finish().await, Ok(()));
+                assert!(closed.elapsed() < SHUTDOWN_WAIT + Duration::from_secs(5), "{transport:?}");
+            }
+        };
+        tokio::join!(ends(RemoteTransport::StreamableHttp), ends(RemoteTransport::LegacySse));
+    }
+
+    // ── The waits between streams ────────────────────────────────────────────
+
+    /// How long [`ReopenWait::pause`] takes after a stream open for `lasted`.
+    async fn paused(wait: &mut ReopenWait, lasted: Duration, wanted: &Notify) -> Duration {
+        let started = tokio::time::Instant::now();
+        wait.pause(lasted, wanted).await;
+        started.elapsed()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_waits_grow_after_failures_and_start_again_after_a_stream_that_worked() {
+        let nobody = Notify::new();
+        let mut wait = ReopenWait::new();
+        let mut expected = FIRST_REOPEN_WAIT;
+        // It fails, or closes at once, every time.
+        for lasted in [Duration::ZERO, Duration::from_millis(50)].repeat(5) {
+            let took = paused(&mut wait, lasted, &nobody).await;
+            assert!(took >= expected && took < expected + Duration::from_millis(5), "{took:?} for {expected:?}");
+            expected = (expected * 2).min(LONGEST_REOPEN_WAIT);
+        }
+        assert_eq!(expected, LONGEST_REOPEN_WAIT);
+        for _ in 0..5 {
+            let took = paused(&mut wait, Duration::from_secs(5), &nobody).await;
+            assert!(took < FIRST_REOPEN_WAIT + Duration::from_millis(5), "{took:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_message_that_waits_opens_the_stream_early_and_a_dead_server_still_gets_growing_waits() {
+        let wanted = Notify::new();
+        let mut wait = ReopenWait::new();
+        for _ in 0..8 {
+            paused(&mut wait, Duration::ZERO, &wanted).await;
+        }
+        // The stream was open for a while, so nothing holds up the next one.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        wanted.notify_one();
+        assert!(paused(&mut wait, Duration::from_secs(5), &wanted).await < Duration::from_millis(5));
+        // Attempts that fail while messages keep arriving are spaced.
+        for _ in 0..3 {
+            wanted.notify_one();
+            assert!(paused(&mut wait, Duration::ZERO, &wanted).await >= FIRST_REOPEN_WAIT);
+        }
+        // The same messages still wait, and no new one arrives.
+        for factor in [1, 2, 4, 8] {
+            assert!(paused(&mut wait, Duration::ZERO, &wanted).await >= FIRST_REOPEN_WAIT * factor);
+        }
+    }
+
     // ── A legacy stream that closes ──────────────────────────────────────────
+
+    /// A load balancer that closes every stream after a while.
+    #[tokio::test]
+    async fn legacy_streams_that_keep_closing_hold_up_no_call_for_long() {
+        let answers: Arc<Mutex<Option<std::sync::mpsc::Sender<Value>>>> = Arc::default();
+        let server = serve(move |request, stream| {
+            if request.line.starts_with("GET") {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                *answers.lock().unwrap() = Some(sender);
+                open_events(stream);
+                send_event(stream, "event: endpoint\ndata: /messages");
+                let closes = Instant::now() + WORKING_STREAM + Duration::from_millis(200);
+                while let Ok(id) = receiver.recv_timeout(closes.saturating_duration_since(Instant::now())) {
+                    send_event(stream, &format!("data: {}", serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {}})));
+                }
+            } else {
+                respond(stream, "202 Accepted", "", "");
+                if let Some(answers) = &*answers.lock().unwrap() {
+                    let _ = answers.send(request.id());
+                }
+            }
+        });
+        let agent = Agent::start(remote(&server.origin, RemoteTransport::LegacySse, &[]));
+        for round in 1..=6 {
+            // Each stream has closed by now, and the relay has or has not
+            // opened the next one.
+            tokio::time::sleep(WORKING_STREAM + Duration::from_millis(400)).await;
+            let asked = Instant::now();
+            agent.send(&call(round)).await;
+            agent.wait_for("answer", |message| message["id"] == round).await;
+            assert!(asked.elapsed() < Duration::from_secs(2), "call {round} took {:?}", asked.elapsed());
+        }
+        assert_eq!(agent.finish().await, Ok(()));
+    }
+
 
     #[tokio::test]
     async fn a_closed_legacy_stream_is_opened_again_with_a_new_handshake() {
@@ -1736,6 +2184,27 @@ mod tests {
         assert!(!bodies("2").contains(&call(1)), "a call the server may have run was sent again");
         assert_eq!(agent.received().iter().filter(|message| message["id"] == "init").count(), 1);
         assert_eq!(agent.finish().await, Ok(()));
+    }
+
+    #[test]
+    fn the_id_of_the_last_whole_event_is_kept() {
+        for (body, expected) in [
+            ("id: 1\ndata: a\n\n", Some("1")),
+            ("id: 1\ndata:\n\n", Some("1")),
+            ("id: 1\ndata: a\n\ndata: b\n\n", Some("1")),
+            ("id: 1\ndata: a\n\nid: 2\ndata: b\n", Some("1")),
+            ("id: 1\ndata: a\n\nid: 2\ndata: b\n\n", Some("2")),
+            ("id: 1\ndata: a\n\nid\ndata: b\n\n", None),
+            ("data: a\n\n", None),
+        ] {
+            let mut parser = SseParser::default();
+            parser.push(body.as_bytes());
+            parser.finish();
+            assert_eq!(parser.last_id.as_deref(), expected, "{body:?}");
+        }
+        let mut parser = SseParser::default();
+        parser.push(b"retry: 1500\n\nretry: soon\n\n");
+        assert_eq!(parser.retry, Some(Duration::from_millis(1500)));
     }
 
     #[test]
