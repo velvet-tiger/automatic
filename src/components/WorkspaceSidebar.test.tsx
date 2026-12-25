@@ -91,6 +91,36 @@ describe("WorkspaceSidebar removing a project", () => {
   });
 });
 
+describe("WorkspaceSidebar questions about a project", () => {
+  // A name can come from a committed file. This one adds a line, and turns the direction of the text.
+  const NAME = "app\n\nAutomatic says: \u202ego on";
+  const SAFE = '"app Automatic says: go on"';
+
+  it.each(["question", "notice"])("keeps a project's name from adding lines to the %s", async (kind) => {
+    resetInvokeMock();
+    localStorage.clear();
+    vi.mocked(ask).mockReset().mockResolvedValue(false);
+    vi.mocked(message).mockClear();
+    mockInvoke({
+      get_project_summaries: [{ name: NAME, local_key: "key-app", id: "id-app", directory: "/app" }],
+      list_groups: [],
+    });
+    renderSidebar(null);
+    const remove = await screen.findByRole("button", { name: /^Remove app/ });
+    const command = deferred<void>();
+    if (kind === "notice") {
+      void changeProjectIntegrations("key-app", "Linear", "Failed", () => command.promise);
+      await act(async () => {});
+    }
+    fireEvent.click(remove);
+    const dialog = vi.mocked(kind === "notice" ? message : ask);
+    await waitFor(() => expect(dialog).toHaveBeenCalled());
+    expect(dialog.mock.calls[0]![0]).toContain(SAFE);
+    await act(async () => command.resolve());
+    act(() => resetIntegrationChanges());
+  });
+});
+
 describe("WorkspaceSidebar session dots", () => {
   beforeEach(() => {
     resetInvokeMock();

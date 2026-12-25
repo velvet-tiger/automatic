@@ -16,6 +16,7 @@ import {
   projectLabelText,
   projectNameForKey,
 } from "../lib/projectIdentity";
+import { dialogName } from "../lib/dialogName";
 import { integrationsChanging } from "../lib/projectIntegrationChanges";
 import { ProjectNameLabel } from "./ProjectNameLabel";
 import { useProjectGroups } from "../lib/useProjectGroups";
@@ -354,7 +355,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
     event.stopPropagation();
     const projectName = nameForKey(projectKey);
     if (integrationsChanging(projectKey)) {
-      await message(`"${projectLabelText(labelForKey(projectKey))}" is being updated. Remove it when the update is done.`, {
+      await message(`"${dialogName(projectLabelText(labelForKey(projectKey)))}" is being updated. Remove it when the update is done.`, {
         title: "Remove Project",
         kind: "warning",
       });
@@ -362,7 +363,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
     }
 
     const confirmed = await ask(
-      `Remove project "${projectLabelText(labelForKey(projectKey))}" from Automatic?\n\n(This only removes the project from this app. Your actual project files will NOT be deleted.)`,
+      `Remove project "${dialogName(projectLabelText(labelForKey(projectKey)))}" from Automatic?\n\n(This only removes the project from this app. Your actual project files will NOT be deleted.)`,
       { title: "Remove Project", kind: "warning" },
     );
     if (!confirmed) return;
