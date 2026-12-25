@@ -119,6 +119,7 @@ import { useAgentSessionsEnabled } from "../../../../lib/agentSessionsSetting";
 import { useAgentSessions } from "../../../utilities/agent-sessions/AgentSessionsProvider";
 import { useProjectActivity } from "./useProjectActivity";
 import { useProjectDocs } from "./useProjectDocs";
+import { NO_DRAFTS, useDocDrafts } from "./useDocDrafts";
 import { AgentsPanel } from "./panels/AgentsPanel";
 import { SkillsPanel } from "./panels/SkillsPanel";
 import { IntegrationsPanel } from "./panels/IntegrationsPanel";
@@ -930,24 +931,11 @@ export function ProjectEditor({
   const projectDocs = useProjectDocs(selectedKey);
   const { loadDocs, saveDocs } = projectDocs;
 
-  // Documentation tab state
-  // Inline form state for adding a new file/dir path entry
-  const [docNewPath, setDocNewPath] = useState("");
-  const [docNewPathSummary, setDocNewPathSummary] = useState("");
-  // Inline form state for adding a new link entry
-  const [docNewLinkUrl, setDocNewLinkUrl] = useState("");
-  const [docNewLinkLabel, setDocNewLinkLabel] = useState("");
-  // Note editor state
-  const [docNoteSelected, setDocNoteSelected] = useState<string | null>(null);
-  const [docNoteContent, setDocNoteContent] = useState("");
-  const [docNoteDirty, setDocNoteDirty] = useState(false);
-  const [docNoteSaving, setDocNoteSaving] = useState(false);
-  const [docNoteLoading, setDocNoteLoading] = useState(false);
-  const [docNewNoteName, setDocNewNoteName] = useState("");
-  const [docNewNoteCreating, setDocNewNoteCreating] = useState(false);
-  // Controls whether the inline add-form is visible for each doc sub-tab
-  const [showDocPathForm, setShowDocPathForm] = useState(false);
-  const [showDocLinkForm, setShowDocLinkForm] = useState(false);
+  const { drafts: docDrafts, updateDrafts } = useDocDrafts(selectedKey);
+  /** Changes the drafts of the project this render shows, which may not be the open one when slow work ends. */
+  const changeDocDrafts = (change: Parameters<typeof updateDrafts>[1]) => {
+    if (selectedKey !== null) updateDrafts(selectedKey, change);
+  };
 
   const fileDocEntries = useMemo(
     () => Object.entries(projectDocs.docs ?? {}).filter(([, entry]) => !isHttpDocPath(entry.path) && !isManagedDocNotePath(entry.path)),
@@ -1865,9 +1853,6 @@ export function ProjectEditor({
 
   // ── Documentation tab helpers ─────────────────────────────────────────────
 
-  /** False once the user has opened another project, whose forms must be left alone. */
-  const docsStillOpen = () => selectedKeyRef.current === selectedKey;
-
   /** Add or update a file/dir entry in the docs map. */
   const addDocPath = async (path: string, summary: string): Promise<boolean> => {
     if (!path.trim()) return false;
@@ -1887,6 +1872,8 @@ export function ProjectEditor({
     return await saveDocs({ ...docs, [safeKey]: { path: url.trim(), summary: label.trim() } });
   };
 
+  const setDocPath = (path: string) => changeDocDrafts((d) => ({ path: { ...d.path, path } }));
+
   const handleBrowseDocPath = async (): Promise<void> => {
     let picked: string | null = null;
     try {
@@ -1894,7 +1881,7 @@ export function ProjectEditor({
     } catch (err) {
       console.error("open_directory_dialog failed:", err);
     }
-    if (picked) setDocNewPath(picked);
+    if (picked) setDocPath(picked);
   };
 
   const handleBrowseDocFile = async (): Promise<void> => {
@@ -1904,23 +1891,17 @@ export function ProjectEditor({
     } catch (err) {
       console.error("open_file_dialog failed:", err);
     }
-    if (picked) setDocNewPath(picked);
+    if (picked) setDocPath(picked);
   };
 
   const handleAddDocPath = async (): Promise<void> => {
-    if (!docNewPath.trim()) return;
-    if (!(await addDocPath(docNewPath, docNewPathSummary)) || !docsStillOpen()) return;
-    setDocNewPath("");
-    setDocNewPathSummary("");
-    setShowDocPathForm(false);
+    const { path, summary } = docDrafts.path;
+    if (await addDocPath(path, summary)) changeDocDrafts(() => ({ path: NO_DRAFTS.path }));
   };
 
   const handleAddDocLink = async (): Promise<void> => {
-    if (!docNewLinkUrl.trim()) return;
-    if (!(await addDocLink(docNewLinkUrl, docNewLinkLabel)) || !docsStillOpen()) return;
-    setDocNewLinkUrl("");
-    setDocNewLinkLabel("");
-    setShowDocLinkForm(false);
+    const { url, label } = docDrafts.link;
+    if (await addDocLink(url, label)) changeDocDrafts(() => ({ link: NO_DRAFTS.link }));
   };
 
   /** Remove a doc entry by key. Also deletes the note file if it's a note entry. */
@@ -1930,15 +1911,11 @@ export function ProjectEditor({
     const { [key]: _removed, ...rest } = docs;
     if (!(await saveDocs(rest))) return;
     if (isNote) {
+      changeDocDrafts((d) => (d.note?.key === key ? { note: null } : {}));
       try {
         await invoke("delete_doc_note", { name: selectedKey, noteName: key + ".md" });
       } catch {
         // best-effort — file may not exist yet
-      }
-      if (docNoteSelected === key && docsStillOpen()) {
-        setDocNoteSelected(null);
-        setDocNoteContent("");
-        setDocNoteDirty(false);
       }
     }
   };
@@ -1946,38 +1923,32 @@ export function ProjectEditor({
   /** Load the content of a note file into the editor. */
   const loadDocNote = async (key: string): Promise<void> => {
     if (!selectedKey) return;
-    setDocNoteLoading(true);
-    setDocNoteSelected(key);
-    setDocNoteDirty(false);
+    const note = { key, content: "", dirty: false, loading: true };
+    // Another note may have been chosen when the text arrives.
+    const show = (content: string) =>
+      changeDocDrafts((d) => (d.note === note ? { note: { ...note, content, loading: false } } : {}));
+    changeDocDrafts(() => ({ note }));
     try {
-      const content: string = await invoke("read_doc_note", {
-        name: selectedKey,
-        noteName: key + ".md",
-      });
-      setDocNoteContent(content);
+      show(await invoke<string>("read_doc_note", { name: selectedKey, noteName: key + ".md" }));
     } catch (err) {
       console.error("Failed to load doc note:", err);
-      setDocNoteContent("");
-    } finally {
-      setDocNoteLoading(false);
+      show("");
     }
   };
 
   /** Save the current note editor content to disk. */
   const saveDocNote = async (): Promise<void> => {
-    if (!selectedKey || !docNoteSelected) return;
-    setDocNoteSaving(true);
+    const { note } = docDrafts;
+    if (!selectedKey || !note) return;
+    changeDocDrafts(() => ({ noteSaving: true }));
     try {
-      await invoke("save_doc_note", {
-        name: selectedKey,
-        noteName: docNoteSelected + ".md",
-        content: docNoteContent,
-      });
-      setDocNoteDirty(false);
+      await invoke("save_doc_note", { name: selectedKey, noteName: note.key + ".md", content: note.content });
+      // Text typed during the save is not saved yet.
+      changeDocDrafts((d) => (d.note === note ? { note: { ...note, dirty: false } } : {}));
     } catch (err) {
       console.error("Failed to save doc note:", err);
     } finally {
-      setDocNoteSaving(false);
+      changeDocDrafts(() => ({ noteSaving: false }));
     }
   };
 
@@ -2001,12 +1972,11 @@ export function ProjectEditor({
       ...docs,
       [slug]: { path: `.automatic/docs/${slug}.md`, summary: noteName.trim() },
     });
-    if (!saved || !docsStillOpen()) return;
-    setDocNoteContent("");
-    setDocNoteDirty(false);
-    setDocNoteSelected(slug);
-    setDocNewNoteName("");
-    setDocNewNoteCreating(false);
+    if (!saved) return;
+    changeDocDrafts(() => ({
+      note: { key: slug, content: "", dirty: false, loading: false },
+      newNote: NO_DRAFTS.newNote,
+    }));
   };
 
   // ── End documentation tab helpers ────────────────────────────────────────
@@ -4821,12 +4791,12 @@ export function ProjectEditor({
                     <DocsFilesPanel
                       project={project}
                       fileDocEntries={fileDocEntries}
-                      showDocPathForm={showDocPathForm}
-                      setShowDocPathForm={setShowDocPathForm}
-                      docNewPath={docNewPath}
-                      setDocNewPath={setDocNewPath}
-                      docNewPathSummary={docNewPathSummary}
-                      setDocNewPathSummary={setDocNewPathSummary}
+                      showDocPathForm={docDrafts.path.open}
+                      setShowDocPathForm={(open) => changeDocDrafts((d) => ({ path: { ...d.path, open } }))}
+                      docNewPath={docDrafts.path.path}
+                      setDocNewPath={setDocPath}
+                      docNewPathSummary={docDrafts.path.summary}
+                      setDocNewPathSummary={(summary) => changeDocDrafts((d) => ({ path: { ...d.path, summary } }))}
                       handleAddDocPath={handleAddDocPath}
                       handleBrowseDocPath={handleBrowseDocPath}
                       handleBrowseDocFile={handleBrowseDocFile}
@@ -4841,12 +4811,12 @@ export function ProjectEditor({
                      <DocsLinksPanel
                        project={project}
                        linkDocEntries={linkDocEntries}
-                       showDocLinkForm={showDocLinkForm}
-                       setShowDocLinkForm={setShowDocLinkForm}
-                       docNewLinkUrl={docNewLinkUrl}
-                       setDocNewLinkUrl={setDocNewLinkUrl}
-                       docNewLinkLabel={docNewLinkLabel}
-                       setDocNewLinkLabel={setDocNewLinkLabel}
+                       showDocLinkForm={docDrafts.link.open}
+                       setShowDocLinkForm={(open) => changeDocDrafts((d) => ({ link: { ...d.link, open } }))}
+                       docNewLinkUrl={docDrafts.link.url}
+                       setDocNewLinkUrl={(url) => changeDocDrafts((d) => ({ link: { ...d.link, url } }))}
+                       docNewLinkLabel={docDrafts.link.label}
+                       setDocNewLinkLabel={(label) => changeDocDrafts((d) => ({ link: { ...d.link, label } }))}
                        handleAddDocLink={handleAddDocLink}
                        removeDocEntry={removeDocEntry}
                        handleExternalLinkClick={handleExternalLinkClick}
@@ -4860,17 +4830,13 @@ export function ProjectEditor({
                     <DocsNotesPanel
                       project={project}
                       docs={projectDocs.docs ?? {}}
-                      docNoteSelected={docNoteSelected}
-                      docNoteContent={docNoteContent}
-                      setDocNoteContent={setDocNoteContent}
-                      docNoteDirty={docNoteDirty}
-                      setDocNoteDirty={setDocNoteDirty}
-                      docNoteSaving={docNoteSaving}
-                      docNoteLoading={docNoteLoading}
-                      docNewNoteCreating={docNewNoteCreating}
-                      setDocNewNoteCreating={setDocNewNoteCreating}
-                      docNewNoteName={docNewNoteName}
-                      setDocNewNoteName={setDocNewNoteName}
+                      note={docDrafts.note}
+                      editNote={(content) => changeDocDrafts((d) => (d.note ? { note: { ...d.note, content, dirty: true } } : {}))}
+                      docNoteSaving={docDrafts.noteSaving}
+                      docNewNoteCreating={docDrafts.newNote.open}
+                      setDocNewNoteCreating={(open) => changeDocDrafts((d) => ({ newNote: { ...d.newNote, open } }))}
+                      docNewNoteName={docDrafts.newNote.name}
+                      setDocNewNoteName={(name) => changeDocDrafts((d) => ({ newNote: { ...d.newNote, name } }))}
                       createDocNote={createDocNote}
                       loadDocNote={loadDocNote}
                       saveDocNote={saveDocNote}

@@ -140,8 +140,9 @@ describe("Project documentation", () => {
     await saving.used();
     await open("beta");
     await screen.findByText("beta-link");
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+    // The form that is being saved for alpha is not beta's.
+    expect(screen.queryByPlaceholderText("https://docs.example.com/reference")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
     const url = () => screen.getByPlaceholderText<HTMLInputElement>("https://docs.example.com/reference");
     fireEvent.change(url(), { target: { value: "https://typed.example" } });
     await saving.release();
@@ -235,5 +236,239 @@ describe("Project documentation", () => {
     await openLinks();
     expect(await screen.findByText("Set a project directory to use documentation.")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+/** Both projects also have a note `plan`. Returns the stored text of the notes by project and file. */
+function backendWithNotes() {
+  const { docs, names } = backend();
+  const notes: Record<string, string> = { "alpha/plan.md": "alpha text", "beta/plan.md": "beta text" };
+  for (const project of ["key-alpha", "key-beta"]) docs[project]!.plan = { path: ".automatic/docs/plan.md", summary: "plan" };
+  const answer = invokeMock.getMockImplementation()!;
+  invokeMock.mockImplementation(async (name: string, args: InvokeArgs) => {
+    const file = `${String(args?.name).replace("key-", "")}/${String(args?.noteName)}`;
+    if (name === "read_doc_note") return notes[file] ?? Promise.reject("no such note");
+    if (name === "save_doc_note") return void (notes[file] = String(args!.content));
+    if (name === "delete_doc_note") return void delete notes[file];
+    return answer(name, args);
+  });
+  return { docs, names, notes };
+}
+
+const text = () => screen.getByPlaceholderText<HTMLTextAreaElement>("Write Markdown here…");
+const saveButton = () => screen.getByRole("button", { name: "Save" });
+const openNotes = async () => {
+  fireEvent.click(await screen.findByRole("button", { name: "Documentation" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Notes" }));
+};
+const openPlan = async () => fireEvent.click(await screen.findByText("plan"));
+const write = async (value: string) => {
+  await screen.findByPlaceholderText("Write Markdown here…");
+  fireEvent.change(text(), { target: { value } });
+};
+const noNote = () => screen.findByText("Select a note to edit, or create a new one.");
+
+describe("Project notes and docs forms, per project", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+  });
+  afterEach(async () => {
+    await quiet();
+    cleanup();
+    view = null;
+  });
+
+  it("keeps a draft with its project, and shows it again on the way back", async () => {
+    const { notes } = backendWithNotes();
+    await open("alpha");
+    await openNotes();
+    await openPlan();
+    await write("alpha draft");
+    await open("beta");
+    await noNote();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    await openPlan();
+    await waitFor(() => expect(text().value).toBe("beta text"));
+    expect(saveButton()).toBeDisabled();
+    fireEvent.click(saveButton());
+    await quiet();
+    expect(notes).toEqual({ "alpha/plan.md": "alpha text", "beta/plan.md": "beta text" });
+
+    await open("alpha");
+    await screen.findByPlaceholderText("Write Markdown here…");
+    expect(text().value).toBe("alpha draft");
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(notes).toEqual({ "alpha/plan.md": "alpha draft", "beta/plan.md": "beta text" }));
+    await waitFor(() => expect(saveButton()).toBeDisabled());
+  });
+
+  it.each(["save_project_docs_raw", "delete_doc_note"])("drops a deleted note although another project opens during %s", async (slow) => {
+    const { notes } = backendWithNotes();
+    await open("alpha");
+    await openNotes();
+    await openPlan();
+    await write("alpha draft");
+    const deleting = hold(slow, "alpha");
+    fireEvent.click(screen.getByTitle("Delete note"));
+    await deleting.used();
+    await open("beta");
+    await noNote();
+    await openPlan();
+    await write("beta draft");
+    await deleting.release();
+    await quiet();
+    expect(text().value).toBe("beta draft");
+    expect(saveButton()).toBeEnabled();
+    await open("alpha");
+    await noNote();
+    expect(screen.queryByText("plan")).toBeNull();
+    expect(notes).toEqual({ "beta/plan.md": "beta text" });
+  });
+
+  it("shows a slow read of a note only in its own project", async () => {
+    backendWithNotes();
+    await open("alpha");
+    await openNotes();
+    const reading = hold("read_doc_note", "alpha");
+    await openPlan();
+    await reading.used();
+    await open("beta");
+    await openPlan();
+    await write("beta draft");
+    await reading.release();
+    await quiet();
+    expect(text().value).toBe("beta draft");
+    expect(saveButton()).toBeEnabled();
+    await open("alpha");
+    await waitFor(() => expect(text().value).toBe("alpha text"));
+  });
+
+  it("shows the note chosen last when the read of the one before it ends later", async () => {
+    const { docs, notes } = backendWithNotes();
+    docs["key-alpha"]!.other = { path: ".automatic/docs/other.md", summary: "other" };
+    notes["alpha/other.md"] = "other text";
+    await open("alpha");
+    await openNotes();
+    const reading = hold("read_doc_note", "alpha");
+    await openPlan();
+    await reading.used();
+    fireEvent.click(screen.getByText("other"));
+    await waitFor(() => expect(text().value).toBe("other text"));
+    await reading.release();
+    await quiet();
+    expect(text().value).toBe("other text");
+  });
+
+  it("ends a save in the project it was started for, and keeps text typed since", async () => {
+    const { notes } = backendWithNotes();
+    await open("alpha");
+    await openNotes();
+    await openPlan();
+    await write("first");
+    const saving = hold("save_doc_note", "alpha");
+    fireEvent.click(saveButton());
+    await saving.used();
+    await write("second");
+    await open("beta");
+    await openPlan();
+    await write("beta draft");
+    await saving.release();
+    await quiet();
+    expect(saveButton()).toBeEnabled();
+    await open("alpha");
+    await screen.findByPlaceholderText("Write Markdown here…");
+    expect(text().value).toBe("second");
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(notes).toEqual({ "alpha/plan.md": "second", "beta/plan.md": "beta text" }));
+  });
+
+  it("opens a note created late in its own project", async () => {
+    const { names } = backendWithNotes();
+    await open("alpha");
+    await openNotes();
+    await screen.findByText("plan");
+    fireEvent.click(screen.getByTitle("New note"));
+    const name = () => screen.queryByPlaceholderText<HTMLInputElement>("Note name…");
+    fireEvent.change(name()!, { target: { value: "ideas" } });
+    const saving = hold("save_project_docs_raw", "alpha");
+    fireEvent.keyDown(name()!, { key: "Enter" });
+    await saving.used();
+    await open("beta");
+    await noNote();
+    expect(name()).toBeNull();
+    await saving.release();
+    await quiet();
+    await noNote();
+    await open("alpha");
+    expect(await screen.findByText(/docs\/ideas\.md/)).toBeInTheDocument();
+    expect(name()).toBeNull();
+    expect(names("beta")).toEqual(["beta-link", "plan"]);
+  });
+
+  it("clears a link form when its save ends in another project, and keeps one that was not sent", async () => {
+    backendWithNotes();
+    const url = () => screen.queryByPlaceholderText<HTMLInputElement>("https://docs.example.com/reference");
+    await open("alpha");
+    await openLinks();
+    const saving = hold("save_project_docs_raw", "alpha");
+    await typeLink("new-link");
+    await saving.used();
+    await open("beta");
+    await screen.findByText("beta-link");
+    expect(url()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.change(url()!, { target: { value: "https://typed.example" } });
+    await saving.release();
+    await quiet();
+    await open("alpha");
+    await screen.findByText("new-link");
+    expect(url()).toBeNull();
+    await open("beta");
+    await screen.findByText("beta-link");
+    expect(url()!.value).toBe("https://typed.example");
+  });
+
+  it("keeps a path being saved for one project out of the other's form", async () => {
+    const { names } = backendWithNotes();
+    const path = () => screen.queryByPlaceholderText<HTMLInputElement>("/path/to/specs or ./docs/architecture.md");
+    await open("alpha");
+    fireEvent.click(await screen.findByRole("button", { name: "Documentation" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Files & Dirs" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+    fireEvent.change(path()!, { target: { value: "guide.md" } });
+    const saving = hold("save_project_docs_raw", "alpha");
+    fireEvent.click(screen.getByRole("button", { name: "Add path" }));
+    await saving.used();
+    await open("beta");
+    await screen.findByRole("button", { name: "Add" });
+    expect(path()).toBeNull();
+    await saving.release();
+    await quiet();
+    await open("alpha");
+    await screen.findAllByText("guide.md");
+    expect(path()).toBeNull();
+    expect(names("beta")).toEqual(["beta-link", "plan"]);
+  });
+
+  it("forgets the drafts of a removed project, also when a new note is saved after that", async () => {
+    backendWithNotes();
+    await open("alpha");
+    await openNotes();
+    await openPlan();
+    await write("alpha draft");
+    fireEvent.click(screen.getByTitle("New note"));
+    fireEvent.change(screen.getByPlaceholderText("Note name…"), { target: { value: "ideas" } });
+    const saving = hold("save_project_docs_raw", "alpha");
+    fireEvent.keyDown(screen.getByPlaceholderText("Note name…"), { key: "Enter" });
+    await saving.used();
+    await open("beta");
+    await noNote();
+    act(() => void window.dispatchEvent(new CustomEvent("project-removed", { detail: { name: "alpha", local_key: "key-alpha" } })));
+    await saving.release();
+    await quiet();
+    // The same folder can be added again under the same key.
+    await open("alpha");
+    await noNote();
   });
 });
