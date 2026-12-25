@@ -13,7 +13,6 @@ import {
   LayoutTemplate,
   Terminal,
   Bot,
-  Layers,
 } from "lucide-react";
 import {
   conflictKey,
@@ -46,13 +45,6 @@ interface SkillsSection {
   entries: SkillsJsonSkill[];
 }
 
-interface CollectionRef {
-  path: string;
-  /** Read from the collection file when the manifest is fetched. */
-  slug?: string;
-  name?: string;
-}
-
 interface AutomaticManifest {
   name: string;
   version: string;
@@ -64,7 +56,8 @@ interface AutomaticManifest {
   templates: ManifestResource[];
   commands: ManifestResource[];
   agents: ManifestResource[];
-  collections?: CollectionRef[];
+  /** True when the source lists collections, which are no longer supported. */
+  collections?: boolean;
 }
 
 interface SelectedResources {
@@ -74,7 +67,6 @@ interface SelectedResources {
   templates: string[];
   commands: string[];
   agents: string[];
-  collections: string[];
 }
 
 interface InstallResult {
@@ -147,20 +139,6 @@ function buildResourceGroups(manifest: AutomaticManifest): ResourceGroup[] {
         items: rt.items.map((r) => ({ name: r.name, description: r.description })),
       });
     }
-  }
-
-  // A collection whose file could not be read has no slug and cannot be
-  // selected; the install reports it.
-  const collections = (manifest.collections ?? []).filter(
-    (c): c is CollectionRef & { slug: string } => typeof c.slug === "string",
-  );
-  if (collections.length > 0) {
-    groups.push({
-      key: "collections",
-      label: "Collections",
-      icon: Layers,
-      items: collections.map((c) => ({ name: c.slug, description: c.name })),
-    });
   }
 
   return groups;
@@ -268,7 +246,6 @@ export default function RemoteInstallDialog({
         templates: Array.from(selected["templates"] ?? []),
         commands: Array.from(selected["commands"] ?? []),
         agents: Array.from(selected["agents"] ?? []),
-        collections: Array.from(selected["collections"] ?? []),
       };
 
       const raw = await invoke("install_remote_source", {
@@ -373,6 +350,10 @@ export default function RemoteInstallDialog({
                   </p>
                 )}
               </div>
+
+              {manifest.collections && (
+                <p className="text-[12px] text-text-muted">Collections are no longer supported.</p>
+              )}
 
               {groups.length === 0 ? (
                 <div className="p-3 rounded-lg bg-bg-sidebar text-[13px] text-text-muted">

@@ -24,8 +24,7 @@ export type ResourceGroupKey =
   | "rules"
   | "templates"
   | "commands"
-  | "agents"
-  | "collections";
+  | "agents";
 
 const SINGULAR_TYPE: Record<ResourceGroupKey, string> = {
   skills: "skill",
@@ -34,7 +33,6 @@ const SINGULAR_TYPE: Record<ResourceGroupKey, string> = {
   templates: "template",
   commands: "command",
   agents: "agent",
-  collections: "collection",
 };
 
 /** The `type:name` key the install command takes to confirm a replacement. */

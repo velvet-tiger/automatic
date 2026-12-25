@@ -567,7 +567,7 @@ function CollectionTagBar({ skill, collection, collections, onChanged }: Collect
     <div className="h-9 px-5 border-b border-border-strong/40 flex items-center gap-2 shrink-0 bg-bg-input/30 ui2:border-line ui2:bg-transparent ui2:px-6">
       <Tag size={11} className="text-text-muted shrink-0" />
       <span className={`text-[10px] font-semibold text-text-muted tracking-wider uppercase shrink-0 ${UI2_HEADING}`}>
-        Collection
+        Group
       </span>
 
       {collection ? (
@@ -576,7 +576,7 @@ function CollectionTagBar({ skill, collection, collections, onChanged }: Collect
           <button
             onClick={handleRemove}
             className="ml-0.5 hover:text-danger transition-colors"
-            title="Remove from collection"
+            title="Remove from group"
           >
             <X size={10} />
           </button>
@@ -597,7 +597,7 @@ function CollectionTagBar({ skill, collection, collections, onChanged }: Collect
               if (inputValue.trim()) handleAssign(inputValue);
               else { setIsAdding(false); setInputValue(""); }
             }}
-            placeholder="Collection name…"
+            placeholder="Group name…"
             className={`w-40 px-2 py-0.5 rounded bg-bg-sidebar border border-border-strong/40 focus:border-brand outline-none text-[11px] text-text-base placeholder-text-muted/60 ${UI2_FIELD}`}
           />
           <datalist id="collection-suggestions">
@@ -612,7 +612,7 @@ function CollectionTagBar({ skill, collection, collections, onChanged }: Collect
           className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] text-text-muted hover:text-text-base hover:bg-bg-sidebar border border-dashed border-border-strong/40 transition-colors ${UI2_ROW_BUTTON}`}
         >
           <Plus size={10} />
-          Add to collection
+          Add to group
         </button>
       )}
     </div>
@@ -1133,7 +1133,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 setCollectionFilter(collectionFilter === skill.collection ? null : skill.collection!);
               }}
               className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-icon-file-template/10 text-[10px] text-icon-file-template hover:bg-icon-file-template/20 transition-colors ${UI2_PLAIN_PILL} ui2:hover:bg-transparent ui2:hover:text-text-base`}
-              title={`Filter by collection: ${skill.collection}`}
+              title={`Filter by group: ${skill.collection}`}
             >
               <Tag size={9} />
               <span className="truncate max-w-[120px]">{skill.collection}</span>
@@ -1210,9 +1210,9 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                 <ChoiceSelect
                   value={collectionFilter ?? ""}
                   onChange={(next) => setCollectionFilter(next || null)}
-                  label="Filter by collection"
+                  label="Filter by group"
                   options={[
-                    { value: "", label: "All collections" },
+                    { value: "", label: "All groups" },
                     ...collections.map((c) => ({ value: c.name, label: `${c.name} (${c.skills.length})` })),
                   ]}
                   className="min-w-[170px]"
@@ -1343,7 +1343,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
           { key: "name", header: "Name" },
           { key: "origin", header: "Origin" },
           { key: "locations", header: "Locations" },
-          { key: "collection", header: "Collection" },
+          { key: "collection", header: "Group" },
           { key: "actions", header: "", className: "w-16" },
         ]}
         renderRow={renderTableRow}

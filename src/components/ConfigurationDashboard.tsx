@@ -308,7 +308,6 @@ export default function ConfigurationDashboard({ onNavigate }: ConfigurationDash
                   { label: "Browse Skills", tab: "skill-store", icon: Code },
                   { label: "Browse Templates", tab: "discover-templates", icon: Layers },
                   { label: "Browse MCP Servers", tab: "discover-mcp", icon: Server },
-                  { label: "Collections", tab: "discover-collections", icon: Store },
                 ].map(({ label, tab, icon: Icon }) => (
                   <button
                     key={tab}

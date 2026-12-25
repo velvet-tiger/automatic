@@ -31,6 +31,7 @@ mod claude_settings_file;
 mod discover;
 mod deletion_guards;
 mod discover_data;
+mod discover_collections_cleanup;
 mod editors;
 mod env_crypto;
 mod flags;
@@ -111,6 +112,7 @@ pub use custom_gateway::{
 pub use deletion_guards::{ensure_deletable, protection_of, LibraryAssetKind, Protection};
 pub use discover::*;
 pub use discover_data::init_discover_files;
+pub use discover_collections_cleanup::remove_stored_collections;
 pub use editors::*;
 pub use flags::*;
 pub use group_profiles::*;

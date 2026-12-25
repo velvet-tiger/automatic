@@ -1,15 +1,15 @@
 /**
  * SkillLibraryModal — browse the skill library, search it, read each skill,
- * and add skills or whole collections to the current selection.
+ * and add skills or whole groups to the current selection.
  *
- * Only skills already in the library can be added. Collection skills that
+ * Only skills already in the library can be added. Group skills that
  * the library does not hold are counted and skipped, never imported.
  *
- * Skill metadata comes from `get_skills`. Collections are skill collections
- * from `get_skill_collections`: the groups in `skill-collections.json`, which
- * a skills.sh import names after its source repository (`owner/repo`). They
- * are not the Discover catalogue collections. Both load once when the modal
- * opens. A failed load shows an error in the modal rather than an empty list.
+ * Skill metadata comes from `get_skills`. Groups come from
+ * `get_skill_collections`: they are stored in `skill-collections.json`, and a
+ * skills.sh import names one after its source repository (`owner/repo`). The
+ * code calls them collections. Both load once when the modal opens. A
+ * failed load shows an error in the modal rather than an empty list.
  */
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -219,7 +219,7 @@ export function SkillLibraryModal({
                 onClick={() => setTab(t)}
                 className={`text-[12px] px-2.5 py-1 rounded-md ${tab === t ? "bg-bg-input text-text-base" : "text-text-muted hover:text-text-base"}`}
               >
-                {t === "skills" ? `Skills (${libraryNames.size})` : `Collections (${collectionCount})`}
+                {t === "skills" ? `Skills (${libraryNames.size})` : `Groups (${collectionCount})`}
               </button>
             ))}
           </div>
@@ -229,7 +229,7 @@ export function SkillLibraryModal({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={tab === "skills" ? "Search skills by name, description or collection" : "Search collections by name or skill"}
+              placeholder={tab === "skills" ? "Search skills by name, description or group" : "Search groups by name or skill"}
               className="w-full pl-7 pr-2 py-1.5 text-[12px] bg-bg-input border border-border-strong/40 rounded-md text-text-base"
             />
           </div>
@@ -295,8 +295,8 @@ export function SkillLibraryModal({
             {!loading && tab === "collections" && collectionRows.length === 0 && (
               <p className="p-4 text-[12px] text-text-muted">
                 {needle
-                  ? "No collections match."
-                  : "No skill collections in your library. Skills imported from a repository are grouped here."}
+                  ? "No groups match."
+                  : "No skill groups in your library. Skills imported from a repository are grouped here."}
               </p>
             )}
             {!loading && tab === "collections" &&
@@ -344,7 +344,7 @@ export function SkillLibraryModal({
                 )}
                 <dl className="text-[11px] text-text-muted space-y-1">
                   {activeSkill?.collection && (
-                    <div><dt className="inline font-medium">Collection: </dt><dd className="inline">{activeSkill.collection}</dd></div>
+                    <div><dt className="inline font-medium">Group: </dt><dd className="inline">{activeSkill.collection}</dd></div>
                   )}
                   {activeSkill?.license && (
                     <div><dt className="inline font-medium">License: </dt><dd className="inline">{activeSkill.license}</dd></div>
@@ -360,7 +360,7 @@ export function SkillLibraryModal({
             )}
 
             {tab === "collections" && !selectedCollection && (
-              <p className="text-[12px] text-text-muted">Select a collection to see its skills.</p>
+              <p className="text-[12px] text-text-muted">Select a group to see its skills.</p>
             )}
             {tab === "collections" && selectedCollection && (
               <div className="space-y-3">

@@ -6,7 +6,6 @@ import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { setUi2 } from "../../lib/ui2";
 import Featured from "../community/Featured";
 import Discover from "./Discover";
-import DiscoverCollections from "./DiscoverCollections";
 import DiscoverMcp from "./DiscoverMcp";
 import DiscoverTemplates from "./DiscoverTemplates";
 import SkillStore from "./SkillStore";
@@ -56,19 +55,6 @@ const TEMPLATE = {
   project_files: [],
 };
 
-const COLLECTION = {
-  id: "c1",
-  name: "Web starter",
-  slug: "web-starter",
-  description: "A set for web work.",
-  author: { type: "local" },
-  icon: null,
-  tags: [],
-  skills: [{ name: "a", display_name: "Skill A", description: "First.", source: "acme/skills", id: "acme/skills/a", kind: "github" }],
-  mcp_servers: [],
-  templates: [],
-};
-
 const FEATURED = {
   id: "f1",
   name: "Demo tool",
@@ -90,7 +76,6 @@ beforeEach(() => {
   setUi2(true);
   mockInvoke({
     search_discover_mcp: JSON.stringify(SERVERS),
-    search_collections: "[]",
     list_bundled_templates: JSON.stringify([TEMPLATE]),
     search_bundled_templates: JSON.stringify([TEMPLATE]),
     get_templates: [],
@@ -113,7 +98,7 @@ describe("Discover overview", () => {
     render(<Discover onNavigate={onNavigate} />);
     fireEvent.click(await screen.findByRole("button", { name: /^MCP Servers\s*3/ }));
     expect(onNavigate).toHaveBeenCalledWith("discover-mcp");
-    expect(screen.getAllByRole("button")).toHaveLength(4);
+    expect(screen.getAllByRole("button")).toHaveLength(3);
   });
 });
 
@@ -184,13 +169,6 @@ describe("Opening an item", () => {
 
     fireEvent.click(screen.getAllByRole("button", { name: /installs/ })[0]);
     expect(await screen.findByText("How to use it")).toBeInTheDocument();
-  });
-
-  it("opens a collection", async () => {
-    mockInvoke({ search_collections: JSON.stringify([COLLECTION]), get_skill_sources: "{}", list_mcp_server_configs: [] });
-    render(<DiscoverCollections />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Web starter/ }));
-    expect(await screen.findByText("Skill A")).toBeInTheDocument();
   });
 
   it("opens a featured item", async () => {
@@ -269,13 +247,5 @@ describe.each([
     render(<Host />);
     expect(await screen.findByText("How to use it")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /^Import/ })).toHaveLength(1);
-  });
-
-  it("keeps Import All and each skill's own Import on a collection", async () => {
-    mockInvoke({ search_collections: JSON.stringify([COLLECTION]), get_skill_sources: "{}", list_mcp_server_configs: [] });
-    render(<DiscoverCollections />);
-    fireEvent.click(await screen.findByText("Web starter"));
-    expect(await screen.findByRole("button", { name: "Import All" })).toHaveClass("bg-brand");
-    expect(screen.getByRole("button", { name: "Import" }).classList.contains("bg-brand")).toBe(!ui2);
   });
 });

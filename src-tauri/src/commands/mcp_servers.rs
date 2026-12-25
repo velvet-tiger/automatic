@@ -362,13 +362,6 @@ pub fn search_discover_mcp(query: &str) -> Result<String, String> {
     core::search_discover_mcp(query)
 }
 
-/// Return all collections matching `query` as a JSON array.
-/// When `query` is blank, all entries are returned.
-#[tauri::command]
-pub fn search_collections(query: &str) -> Result<String, String> {
-    core::search_collections(query)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

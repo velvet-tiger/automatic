@@ -32,10 +32,6 @@ The JSON Schema is at [`docs/schemas/automatic.schema.json`](schemas/automatic.s
     "ref": "main"
   },
 
-  "collections": [
-    { "path": "./collections/acme-frontend.json" }
-  ],
-
   "skills": {
     "skill_json": "./skill.json",
     "entries": [
@@ -101,7 +97,7 @@ The JSON Schema is at [`docs/schemas/automatic.schema.json`](schemas/automatic.s
 | `homepage` | No | Documentation or landing page URL. |
 | `keywords` | No | Array of search/filter terms. |
 | `pinning` | No | Ignored by the installer. Kept for manifests that set it (see below). |
-| `collections` | No | Array of collection file references (see below). |
+| `collections` | No | No longer supported. Accepted and ignored (see below). |
 | `skills` | No | Skills section (see below). |
 | `mcp_servers` | No | Array of MCP server resource entries. |
 | `rules` | No | Array of rule resource entries. |
@@ -192,7 +188,7 @@ MCP servers, rules, templates, commands, and agents use a uniform shape:
 
 ### Name and path rules
 
-Automatic checks every name and path in a manifest before it uses them. These rules apply to skills, collections and `skill_json` as well.
+Automatic checks every name and path in a manifest before it uses them. These rules apply to skills and `skill_json` as well.
 
 A `name` must be a single file name. It cannot be empty, `.` or `..`. It cannot contain `/`, `\`, `:` or a control character, and it cannot end with a dot or a space.
 
@@ -215,34 +211,9 @@ An MCP server config is saved the same way as a server added in the app, so its 
 
 ## Collections
 
-The `collections` array references JSON files in the repo that follow Automatic's marketplace collection format:
+Automatic no longer supports collections. A `collections` key in `automatic.json` is accepted and ignored, whatever its value holds. The source's skills, servers and other items install, update and uninstall as before. The install dialog tells the user when a source still lists collections.
 
-```json
-"collections": [
-  { "path": "./collections/acme-frontend.json" }
-]
-```
-
-Each referenced file must contain a valid collection object:
-
-```json
-{
-  "id": "acme/frontend",
-  "name": "Acme Frontend",
-  "slug": "acme-frontend",
-  "description": "Frontend tools for Acme projects",
-  "author": { "type": "provider", "name": "Acme Corp", "url": "https://acme.dev" },
-  "icon": "acme.dev",
-  "tags": ["frontend", "react"],
-  "skills": [
-    { "name": "acme-react-patterns", "display_name": "React Patterns", "description": "..." }
-  ],
-  "mcp_servers": [],
-  "templates": []
-}
-```
-
-On install, collections are appended to `~/.automatic/marketplace/collections.json` and appear in the Marketplace UI. A source can declare zero or many collections.
+Remove the key and the collection files when you next publish. At startup, Automatic deletes the collections catalogue that older versions stored. It keeps any `collections.json.unreadable-*` backup, which may hold the only copy of an entry the user added. It never removes an installed skill, server or other item.
 
 ## Agent Overrides
 
@@ -383,8 +354,7 @@ Tracks all installed sources:
       "skills": ["acme-react-patterns"],
       "mcp_servers": ["acme-db"],
       "rules": ["acme-code-style"]
-    },
-    "collection_slugs": ["acme-frontend"]
+    }
   }
 ]
 ```
@@ -415,7 +385,6 @@ On update, the manifest is re-parsed with its `skill_json` resolved. Then:
 - **Left alone**: a resource the user has since saved as their own, or another source took over.
 - **Kept on failure**: a resource whose reinstall fails keeps its installed copy and its provenance. The failure is a warning. A skill is copied into a hidden staging folder in `skills/` first, and the installed folder is swapped only once the copy is complete. The skill scan skips dot-folders, so a staging folder left by a crash is never listed as a skill. No skill name may start with a dot, so no write can create a skill the scan hides.
 - **Env values kept**: when an MCP server the source owns is reinstalled and nothing but its env changed, each env value the user filled in is kept for every key the new config declares. If the source changed any other field (command, args, URL, headers), added or dropped an env key, or gave a value to a key whose stored value is empty (a new `NODE_OPTIONS`, a changed `API_BASE_URL`), and the stored server has a non-empty env value, the server is left as it was and the update warns that the source changed how it runs. The user reviews the new config and installs it again, so a filled-in secret never goes to an endpoint they have not seen. A server whose env values are all empty is replaced. Automatic does not record which values the user typed, so every non-empty stored value counts as the user's and is kept. A source cannot change a non-empty default through an update; the user reinstalls the server to take it.
-- **Collections**: the collections the source installed before are reinstalled. New ones are listed in `new_available`.
 - **Removed**: a resource the manifest no longer lists, and only while this source still owns it.
 
 ## Conflict Resolution
@@ -430,8 +399,6 @@ When a selected resource matches an existing library entry:
 4. **Built-in, bundled, plugin-owned, required or Codex entry** — blocked. It can never be replaced. Bundled includes the default rules and the bundled sub-agents.
 5. **Name differs only in letter case or form** — blocked. The write would land in the other entry's file.
 6. **A skill in another skill folder** (`~/.agents/skills`, `~/.claude/skills`, or an agent's own folder) — a "local" conflict the user may confirm, as the library copy would shadow it. Removing the source later deletes only the library copy. Projects, profiles and the skill's own records keep the name, because it still resolves to the user's skill.
-
-Collections follow the same rules, keyed `collection:{slug}`. Confirming the replacement of another source's collection moves it to the installing source: the other source stops listing it, so removing either source acts on the current owner only. A bundled collection is blocked. A collection in Discover that no source lists is local. A collections file that does not parse fails the collection rather than being overwritten.
 
 An install with any unconfirmed conflict installs nothing and returns the conflicts. The install dialog calls `check_source_conflicts` after the fetch. A resource with a conflict starts unselected. Selecting it confirms the replacement; a group's "select all" never does. Every write that is not a confirmed or owned replacement is create-only, so it fails rather than replace a file. A replacement never writes through a symlink.
 

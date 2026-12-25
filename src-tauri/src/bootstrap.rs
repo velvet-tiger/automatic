@@ -73,15 +73,7 @@ pub fn run_startup_housekeeping() {
         .map(|settings| needs_reinstall(settings.library_version.as_deref(), library_version));
     let force_reinstall = reinstall_force(library_upgrade);
 
-    // Seed (or refresh) the Discover catalogue files in
-    // ~/.automatic/discover/. The MCP server and template catalogues are
-    // refreshed whenever they differ from this binary's copy.
-    // Bundled collections are merged in by slug at every start, keeping
-    // the entries remote sources added. See `discover_force` for when an
-    // unreadable collections file is replaced.
-    if let Err(e) = core::init_discover_files(discover_force(library_upgrade)) {
-        eprintln!("[automatic] discover init error: {}", e);
-    }
+    refresh_discover_files();
 
     // Legacy cleanup: a skill Automatic previously wrote to ~/.agents/skills/
     // (shared with OpenCode's global auto-load path) is moved into the managed
@@ -355,22 +347,24 @@ fn install_bundled_assets(force: bool) -> bool {
     ok
 }
 
+/// Seed or refresh the Discover catalogue files in `~/.automatic/discover/`,
+/// then remove what older versions stored for collections. The cleanup runs
+/// second because the seeding first moves a `marketplace/` folder from before
+/// the rename, with any collections in it, to `discover/`.
+fn refresh_discover_files() {
+    if let Err(e) = core::init_discover_files() {
+        eprintln!("[automatic] discover init error: {}", e);
+    }
+    for problem in core::remove_stored_collections() {
+        eprintln!("[automatic] collections cleanup error: {}", problem);
+    }
+}
+
 /// Whether startup records the bundled library version as installed. Only
 /// after a forced install whose forced writes all succeeded: otherwise the
 /// next start forces again and finishes the job.
 fn persists_library_version(force_reinstall: bool, installed: bool) -> bool {
     force_reinstall && installed
-}
-
-/// Whether startup forces the Discover seeding. A forced run moves an
-/// unreadable collections file to a backup and restores the bundled copy.
-///
-/// Only a library upgrade forces. Unreadable settings (`None`) do not: that
-/// says nothing about the collections file, and the file holds entries that
-/// remote sources installed. The collections lock and atomic writes mean a
-/// forced run never sees a half-written file from another process.
-fn discover_force(library_upgrade: Option<bool>) -> bool {
-    library_upgrade.unwrap_or(false)
 }
 
 /// Whether bundled skills and their project copies are force-reinstalled.
@@ -384,8 +378,8 @@ fn reinstall_force(library_upgrade: Option<bool>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        discover_force, install_bundled_assets, needs_reinstall,
-        persists_library_version, reinstall_force,
+        install_bundled_assets, needs_reinstall,
+        persists_library_version, refresh_discover_files, reinstall_force,
     };
     use crate::core;
 
@@ -435,10 +429,25 @@ mod tests {
     }
 
     #[test]
-    fn only_a_library_upgrade_forces_discover_seeding() {
-        assert!(discover_force(Some(true)));
-        assert!(!discover_force(Some(false)));
-        assert!(!discover_force(None), "unreadable settings must not force");
+    fn startup_removes_collections_even_from_the_folder_used_before_the_rename() {
+        let home = tempfile::tempdir().expect("tempdir");
+        core::with_test_home(home.path().to_path_buf(), || {
+            let dir = core::get_automatic_dir().expect("dir");
+            let old = dir.join("marketplace");
+            std::fs::create_dir_all(&old).expect("create folder");
+            std::fs::write(old.join("collections.json"), "[]").expect("write catalogue");
+            std::fs::write(old.join("featured-community.json"), "[1]").expect("write cache");
+
+            refresh_discover_files();
+
+            let discover = dir.join("discover");
+            assert!(!discover.join("collections.json").exists());
+            assert_eq!(
+                std::fs::read_to_string(discover.join("featured-community.json")).expect("read"),
+                "[1]"
+            );
+            assert!(discover.join("mcp-servers.json").exists());
+        });
     }
 
     #[test]

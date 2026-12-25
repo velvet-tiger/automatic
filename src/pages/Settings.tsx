@@ -1395,7 +1395,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
             </div>
 
             <p className="text-[12px] text-text-muted leading-relaxed mb-3">
-              This permanently deletes local Automatic data (projects registry, memories, activity, plugin/session files, and Discover caches) and restores bundled defaults, including rules, templates, collections, and Discover catalogues.
+              This permanently deletes local Automatic data (projects registry, memories, activity, plugin/session files, and Discover caches) and restores bundled defaults, including rules, templates, and Discover catalogues.
             </p>
             <p className="text-[12px] text-text-muted leading-relaxed mb-3">
               To confirm, type <span className="font-mono text-text-base">erase</span> below.
