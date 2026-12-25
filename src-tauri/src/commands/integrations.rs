@@ -1,0 +1,793 @@
+//! Commands for integrations: accounts, updates and attaching to projects.
+//!
+//! The rules live in `core::integrations`. What is here saves a project,
+//! records the decision and brings the affected projects in step.
+
+use crate::core;
+use crate::core::integrations::{self, ConnectionView, IntegrationConnection, IntegrationView};
+
+use super::mcp_servers::prune_mcp_server_references;
+use super::project_sweeps::{
+    hold_library_writes, run_delete_and_wait, run_sweep_and_wait, SweepProgress,
+};
+use super::projects::{
+    ensure_writable, reconcile_projects_using_integration, sync_project_if_configured,
+    sync_projects_referencing_mcp_server, sync_projects_using_integration, with_each_project_mut,
+};
+
+/// Every integration this machine has, with its accounts and projects.
+#[tauri::command(async)]
+pub fn list_integrations() -> Result<Vec<IntegrationView>, String> {
+    integrations::list_integrations()
+}
+
+// ── Accounts ─────────────────────────────────────────────────────────────────
+
+/// Sign in to a new account in the browser and record it. Nothing is written
+/// when the sign-in fails or is cancelled.
+#[tauri::command]
+pub async fn connect_integration(id: String, label: String) -> Result<ConnectionView, String> {
+    let connection = integrations::connect_integration(&id, &label, |request| async move {
+        crate::oauth::obtain_sign_in(&request.url, request.scopes.as_deref()).await
+    })
+    .await?;
+    tokio::task::spawn_blocking(move || use_new_connection(connection))
+        .await
+        .map_err(|e| format!("The account was added, but projects were not updated: {}", e))?
+}
+
+/// Use a server already in the library as an account. Its config and its
+/// sign-in stay as they are.
+#[tauri::command(async)]
+pub fn adopt_integration_server(
+    id: &str,
+    server: &str,
+    label: &str,
+) -> Result<ConnectionView, String> {
+    use_new_connection(integrations::adopt_integration_server(id, server, label)?)
+}
+
+/// Give the first account of an integration to the projects that wait for
+/// one. With a second account the user chooses, project by project.
+fn use_new_connection(connection: IntegrationConnection) -> Result<ConnectionView, String> {
+    if integrations::connections_of(&connection.integration)?.len() == 1 {
+        let (id, account) = (connection.integration.clone(), connection.id.clone());
+        run_sweep_and_wait(format!("connected account {}", connection.label), move |progress| {
+            for (project, error) in give_account_to_waiting_projects(&id, &account) {
+                progress.report_failure(&project, error);
+            }
+            reconcile_projects_using_integration(&id, progress);
+            Ok(())
+        })?;
+    }
+    integrations::connection_view(connection)
+}
+
+/// Record `account` for each writable project that confirmed `id` and has no
+/// account. Returns the ones that could not be recorded.
+fn give_account_to_waiting_projects(id: &str, account: &str) -> Vec<(String, String)> {
+    let _writes = hold_library_writes();
+    let mut failures = Vec::new();
+    with_each_project_mut(|ident, project| {
+        let waits = project.integrations.iter().any(|attached| attached == id)
+            && project.local_confirmed_integrations.iter().any(|confirmed| confirmed == id)
+            && !project.local_integration_accounts.contains_key(id)
+            && !project.is_read_only_here()
+            && !project.local_archived;
+        if waits {
+            if let Err(e) = core::confirm_project_integration(ident, id, Some(account)) {
+                failures.push((project.name.clone(), e));
+            }
+        }
+    });
+    failures
+}
+
+/// Sign in again to an account whose sign-in ran out or was refused.
+#[tauri::command]
+pub async fn sign_in_integration(connection_id: String) -> Result<(), String> {
+    let (server, url) = integrations::sign_in_again_at(&connection_id)?;
+    super::oauth::authorize_mcp_server(server, url).await.map(|_| ())
+}
+
+/// Give an account another label.
+#[tauri::command(async)]
+pub fn rename_integration_connection(connection_id: &str, label: &str) -> Result<(), String> {
+    integrations::rename_integration_connection(connection_id, label)
+}
+
+/// Sign out of an account and forget it. Projects that used it keep the
+/// integration and need connecting. Returns their names.
+#[tauri::command(async)]
+pub fn disconnect_integration(connection_id: &str) -> Result<Vec<String>, String> {
+    let connection = integrations::read_connection(connection_id)?
+        .ok_or("This account is no longer connected.")?;
+    let label = format!("disconnected account {}", connection.label);
+    if connection.adopted {
+        run_sweep_and_wait(label, move |progress| {
+            let affected = disconnect(&connection, progress)?;
+            // The entry stays and is signed out, which changes how it is
+            // written wherever else it is used.
+            sync_projects_referencing_mcp_server(&connection.server, progress);
+            crate::sync::global_mcp::reapply_agents_referencing(&connection.server);
+            Ok(affected)
+        })
+    } else {
+        run_delete_and_wait(format!("mcp:{}", connection.server), label, move |progress| {
+            let affected = disconnect(&connection, progress)?;
+            prune_mcp_server_references(&connection.server, progress);
+            Ok(affected)
+        })
+    }
+}
+
+fn disconnect(
+    connection: &IntegrationConnection,
+    progress: &SweepProgress,
+) -> Result<Vec<String>, String> {
+    let affected = integrations::projects_using_connection(connection)?;
+    integrations::disconnect_integration(&connection.id)?;
+    for (project, error) in core::forget_account_everywhere(&connection.id) {
+        progress.report_failure(&project, error);
+    }
+    reconcile_projects_using_integration(&connection.integration, progress);
+    Ok(affected)
+}
+
+// ── Updates ──────────────────────────────────────────────────────────────────
+
+/// Put an update that widens access into use, and bring the projects that use
+/// the integration in step.
+#[tauri::command(async)]
+pub fn approve_integration_update(id: &str) -> Result<(), String> {
+    let id = id.to_string();
+    run_sweep_and_wait(format!("updated integration {id}"), move |progress| {
+        {
+            let _writes = hold_library_writes();
+            integrations::activate_available(&id)?;
+            integrations::bring_library_up_to_date(&id)?;
+        }
+        reconcile_projects_using_integration(&id, progress);
+        sync_projects_using_integration(&id, progress);
+        for (agent, error) in crate::sync::global_mcp::reapply_all_agents() {
+            progress.report_failure(&agent, error);
+        }
+        Ok(())
+    })
+}
+
+/// Bring the library and the projects in step with updates that became active
+/// by themselves. Run after a library install or refresh.
+///
+/// An integration nobody uses is left alone, and one with nothing new costs
+/// only the look.
+pub(crate) fn follow_active_integrations(progress: &SweepProgress) {
+    let definitions = match integrations::active_definitions() {
+        Ok(definitions) => definitions,
+        Err(e) => {
+            eprintln!("[automatic] could not list integrations: {}", e);
+            return;
+        }
+    };
+    for definition in definitions {
+        let id = &definition.id;
+        let used = match integrations::is_in_use(id) {
+            Ok(used) => used,
+            Err(e) => {
+                eprintln!("[automatic] could not check integration '{}': {}", id, e);
+                continue;
+            }
+        };
+        if !used {
+            continue;
+        }
+        let changed = integrations::bring_library_up_to_date(id).unwrap_or_else(|e| {
+            eprintln!("[automatic] could not update integration '{}': {}", id, e);
+            false
+        });
+        reconcile_projects_using_integration(id, progress);
+        if changed {
+            sync_projects_using_integration(id, progress);
+        }
+    }
+}
+
+// ── Projects ─────────────────────────────────────────────────────────────────
+
+/// The identifier of a project this machine may write to, or why not.
+fn writable_project(project_name: &str) -> Result<String, String> {
+    let ident = core::canonical_project_ident(project_name)?;
+    ensure_writable(&ident)?;
+    if core::is_project_archived(&ident)? {
+        let shown = core::resolve_project_name(&ident)?.unwrap_or_else(|| ident.clone());
+        return Err(core::archived_error(&shown));
+    }
+    Ok(ident)
+}
+
+fn read_project(ident: &str) -> Result<core::Project, String> {
+    let raw = core::read_project(ident)?;
+    serde_json::from_str(&raw).map_err(|e| format!("Invalid project data: {}", e))
+}
+
+fn save(ident: &str, project: &mut core::Project) -> Result<(), String> {
+    project.updated_at = chrono::Utc::now().to_rfc3339();
+    let json = serde_json::to_string_pretty(project)
+        .map_err(|e| format!("Failed to serialise project: {}", e))?;
+    core::save_project(ident, &json)
+}
+
+/// Attach an integration to a project and accept it on this checkout.
+///
+/// `connection_id` picks the account. It may be left out when there is one
+/// account, or none yet. With none, the project gets what needs no account
+/// and waits for the rest.
+#[tauri::command(async)]
+pub fn attach_integration_to_project(
+    project_name: &str,
+    id: &str,
+    connection_id: Option<String>,
+) -> Result<(), String> {
+    let _writes = hold_library_writes();
+    let ident = writable_project(project_name)?;
+    let account = integrations::account_for_attach(id, connection_id.as_deref())?;
+    attach(&ident, id, account.as_deref())
+}
+
+/// Change which account a project uses. The old account's server leaves the
+/// project and the new one takes its place.
+#[tauri::command(async)]
+pub fn set_project_integration_account(
+    project_name: &str,
+    id: &str,
+    connection_id: &str,
+) -> Result<(), String> {
+    let _writes = hold_library_writes();
+    let ident = writable_project(project_name)?;
+    let project = read_project(&ident)?;
+    let attached = project.integrations.iter().any(|attached| attached == id)
+        && project.local_confirmed_integrations.iter().any(|confirmed| confirmed == id);
+    if !attached {
+        return Err(format!("Integration '{}' is not attached to '{}'.", id, project.name));
+    }
+    let account = integrations::account_for_attach(id, Some(connection_id))?;
+    attach(&ident, id, account.as_deref())
+}
+
+fn attach(ident: &str, id: &str, account: Option<&str>) -> Result<(), String> {
+    integrations::install_integration_items(id)?;
+    let mut project = read_project(ident)?;
+    integrations::attach_integration(&mut project, id, account);
+    save(ident, &mut project)?;
+    // Last, so a failure before this leaves the id pending.
+    core::confirm_project_integration(ident, id, account)?;
+    sync_project_if_configured(ident, &mut project);
+    Ok(())
+}
+
+/// Detach an integration, with everything only it provides. Also refuses a
+/// pending one, by taking its id out of the project's config.
+#[tauri::command(async)]
+pub fn detach_integration_from_project(project_name: &str, id: &str) -> Result<(), String> {
+    let _writes = hold_library_writes();
+    let ident = writable_project(project_name)?;
+    let mut project = read_project(&ident)?;
+    // First, so a failure after this leaves the id pending and not trusted.
+    // `project` keeps its copy, which the release needs.
+    core::forget_project_integration(&ident, id)?;
+    if !integrations::release_integration(&mut project, id) {
+        return Ok(()); // already detached, nothing to do
+    }
+    save(&ident, &mut project)?;
+    sync_project_if_configured(&ident, &mut project);
+    Ok(())
+}
+
+/// Hide the request for a pending integration on this checkout. The id stays
+/// in the committed config and stays pending.
+#[tauri::command(async)]
+pub fn ignore_project_integration(project_name: &str, id: &str) -> Result<(), String> {
+    let _writes = hold_library_writes();
+    core::ignore_project_integration(&core::canonical_project_ident(project_name)?, id)
+}
+
+/// The secret store is shared by every test in the process, so each test has
+/// integration ids of its own.
+#[cfg(test)]
+mod tests {
+    use super::super::projects::propagation_tests::{make_project, read_back, with_temp_home};
+    use super::*;
+    use crate::core::integrations::fixtures::*;
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+
+    fn attach_to(project: &str, id: &str, account: Option<&str>) {
+        attach_integration_to_project(project, id, account.map(str::to_string)).expect("attach");
+    }
+
+    /// A folder as a clone leaves it, imported the way the app imports it.
+    fn import_clone(home: &Path, config: serde_json::Value) -> (PathBuf, String) {
+        let dir = home.join("clone");
+        std::fs::create_dir_all(dir.join(".automatic")).expect("mkdir");
+        std::fs::write(dir.join(".automatic.json"), config.to_string()).expect("write");
+        // A repository can commit the state file too.
+        std::fs::write(dir.join(".automatic/project.json"), config.to_string()).expect("write");
+        let imported = core::import_existing_project(dir.to_str().expect("utf-8"), None)
+            .expect("import");
+        (dir, imported.local_key)
+    }
+
+    fn assert_no_drift(project: &str) {
+        let report = crate::sync::check_project_drift(&read_back(project)).expect("drift");
+        assert!(!report.drifted, "{}", serde_json::to_string(&report).expect("json"));
+    }
+
+    fn save_profile(name: &str, skills: &[&str], servers: &[&str]) {
+        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let profile = core::ProjectProfile {
+            name: name.to_string(),
+            skills: list(skills),
+            mcp_servers: list(servers),
+            ..Default::default()
+        };
+        core::save_project_profile(name, &serde_json::to_string(&profile).expect("json"))
+            .expect("save profile");
+    }
+
+    /// Every file under `dir`, with its text.
+    fn files_in(dir: &Path) -> Vec<(PathBuf, String)> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).expect("read dir").flatten() {
+            if entry.path().is_dir() {
+                files.extend(files_in(&entry.path()));
+            } else {
+                files.push((entry.path(), std::fs::read_to_string(entry.path()).unwrap_or_default()));
+            }
+        }
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn attach_and_detach_write_the_project_without_drift() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-life")]);
+            let account = connect("cmd-life", "Acme");
+            let (_keep, dir) = make_project("life", |_| {});
+
+            attach_to("life", "cmd-life", None);
+            let project = read_back("life");
+            assert_eq!(project.integrations, ["cmd-life"]);
+            assert_eq!(project.skills, ["cmd-life-skill"]);
+            assert_eq!(project.mcp_servers, ["cmd-life-docs", "cmd-life"]);
+            assert_eq!(project.local_integration_accounts["cmd-life"], account.id);
+            assert!(project.pending_integrations.is_empty());
+            assert!(dir.join(".claude/skills/cmd-life-skill/SKILL.md").is_file());
+            assert!(dir.join(".agents/skills/cmd-life-skill/references/more.md").is_file());
+            let servers = std::fs::read_to_string(dir.join(".mcp.json")).expect("read");
+            assert!(servers.contains("\"cmd-life\"") && servers.contains("\"cmd-life-docs\""));
+            assert!(!servers.contains("Acme-token"));
+            assert_no_drift("life");
+
+            detach_integration_from_project("life", "cmd-life").expect("detach");
+            let project = read_back("life");
+            assert!(project.integrations.is_empty() && project.integration_contributions.is_empty());
+            assert!(project.skills.is_empty() && project.mcp_servers.is_empty());
+            assert!(project.local_integration_accounts.is_empty());
+            assert!(project.local_confirmed_integrations.is_empty());
+            assert!(!dir.join(".claude/skills/cmd-life-skill").exists());
+            assert!(!dir.join(".agents/skills/cmd-life-skill").exists());
+            assert_no_drift("life");
+            detach_integration_from_project("life", "cmd-life").expect("safe to repeat");
+        });
+    }
+
+    #[test]
+    fn decisions_and_records_stay_out_of_the_committed_file() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-files")]);
+            let account = connect("cmd-files", "Acme");
+            let (_keep, dir) = make_project("files", |_| {});
+            attach_to("files", "cmd-files", None);
+            let committed = std::fs::read_to_string(dir.join(".automatic.json")).expect("read");
+            assert!(committed.contains("\"integrations\""));
+            assert!(!committed.contains("contributions") && !committed.contains("local_"));
+            let state = std::fs::read_to_string(dir.join(".automatic/project.json")).expect("read");
+            assert!(state.contains("integration_contributions"));
+            assert!(!state.contains("_integrations") && !state.contains("integration_accounts"));
+            assert!(!state.contains(&account.id) && !committed.contains(&account.id));
+        });
+    }
+
+    #[test]
+    fn an_item_shared_with_a_profile_stays_until_both_are_gone() {
+        for profile_first in [true, false] {
+            with_temp_home(|_| {
+                deliver(&[definition("cmd-share")]);
+                save_profile("base", &["cmd-share-skill"], &["cmd-share-docs"]);
+                let (_keep, _dir) = make_project("share", |_| {});
+                attach_to("share", "cmd-share", None);
+                let ident = core::canonical_project_ident("share").expect("ident");
+                let mut project = read_back("share");
+                project.profiles.push("base".into());
+                core::confirm_project_profile(&ident, "base").expect("confirm");
+                project.local_confirmed_profiles.push("base".into());
+                core::reconcile_project_profiles(&mut project);
+                save(&ident, &mut project).expect("save");
+
+                let drop_profile = || {
+                    let mut project = read_back("share");
+                    assert!(core::release_profile(&mut project, "base"));
+                    core::reconcile_project_profiles(&mut project);
+                    save(&ident, &mut project).expect("save");
+                };
+                let drop_integration =
+                    || detach_integration_from_project("share", "cmd-share").expect("detach");
+                let still_there = || {
+                    let project = read_back("share");
+                    (project.skills.clone(), project.mcp_servers.clone())
+                };
+                if profile_first { drop_profile() } else { drop_integration() }
+                assert_eq!(
+                    still_there(),
+                    (vec!["cmd-share-skill".to_string()], vec!["cmd-share-docs".to_string()]),
+                    "profile first: {profile_first}"
+                );
+                if profile_first { drop_integration() } else { drop_profile() }
+                assert_eq!(still_there(), (vec![], vec![]), "profile first: {profile_first}");
+            });
+        }
+    }
+
+    #[test]
+    fn an_item_two_integrations_provide_stays_until_both_are_gone() {
+        with_temp_home(|_| {
+            let mut second = definition("cmd-both-b");
+            second["provides"]["skills"] = json!([{ "name": "cmd-both-a-skill" }]);
+            deliver(&[definition("cmd-both-a"), second]);
+            let (_keep, _dir) = make_project("both", |_| {});
+            attach_to("both", "cmd-both-a", None);
+            attach_to("both", "cmd-both-b", None);
+            detach_integration_from_project("both", "cmd-both-a").expect("detach");
+            assert_eq!(read_back("both").skills, ["cmd-both-a-skill"]);
+            assert_eq!(read_back("both").mcp_servers, ["cmd-both-b-docs"]);
+            detach_integration_from_project("both", "cmd-both-b").expect("detach");
+            assert!(read_back("both").skills.is_empty());
+        });
+    }
+
+    #[test]
+    fn switching_the_account_swaps_the_server_and_keeps_it_switched_off() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-swap")]);
+            let first = connect("cmd-swap", "Acme");
+            let second = connect("cmd-swap", "Beta");
+            let (_keep, _dir) = make_project("swap", |_| {});
+            let unclear = attach_integration_to_project("swap", "cmd-swap", None);
+            assert!(unclear.expect_err("must choose").contains("Choose which account"));
+            assert!(read_back("swap").integrations.is_empty());
+
+            attach_to("swap", "cmd-swap", Some(&first.id));
+            assert_eq!(read_back("swap").mcp_servers, ["cmd-swap-docs", "cmd-swap"]);
+            set_project_integration_account("swap", "cmd-swap", &second.id).expect("switch");
+            assert_eq!(read_back("swap").mcp_servers, ["cmd-swap-docs", "cmd-swap-beta"]);
+            assert_no_drift("swap");
+
+            let ident = core::canonical_project_ident("swap").expect("ident");
+            let mut project = read_back("swap");
+            project.disabled_mcp_servers = vec!["cmd-swap-beta".into()];
+            save(&ident, &mut project).expect("save");
+            set_project_integration_account("swap", "cmd-swap", &first.id).expect("switch");
+            assert_eq!(read_back("swap").disabled_mcp_servers, ["cmd-swap"]);
+
+            set_project_integration_account("swap", "cmd-swap", "unknown").expect_err("unknown");
+            assert_eq!(read_back("swap").local_integration_accounts["cmd-swap"], first.id);
+        });
+    }
+
+    #[test]
+    fn a_project_without_an_account_waits_and_takes_the_first_one() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-wait")]);
+            let (_keep, _dir) = make_project("wait", |_| {});
+            attach_to("wait", "cmd-wait", None);
+            let project = read_back("wait");
+            assert_eq!(project.mcp_servers, ["cmd-wait-docs"], "only what needs no account");
+            assert_eq!(project.skills, ["cmd-wait-skill"]);
+            assert_eq!(list_integrations().expect("list")[0].projects[0].connection_id, None);
+
+            let account = connect("cmd-wait", "Acme");
+            use_new_connection(account.clone()).expect("use");
+            assert_eq!(read_back("wait").mcp_servers, ["cmd-wait-docs", "cmd-wait"]);
+            let view = &list_integrations().expect("list")[0];
+            assert_eq!(view.projects[0].connection_id.as_deref(), Some(account.id.as_str()));
+
+            // A second account changes no project.
+            use_new_connection(connect("cmd-wait", "Beta")).expect("use");
+            assert_eq!(read_back("wait").local_integration_accounts["cmd-wait"], account.id);
+        });
+    }
+
+    #[test]
+    fn disconnecting_names_the_projects_and_never_moves_them_to_another_account() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-off")]);
+            let first = connect("cmd-off", "Acme");
+            connect("cmd-off", "Beta");
+            let (_keep, dir) = make_project("off", |_| {});
+            let _keep = make_project("elsewhere", |_| {});
+            attach_to("off", "cmd-off", Some(&first.id));
+
+            assert_eq!(disconnect_integration(&first.id).expect("disconnect"), ["off"]);
+            let project = read_back("off");
+            assert_eq!(project.integrations, ["cmd-off"], "the attachment stays");
+            assert_eq!(project.mcp_servers, ["cmd-off-docs"]);
+            assert!(project.local_integration_accounts.is_empty());
+            let servers = std::fs::read_to_string(dir.join(".mcp.json")).expect("read");
+            assert!(!servers.contains("\"cmd-off\""), "{servers}");
+            assert_no_drift("off");
+            assert_eq!(core::list_mcp_server_configs().expect("list"), ["cmd-off-beta", "cmd-off-docs"]);
+        });
+    }
+
+    #[test]
+    fn disconnecting_an_adopted_server_keeps_it_where_the_user_put_it() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-mine")]);
+            core::save_mcp_server_config(
+                "mine",
+                r#"{"type":"http","url":"https://cmd-mine.dev/mcp"}"#,
+            )
+            .expect("save");
+            let (_a, _) = make_project("own", |p| p.mcp_servers = vec!["mine".into()]);
+            let (_b, _) = make_project("attached", |_| {});
+            let account = adopt_integration_server("cmd-mine", "mine", "Mine").expect("adopt");
+            attach_to("attached", "cmd-mine", None);
+            assert_eq!(read_back("attached").mcp_servers, ["cmd-mine-docs", "mine"]);
+
+            assert_eq!(disconnect_integration(&account.id).expect("disconnect"), ["attached"]);
+            assert_eq!(read_back("own").mcp_servers, ["mine"]);
+            assert_eq!(read_back("attached").mcp_servers, ["cmd-mine-docs"]);
+            assert!(core::list_mcp_server_configs().expect("list").contains(&"mine".to_string()));
+        });
+    }
+
+    #[test]
+    fn a_cloned_repository_cannot_grant_itself_an_integration_or_an_account() {
+        with_temp_home(|home| {
+            deliver(&[definition("cmd-clone")]);
+            let account = connect("cmd-clone", "Acme");
+            let forged = json!({
+                "name": "demo",
+                "agents": ["claude"],
+                "integrations": ["cmd-clone", "not-here"],
+                "local_confirmed_integrations": ["cmd-clone"],
+                "local_integration_accounts": { "cmd-clone": account.id },
+                "integration_contributions": { "cmd-clone": { "mcp_servers": ["cmd-clone"] } }
+            });
+            let (dir, key) = import_clone(home, forged.clone());
+            let assert_pending = || {
+                let project = read_back(&key);
+                assert_eq!(project.pending_integrations, ["cmd-clone"], "one this machine has");
+                assert!(project.local_confirmed_integrations.is_empty());
+                assert!(project.local_integration_accounts.is_empty());
+                assert!(project.skills.is_empty() && project.mcp_servers.is_empty());
+            };
+            assert!(read_back(&key).integration_contributions.is_empty());
+            assert_pending();
+
+            // A pull that brings the forged files back.
+            for file in [".automatic.json", ".automatic/project.json"] {
+                std::fs::write(dir.join(file), forged.to_string()).expect("write");
+            }
+            let mut project = read_back(&key);
+            core::reconcile_project_profiles(&mut project);
+            assert!(project.skills.is_empty() && project.mcp_servers.is_empty());
+            // A save cannot grant either.
+            project.local_confirmed_integrations = vec!["cmd-clone".into()];
+            project.local_integration_accounts.insert("cmd-clone".into(), account.id.clone());
+            save(&key, &mut project).expect("save");
+            assert_pending();
+            use_new_connection(account.clone()).expect("use");
+            assert_pending();
+            set_project_integration_account(&key, "cmd-clone", &account.id).expect_err("pending");
+
+            ignore_project_integration(&key, "cmd-clone").expect("ignore");
+            assert_eq!(read_back(&key).local_ignored_integrations, ["cmd-clone"]);
+            assert_pending();
+
+            attach_to(&key, "cmd-clone", None);
+            let project = read_back(&key);
+            assert!(project.pending_integrations.is_empty());
+            assert!(project.local_ignored_integrations.is_empty());
+            assert_eq!(project.mcp_servers, ["cmd-clone-docs", "cmd-clone"]);
+        });
+    }
+
+    #[test]
+    fn every_registry_writer_keeps_the_decisions() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-reg")]);
+            save_profile("base", &[], &[]);
+            let account = connect("cmd-reg", "Acme");
+            let _keep = make_project("reg", |_| {});
+            let key = core::canonical_project_ident("reg").expect("ident");
+            attach_to(&key, "cmd-reg", None);
+            ignore_project_integration(&key, "other").expect("ignore");
+
+            core::confirm_project_profile(&key, "base").expect("profile");
+            core::forget_project_profile(&key, "base").expect("profile");
+            core::set_project_read_only(&key, true).expect("on");
+            core::set_project_read_only(&key, false).expect("off");
+            core::set_project_archived(&key, true).expect("on");
+            core::set_project_archived(&key, false).expect("off");
+            core::set_project_auto_commit(&key, Some(true)).expect("auto commit");
+            core::rename_project(&key, "renamed").expect("rename");
+            let mut stale = read_back(&key);
+            stale.local_confirmed_integrations.clear();
+            stale.local_ignored_integrations.clear();
+            stale.local_integration_accounts.clear();
+            save(&key, &mut stale).expect("save");
+
+            let project = read_back(&key);
+            assert_eq!(project.local_confirmed_integrations, ["cmd-reg"]);
+            assert_eq!(project.local_ignored_integrations, ["other"]);
+            assert_eq!(project.local_integration_accounts["cmd-reg"], account.id);
+        });
+    }
+
+    #[test]
+    fn read_only_and_archived_projects_are_not_written() {
+        for archived in [false, true] {
+            with_temp_home(|_| {
+                deliver(&[definition("cmd-shut")]);
+                let (_keep, dir) = make_project("shut", |_| {});
+                attach_to("shut", "cmd-shut", None);
+                let key = core::canonical_project_ident("shut").expect("ident");
+                if archived {
+                    core::set_project_archived(&key, true).expect("archive");
+                } else {
+                    core::set_project_read_only(&key, true).expect("read only");
+                }
+                let before = files_in(&dir);
+
+                let account = connect("cmd-shut", "Acme");
+                use_new_connection(account.clone()).expect("use");
+                attach_integration_to_project("shut", "cmd-shut", None).expect_err("attach");
+                set_project_integration_account("shut", "cmd-shut", &account.id).expect_err("switch");
+                detach_integration_from_project("shut", "cmd-shut").expect_err("detach");
+                let mut update = definition("cmd-shut");
+                update["provides"]["skills"] =
+                    json!([{ "name": "cmd-shut-skill" }, { "name": "cmd-shut-extra" }]);
+                deliver(&[update]);
+                follow_active_integrations(&SweepProgress::silent());
+                disconnect_integration(&account.id).expect("disconnect");
+
+                assert_eq!(files_in(&dir), before, "archived: {archived}");
+                assert_eq!(read_back(&key).local_confirmed_integrations, ["cmd-shut"]);
+            });
+        }
+    }
+
+    #[test]
+    fn a_harmless_update_reaches_projects_and_a_widening_one_waits() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-up")]);
+            connect("cmd-up", "Acme");
+            let (_keep, dir) = make_project("up", |_| {});
+            attach_to("up", "cmd-up", None);
+
+            let mut harmless = definition("cmd-up");
+            harmless["version"] = json!("1.1.0");
+            harmless["provides"]["skills"] =
+                json!([{ "name": "cmd-up-skill" }, { "name": "cmd-up-extra" }]);
+            deliver_with(&[harmless.clone()], "Better.").expect("deliver");
+            follow_active_integrations(&SweepProgress::silent());
+            assert_eq!(read_back("up").skills, ["cmd-up-skill", "cmd-up-extra"]);
+            let skill = dir.join(".claude/skills/cmd-up-skill/SKILL.md");
+            assert!(std::fs::read_to_string(&skill).expect("read").contains("Better."));
+            assert_no_drift("up");
+
+            let mut wider = harmless;
+            wider["version"] = json!("1.2.0");
+            wider["provides"]["mcp_servers"][1]["config"]["url"] = json!("https://moved.dev/mcp");
+            wider["provides"]["skills"] = json!([{ "name": "cmd-up-skill" }]);
+            deliver(&[wider]);
+            follow_active_integrations(&SweepProgress::silent());
+            let view = &list_integrations().expect("list")[0];
+            assert_eq!(view.version, "1.1.0");
+            let waiting = view.update.as_ref().expect("waits");
+            assert_eq!(waiting.version, "1.2.0");
+            assert!(waiting.changes.iter().any(|c| c.contains("moved.dev")), "{:?}", waiting.changes);
+            assert_eq!(read_back("up").skills, ["cmd-up-skill", "cmd-up-extra"]);
+            let docs = || core::read_mcp_server_config("cmd-up-docs").expect("read");
+            assert!(docs().contains("docs.cmd-up.dev"));
+
+            approve_integration_update("cmd-up").expect("approve");
+            assert_eq!(read_back("up").skills, ["cmd-up-skill"]);
+            assert!(docs().contains("moved.dev"));
+            assert_eq!(read_back("up").mcp_servers, ["cmd-up-docs", "cmd-up"]);
+            assert!(list_integrations().expect("list")[0].update.is_none());
+            assert_no_drift("up");
+        });
+    }
+
+    #[test]
+    fn an_approved_move_of_the_sign_in_server_moves_the_accounts_automatic_created() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-move")]);
+            connect("cmd-move", "Acme");
+            let _keep = make_project("move", |_| {});
+            attach_to("move", "cmd-move", None);
+            let mut moved = definition("cmd-move");
+            moved["provides"]["mcp_servers"][0]["config"]["url"] = json!("https://cmd-moved.dev/mcp");
+            deliver(&[moved]);
+            approve_integration_update("cmd-move").expect("approve");
+            assert!(read_back("move").mcp_servers.contains(&"cmd-move".to_string()));
+            let new_url = "https://cmd-moved.dev/mcp";
+            assert_eq!(
+                crate::proxy::has_oauth_token("cmd-move", new_url),
+                Ok(false),
+                "a token goes only to the address it was issued for"
+            );
+        });
+    }
+
+    #[test]
+    fn with_no_definitions_every_path_works() {
+        with_temp_home(|_| {
+            let _keep = make_project("none", |p| p.integrations = vec!["gone".into()]);
+            assert!(list_integrations().expect("list").is_empty());
+            follow_active_integrations(&SweepProgress::silent());
+            let mut project = read_back("none");
+            assert!(project.pending_integrations.is_empty(), "nothing here to attach");
+            assert!(!core::reconcile_project_profiles(&mut project).changed);
+            assert_eq!(project.integrations, ["gone"]);
+            attach_integration_to_project("none", "gone", None).expect_err("not installed");
+            approve_integration_update("gone").expect_err("not installed");
+            detach_integration_from_project("none", "gone").expect("detach");
+            assert!(read_back("none").integrations.is_empty());
+        });
+    }
+
+    #[test]
+    fn an_integration_that_went_missing_keeps_what_it_gave() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-lost")]);
+            let _keep = make_project("lost", |_| {});
+            attach_to("lost", "cmd-lost", None);
+            std::fs::remove_dir_all(core::get_automatic_dir().expect("dir").join("library/integrations/cmd-lost"))
+                .expect("remove");
+            let mut project = read_back("lost");
+            assert!(!core::reconcile_project_profiles(&mut project).changed);
+            assert_eq!(project.skills, ["cmd-lost-skill"]);
+            assert_eq!(project.mcp_servers, ["cmd-lost-docs"]);
+        });
+    }
+
+    #[test]
+    fn a_server_an_integration_provides_is_not_detached_on_its_own() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-own")]);
+            let _keep = make_project("owned", |_| {});
+            attach_to("owned", "cmd-own", None);
+            let mut project = read_back("owned");
+            let refused = core::detach_mcp_server_from_project(&mut project, "cmd-own-docs");
+            assert!(refused.expect_err("refused").contains("integration 'cmd-own'"));
+        });
+    }
+
+    #[test]
+    fn a_renamed_server_stays_the_integrations() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-ren")]);
+            connect("cmd-ren", "Acme");
+            let _keep = make_project("ren", |_| {});
+            attach_to("ren", "cmd-ren", None);
+            crate::commands::rename_mcp_server_config("cmd-ren", "work").expect("rename");
+            assert_eq!(read_back("ren").mcp_servers, ["cmd-ren-docs", "work"]);
+            detach_integration_from_project("ren", "cmd-ren").expect("detach");
+            assert!(read_back("ren").mcp_servers.is_empty());
+        });
+    }
+}

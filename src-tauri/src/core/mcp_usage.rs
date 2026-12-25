@@ -24,9 +24,13 @@ pub struct McpServerProjectUse {
     pub directory: String,
     /// `false` when the project lists the server under `disabled_mcp_servers`.
     pub enabled: bool,
-    /// The attached profiles that provide the server. Empty means the
-    /// project added it itself, so it can be removed from the project.
+    /// The attached profiles that provide the server.
     pub profiles: Vec<String>,
+    /// The attached integrations that provide the server, by id. With no
+    /// profile and no integration the project added it itself, so it can be
+    /// removed from the project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub integrations: Vec<String>,
     /// True when nothing may be written into this checkout.
     pub read_only: bool,
     /// True when this checkout is archived on this machine, so it is not
@@ -93,6 +97,7 @@ pub fn mcp_server_use_in_project(
         // Exact, as the sync reads it.
         enabled: !project.disabled_mcp_servers.contains(attached),
         profiles: profiles_providing_mcp_server(project, server),
+        integrations: super::integrations::integrations_providing_mcp_server(project, server),
         read_only: project.is_read_only_here(),
         archived: project.local_archived,
     })
@@ -134,7 +139,7 @@ pub fn attach_mcp_server_to_project(
 /// Remove `server` from `project`, with its disabled entry. Returns `false`
 /// when it was not attached.
 ///
-/// Refuses a server an attached profile provides: the profile owns that
+/// Refuses a server an attached profile or integration provides: it owns that
 /// entry and would put it back on the next save.
 pub fn detach_mcp_server_from_project(project: &mut Project, server: &str) -> Result<bool, String> {
     let server = trimmed_server(server)?;
@@ -148,6 +153,15 @@ pub fn detach_mcp_server_from_project(project: &mut Project, server: &str) -> Re
             "MCP server '{}' is provided by profile {} on project '{}'. Remove it from the profile, or detach the profile.",
             server,
             providers.iter().map(|p| format!("'{p}'")).collect::<Vec<_>>().join(", "),
+            project.name
+        ));
+    }
+    let integrations = super::integrations::integrations_providing_mcp_server(project, server);
+    if !integrations.is_empty() {
+        return Err(format!(
+            "MCP server '{}' is provided by the integration {} on project '{}'. Remove the integration, or change its account.",
+            server,
+            integrations.iter().map(|id| format!("'{id}'")).collect::<Vec<_>>().join(", "),
             project.name
         ));
     }

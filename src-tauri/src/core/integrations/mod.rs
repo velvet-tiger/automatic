@@ -7,14 +7,25 @@
 //!   access waits for the user before it becomes active.
 //! - `items` puts the skills and open servers of one in the library.
 //! - `connections` records the accounts, one signed-in library server each.
+//! - `attachment` works out what one gives a project.
+//! - `view` is what the interface shows.
 //!
 //! A library release holds the definitions, so there may be none at all.
 
+mod attachment;
 mod connections;
 mod definition;
 mod items;
 mod store;
+mod view;
 
+pub use attachment::{
+    account_for_attach, attach_integration, integrations_providing_mcp_server, project_account,
+    release_integration,
+};
+pub(crate) use attachment::{
+    is_recorded, pending_integration_ids, reconcile_project_integrations,
+};
 pub use connections::{
     adopt_integration_server, adoptable_servers, connect_integration, connection_using_server,
     connections_of, disconnect_integration, integration_using_server, list_connections,
@@ -29,6 +40,10 @@ pub use items::install_integration_items;
 pub use store::{
     activate_available, active_definition, active_definitions, install_bundled_integrations,
     install_integrations, waiting_update, IntegrationUpdate,
+};
+pub use view::{
+    connection_view, list_integrations, projects_using_connection, AdoptableServer,
+    ConnectionView, IntegrationView, ProjectUse, ServerView, SignInView, SkillView,
 };
 
 /// Whether `id` has an account or items in the library, so an update to it has

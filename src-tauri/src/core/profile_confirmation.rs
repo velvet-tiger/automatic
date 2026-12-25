@@ -29,6 +29,9 @@ const DEPARTED_FIELD: &str = "local_departed_groups";
 const RELEASING_FIELD: &str = "local_releasing_profiles";
 const CONFIRMED_CONTEXTS_FIELD: &str = "local_confirmed_contexts";
 const IGNORED_CONTEXTS_FIELD: &str = "local_ignored_contexts";
+const CONFIRMED_INTEGRATIONS_FIELD: &str = "local_confirmed_integrations";
+const IGNORED_INTEGRATIONS_FIELD: &str = "local_ignored_integrations";
+const INTEGRATION_ACCOUNTS_FIELD: &str = "local_integration_accounts";
 const AWAITING_FIELD: &str = "local_awaiting_confirmation";
 const WRITABLE_FOLDERS_FIELD: &str = "local_writable_folders";
 const WRITABLE_NOTICE_FIELD: &str = "local_writable_folders_notice_hidden";
@@ -51,6 +54,10 @@ pub(crate) struct ProfileDecisions {
     releasing: Vec<String>,
     confirmed_contexts: Vec<String>,
     ignored_contexts: Vec<String>,
+    confirmed_integrations: Vec<String>,
+    ignored_integrations: Vec<String>,
+    /// Integration id to connection id.
+    integration_accounts: BTreeMap<String, String>,
     awaiting_confirmation: bool,
     writable_folders: Vec<String>,
     writable_notice_hidden: bool,
@@ -70,6 +77,9 @@ impl ProfileDecisions {
             releasing: pointer_names(pointer, RELEASING_FIELD),
             confirmed_contexts: pointer_names(pointer, CONFIRMED_CONTEXTS_FIELD),
             ignored_contexts: pointer_names(pointer, IGNORED_CONTEXTS_FIELD),
+            confirmed_integrations: pointer_names(pointer, CONFIRMED_INTEGRATIONS_FIELD),
+            ignored_integrations: pointer_names(pointer, IGNORED_INTEGRATIONS_FIELD),
+            integration_accounts: pointer_map(pointer, INTEGRATION_ACCOUNTS_FIELD),
             awaiting_confirmation: pointer
                 .get(AWAITING_FIELD)
                 .and_then(|v| v.as_bool())
@@ -108,6 +118,9 @@ impl ProfileDecisions {
             releasing: project.local_releasing_profiles.clone(),
             confirmed_contexts: project.local_confirmed_contexts.clone(),
             ignored_contexts: project.local_ignored_contexts.clone(),
+            confirmed_integrations: project.local_confirmed_integrations.clone(),
+            ignored_integrations: project.local_ignored_integrations.clone(),
+            integration_accounts: project.local_integration_accounts.clone(),
             awaiting_confirmation: project.local_awaiting_confirmation,
             writable_folders: project.local_writable_folders.clone(),
             writable_notice_hidden: project.local_writable_folders_notice_hidden,
@@ -126,6 +139,9 @@ impl ProfileDecisions {
         project.local_releasing_profiles = self.releasing;
         project.local_confirmed_contexts = self.confirmed_contexts;
         project.local_ignored_contexts = self.ignored_contexts;
+        project.local_confirmed_integrations = self.confirmed_integrations;
+        project.local_ignored_integrations = self.ignored_integrations;
+        project.local_integration_accounts = self.integration_accounts;
         project.local_awaiting_confirmation = self.awaiting_confirmation;
         project.local_writable_folders = self.writable_folders;
         project.local_writable_folders_notice_hidden = self.writable_notice_hidden;
@@ -144,6 +160,8 @@ impl ProfileDecisions {
             (RELEASING_FIELD, &self.releasing),
             (CONFIRMED_CONTEXTS_FIELD, &self.confirmed_contexts),
             (IGNORED_CONTEXTS_FIELD, &self.ignored_contexts),
+            (CONFIRMED_INTEGRATIONS_FIELD, &self.confirmed_integrations),
+            (IGNORED_INTEGRATIONS_FIELD, &self.ignored_integrations),
             (WRITABLE_FOLDERS_FIELD, &self.writable_folders),
         ] {
             if names.is_empty() {
@@ -151,6 +169,14 @@ impl ProfileDecisions {
             } else {
                 map.insert(field.into(), names.clone().into());
             }
+        }
+        if self.integration_accounts.is_empty() {
+            map.remove(INTEGRATION_ACCOUNTS_FIELD);
+        } else {
+            map.insert(
+                INTEGRATION_ACCOUNTS_FIELD.into(),
+                serde_json::json!(self.integration_accounts),
+            );
         }
         for (field, on) in [
             (AWAITING_FIELD, self.awaiting_confirmation),
@@ -194,6 +220,17 @@ fn pointer_id(pointer: &serde_json::Value, field: &str) -> Option<String> {
         .and_then(|v| v.as_str())
         .filter(|id| !id.is_empty())
         .map(str::to_string)
+}
+
+/// The string values of an object field of a pointer.
+fn pointer_map(pointer: &serde_json::Value, field: &str) -> BTreeMap<String, String> {
+    pointer
+        .get(field)
+        .and_then(|v| v.as_object())
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_string())))
+        .collect()
 }
 
 fn pointer_names(pointer: &serde_json::Value, field: &str) -> Vec<String> {
@@ -561,6 +598,54 @@ pub fn ignore_project_profile(ident: &str, profile: &str) -> Result<(), String> 
 /// goes by the case folding the library lookup uses, so no spelling survives.
 pub fn forget_project_profile(ident: &str, profile: &str) -> Result<(), String> {
     edit_decisions(ident, |decisions| forget_profile(decisions, profile))
+}
+
+/// Record that this checkout accepts the integration `id` and uses `account`,
+/// a connection id. With no account it waits for one. Clears any Ignore.
+pub fn confirm_project_integration(
+    ident: &str,
+    id: &str,
+    account: Option<&str>,
+) -> Result<(), String> {
+    edit_decisions(ident, |decisions| {
+        add_name(&mut decisions.confirmed_integrations, id);
+        decisions.ignored_integrations.retain(|other| other != id);
+        match account {
+            Some(account) => {
+                decisions.integration_accounts.insert(id.to_string(), account.to_string());
+            }
+            None => {
+                decisions.integration_accounts.remove(id);
+            }
+        }
+    })
+}
+
+/// Hide the notice for the pending integration `id` on this checkout. The id
+/// stays pending, so the committed config is left as it is.
+pub fn ignore_project_integration(ident: &str, id: &str) -> Result<(), String> {
+    if !super::integrations::is_valid_integration_id(id) {
+        return Err(format!("'{}' is not a valid integration id", id));
+    }
+    edit_decisions(ident, |decisions| add_name(&mut decisions.ignored_integrations, id))
+}
+
+/// Drop this checkout's decisions about the integration `id`, on its way to a
+/// detach.
+pub fn forget_project_integration(ident: &str, id: &str) -> Result<(), String> {
+    edit_decisions(ident, |decisions| {
+        decisions.confirmed_integrations.retain(|other| other != id);
+        decisions.ignored_integrations.retain(|other| other != id);
+        decisions.integration_accounts.remove(id);
+    })
+}
+
+/// Drop every project's choice of the account `connection`, once it is
+/// disconnected. The integration stays confirmed and needs connecting.
+pub fn forget_account_everywhere(connection: &str) -> Vec<(String, String)> {
+    edit_all_decisions(|decisions| {
+        decisions.integration_accounts.retain(|_, account| account != connection);
+    })
 }
 
 /// Record that this checkout accepts the context `slug`. Clears any Ignore.

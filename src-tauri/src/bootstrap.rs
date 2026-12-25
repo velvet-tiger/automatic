@@ -316,6 +316,9 @@ pub fn run_startup_housekeeping() {
     // projects follow their tools even when the tool was added before the
     // plugin declared those resources.
     commands::reconcile_plugin_resources_in_projects();
+    // Last, after every install above, so projects follow an integration
+    // update that became active by itself.
+    commands::follow_active_integrations(&commands::project_sweeps::SweepProgress::silent());
 }
 
 /// Install the bundled library assets. With `force` (a library upgrade),

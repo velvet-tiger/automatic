@@ -221,7 +221,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
                                 Ok(verified) => {
                                     let version = verified.version.clone();
                                     let res = tokio::task::spawn_blocking(move || {
-                                        core::library_refresh::apply(&verified)
+                                        commands::apply_verified_library(&verified)
                                     })
                                     .await;
                                     match res {
@@ -367,6 +367,17 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             get_projects_referencing_profile,
             attach_profile_to_project,
             ignore_project_profile,
+            list_integrations,
+            connect_integration,
+            adopt_integration_server,
+            sign_in_integration,
+            rename_integration_connection,
+            disconnect_integration,
+            approve_integration_update,
+            attach_integration_to_project,
+            detach_integration_from_project,
+            set_project_integration_account,
+            ignore_project_integration,
             detach_profile_from_project,
             get_project_file_info,
             preview_instruction_files,

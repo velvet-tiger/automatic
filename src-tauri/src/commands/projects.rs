@@ -2008,6 +2008,29 @@ pub(crate) fn reconcile_projects_referencing_profile(
     );
 }
 
+/// Bring every project that attaches the integration `id` in step with it,
+/// and re-sync the ones that changed. Called after an account is added or
+/// removed, and after an update becomes active.
+pub(crate) fn reconcile_projects_using_integration(id: &str, progress: &SweepProgress) {
+    sweep_project_changes(
+        all_project_idents(progress),
+        progress,
+        Unreadable::Log,
+        "integration reconcile",
+        |_, project| {
+            project.integrations.iter().any(|attached| attached == id)
+                && core::reconcile_project_profiles(project).changed
+        },
+        |_, project| sync_configured_project(project),
+    );
+}
+
+/// Re-sync every project the integration `id` provides something to, after
+/// the content of an item changed under the same name.
+pub(crate) fn sync_projects_using_integration(id: &str, progress: &SweepProgress) {
+    sync_projects_where(progress, |project| project.integration_contributions.contains_key(id));
+}
+
 /// Bring the profiles of each named project in step with its groups, then
 /// with the profiles themselves, and re-sync the ones that changed. Call
 /// after a group is saved or deleted, with its members from before and

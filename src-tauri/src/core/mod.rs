@@ -117,7 +117,7 @@ pub use group_profiles::*;
 pub use groups::*;
 pub use hooks::*;
 pub use instructions::*;
-pub(crate) use integrations::*;
+pub use integrations::{install_bundled_integrations, install_integrations};
 pub use library_item_paths::{resolve_library_item_path, resolve_skill_source_dir, LibraryItemKind};
 pub use mcp_docker::*;
 pub use mcp_scope::*;

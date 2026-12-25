@@ -358,6 +358,7 @@ fn resolve_project(name: &str) -> Result<ResolvedProject, String> {
     // must not decide what reconcile removes here. Reconcile rebuilds them.
     if !registry_keys.local_key.is_empty() && project.local_key != registry_keys.local_key {
         project.profile_contributions.clear();
+        project.integration_contributions.clear();
         project.group_profile_contributions.clear();
         project.group_context_contributions.clear();
     }
@@ -372,6 +373,7 @@ fn resolve_project(name: &str) -> Result<ResolvedProject, String> {
     drop(joined);
     project.pending_profiles = pending_profiles;
     project.pending_contexts = pending_contexts;
+    project.pending_integrations = integrations::pending_integration_ids(&project);
     // A folder inside a read-only project is read-only too. A failed check
     // is logged and left to the writers, which re-check strictly.
     project.read_only_owner = if local_read_only {
@@ -1006,12 +1008,13 @@ pub fn save_project(name: &str, data: &str) -> Result<(), String> {
         serde_json::from_str(data).map_err(|e| format!("Invalid project data: {}", e))?;
     validate_custom_asset_names(&project)?;
     validate_merge_branch(&project)?;
-    // directory_missing, read_only_owner and pending_profiles are computed at
+    // directory_missing, read_only_owner and the pending lists are computed at
     // read time — never persist them.
     project.directory_missing = false;
     project.read_only_owner = None;
     project.pending_profiles.clear();
     project.pending_contexts.clear();
+    project.pending_integrations.clear();
 
     let projects_dir = get_projects_dir()?;
     if !projects_dir.exists() {

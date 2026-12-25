@@ -1144,8 +1144,12 @@ const LINK_REFUSED: &str = "That path cannot be linked to that context from this
 /// The decisions show what the user chose about names a repository asked for.
 const CHECKOUT_DECISION_FIELDS: &[&str] = &[
     "pending_contexts",
+    "pending_integrations",
     "pending_profiles",
     "local_confirmed_contexts",
+    "local_confirmed_integrations",
+    "local_ignored_integrations",
+    "local_integration_accounts",
     "local_ignored_contexts",
     "local_ignored_profiles",
     "pending_project_mcp_servers",
@@ -1752,7 +1756,9 @@ impl AutomaticMcpServer {
                        profile provides, and `group_context_contributions` records which of \
                        them each project group provides. `group_profile_contributions` records which \
                        entries in `profiles` each project group provides; those can only be \
-                       detached from the group."
+                       detached from the group. `integrations` lists the attached \
+                       integrations by id and `integration_contributions` records the entries \
+                       each one provides, which it owns in the same way."
     )]
     async fn read_project(
         &self,
@@ -5015,12 +5021,17 @@ mod tests {
                 serde_json::from_str(&crate::core::read_project(SITE_KEY).unwrap()).unwrap();
             project.contexts = vec!["private".into()];
             project.profiles = vec!["base".into()];
+            project.integrations = vec!["mcp-read".into()];
+            use crate::core::integrations::fixtures::{definition, deliver};
+            deliver(&[definition("mcp-read")]);
             let profile = serde_json::json!({"name": "base"});
             crate::core::save_project_profile("base", &profile.to_string()).expect("profile");
             crate::core::save_project(SITE_KEY, &serde_json::to_string(&project).unwrap()).expect("save");
             crate::core::ignore_project_context(SITE_KEY, "other").expect("ignore");
             crate::core::ignore_project_profile(SITE_KEY, "base").expect("ignore");
             crate::core::ignore_project_mcp_servers(SITE_KEY, &project.id).expect("ignore");
+            crate::core::ignore_project_integration(SITE_KEY, "mcp-read").expect("ignore");
+            crate::core::confirm_project_integration(SITE_KEY, "other", Some("account")).expect("confirm");
             let stored = crate::core::read_project(SITE_KEY).unwrap();
             // This setup accepts no context and no project servers, and the
             // shared read never lists pending project servers.
