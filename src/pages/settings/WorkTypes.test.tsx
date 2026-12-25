@@ -53,6 +53,29 @@ describe("Settings > Work types", () => {
     expect(saves().map((t) => t.name)).toEqual(["Ours", "Ours too"]);
   });
 
+  it("keeps a change that cannot be saved, and says so when the user leaves it", async () => {
+    mockBackend([{ ...SMALL, id: "mine", name: "Mine", builtIn: false }]);
+    const answer = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string, args: InvokeArgs) =>
+      cmd === "agent_session_save_work_type" && (args as { workType: WorkType }).workType.name === ""
+        ? Promise.reject("Give the work type a name")
+        : answer(cmd, args),
+    );
+    render(<WorkTypes />);
+    fireEvent.click(await screen.findByRole("button", { name: "Mine" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText(/^Instructions/), { target: { value: "A long text." } });
+    fireEvent.click(screen.getByRole("button", { name: "General" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Give the work type a name");
+
+    fireEvent.click(screen.getByRole("button", { name: "Mine" }));
+    expect(screen.getByLabelText(/^Instructions/)).toHaveValue("A long text.");
+    expect(screen.getByText(/Not saved/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Mine again" } });
+    expect(await screen.findByText("Saved", undefined, { timeout: 2000 })).toBeTruthy();
+    expect(saves().slice(-1)[0]).toMatchObject({ name: "Mine again", instructions: "A long text." });
+  });
+
   it("deletes a type and shows another", async () => {
     mockBackend([{ ...SMALL, id: "mine", name: "Mine", builtIn: false }]);
     render(<WorkTypes />);

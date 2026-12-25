@@ -4095,6 +4095,37 @@ esac
         assert_eq!(facts.folder.as_deref(), Some("/work/proj"));
     }
 
+    #[tokio::test]
+    async fn a_chosen_work_type_reaches_the_agent_at_the_start_and_on_resume() {
+        let folder = tempfile::tempdir().unwrap();
+        let chosen = ChosenWorkType { name: "Bug fix".into(), instructions: "## Work type: Bug fix\n\nFind the cause.".into() };
+        let new = NewSession {
+            id: ID.into(),
+            agent: AgentKind::Claude,
+            plan: None,
+            choice: ModelChoice::default(),
+            permission_mode: PermissionMode::Ask,
+            project: "proj".into(),
+            folder: folder.path().to_path_buf(),
+            worktree: None,
+            title: None,
+            external_ref: None,
+            work_type: Some(chosen.clone()),
+            requested_by: None,
+        };
+        let store = TranscriptStore::at(folder.path().join("transcripts"));
+        store.save_record(&new.record().await.unwrap()).unwrap();
+        let resumed = store.load_record(ID).unwrap();
+        assert_eq!(resumed.work_type, Some(chosen.clone()));
+        assert!(session_instructions(&facts_from(&resumed, launch_reads())).ends_with(&chosen.instructions));
+
+        // General, and records saved before work types existed.
+        store.save_record(&SessionRecord { work_type: None, ..resumed }).unwrap();
+        let text = std::fs::read_to_string(folder.path().join("transcripts").join(format!("{ID}.json"))).unwrap();
+        assert!(!text.contains("work_type"));
+        assert_eq!(facts_from(&store.load_record(ID).unwrap(), launch_reads()).work_type, None);
+    }
+
     #[test]
     fn launch_facts_list_only_files_unchanged_since_the_start() {
         let mut record = worktree_record(ID, "/work/proj/.automatic/worktrees/session-x");

@@ -168,7 +168,8 @@ export default function ModelPicker({
   models: ModelOption[];
   value: ModelChoice;
   /** Gets the new choice, with an effort the new model lacks reset. */
-  onChange: (choice: ModelChoice) => void;
+  /** `isDefault` is true when the user picked the Default row, which names an effort as well as a model. */
+  onChange: (choice: ModelChoice, isDefault?: boolean) => void;
   disabled?: boolean;
   /** The model the CLI reported, or will use, when no model is chosen. */
   reportedModel?: string | null;
@@ -318,7 +319,7 @@ export default function ModelPicker({
     if (id === null) {
       // Default is Automatic's default when one is set.
       const next = ownOnRow ?? { model: null, effort: null };
-      if (next.model !== value.model || next.effort !== value.effort) onChange(fit(next));
+      if (next.model !== value.model || next.effort !== value.effort) onChange(fit(next), true);
       return;
     }
     if (id !== value.model) onChange(fit({ ...value, model: id }));

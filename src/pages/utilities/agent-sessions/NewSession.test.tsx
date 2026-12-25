@@ -9,7 +9,7 @@ import NewSession from "./NewSession";
 import { resetSessionDefaultsForTests } from "../../../lib/sessionDefaultsSetting";
 import type { AgentId, AgentSetup, ModelOption, SessionDefaults } from "../../../lib/agentSessions";
 import { agentSetup } from "../../../test/agentSetup";
-import { openModelPicker } from "../../../test/footerPickers";
+import { chooseModel, openModelPicker } from "../../../test/footerPickers";
 import { OPEN_SETTINGS_PAGE_EVENT } from "../../../lib/settingsNavigation";
 import { sessionFixture } from "../../../test/agentMapFixtures";
 import { GENERAL_WORK_TYPE, type WorkType } from "../../../lib/workTypes";
@@ -838,10 +838,14 @@ describe("NewSession work types", () => {
     fireEvent.click(screen.getByRole("button", { name: picker }));
     fireEvent.click(within(screen.getByRole("listbox", { name: picker })).getByRole("option", { name: option }));
   };
+  const SONNET: ModelOption = { ...MODELS.claude[0]!, id: "sonnet", label: "Sonnet" };
   const renderWithTypes = async (repositories = { projectIsRepository: true, repositories: [] as string[] }) => {
     mockInvoke({
       read_settings: { agent_session_defaults: { ...DEFAULTS, agent: "claude", claude: { model: "opus", effort: "low" }, worktree: false } },
-      agent_session_models: (args: InvokeArgs) => MODELS[(args as { agent: AgentId }).agent],
+      agent_session_models: (args: InvokeArgs) => {
+        const { agent } = args as { agent: AgentId };
+        return agent === "claude" ? [...MODELS.claude, SONNET] : MODELS[agent];
+      },
       agent_session_default_choice: { model: null, effort: null },
       agent_session_worktree_repositories: repositories,
       agent_session_work_types: { types: [GENERAL_WORK_TYPE, FEATURE], problem: null },
@@ -887,6 +891,29 @@ describe("NewSession work types", () => {
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("agent_session_start", expect.objectContaining({ workType: "new-feature", effort: "low", worktree: null })),
     );
+  });
+
+  it("keeps the type's effort on another model or agent, without saving it as the user's own", async () => {
+    await renderWithTypes();
+    pick("Work type", /New feature/);
+    await chooseModel(/^Sonnet/);
+    expect(modelButton()).toHaveAccessibleDescription("Claude Sonnet High");
+    fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+    await waitFor(() => expect(modelButton()).toHaveAccessibleDescription(/^Codex.*High$/));
+    fireEvent.click(screen.getByRole("button", { name: "Claude" }));
+
+    pick("Work type", /General/);
+    await waitFor(() => expect(modelButton()).toHaveAccessibleDescription(/^Claude Sonnet/));
+    expect(modelButton()).not.toHaveAccessibleDescription(/High/);
+    expect(Object.values(localStorage)).not.toContain("high");
+  });
+
+  it("gives the effort the Default row names", async () => {
+    await renderWithTypes();
+    await chooseModel(/^Sonnet/);
+    pick("Work type", /New feature/);
+    await chooseModel(/^Default/);
+    expect(modelButton()).toHaveAccessibleDescription("Claude Opus Low");
   });
 
   it("stays in the project folder when a worktree cannot be made", async () => {

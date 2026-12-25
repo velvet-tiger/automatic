@@ -16,6 +16,12 @@ import { UI2_BOX, UI2_BUTTON, UI2_FIELD, UI2_PAGE_INTRO, UI2_PAGE_TITLE } from "
 /** How long typing pauses before a change is saved. */
 const SAVE_DELAY_MS = 600;
 
+/**
+ * Changes that could not be saved, by type id, with the reason. Kept here so
+ * they are still there when the user comes back to the type or the page.
+ */
+const failedDrafts = new Map<string, { draft: WorkType; error: string }>();
+
 const KEEP = "keep";
 const EFFORT_OPTIONS = [
   { value: KEEP, label: "No change" },
@@ -66,7 +72,9 @@ export default function WorkTypes() {
         okLabel: "Delete",
         cancelLabel: "Cancel",
       });
-      if (sure) await deleteWorkType(workType.id);
+      if (!sure) return;
+      await deleteWorkType(workType.id);
+      failedDrafts.delete(workType.id);
     });
 
   const row = (t: WorkType) => (
@@ -114,6 +122,7 @@ export default function WorkTypes() {
         <Editor
           key={selected.id}
           workType={selected}
+          onLeftUnsaved={(name, reason) => setError(`"${name || "Your work type"}" has changes that are not saved: ${reason}. Open it again to fix them.`)}
           actions={(draft) => (
             <>
               <button type="button" disabled={busy || problem !== null} onClick={() => void add(copyOf(draft))} className={BUTTON}>
@@ -134,19 +143,31 @@ export default function WorkTypes() {
 
 /** `workType` under a new name, cut so that the backend accepts it. */
 function copyOf(workType: WorkType): WorkType {
-  return { ...workType, name: `${workType.name.slice(0, 50)} copy` };
+  return { ...workType, name: `${Array.from(workType.name).slice(0, 50).join("")} copy` };
 }
 
 /**
  * One work type. The user's own save shortly after each change, and on
- * leaving. A built-in one is read-only. `actions` draws the buttons for the
- * type as it is shown now, saved or not.
+ * leaving. A change that cannot be saved is kept for the next visit, and
+ * `onLeftUnsaved` is told when the user leaves with one. A built-in type is
+ * read-only. `actions` draws the buttons for the type as it is shown now,
+ * saved or not.
  */
-function Editor({ workType, actions }: { workType: WorkType; actions: (draft: WorkType) => ReactNode }) {
-  const [draft, setDraft] = useState(workType);
-  const [status, setStatus] = useState<"saved" | "saving" | { error: string }>("saved");
+function Editor({
+  workType,
+  actions,
+  onLeftUnsaved,
+}: {
+  workType: WorkType;
+  actions: (draft: WorkType) => ReactNode;
+  onLeftUnsaved: (name: string, reason: string) => void;
+}) {
+  const [failed] = useState(() => failedDrafts.get(workType.id));
+  const [draft, setDraft] = useState(failed?.draft ?? workType);
+  const [status, setStatus] = useState<"saved" | "saving" | { error: string }>(failed ? { error: failed.error } : "saved");
   /** The draft still to be saved, or null when there is none. */
-  const unsaved = useRef<WorkType | null>(null);
+  const unsaved = useRef<WorkType | null>(failed?.draft ?? null);
+  const shown = useRef(true);
   const timer = useRef<number | undefined>(undefined);
   const readOnly = workType.builtIn;
 
@@ -157,11 +178,16 @@ function Editor({ workType, actions }: { workType: WorkType; actions: (draft: Wo
     unsaved.current = null;
     try {
       await saveWorkType(next);
+      failedDrafts.delete(next.id);
       // A change made meanwhile is still waiting for its own save.
       if (unsaved.current === null) setStatus("saved");
     } catch (e: unknown) {
       console.warn("[agent-sessions] could not save the work type", e);
-      if (unsaved.current === null) setStatus({ error: String(e) });
+      if (unsaved.current !== null) return;
+      unsaved.current = next;
+      failedDrafts.set(next.id, { draft: next, error: String(e) });
+      if (shown.current) setStatus({ error: String(e) });
+      else onLeftUnsaved(next.name, String(e));
     }
   };
   const change = (part: Partial<WorkType>) => {
@@ -174,7 +200,13 @@ function Editor({ workType, actions }: { workType: WorkType; actions: (draft: Wo
   };
   const latestSave = useRef(save);
   latestSave.current = save;
-  useEffect(() => () => void latestSave.current(), []);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+      void latestSave.current();
+    };
+  }, []);
 
   const field = `w-full border border-border-strong/40 rounded-md bg-bg-input px-2.5 py-1.5 text-[13px] text-text-base outline-none focus:border-brand read-only:text-text-muted read-only:focus:border-border-strong/40 ${UI2_FIELD}`;
   return (

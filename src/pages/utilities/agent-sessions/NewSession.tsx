@@ -398,9 +398,9 @@ export default function NewSession({
     if (branch === "") setBranch(defaultWorktreeBranch());
   };
   const presetNote = workTypeNote(workType.name, presetEffort, presetWhere);
-  const choose = (next: ModelChoice) => {
-    // Same model: the user picked an effort, so the work type's gives way.
-    if (next.model === choice.model) setPresetsOff((off) => ({ ...off, effort: true }));
+  const choose = (next: ModelChoice, isDefault = false) => {
+    // The user picked an effort, not only a model, so the work type's gives way.
+    if (isDefault || next.model === choice.model) setPresetsOff((off) => ({ ...off, effort: true }));
     // A new model starts at the effort it last used in this project.
     const picked =
       next.model === choice.model
