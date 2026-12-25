@@ -134,6 +134,46 @@ fn a_server_that_cannot_start_is_named_on_stderr_without_its_values() {
     }
 }
 
+/// Every account can read a command line, so a stored value must not be on it.
+#[test]
+fn a_stored_value_is_in_the_servers_environment_and_not_on_its_command_line() {
+    let home = home();
+    save_server(
+        &home,
+        "args",
+        r#"{"command":"/bin/sh","args":["-c","printf '%s|%s|%s|%s' \"$DB_KEY\" \"$@\"","sh","--header=X:${DB_KEY}","${DB_KEY:-3000}","${INHERITED}"],
+            "env":{"DB_KEY":"library-value"}}"#,
+    );
+    let output = mcp_run(&home, "args");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "library-value|--header=X:${DB_KEY}|${DB_KEY:-3000}|from-the-agent"
+    );
+}
+
+/// `main` must prepare the environment before it starts the verb. The proxy
+/// says which variables it dropped.
+#[test]
+fn the_proxy_drops_the_certificates_an_agents_environment_names() {
+    let home = home();
+    for (verb, dropped) in [("mcp-proxy", true), ("mcp-run", false)] {
+        let output = Command::new(env!("CARGO_BIN_EXE_automatic"))
+            .args([verb, "absent"])
+            .env("HOME", home.dir.path())
+            .env_remove("AUTOMATIC_KEYCHAIN")
+            .env("SSL_CERT_FILE", "/nonexistent/ca.pem")
+            .env("SSL_CERT_DIR", "/nonexistent")
+            .current_dir(home.dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .expect("the binary starts");
+        let error = String::from_utf8_lossy(&output.stderr);
+        for name in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
+            assert_eq!(error.contains(name), dropped, "{verb}: {error}");
+        }
+    }
+}
+
 /// A project server starts only in its own project. The refusal comes before
 /// any value is read: this one cannot be decrypted, and the error would say so.
 #[test]

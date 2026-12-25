@@ -15,15 +15,18 @@ const TRUSTED_CERTIFICATES: [&str; 2] = ["SSL_CERT_FILE", "SSL_CERT_DIR"];
 /// Change this process's environment for the verb `launch`. Call it before
 /// any thread starts. Does nothing for any other launch.
 ///
-/// - `mcp-proxy` loses the variables that name certificates to trust.
+/// - `mcp-proxy` loses the variables that name certificates to trust, and
+///   stderr says so: a user who set one would otherwise not know why it has no
+///   effect.
 /// - On Linux both verbs get the address of the user's session bus when the
 ///   agent left it out. The key that decrypts env and header values is in the
 ///   Secret Service, which is reached over that bus. Codex, for one, passes a
 ///   server only a short list of variables.
 pub fn prepare(launch: Launch) {
     if launch == Launch::McpProxy {
-        for name in TRUSTED_CERTIFICATES {
+        for name in TRUSTED_CERTIFICATES.into_iter().filter(|name| std::env::var_os(name).is_some()) {
             std::env::remove_var(name);
+            eprintln!("mcp-proxy: {} from the agent's environment is not used", name);
         }
     }
     #[cfg(target_os = "linux")]
@@ -68,6 +71,30 @@ fn missing_bus_address(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// Changing the environment is not safe beside other threads, so this test
+    /// runs itself again in a process of its own.
+    #[test]
+    fn only_the_proxy_loses_the_variables_that_name_certificates() {
+        const IN_CHILD: &str = "STUB_ENVIRONMENT_TEST_CHILD";
+        const NAMES: [&str; 2] = ["SSL_CERT_FILE", "SSL_CERT_DIR"];
+        if std::env::var_os(IN_CHILD).is_some() {
+            prepare(Launch::McpRun);
+            assert!(NAMES.iter().all(|name| std::env::var_os(name).is_some()), "mcp-run keeps them for its server");
+            prepare(Launch::McpProxy);
+            assert!(NAMES.iter().all(|name| std::env::var_os(name).is_none()));
+            return;
+        }
+        let test = "stub_environment::tests::only_the_proxy_loses_the_variables_that_name_certificates";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--test-threads=1"])
+            .env(IN_CHILD, "1")
+            .envs(NAMES.map(|name| (name, "/nonexistent")))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && text.contains("1 passed"), "{text}");
+    }
 
     #[test]
     fn the_session_bus_is_added_only_when_it_is_missing_and_the_users_own() {
