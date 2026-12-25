@@ -1,7 +1,7 @@
 //! Queued merges on real repositories in temporary folders.
 
 use super::*;
-use crate::agent_sessions::trust::{settings_fingerprint, TrustedFolders};
+use crate::agent_sessions::trust::settings_fingerprint;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -478,7 +478,7 @@ fn a_folder_trusted_before_reviews_covered_git_merges_from_the_queue_and_preview
         f.store.forget(&f.project).unwrap();
         f.store.trust(&f.project, &settings_fingerprint(&f.project)).unwrap();
         // As before the one-time pass, which gives it its git trust here.
-        f.store.save(&TrustedFolders { git_adoption: None, ..f.store.load().unwrap() }).unwrap();
+        f.store.reset_git_pass();
         crate::agent_sessions::git_trust_pass::tests::launch(&f.store);
     };
     let queued = f.session("one", "b.txt", "b\n");

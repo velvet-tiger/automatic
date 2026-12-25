@@ -126,8 +126,9 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             }
             answer_other_copies(other_copies, app.handle().clone());
 
-            // Before the sessions resume, so their agents have not yet run.
-            // Nothing here waits for it.
+            // Started before the sessions resume, so git checks from then on
+            // wait for it. The sessions do not wait: a resumed agent may run
+            // before the pass reaches its project.
             agent_sessions::git_trust_pass::start();
 
             // Resume the agent sessions that were running when the app last

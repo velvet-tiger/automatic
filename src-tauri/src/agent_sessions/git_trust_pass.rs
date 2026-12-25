@@ -11,28 +11,29 @@
 //! the git folder both share.
 //!
 //! The list of folders is fixed before anything newer is trusted
-//! ([`TrustedFolders::git_adoption`]), and saved, so a pass that git's
-//! absence puts off still covers only those.
+//! ([`GitPass`]), and saved, so a pass that git's absence puts off still
+//! covers only those.
 //!
-//! [`TrustedFolders::git_adoption`]: super::trust::TrustedFolders::git_adoption
+//! [`GitPass`]: super::trust::GitPass
 
 use std::path::Path;
 use std::sync::{Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::session_git::is_main_checkout;
 use super::trust::TrustStore;
 use crate::core::git_guard::{check_git_writes, git_install};
 use crate::core::git_ops::GitRepo;
 
-/// The longest a git trust check waits for the pass. Each git command has a
+/// How long after the pass started git trust checks wait for it. Each git command has a
 /// limit of its own, but many folders on a dead disk could add up. After
 /// this the check shows the usual notice.
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
 /// Says whether the pass is running, so git trust checks can wait for it.
 struct Gate {
-    running: Mutex<bool>,
+    /// When the running pass started.
+    running: Mutex<Option<Instant>>,
     ended: Condvar,
 }
 
@@ -43,19 +44,23 @@ static GATE: Gate = Gate::new();
 
 impl Gate {
     const fn new() -> Self {
-        Self { running: Mutex::new(false), ended: Condvar::new() }
+        Self { running: Mutex::new(None), ended: Condvar::new() }
     }
 
     fn start(&'static self) -> Running {
-        *self.running.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        *self.running.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
         Running(self)
     }
 
-    /// Wait until the pass ends, at most `longest`. Returns at once when
-    /// none runs.
+    /// Wait until the pass ends, or until `longest` after it started, so
+    /// checks made later do not each wait again. Returns at once when none
+    /// runs.
     fn wait(&self, longest: Duration) {
         let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        let waited = self.ended.wait_timeout_while(running, longest, |running| *running);
+        let Some(left) = running.and_then(|started| longest.checked_sub(started.elapsed())) else {
+            return;
+        };
+        let waited = self.ended.wait_timeout_while(running, left, |running| running.is_some());
         if waited.unwrap_or_else(PoisonError::into_inner).1.timed_out() {
             eprintln!("[automatic] git trust: a check did not wait any longer for the pass over older folders");
         }
@@ -64,7 +69,7 @@ impl Gate {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        *self.0.running.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        *self.0.running.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.0.ended.notify_all();
     }
 }
@@ -100,7 +105,7 @@ fn usable_git() -> Result<(), String> {
 /// says git cannot be used, only the list of folders is fixed, for a later
 /// launch. Runs no git with the list's lock held.
 fn run(store: &TrustStore, git: Result<(), String>) -> Result<(), String> {
-    let Some(folders) = store.begin_git_adoption()? else {
+    let Some(folders) = store.begin_git_pass()? else {
         return Ok(());
     };
     if !folders.is_empty() {
@@ -111,14 +116,19 @@ fn run(store: &TrustStore, git: Result<(), String>) -> Result<(), String> {
             eprintln!("[automatic] git trust: {} keeps asking, because it could not be checked: {}", folder, e);
             None
         });
-        store.settle_git_adoption(&folder, &trusted_at, fingerprint.as_deref())?;
+        store.settle_git_pass(&folder, &trusted_at, fingerprint.as_deref())?;
     }
-    store.finish_git_adoption()
+    store.finish_git_pass()
 }
 
 /// The git fingerprint `folder` may be trusted with unasked, or `None` when
 /// the user must review it. Runs git.
 fn adoptable_fingerprint(folder: &Path) -> Result<Option<String>, String> {
+    // An agent worked there, and may have put a repository of its own in
+    // place of the worktree's, which then looks like a main checkout.
+    if is_worktree_place(folder) {
+        return Ok(None);
+    }
     // The path the user trusted may lead elsewhere now.
     let canonical = std::fs::canonicalize(folder).map_err(|e| format!("could not find it: {}", e))?;
     if canonical != folder {
@@ -141,6 +151,16 @@ fn adoptable_fingerprint(folder: &Path) -> Result<Option<String>, String> {
         return Ok(None);
     }
     Ok(Some(scan.fingerprint))
+}
+
+/// Whether `folder`'s path is one agent worktrees are made at: under
+/// `.automatic/worktrees` or `.claude/worktrees`, or with the folder name of
+/// a pull request's.
+fn is_worktree_place(folder: &Path) -> bool {
+    let parts: Vec<_> = folder.components().map(|part| part.as_os_str()).collect();
+    let is = |part: &std::ffi::OsStr, name: &str| part.eq_ignore_ascii_case(name);
+    parts.windows(2).any(|pair| (is(pair[0], ".automatic") || is(pair[0], ".claude")) && is(pair[1], "worktrees"))
+        || crate::sync::has_pull_request_folder_name(folder)
 }
 
 /// Whether `repo` has a branch, a worktree or refs Automatic makes for a

@@ -5,7 +5,7 @@ use crate::agent_sessions::folder_git::tests::{add_hook, fixture, make_untrustab
 use crate::agent_sessions::folder_git::{FolderGit, ShownFolder, ShownGit};
 use crate::agent_sessions::queued_merge::tests::git;
 use crate::agent_sessions::session_git::{carry_over_git_trust, session_merge, session_merge_preview, GitCheckout};
-use crate::agent_sessions::trust::{settings_fingerprint, GitAdoption, TrustedFolders};
+use crate::agent_sessions::trust::{settings_fingerprint, GitPass, TrustedFolders};
 use crate::core::git_guard::git_available;
 use std::fs;
 
@@ -15,7 +15,7 @@ pub(crate) fn launch(store: &TrustStore) {
 }
 
 fn done(f: &Fixture) -> bool {
-    f.list().git_adoption == Some(GitAdoption::Done)
+    f.store.load_git_pass() == Some(GitPass::Done)
 }
 
 #[test]
@@ -46,7 +46,8 @@ fn a_second_launch_does_nothing_even_for_a_folder_with_no_record() {
     let f = fixture();
     // A new list has nothing to adopt, and is marked all the same.
     launch(&f.store);
-    assert_eq!(f.list(), TrustedFolders { git_adoption: Some(GitAdoption::Done), ..Default::default() });
+    assert!(done(&f));
+    assert_eq!(f.list(), TrustedFolders::default());
     f.trust_before_git(&f.app);
     let list = f.list();
     launch(&f.store);
@@ -126,7 +127,8 @@ fn a_changed_or_older_record_is_left_as_it_is() {
             f.store.save(&list).unwrap();
         }
         launch(&f.store);
-        assert_eq!(f.list(), TrustedFolders { git_adoption: Some(GitAdoption::Done), ..list }, "form {form:?}");
+        assert!(done(&f));
+        assert_eq!(f.list(), list, "form {form:?}");
     }
 }
 
@@ -221,18 +223,20 @@ fn without_git_the_pass_waits_for_a_later_launch_and_covers_only_older_folders()
 
     // Trusted while the review said that git could not be checked.
     let key = later.to_string_lossy().into_owned();
-    let mut list = f.list().with(&later, "2026-12-25T00:00:00Z");
-    f.store.save(&list).unwrap();
+    make_untrustable(&later);
+    f.store.accept(&[(&later, &ShownFolder::of(&f.review(&later)))]).unwrap();
+    fs::remove_file(later.join(".git/hooks/pre-commit")).unwrap();
     launch(&f.store);
     assert!(f.git_trusted(&f.app), "the older folder is adopted");
     assert!(!f.list().git.contains_key(&key), "the later one was never shown its git");
     assert!(done(&f));
 
     // The first review alone also fixes the list, with no launch before it.
-    list = TrustedFolders { git_adoption: None, git: Default::default(), ..list };
-    list.folders.remove(&key);
-    let list = list.with(&later, "2026-12-25T00:00:00Z");
-    let Some(GitAdoption::Pending { folders }) = list.git_adoption else { panic!("{list:?}") };
+    f.store.forget(&later).unwrap();
+    f.store.reset_git_pass();
+    f.store.save(&TrustedFolders { git: Default::default(), ..f.list() }).unwrap();
+    f.store.accept(&[(&later, &ShownFolder::of(&f.review(&later)))]).unwrap();
+    let Some(GitPass::Pending { folders }) = f.store.load_git_pass() else { panic!("not fixed") };
     assert_eq!(folders.into_keys().collect::<Vec<_>>(), [f.app.to_string_lossy().into_owned()]);
 }
 
@@ -271,11 +275,12 @@ fn a_folder_that_changed_during_the_pass_is_not_adopted() {
     ];
     for (what, change) in changes {
         f.store.save(&TrustedFolders::default()).unwrap();
+        f.store.reset_git_pass();
         f.trust_before_git(&f.app);
-        let folders = f.store.begin_git_adoption().unwrap().unwrap();
+        let folders = f.store.begin_git_pass().unwrap().unwrap();
         change(&f);
         let before = f.list();
-        f.store.settle_git_adoption(&key, &folders[&key], Some(&fingerprint)).unwrap();
+        f.store.settle_git_pass(&key, &folders[&key], Some(&fingerprint)).unwrap();
         assert_eq!(f.list().git, before.git, "{what}");
         assert_eq!(f.list().folders, before.folders, "{what}");
     }
@@ -299,4 +304,116 @@ fn a_check_waits_for_a_running_pass_and_no_longer() {
     assert!(pass.join().is_err());
     waiter.join().unwrap();
     assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn a_later_check_does_not_wait_the_whole_limit_again() {
+    static TEST_GATE: Gate = Gate::new();
+    let limit = Duration::from_secs(2);
+    let _running = TEST_GATE.start();
+    TEST_GATE.wait(limit);
+    let later = Instant::now();
+    for _ in 0..5 {
+        TEST_GATE.wait(limit);
+    }
+    assert!(later.elapsed() < limit, "each check waited again");
+}
+
+#[test]
+fn a_worktree_turned_into_its_own_repository_is_declined() {
+    if !git_available() {
+        return;
+    }
+    for place in [".automatic/worktrees/session-one", ".automatic/worktrees/crm/session-one", ".claude/worktrees/one", "review-pr-1"] {
+        let f = fixture();
+        let worktree = f.app.join(place);
+        git(&f.app, &["worktree", "add", "-q", "-b", "session/one", worktree.to_str().unwrap()]);
+        f.trust_before_git(&worktree);
+        fs::remove_file(worktree.join(".git")).unwrap();
+        git(&worktree, &["init", "-q"]);
+        add_hook(&worktree);
+        assert!(is_main_checkout(&GitRepo::open(&worktree).unwrap().unwrap()).unwrap(), "{place}: it looks like one");
+        launch(&f.store);
+        assert!(f.list().git.is_empty() && done(&f), "{place}");
+    }
+    for place in ["/work/app", "/work/worktrees/app", "/work/.claude/app", "/work/.automatic/other/worktrees"] {
+        assert!(!is_worktree_place(Path::new(place)), "{place}");
+    }
+}
+
+#[test]
+fn a_downgrade_that_rewrites_the_trust_list_does_not_bring_the_pass_back() {
+    if !git_available() {
+        return;
+    }
+    let f = fixture();
+    let list_file = f.app.with_file_name("trusted-folders.json");
+    f.trust_before_git(&f.app);
+    git(&f.app, &["branch", "review/pr-1"]);
+    launch(&f.store);
+    assert!(done(&f) && f.list().git.is_empty());
+
+    // An older version keeps only the fields it knows.
+    let mut saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&list_file).unwrap()).unwrap();
+    saved.as_object_mut().unwrap().retain(|key, _| ["folders", "git", "scans"].contains(&key.as_str()));
+    fs::write(&list_file, saved.to_string()).unwrap();
+    git(&f.app, &["branch", "-D", "review/pr-1"]);
+    launch(&f.store);
+    assert!(f.list().git.is_empty(), "the declined folder was tried again");
+}
+
+#[test]
+fn a_damaged_state_file_means_no_adoption() {
+    if !git_available() {
+        return;
+    }
+    for text in ["", "{", "{}", r#"{"state":"other"}"#] {
+        let f = fixture();
+        f.trust_before_git(&f.app);
+        fs::write(f.app.with_file_name("trusted-folders.git-pass.json"), text).unwrap();
+        launch(&f.store);
+        assert!(f.list().git.is_empty(), "{text:?}");
+        // Reviews still work.
+        f.store.accept(&[(&f.app, &ShownFolder::of(&f.store.pull_request_worktree_trust(&f.app).unwrap()))]).unwrap();
+        assert!(f.git_trusted(&f.app), "{text:?}");
+    }
+}
+
+#[test]
+fn a_crash_between_the_two_files_adopts_nothing_new_and_loses_no_record() {
+    if !git_available() {
+        return;
+    }
+    let state_file = |f: &Fixture| f.app.with_file_name("trusted-folders.git-pass.json");
+    // While the first newer folder was accepted: the pass's list is saved
+    // first, so the trust list is still the old one.
+    let f = fixture();
+    let later = f.app.with_file_name("later");
+    fs::create_dir_all(&later).unwrap();
+    git(&later, &["init", "-q"]);
+    f.trust_before_git(&f.app);
+    let list = f.list();
+    let shown = ShownFolder::of(&f.review(&later));
+    f.store.accept(&[(&later, &shown)]).unwrap();
+    let fixed = fs::read_to_string(state_file(&f)).unwrap();
+    assert!(fixed.contains("app") && !fixed.contains("later"), "{fixed}");
+    f.store.save(&list).unwrap();
+    f.trust_before_git(&later);
+    launch(&f.store);
+    assert_eq!(f.list().git.into_keys().collect::<Vec<_>>(), [f.app.to_string_lossy().into_owned()]);
+
+    // In the pass, after a record was saved and before its folder left the
+    // pass's list. The repository then changed.
+    let f = fixture();
+    f.trust_before_git(&f.app);
+    f.store.begin_git_pass().unwrap();
+    let before = fs::read_to_string(state_file(&f)).unwrap();
+    launch(&f.store);
+    let records = f.list().git;
+    assert_eq!(records.len(), 1);
+    fs::write(state_file(&f), before).unwrap();
+    add_hook(&f.app);
+    launch(&f.store);
+    assert_eq!(f.list().git, records);
+    assert!(done(&f) && !f.git_trusted(&f.app));
 }

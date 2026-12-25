@@ -769,10 +769,6 @@ pub struct TrustedFolders {
     /// while sessions keep starting.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub git: BTreeMap<String, GitTrustRecord>,
-    /// Where the one-time pass over folders trusted before reviews covered
-    /// git stands ([`super::git_trust_pass`]). `None` before it began.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git_adoption: Option<GitAdoption>,
     /// Folder (canonical path) to the settings scan the user was shown when
     /// they trusted it ([`SETTINGS_SCAN`]). A folder trusted before the
     /// field existed has no entry, which is scan 1: it showed no Cursor
@@ -781,10 +777,11 @@ pub struct TrustedFolders {
     pub scans: BTreeMap<String, u32>,
 }
 
-/// The one-time pass that gives older folders their git trust.
+/// Where the one-time pass that gives older folders their git trust stands
+/// ([`super::git_trust_pass`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "state")]
-pub enum GitAdoption {
+pub(super) enum GitPass {
     /// Still to look at these: folder to when it was trusted, as in
     /// [`TrustedFolders::folders`]. Fixed before any folder is trusted by a
     /// review that covers git, so what such a review said always holds.
@@ -846,7 +843,7 @@ impl TrustedFolders {
     /// A copy with `folder` trusted at `when`, as shown by settings scan `scan`.
     pub fn with_scan(&self, folder: &Path, when: &str, scan: u32) -> Self {
         let key = folder.to_string_lossy().into_owned();
-        let mut next = self.with_adoption_begun();
+        let mut next = self.clone();
         next.folders.insert(key.clone(), when.to_string());
         if scan > 1 {
             next.scans.insert(key, scan);
@@ -863,26 +860,6 @@ impl TrustedFolders {
         next.folders.remove(&key);
         next.git.remove(&key);
         next.scans.remove(&key);
-        next.drop_adoption(folder);
-        next
-    }
-
-    /// Take `folder` off the list the git trust pass still covers. Returns
-    /// whether it was on it.
-    fn drop_adoption(&mut self, folder: &Path) -> bool {
-        match &mut self.git_adoption {
-            Some(GitAdoption::Pending { folders }) => folders.remove(&folder.to_string_lossy().into_owned()).is_some(),
-            Some(GitAdoption::Done) | None => false,
-        }
-    }
-
-    /// A copy whose git trust pass has its folders fixed: every trusted
-    /// folder with no git record now, unless they were fixed before.
-    fn with_adoption_begun(&self) -> Self {
-        let mut next = self.clone();
-        next.git_adoption.get_or_insert_with(|| GitAdoption::Pending {
-            folders: self.folders.iter().filter(|(key, _)| !self.git.contains_key(*key)).map(|(k, v)| (k.clone(), v.clone())).collect(),
-        });
         next
     }
 
@@ -904,13 +881,11 @@ impl TrustedFolders {
     fn with_accepted(&self, folder: &Path, when: &str, git: Option<&str>) -> Self {
         // Trusted with an older scan: the user has now seen everything, so
         // the record moves to the current scan.
-        let mut next = if self.contains(folder) && self.scan(folder) >= SETTINGS_SCAN {
-            self.with_adoption_begun()
+        let next = if self.contains(folder) && self.scan(folder) >= SETTINGS_SCAN {
+            self.clone()
         } else {
             self.with(folder, when)
         };
-        // The user has now been told about its git, so the pass leaves it.
-        next.drop_adoption(folder);
         match git {
             Some(fingerprint) if !next.git_trusted(folder, fingerprint) => next.with_git(folder, when, fingerprint),
             _ => next,
@@ -979,6 +954,14 @@ fn lock_changes() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, u64>> {
     CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Write `value` to `path` through a temporary file and a rename.
+fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let parent = path.parent().ok_or_else(|| format!("{} has no parent folder", path.display()))?;
+    fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {}", parent.display(), e))?;
+    let text = serde_json::to_string_pretty(value).map_err(|e| format!("Could not encode {}: {}", path.display(), e))?;
+    crate::core::replace_via_temp(path, &text)
+}
+
 impl TrustStore {
     pub fn at(path: PathBuf) -> Self {
         Self { path }
@@ -1005,13 +988,59 @@ impl TrustStore {
     /// Write the list. Writes a temporary file and renames it, so a crash
     /// cannot leave half a file.
     pub fn save(&self, folders: &TrustedFolders) -> Result<(), String> {
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| format!("{} has no parent folder", self.path.display()))?;
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {}", parent.display(), e))?;
-        let text = serde_json::to_string_pretty(folders).map_err(|e| format!("Could not encode the list: {}", e))?;
-        crate::core::replace_via_temp(&self.path, &text)
+        write_json(&self.path, folders)
+    }
+
+    /// Where the state of the one-time git trust pass is kept: beside the
+    /// list, because an older version of the app drops what it does not
+    /// know from the list itself.
+    fn git_pass_path(&self) -> PathBuf {
+        self.path.with_extension("git-pass.json")
+    }
+
+    /// The state of the pass, or `None` before it began. A file that cannot
+    /// be read counts as done, so nothing is adopted: which folders the pass
+    /// covered is no longer known.
+    pub(super) fn load_git_pass(&self) -> Option<GitPass> {
+        let path = self.git_pass_path();
+        let problem = match fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(state) => return Some(state),
+                Err(e) => e.to_string(),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) => e.to_string(),
+        };
+        eprintln!("[automatic] git trust: no older folder is given git trust, because {} is damaged: {}", path.display(), problem);
+        Some(GitPass::Done)
+    }
+
+    /// Fix the folders the pass covers: every folder in `current` with no
+    /// git record, unless they were fixed before. `reviewed` are left out:
+    /// the user has been told about their git. Call it with the lock held,
+    /// before saving a list that trusts another folder, so a crash between
+    /// the two files never puts that folder on the pass's list.
+    fn fix_git_pass<'a>(&self, current: &TrustedFolders, reviewed: impl Iterator<Item = &'a Path>) -> Result<(), String> {
+        let before = self.load_git_pass();
+        let mut folders = match &before {
+            Some(GitPass::Done) => return Ok(()),
+            Some(GitPass::Pending { folders }) => folders.clone(),
+            None => current.folders.iter().filter(|(key, _)| !current.git.contains_key(*key)).map(|(k, v)| (k.clone(), v.clone())).collect(),
+        };
+        for folder in reviewed {
+            folders.remove(folder.to_string_lossy().as_ref());
+        }
+        let next = GitPass::Pending { folders };
+        if before.as_ref() == Some(&next) {
+            return Ok(());
+        }
+        write_json(&self.git_pass_path(), &next)
+    }
+
+    /// Put the store back to before the pass began, for tests.
+    #[cfg(test)]
+    pub(crate) fn reset_git_pass(&self) {
+        let _ = fs::remove_file(self.git_pass_path());
     }
 
     /// Trust every folder in `accepted` for agent sessions and, where the
@@ -1055,6 +1084,7 @@ impl TrustStore {
             }
         }
         let current = self.load()?;
+        self.fix_git_pass(&current, checked.iter().map(|(watched, _, _)| watched.folder.as_path()))?;
         let next = checked
             .iter()
             .fold(current.clone(), |list, (watched, _, git)| list.with_accepted(&watched.folder, &now, git.as_deref()));
@@ -1067,42 +1097,40 @@ impl TrustStore {
     /// Fix the folders the one-time git trust pass covers, unless that was
     /// done before, and return those left, each with when it was trusted.
     /// `None` when the pass is done.
-    pub(super) fn begin_git_adoption(&self) -> Result<Option<BTreeMap<String, String>>, String> {
+    pub(super) fn begin_git_pass(&self) -> Result<Option<BTreeMap<String, String>>, String> {
         let _changing = lock_changes();
-        let current = self.load()?;
-        let next = current.with_adoption_begun();
-        if next != current {
-            self.save(&next)?;
-        }
-        Ok(match next.git_adoption {
-            Some(GitAdoption::Pending { folders }) => Some(folders),
-            Some(GitAdoption::Done) | None => None,
+        self.fix_git_pass(&self.load()?, std::iter::empty())?;
+        Ok(match self.load_git_pass() {
+            Some(GitPass::Pending { folders }) => Some(folders),
+            Some(GitPass::Done) | None => None,
         })
     }
 
     /// Take `folder` off the pass's list and, with `fingerprint`, record its
     /// git trust. That is left out when the folder is no longer trusted by
-    /// the entry made at `trusted_at`, or has a git record by now.
-    pub(super) fn settle_git_adoption(&self, folder: &str, trusted_at: &str, fingerprint: Option<&str>) -> Result<(), String> {
+    /// the entry made at `trusted_at`, or has a git record by now. The
+    /// record is saved first: after a crash between the two files, the next
+    /// pass finds the record and leaves it.
+    pub(super) fn settle_git_pass(&self, folder: &str, trusted_at: &str, fingerprint: Option<&str>) -> Result<(), String> {
         let _changing = lock_changes();
-        let mut current = self.load()?;
-        if !current.drop_adoption(Path::new(folder)) {
+        let Some(GitPass::Pending { mut folders }) = self.load_git_pass() else {
+            return Ok(());
+        };
+        if folders.remove(folder).is_none() {
             return Ok(());
         }
+        let current = self.load()?;
         let unchanged = current.folders.get(folder).map(String::as_str) == Some(trusted_at) && !current.git.contains_key(folder);
-        match fingerprint {
-            Some(fingerprint) if unchanged => {
-                self.save(&current.with_git(Path::new(folder), &chrono::Utc::now().to_rfc3339(), fingerprint))
-            }
-            _ => self.save(&current),
+        if let (Some(fingerprint), true) = (fingerprint, unchanged) {
+            self.save(&current.with_git(Path::new(folder), &chrono::Utc::now().to_rfc3339(), fingerprint))?;
         }
+        write_json(&self.git_pass_path(), &GitPass::Pending { folders })
     }
 
     /// Mark the pass done, so no later launch runs it.
-    pub(super) fn finish_git_adoption(&self) -> Result<(), String> {
+    pub(super) fn finish_git_pass(&self) -> Result<(), String> {
         let _changing = lock_changes();
-        let current = self.load()?;
-        self.save(&TrustedFolders { git_adoption: Some(GitAdoption::Done), ..current })
+        write_json(&self.git_pass_path(), &GitPass::Done)
     }
 
     /// Trust `folder` for agent sessions only, if its settings still match
@@ -1121,8 +1149,7 @@ impl TrustStore {
         if current.contains(&folder) && current.scan(&folder) >= SETTINGS_SCAN {
             return Ok(());
         }
-        let next = current.with(&folder, &chrono::Utc::now().to_rfc3339());
-        self.save(&TrustedFolders { git_adoption: current.git_adoption, ..next })
+        self.save(&current.with(&folder, &chrono::Utc::now().to_rfc3339()))
     }
 
     /// Trust `worktree` without asking, when `parent` is trusted and the
@@ -1155,6 +1182,7 @@ impl TrustStore {
         if !current.contains(&parent) || !worktree_adds_nothing(&parent, &worktree, user_folders) {
             return Ok(false);
         }
+        self.fix_git_pass(&current, std::iter::empty())?;
         // The worktree's settings are the parent's, so it is trusted as far
         // as the parent was: with the parent's scan, never a newer one.
         self.save(&current.with_scan(&worktree, &chrono::Utc::now().to_rfc3339(), current.scan(&parent)))?;
@@ -1229,6 +1257,7 @@ impl TrustStore {
         } else {
             return Err(SETTINGS_CHANGED.to_string());
         };
+        self.fix_git_pass(&current, std::iter::once(folder.as_path()))?;
         self.save(&next.with_git(folder, &now, git_fingerprint))
     }
 
