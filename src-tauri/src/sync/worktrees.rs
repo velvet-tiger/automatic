@@ -2209,7 +2209,8 @@ fn force_remove_worktree(git: &WorktreeGit, folder: &Path, checked: &ListedFiles
 /// Delete `folder` when all it holds is folders, files in `checked` that did
 /// not change since, and Finder's `.DS_Store` files. Returns whether it is
 /// gone. False, with nothing deleted, when it holds anything else or is not a
-/// folder.
+/// folder. A file written after the check here passed its folder is deleted
+/// too, as `git worktree remove --force` does while it runs.
 fn clear_leftovers(folder: &Path, checked: &ListedFiles) -> std::io::Result<bool> {
     match fs::symlink_metadata(folder) {
         Ok(meta) if meta.file_type().is_dir() => {}
