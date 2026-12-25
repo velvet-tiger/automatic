@@ -13,15 +13,21 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::definition::{DefinedServer, IntegrationDefinition};
-use super::store::{active_definition, active_skill_dir, copy_tree, integration_dir, staging_dir};
+use super::connections::connection_using_server;
+use super::store::{
+    active_definition, active_skill_dir, copy_tree, integration_dir, staging_dir, stored_ids,
+};
 use crate::core::asset_security::{scan_text_asset_report, AssetKind};
 use crate::core::mcp_servers::{
     comparable_mcp_url, create_mcp_server_config, list_mcp_server_configs, save_mcp_server_config,
-    saved_mcp_server_url,
+    saved_mcp_server_url, stored_mcp_server_config,
 };
+use crate::core::mcp_scope::with_stored_scope;
 use crate::core::paths::get_library_skills_dir;
 use crate::core::remote_skill_folders::skill_tree_sha;
-use crate::core::remote_sources::fold_name;
+use crate::core::project_layout::sort_keys;
+use crate::core::remote_sources::{external_skill_folders, fold_name};
+use crate::core::skill_store::sha256_hex;
 use crate::core::skills::record_skill_scan_state;
 use crate::core::{hold_library_writes, read_mcp_server_scope, record_recently_added};
 
@@ -44,6 +50,10 @@ struct SharedServer {
     entry: String,
     /// False when the user already had an entry for the same address.
     created: bool,
+    /// The digest of the config Automatic last wrote to an entry it created,
+    /// as `IntegrationConnection::written` describes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written: Option<String>,
 }
 
 fn installed_path(id: &str) -> Result<PathBuf, String> {
@@ -78,7 +88,7 @@ enum Deleted {
 /// Bring the items of `id` in step with the copy in use, for an update that
 /// runs by itself. An item the user deleted stays deleted. Returns whether
 /// anything in the library changed.
-pub(super) fn update_integration_items(id: &str) -> Result<bool, String> {
+pub fn update_integration_items(id: &str) -> Result<bool, String> {
     install_items(id, Deleted::Leave)
 }
 
@@ -100,24 +110,12 @@ fn install_items(id: &str, deleted: Deleted) -> Result<bool, String> {
     let mut installed = before.clone().unwrap_or_default();
     // Recorded even when a later item fails, or the next run would take what
     // this one wrote for the user's own.
-    let moved = servers_moved(&definition, &installed);
     let outcome = install_all(&definition, &mut installed, deleted);
     let changed = before.as_ref() != Some(&installed);
     if changed {
         write_installed(id, &installed)?;
     }
-    outcome.map(|()| changed || moved)
-}
-
-/// Whether a shared server Automatic created is at an address an update has
-/// moved. The record names the same entry afterwards, so it cannot tell.
-fn servers_moved(definition: &IntegrationDefinition, installed: &Installed) -> bool {
-    definition.shared_servers().any(|server| {
-        installed.servers.get(&server.name).is_some_and(|known| {
-            saved_mcp_server_url(&known.entry)
-                .is_ok_and(|url| url.is_some() && url != comparable_mcp_url(server.url()))
-        })
-    })
+    outcome.map(|()| changed)
 }
 
 fn install_all(
@@ -153,14 +151,25 @@ fn install_skill(
     let dest = skills_dir.join(name);
 
     let staged = staging_dir(&skills_dir)?;
+    let recorded = installed.skills.get(name).filter(|sha| !sha.is_empty());
     match existing_skill(name)? {
+        // The user keeps one elsewhere. A library copy would replace it
+        // everywhere the name is used already.
+        None if external_skill(name)?.is_some() => {
+            installed.skills.insert(name.to_string(), String::new());
+            return Ok(());
+        }
         None if deleted == Deleted::Leave && installed.skills.contains_key(name) => return Ok(()),
         None => {}
-        // Still exactly what Automatic wrote, so an update may replace it.
+        // Still exactly what Automatic wrote, so an update may replace it. A
+        // folder that cannot be hashed is not.
         Some(existing)
-            if existing == name && installed.skills.get(name) == skill_tree_sha(&dest).ok().as_ref() =>
+            if existing == name
+                && recorded.is_some_and(|recorded| {
+                    skill_tree_sha(&dest).is_ok_and(|found| found == *recorded)
+                }) =>
         {
-            if installed.skills.get(name) == Some(&sha) {
+            if recorded == Some(&sha) {
                 return Ok(());
             }
             fs::rename(&dest, staged.path().join("old"))
@@ -188,12 +197,46 @@ fn install_skill(
 /// The library's skill folder whose name `name` would collide with.
 fn existing_skill(name: &str) -> Result<Option<String>, String> {
     let dir = get_library_skills_dir()?;
+    folder_like(&dir, name)
+}
+
+/// A skill like `name` in another folder Automatic reads skills from.
+fn external_skill(name: &str) -> Result<Option<String>, String> {
+    for folder in external_skill_folders()? {
+        if let Some(found) = folder_like(&folder, name)? {
+            if folder.join(&found).join("SKILL.md").is_file() {
+                return Ok(Some(found));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The entry of `dir` whose name differs from `name` by case or Unicode form
+/// at most. `None` too when there is no such folder.
+fn folder_like(dir: &std::path::Path, name: &str) -> Result<Option<String>, String> {
     let folded = fold_name(name);
-    Ok(fs::read_dir(&dir)
-        .map_err(|e| format!("Failed to read {}: {}", dir.display(), e))?
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Failed to read {}: {}", dir.display(), e)),
+    };
+    Ok(entries
         .flatten()
         .filter_map(|entry| entry.file_name().into_string().ok())
         .find(|existing| fold_name(existing) == folded))
+}
+
+/// The skill a project gets for `name`, under the name it is stored with:
+/// the library's, or else the user's own in another skill folder.
+pub(super) fn usable_skill(name: &str) -> Result<Option<String>, String> {
+    let library = get_library_skills_dir()?;
+    if let Some(found) = existing_skill(name)? {
+        if library.join(&found).join("SKILL.md").is_file() {
+            return Ok(Some(found));
+        }
+    }
+    external_skill(name)
 }
 
 fn install_shared_server(
@@ -201,28 +244,56 @@ fn install_shared_server(
     installed: &mut Installed,
     deleted: Deleted,
 ) -> Result<(), String> {
-    let wanted = comparable_mcp_url(server.url());
-    let config = serde_json::Value::Object(server.config.clone()).to_string();
-    if let Some(known) = installed.servers.get(&server.name) {
-        match saved_mcp_server_url(&known.entry)? {
-            url if url == wanted => return Ok(()),
-            // The address moved with an approved update.
-            Some(_) if known.created => return save_mcp_server_config(&known.entry, &config),
-            None if deleted == Deleted::Leave => return Ok(()),
-            // Deleted, or the user's own entry now points elsewhere.
-            _ => {}
+    if let Some(known) = installed.servers.get_mut(&server.name) {
+        let there = is_in_library(&known.entry)?;
+        if known.created && there {
+            update_created_entry(&known.entry, &mut known.written, server)?;
+            return Ok(());
         }
+        if !there && deleted == Deleted::Leave {
+            return Ok(());
+        }
+        if there && is_shared_entry(known, server)? {
+            return Ok(());
+        }
+        // Deleted, or the user's own entry is no longer the open server.
     }
-    let (entry, created) = match global_server_at(server.url())?.into_iter().next() {
-        Some(existing) => (existing, false),
+    let shared = match reusable_entry(server.url())? {
+        Some(entry) => SharedServer { entry, created: false, written: None },
         None => {
-            let name = free_server_name(&server.name, "")?;
-            create_mcp_server_config(&name, &config)?;
-            (name, true)
+            let entry = free_server_name(&server.name)?;
+            let config = serde_json::Value::Object(server.config.clone());
+            create_mcp_server_config(&entry, &config.to_string())?;
+            SharedServer { entry, created: true, written: Some(config_digest(&config)) }
         }
     };
-    installed.servers.insert(server.name.clone(), SharedServer { entry, created });
+    installed.servers.insert(server.name.clone(), shared);
     Ok(())
+}
+
+/// An entry the user already has for the open server at `url`. One that is
+/// signed in, or that holds an account, is not open: a project would get that
+/// account with nobody choosing it.
+fn reusable_entry(url: &str) -> Result<Option<String>, String> {
+    Ok(global_server_at(url)?.into_iter().find(|name| {
+        connection_using_server(name).is_ok_and(|account| account.is_none())
+            && crate::proxy::has_oauth_token(name, url).is_ok_and(|signed_in| !signed_in)
+    }))
+}
+
+/// Whether the library has an entry `name`, readable or not.
+fn is_in_library(name: &str) -> Result<bool, String> {
+    Ok(list_mcp_server_configs()?.iter().any(|entry| entry == name))
+}
+
+/// Whether the entry behind `shared` still stands for `server`. One that
+/// Automatic created does whatever the user changed in it. One that was the
+/// user's does while it has the same address. Neither does once it holds an
+/// account.
+fn is_shared_entry(shared: &SharedServer, server: &DefinedServer) -> Result<bool, String> {
+    let ours = shared.created
+        || saved_mcp_server_url(&shared.entry)? == comparable_mcp_url(server.url());
+    Ok(ours && connection_using_server(&shared.entry)?.is_none())
 }
 
 /// The library entries of the shared servers of `definition` that are still
@@ -236,18 +307,58 @@ pub(super) fn shared_server_entries(
         let Some(shared) = installed.servers.get(&server.name) else {
             continue;
         };
-        if saved_mcp_server_url(&shared.entry)? == comparable_mcp_url(server.url()) {
+        if is_in_library(&shared.entry)? && is_shared_entry(shared, server)? {
             entries.push(shared.entry.clone());
         }
     }
     Ok(entries)
 }
 
-/// Follow a renamed library server in every integration's record. The names
-/// are swapped to undo it.
+/// A digest of a server config, the same whatever the order of its keys.
+/// Automatic's own `_` fields do not count.
+pub(super) fn config_digest(config: &serde_json::Value) -> String {
+    let config = crate::sync::strip_internal_fields(config.clone());
+    sha256_hex(&sort_keys(&config).to_string())
+}
+
+/// Bring the entry `name`, which Automatic created, in step with `server`.
+/// Returns whether the entry changed.
+///
+/// `written` is the digest of what Automatic last wrote there. The entry is
+/// replaced only while it still matches. After that the user changed it, and
+/// it stays as it is until they put it back.
+pub(super) fn update_created_entry(
+    name: &str,
+    written: &mut Option<String>,
+    server: &DefinedServer,
+) -> Result<bool, String> {
+    let stored = match stored_mcp_server_config(name) {
+        Ok(Some(stored)) => stored,
+        Ok(None) => return Ok(false),
+        Err(e) => {
+            eprintln!("[automatic] left as it is: {}", e);
+            return Ok(false);
+        }
+    };
+    let config = serde_json::Value::Object(server.config.clone());
+    let (found, wanted) = (config_digest(&stored), config_digest(&config));
+    if found != wanted {
+        if written.as_ref() != Some(&found) {
+            return Ok(false);
+        }
+        save_mcp_server_config(name, &with_stored_scope(name, &config.to_string())?)?;
+    }
+    *written = Some(wanted.clone());
+    Ok(found != wanted)
+}
+
+/// Follow a renamed library server in every integration's record, also one
+/// whose definition cannot be read now. The names are swapped to undo it.
 pub(super) fn rename_shared_server(old: &str, new: &str) -> Result<(), String> {
-    for definition in super::store::active_definitions()? {
-        let Some(mut installed) = read_installed(&definition.id)? else {
+    // All read before any is written, so an unreadable one changes nothing.
+    let mut renamed = Vec::new();
+    for id in stored_ids()? {
+        let Some(mut installed) = read_installed(&id)? else {
             continue;
         };
         let mut changed = false;
@@ -256,10 +367,10 @@ pub(super) fn rename_shared_server(old: &str, new: &str) -> Result<(), String> {
             changed = true;
         }
         if changed {
-            write_installed(&definition.id, &installed)?;
+            renamed.push((id, installed));
         }
     }
-    Ok(())
+    renamed.iter().try_for_each(|(id, installed)| write_installed(id, installed))
 }
 
 pub(super) fn same_name(a: &str, b: &str) -> bool {
@@ -281,24 +392,21 @@ pub(super) fn global_server_at(url: &str) -> Result<Vec<String>, String> {
     Ok(found)
 }
 
-/// A library server name nobody has: `base`, then `base` with the account's
-/// label, then with a number. Names that differ only by case or Unicode form
-/// count as taken.
-pub(super) fn free_server_name(base: &str, label: &str) -> Result<String, String> {
+/// A library server name nobody has: `base`, then `base` with a number.
+/// Names that differ only by case or Unicode form count as taken.
+fn free_server_name(base: &str) -> Result<String, String> {
     let taken: Vec<String> =
         list_mcp_server_configs()?.iter().map(|name| fold_name(name)).collect();
-    let slug = label_slug(label);
-    let labelled = if slug.is_empty() { base.to_string() } else { format!("{}-{}", base, slug) };
-    [base.to_string(), labelled.clone()]
-        .into_iter()
-        .chain((2..1000).map(|n| format!("{}-{}", labelled, n)))
+    std::iter::once(base.to_string())
+        .chain((2..1000).map(|n| format!("{}-{}", base, n)))
         .find(|name| !taken.contains(&fold_name(name)))
         .ok_or_else(|| format!("No free server name for '{}'", base))
 }
 
 /// The ASCII letters and digits of `label`, lowercase, with `-` between the
-/// runs. Empty for a label with none.
-fn label_slug(label: &str) -> String {
+/// runs. Empty for a label with none. Kept short, because agents put the server
+/// name in front of every tool name and some limit the whole.
+pub(super) fn label_slug(label: &str) -> String {
     label
         .to_ascii_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -306,7 +414,7 @@ fn label_slug(label: &str) -> String {
         .collect::<Vec<_>>()
         .join("-")
         .chars()
-        .take(40)
+        .take(24)
         .collect::<String>()
         .trim_end_matches('-')
         .to_string()
@@ -359,6 +467,70 @@ mod tests {
             install_integration_items("alpha").expect("install");
             assert_eq!(skill_text("Alpha-Skill"), "Mine.");
             assert_eq!(existing_skill("alpha-skill").expect("list").as_deref(), Some("Alpha-Skill"));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_users_own_skill_that_cannot_be_hashed_is_never_changed() {
+        with_temp_home(|| {
+            crate::core::save_skill("alpha-skill", "Mine.").expect("save");
+            let folder = get_library_skills_dir().expect("dir").join("alpha-skill");
+            std::os::unix::fs::symlink("SKILL.md", folder.join("link.md")).expect("link");
+            skill_tree_sha(&folder).expect_err("a symlink has no hash");
+            deliver(&[definition("alpha")]);
+            install_integration_items("alpha").expect("install");
+            install_integration_items("alpha").expect("again");
+            assert_eq!(skill_text("alpha-skill"), "Mine.");
+            assert!(folder.join("link.md").exists());
+        });
+    }
+
+    #[test]
+    fn a_users_own_skill_in_another_folder_is_used_as_it_is() {
+        with_temp_home(|| {
+            let folder = crate::core::get_claude_skills_dir().expect("dir").join("Alpha-Skill");
+            fs::create_dir_all(&folder).expect("mkdir");
+            fs::write(folder.join("SKILL.md"), "Mine.").expect("write");
+            deliver(&[definition("alpha")]);
+            install_integration_items("alpha").expect("install");
+            assert!(!skill_exists("alpha-skill"), "no library copy shadows it");
+            assert_eq!(usable_skill("alpha-skill"), Ok(Some("Alpha-Skill".to_string())));
+        });
+    }
+
+    #[test]
+    fn a_shared_server_never_reuses_an_entry_that_is_signed_in() {
+        with_temp_home(|| {
+            let url = "https://docs.item-open.dev/mcp";
+            let config = json!({ "type": "http", "url": url }).to_string();
+            for name in ["account", "signed-in"] {
+                save_mcp_server_config(name, &config).expect("save");
+            }
+            crate::proxy::store_oauth_token("signed-in", url, "t").expect("token");
+            // Another integration has its account at the open server's address.
+            let mut other = definition("item-other");
+            other["provides"]["mcp_servers"][0]["config"]["url"] = json!(url);
+            deliver(&[other, definition("item-open")]);
+            crate::core::integrations::adopt_integration_server("item-other", "account", "Mine")
+                .expect("adopt");
+
+            install_integration_items("item-open").expect("install");
+            assert_eq!(entries("item-open"), ["item-open-docs"]);
+        });
+    }
+
+    #[test]
+    fn a_shared_server_renamed_while_its_definition_is_unreadable_is_still_found() {
+        with_temp_home(|| {
+            deliver(&[definition("alpha")]);
+            install_integration_items("alpha").expect("install");
+            let path = integration_dir("alpha").expect("dir").join("active/integration.json");
+            let good = fs::read(&path).expect("read");
+            fs::write(&path, "{").expect("damage");
+            crate::core::rename_mcp_server_config("alpha-docs", "docs").expect("rename");
+            fs::write(&path, good).expect("repair");
+            assert_eq!(entries("alpha"), ["docs"]);
         });
     }
 
@@ -418,14 +590,11 @@ mod tests {
     #[test]
     fn a_taken_name_gets_another_one() {
         with_temp_home(|| {
-            for name in ["Linear", "linear-acme-co"] {
-                save_mcp_server_config(name, r#"{"command":"x"}"#).expect("save");
-            }
-            assert_eq!(free_server_name("linear", "").expect("name"), "linear-2");
-            assert_eq!(free_server_name("linear", "Beta").expect("name"), "linear-beta");
-            assert_eq!(free_server_name("linear", " Acme & Co. ").expect("name"), "linear-acme-co-2");
-            assert_eq!(free_server_name("linear", "日本").expect("name"), "linear-2");
-            assert_eq!(free_server_name("other", "Acme").expect("name"), "other");
+            save_mcp_server_config("Docs", r#"{"command":"x"}"#).expect("save");
+            assert_eq!(free_server_name("docs").expect("name"), "docs-2");
+            assert_eq!(free_server_name("other").expect("name"), "other");
+            assert_eq!(label_slug(" Acme & Co. "), "acme-co");
+            assert_eq!(label_slug("日本"), "");
         });
     }
 

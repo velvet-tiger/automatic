@@ -12,10 +12,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::definition::{is_valid_integration_id, IntegrationDefinition, SignInMethod};
-use super::items::{free_server_name, global_server_at, same_name};
+use super::items::{
+    config_digest, global_server_at, label_slug, same_name, update_created_entry,
+};
 use super::store::active_definition;
 use crate::core::mcp_servers::{
-    create_mcp_server_config, mcp_server_url_is, remove_mcp_server_entry, save_mcp_server_config,
+    comparable_mcp_url, create_mcp_server_config, mcp_server_url_is, remove_mcp_server_entry,
     saved_mcp_server_url,
 };
 use crate::core::paths::get_automatic_dir;
@@ -37,6 +39,15 @@ pub struct IntegrationConnection {
     /// Whether the server entry was there first. Disconnecting keeps it then.
     #[serde(default)]
     pub adopted: bool,
+    /// The address the sign-in is for. The token is filed under it, and it is
+    /// all that is left when the definition or the entry cannot be read.
+    #[serde(default)]
+    pub address: String,
+    /// The digest of the config Automatic last wrote to the entry, or `None`
+    /// for an adopted one. An entry that no longer matches is the user's to
+    /// change. It covers only what Automatic wrote, never what a user added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
     /// Fields this version does not know, kept for a later one.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -84,28 +95,49 @@ fn existing_connection(id: &str) -> Result<IntegrationConnection, String> {
     read_connection(id)?.ok_or_else(|| "This account is no longer connected.".to_string())
 }
 
-/// Every connection, oldest first. An unreadable record is logged and left
-/// out, so it hides no other.
-pub fn list_connections() -> Result<Vec<IntegrationConnection>, String> {
+/// Every record, readable or not.
+fn read_connections() -> Result<Vec<Result<IntegrationConnection, String>>, String> {
     let dir = connections_dir()?;
+    let unreadable = |e: std::io::Error| format!("Failed to read {}: {}", dir.display(), e);
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("Failed to read {}: {}", dir.display(), e)),
+        Err(e) => return Err(unreadable(e)),
     };
-    let mut connections = Vec::new();
-    for path in entries.flatten().map(|entry| entry.path()) {
+    let mut records = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(unreadable)?.path();
         let id = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
         if path.extension().is_none_or(|ext| ext != "json") || !is_valid_integration_id(id) {
             continue;
         }
-        match read_connection(id) {
-            Ok(connection) => connections.extend(connection),
+        records.extend(read_connection(id).transpose());
+    }
+    Ok(records)
+}
+
+/// Every connection, oldest first, for a list the user reads. An unreadable
+/// record is logged and left out, so it hides no other.
+///
+/// A check that protects an account uses [`every_connection`].
+pub fn list_connections() -> Result<Vec<IntegrationConnection>, String> {
+    let mut connections = Vec::new();
+    for record in read_connections()? {
+        match record {
+            Ok(connection) => connections.push(connection),
             Err(e) => eprintln!("[automatic] {}", e),
         }
     }
     connections.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
     Ok(connections)
+}
+
+/// Every connection, or an error when any record cannot be read: that one
+/// may hold the account the caller is about to touch.
+fn every_connection() -> Result<Vec<IntegrationConnection>, String> {
+    read_connections()?.into_iter().collect::<Result<_, _>>().map_err(|e| {
+        format!("An account record could not be read, so nothing was changed. {}", e)
+    })
 }
 
 /// The connections of one integration, oldest first.
@@ -115,19 +147,42 @@ pub fn connections_of(integration: &str) -> Result<Vec<IntegrationConnection>, S
     Ok(connections)
 }
 
-/// The connection that signs in through the library server `server`.
+/// The connection that signs in through the library server `server`. An
+/// error when any record cannot be read.
 pub fn connection_using_server(server: &str) -> Result<Option<IntegrationConnection>, String> {
-    Ok(list_connections()?.into_iter().find(|connection| same_name(&connection.server, server)))
+    Ok(every_connection()?.into_iter().find(|connection| same_name(&connection.server, server)))
 }
 
-/// The name of the integration behind the library server `server`, for a
-/// message that refuses to delete it. `None` when no account uses it.
-pub fn integration_using_server(server: &str) -> Result<Option<String>, String> {
+/// The id of the connection behind the library server `server`.
+pub(crate) fn account_of_server(server: &str) -> Result<Option<String>, String> {
+    Ok(connection_using_server(server)?.map(|connection| connection.id))
+}
+
+/// The connection behind `server` when Automatic created the server for it.
+/// Such a server is only for the projects that picked the account. An
+/// adopted one was the user's before, and stays open to every project.
+pub(crate) fn created_account(server: &str) -> Result<Option<IntegrationConnection>, String> {
+    Ok(connection_using_server(server)?.filter(|connection| !connection.adopted))
+}
+
+/// The servers among `names` that Automatic created for an account.
+pub(crate) fn created_accounts(names: &[&str]) -> Result<Vec<IntegrationConnection>, String> {
+    let mut connections = every_connection()?;
+    connections.retain(|connection| {
+        !connection.adopted && names.iter().any(|name| same_name(name, &connection.server))
+    });
+    Ok(connections)
+}
+
+/// The name of the integration whose account keeps the library server
+/// `server` from being deleted. `None` when no account uses it, and when the
+/// definition cannot be used: Integrations shows no account then, so the
+/// delete itself has to disconnect it.
+pub fn integration_guarding_server(server: &str) -> Result<Option<String>, String> {
     let Some(connection) = connection_using_server(server)? else {
         return Ok(None);
     };
-    let name = active_definition(&connection.integration).ok().flatten().map(|d| d.name);
-    Ok(Some(name.unwrap_or(connection.integration)))
+    Ok(active_definition(&connection.integration).ok().flatten().map(|d| d.name))
 }
 
 fn write_connection(connection: &IntegrationConnection) -> Result<(), String> {
@@ -135,11 +190,13 @@ fn write_connection(connection: &IntegrationConnection) -> Result<(), String> {
     write_atomically(&record_path(&connection.id)?, &text)
 }
 
+/// A record for an account at `address`. The caller sets what is particular
+/// to a created entry or an adopted one.
 fn new_connection(
     definition: &IntegrationDefinition,
     label: String,
     server: String,
-    adopted: bool,
+    address: &str,
 ) -> IntegrationConnection {
     IntegrationConnection {
         id: uuid::Uuid::new_v4().to_string(),
@@ -148,8 +205,23 @@ fn new_connection(
         method: SignInMethod::McpOauth,
         server,
         created_at: now_iso8601(),
-        adopted,
+        adopted: false,
+        address: address.to_string(),
+        written: None,
         extra: Map::new(),
+    }
+}
+
+/// The name of the entry Automatic creates for the connection `id`.
+///
+/// It ends with the start of the id, so no later account ever gets the same
+/// name. A proxy that still runs, an old branch or a clone nobody registered
+/// may name a server long after its account was disconnected.
+fn created_server_name(base: &str, label: &str, id: &str) -> String {
+    let unique: String = id.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
+    match label_slug(label).as_str() {
+        "" => format!("{}-{}", base, unique),
+        slug => format!("{}-{}-{}", base, slug, unique),
     }
 }
 
@@ -229,11 +301,15 @@ fn record_new_account(
         return Err(format!("{} changed while you signed in. Connect again.", definition.name));
     }
     let server = definition.sign_in_server().ok_or("The sign-in server is gone.")?;
-    let name = free_server_name(&server.name, &label)?;
-    create_mcp_server_config(&name, &Value::Object(server.config.clone()).to_string())?;
+    let config = Value::Object(server.config.clone());
+    let mut connection = new_connection(&definition, label, String::new(), &request.url);
+    let name = created_server_name(&server.name, &connection.label, &connection.id);
+    connection.server = name.clone();
+    connection.written = Some(config_digest(&config));
+    create_mcp_server_config(&name, &config.to_string())?;
 
-    let connection = new_connection(&definition, label, name.clone(), false);
-    let stored = crate::oauth::store_sign_in(&name, &request.url, signed_in)
+    // The record is not written yet, so the server has no account.
+    let stored = crate::oauth::store_sign_in(&name, &request.url, None, signed_in)
         .and_then(|()| write_connection(&connection));
     if let Err(error) = stored {
         if let Err(e) = remove_mcp_server_entry(&name) {
@@ -253,7 +329,7 @@ pub fn adoptable_servers(definition: &IntegrationDefinition) -> Result<Vec<Strin
     let Some(server) = definition.sign_in_server() else {
         return Ok(Vec::new());
     };
-    let connections = list_connections()?;
+    let connections = every_connection()?;
     let mut servers = global_server_at(server.url())?;
     servers.retain(|name| !connections.iter().any(|c| same_name(&c.server, name)));
     Ok(servers)
@@ -269,8 +345,13 @@ pub fn adopt_integration_server(
     let _writes = hold_library_writes();
     let definition = connectable(id)?;
     let label = checked_label(id, label, None)?;
-    if let Some(name) = integration_using_server(server)? {
-        return Err(format!("MCP server '{}' already belongs to a {} account.", server, name));
+    if let Some(other) = connection_using_server(server)? {
+        let name = active_definition(&other.integration).ok().flatten().map(|d| d.name);
+        return Err(format!(
+            "MCP server '{}' already belongs to a {} account.",
+            server,
+            name.unwrap_or(other.integration)
+        ));
     }
     let server = adoptable_servers(&definition)?
         .into_iter()
@@ -278,7 +359,9 @@ pub fn adopt_integration_server(
         .ok_or_else(|| {
             format!("MCP server '{}' does not connect to {}.", server, definition.name)
         })?;
-    let connection = new_connection(&definition, label, server, true);
+    let address = sign_in_request(&definition)?.url;
+    let mut connection = new_connection(&definition, label, server, &address);
+    connection.adopted = true;
     write_connection(&connection)?;
     Ok(connection)
 }
@@ -310,57 +393,134 @@ pub fn sign_in_again_at(id: &str) -> Result<(String, String), String> {
 
 /// The scopes a sign-in to the library server `server` at `url` asks for,
 /// when it is an integration's account and its definition lists them.
+///
+/// An error when the server holds an account and its definition cannot say:
+/// asking for everything the service offers would be wider than the account.
 pub fn sign_in_scopes(server: &str, url: &str) -> Result<Option<Vec<String>>, String> {
     let Some(connection) = connection_using_server(server)? else {
         return Ok(None);
     };
-    let Some(definition) = active_definition(&connection.integration)? else {
-        return Ok(None);
+    let unusable = |why: String| {
+        format!(
+            "MCP server '{}' holds an account of the integration '{}', so Automatic cannot sign in to it: {}",
+            server, connection.integration, why
+        )
     };
-    let points_at_it = definition.sign_in_server().is_some_and(|defined| {
-        crate::core::comparable_mcp_url(defined.url()) == crate::core::comparable_mcp_url(url)
-    });
-    Ok(if points_at_it { definition.scopes().map(<[String]>::to_vec) } else { None })
+    let request = connectable(&connection.integration)
+        .and_then(|definition| sign_in_request(&definition))
+        .map_err(unusable)?;
+    let points_at_it = comparable_mcp_url(&request.url) == comparable_mcp_url(url);
+    Ok(if points_at_it { request.scopes } else { None })
+}
+
+/// What disconnecting does with the server entry of an account.
+enum Entry {
+    /// It is still the account's, so its sign-in goes.
+    Ours,
+    /// The user pointed it at another service. That service's sign-in and the
+    /// entry stay.
+    PointsElsewhere,
+}
+
+fn entry_of(connection: &IntegrationConnection) -> Entry {
+    // One that is gone or not valid JSON says nothing about its address, and
+    // the token filed under the account's own must still go.
+    let Ok(Some(url)) = saved_mcp_server_url(&connection.server) else {
+        return Entry::Ours;
+    };
+    let defined = active_definition(&connection.integration)
+        .ok()
+        .flatten()
+        .and_then(|definition| comparable_mcp_url(definition.sign_in_server()?.url()));
+    if comparable_mcp_url(&connection.address) == Some(url.clone()) || defined == Some(url) {
+        Entry::Ours
+    } else {
+        Entry::PointsElsewhere
+    }
 }
 
 /// Remove the sign-in of the connection `id`, then its server entry when
 /// Automatic created it, then its record. Returns the record.
 ///
+/// An entry the user has since pointed at another service is theirs: only the
+/// record goes. The definition may be missing.
+///
 /// The record goes last, so a failure leaves an account the user can
-/// disconnect again. The caller takes the entry out of the projects.
+/// disconnect again. The caller takes the entry out of the projects. The
+/// service is asked to end the sign-in too, in the background.
 pub fn disconnect_integration(id: &str) -> Result<IntegrationConnection, String> {
     let _writes = hold_library_writes();
     let connection = existing_connection(id)?;
-    if let Some(url) = saved_mcp_server_url(&connection.server)? {
-        crate::proxy::remove_oauth_sign_in(&connection.server, &url)?;
-    }
-    if !connection.adopted {
-        remove_mcp_server_entry(&connection.server)?;
+    let server = &connection.server;
+    let ours = matches!(entry_of(&connection), Entry::Ours);
+    let mut revocation = None;
+    // The entry's own address too: an approved update may have moved it.
+    let mut addresses = vec![];
+    if ours {
+        addresses.extend(comparable_mcp_url(&connection.address));
+        addresses.extend(saved_mcp_server_url(server).ok().flatten());
+        addresses.dedup();
+        for address in &addresses {
+            revocation = revocation.or_else(|| crate::oauth::stored_revocation(server, address));
+            crate::proxy::remove_oauth_sign_in(server, address)?;
+        }
+        if !connection.adopted {
+            remove_mcp_server_entry(server)?;
+        }
     }
     let path = record_path(id)?;
     fs::remove_file(&path).map_err(|e| format!("Could not remove {}: {}", path.display(), e))?;
-    crate::core::invalidate_connection_status(&connection.server);
+    // A token refresh that finished while this ran may have stored a new
+    // token. None can from here on, because the record is gone.
+    for address in &addresses {
+        crate::proxy::forget_oauth_secrets(server, address);
+    }
+    crate::core::invalidate_connection_status(server);
+    if let Some(revocation) = revocation {
+        crate::oauth::revoke_in_background(revocation);
+    }
     Ok(connection)
 }
 
-/// Point the entries Automatic created for `definition` at its current
-/// address, after an approved update moved it. The token was issued for the
-/// old address, so the account then needs to sign in again. An adopted entry
-/// is the user's and stays as it is. Returns whether any entry changed.
+/// Delete the sign-in of every account, for an erase of the app's data, and
+/// return what could not be deleted. Covers an account whose entry is gone or
+/// not valid JSON.
+pub(crate) fn forget_every_sign_in() -> Vec<String> {
+    let connections = match list_connections() {
+        Ok(connections) => connections,
+        Err(e) => return vec![e],
+    };
+    connections
+        .iter()
+        .filter_map(|connection| Some((connection, comparable_mcp_url(&connection.address)?)))
+        .flat_map(|(connection, address)| {
+            crate::proxy::forget_oauth_secrets_reporting(&connection.server, &address)
+        })
+        .collect()
+}
+
+/// Bring the entries Automatic created for `definition` in step with it,
+/// after an update that became active. An entry the user changed, and an
+/// adopted one, stay as they are. Returns whether any entry changed.
+///
+/// A token was issued for one address, so an account whose address moved
+/// needs to sign in again.
 pub(super) fn update_created_servers(definition: &IntegrationDefinition) -> Result<bool, String> {
     let Some(server) = definition.sign_in_server() else {
         return Ok(false);
     };
-    let mut changed = false;
-    let config = Value::Object(server.config.clone()).to_string();
-    for connection in connections_of(&definition.id)?.iter().filter(|c| !c.adopted) {
-        let gone = saved_mcp_server_url(&connection.server)?.is_none();
-        if !gone && !mcp_server_url_is(&connection.server, server.url())? {
-            save_mcp_server_config(&connection.server, &config)?;
-            changed = true;
+    let mut any = false;
+    for mut connection in connections_of(&definition.id)?.into_iter().filter(|c| !c.adopted) {
+        let before = connection.clone();
+        any |= update_created_entry(&connection.server, &mut connection.written, server)?;
+        if mcp_server_url_is(&connection.server, server.url()).unwrap_or(false) {
+            connection.address = server.url().to_string();
+        }
+        if connection != before {
+            write_connection(&connection)?;
         }
     }
-    Ok(changed)
+    Ok(any)
 }
 
 /// Follow a renamed library server in the connection that uses it. The names
@@ -412,10 +572,12 @@ pub(crate) mod fixtures {
 /// an integration id of its own.
 #[cfg(test)]
 mod tests {
-    use super::super::store::{activate_available, fixtures::*};
+    use super::super::store::fixtures::*;
     use super::fixtures::*;
     use super::*;
+    use crate::core::mcp_servers::save_mcp_server_config;
     use crate::core::{list_mcp_server_configs, read_mcp_server_config, with_test_home};
+    use crate::oauth::fixtures::{approve_in_browser, take_revoked, with_service};
     use crate::proxy::{has_oauth_token, load_oauth_token, store_oauth_token};
     use serde_json::json;
 
@@ -469,7 +631,7 @@ mod tests {
                 let mut moved = definition("con-moved");
                 moved["provides"]["mcp_servers"][0]["config"]["url"] = json!("https://new.dev/mcp");
                 deliver(&[moved]);
-                activate_available("con-moved").expect("approve");
+                approve_waiting("con-moved");
                 Ok(SignedIn::fixture("t"))
             });
             assert!(result.expect_err("refused").contains("changed while you signed in"));
@@ -491,12 +653,13 @@ mod tests {
                 asked,
                 Some(SignInRequest { url: url("con-ok"), scopes: Some(vec!["read".into()]) })
             );
-            assert_eq!((connection.label.as_str(), connection.server.as_str()), ("Acme", "con-ok"));
-            assert_eq!(load_oauth_token("con-ok", &url("con-ok")).as_deref(), Ok("very-secret"));
+            assert_eq!((connection.label.as_str(), connection.address.clone()), ("Acme", url("con-ok")));
+            let server = connection.server.as_str();
+            assert_eq!(load_oauth_token(server, &url("con-ok")).as_deref(), Ok("very-secret"));
             assert_eq!(read_connection(&connection.id), Ok(Some(connection.clone())));
 
             let record = fs::read_to_string(record_path(&connection.id).expect("path")).expect("read");
-            let entry = read_mcp_server_config("con-ok").expect("read");
+            let entry = read_mcp_server_config(server).expect("read");
             for text in [record, entry] {
                 assert!(!text.contains("very-secret") && !text.contains("refresh"), "{}", text);
             }
@@ -505,7 +668,10 @@ mod tests {
             keys.sort();
             assert_eq!(
                 keys,
-                ["adopted", "created_at", "id", "integration", "label", "method", "server"]
+                [
+                    "address", "adopted", "created_at", "id", "integration", "label", "method",
+                    "server", "written"
+                ]
             );
         });
     }
@@ -513,12 +679,16 @@ mod tests {
     #[test]
     fn each_account_has_its_own_server_and_its_own_label() {
         with_temp_home(|| {
-            // Differs only by case, so the name is taken.
-            save_mcp_server_config("Con-Two", r#"{"command":"x"}"#).expect("save");
             deliver(&[definition("con-two")]);
-            assert_eq!(connect("con-two", "Acme").server, "con-two-acme");
-            assert_eq!(connect("con-two", "Beta").server, "con-two-beta");
-            assert_eq!(load_oauth_token("con-two-acme", &url("con-two")).as_deref(), Ok("Acme-token"));
+            let first = connect("con-two", "Acme");
+            assert_eq!(first.server, format!("con-two-acme-{}", &first.id[..8]));
+            let unnamed = connect("con-two", "日本");
+            assert_eq!(unnamed.server, format!("con-two-{}", &unnamed.id[..8]));
+            assert_eq!(load_oauth_token(&first.server, &url("con-two")).as_deref(), Ok("Acme-token"));
+
+            // A name is never used again, even by the same label.
+            disconnect_integration(&first.id).expect("disconnect");
+            assert_ne!(connect("con-two", "Acme").server, first.server);
             let again = connect_with("con-two", "ACME", |_| panic!("asked before the check"));
             assert!(again.expect_err("taken").contains("already an account"));
             assert_eq!(connections_of("con-two").expect("list").len(), 2);
@@ -563,7 +733,7 @@ mod tests {
             let connection = connect("con-gone", "Acme");
             disconnect_integration(&connection.id).expect("disconnect");
             assert_eq!(servers(), Vec::<String>::new());
-            assert_eq!(has_oauth_token("con-gone", &url("con-gone")), Ok(false));
+            assert_eq!(has_oauth_token(&connection.server, &url("con-gone")), Ok(false));
             assert_eq!(list_connections().expect("list"), []);
         });
     }
@@ -573,7 +743,7 @@ mod tests {
         with_temp_home(|| {
             deliver(&[definition("con-retry")]);
             let connection = connect("con-retry", "Acme");
-            let entry = crate::proxy::oauth_token_entry("con-retry", &url("con-retry"));
+            let entry = crate::proxy::oauth_token_entry(&connection.server, &url("con-retry"));
             use crate::core::secret_store::{set_test_fault, TestFault};
             set_test_fault(&entry, Some(TestFault::Unreadable));
             let failed = disconnect_integration(&connection.id);
@@ -581,7 +751,7 @@ mod tests {
             failed.expect_err("the store refused");
             assert_eq!(connections_of("con-retry").expect("list"), std::slice::from_ref(&connection));
             disconnect_integration(&connection.id).expect("again");
-            assert_eq!(has_oauth_token("con-retry", &url("con-retry")), Ok(false));
+            assert_eq!(has_oauth_token(&connection.server, &url("con-retry")), Ok(false));
         });
     }
 
@@ -589,16 +759,16 @@ mod tests {
     fn a_server_with_an_account_cannot_be_deleted_elsewhere() {
         with_temp_home(|| {
             deliver(&[definition("con-keep")]);
-            connect("con-keep", "Acme");
+            let server = connect("con-keep", "Acme").server;
             let refused = [
-                crate::core::delete_mcp_server_config("con-keep"),
-                crate::commands::delete_mcp_server_config("con-keep"),
+                crate::core::delete_mcp_server_config(&server),
+                crate::commands::delete_mcp_server_config(&server),
             ];
             for result in refused {
                 let message = result.expect_err("refused");
                 assert!(message.contains("CON-KEEP account"), "{}", message);
             }
-            assert_eq!(servers(), ["con-keep"]);
+            assert_eq!(servers(), [server]);
         });
     }
 
@@ -606,8 +776,8 @@ mod tests {
     fn a_renamed_server_keeps_its_account() {
         with_temp_home(|| {
             deliver(&[definition("con-name")]);
-            let id = connect("con-name", "Acme").id;
-            crate::core::rename_mcp_server_config("con-name", "work").expect("rename");
+            let IntegrationConnection { id, server, .. } = connect("con-name", "Acme");
+            crate::core::rename_mcp_server_config(&server, "work").expect("rename");
             let connection = read_connection(&id).expect("read").expect("there");
             assert_eq!(connection.server, "work");
             assert_eq!(load_oauth_token("work", &url("con-name")).as_deref(), Ok("Acme-token"));
@@ -623,14 +793,14 @@ mod tests {
     fn only_an_account_still_at_the_service_signs_in_with_its_scopes() {
         with_temp_home(|| {
             deliver(&[definition("con-scope")]);
-            let id = connect("con-scope", "Acme").id;
+            let IntegrationConnection { id, server, .. } = connect("con-scope", "Acme");
             let scopes = |server: &str, url: &str| sign_in_scopes(server, url).expect("scopes");
-            assert_eq!(scopes("con-scope", &url("con-scope")), Some(vec!["read".to_string()]));
-            assert_eq!(scopes("con-scope", "https://other.dev/mcp"), None);
+            assert_eq!(scopes(&server, &url("con-scope")), Some(vec!["read".to_string()]));
+            assert_eq!(scopes(&server, "https://other.dev/mcp"), None);
             assert_eq!(scopes("unrelated", &url("con-scope")), None);
-            assert_eq!(sign_in_again_at(&id), Ok(("con-scope".into(), url("con-scope"))));
+            assert_eq!(sign_in_again_at(&id), Ok((server.clone(), url("con-scope"))));
 
-            save_server("con-scope", "https://other.dev/mcp");
+            save_server(&server, "https://other.dev/mcp");
             sign_in_again_at(&id).expect_err("the entry points elsewhere");
         });
     }
@@ -644,6 +814,162 @@ mod tests {
             assert_eq!(list_connections().expect("list"), [good]);
             read_connection("broken").expect_err("not taken for missing");
             read_connection("../settings").expect_err("not an id");
+        });
+    }
+
+    fn integration_dir(id: &str) -> PathBuf {
+        get_automatic_dir().expect("dir").join("library/integrations").join(id)
+    }
+
+    #[test]
+    fn an_unreadable_record_stops_what_could_touch_its_account() {
+        with_temp_home(|| {
+            deliver(&[definition("con-blind")]);
+            let account = connect("con-blind", "Acme");
+            save_server("mine", &url("con-blind"));
+            fs::write(record_path(&account.id).expect("path"), "{").expect("damage");
+
+            crate::core::delete_mcp_server_config(&account.server).expect_err("may hold an account");
+            assert!(servers().contains(&account.server));
+            adopt_integration_server("con-blind", "mine", "Mine").expect_err("may be taken");
+            sign_in_scopes(&account.server, &url("con-blind")).expect_err("may be an account");
+            assert_eq!(crate::core::integrations::list_integrations().expect("list").len(), 1);
+        });
+    }
+
+    #[test]
+    fn an_account_with_no_usable_definition_cannot_sign_in_and_goes_with_its_server() {
+        with_temp_home(|| {
+            deliver(&[definition("con-orphan"), definition("con-spoilt")]);
+            let gone = connect("con-orphan", "Acme");
+            let spoilt = connect("con-spoilt", "Acme");
+            fs::remove_dir_all(integration_dir("con-orphan")).expect("remove");
+            fs::write(integration_dir("con-spoilt").join("active/integration.json"), "{")
+                .expect("damage");
+            for (id, account) in [("con-orphan", gone), ("con-spoilt", spoilt)] {
+                let refused = sign_in_scopes(&account.server, &url(id)).expect_err("no scopes known");
+                assert!(refused.contains(id), "{}", refused);
+
+                crate::core::delete_mcp_server_config(&account.server).expect("delete");
+                assert_eq!(read_connection(&account.id), Ok(None));
+                assert_eq!(has_oauth_token(&account.server, &url(id)), Ok(false));
+            }
+            assert_eq!(servers(), Vec::<String>::new());
+        });
+    }
+
+    #[test]
+    fn an_account_whose_entry_is_not_json_can_be_disconnected() {
+        with_temp_home(|| {
+            deliver(&[definition("con-torn")]);
+            let account = connect("con-torn", "Acme");
+            let entry = crate::core::mcp_servers::get_mcp_servers_dir()
+                .expect("dir")
+                .join(format!("{}.json", account.server));
+            fs::write(&entry, "{").expect("damage");
+            disconnect_integration(&account.id).expect("disconnect");
+            assert!(!entry.exists());
+            assert_eq!(has_oauth_token(&account.server, &url("con-torn")), Ok(false));
+            assert_eq!(list_connections().expect("list"), []);
+        });
+    }
+
+    #[test]
+    fn disconnecting_keeps_an_entry_and_a_sign_in_the_user_made_for_another_service() {
+        with_temp_home(|| {
+            deliver(&[definition("con-else")]);
+            save_server("mine", &url("con-else"));
+            let adopted = adopt_integration_server("con-else", "mine", "Mine").expect("adopt");
+            for account in [adopted, connect("con-else", "Acme")] {
+                let other = "https://con-elsewhere.dev/mcp";
+                save_server(&account.server, other);
+                store_oauth_token(&account.server, other, "kept").expect("token");
+                disconnect_integration(&account.id).expect("disconnect");
+                assert_eq!(load_oauth_token(&account.server, other).as_deref(), Ok("kept"));
+                assert!(servers().contains(&account.server));
+                assert_eq!(read_connection(&account.id), Ok(None));
+            }
+            assert_eq!(take_revoked(), [], "no sign-in was removed");
+        });
+    }
+
+    #[test]
+    fn disconnecting_asks_the_service_to_end_the_sign_in() {
+        with_temp_home(|| {
+            deliver(&[definition("con-revoke")]);
+            let account = connect("con-revoke", "Acme");
+            take_revoked();
+            disconnect_integration(&account.id).expect("disconnect");
+            assert_eq!(take_revoked(), [(url("con-revoke"), "Acme-token".to_string())]);
+        });
+    }
+
+    /// Deliver `id` with its sign-in server at `base`.
+    fn deliver_at(id: &str, base: &str) {
+        super::super::definition::loopback::allow_on_this_thread();
+        let mut local = definition(id);
+        local["provides"]["mcp_servers"][0]["config"]["url"] = json!(format!("{}/mcp", base));
+        deliver(&[local]);
+    }
+
+    #[test]
+    fn signing_in_again_asks_for_exactly_the_scopes_of_the_definition() {
+        with_temp_home(|| {
+            let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let seen = asked.clone();
+            approve_in_browser(move |url| {
+                let url = reqwest::Url::parse(url).expect("url");
+                seen.borrow_mut().extend(
+                    url.query_pairs().filter(|(key, _)| key == "scope").map(|(_, v)| v.into_owned()),
+                );
+            });
+            let (result, _) = with_service(
+                |_| {},
+                |base| async move {
+                    deliver_at("con-again", &base);
+                    let account = connect_integration("con-again", "Acme", |_| async {
+                        Ok(SignedIn::fixture("first"))
+                    })
+                    .await?;
+                    crate::oauth::authorize_server(&account.server, &format!("{}/mcp", base)).await
+                },
+            );
+            assert_eq!(result.as_deref(), Ok("new"));
+            assert_eq!(asked.take(), ["read"], "the service also offers write and admin");
+        });
+    }
+
+    #[test]
+    fn a_sign_in_that_ends_after_a_disconnect_stores_nothing() {
+        with_temp_home(|| {
+            for (id, adopted) in [("con-late", false), ("con-later", true)] {
+                approve_in_browser(|_| {
+                    let account = list_connections().expect("list").remove(0);
+                    disconnect_integration(&account.id).expect("disconnect");
+                });
+                let (stored, _) = with_service(
+                    |_| {},
+                    |base| async move {
+                        let url = format!("{}/mcp", base);
+                        deliver_at(id, &base);
+                        let account = if adopted {
+                            save_server("mine", &url);
+                            adopt_integration_server(id, "mine", "Mine").expect("adopt")
+                        } else {
+                            connect_integration(id, "Acme", |_| async {
+                                Ok(SignedIn::fixture("first"))
+                            })
+                            .await
+                            .expect("connect")
+                        };
+                        crate::oauth::authorize_server(&account.server, &url)
+                            .await
+                            .expect_err("disconnected");
+                        has_oauth_token(&account.server, &url)
+                    },
+                );
+                assert_eq!(stored, Ok(false), "adopted: {adopted}");
+            }
         });
     }
 }

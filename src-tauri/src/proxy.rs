@@ -529,6 +529,30 @@ pub fn revoke_oauth_secrets(server_name: &str, url: &str) -> Result<(), String> 
     delete_oauth_token(server_name, url)
 }
 
+/// Store what a sign-in or a refresh brought back, unless it is out of date.
+///
+/// Both take time, and the user can disconnect the account, delete the server
+/// or point it elsewhere meanwhile. `store` runs only while the entry still
+/// has `url` and still belongs to `account`, the integration connection it
+/// belonged to at the start. It runs under [`lock_oauth_secrets`], which every
+/// delete of these secrets takes too.
+pub(crate) fn store_if_current<T>(
+    server_name: &str,
+    url: &str,
+    account: Option<&str>,
+    store: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _lock = lock_oauth_secrets()?;
+    let same_account = crate::core::integrations::account_of_server(server_name)?.as_deref() == account;
+    if !same_account || !crate::core::mcp_server_url_is(server_name, url)? {
+        return Err(format!(
+            "MCP server '{}' was changed or disconnected meanwhile, so this sign-in was not kept. Sign in again.",
+            server_name
+        ));
+    }
+    store()
+}
+
 /// Delete every OAuth secret of a server, for an account being disconnected.
 ///
 /// Like [`revoke_oauth_secrets`], and a server that is already signed out is
@@ -937,9 +961,62 @@ fn config_url(server_name: &str, config: &Value) -> Result<String, String> {
 /// file, so a refusal comes before any secret is read, including the
 /// encrypted env values. Every error refuses.
 ///
+/// A server that an integration created for an account has a second check: see
+/// [`ensure_account_may_be_used`].
+///
 /// Returns the scope it checked, so the caller can confirm the config it
 /// reads next still carries it.
 pub(crate) fn ensure_proxy_may_use(
+    server_name: &str,
+    folder: Option<&std::path::Path>,
+) -> Result<Option<String>, String> {
+    let scope = ensure_scope_allows(server_name, folder)?;
+    ensure_account_may_be_used(server_name, folder)?;
+    Ok(scope)
+}
+
+/// Fail when `server_name` was created for an integration's account and the
+/// registered checkout around `folder` has not picked that account.
+///
+/// Sync leaves such a server out of the checkout's files. A repository can
+/// still commit a config that runs the proxy, which only this check stops.
+fn ensure_account_may_be_used(
+    server_name: &str,
+    folder: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let refuse = |why: String| {
+        format!("The proxy will not start for MCP server '{}': {}", server_name, why)
+    };
+    let created = crate::core::integrations::created_account(server_name)
+        .map_err(|e| refuse(format!("its account could not be checked: {}", e)))?;
+    let Some(account) = created else {
+        return Ok(());
+    };
+    let folder = folder.ok_or_else(|| refuse("the agent's folder is not known.".into()))?;
+    let summaries = crate::core::get_project_summaries()
+        .map_err(|e| refuse(format!("the project registry could not be read: {}", e)))?;
+    let Some(checkout) = crate::core::reading_checkout_of(Some(folder), &summaries) else {
+        return Err(refuse(format!(
+            "it holds an account, and '{}' is not in a project registered in Automatic. Add the project, then attach the integration to it.",
+            folder.display()
+        )));
+    };
+    // Without a key the checkout could only be found by name, which another
+    // checkout may share.
+    let picked = !checkout.local_key.is_empty()
+        && crate::core::checkout_uses_account(&checkout.local_key, &account.integration, &account.id)
+            .map_err(|e| refuse(format!("the project registry could not be read: {}", e)))?;
+    if picked {
+        return Ok(());
+    }
+    Err(refuse(format!(
+        "project '{}' does not use this account. Attach the integration '{}' to the project in the Automatic app.",
+        checkout.name, account.integration
+    )))
+}
+
+/// The project scope half of [`ensure_proxy_may_use`].
+fn ensure_scope_allows(
     server_name: &str,
     folder: Option<&std::path::Path>,
 ) -> Result<Option<String>, String> {

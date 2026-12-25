@@ -44,6 +44,9 @@ pub struct IntegrationUpdate {
     pub version: String,
     /// What it can reach that the copy in use cannot, one sentence each.
     pub changes: Vec<String>,
+    /// Names the exact files that wait. An approval gives it back, so it
+    /// approves what the user saw and nothing that arrived since.
+    pub digest: String,
 }
 
 fn app_version() -> Result<semver::Version, String> {
@@ -111,7 +114,7 @@ pub fn active_definitions() -> Result<Vec<IntegrationDefinition>, String> {
     Ok(definitions)
 }
 
-fn stored_ids() -> Result<Vec<String>, String> {
+pub(super) fn stored_ids() -> Result<Vec<String>, String> {
     let dir = integrations_dir()?;
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -133,8 +136,11 @@ pub fn waiting_update(id: &str) -> Result<Option<IntegrationUpdate>, String> {
         return Ok(None);
     };
     let changes = pending_changes(id, &available)?;
-    Ok((!changes.is_empty())
-        .then_some(IntegrationUpdate { version: available.version, changes }))
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    let digest = skill_tree_sha(&copy_dir(id, Copy::Available)?)?;
+    Ok(Some(IntegrationUpdate { version: available.version, changes, digest }))
 }
 
 /// How `available` widens the access of the copy in use. Empty when the two
@@ -292,22 +298,35 @@ fn restore_interrupted(id: &str, copy: Copy) -> Result<(), String> {
     fs::rename(&aside, &dest).map_err(|e| format!("restore {}: {}", dest.display(), e))
 }
 
-/// Make the available copy of `id` the one in use, whatever it changes.
-/// Returns its definition. The caller has the user's approval, or there was
-/// nothing to approve.
-pub fn activate_available(id: &str) -> Result<IntegrationDefinition, String> {
+/// Make the update of `id` that the user approved the one in use. `digest` is
+/// the one [`waiting_update`] gave. Refused when the files changed since.
+pub fn approve_update(id: &str, digest: &str) -> Result<(), String> {
+    activate(id, Some(digest))
+}
+
+/// Make the available copy of `id` the one in use. `approved` is the digest
+/// the user approved, or `None` when there is nothing to approve.
+fn activate(id: &str, approved: Option<&str>) -> Result<(), String> {
     let _writes = hold_library_writes();
-    let definition = read_copy(id, Copy::Available)?
+    read_copy(id, Copy::Available)?
         .ok_or_else(|| format!("There is no integration '{}'", id))?;
-    if same_files(id)? {
-        return Ok(definition);
-    }
     let dir = integration_dir(id)?;
     let staged = staging_dir(&dir)?;
     let copy = staged.path().join("new");
     copy_tree(&copy_dir(id, Copy::Available)?, &copy)?;
-    replace_copy(id, Copy::Active, &copy)?;
-    Ok(definition)
+    // Checked on the copy about to be used, not on the files it came from.
+    if let Some(approved) = approved {
+        if skill_tree_sha(&copy)? != approved {
+            return Err(
+                "This update changed since you opened it. Look at it again, then approve it."
+                    .to_string(),
+            );
+        }
+    }
+    if same_files(id)? {
+        return Ok(());
+    }
+    replace_copy(id, Copy::Active, &copy)
 }
 
 pub(super) fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
@@ -335,7 +354,7 @@ fn settle(id: &str) -> Result<(), String> {
     }
     let changes = pending_changes(id, &available)?;
     if changes.is_empty() {
-        activate_available(id)?;
+        activate(id, None)?;
     } else {
         eprintln!(
             "[automatic] integration '{}' {} waits for approval: {}",
@@ -445,9 +464,12 @@ pub(crate) mod fixtures {
         format!("---\nname: {}\ndescription: Use {}.\n---\n\n{}\n", name, name, body)
     }
 
-    /// Deliver a library with `definitions`, each with a `SKILL.md` for every
-    /// skill it names, whose body is `body`.
-    pub(crate) fn deliver_with(definitions: &[Value], body: &str) -> Result<(), String> {
+    /// The entries and files of a library with `definitions`, each with a
+    /// `SKILL.md` for every skill it names, whose body is `body`.
+    pub(crate) fn library_with(
+        definitions: &[Value],
+        body: &str,
+    ) -> (Vec<RawEntry>, std::collections::HashMap<String, Vec<u8>>) {
         let mut assets = Vec::new();
         let mut contents = std::collections::HashMap::new();
         for definition in definitions {
@@ -462,14 +484,25 @@ pub(crate) mod fixtures {
             let listed: Vec<Value> =
                 files.iter().map(|(path, _)| json!({ "path": path, "sha256": "" })).collect();
             assets.push(json!({ "kind": "integration", "id": id, "root": root, "files": listed }));
-            contents.extend(files);
+            contents.extend(files.into_iter().map(|(path, text)| (path, text.into_bytes())));
         }
-        let entries: Vec<RawEntry> = serde_json::from_value(json!(assets)).expect("entries");
+        (serde_json::from_value(json!(assets)).expect("entries"), contents)
+    }
+
+    /// Deliver the library of [`library_with`].
+    pub(crate) fn deliver_with(definitions: &[Value], body: &str) -> Result<(), String> {
+        let (entries, contents) = library_with(definitions, body);
         install(
             &entries,
-            |path| contents.get(path).map(|c| c.clone().into_bytes()).ok_or("missing".to_string()),
+            |path| contents.get(path).cloned().ok_or("missing".to_string()),
             |_| Ok(true),
         )
+    }
+
+    /// Approve the update of `id` that waits now.
+    pub(crate) fn approve_waiting(id: &str) {
+        let update = waiting_update(id).expect("readable").expect("an update waits");
+        approve_update(id, &update.digest).expect("approve");
     }
 
     pub(crate) fn deliver(definitions: &[Value]) {
@@ -579,7 +612,7 @@ mod tests {
             let mut update = definition("alpha");
             update["version"] = json!("2.0.0");
             update["sign_in"][0]["scopes"] = json!(["read", "write"]);
-            deliver(&[update]);
+            deliver(std::slice::from_ref(&update));
             assert_eq!(active_version("alpha").as_deref(), Some("1.0.0"));
             let waiting = waiting_update("alpha").expect("readable").expect("an update waits");
             assert_eq!(waiting.version, "2.0.0");
@@ -589,7 +622,19 @@ mod tests {
             install(&[], |_| Err("no files".into()), |_| Ok(true)).expect("start");
             assert_eq!(active_version("alpha").as_deref(), Some("1.0.0"));
 
-            activate_available("alpha").expect("approved");
+            let seen = waiting.digest;
+            // The files move on between the look and the click.
+            let mut later = update.clone();
+            later["version"] = json!("2.0.1");
+            later["sign_in"][0]["scopes"] = json!(["read", "write", "admin"]);
+            deliver(&[later]);
+            let refused = approve_update("alpha", &seen).expect_err("not what the user saw");
+            assert!(refused.contains("changed since you opened it"), "{}", refused);
+            assert_eq!(active_version("alpha").as_deref(), Some("1.0.0"));
+
+            deliver(&[update]);
+            assert_eq!(waiting_update("alpha").expect("readable").expect("waits").digest, seen);
+            approve_update("alpha", &seen).expect("approved");
             assert_eq!(active_version("alpha").as_deref(), Some("2.0.0"));
             assert_eq!(waiting_update("alpha").expect("readable"), None);
         });

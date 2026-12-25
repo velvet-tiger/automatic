@@ -2099,7 +2099,7 @@ fn skill_entries() -> Result<Vec<LibraryEntry>, String> {
 }
 
 /// Every skill folder Automatic loads skills from, except the library.
-fn external_skill_folders() -> Result<Vec<PathBuf>, String> {
+pub(crate) fn external_skill_folders() -> Result<Vec<PathBuf>, String> {
     let library = super::paths::get_library_skills_dir()?;
     Ok(super::skills::get_all_skill_sources()
         .into_iter()

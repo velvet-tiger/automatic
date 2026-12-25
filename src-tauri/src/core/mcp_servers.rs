@@ -405,6 +405,22 @@ pub fn saved_mcp_server_url(name: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// The registry file of `name` as it is stored, or `None` when there is none.
+/// Env values stay encrypted, so this never reads the secret store.
+pub(crate) fn stored_mcp_server_config(name: &str) -> Result<Option<serde_json::Value>, String> {
+    if !is_valid_name(name) {
+        return Err("Invalid server name".into());
+    }
+    let path = get_mcp_servers_dir()?.join(format!("{}.json", name));
+    match fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str(&raw)
+            .map(Some)
+            .map_err(|e| format!("The config of MCP server '{}' is not valid JSON: {}", name, e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to read MCP server '{}': {}", name, e)),
+    }
+}
+
 /// Whether `url` is the URL saved for the server `name`. False when the
 /// server is not stored or has no URL.
 ///
@@ -663,9 +679,16 @@ pub fn delete_mcp_server_config(name: &str) -> Result<(), String> {
 ///
 /// Refuses a server that holds an integration's account. The commands check
 /// that before they start, and this covers the deletes that have no command,
-/// such as one a cloud sync delivers.
+/// such as one a cloud sync delivers. When the integration's definition is
+/// gone, nothing else can disconnect the account, so this does it first.
 pub fn delete_mcp_server_config_reporting(name: &str) -> Result<Vec<String>, String> {
     super::deletion_guards::ensure_no_account(name)?;
+    if let Some(account) = super::integrations::account_of_server(name)? {
+        super::integrations::disconnect_integration(&account)?;
+        for (project, error) in super::forget_account_everywhere(&account) {
+            eprintln!("[automatic] '{}' still names a removed account: {}", project, error);
+        }
+    }
     remove_mcp_server_entry(name)
 }
 
@@ -678,7 +701,13 @@ pub(crate) fn remove_mcp_server_entry(name: &str) -> Result<Vec<String>, String>
     record_legacy_oauth_urls()?;
     let dir = get_mcp_servers_dir()?;
     let path = dir.join(format!("{}.json", name));
-    let secret_problems = match stored_server_url(&path)? {
+    let stored_url = stored_server_url(&path)?;
+    // The entry goes first. A token refresh stores nothing for an entry that
+    // is gone, so none can put a token back after the secrets are deleted.
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
+    let secret_problems = match stored_url {
         StoredUrl::Known(Some(url)) => crate::proxy::forget_oauth_secrets_reporting(name, &url),
         StoredUrl::Known(None) => Vec::new(),
         // The server may have had a URL once, under an older version.
@@ -686,10 +715,6 @@ pub(crate) fn remove_mcp_server_entry(name: &str) -> Result<Vec<String>, String>
             crate::proxy::forget_legacy_oauth_secrets_reporting(name)
         }
     };
-
-    if path.exists() {
-        fs::remove_file(&path).map_err(|e| e.to_string())?;
-    }
     super::invalidate_connection_status(name);
 
     remove_recently_added("mcp_servers", name);

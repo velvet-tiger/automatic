@@ -335,7 +335,7 @@ pub fn split_project(project: &Project) -> Result<(ProjectFields, ProjectFields)
 /// `preserve_order` feature, and sorts otherwise. Sorting here makes the
 /// written order independent of that feature, so a dependency change cannot
 /// reorder every committed config.
-fn sort_keys(value: &Value) -> Value {
+pub(crate) fn sort_keys(value: &Value) -> Value {
     match value {
         Value::Object(map) => {
             let mut entries: Vec<(&String, &Value)> = map.iter().collect();

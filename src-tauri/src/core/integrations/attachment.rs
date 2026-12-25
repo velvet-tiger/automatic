@@ -9,12 +9,15 @@
 //! integrations, and a profile, may record the same item. It stays until the
 //! last of them stops providing it.
 
-use super::connections::{connections_of, has_usable_server, read_connection, IntegrationConnection};
+use super::connections::{
+    connection_using_server, connections_of, created_accounts, has_usable_server, read_connection,
+    IntegrationConnection,
+};
 use super::definition::{is_valid_integration_id, IntegrationDefinition};
-use super::items::shared_server_entries;
+use super::items::{same_name, shared_server_entries, usable_skill};
 use super::store::active_definition;
 use crate::core::{
-    get_rules_dir, skill_exists, ProfileContribution, ProfileResourceKind, Project, ProjectProfile,
+    get_rules_dir, ProfileContribution, ProfileResourceKind, Project, ProjectProfile,
 };
 
 /// Ids in `project.integrations` that this checkout has not confirmed.
@@ -70,25 +73,52 @@ pub fn account_for_attach(id: &str, chosen: Option<&str>) -> Result<Option<Strin
     }
 }
 
-/// Everything `definition` gives `project` now. Only items the library has:
-/// one the user deleted is not put back into projects.
-fn wanted_items(
+/// The servers among `names` that `project` lists and may not use: Automatic
+/// created each for an account, and this checkout has not confirmed the
+/// integration with that account. The committed list can name any server, so
+/// it is not enough on its own.
+pub(crate) fn servers_needing_attachment(
     project: &Project,
-    definition: &IntegrationDefinition,
-) -> Result<ProfileContribution, String> {
+    names: &[&str],
+) -> Result<Vec<String>, String> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let refused: Vec<String> = created_accounts(names)?
+        .into_iter()
+        .filter(|account| {
+            is_unconfirmed(project, &account.integration)
+                || project.local_integration_accounts.get(&account.integration) != Some(&account.id)
+        })
+        .map(|account| account.server)
+        .collect();
+    Ok(names
+        .iter()
+        .filter(|name| refused.iter().any(|server| same_name(server, name)))
+        .map(|name| name.to_string())
+        .collect())
+}
+
+/// What an integration gives a project now.
+struct Wanted {
+    items: ProfileContribution,
+    /// The server of the project's account, which is also in `items`.
+    account_server: Option<String>,
+}
+
+/// Everything `definition` gives `project` now. Only items that are there:
+/// one the user deleted is not put back into projects.
+fn wanted_items(project: &Project, definition: &IntegrationDefinition) -> Result<Wanted, String> {
     let rules_dir = get_rules_dir()?;
     let mut mcp_servers = shared_server_entries(definition)?;
-    if let Some(account) = project_account(project, definition)? {
-        mcp_servers.push(account.server);
+    let account_server = project_account(project, definition)?.map(|account| account.server);
+    mcp_servers.extend(account_server.clone());
+    let mut skills = Vec::new();
+    for skill in &definition.provides.skills {
+        skills.extend(usable_skill(&skill.name)?);
     }
-    Ok(ProfileContribution {
-        skills: definition
-            .provides
-            .skills
-            .iter()
-            .map(|skill| skill.name.clone())
-            .filter(|skill| skill_exists(skill))
-            .collect(),
+    let items = ProfileContribution {
+        skills,
         rules: definition
             .provides
             .rules
@@ -98,7 +128,8 @@ fn wanted_items(
             .collect(),
         mcp_servers,
         ..ProfileContribution::default()
-    })
+    };
+    Ok(Wanted { items, account_server })
 }
 
 /// Bring `project`'s lists in step with its integrations. Returns whether
@@ -173,16 +204,20 @@ fn apply(
     project: &mut Project,
     profiles: &[ProjectProfile],
     id: &str,
-    wanted: &ProfileContribution,
+    wanted: &Wanted,
 ) -> bool {
+    let Wanted { items: wanted, account_server } = wanted;
     let previous = project.integration_contributions.remove(id).unwrap_or_default();
     let mut changed = false;
-    let mut released_disabled_server = false;
+    // Whether the server of the account it used before was switched off.
+    let mut account_was_off = false;
     for (kind, item) in items_of(&previous) {
         if !kind.contains(kind.contribution(wanted), &item) {
-            let was_disabled = kind == ProfileResourceKind::McpServer
-                && kind.contains(&project.disabled_mcp_servers, &item);
-            released_disabled_server |= release(project, profiles, kind, &item) && was_disabled;
+            let was_off = kind == ProfileResourceKind::McpServer
+                && kind.contains(&project.disabled_mcp_servers, &item)
+                && connection_using_server(&item)
+                    .is_ok_and(|account| account.is_some_and(|a| a.integration == id));
+            account_was_off |= release(project, profiles, kind, &item) && was_off;
             changed = true;
         }
     }
@@ -197,9 +232,11 @@ fn apply(
                 list.push(item.clone());
                 changed = true;
                 // The account changed on a server the user had switched off.
-                if kind == ProfileResourceKind::McpServer && released_disabled_server {
+                if kind == ProfileResourceKind::McpServer
+                    && account_was_off
+                    && account_server.as_ref() == Some(&item)
+                {
                     project.disabled_mcp_servers.push(item.clone());
-                    released_disabled_server = false;
                 }
                 item
             }

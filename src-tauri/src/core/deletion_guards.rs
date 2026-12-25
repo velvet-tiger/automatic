@@ -89,10 +89,11 @@ pub fn protection_of(kind: LibraryAssetKind, name: &str) -> Result<Option<Protec
 }
 
 /// The integration whose account the MCP server `name` holds, as a
-/// protection. This is about deleting only, so [`protection_of`] leaves it
+/// protection. `None` when its definition cannot be used, because the delete
+/// then disconnects the account itself. This is about deleting only, so [`protection_of`] leaves it
 /// out: a remote source may still update a server the user connected.
 fn account_protection(name: &str) -> Result<Option<Protection>, String> {
-    Ok(super::integrations::integration_using_server(name)?.map(Protection::Integration))
+    Ok(super::integrations::integration_guarding_server(name)?.map(Protection::Integration))
 }
 
 /// Refuse to delete the MCP server `name` while it holds an account.

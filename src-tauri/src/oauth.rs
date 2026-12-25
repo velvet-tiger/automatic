@@ -96,7 +96,13 @@ pub async fn discover_auth_server(mcp_url: &str) -> Result<AuthorizationServerMe
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
+    discover_auth_server_with(&client, mcp_url).await
+}
 
+async fn discover_auth_server_with(
+    client: &reqwest::Client,
+    mcp_url: &str,
+) -> Result<AuthorizationServerMetadata, String> {
     let base = Url::parse(mcp_url).map_err(|e| format!("invalid MCP URL: {}", e))?;
 
     // Step 1: Try Protected Resource Metadata (RFC 9728).
@@ -256,30 +262,38 @@ impl SignedIn {
 /// the access token.
 pub async fn authorize_server(server_name: &str, mcp_url: &str) -> Result<String, String> {
     ensure_saved_url(server_name, mcp_url)?;
+    let account = crate::core::integrations::account_of_server(server_name)?;
     let scopes = crate::core::integrations::sign_in_scopes(server_name, mcp_url)?;
     let signed_in = obtain_sign_in(mcp_url, scopes.as_deref()).await?;
-    store_sign_in(server_name, mcp_url, &signed_in)?;
+    store_sign_in(server_name, mcp_url, account.as_deref(), &signed_in)?;
     Ok(signed_in.0.access_token)
 }
 
 /// Store a sign-in for a server, filed under the URL it was issued for.
+/// `account` is the connection the server belonged to when the sign-in began.
+/// Refused when the server changed since, as [`crate::proxy::store_if_current`]
+/// explains.
 pub(crate) fn store_sign_in(
     server_name: &str,
     mcp_url: &str,
+    account: Option<&str>,
     signed_in: &SignedIn,
 ) -> Result<(), String> {
     let credentials = &signed_in.0;
-    crate::proxy::store_oauth_token(server_name, mcp_url, &credentials.access_token)?;
+    crate::proxy::store_if_current(server_name, mcp_url, account, || {
+        crate::proxy::store_oauth_token(server_name, mcp_url, &credentials.access_token)?;
 
-    // Best-effort: store full credentials for future refresh.
-    // If this fails the access token is already saved, so auth succeeded —
-    // the only downside is that silent refresh won't be available.
-    if let Ok(creds_json) = serde_json::to_string(credentials) {
-        if let Err(e) = crate::proxy::store_oauth_credentials(server_name, mcp_url, &creds_json) {
-            eprintln!("warning: could not store OAuth credentials for refresh: {e}");
+        // Best-effort: store full credentials for future refresh.
+        // If this fails the access token is already saved, so auth succeeded —
+        // the only downside is that silent refresh won't be available.
+        if let Ok(creds_json) = serde_json::to_string(credentials) {
+            if let Err(e) = crate::proxy::store_oauth_credentials(server_name, mcp_url, &creds_json)
+            {
+                eprintln!("warning: could not store OAuth credentials for refresh: {e}");
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Perform the full OAuth 2.1 PKCE flow for the MCP server at `mcp_url`:
@@ -334,7 +348,7 @@ pub(crate) async fn obtain_sign_in(
 
     // 5. Open browser.
     let auth_url_str = auth_url.to_string();
-    if open::that(&auth_url_str).is_err() {
+    if open_browser(&auth_url_str).is_err() {
         return Err(format!(
             "Failed to open browser. Please visit: {}",
             auth_url_str
@@ -372,6 +386,17 @@ pub(crate) async fn obtain_sign_in(
             .map(|d| d.as_secs())
             .unwrap_or(0),
     }))
+}
+
+#[cfg(not(test))]
+fn open_browser(url: &str) -> std::io::Result<()> {
+    open::that(url)
+}
+
+/// A test must never open a browser. It gives a function that plays the user.
+#[cfg(test)]
+fn open_browser(url: &str) -> std::io::Result<()> {
+    fixtures::visit(url)
 }
 
 /// The `scope` parameter of a sign-in: `listed` and nothing else when a
@@ -728,6 +753,7 @@ async fn exchange_code(
 /// `mcp_url` is the server's URL. The credentials are read from the entry
 /// for that URL, and the new token is filed under it.
 pub async fn refresh_token(server_name: &str, mcp_url: &str) -> Result<String, String> {
+    let account = crate::core::integrations::account_of_server(server_name)?;
     let creds_json = crate::proxy::load_oauth_credentials(server_name, mcp_url)?;
     let creds: StoredOAuthCredentials = serde_json::from_str(&creds_json)
         .map_err(|e| format!("invalid stored credentials: {}", e))?;
@@ -770,9 +796,6 @@ pub async fn refresh_token(server_name: &str, mcp_url: &str) -> Result<String, S
         .await
         .map_err(|e| format!("failed to parse refresh response: {}", e))?;
 
-    // Update stored credentials.
-    crate::proxy::store_oauth_token(server_name, mcp_url, &token_response.access_token)?;
-
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -787,9 +810,282 @@ pub async fn refresh_token(server_name: &str, mcp_url: &str) -> Result<String, S
     };
     let updated_json =
         serde_json::to_string(&updated).map_err(|e| format!("failed to serialize: {}", e))?;
-    crate::proxy::store_oauth_credentials(server_name, mcp_url, &updated_json)?;
+    store_refreshed(server_name, mcp_url, account.as_deref(), &creds_json, &updated, &updated_json)
+}
 
-    Ok(token_response.access_token)
+/// Store a refreshed token in place of the credentials `replaced`, and return
+/// the token to use now.
+///
+/// When something else stored other credentials meanwhile, such as another
+/// proxy's refresh or a new sign-in, those stay and their token is returned.
+/// When they are gone, the server was signed out and this is an error.
+fn store_refreshed(
+    server_name: &str,
+    mcp_url: &str,
+    account: Option<&str>,
+    replaced: &str,
+    updated: &StoredOAuthCredentials,
+    updated_json: &str,
+) -> Result<String, String> {
+    crate::proxy::store_if_current(server_name, mcp_url, account, || {
+        let stored = crate::proxy::load_oauth_credentials(server_name, mcp_url)?;
+        if stored != replaced {
+            let stored: StoredOAuthCredentials = serde_json::from_str(&stored)
+                .map_err(|e| format!("invalid stored credentials: {}", e))?;
+            return Ok(stored.access_token);
+        }
+        crate::proxy::store_oauth_token(server_name, mcp_url, &updated.access_token)?;
+        crate::proxy::store_oauth_credentials(server_name, mcp_url, updated_json)?;
+        Ok(updated.access_token.clone())
+    })
+}
+
+// ── Revocation ───────────────────────────────────────────────────────────────
+
+/// How long the whole revocation may take, lookup included.
+const REVOKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A sign-in to take back at the service. It holds tokens, so it has no
+/// `Debug`.
+pub(crate) struct Revocation {
+    mcp_url: String,
+    client_id: String,
+    access_token: String,
+    refresh_token: Option<String>,
+}
+
+/// What it takes to revoke the sign-in stored for a server at `mcp_url`. Read
+/// before the secrets are deleted. `None` when there is nothing to revoke, or
+/// it cannot be read: revoking is best effort.
+pub(crate) fn stored_revocation(server_name: &str, mcp_url: &str) -> Option<Revocation> {
+    let json = crate::proxy::load_oauth_credentials(server_name, mcp_url).ok()?;
+    let stored: StoredOAuthCredentials = serde_json::from_str(&json).ok()?;
+    Some(Revocation {
+        mcp_url: mcp_url.to_string(),
+        client_id: stored.client_id,
+        access_token: stored.access_token,
+        refresh_token: stored.refresh_token.filter(|token| !token.is_empty()),
+    })
+}
+
+/// Ask the service to end a sign-in whose secrets are already deleted here.
+/// Returns at once. A failure is logged and changes nothing, because the user
+/// is disconnected either way.
+pub(crate) fn revoke_in_background(revocation: Revocation) {
+    #[cfg(test)]
+    fixtures::record_revocation(revocation);
+    #[cfg(not(test))]
+    {
+        let started = std::thread::Builder::new().name("oauth-revoke".to_string()).spawn(move || {
+            let outcome = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())
+                .and_then(|runtime| {
+                    runtime.block_on(async {
+                        let client = revocation_client(true)?;
+                        tokio::time::timeout(REVOKE_TIMEOUT, revoke(&client, &revocation))
+                            .await
+                            .map_err(|_| "the service took too long".to_string())?
+                    })
+                });
+            if let Err(e) = outcome {
+                eprintln!("[automatic] a sign-in was removed here but not revoked: {}", e);
+            }
+        });
+        if let Err(e) = started {
+            eprintln!("[automatic] a sign-in was removed here but not revoked: {}", e);
+        }
+    }
+}
+
+/// A client that sends a token only to the address it was given, and with
+/// `https_only` only over HTTPS. Only a test, whose service is on this
+/// machine, turns that off.
+fn revocation_client(https_only: bool) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(REVOKE_TIMEOUT)
+        .https_only(https_only)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// Revoke both tokens at the endpoint the service lists (RFC 7009). A service
+/// that lists none is left alone. No error names a token.
+async fn revoke(client: &reqwest::Client, revocation: &Revocation) -> Result<(), String> {
+    let metadata = discover_auth_server_with(client, &revocation.mcp_url).await?;
+    let Some(endpoint) = metadata.extra.get("revocation_endpoint").and_then(|v| v.as_str()) else {
+        return Ok(());
+    };
+    // The refresh token first: it is the one that lasts.
+    let tokens = revocation
+        .refresh_token
+        .iter()
+        .map(|token| ("refresh_token", token))
+        .chain([("access_token", &revocation.access_token)]);
+    let mut problem = Ok(());
+    for (kind, token) in tokens {
+        let form = [
+            ("token", token.as_str()),
+            ("token_type_hint", kind),
+            ("client_id", revocation.client_id.as_str()),
+        ];
+        match client.post(endpoint).form(&form).send().await {
+            Ok(response) if response.status().is_success() => {}
+            Ok(response) => {
+                problem = Err(format!("the service answered HTTP {}", response.status().as_u16()));
+            }
+            Err(e) => problem = Err(format!("the request failed: {}", e)),
+        }
+    }
+    problem
+}
+
+/// A stand-in for the browser and for an authorization server.
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use super::*;
+    use std::cell::RefCell;
+    use std::io::{Read, Write};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    type Visit = Box<dyn Fn(&str)>;
+
+    thread_local! {
+        static BROWSER: RefCell<Option<Visit>> = const { RefCell::new(None) };
+        static REVOKED: RefCell<Vec<Revocation>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Let sign-ins on this thread succeed. `visit` gets each address the
+    /// browser would open, before the user approves there.
+    pub(crate) fn approve_in_browser(visit: impl Fn(&str) + 'static) {
+        BROWSER.set(Some(Box::new(visit)));
+    }
+
+    pub(super) fn visit(url: &str) -> std::io::Result<()> {
+        BROWSER.with_borrow(|browser| match browser {
+            Some(visit) => {
+                visit(url);
+                approve(url);
+                Ok(())
+            }
+            None => Err(std::io::Error::other("no browser in tests")),
+        })
+    }
+
+    /// Call the redirect address of the authorization URL `url`, as the
+    /// service does after the user approves.
+    fn approve(url: &str) {
+        let query: HashMap<String, String> =
+            Url::parse(url).expect("url").query_pairs().into_owned().collect();
+        let callback = Url::parse(&query["redirect_uri"]).expect("redirect");
+        let port = callback.port().expect("port");
+        let state = query["state"].clone();
+        std::thread::spawn(move || {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            write!(stream, "GET /callback?code=c&state={} HTTP/1.1\r\nHost: x\r\n\r\n", state)
+                .expect("send");
+            let _ = stream.read_to_end(&mut Vec::new());
+        });
+    }
+
+    pub(super) fn record_revocation(revocation: Revocation) {
+        REVOKED.with_borrow_mut(|revoked| revoked.push(revocation));
+    }
+
+    /// The address and access token of each sign-in this thread would have
+    /// revoked at its service.
+    pub(crate) fn take_revoked() -> Vec<(String, String)> {
+        REVOKED.take().into_iter().map(|r| (r.mcp_url, r.access_token)).collect()
+    }
+
+    /// Run `work` beside an MCP server with an authorization server, both on
+    /// this thread, and return its output and every request as text. `work`
+    /// gets the server's base address. `on_request` sees each request before
+    /// it is answered.
+    pub(crate) fn with_service<T, Fut: std::future::Future<Output = T>>(
+        on_request: impl Fn(&str),
+        work: impl FnOnce(String) -> Fut,
+    ) -> (T, Vec<String>) {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+        runtime.expect("runtime").block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let base = format!("http://{}", listener.local_addr().expect("address"));
+            let seen = RefCell::new(Vec::new());
+            let serve = async {
+                loop {
+                    let (mut stream, _) = listener.accept().await.expect("accept");
+                    let request = read_request(&mut stream).await;
+                    on_request(&request);
+                    let answer = answer(&base, &request);
+                    seen.borrow_mut().push(request);
+                    let _ = stream.write_all(answer.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            };
+            let limit = std::time::Duration::from_secs(30);
+            let output = tokio::select! {
+                output = tokio::time::timeout(limit, work(base.clone())) => output.expect("in time"),
+                () = serve => unreachable!("it serves until the work is done"),
+            };
+            (output, seen.take())
+        })
+    }
+
+    fn answer(base: &str, request: &str) -> String {
+        let path = request.split_whitespace().nth(1).unwrap_or_default();
+        let (status, body) = match path {
+            "/.well-known/oauth-authorization-server"
+            | "/.well-known/oauth-authorization-server/mcp" => (
+                "200 OK",
+                serde_json::json!({
+                    "authorization_endpoint": format!("{}/authorize", base),
+                    "token_endpoint": format!("{}/token", base),
+                    "registration_endpoint": format!("{}/register", base),
+                    "revocation_endpoint": format!("{}/revoke", base),
+                    "scopes_supported": ["read", "write", "admin"],
+                })
+                .to_string(),
+            ),
+            "/register" => ("201 Created", r#"{"client_id":"client"}"#.to_string()),
+            "/token" => (
+                "200 OK",
+                r#"{"access_token":"new","token_type":"Bearer","refresh_token":"next"}"#.to_string(),
+            ),
+            "/revoke" => ("307 Temporary Redirect", String::new()),
+            _ => ("404 Not Found", String::new()),
+        };
+        format!(
+            "HTTP/1.1 {}\r\nContent-Type: application/json\r\nLocation: {}/moved\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            status, base, body.len(), body
+        )
+    }
+
+    /// One HTTP request: its headers, then a body of `Content-Length`.
+    async fn read_request(stream: &mut tokio::net::TcpStream) -> String {
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let read = stream.read(&mut chunk).await.unwrap_or(0);
+            bytes.extend_from_slice(&chunk[..read]);
+            let text = String::from_utf8_lossy(&bytes).to_string();
+            let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                if read == 0 {
+                    return text;
+                }
+                continue;
+            };
+            let length = head
+                .to_ascii_lowercase()
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
+                .unwrap_or(0);
+            if read == 0 || body.len() >= length {
+                return text;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -850,6 +1146,119 @@ mod tests {
             ensure_saved_url("sign-in-unsaved-fixture", "https://mcp.example.com/mcp")
                 .expect_err("no saved server");
         });
+    }
+
+    /// Save `server` at a local service, signed in with the token "old", and
+    /// refresh that token. `meanwhile` runs while the service has the request.
+    fn refresh_while(
+        server: &str,
+        meanwhile: impl Fn(&str),
+    ) -> (Result<String, String>, Option<String>) {
+        let ((result, url), _) = fixtures::with_service(
+            |request| {
+                if request.starts_with("POST /token") {
+                    let host = request.to_ascii_lowercase();
+                    let host = host.lines().find_map(|l| l.strip_prefix("host: ")).expect("host");
+                    meanwhile(&format!("http://{}/mcp", host));
+                }
+            },
+            |base| async move {
+                let url = format!("{}/mcp", base);
+                let config = serde_json::json!({ "type": "http", "url": url }).to_string();
+                crate::core::save_mcp_server_config(server, &config).expect("save");
+                let mut signed_in = SignedIn::fixture("old");
+                signed_in.0.token_endpoint = format!("{}/token", base);
+                store_sign_in(server, &url, None, &signed_in).expect("sign in");
+                (refresh_token(server, &url).await, url)
+            },
+        );
+        let stored = crate::proxy::load_oauth_token_if_present(server, &url).expect("read");
+        (result, stored)
+    }
+
+    fn with_home(test: impl FnOnce()) {
+        let home = tempfile::tempdir().expect("tempdir");
+        with_test_home(home.path().to_path_buf(), test);
+    }
+
+    #[test]
+    fn a_refresh_replaces_the_credentials_it_read() {
+        with_home(|| {
+            let (result, stored) = refresh_while("refresh-plain-fixture", |_| {});
+            assert_eq!(result.as_deref(), Ok("new"));
+            assert_eq!(stored.as_deref(), Some("new"));
+        });
+    }
+
+    #[test]
+    fn a_refresh_that_ends_after_a_sign_out_or_a_delete_stores_nothing() {
+        with_home(|| {
+            let server = "refresh-signed-out-fixture";
+            let (result, stored) = refresh_while(server, |url| {
+                crate::proxy::revoke_oauth_secrets(server, url).expect("sign out");
+            });
+            result.expect_err("signed out");
+            assert_eq!(stored, None);
+
+            let server = "refresh-deleted-fixture";
+            let (result, stored) = refresh_while(server, |_| {
+                crate::core::delete_mcp_server_config(server).expect("delete");
+            });
+            assert!(result.expect_err("deleted").contains("changed or disconnected"));
+            assert_eq!(stored, None);
+        });
+    }
+
+    #[test]
+    fn a_refresh_keeps_a_newer_sign_in() {
+        with_home(|| {
+            let server = "refresh-newer-fixture";
+            let (result, stored) = refresh_while(server, |url| {
+                store_sign_in(server, url, None, &SignedIn::fixture("newer")).expect("sign in");
+            });
+            assert_eq!(result.as_deref(), Ok("newer"));
+            assert_eq!(stored.as_deref(), Some("newer"));
+        });
+    }
+
+    #[test]
+    fn a_revocation_sends_both_tokens_and_follows_no_redirect() {
+        let revocation = |base: &str| Revocation {
+            mcp_url: format!("{}/mcp", base),
+            client_id: "client".to_string(),
+            access_token: "access".to_string(),
+            refresh_token: Some("refresh".to_string()),
+        };
+        let (result, requests) = fixtures::with_service(
+            |_| {},
+            |base| async move {
+                let client = revocation_client(false).expect("client");
+                revoke(&client, &revocation(&base)).await
+            },
+        );
+        assert_eq!(result, Err("the service answered HTTP 307".to_string()));
+        let sent: Vec<&str> = requests
+            .iter()
+            .filter(|request| request.starts_with("POST"))
+            .map(|request| request.rsplit("\r\n").next().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                "token=refresh&token_type_hint=refresh_token&client_id=client",
+                "token=access&token_type_hint=access_token&client_id=client"
+            ]
+        );
+        assert!(!requests.iter().any(|request| request.contains(" /moved ")), "{requests:?}");
+
+        let (result, requests) = fixtures::with_service(
+            |_| {},
+            |base| async move {
+                revoke(&revocation_client(true).expect("client"), &revocation(&base)).await
+            },
+        );
+        result.expect_err("HTTPS only");
+        assert!(requests.is_empty(), "{requests:?}");
     }
 
     #[test]

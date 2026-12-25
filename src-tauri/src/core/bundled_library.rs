@@ -107,6 +107,10 @@ struct RetiredEntry {
 /// library root, e.g. `rules/automatic/code.md`). Fails if the entry is
 /// missing.
 pub fn read_file(archive_path: &str) -> Result<Vec<u8>, String> {
+    #[cfg(test)]
+    if let Some(bytes) = fixtures::file(archive_path) {
+        return Ok(bytes);
+    }
     static CACHE: OnceLock<HashMap<String, Vec<u8>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| {
         let mut map = HashMap::new();
@@ -251,6 +255,10 @@ pub fn subagents() -> Vec<SubagentEntry> {
 /// library release holds them, and a malformed one is the installer's to
 /// refuse, so nothing here panics.
 pub fn integrations() -> Vec<RawEntry> {
+    #[cfg(test)]
+    if let Some(entries) = fixtures::integrations() {
+        return entries;
+    }
     manifest().assets.iter().filter(|e| e.kind == "integration").cloned().collect()
 }
 
@@ -267,6 +275,34 @@ pub fn retired_rules() -> Vec<String> {
             None => e.id.clone(),
         })
         .collect()
+}
+
+/// Integrations a test puts in the bundled library of its own thread.
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use super::RawEntry;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    type Library = (Vec<RawEntry>, HashMap<String, Vec<u8>>);
+
+    thread_local!(static LIBRARY: RefCell<Option<Library>> = const { RefCell::new(None) });
+
+    /// Run `work` with `library`, entries and their files, in place of the
+    /// bundled integrations.
+    pub(crate) fn with_bundled(library: Library, work: impl FnOnce()) {
+        LIBRARY.set(Some(library));
+        work();
+        LIBRARY.set(None);
+    }
+
+    pub(super) fn integrations() -> Option<Vec<RawEntry>> {
+        LIBRARY.with_borrow(|library| library.as_ref().map(|(entries, _)| entries.clone()))
+    }
+
+    pub(super) fn file(path: &str) -> Option<Vec<u8>> {
+        LIBRARY.with_borrow(|library| library.as_ref()?.1.get(path).cloned())
+    }
 }
 
 #[cfg(test)]

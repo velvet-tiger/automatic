@@ -178,7 +178,12 @@ fn integration_view(
             .into_iter()
             .map(|connection| statuses.view(connection))
             .collect(),
-        adoptable: adoptable_servers(definition)?
+        // Unknown while an account record cannot be read, so none is offered.
+        adoptable: adoptable_servers(definition)
+            .unwrap_or_else(|e| {
+                eprintln!("[automatic] {}", e);
+                Vec::new()
+            })
             .into_iter()
             .map(|server| AdoptableServer { server })
             .collect(),
