@@ -747,10 +747,11 @@ fn clear_earlier_review(
         if resolve_commit(&old, "HEAD")? != start {
             return Err(kept(place));
         }
+        let listed = ListedFiles::read(&canonical)?;
         if !own_changes(&old, &canonical, project, &ignored_paths(&old)?, None)?.is_empty() {
             return Err(kept(place));
         }
-        force_remove_worktree(git, &main, &canonical, "remove the earlier worktree")?;
+        force_remove_worktree(git, &canonical, &listed, "remove the earlier worktree")?;
     }
     // Before the branch: git does not delete one that a record has checked
     // out.
@@ -2074,6 +2075,8 @@ fn try_remove_session_worktree(
         }
         None => false,
     };
+    // Before the check, so a file that is not in it was never checked.
+    let listed = ListedFiles::read(folder)?;
     // Checked last, so the removal follows the clean check closely.
     let state = if folder_exists {
         worktree_state(project, &git, &main, folder, at_start)?
@@ -2100,7 +2103,7 @@ fn try_remove_session_worktree(
         // Saved first: once git starts to remove the worktree, its record of
         // the branch goes even when a file in the folder cannot be deleted.
         remember(other.as_deref()).map_err(not_remembered)?;
-        let kept = match remove_checked_worktree(&git, &main, folder, &state.head) {
+        let kept = match remove_checked_worktree(&git, folder, &state.head, &listed) {
             Ok(None) => None,
             Ok(Some(kept)) => Some(SessionWorktreeRemoval::new(kept, BranchRemoval::KeptWithWorktree)),
             Err(e) => Some(SessionWorktreeRemoval::failed(e)),
@@ -2142,9 +2145,9 @@ fn not_remembered(error: String) -> String {
 /// Returns why it was kept when that changed, or `None` when it is gone.
 fn remove_checked_worktree(
     git: &WorktreeGit,
-    main: &Path,
     folder: &Path,
     checked: &CheckoutHead,
+    listed: &ListedFiles,
 ) -> Result<Option<WorktreeRemoval>, String> {
     let head = read_checkout_head(git.install, folder)?;
     if head != *checked {
@@ -2156,25 +2159,29 @@ fn remove_checked_worktree(
             Err("The branch checked out in the worktree changed while Automatic checked it".to_string())
         };
     }
-    force_remove_worktree(git, main, folder, "remove the session worktree")?;
+    force_remove_worktree(git, folder, listed, "remove the session worktree")?;
     Ok(None)
 }
 
-/// Remove the linked worktree `folder` of the main checkout `main` with
+/// Remove the linked worktree `folder` with
 /// `git worktree remove --force`. The caller has checked that nothing in it
 /// can be lost. `doing` names the step in an error.
 ///
 /// Finder can write a `.DS_Store` while git deletes the folder. git then
 /// drops its record of the worktree and stops at the first folder it finds
 /// not empty, which can leave most of the files. The removal is finished
-/// here. A file made or changed since it started was not part of the check,
-/// so it stays and git's error is returned.
-fn force_remove_worktree(git: &WorktreeGit, main: &Path, folder: &Path, doing: &str) -> Result<(), String> {
-    let started = SystemTime::now();
+/// here, unless something is left that is not in `checked`, the files listed
+/// before the caller's check. Then nothing more is deleted. The error does not
+/// name that file: it can reach an agent as Automatic's own words.
+fn force_remove_worktree(git: &WorktreeGit, folder: &Path, checked: &ListedFiles, doing: &str) -> Result<(), String> {
+    // From the worktree itself. The path in git's record can be spelled
+    // another way, as after a rename of the project that only changes case.
+    let record = worktree_git_dir(folder);
     let Err(stopped) = run_ok(git.hookless_command()?.args(["worktree", "remove", "--force", "--"]).arg(folder), doing) else {
         return Ok(());
     };
-    if !git_record_gone(main, folder) {
+    let is_gone = |record: PathBuf| matches!(fs::symlink_metadata(record), Err(e) if e.kind() == ErrorKind::NotFound);
+    if !record.is_some_and(is_gone) {
         return Err(stopped);
     }
     // Finder may write its file again while this clears the folder.
@@ -2184,115 +2191,119 @@ fn force_remove_worktree(git: &WorktreeGit, main: &Path, folder: &Path, doing: &
         if attempt > 0 {
             std::thread::sleep(PAUSE);
         }
-        match clear_leftovers(folder, started) {
-            Ok(None) => return Ok(()),
-            Ok(Some(kept)) => {
-                return Err(format!("{} {} is new or changed since the removal started, so it was kept.", stopped, kept.display()))
+        match clear_leftovers(folder, checked) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {
+                return Err(format!(
+                    "{}. Automatic deleted nothing more, because a file there is new or changed since it checked the worktree.",
+                    stopped.trim_end_matches('.')
+                ))
             }
             Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => {}
-            Err(e) => return Err(format!("{} Clearing what was left failed too: {}", stopped, e)),
+            Err(e) => return Err(format!("{}. Clearing what was left failed too: {}", stopped.trim_end_matches('.'), e)),
         }
     }
     Err(stopped)
 }
 
-/// Delete what a removal that began at `started` left of `folder`: every
-/// entry that is older, Finder's `.DS_Store` files, and the folders this
-/// empties. Links are deleted, never followed. Returns `None` when the folder
-/// is gone, or the first entry kept because it is not older. An entry that
-/// cannot be deleted does not stop the rest, and the first error is returned.
-fn clear_leftovers(folder: &Path, started: SystemTime) -> std::io::Result<Option<PathBuf>> {
+/// Delete `folder` when all it holds is folders, files in `checked` that did
+/// not change since, and Finder's `.DS_Store` files. Returns whether it is
+/// gone. False, with nothing deleted, when it holds anything else or is not a
+/// folder.
+fn clear_leftovers(folder: &Path, checked: &ListedFiles) -> std::io::Result<bool> {
     match fs::symlink_metadata(folder) {
         Ok(meta) if meta.file_type().is_dir() => {}
-        Ok(_) => return Ok(Some(folder.to_path_buf())),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
         Err(e) => return Err(e),
     }
-    let (mut kept, mut failed) = (None, None);
-    let mut folders = vec![folder.to_path_buf()];
-    let mut next = 0;
-    while next < folders.len() {
-        match clear_files(&folders[next], started) {
-            Ok(cleared) => {
-                folders.extend(cleared.folders);
-                kept = kept.or(cleared.kept);
-                failed = failed.or(cleared.failed);
-            }
-            Err(e) => failed = failed.or(Some(e)),
-        }
-        next += 1;
-    }
-    // Each folder was listed after the one that holds it.
-    for folder in folders.iter().rev() {
-        if let Err(e) = gone_is_fine(fs::remove_dir(folder)) {
-            failed = failed.or(Some(e));
-        }
-    }
-    match (kept, failed) {
-        // The folders around a kept file fail too, so it is the reason.
-        (Some(kept), _) => Ok(Some(kept)),
-        (None, Some(e)) => Err(e),
-        (None, None) => Ok(None),
-    }
-}
-
-/// What [`clear_files`] left in one folder.
-#[derive(Default)]
-struct ClearedFiles {
-    folders: Vec<PathBuf>,
-    /// The first entry that is not older than the removal.
-    kept: Option<PathBuf>,
-    /// The first entry that could not be deleted.
-    failed: Option<std::io::Error>,
-}
-
-/// Delete the entries of `folder` that are not folders and are older than
-/// `started`, or are Finder's. Fails only when the folder cannot be listed.
-fn clear_files(folder: &Path, started: SystemTime) -> std::io::Result<ClearedFiles> {
-    let mut cleared = ClearedFiles::default();
-    let entries = match fs::read_dir(folder) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(cleared),
-        entries => entries?,
-    };
-    for entry in entries {
-        let entry = entry?;
-        // Of the entry itself, so a link is never followed.
+    let mut only_checked = true;
+    each_file(folder, &mut |entry| {
         let meta = match entry.metadata() {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(e) => {
-                cleared.failed.get_or_insert(e);
-                continue;
-            }
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
+            meta => meta?,
         };
-        if meta.is_dir() {
-            cleared.folders.push(entry.path());
-        } else if is_older(&meta, started) || (meta.is_file() && entry.file_name() == DS_STORE) {
-            if let Err(e) = gone_is_fine(fs::remove_file(entry.path())) {
-                cleared.failed.get_or_insert(e);
+        let finders = meta.is_file() && entry.file_name() == DS_STORE;
+        only_checked = finders || checked.has_unchanged(entry, &meta);
+        Ok(only_checked)
+    })?;
+    if !only_checked {
+        return Ok(false);
+    }
+    // Deletes links and never follows one, even one swapped in meanwhile.
+    match fs::remove_dir_all(folder) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+        result => result.map(|()| true),
+    }
+}
+
+/// The files in a worktree when they were listed, before a check that they
+/// can be deleted. It is only kept in memory.
+struct ListedFiles {
+    at: SystemTime,
+    /// Each path with its [`file_id`].
+    ids: HashMap<PathBuf, u64>,
+}
+
+impl ListedFiles {
+    /// The files of `folder` now. None when it is not there.
+    fn read(folder: &Path) -> Result<Self, String> {
+        let mut listed = Self { at: SystemTime::now(), ids: HashMap::new() };
+        each_file(folder, &mut |entry| {
+            listed.ids.insert(entry.path(), file_id(entry));
+            Ok(true)
+        })
+        .map_err(|e| format!("Cannot list the files in {}: {}", folder.display(), e))?;
+        Ok(listed)
+    }
+
+    /// Whether `entry` is the file that was listed at its path, not changed
+    /// since. A file put there later is another one even when it kept its old
+    /// dates, as a move or `cp -p` does. The inode change time is not used:
+    /// deleting one hard link of a file, as in a cargo `target`, updates it
+    /// for the others.
+    fn has_unchanged(&self, entry: &fs::DirEntry, meta: &fs::Metadata) -> bool {
+        let before = |time: std::io::Result<SystemTime>| time.is_ok_and(|time| time < self.at);
+        self.ids.get(&entry.path()) == Some(&file_id(entry))
+            && before(meta.modified())
+            // Without a file id, the creation time tells a new file apart.
+            && (cfg!(unix) || before(meta.created()))
+    }
+}
+
+/// The inode number of `entry`, or 0 where there is none.
+fn file_id(entry: &fs::DirEntry) -> u64 {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::DirEntryExt::ino(entry)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = entry;
+        0
+    }
+}
+
+/// Call `visit` with everything below `folder` that is not a folder, until it
+/// returns false. A link counts as a file. Folders that go meanwhile are
+/// skipped.
+fn each_file(folder: &Path, visit: &mut dyn FnMut(&fs::DirEntry) -> std::io::Result<bool>) -> std::io::Result<()> {
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let entries = match fs::read_dir(&folder) {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            } else if !visit(&entry)? {
+                return Ok(());
             }
-        } else {
-            cleared.kept.get_or_insert_with(|| entry.path());
         }
     }
-    Ok(cleared)
-}
-
-/// Whether an entry was both made and last changed before `time`. The two
-/// are needed because a copy can keep an old change time. False when either
-/// cannot be read. The inode change time would not do: deleting one hard
-/// link of a file, as in a cargo `target`, updates it for the others.
-fn is_older(meta: &fs::Metadata, time: SystemTime) -> bool {
-    let before = |at: std::io::Result<SystemTime>| at.is_ok_and(|at| at < time);
-    before(meta.created()) && before(meta.modified())
-}
-
-/// `result` of a deletion, where something already gone is a success.
-fn gone_is_fine(result: std::io::Result<()>) -> std::io::Result<()> {
-    match result {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
+    Ok(())
 }
 
 /// `kept`, the outcome for the worktree `folder` that was not removed, after
@@ -6990,7 +7001,7 @@ mod tests {
             let install = git_leaving(bin.path(), &folder, left);
             let git = WorktreeGit::open(&f.main, Some(&install)).unwrap();
 
-            let removed = force_remove_worktree(&git, &f.main, &folder, "remove the session worktree");
+            let removed = force_remove_worktree(&git, &folder, &ListedFiles::read(&folder).unwrap(), "remove the session worktree");
 
             assert!(git_record_gone(&f.main, &folder), "{name}: git kept its record, so this tests nothing");
             assert_eq!(removed.is_ok(), finished, "{name}: {removed:?}");
@@ -7010,7 +7021,7 @@ mod tests {
         fs::write(folder.join(DS_STORE), "finder").unwrap();
         let opened = WorktreeGit::open(&f.main, git_guard::git_install()).unwrap();
 
-        assert!(force_remove_worktree(&opened, &f.main, &folder, "remove the session worktree").is_err());
+        assert!(force_remove_worktree(&opened, &folder, &ListedFiles::read(&folder).unwrap(), "remove the session worktree").is_err());
 
         assert!(folder.join(DS_STORE).is_file() && main_checkout_of(&folder).is_ok());
     }
@@ -7048,46 +7059,84 @@ mod tests {
             let install = real.at_path(&wrapper);
             let git = WorktreeGit::open(&f.main, Some(&install)).unwrap();
 
-            let removed = force_remove_worktree(&git, &f.main, &folder, "remove the session worktree");
+            let removed = force_remove_worktree(&git, &folder, &ListedFiles::read(&folder).unwrap(), "remove the session worktree");
 
             assert_eq!(removed.is_ok(), finished, "{name}: {removed:?}");
             assert_eq!(folder.exists(), !finished, "{name}");
             if let Some(newer) = newer {
                 assert_eq!(fs::read_to_string(folder.join(newer)).unwrap(), "mine\n");
-                assert!(!folder.join("src/deep").exists(), "older files around it go");
-                assert!(removed.unwrap_err().contains(newer), "the message names what was kept");
+                assert!(folder.join("src/deep/b.rs").is_file(), "nothing more is deleted");
+                let error = removed.unwrap_err();
+                assert!(error.contains("Directory not empty. Automatic deleted nothing more"), "{error}");
+                assert!(!error.contains("notes.txt"), "an agent can read this text: {error}");
             }
         }
     }
 
+    /// git's record can name the worktree by another path, as after a rename
+    /// of the project that only changes case, or be unreadable.
     #[test]
-    fn only_what_is_older_than_the_removal_and_finders_files_are_cleared() {
+    fn a_locked_worktree_whose_record_does_not_name_it_is_left_alone() {
+        let _home = core::temp_test_home();
+        for (name, gitdir) in [("wt-record-path", Some("/elsewhere/.git\n")), ("wt-record-none", None)] {
+            let (f, _project, folder) = removal_fixture(name);
+            git(&f.main, &["worktree", "lock", folder.to_str().unwrap()]);
+            fs::write(folder.join("work.txt"), "mine").unwrap();
+            let record = worktree_git_dir(&folder).unwrap();
+            match gitdir {
+                Some(text) => fs::write(record.join("gitdir"), text).unwrap(),
+                None => fs::remove_file(record.join("gitdir")).unwrap(),
+            }
+            assert!(git_record_gone(&f.main, &folder), "{name}: the record is found by path, so this tests nothing");
+            let opened = WorktreeGit::open(&f.main, git_guard::git_install()).unwrap();
+            let listed = ListedFiles::read(&folder).unwrap();
+
+            assert!(force_remove_worktree(&opened, &folder, &listed, "remove the session worktree").is_err(), "{name}");
+
+            assert!(folder.join("work.txt").is_file() && record.is_dir(), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_files_that_were_listed_and_finders_files_are_cleared() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().join("left");
-        let hour = Duration::from_secs(3600);
-        let now = SystemTime::now();
-        assert_eq!(clear_leftovers(&folder, now).unwrap(), None, "already gone");
+        assert!(clear_leftovers(&folder, &ListedFiles::read(&folder).unwrap()).unwrap(), "already gone");
         fs::create_dir_all(folder.join("src/deep")).unwrap();
+        let (old, new) = (folder.join("src/old.txt"), folder.join("src/deep/new.txt"));
+        fs::write(&old, "old").unwrap();
+        let an_hour_ago = SystemTime::now() - Duration::from_secs(3600);
+        let set_changed = |path: &Path, at| fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+        set_changed(&old, an_hour_ago);
+        let listed = ListedFiles::read(&folder).unwrap();
         fs::write(folder.join("src/deep").join(DS_STORE), "finder").unwrap();
-        let notes = folder.join("src/notes.txt");
-        fs::write(&notes, "mine").unwrap();
-        let set_changed = |at| fs::File::options().write(true).open(&notes).unwrap().set_modified(at).unwrap();
+        let stays = |why: &str| {
+            assert!(!clear_leftovers(&folder, &listed).unwrap(), "{why}");
+            assert!(old.is_file() && folder.join("src/deep").join(DS_STORE).is_file(), "{why}: something was deleted");
+        };
 
-        // Made since, though a copy kept its old change time. On macOS an old
-        // change time moves the creation time back too, so it is not tested there.
-        if !cfg!(target_os = "macos") {
-            set_changed(now - 2 * hour);
+        // Moved in with its old dates.
+        let elsewhere = tmp.path().join("moved.txt");
+        fs::write(&elsewhere, "mine").unwrap();
+        set_changed(&elsewhere, an_hour_ago);
+        fs::rename(&elsewhere, &new).unwrap();
+        stays("a new file");
+        fs::remove_file(&new).unwrap();
+
+        set_changed(&old, SystemTime::now() + Duration::from_secs(60));
+        stays("a changed file");
+
+        // Another file put in the place of a listed one, with its old dates.
+        #[cfg(unix)]
+        {
+            fs::write(&elsewhere, "mine").unwrap();
+            set_changed(&elsewhere, an_hour_ago);
+            fs::rename(&elsewhere, &old).unwrap();
+            stays("a replaced file");
         }
-        assert_eq!(clear_leftovers(&folder, now - hour).unwrap(), Some(notes.clone()));
-        assert!(!folder.join("src/deep").exists(), "Finder's file and the empty folder go");
 
-        // Made before, but changed since.
-        set_changed(now + 2 * hour);
-        assert_eq!(clear_leftovers(&folder, now + hour).unwrap(), Some(notes.clone()));
-        assert_eq!(fs::read_to_string(&notes).unwrap(), "mine");
-
-        set_changed(now);
-        assert_eq!(clear_leftovers(&folder, now + hour).unwrap(), None);
+        set_changed(&old, an_hour_ago);
+        assert!(clear_leftovers(&folder, &ListedFiles::read(&folder).unwrap()).unwrap());
         assert!(!folder.exists());
     }
 
@@ -7104,10 +7153,9 @@ mod tests {
         std::os::unix::fs::symlink(&outside, folder.join("link")).unwrap();
         let root_link = tmp.path().join("root-link");
         std::os::unix::fs::symlink(&outside, &root_link).unwrap();
-        let later = SystemTime::now() + Duration::from_secs(3600);
 
-        assert_eq!(clear_leftovers(&root_link, later).unwrap(), Some(root_link.clone()), "a link itself");
-        assert_eq!(clear_leftovers(&folder, later).unwrap(), None, "a link inside is deleted");
+        assert!(!clear_leftovers(&root_link, &ListedFiles::read(&root_link).unwrap()).unwrap(), "a link itself");
+        assert!(clear_leftovers(&folder, &ListedFiles::read(&folder).unwrap()).unwrap(), "a link inside is deleted");
 
         assert!(!folder.exists() && root_link.is_symlink());
         assert!(theirs.is_file() && outside.join(DS_STORE).is_file());
