@@ -40,6 +40,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::Value;
 
 use crate::core::mcp_literals::{is_literal, ValueField};
+use crate::core::mcp_value_fields::{misplaced_value_field, refuse_misplaced_values, use_standard_value_fields};
 
 #[cfg(not(test))]
 use crate::core::secret_store;
@@ -365,8 +366,12 @@ fn encrypt_header_values(headers: &mut Value) -> Result<(), String> {
 }
 
 /// Encrypt a server config's `env` values and literal `headers` values in
-/// place, for writing to the registry.
+/// place, for writing to the registry. Values under another tool's field name
+/// are moved to these fields first. One that cannot be moved is an error,
+/// because it would be stored in plain text and never reach the server.
 pub fn encrypt_config_values(config: &mut Value) -> Result<(), String> {
+    use_standard_value_fields(config);
+    refuse_misplaced_values(config)?;
     if let Some(env) = config.get_mut("env") {
         encrypt_env_values(env)?;
     }
@@ -378,7 +383,11 @@ pub fn encrypt_config_values(config: &mut Value) -> Result<(), String> {
 
 /// Decrypt a server config's `env` and `headers` values in place. An error
 /// never includes a value.
+///
+/// A file an earlier version wrote can hold values under another tool's field
+/// name. They are moved to these fields too.
 pub fn decrypt_config_values(config: &mut Value) -> Result<(), String> {
+    use_standard_value_fields(config);
     for field in ENCRYPTED_FIELDS {
         if let Some(values) = config.get_mut(field) {
             decrypt_env_values(values)?;
@@ -387,15 +396,20 @@ pub fn decrypt_config_values(config: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the config has a `headers` value stored in plain text that
-/// [`encrypt_config_values`] would encrypt. Reads no key.
-pub fn has_plain_literal_header(config: &Value) -> bool {
-    config.get("headers").and_then(Value::as_object).is_some_and(|headers| {
-        headers
-            .values()
-            .filter_map(Value::as_str)
-            .any(|text| !is_encrypted(text) && is_literal(text, ValueField::Header))
-    })
+/// Whether a stored config needs [`encrypt_config_values`]: it has a literal
+/// header in plain text, or values under another tool's field name. Reads no
+/// key.
+pub fn has_plain_text_value(config: &Value) -> bool {
+    let mut standard = config.clone();
+    use_standard_value_fields(&mut standard);
+    let moved = standard != *config || misplaced_value_field(&standard).is_some();
+    moved
+        || standard.get("headers").and_then(Value::as_object).is_some_and(|headers| {
+            headers
+                .values()
+                .filter_map(Value::as_str)
+                .any(|text| !is_encrypted(text) && is_literal(text, ValueField::Header))
+        })
 }
 
 #[cfg(test)]

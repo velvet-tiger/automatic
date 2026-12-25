@@ -1670,7 +1670,10 @@ impl AutomaticMcpServer {
         description = "List the MCP server configurations in the Automatic library that this \
                        project can use: every global server, plus the servers limited to this \
                        project once the user accepted them for this checkout. Servers limited \
-                       to another project are not listed."
+                       to another project are not listed. Values set in `env` and `headers`, and \
+                       OAuth client secrets, are replaced by {\"hidden_by_automatic\": true}. Names, \
+                       ${NAME} references and empty values, which are read from the environment, \
+                       are shown. Automatic adds the hidden values when the agent starts the server."
     )]
     async fn list_mcp_servers(&self) -> Result<CallToolResult, McpError> {
         // An unknown or unconfirmed checkout sees global servers only, and so
@@ -1695,7 +1698,7 @@ impl AutomaticMcpServer {
                 for name in &names {
                     if let Ok(raw) = crate::core::read_mcp_server_config(name) {
                         if let Ok(config) = serde_json::from_str::<serde_json::Value>(&raw) {
-                            servers.insert(name.clone(), config);
+                            servers.insert(name.clone(), crate::core::mcp_value_fields::with_values_hidden(config));
                         }
                     }
                 }
@@ -5910,6 +5913,34 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn list_mcp_servers_shows_names_and_references_but_no_value() {
+        let home = tempfile::tempdir().expect("tempdir");
+        with_test_home(home.path().to_path_buf(), || {
+            let local = r#"{"command":"npx","env":{"DB_KEY":"SENTINEL","PORT":8080,"REGION":"${REGION}"},
+                "oauth":{"clientId":"public","clientSecret":"SENTINEL"}}"#;
+            let remote = r#"{"type":"http","url":"https://e.com/mcp","headers":{"X-Key":"SENTINEL","Authorization":"Bearer ${TOKEN}"}}"#;
+            crate::core::save_mcp_server_config("local", local).expect("save");
+            crate::core::save_mcp_server_config("remote", remote).expect("save");
+            // As an older version stored it: in plain text and under another name.
+            let old = r#"{"type":"http","url":"https://e.com/old","http_headers":{"X-Old":"SENTINEL"}}"#;
+            std::fs::write(crate::core::get_mcp_servers_dir().unwrap().join("old.json"), old).expect("write");
+
+            let result = tauri::async_runtime::block_on(server_in(home.path(), None).list_mcp_servers()).expect("tool call");
+            let text = result_text(&result);
+            assert!(!text.contains("SENTINEL"), "{text}");
+            assert!(!text.contains("enc:v1:"), "{text}");
+            let servers = &serde_json::from_str::<serde_json::Value>(&text).expect("json")["mcpServers"];
+            let hidden = serde_json::json!({ "hidden_by_automatic": true });
+            for at in ["/local/env/DB_KEY", "/local/env/PORT", "/local/oauth/clientSecret", "/remote/headers/X-Key", "/old/headers/X-Old"] {
+                assert_eq!(servers.pointer(at), Some(&hidden), "{at}: {text}");
+            }
+            assert_eq!(servers["local"]["command"], "npx");
+            assert_eq!(servers["local"]["env"]["REGION"], "${REGION}");
+            assert_eq!(servers["remote"]["headers"]["Authorization"], "Bearer ${TOKEN}");
+        });
     }
 
     fn toggle(server: &AutomaticMcpServer, name: &str, enabled: bool) -> CallToolResult {

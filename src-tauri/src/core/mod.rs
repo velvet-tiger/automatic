@@ -51,6 +51,7 @@ mod integrations;
 mod library_writes;
 mod mcp_docker;
 pub(crate) mod mcp_literals;
+pub(crate) mod mcp_value_fields;
 mod mcp_scope;
 mod mcp_connection_status;
 mod mcp_usage;

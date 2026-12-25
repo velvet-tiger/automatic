@@ -312,6 +312,16 @@ pub trait Agent: Send + Sync {
         self.id()
     }
 
+    /// The field of a local server entry that names the folder this agent
+    /// starts the server in, or `None` when its documentation has none.
+    ///
+    /// A stub needs it when its server works on the project folder and the
+    /// agent may start servers elsewhere. Only a documented field is used: an
+    /// agent that checks its config may refuse an unknown one.
+    fn mcp_start_folder_field(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Rewrite the "inherit from the environment" markers of one server entry.
     ///
     /// Automatic stores an empty string in `env` to mean "read this from the
@@ -2605,6 +2615,9 @@ fn prepare_mcp_servers_impl(
                 agent.rewrite_inherited_env(obj, &inherited);
             }
             agent.rewrite_header_env_references(obj);
+            if is_automatic_stub(name, config) {
+                name_start_folder(agent, obj, workspace_folder.is_some());
+            }
 
             let keep_secret = workspace_folder.is_none() && agent.reads_oauth_client_secret();
             if !keep_secret {
@@ -2616,6 +2629,17 @@ fn prepare_mcp_servers_impl(
     }
 
     prepared
+}
+
+/// Give the `cwd` of a stub the name `agent` has for it. It is removed for an
+/// agent that has none, and in a global config, which has no project folder.
+fn name_start_folder(agent: &dyn Agent, stub: &mut Map<String, Value>, in_project: bool) {
+    let Some(folder) = stub.remove("cwd") else {
+        return;
+    };
+    if let Some(field) = agent.mcp_start_folder_field().filter(|_| in_project) {
+        stub.insert(field.to_string(), folder);
+    }
 }
 
 /// Blocks that can hold an OAuth client secret.  `oauth` is Automatic's own
@@ -2645,6 +2669,21 @@ fn remove_oauth_client_secret(server: &mut Map<String, Value>) {
         }
         if removed && block.is_empty() {
             server.remove(block_key);
+        }
+    }
+}
+
+/// Put `stand_in` in place of every OAuth client secret of a server entry, in
+/// any spelling [`remove_oauth_client_secret`] removes.
+pub(crate) fn replace_oauth_client_secrets(server: &mut Map<String, Value>, stand_in: &Value) {
+    for block_key in CLIENT_SECRET_BLOCKS {
+        let Some(Value::Object(block)) = server.get_mut(block_key) else {
+            continue;
+        };
+        for key in CLIENT_SECRET_KEYS {
+            if let Some(secret) = block.get_mut(key) {
+                *secret = stand_in.clone();
+            }
         }
     }
 }
@@ -2749,7 +2788,7 @@ const MAX_DISCOVERY_BYTES: u64 = 64 * 1024 * 1024;
 /// against cloned repos, so a config that is a FIFO or a link to `/dev/zero`
 /// must not block or exhaust memory.  `stat` follows links without opening
 /// the file, so a FIFO is never opened.
-fn read_discovery_file(path: &Path) -> Option<String> {
+pub(crate) fn read_discovery_file(path: &Path) -> Option<String> {
     if !fs::metadata(path).is_ok_and(|m| m.is_file()) {
         return None;
     }
@@ -3080,13 +3119,13 @@ pub(crate) fn normalise_opencode_dialect_server(mut config: Value) -> Value {
 /// The command may be split between `command` and `args`, folded into one
 /// array (OpenCode, Kilo) or folded into one string.
 ///
-/// `mcp-proxy` counts wherever it stands. `mcp-run` is a likelier word in
-/// another tool's command, so there the binary must be Automatic's, or the
-/// next word must be the entry's own name.
+/// Other tools use the same words: `uvx mcp-proxy` runs an unrelated package.
+/// So the binary must be Automatic's, or the next word must be the entry's own
+/// name.
 pub(crate) fn is_automatic_stub(name: &str, config: &Value) -> bool {
     let mut words = Vec::new();
     match config.get("command") {
-        Some(Value::String(text)) if [" mcp-proxy", " mcp-run "].iter().any(|verb| text.contains(verb)) => {
+        Some(Value::String(text)) if [" mcp-proxy ", " mcp-run "].iter().any(|verb| text.contains(verb)) => {
             words.extend(text.split_whitespace());
         }
         Some(Value::String(text)) => words.push(text.as_str()),
@@ -3096,10 +3135,7 @@ pub(crate) fn is_automatic_stub(name: &str, config: &Value) -> bool {
     let args = config.get("args").and_then(Value::as_array);
     words.extend(args.into_iter().flatten().filter_map(Value::as_str));
 
-    if words.contains(&"mcp-proxy") {
-        return true;
-    }
-    let Some(verb) = words.iter().position(|word| *word == "mcp-run") else {
+    let Some(verb) = words.iter().position(|word| matches!(*word, "mcp-proxy" | "mcp-run")) else {
         return false;
     };
     let binary_is_automatic = verb
@@ -3107,6 +3143,13 @@ pub(crate) fn is_automatic_stub(name: &str, config: &Value) -> bool {
         .and_then(|at| words[at].rsplit(['/', '\\']).next())
         .is_some_and(|file| file.to_ascii_lowercase().starts_with("automatic"));
     binary_is_automatic || words.get(verb + 1) == Some(&name)
+}
+
+/// Whether `config`, a prepared entry, is the stub of a remote server. An
+/// agent reaches that server through a local process, but its `timeout` still
+/// says how long a call to the remote server may take.
+pub(crate) fn is_remote_stub(name: &str, config: &Value) -> bool {
+    config.pointer("/args/0").and_then(Value::as_str) == Some("mcp-proxy") && is_automatic_stub(name, config)
 }
 
 // ── Global MCP entry-level merge ────────────────────────────────────────────
@@ -4587,6 +4630,12 @@ mod tests {
             (json!({"command": "/usr/local/bin/automatic mcp-run db"}), true),
             (json!({"command": "/usr/local/bin/automatic mcp-proxy db"}), true),
             (json!({"command": "npx", "args": ["-y", "mcp-run", "some-package"]}), false),
+            // An unrelated package with the same name.
+            (json!({"command": "uvx", "args": ["mcp-proxy", "--transport", "streamablehttp", "https://e.com/mcp"]}), false),
+            (json!({"command": "uvx mcp-proxy https://e.com/sse"}), false),
+            (json!({"command": ["uvx", "mcp-proxy", "https://e.com/sse"]}), false),
+            (json!({"command": "/usr/local/bin/mcp-proxy", "args": ["https://e.com/sse"]}), false),
+            (json!({"command": "/opt/hub", "args": ["mcp-proxy", "db"]}), true),
             (json!({"command": "automatic", "args": ["mcp-serve"]}), false),
             (json!({"command": "/x/automatic-tools/server", "args": ["--mcp-run"]}), false),
             (json!("mcp-proxy"), false),

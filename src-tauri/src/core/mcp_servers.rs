@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::env_crypto;
-use super::paths::{get_library_dir, is_valid_name};
+use super::mcp_value_fields::use_standard_value_fields;
+use super::paths::{get_library_dir, is_valid_name, replace_via_temp};
 use super::recently_added::{record_recently_added, remove_recently_added};
 
 // ── MCP Servers ──────────────────────────────────────────────────────────────
@@ -186,7 +187,10 @@ pub(crate) fn save_mcp_server_config(name: &str, data: &str) -> Result<(), Strin
     let is_new = !path.exists();
     tidy_oauth_secrets_on_url_change(name, &config)?;
     let serialized = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-    fs::write(&path, serialized).map_err(|e| e.to_string())?;
+    // A crash or a full disk part way through must not lose the stored keys.
+    // A file kept elsewhere through a symlink is replaced there.
+    let target = fs::canonicalize(&path).unwrap_or(path);
+    replace_via_temp(&target, &serialized)?;
     super::invalidate_connection_status(name);
 
     if is_new {
@@ -254,9 +258,10 @@ fn refuse_stub(name: &str, data: &str) -> Result<(), String> {
 /// A config that is not JSON, or has neither object, passes. The save that
 /// follows parses it again and reports invalid JSON itself.
 pub(crate) fn reject_undecryptable_values(data: &str) -> Result<(), String> {
-    let Ok(config) = serde_json::from_str::<serde_json::Value>(data) else {
+    let Ok(mut config) = serde_json::from_str::<serde_json::Value>(data) else {
         return Ok(());
     };
+    use_standard_value_fields(&mut config);
     for (field, label) in [("env", "Env value"), ("headers", "Header value")] {
         for (key, value) in config.get(field).and_then(|v| v.as_object()).into_iter().flatten() {
             if let serde_json::Value::String(text) = value {
@@ -645,6 +650,7 @@ pub(crate) fn blank_ciphertext_like_values(config_json: &str) -> String {
     let Ok(mut config) = serde_json::from_str::<serde_json::Value>(config_json) else {
         return config_json.to_string();
     };
+    use_standard_value_fields(&mut config);
 
     let mut blanked = false;
     for field in env_crypto::ENCRYPTED_FIELDS {

@@ -178,7 +178,7 @@ fn encrypt_stored_headers() -> Result<Vec<String>, String> {
         // save from the window is never undone.
         let _writes = core::hold_library_writes();
         let converted = stored_config(&name).and_then(|(text, config)| {
-            if env_crypto::has_plain_literal_header(&config) {
+            if env_crypto::has_plain_text_value(&config) {
                 core::save_mcp_server_config(&name, &text)
                     .map_err(|e| format!("Could not encrypt the headers of the MCP server '{}': {}", name, e))?;
             }

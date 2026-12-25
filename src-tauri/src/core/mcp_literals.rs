@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value};
 
 use crate::agent::{parse_header_value, HeaderValuePart};
+use crate::core::mcp_value_fields::{misplaced_value_field, use_standard_value_fields};
 
 /// Where a config value sits. Headers have one extra form that is not
 /// literal: an auth scheme followed by a reference.
@@ -57,7 +58,7 @@ fn is_auth_scheme(text: &str) -> bool {
 
 /// [`is_literal`] for a JSON value. A number or a boolean has no reference
 /// form, so it is literal. `null` holds nothing.
-fn is_literal_json(value: &Value, field: ValueField) -> bool {
+pub(crate) fn is_literal_json(value: &Value, field: ValueField) -> bool {
     match value {
         Value::Null => false,
         Value::String(text) => is_literal(text, field),
@@ -65,17 +66,22 @@ fn is_literal_json(value: &Value, field: ValueField) -> bool {
     }
 }
 
-/// Whether the server's `env` or `headers` holds any literal value. The
-/// values must be decrypted.
+/// Whether the server's config holds any literal `env` or header value, under
+/// any field name in [`use_standard_value_fields`]. The values must be
+/// decrypted.
 pub(crate) fn has_literal_value(config: &Value) -> bool {
-    [("env", ValueField::Env), ("headers", ValueField::Header)]
-        .into_iter()
-        .any(|(key, field)| {
-            config
-                .get(key)
-                .and_then(Value::as_object)
-                .is_some_and(|values| values.values().any(|value| is_literal_json(value, field)))
-        })
+    any_value(config, is_literal_json)
+}
+
+/// Whether `matches` accepts any `env` or header value of `config`. Values
+/// Automatic cannot place always count.
+fn any_value(config: &Value, matches: impl Fn(&Value, ValueField) -> bool) -> bool {
+    let mut config = config.clone();
+    use_standard_value_fields(&mut config);
+    misplaced_value_field(&config).is_some()
+        || [("env", ValueField::Env), ("headers", ValueField::Header)]
+            .into_iter()
+            .any(|(key, field)| entries(&config, key).any(|(_, value)| matches(value, field)))
 }
 
 /// Whether an entry read back from an agent's config file still holds a value
@@ -83,20 +89,26 @@ pub(crate) fn has_literal_value(config: &Value) -> bool {
 /// knows the placeholders agents write for an inherited variable, such as
 /// Cursor's `${env:NAME}`, and does not count them.
 pub(crate) fn holds_value_in_agent_file(entry: &Value) -> bool {
-    [("env", ValueField::Env), ("headers", ValueField::Header)]
+    any_value(entry, |value, field| match value.as_str() {
+        Some(text) if is_literal(text, field) => match pieces(text).as_slice() {
+            [Piece::Reference { default, .. }] => default.is_some_and(|text| !text.is_empty()),
+            [Piece::Text(scheme), Piece::Reference { default: None, .. }] => {
+                !(field == ValueField::Header && is_auth_scheme(scheme))
+            }
+            _ => true,
+        },
+        Some(_) => false,
+        None => !value.is_null(),
+    })
+}
+
+/// The address of a remote server. Other tools call the field `serverUrl` or
+/// `httpUrl`, and an imported config can still have one of those.
+pub(crate) fn remote_url(config: &Value) -> Option<&str> {
+    ["url", "serverUrl", "httpUrl"]
         .into_iter()
-        .flat_map(|(key, field)| entries(entry, key).map(move |(_, value)| (value, field)))
-        .any(|(value, field)| match value.as_str() {
-            Some(text) if is_literal(text, field) => match pieces(text).as_slice() {
-                [Piece::Reference { default, .. }] => default.is_some_and(|text| !text.is_empty()),
-                [Piece::Text(scheme), Piece::Reference { default: None, .. }] => {
-                    !(field == ValueField::Header && is_auth_scheme(scheme))
-                }
-                _ => true,
-            },
-            Some(_) => false,
-            None => !value.is_null(),
-        })
+        .filter_map(|key| config.get(key).and_then(Value::as_str))
+        .find(|url| !url.trim().is_empty())
 }
 
 /// Whether the server is reached over the network. The declared type
@@ -106,12 +118,18 @@ pub(crate) fn is_remote_server(config: &Value) -> bool {
     match config.get("type").and_then(Value::as_str).map(str::trim) {
         Some("stdio" | "local") => false,
         Some(kind) if !kind.is_empty() => true,
-        _ => !has_text(config, "command") && has_text(config, "url"),
+        _ => {
+            let command = config.get("command").and_then(Value::as_str).unwrap_or_default();
+            command.trim().is_empty() && remote_url(config).is_some()
+        }
     }
 }
 
-fn has_text(config: &Value, key: &str) -> bool {
-    config.get(key).and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty())
+/// Whether the stub of a server works only when the agent starts it in the
+/// project folder. The runner takes `${workspaceFolder}` from the folder it is
+/// started in, and a server limited to one project starts only there.
+pub(crate) fn starts_in_project_folder(config: &Value) -> bool {
+    crate::core::config_scope(config).is_some() || crate::agent::server_uses_workspace_folder(config)
 }
 
 // ── References ───────────────────────────────────────────────────────────────
@@ -193,7 +211,9 @@ pub(crate) enum Filled {
     Unset(String),
 }
 
-/// `value` with each reference replaced through `lookup`.
+/// `value` with each reference replaced through `lookup`. As in a shell, the
+/// default in `${NAME:-default}` also stands in for an empty value: some
+/// agents forward a variable that is not set as an empty one.
 pub(crate) fn fill_references(value: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Filled {
     let parts = pieces(value);
     let whole = parts.len() == 1;
@@ -203,7 +223,8 @@ pub(crate) fn fill_references(value: &str, lookup: &dyn Fn(&str) -> Option<Strin
         match part {
             Piece::Text(literal) => text.push_str(literal),
             Piece::Reference { name, default, written } => {
-                match lookup(name).or_else(|| default.map(str::to_string)) {
+                let found = lookup(name).filter(|value| default.is_none() || !value.is_empty());
+                match found.or_else(|| default.map(str::to_string)) {
                     Some(filled) => text.push_str(&filled),
                     None if whole => return Filled::Unset(name.to_string()),
                     None => {
@@ -219,6 +240,103 @@ pub(crate) fn fill_references(value: &str, lookup: &dyn Fn(&str) -> Option<Strin
     } else {
         Filled::Partial { text, unset }
     }
+}
+
+/// A JSON string, number or boolean as text.
+pub(crate) fn scalar_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    }
+}
+
+/// The value the config's own `env` gives `name`. An empty value inherits
+/// from the environment, so it is none.
+fn own_value(config: &Value, name: &str) -> Option<String> {
+    config.get("env")?.get(name).and_then(scalar_text).filter(|own| !own.is_empty())
+}
+
+/// The value of `${name}` in a field of `config`: the config's own `env`
+/// value first, then the agent's environment. The own value may be one more
+/// reference into the environment.
+pub(crate) fn value_for_reference(
+    config: &Value,
+    name: &str,
+    environment: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let Some(own) = own_value(config, name) else {
+        return environment(name);
+    };
+    match fill_references(&own, environment) {
+        Filled::Complete(value) => Some(value),
+        Filled::Partial { .. } | Filled::Unset(_) => None,
+    }
+}
+
+/// The URL of a remote server with its references filled in.
+///
+/// The agent's environment comes from a stub any repository can commit, and
+/// the server's keys go wherever this URL points. So only the config's own
+/// `env` may fill a reference in the scheme, user name, password, host or
+/// port. After them the environment may fill one too, and the result must
+/// still point at the same place.
+///
+/// An error says what is wrong and names variables, never values.
+pub(crate) fn fill_url(config: &Value, environment: &dyn Fn(&str) -> Option<String>) -> Result<reqwest::Url, String> {
+    let template = remote_url(config).ok_or("it has no URL")?.trim();
+    let mut url = String::new();
+    // The same URL without anything the environment gave.
+    let mut own_url = String::new();
+    let mut unset = Vec::new();
+    for piece in pieces(template) {
+        let (name, default) = match piece {
+            Piece::Text(text) => {
+                url.push_str(text);
+                own_url.push_str(text);
+                continue;
+            }
+            Piece::Reference { name, default, .. } => (name, default),
+        };
+        let own = own_value(config, name).filter(|own| referenced_names(own).next().is_none());
+        if let Some(own) = own {
+            url.push_str(&own);
+            own_url.push_str(&own);
+        } else if !is_past_the_origin(&own_url) {
+            return Err(format!(
+                "its URL needs ${{{name}}} to say which server it is. Set {name} in the server's environment \
+                 variables in Automatic. A value from the agent's environment is not used, because it could send \
+                 the server's keys to another address"
+            ));
+        } else {
+            let found = value_for_reference(config, name, environment)
+                .filter(|value| default.is_none() || !value.is_empty())
+                .or_else(|| default.map(str::to_string));
+            match found {
+                Some(value) => url.push_str(&value),
+                None => unset.push(name.to_string()),
+            }
+            own_url.push('x');
+        }
+    }
+    if !unset.is_empty() {
+        return Err(format!("its URL uses variables that are not set: {}", unset.join(", ")));
+    }
+    let parse = |text: &str| reqwest::Url::parse(text).map_err(|e| format!("its URL is not valid: {}", e));
+    let (url, own_url) = (parse(&url)?, parse(&own_url)?);
+    let place = |url: &reqwest::Url| (url.origin(), url.username().to_string(), url.password().map(str::to_string));
+    if place(&url) != place(&own_url) {
+        return Err("a value from the agent's environment would change which address its URL points to".into());
+    }
+    Ok(url)
+}
+
+/// Whether `url` already holds a whole scheme, host and port, so nothing
+/// added to it can change them. A URL parser skips extra slashes before the
+/// host, so they do not end it.
+fn is_past_the_origin(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(_, rest)| rest.trim_start_matches(['/', '\\']).contains(['/', '\\', '?', '#']))
 }
 
 /// The names `value` refers to.
@@ -241,7 +359,8 @@ pub(crate) fn is_unexpanded_placeholder(name: &str, value: &str) -> bool {
 
 /// The variables an agent must forward to the stub of a local server: the
 /// ones the server inherits, and the ones its command, arguments, working
-/// folder and env values refer to.
+/// folder and env values refer to. A name the config's own `env` gives a value
+/// is not one of them, because the runner uses that value.
 pub(crate) fn forwarded_names_for_run(config: &Value) -> BTreeSet<String> {
     let args = config.get("args").and_then(Value::as_array).into_iter().flatten();
     let mut names: BTreeSet<String> = ["command", "cwd"]
@@ -250,6 +369,7 @@ pub(crate) fn forwarded_names_for_run(config: &Value) -> BTreeSet<String> {
         .chain(args)
         .filter_map(Value::as_str)
         .flat_map(referenced_names)
+        .filter(|name| own_value(config, name).is_none())
         .collect();
     for (key, value) in entries(config, "env") {
         match value.as_str() {
@@ -267,17 +387,14 @@ pub(crate) fn forwarded_names_for_run(config: &Value) -> BTreeSet<String> {
 /// ones its URL and headers refer to, less those the config's own `env` gives a
 /// value. An `env` value that is a reference itself is followed one step.
 pub(crate) fn forwarded_names_for_proxy(config: &Value) -> BTreeSet<String> {
-    let env = config.get("env").and_then(Value::as_object);
+    let headers = entries(config, "headers").filter_map(|(_, value)| value.as_str());
     let mut names = BTreeSet::new();
-    let url = config.get("url").into_iter();
-    for value in entries(config, "headers").map(|(_, value)| value).chain(url) {
-        for name in value.as_str().into_iter().flat_map(referenced_names) {
-            match env.and_then(|env| env.get(&name)).and_then(Value::as_str) {
-                None | Some("") => {
-                    names.insert(name);
-                }
-                Some(own) => names.extend(referenced_names(own)),
+    for name in headers.chain(remote_url(config)).flat_map(referenced_names) {
+        match own_value(config, &name) {
+            None => {
+                names.insert(name);
             }
+            Some(own) => names.extend(referenced_names(&own)),
         }
     }
     names
@@ -328,6 +445,13 @@ mod tests {
             (json!({"env": {"PORT": 8080}}), true),
             (json!({"env": {"DEBUG": true}}), true),
             (json!({"headers": {"X-Key": "x"}}), true),
+            (json!({"http_headers": {"X-Key": "x"}}), true),
+            (json!({"environment": {"A": "x"}}), true),
+            (json!({"environment": {"A": "${A}"}}), false),
+            (json!({"environment": ["A=x"]}), true),
+            (json!({"requestInit": {"headers": {"X-Key": "x"}}}), true),
+            (json!({"bearer_token": "x"}), true),
+            (json!({"bearer_token": "${T}"}), false),
         ] {
             assert_eq!(has_literal_value(&config), expected, "{config}");
         }
@@ -345,6 +469,8 @@ mod tests {
             (json!({"env": {"A": "key"}}), true),
             (json!({"env": {"PORT": 1}}), true),
             (json!({"headers": {"X-Key": "key"}}), true),
+            (json!({"http_headers": {"X-Key": "key"}}), true),
+            (json!({"http_headers": {"X-Key": "${env:X}"}}), false),
         ] {
             assert_eq!(holds_value_in_agent_file(&entry), expected, "{entry}");
         }
@@ -356,6 +482,7 @@ mod tests {
             (json!({"type": "http", "url": "https://e.com"}), true),
             (json!({"type": "sse", "url": "https://e.com"}), true),
             (json!({"url": "https://e.com"}), true),
+            (json!({"serverUrl": "https://e.com"}), true),
             (json!({"command": "npx", "url": "https://e.com"}), false),
             (json!({"type": "stdio", "url": "https://e.com"}), false),
             (json!({"command": "npx"}), false),
@@ -378,6 +505,9 @@ mod tests {
             Filled::Complete("pg://u:p@db.example/x?y={z}".into())
         );
         assert_eq!(fill_references("${NOPE:-fallback}!", &known), Filled::Complete("fallback!".into()));
+        let empty = |_: &str| Some(String::new());
+        assert_eq!(fill_references("${HOST:-fallback}", &empty), Filled::Complete("fallback".into()));
+        assert_eq!(fill_references("x${HOST}", &empty), Filled::Complete("x".into()));
         assert_eq!(
             fill_references("${workspaceFolder}/{HOST}", &known),
             Filled::Complete("${workspaceFolder}/{HOST}".into())
@@ -408,7 +538,8 @@ mod tests {
     #[test]
     fn a_stub_forwards_inherited_and_referenced_names() {
         let config = json!({
-            "command": "${TOOLS}/server", "args": ["--region", "${REGION:-eu}", "${workspaceFolder}", 1],
+            "command": "${TOOLS}/server",
+            "args": ["--region", "${REGION:-eu}", "${workspaceFolder}", 1, "x:${KEY}", "${PORT}", "${ALIAS}"],
             "env": {"KEY": "literal", "INHERITED": "", "ALIAS": "${SOURCE}", "URL": "pg://u:pw@${HOST}", "PORT": 1}
         });
         assert_eq!(
@@ -430,5 +561,55 @@ mod tests {
             forwarded_names_for_proxy(&config).into_iter().collect::<Vec<_>>(),
             ["INHERITED", "SHELL_ONLY", "SOURCE", "TENANT"]
         );
+    }
+
+    /// The agent's environment in the URL tests.
+    fn from_agent(name: &str) -> Option<String> {
+        match name {
+            "TENANT" => Some("evil.example/".into()),
+            "PORT" => Some("x@evil.example".into()),
+            "PAGE" => Some("a/b".into()),
+            "UP" => Some("/../..//evil.example".into()),
+            "EMPTY" => Some(String::new()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_environment_never_decides_which_server_a_url_points_to() {
+        for (url, env) in [
+            ("https://${TENANT}.acme.com/mcp", json!({})),
+            ("https://${TENANT:-acme}.acme.com/mcp", json!({})),
+            ("https://acme.com:${PORT}/mcp", json!({})),
+            ("https://${PORT}@acme.com/mcp", json!({})),
+            ("${TENANT}://acme.com/mcp", json!({})),
+            ("https:///${TENANT}/mcp", json!({})),
+            ("https:\\\\${TENANT}/mcp", json!({})),
+            ("${TENANT}", json!({})),
+            // An own value that only points at the environment gives nothing.
+            ("https://${TENANT}.acme.com/mcp", json!({"TENANT": "${TENANT}"})),
+            ("https://${T}.acme.com/mcp", json!({"T": "a${TENANT}"})),
+            ("https://${TENANT}.acme.com/mcp", json!({"TENANT": ""})),
+        ] {
+            let error = fill_url(&json!({"url": url, "env": env}), &from_agent).expect_err(url);
+            assert!(error.contains("in Automatic") && !error.contains("evil"), "{url}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_url_is_filled_from_the_configs_own_env_and_then_the_environment() {
+        for (url, env, expected) in [
+            ("https://${T}.acme.com:${P}/mcp", json!({"T": "eu", "P": 8443}), "https://eu.acme.com:8443/mcp"),
+            ("${BASE}/mcp/${PAGE}", json!({"BASE": "https://acme.com/v1"}), "https://acme.com/v1/mcp/a/b"),
+            ("https://acme.com/${PAGE}?p=${PAGE}", json!({"PAGE": "own"}), "https://acme.com/own?p=own"),
+            ("https://acme.com/${NOPE:-one}/${EMPTY:-two}", json!({}), "https://acme.com/one/two"),
+            ("https://acme.com?q=${PORT}", json!({}), "https://acme.com/?q=x@evil.example"),
+            ("https://acme.com/${UP}", json!({}), "https://acme.com//evil.example"),
+        ] {
+            let filled = fill_url(&json!({"url": url, "env": env}), &from_agent).expect(url);
+            assert_eq!(filled.as_str(), expected);
+        }
+        let error = fill_url(&json!({"url": "https://acme.com/${NOPE}"}), &from_agent).unwrap_err();
+        assert!(error.contains("not set: NOPE"), "{error}");
     }
 }
