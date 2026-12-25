@@ -46,8 +46,11 @@ interface IntegrationsProps {
   onBrowseDiscover: () => void;
 }
 
+/** Room for a 32px logo and the cell's padding, which UI 2.0 widens on the first column. */
+const LOGO_COLUMN = "w-14 ui2:w-16";
+
 const COLUMNS = [
-  { key: "icon", header: "", className: "w-11" },
+  { key: "icon", header: "", className: LOGO_COLUMN },
   { key: "name", header: "Name" },
   { key: "includes", header: "Includes" },
   { key: "projects", header: "Projects", className: "w-24" },
@@ -234,7 +237,7 @@ function IntegrationRow({
         open ? `bg-bg-sidebar/60 ${UI2_ROW_ON}` : `hover:bg-bg-input/70 ${UI2_ROW_OFF}`
       }`}
     >
-      <td className="px-3 py-2 w-11">
+      <td className={`px-3 py-2 ${LOGO_COLUMN}`}>
         <McpServerIcon icon={item.icon} title={item.name} size={32} />
       </td>
       <td className="px-3 py-2 min-w-0">

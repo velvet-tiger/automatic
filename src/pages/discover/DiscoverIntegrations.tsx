@@ -187,7 +187,7 @@ function IntegrationGrid({
             {shown.length === 0 && (
               <p className="py-12 text-center text-[13px] text-text-muted">No integrations match your search.</p>
             )}
-            <div className={ui2 ? DISCOVER_GRID : "grid grid-cols-3 2xl:grid-cols-4 gap-4"}>
+            <div className={ui2 ? DISCOVER_GRID : "grid grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4"}>
               {shown.map((item) => (
                 <IntegrationCard key={item.id} item={item} onClick={() => onSelect(item.id)} />
               ))}
@@ -238,7 +238,10 @@ function IntegrationCard({ item, onClick }: { item: Integration; onClick: () => 
           <ArrowRight size={13} className="text-surface group-hover:text-text-muted transition-colors" />
         </div>
       </div>
-      <p className="flex-1 text-[12px] text-text-muted leading-relaxed line-clamp-3">{item.description}</p>
+      {/* The wrapper stretches, because a clamped paragraph that stretches shows a cut-off fourth line. */}
+      <div className="flex-1">
+        <p className="text-[12px] text-text-muted leading-relaxed line-clamp-3">{item.description}</p>
+      </div>
       <div className="flex flex-wrap gap-1.5 mt-3">
         {partFacts(item).map((fact) => (
           <span key={fact} className={FACT_PILL}>

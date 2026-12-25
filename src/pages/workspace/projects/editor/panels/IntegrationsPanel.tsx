@@ -186,12 +186,6 @@ export function IntegrationsPanel({
             onOpenInLibrary={onOpenInLibrary && (() => onOpenInLibrary(item.id))}
           />
         ))}
-        {unknown > 0 && (
-          <p className="pl-1 text-[12px] text-text-muted">
-            This project also asks for {unknown === 1 ? "an integration" : `${unknown} integrations`} this computer does
-            not have. Update Automatic to get {unknown === 1 ? "it" : "them"}.
-          </p>
-        )}
         {ignoredRequests.map((item) => (
           <IgnoredRow
             key={item.id}
@@ -201,6 +195,12 @@ export function IntegrationsPanel({
             onUse={(connectionId) => void use(item, connectionId)}
           />
         ))}
+        {unknown > 0 && (
+          <p className="pl-1 text-[12px] text-text-muted">
+            This project also asks for {unknown === 1 ? "an integration" : `${unknown} integrations`} this computer does
+            not have. Update Automatic to get {unknown === 1 ? "it" : "them"}.
+          </p>
+        )}
       </div>
     </section>
   );
