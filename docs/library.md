@@ -28,6 +28,7 @@ In the library:
 - **Instructions** — `instructions/{name}.md`.
 - **Subagents** — `subagents/{pack}/{name}.md`.
 - **Hooks** — `hooks/{name}.json`. See the security section below.
+- **Integrations** — `integrations/{id}/integration.json`, with the skills it owns in `integrations/{id}/skills/`. See [Integrations](#integrations).
 
 Not in the library:
 
@@ -59,6 +60,11 @@ Everything stays under the existing `<root>/library/` tree. The library location
     skills/…                 # written by install_default_skills_inner
     rules/…                  # written by install_default_rules_inner
     instructions/…           # written by install_default_instructions_inner
+    integrations/{id}/
+      available/…            # the last copy the library delivered
+      active/…               # the copy in use
+      installed.json         # the library items Automatic installed for it
+  connections/{uuid}.json    # one account each, never a secret
   agents/…                   # written by install_default_subagents_inner
 ```
 
@@ -106,12 +112,30 @@ User edits are preserved across upgrades and (once Phase 3 lands) library refres
       "id": "session-start-log",
       "path": "hooks/session-start-log.json",
       "sha256": "…"
+    },
+    {
+      "kind": "integration",
+      "id": "linear",
+      "root": "integrations/linear",
+      "files": [
+        { "path": "integrations/linear/integration.json", "sha256": "…" }
+      ]
     }
   ]
 }
 ```
 
-Kinds are `skill`, `rule`, `instruction`, `subagent`, `hook`, and `manifest-fragment`. A fragment is a loose top-level file like `skills/skill.json` that the library owns but that is not itself an asset the app installs.
+Kinds are `skill`, `rule`, `instruction`, `subagent`, `hook`, `integration`, and `manifest-fragment`. A fragment is a loose top-level file like `skills/skill.json` that the library owns but that is not itself an asset the app installs.
+
+## Integrations
+
+An integration is one outside service: its MCP servers, its sign-in and the skills that go with it. The code is in `src-tauri/src/core/integrations/`. A library may hold none.
+
+- **A bad definition is skipped.** The app logs it, keeps the earlier copy and installs the others. It never stops the start or a refresh. Skill files pass the same security scan as other library skills.
+- **Two copies.** An install or refresh writes `available/`. Everything else reads `active/`.
+- **A wider update waits.** A changed or added server, a changed sign-in method and an added scope wait for the user. Any other update, such as a new skill, becomes active by itself.
+- **Items arrive on first use.** The skills and the servers that need no sign-in enter the library when a project attaches the integration. An existing item of the user's is used unchanged, and a later update does not bring back an item the user deleted.
+- **Attaching works like a profile.** `Project.integrations` is committed. `integration_contributions` records what each one provides, in `.automatic/project.json`. An id waits for approval on each checkout, and that approval and the chosen account live only in the registry pointer. An item stays while a profile or another integration still provides it. See [Profiles](profiles.md).
 
 ## Retired assets
 
