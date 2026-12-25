@@ -326,8 +326,7 @@ export function mergeRequest(step: NextStep): NextStepSend {
 function commitFirstText(step: NextStep, branch: string): string {
   return (
     `Commit this session's changes in ${where(step)} on ${branch}. ` +
-    "Commit only the files this session changed, and leave any other uncommitted files alone. " +
-    "Run the project's checks first."
+    "Commit only the files this session changed, and leave any other uncommitted files alone."
   );
 }
 
