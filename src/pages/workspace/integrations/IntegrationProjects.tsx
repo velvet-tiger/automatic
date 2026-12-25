@@ -6,7 +6,8 @@ import { FooterSelect } from "../../../components/FooterSelect";
 import { ErrorNote } from "../../../components/integrations/ErrorNote";
 import { AccountStatusBadge } from "../../../components/integrations/AccountStatusBadge";
 import { LIST_BOX, REMOVE_BUTTON, ROW_BUTTON, SECTION_LABEL } from "../../../components/integrations/styles";
-import { needsAccount, type Integration, type IntegrationProjectUse } from "../../../lib/integrations";
+import { accountToGive, needsAccount, type Integration, type IntegrationProjectUse } from "../../../lib/integrations";
+import { dialogName } from "../../../lib/dialogName";
 import { isArchived, projectKeyOf } from "../../../lib/projectIdentity";
 import { UI2_PLAIN_PILL } from "../../../lib/ui2Classes";
 import type { ProjectSummary } from "../projects/types";
@@ -18,17 +19,23 @@ const TAG = `shrink-0 px-1.5 py-0.5 rounded bg-surface text-text-muted text-[10p
  * that add it to another. A read-only or archived project is listed, but it
  * cannot be changed from here.
  *
- * @param summaries Every registered project, or null while they load.
+ * @param summaries Every registered project, or null until they have loaded.
+ * @param summariesError Why the projects could not be loaded, or null.
+ * @param onRetrySummaries Loads the projects again.
  * @param projectName Turns a project's key and name into the label to show.
  */
 export function IntegrationProjects({
   item,
   summaries,
+  summariesError,
+  onRetrySummaries,
   projectName,
   onChanged,
 }: {
   item: Integration;
   summaries: readonly ProjectSummary[] | null;
+  summariesError: string | null;
+  onRetrySummaries: () => Promise<void>;
   projectName: (localKey: string | null, name: string) => string;
   onChanged: () => Promise<void>;
 }) {
@@ -67,14 +74,14 @@ export function IntegrationProjects({
         invoke("attach_integration_to_project", {
           projectName: chosen,
           id: item.id,
-          connectionId: chooseAccount ? chosenAccount : null,
+          connectionId: chooseAccount ? chosenAccount : (item.connections[0]?.id ?? null),
         }),
       `${item.name} could not be added to the project`,
     );
 
   const remove = async (use: IntegrationProjectUse, localKey: string) => {
     const confirmed = await ask(
-      `Remove ${item.name} from ${projectName(use.local_key, use.name)}? Automatic removes what it set up there. Your account stays connected.`,
+      `Remove ${dialogName(item.name)} from ${dialogName(projectName(use.local_key, use.name))}? Automatic removes what it set up there. Your account stays connected.`,
       { title: "Remove from project", kind: "warning" },
     );
     if (!confirmed) return;
@@ -137,48 +144,58 @@ export function IntegrationProjects({
           })}
         </ul>
       )}
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <FooterSelect
-          size="field"
-          className="flex-1 basis-48"
-          label="Project to add this integration to"
-          value={chosen}
-          onChange={setTarget}
-          disabled={busy || others.length === 0}
-          options={[
-            {
-              value: "",
-              label: summaries === null ? "Loading projects…" : others.length === 0 ? "No other projects to add it to" : "Add to project…",
-            },
-            ...others.map((summary) => ({
-              value: projectKeyOf(summary),
-              label: projectName(projectKeyOf(summary), summary.name),
-            })),
-          ]}
-        />
-        {chooseAccount && (
+      {summariesError && (
+        <div className="mt-2">
+          <ErrorNote message={summariesError} onRetry={() => void onRetrySummaries()} />
+        </div>
+      )}
+      {!(summaries === null && summariesError) && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
           <FooterSelect
             size="field"
-            className="flex-1 basis-40"
-            label="Account the project uses"
-            value={chosenAccount}
-            onChange={setAccount}
+            className="flex-1 basis-48"
+            label="Project to add this integration to"
+            value={chosen}
+            onChange={setTarget}
             disabled={busy || others.length === 0}
             options={[
-              { value: "", label: "Choose an account…" },
-              ...item.connections.map((c) => ({ value: c.id, label: c.label })),
+              {
+                value: "",
+                label: summaries === null ? "Loading projects…" : others.length === 0 ? "No other projects to add it to" : "Add to project…",
+              },
+              ...others.map((summary) => ({
+                value: projectKeyOf(summary),
+                label: projectName(projectKeyOf(summary), summary.name),
+              })),
             ]}
           />
-        )}
-        <button
-          type="button"
-          onClick={() => void add()}
-          disabled={busy || chosen === "" || (chooseAccount && chosenAccount === "")}
-          className={`flex items-center gap-1 ${ROW_BUTTON}`}
-        >
-          <Plus size={12} /> Add
-        </button>
-      </div>
+          {chooseAccount && (
+            <FooterSelect
+              size="field"
+              className="flex-1 basis-40"
+              label="Account the project uses"
+              value={chosenAccount}
+              onChange={setAccount}
+              disabled={busy || others.length === 0}
+              options={[
+                { value: "", label: "Choose an account…" },
+                ...item.connections.map((c) => ({ value: c.id, label: c.label })),
+              ]}
+            />
+          )}
+          {chosen !== "" && !chooseAccount && accountToGive(item) && (
+            <span className="max-w-48 truncate text-[12px] text-text-muted">{accountToGive(item)}</span>
+          )}
+          <button
+            type="button"
+            onClick={() => void add()}
+            disabled={busy || chosen === "" || (chooseAccount && chosenAccount === "")}
+            className={`flex items-center gap-1 ${ROW_BUTTON}`}
+          >
+            <Plus size={12} /> Add
+          </button>
+        </div>
+      )}
     </section>
   );
 }

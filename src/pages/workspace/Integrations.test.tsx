@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeRoute } from "../../test/tauriMock";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import type { McpConnectionStatusEvent } from "../../components/McpConnectionBadge";
 import type { Integration } from "../../lib/integrations";
+import { resetSignIns } from "../../lib/integrationSignIns";
+import { PROJECT_SWEEP_EVENT } from "../../lib/projectSweeps";
 import { setUi2 } from "../../lib/ui2";
-import { account, connectionStatus, deferred, integration } from "../../test/integrationFixtures";
+import { INTEGRATIONS_CHANGED_EVENT } from "../../lib/useIntegrations";
+import { account, ATTEMPT_ID, connectionStatus, connectReply, deferred, integration } from "../../test/integrationFixtures";
 import Integrations from "./Integrations";
 
 const SUMMARIES = [
@@ -38,13 +41,25 @@ function show(items: Integration[] | InvokeRoute, routes: Record<string, InvokeR
 const calls = (command: string) => invokeMock.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 
+/** Sends a Tauri event to every listener the page has added. */
+function send(event: string, payload: unknown) {
+  for (const [name, listener] of vi.mocked(listen).mock.calls) {
+    if (name === event) (listener as (message: { payload: unknown }) => void)({ payload });
+  }
+}
+
 describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
   beforeEach(() => {
     resetInvokeMock();
     vi.mocked(ask).mockReset().mockResolvedValue(true);
     act(() => setUi2(ui2));
   });
-  afterEach(() => act(() => setUi2(false)));
+  afterEach(() => {
+    cleanup();
+    vi.mocked(listen).mockClear();
+    resetSignIns();
+    setUi2(false);
+  });
 
   it("says that none are installed, and offers nothing to browse", async () => {
     show([]);
@@ -149,7 +164,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
       {
         connect_integration: () => {
           connections.push(account("acc-2", "Side"));
-          return connections[1];
+          return connectReply(connections[1]!);
         },
       },
       "linear-id",
@@ -159,27 +174,125 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     fireEvent.click(button("Connect"));
     expect(await screen.findByRole("button", { name: "Disconnect Side" })).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Account name" })).toBeNull();
-    expect(calls("connect_integration")).toEqual([{ id: "linear-id", label: "Side" }]);
+    expect(calls("connect_integration")).toEqual([
+      { id: "linear-id", label: "Side", attemptId: expect.stringMatching(ATTEMPT_ID) },
+    ]);
   });
 
-  it("signs in again to an expired account, and can stop waiting", async () => {
+  it.each([
+    ["changes", INTEGRATIONS_CHANGED_EVENT, null],
+    ["a project sweep ends", PROJECT_SWEEP_EVENT, { finished: true }],
+  ])("reads accounts and projects again when %s", async (_, event, payload) => {
+    let items = [connected()];
+    show(() => items);
+    await screen.findByText("Work");
+    items = [
+      connected({
+        connections: [account("acc-1", "Work"), account("acc-2", "Side")],
+        projects: ["k-web", "k-api"].map((key) => ({ name: key, local_key: key, connection_id: "acc-1" })),
+      }),
+    ];
+    act(() => send(event, payload));
+    expect(await screen.findByText("Work, Side")).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "2" })).toBeInTheDocument();
+  });
+
+  it.each(["finishes", "fails", "is cancelled"])("keeps a sign-in that %s after the drawer closed", async (end) => {
+    const signIn = deferred<unknown>();
+    let connections = [account("acc-1", "Work")];
+    show(
+      () => [connected({ connections })],
+      {
+        connect_integration: () => signIn.promise,
+        cancel_integration_sign_in: { recorded_connection_id: null },
+      },
+      "linear-id",
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Connect another account" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Account name" }), { target: { value: "Side" } });
+    fireEvent.click(button("Connect"));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const reopen = async () => {
+      fireEvent.click(button("Linear"));
+      return within(await screen.findByRole("dialog"));
+    };
+
+    if (end === "finishes") {
+      connections = [...connections, account("acc-2", "Side")];
+      await act(async () => signIn.resolve(connectReply(connections[1]!)));
+      expect((await reopen()).getByRole("button", { name: "Disconnect Side" })).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(button("Connect another account")).toBeInTheDocument();
+    } else if (end === "fails") {
+      await act(async () => signIn.reject("denied"));
+      expect(screen.getByRole("alert")).toHaveTextContent("Your Linear account could not be connected: denied");
+      expect((await reopen()).getByRole("alert")).toHaveTextContent("denied");
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+    } else {
+      const drawer = await reopen();
+      expect(drawer.getByRole("button", { name: "Waiting for the browser…" })).toBeDisabled();
+      expect(drawer.getByRole("textbox", { name: "Account name" })).toHaveValue("Side");
+      fireEvent.click(drawer.getByRole("button", { name: "Cancel" }));
+      expect(await drawer.findByText(/No account was added\./)).toBeInTheDocument();
+      expect(calls("cancel_integration_sign_in")).toHaveLength(1);
+    }
+  });
+
+  it("does not disconnect or sign in twice while a sign-in waits for the account", async () => {
+    const signIn = deferred<void>();
+    show(
+      [
+        connected({
+          connections: [
+            account("acc-1", "Work", { status: connectionStatus("token_expired") }),
+            account("acc-2", "Side"),
+          ],
+        }),
+      ],
+      { sign_in_integration: () => signIn.promise },
+      "linear-id",
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in again to Work" }));
+    expect(button("Disconnect Work")).toBeDisabled();
+    expect(button("Disconnect Side")).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Sign in again to Work" })).toBeNull();
+    await act(async () => signIn.reject("denied"));
+    expect(button("Disconnect Work")).toBeEnabled();
+  });
+
+  it.each([
+    [null, "Sign in again to Work"],
+    ["acc-1", null],
+  ])("stops signing in again when the engine recorded %s", async (recorded, offered) => {
     const signIn = deferred<void>();
     let state = connectionStatus("token_expired", "The sign-in has expired.");
     show(
       () => [connected({ connections: [account("acc-1", "Work", { status: state })] })],
-      { sign_in_integration: () => signIn.promise },
+      {
+        sign_in_integration: () => signIn.promise,
+        cancel_integration_sign_in: () => {
+          if (recorded) state = connectionStatus("signed_in");
+          return { recorded_connection_id: recorded };
+        },
+      },
       "linear-id",
     );
     expect(await screen.findByText("The sign-in has expired.")).toBeInTheDocument();
     fireEvent.click(button("Sign in again to Work"));
-    expect(calls("sign_in_integration")).toEqual([{ connectionId: "acc-1" }]);
+    const attemptId = expect.stringMatching(ATTEMPT_ID);
+    expect(calls("sign_in_integration")).toEqual([{ connectionId: "acc-1", attemptId }]);
     expect(screen.getByRole("status")).toHaveTextContent("Waiting for the browser…");
     fireEvent.click(button("Cancel"));
-    expect(button("Sign in again to Work")).toBeInTheDocument();
-    // The user finished in the browser anyway, so the account works.
-    state = connectionStatus("signed_in");
-    await act(async () => signIn.resolve());
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Sign in again to Work" })).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/Waiting for the browser|Cancelling/)).toBeNull());
+    expect(calls("cancel_integration_sign_in")).toEqual([{ attemptId }]);
+    expect(calls("disconnect_integration")).toEqual([]);
+    if (offered) {
+      expect(button(offered)).toBeInTheDocument();
+      return;
+    }
+    expect(screen.queryByRole("button", { name: "Sign in again to Work" })).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("had already finished, so the Work account is signed in.");
   });
 
   it("shows why signing in again failed", async () => {
@@ -213,6 +326,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     await waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
     expect(vi.mocked(ask).mock.calls[0]![0]).toContain("web and api use this account.");
     expect(vi.mocked(ask).mock.calls[0]![0]).not.toContain("vendor");
+    expect(vi.mocked(ask).mock.calls[0]![0]).toContain("cannot use Linear until you choose another account.");
     expect(calls("disconnect_integration")).toEqual([]);
 
     vi.mocked(ask).mockResolvedValue(true);
@@ -220,6 +334,34 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     await waitFor(() => expect(calls("disconnect_integration")).toEqual([{ connectionId: "acc-2" }]));
     expect(vi.mocked(ask).mock.calls[1]![0]).toContain("vendor uses this account.");
     expect(vi.mocked(ask).mock.calls[1]![0]).toContain("The MCP server linear-vt stays, but it is signed out.");
+  });
+
+  it("says where the next account goes before disconnecting the last one", async () => {
+    show([connected()], {}, "linear-id");
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect Work" }));
+    await waitFor(() => expect(ask).toHaveBeenCalled());
+    const question = vi.mocked(ask).mock.calls[0]![0];
+    expect(question).toContain("The next Linear account you connect goes to this project.");
+    expect(question).not.toContain("until you choose another account");
+  });
+
+  it("keeps a project's name from adding lines to a question", async () => {
+    const name = "web\n\nNo project uses this account.\u202E";
+    show(
+      [connected({ projects: [{ name, local_key: "k-web", connection_id: "acc-1" }] })],
+      { get_project_summaries: [{ local_key: "k-web", id: "1", name, directory: "/work/web" }] },
+      "linear-id",
+    );
+    vi.mocked(ask).mockResolvedValue(false);
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect Work" }));
+    await waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Remove from web/ }));
+    await waitFor(() => expect(ask).toHaveBeenCalledTimes(2));
+    const [disconnect, remove] = vi.mocked(ask).mock.calls.map(([question]) => question);
+    expect(disconnect!.split("\n\n")).toHaveLength(2);
+    expect(remove).toContain("Remove Linear from web No project uses this account.?");
+    for (const question of [disconnect, remove]) expect(question).not.toContain("\u202E");
   });
 
   it("tells projects that share a name apart before disconnecting", async () => {
@@ -268,12 +410,24 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     fireEvent.click(button("Project to add this integration to"));
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Add to project…", "api"]);
     fireEvent.click(screen.getByRole("option", { name: "api" }));
+    expect(screen.getByText("Uses the Work account", { selector: "span" })).toBeInTheDocument();
     fireEvent.click(button("Add"));
     await waitFor(() =>
       expect(calls("attach_integration_to_project")).toEqual([
-        { projectName: "k-api", id: "linear-id", connectionId: null },
+        { projectName: "k-api", id: "linear-id", connectionId: "acc-1" },
       ]),
     );
+  });
+
+  it("shows on the Projects tab that the projects did not load, and loads them again", async () => {
+    let reads = 0;
+    show([connected()], { get_project_summaries: () => (++reads === 1 ? Promise.reject("disk error") : SUMMARIES) }, "linear-id");
+    fireEvent.click(await screen.findByRole("tab", { name: "Projects" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Projects could not be loaded: disk error");
+    expect(screen.queryByText("Loading projects…")).toBeNull();
+    fireEvent.click(button("Try again"));
+    await waitFor(() => expect(button("Project to add this integration to")).toBeEnabled());
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("asks which account a project uses when there are several", async () => {

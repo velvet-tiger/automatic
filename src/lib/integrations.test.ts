@@ -9,7 +9,9 @@ import {
   needsAccount,
   needsSignInAgain,
   partFacts,
+  permissionInWords,
   readableName,
+  serverHost,
   withLiveStatus,
 } from "./integrations";
 
@@ -68,5 +70,25 @@ describe("integrations", () => {
     expect(matchesIntegrationSearch(integration(), " LIN ")).toBe(true);
     expect(matchesIntegrationSearch(integration(), "planning")).toBe(true);
     expect(matchesIntegrationSearch(integration(), "sentry")).toBe(false);
+  });
+});
+
+describe("what a sign-in gives access to", () => {
+  it.each([
+    ["user-details.read", "Read user details"],
+    ["read:org", "Read org"],
+    ["issues:create", "Create issues"],
+    ["write", "Write"],
+    ["offline_access", "Stay signed in"],
+    ["repo", "Repo"],
+  ])("puts %s in words", (scope, words) => {
+    expect(permissionInWords(scope)).toBe(words);
+  });
+
+  it("shows the real host of a server", () => {
+    const at = (url: string) => serverHost({ name: "x", url, needs_sign_in: true });
+    expect(at("https://mcp.linear.app@evil.example:8443/mcp")).toBe("evil.example:8443");
+    expect(at("https://mcp.lіnear.app/mcp")).toMatch(/^mcp\.xn--/);
+    expect(at("not a url")).toBe("not a url");
   });
 });

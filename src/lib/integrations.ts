@@ -165,3 +165,62 @@ export function matchesIntegrationSearch(item: Integration, query: string): bool
   const text = `${item.name} ${item.provider} ${item.category} ${item.description}`.toLowerCase();
   return text.includes(query.trim().toLowerCase());
 }
+
+/** The host a server runs on, or the whole address when it cannot be read. */
+export function serverHost(server: IntegrationServer): string {
+  try {
+    return new URL(server.url).host;
+  } catch (err: unknown) {
+    if (err instanceof TypeError) return server.url;
+    throw err;
+  }
+}
+
+const SIGN_IN_SCOPES: Readonly<Record<string, string>> = {
+  offline_access: "Stay signed in",
+  openid: "See who you are",
+  profile: "See your name and profile",
+  email: "See your email address",
+};
+const SCOPE_VERBS: ReadonlySet<string> = new Set(["read", "write", "create", "edit", "delete", "admin", "manage", "run"]);
+
+/**
+ * A permission as words: "user-details.read" is "Read user details", and
+ * "read:org" is "Read org". A shape it does not know is shown as its own words.
+ */
+export function permissionInWords(scope: string): string {
+  const known = SIGN_IN_SCOPES[scope];
+  if (known) return known;
+  const parts = scope.split(/[.:/]+/).filter((part) => part !== "");
+  const last = parts[parts.length - 1];
+  const ordered = last !== undefined && SCOPE_VERBS.has(last.toLowerCase()) ? [last, ...parts.slice(0, -1)] : parts;
+  return readableName(ordered.join(" ")) || scope;
+}
+
+/** The permissions a browser sign-in asks for, or null when it asks for every one the server offers. */
+export function requestedPermissions(item: Integration): string[] | null {
+  const scopes = item.sign_in.find((option) => option.method === "mcp_oauth")?.scopes ?? null;
+  return scopes === null ? null : scopes.map(permissionInWords);
+}
+
+/** The projects that get the integration's first account as soon as it is connected. */
+export function projectsWaitingForAccount(item: Integration): IntegrationProjectUse[] {
+  return needsAccount(item) && item.connections.length === 0 ? item.projects : [];
+}
+
+/** The account the engine gives a project, or undefined when it has none it can use. */
+export function accountOfProject(item: Integration, projectKey: string): IntegrationConnection | undefined {
+  // A project from before keys existed is addressed by its name.
+  const use = item.projects.find((project) => (project.local_key ?? project.name) === projectKey);
+  return item.connections.find((account) => account.id === use?.connection_id);
+}
+
+/**
+ * The account a project gets when it starts to use `item`, in words, for an
+ * integration with at most one. Null when it needs no account.
+ */
+export function accountToGive(item: Integration): string | null {
+  if (!needsAccount(item)) return null;
+  const [only] = item.connections;
+  return only ? `Uses the ${only.label} account` : "No account is connected yet";
+}

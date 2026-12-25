@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronRight, Compass, Plug, Plus, Trash2 } from "lucide-react";
 import { DropdownMenu } from "../../../../../components/DropdownMenu";
@@ -7,8 +7,23 @@ import { AccountStatusBadge } from "../../../../../components/integrations/Accou
 import { ErrorNote } from "../../../../../components/integrations/ErrorNote";
 import { IncludedList } from "../../../../../components/integrations/IncludedList";
 import { SignInAgain } from "../../../../../components/integrations/SignInAgain";
+import { SignInNotices } from "../../../../../components/integrations/SignInNotices";
 import { McpServerIcon } from "../../../../../components/McpServerIcon";
-import { isAdded, joinWords, needsAccount, partFacts, type Integration } from "../../../../../lib/integrations";
+import {
+  accountOfProject,
+  accountToGive,
+  isAdded,
+  joinWords,
+  needsAccount,
+  partFacts,
+  serverHost,
+  type Integration,
+} from "../../../../../lib/integrations";
+import {
+  changeProjectIntegrations,
+  dismissIntegrationChangeError,
+  useIntegrationChange,
+} from "../../../../../lib/projectIntegrationChanges";
 import { UI2_PANEL_COUNT, UI2_PANEL_HEADING, UI2_PANEL_TEXT_ACTION } from "../../../../../lib/ui2Classes";
 import type { IntegrationsList } from "../../../../../lib/useIntegrations";
 import type { Project } from "../../types";
@@ -26,8 +41,6 @@ interface IntegrationsPanelProps {
   archived: boolean;
   /** Edits wait to be saved. A change here reads the project again, so it waits for them. */
   dirty: boolean;
-  /** Reads the project and the integrations again after a change. */
-  onChanged: () => Promise<void>;
   /** Opens the integration in Library > Integrations. */
   onOpenInLibrary?: (id: string) => void;
   /** Opens the integration's Discover page, where an account is connected. Null opens the grid. */
@@ -52,13 +65,11 @@ export function IntegrationsPanel({
   readOnly,
   archived,
   dirty,
-  onChanged,
   onOpenInLibrary,
   onOpenInDiscover,
 }: IntegrationsPanelProps) {
   const { items, error: loadError, reload } = integrations;
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error } = useIntegrationChange(projectKey);
   const [openId, setOpenId] = useState<string | null>(null);
 
   const locked = lockedReason({ readOnly, archived });
@@ -76,23 +87,10 @@ export function IntegrationsPanel({
   const addable = all.filter((item) => isAdded(item) && !attached.includes(item.id));
   const unknown = items === null ? 0 : attached.filter((id) => !all.some((item) => item.id === id)).length;
 
-  const run = async (action: () => Promise<unknown>, failure: string) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await action();
-    } catch (err: unknown) {
-      setError(`${failure}: ${err}`);
-    }
-    try {
-      await onChanged();
-    } catch (err: unknown) {
-      setError(`The project could not be read again: ${err}`);
-    }
-    setBusy(false);
-  };
+  const run = (action: () => Promise<unknown>, failure: string) =>
+    changeProjectIntegrations(projectKey, failure, action, reload);
 
-  /** `connectionId` is null unless the user chose between accounts. */
+  /** `connectionId` is the account the screen named, or null when there is none to give. */
   const use = (item: Integration, connectionId: string | null) =>
     run(
       () => invoke("attach_integration_to_project", { projectName: projectKey, id: item.id, connectionId }),
@@ -139,6 +137,7 @@ export function IntegrationsPanel({
         {locked === null && all.length > 0 && (
           <AddMenu
             addable={addable}
+            unconnected={all.some((item) => !isAdded(item) && !attached.includes(item.id))}
             blocked={blocked}
             blockedReason={dirty ? "Wait until your changes are saved" : undefined}
             onAdd={(item, connectionId) => void use(item, connectionId)}
@@ -148,7 +147,8 @@ export function IntegrationsPanel({
       </div>
 
       <div className="space-y-2">
-        {error && <ErrorNote message={error} onDismiss={() => setError(null)} />}
+        {error && <ErrorNote message={error} onDismiss={() => dismissIntegrationChangeError(projectKey)} />}
+        <SignInNotices ids={used.map((item) => item.id)} />
         {loadError && <ErrorNote message={loadError} onRetry={() => void reload()} />}
         {locked && <p className="text-[12px] text-text-muted">{locked}</p>}
         {items === null && !loadError && <p className="pl-1 text-[12px] text-text-muted">Loading integrations…</p>}
@@ -163,7 +163,8 @@ export function IntegrationsPanel({
           <UsedRow
             key={item.id}
             item={item}
-            accountId={accounts[item.id]}
+            projectKey={projectKey}
+            chosenAccountId={accounts[item.id]}
             open={openId === item.id}
             onToggle={() => setOpenId(openId === item.id ? null : item.id)}
             locked={locked !== null}
@@ -180,8 +181,6 @@ export function IntegrationsPanel({
                 `${item.name} could not be removed`,
               )
             }
-            onSignedIn={reload}
-            onError={setError}
             onConnect={onOpenInDiscover && (() => onOpenInDiscover(item.id))}
             onOpenInLibrary={onOpenInLibrary && (() => onOpenInLibrary(item.id))}
           />
@@ -207,8 +206,9 @@ export function IntegrationsPanel({
 }
 
 /**
- * The buttons that accept an integration. With several accounts the user
- * picks one first. `onUse` gets null when there was nothing to choose.
+ * The buttons that accept an integration. They name the account the project
+ * gets. With several accounts the user picks one first. `onUse` gets null when
+ * there is no account to give.
  */
 function UseIntegration({
   item,
@@ -240,9 +240,12 @@ function UseIntegration({
           ]}
         />
       )}
+      {!choose && accountToGive(item) && (
+        <span className="max-w-48 truncate text-[12px] text-text-muted">{accountToGive(item)}</span>
+      )}
       <button
         type="button"
-        onClick={() => onUse(choose ? chosen : null)}
+        onClick={() => onUse(choose ? chosen : (item.connections[0]?.id ?? null))}
         disabled={blocked || (choose && chosen === "")}
         className={buttonClass}
       >
@@ -266,6 +269,7 @@ function RequestRow({
   onIgnore: () => void;
 }) {
   const facts = partFacts(item);
+  const hosts = [...new Set(item.servers.map(serverHost))];
   return (
     <NoticeRow
       severity="warning"
@@ -280,6 +284,7 @@ function RequestRow({
       }
     >
       {facts.length > 0 && `It adds ${joinWords(facts)}. `}
+      {hosts.length > 0 && `Agents connect to ${joinWords(hosts)}. `}
       Nothing is set up until you accept.
     </NoticeRow>
   );
@@ -313,12 +318,15 @@ function IgnoredRow({
 /** "Add from Library", with a second step when the integration has several accounts. */
 function AddMenu({
   addable,
+  unconnected,
   blocked,
   blockedReason,
   onAdd,
   onBrowse,
 }: {
   addable: Integration[];
+  /** Some installed integrations are not offered, because none of their accounts is connected. */
+  unconnected: boolean;
   blocked: boolean;
   blockedReason: string | undefined;
   onAdd: (item: Integration, connectionId: string | null) => void;
@@ -329,10 +337,28 @@ function AddMenu({
   const root = useRef<HTMLDivElement>(null);
   const choosing = addable.find((item) => item.id === choosingId) ?? null;
 
+  const trigger = useRef<HTMLButtonElement>(null);
+  const firstAccount = useRef<HTMLButtonElement>(null);
+  const questionId = useId();
+  /** The trigger is off while the choice is carried out, so focus returns once it is on again. */
+  const returnFocus = useRef(false);
+
   const close = () => {
     setOpen(false);
     setChoosingId(null);
   };
+
+  // The second step removes the button that had focus.
+  useEffect(() => {
+    if (choosingId !== null) firstAccount.current?.focus();
+  }, [choosingId]);
+
+  useEffect(() => {
+    if (blocked || open || !returnFocus.current) return;
+    returnFocus.current = false;
+    // Focus the user has moved somewhere else meanwhile stays there.
+    if (document.activeElement === null || document.activeElement === document.body) trigger.current?.focus();
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -340,7 +366,9 @@ function AddMenu({
       if (root.current && !root.current.contains(e.target as Node)) close();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
+      if (e.key !== "Escape") return;
+      close();
+      trigger.current?.focus();
     };
     document.addEventListener("mousedown", onPress);
     document.addEventListener("keydown", onKey);
@@ -350,18 +378,21 @@ function AddMenu({
     };
   }, [open]);
 
-  const pick = (item: Integration) => {
-    if (item.connections.length > 1) {
-      setChoosingId(item.id);
-      return;
-    }
+  const add = (item: Integration, connectionId: string | null) => {
+    returnFocus.current = true;
     close();
-    onAdd(item, null);
+    onAdd(item, connectionId);
+  };
+
+  const pick = (item: Integration) => {
+    if (item.connections.length > 1) setChoosingId(item.id);
+    else add(item, item.connections[0]?.id ?? null);
   };
 
   return (
     <div ref={root} className="relative">
       <button
+        ref={trigger}
         type="button"
         onClick={() => (open ? close() : setOpen(true))}
         disabled={blocked}
@@ -374,16 +405,16 @@ function AddMenu({
       {open && !blocked && (
         <DropdownMenu className="absolute right-0 w-72 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-72 overflow-y-auto ui2-panel:border-line">
           {choosing ? (
-            <div className="py-1">
-              <p className="px-3 py-2 text-[12px] text-text-muted">Which {choosing.name} account should this project use?</p>
-              {choosing.connections.map((account) => (
+            <div role="group" aria-labelledby={questionId} className="py-1">
+              <p id={questionId} className="px-3 py-2 text-[12px] text-text-muted">
+                Which {choosing.name} account should this project use?
+              </p>
+              {choosing.connections.map((account, index) => (
                 <button
                   key={account.id}
+                  ref={index === 0 ? firstAccount : undefined}
                   type="button"
-                  onClick={() => {
-                    close();
-                    onAdd(choosing, account.id);
-                  }}
+                  onClick={() => add(choosing, account.id)}
                   className={MENU_ROW}
                 >
                   <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-text-base">{account.label}</span>
@@ -394,12 +425,21 @@ function AddMenu({
           ) : (
             <div className="py-1">
               {addable.length === 0 && (
-                <div className="px-3 py-2 text-[12px] text-text-muted italic">All integrations already added.</div>
+                <div className="px-3 py-2 text-[12px] text-text-muted italic">
+                  {unconnected
+                    ? "Some integrations are not connected yet. Browse integrations to connect one."
+                    : "All integrations already added."}
+                </div>
               )}
               {addable.map((item) => (
                 <button key={item.id} type="button" onClick={() => pick(item)} className={MENU_ROW}>
                   <McpServerIcon icon={item.icon} title={item.name} size={16} />
-                  <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-text-base">{item.name}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12px] font-medium text-text-base">{item.name}</span>
+                    {item.connections.length < 2 && accountToGive(item) && (
+                      <span className="block truncate text-[11px] text-text-muted">{accountToGive(item)}</span>
+                    )}
+                  </span>
                 </button>
               ))}
               {onBrowse && (
@@ -422,22 +462,31 @@ function AddMenu({
   );
 }
 
+/** Why a project that uses `item` has no account. */
+function missingAccountReason(item: Integration, chosenAccountId: string | undefined): string {
+  if (item.connections.length === 0) return `No ${item.name} account is connected.`;
+  const chosen = item.connections.find((c) => c.id === chosenAccountId);
+  if (chosen) return `The ${chosen.label} account no longer connects to ${item.name}. Choose or connect another one.`;
+  return "Choose an account for this project.";
+}
+
 function UsedRow({
   item,
-  accountId,
+  projectKey,
+  chosenAccountId,
   open,
   onToggle,
   locked,
   blocked,
   onChooseAccount,
   onRemove,
-  onSignedIn,
-  onError,
   onConnect,
   onOpenInLibrary,
 }: {
   item: Integration;
-  accountId: string | undefined;
+  projectKey: string;
+  /** The account the user chose here. The project can have lost it since. */
+  chosenAccountId: string | undefined;
   open: boolean;
   onToggle: () => void;
   /** Read-only or archived: shown, but not changed. */
@@ -445,12 +494,11 @@ function UsedRow({
   blocked: boolean;
   onChooseAccount: (connectionId: string) => void;
   onRemove: () => void;
-  onSignedIn: () => Promise<void>;
-  onError: (message: string | null) => void;
   onConnect?: () => void;
   onOpenInLibrary?: () => void;
 }) {
-  const account = item.connections.find((c) => c.id === accountId);
+  const account = accountOfProject(item, projectKey);
+  const missing = needsAccount(item) && !account ? missingAccountReason(item, chosenAccountId) : null;
   return (
     <div
       className={`rounded-lg border bg-bg-input transition-colors ui2-panel:bg-transparent ${
@@ -466,6 +514,7 @@ function UsedRow({
               {account ? `${account.label} · ` : ""}
               {partFacts(item).join(", ")}
             </div>
+            {missing && <div className="text-[11px] text-text-muted">{missing}</div>}
           </div>
           <ChevronRight size={12} className={`shrink-0 text-text-muted transition-transform ${open ? "rotate-90" : ""}`} />
         </button>
@@ -492,7 +541,7 @@ function UsedRow({
                 <p className="text-[11px] text-text-muted">Only on this computer. Teammates choose their own.</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {account && <SignInAgain account={account} onChanged={onSignedIn} onError={onError} />}
+                {account && <SignInAgain item={item} account={account} />}
                 {item.connections.length > 0 && (
                   <FooterSelect
                     size="field"

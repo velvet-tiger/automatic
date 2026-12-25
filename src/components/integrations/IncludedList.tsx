@@ -1,6 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import { Code, ScrollText, Server } from "lucide-react";
-import { readableName, type Integration } from "../../lib/integrations";
+import { readableName, serverHost, type Integration } from "../../lib/integrations";
 import { LIST_BOX, SECTION_LABEL } from "./styles";
 
 interface Part {
@@ -19,7 +19,7 @@ function partsOf(item: Integration): Part[] {
       icon: Server,
       colour: "text-icon-mcp",
       name: server.name,
-      detail: server.needs_sign_in ? "Remote server" : "Remote server, no sign-in",
+      detail: server.needs_sign_in ? serverHost(server) : `${serverHost(server)}, no sign-in`,
       kind: "MCP server",
     })),
     ...item.skills.map((skill) => ({

@@ -10,12 +10,11 @@
  * See automatic-meta/general/plans/projects/project-identity.md, stage 3b.
  */
 import { invoke } from "@tauri-apps/api/core";
-import {
-  PROFILE_RESOURCE_KINDS,
-  type ProfileContribution,
-  type ProjectSummary,
-} from "../pages/workspace/projects/types";
+import type { ProfileContribution, ProfileResourceKind, ProjectSummary } from "../pages/workspace/projects/types";
 import { migrateProjectStorageOnce } from "./projectStorageMigration";
+
+/** The key in `file_rules` that holds the rules of the whole project. */
+const PROJECT_RULES = "_project";
 
 /**
  * The identifier the frontend uses for a project: its `local_key`, or its
@@ -92,6 +91,9 @@ interface CheckoutDecisions {
   profiles?: string[];
   group_profile_contributions?: Record<string, string[]>;
   profile_contributions?: Record<string, ProfileContribution>;
+  skills?: string[];
+  mcp_servers?: string[];
+  file_rules?: Record<string, string[]>;
   integrations?: string[];
   integration_contributions?: Record<string, ProfileContribution>;
   local_confirmed_integrations?: string[];
@@ -140,32 +142,39 @@ export function mergeProfileContributions(
   return { ...Object.fromEntries(released), ...fresh };
 }
 
-/** Every entry either record lists, per kind. */
-function unionContribution(held: ProfileContribution, fresh: ProfileContribution): ProfileContribution {
-  const union: ProfileContribution = {};
-  for (const kind of PROFILE_RESOURCE_KINDS) {
-    const names = [...new Set([...(held[kind] ?? []), ...(fresh[kind] ?? [])])];
-    if (names.length > 0) union[kind] = names;
-  }
-  return union;
+/** The entries of `kind` that any integration provides. */
+function providedByIntegrations(
+  contributions: Record<string, ProfileContribution> | undefined,
+  kind: ProfileResourceKind,
+): string[] {
+  return Object.values(contributions ?? {}).flatMap((contribution) => contribution[kind] ?? []);
 }
 
 /**
- * The integration records an editor with unsaved edits should hold. An
- * integration provides a different server after its account changes, and none
- * once it is removed, while the held lists still name the old one. Every held
- * entry stays recorded, so the next save releases it instead of adopting it as
- * the project's own.
+ * `held`'s lists, with every entry an integration provides or provided as
+ * `fresh` has it. A save takes the integration records from storage, so an
+ * entry that a removed integration left in the held list would be saved as the
+ * project's own.
  */
-export function mergeIntegrationContributions(
-  held: Record<string, ProfileContribution>,
-  fresh: Record<string, ProfileContribution>,
-): Record<string, ProfileContribution> {
-  const merged = { ...held };
-  for (const [id, contribution] of Object.entries(fresh)) {
-    merged[id] = unionContribution(held[id] ?? {}, contribution);
+function withIntegrationEntries<T extends CheckoutDecisions>(held: T, fresh: CheckoutDecisions): Partial<CheckoutDecisions> {
+  const merged = (kind: ProfileResourceKind, heldList: string[], freshList: string[]): string[] => {
+    const moved = new Set([
+      ...providedByIntegrations(held.integration_contributions, kind),
+      ...providedByIntegrations(fresh.integration_contributions, kind),
+    ]);
+    const kept = heldList.filter((name) => !moved.has(name) || freshList.includes(name));
+    return [...kept, ...freshList.filter((name) => moved.has(name) && !kept.includes(name))];
+  };
+  const lists: Partial<CheckoutDecisions> = {};
+  if (held.skills) lists.skills = merged("skills", held.skills, fresh.skills ?? []);
+  if (held.mcp_servers) lists.mcp_servers = merged("mcp_servers", held.mcp_servers, fresh.mcp_servers ?? []);
+  if (held.file_rules) {
+    const rules = merged("rules", held.file_rules[PROJECT_RULES] ?? [], fresh.file_rules?.[PROJECT_RULES] ?? []);
+    if (rules.length > 0 || held.file_rules[PROJECT_RULES]) {
+      lists.file_rules = { ...held.file_rules, [PROJECT_RULES]: rules };
+    }
   }
-  return merged;
+  return lists;
 }
 
 /**
@@ -185,6 +194,7 @@ export function withCheckoutDecisions<T extends CheckoutDecisions>(
 ): T {
   return {
     ...held,
+    ...withIntegrationEntries(held, fresh),
     local_confirmed_groups: fresh.local_confirmed_groups ?? [],
     local_ignored_profiles: fresh.local_ignored_profiles ?? [],
     pending_profiles: fresh.pending_profiles ?? [],
@@ -200,10 +210,7 @@ export function withCheckoutDecisions<T extends CheckoutDecisions>(
       fresh.profiles ?? [],
     ),
     integrations: fresh.integrations ?? [],
-    integration_contributions: mergeIntegrationContributions(
-      held.integration_contributions ?? {},
-      fresh.integration_contributions ?? {},
-    ),
+    integration_contributions: fresh.integration_contributions ?? {},
     local_confirmed_integrations: fresh.local_confirmed_integrations ?? [],
     local_ignored_integrations: fresh.local_ignored_integrations ?? [],
     local_integration_accounts: fresh.local_integration_accounts ?? {},

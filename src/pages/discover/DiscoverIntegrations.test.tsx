@@ -1,15 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeRoute } from "../../test/tauriMock";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Integration, IntegrationConnection } from "../../lib/integrations";
+import { resetSignIns } from "../../lib/integrationSignIns";
 import { setUi2 } from "../../lib/ui2";
-import { account, deferred, integration } from "../../test/integrationFixtures";
+import { account, ATTEMPT_ID, connectReply, deferred, integration } from "../../test/integrationFixtures";
 import DiscoverIntegrations from "./DiscoverIntegrations";
 
 const SENTRY = integration({ id: "sentry-id", name: "Sentry", category: "Monitoring", description: "Look into errors." });
 
 function show(items: Integration[] | InvokeRoute, routes: Record<string, InvokeRoute> = {}, openId?: string) {
-  mockInvoke({ list_integrations: items, ...routes });
+  mockInvoke({ list_integrations: items, get_project_summaries: [], ...routes });
   const onOpenInLibrary = vi.fn();
   render(<DiscoverIntegrations onOpenInLibrary={onOpenInLibrary} initialIntegration={openId} />);
   return { onOpenInLibrary };
@@ -23,7 +24,11 @@ describe.each([false, true])("Discover > Integrations, UI 2.0 %s", (ui2) => {
     resetInvokeMock();
     act(() => setUi2(ui2));
   });
-  afterEach(() => act(() => setUi2(false)));
+  afterEach(() => {
+    cleanup();
+    resetSignIns();
+    setUi2(false);
+  });
 
   it("says that no integration is installed", async () => {
     show([]);
@@ -64,7 +69,7 @@ describe.each([false, true])("Discover > Integrations, UI 2.0 %s", (ui2) => {
     const { onOpenInLibrary } = show(() => [integration({ connections: [...connections] })], {
       connect_integration: () => {
         connections.push(account("a", "Work"));
-        return connections[0];
+        return connectReply(connections[0]!);
       },
     });
     fireEvent.click((await screen.findByText("Linear")).closest("button")!);
@@ -75,9 +80,54 @@ describe.each([false, true])("Discover > Integrations, UI 2.0 %s", (ui2) => {
     fireEvent.change(screen.getByRole("textbox", { name: "Account name" }), { target: { value: "Work" } });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     fireEvent.click(await screen.findByRole("button", { name: /View in library/ }));
-    expect(calls("connect_integration")).toEqual([{ id: "linear-id", label: "Work" }]);
+    expect(calls("connect_integration")).toEqual([
+      { id: "linear-id", label: "Work", attemptId: expect.stringMatching(ATTEMPT_ID) },
+    ]);
     expect(onOpenInLibrary).toHaveBeenCalledWith("linear-id");
     expect(screen.queryByText("Connect your Linear account")).toBeNull();
+  });
+
+  it("keeps a waiting sign-in after leaving the page, and can cancel it on return", async () => {
+    const signIn = deferred<unknown>();
+    const routes = {
+      connect_integration: () => signIn.promise,
+      cancel_integration_sign_in: { recorded_connection_id: null },
+    };
+    show([integration()], routes, "linear-id");
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    cleanup();
+
+    show([integration()], routes, "linear-id");
+    expect(await screen.findByRole("button", { name: "Waiting for the browser…" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("The Linear sign-in was cancelled. No account was added.")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Connect" })).toBeEnabled();
+  });
+
+  it("shows a sign-in that failed while the page was closed, in the grid and on the item page", async () => {
+    const signIn = deferred<unknown>();
+    show([integration()], { connect_integration: () => signIn.promise }, "linear-id");
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    cleanup();
+    await act(async () => signIn.reject("denied"));
+
+    show([integration()]);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your Linear account could not be connected: denied");
+    fireEvent.click((await screen.findByText("Linear")).closest("button")!);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+
+  it("names the projects that wait for the account, telling two with one name apart", async () => {
+    const projects = ["s1", "s2"].map((key) => ({ name: "site", local_key: key, connection_id: null }));
+    show([integration({ projects })], {
+      get_project_summaries: [
+        { local_key: "s1", id: "1", name: "site", directory: "/a/site" },
+        { local_key: "s2", id: "2", name: "site", directory: "/b/site" },
+      ],
+    }, "linear-id");
+    expect(
+      await screen.findByText("site · a/site and site · b/site wait for an account and will use this one."),
+    ).toBeInTheDocument();
   });
 
   it("uses an existing server from the item page", async () => {

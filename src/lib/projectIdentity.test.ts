@@ -279,16 +279,30 @@ describe("withCheckoutDecisions integrations", () => {
     expect(withCheckoutDecisions(held, fresh)).toMatchObject({ description: "unsaved", ...fresh });
   });
 
-  it("keeps every held entry on record, so a save releases it", () => {
+  it("moves what the integrations provide to the stored state, and keeps the unsaved edits", () => {
     const held = {
-      mcp_servers: ["own", "linear-work", "sentry"],
-      integration_contributions: { linear: { mcp_servers: ["linear-work"] }, sentry: { mcp_servers: ["sentry"] } },
+      mcp_servers: ["own", "linear-work", "sentry", "unsaved"],
+      skills: ["triage", "shared"],
+      file_rules: { _project: ["mine", "sentry-rule"], "CLAUDE.md": ["other"] },
+      integration_contributions: {
+        linear: { mcp_servers: ["linear-work"], skills: ["shared"] },
+        sentry: { mcp_servers: ["sentry"], rules: ["sentry-rule"], skills: ["triage"] },
+      },
     };
-    // The account changed on one integration, and the other was removed.
-    const fresh = { integration_contributions: { linear: { mcp_servers: ["linear-home"], skills: ["triage"] } } };
-    expect(withCheckoutDecisions(held, fresh).integration_contributions).toEqual({
-      linear: { mcp_servers: ["linear-work", "linear-home"], skills: ["triage"] },
-      sentry: { mcp_servers: ["sentry"] },
+    // The account changed on one integration, and the other was removed. A profile still provides "shared".
+    const fresh = {
+      mcp_servers: ["own", "removed-by-the-user", "linear-home"],
+      skills: ["shared", "linear-flow"],
+      file_rules: { _project: ["mine", "linear-rule"] },
+      integration_contributions: {
+        linear: { mcp_servers: ["linear-home"], skills: ["linear-flow"], rules: ["linear-rule"] },
+      },
+    };
+    expect(withCheckoutDecisions(held, fresh)).toMatchObject({
+      mcp_servers: ["own", "unsaved", "linear-home"],
+      skills: ["shared", "linear-flow"],
+      file_rules: { _project: ["mine", "linear-rule"], "CLAUDE.md": ["other"] },
+      integration_contributions: fresh.integration_contributions,
     });
   });
 });

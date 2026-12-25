@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, CheckCircle2, ExternalLink, Plug, Search } from 
 import { ConnectAccount } from "../../components/integrations/ConnectAccount";
 import { ErrorNote } from "../../components/integrations/ErrorNote";
 import { IncludedList } from "../../components/integrations/IncludedList";
+import { SignInNotices } from "../../components/integrations/SignInNotices";
 import { McpServerIcon } from "../../components/McpServerIcon";
 import { handleExternalLinkClick } from "../../lib/externalLinks";
 import {
@@ -15,6 +16,7 @@ import {
 import { useUi2 } from "../../lib/ui2";
 import { UI2_LINK } from "../../lib/ui2Classes";
 import { useIntegrations } from "../../lib/useIntegrations";
+import { useProjectNames } from "../../lib/useProjectNames";
 import { DISCOVER_GRID, DiscoverCard } from "./DiscoverCard";
 import { DiscoverFilter, DiscoverHeader } from "./DiscoverHeader";
 import { ItemPageHeader, UI2_ITEM_PAGE } from "./ItemPageHeader";
@@ -54,7 +56,6 @@ export default function DiscoverIntegrations({
         item={selected}
         error={error}
         onRetry={reload}
-        onChanged={reload}
         onBack={() => setSelectedId(null)}
         onOpenInLibrary={() => onOpenInLibrary(selected.id)}
       />
@@ -114,6 +115,9 @@ function IntegrationGrid({
             <ErrorNote message={error} onRetry={() => void onRetry()} />
           </div>
         )}
+        <div className="mx-auto mb-4 w-full max-w-2xl empty:hidden">
+          <SignInNotices />
+        </div>
         {items === null && !error && (
           <p className="py-12 text-center text-[13px] text-text-muted">Loading integrations…</p>
         )}
@@ -257,19 +261,19 @@ function IntegrationPage({
   item,
   error,
   onRetry,
-  onChanged,
   onBack,
   onOpenInLibrary,
 }: {
   item: Integration;
   error: string | null;
   onRetry: () => Promise<void>;
-  onChanged: () => Promise<void>;
   onBack: () => void;
   onOpenInLibrary: () => void;
 }) {
   const ui2 = useUi2();
   const added = isAdded(item);
+  // When the projects cannot be read, the names in the integration still show.
+  const { projectName } = useProjectNames();
   return (
     <div className="flex h-full flex-col overflow-y-auto custom-scrollbar bg-bg-base">
       <div className={`flex flex-col items-center px-8 pt-8 pb-10 w-full ui2:block ${UI2_ITEM_PAGE}`}>
@@ -331,7 +335,8 @@ function IntegrationPage({
           )}
           <div className="space-y-8 ui2:max-w-2xl">
             {error && <ErrorNote message={error} onRetry={() => void onRetry()} />}
-            {needsAccount(item) && item.connections.length === 0 && <ConnectAccount item={item} onChanged={onChanged} />}
+            <SignInNotices ids={[item.id]} />
+            {needsAccount(item) && item.connections.length === 0 && <ConnectAccount item={item} projectName={projectName} />}
             <IncludedList item={item} />
             {item.docs_url && (
               <a

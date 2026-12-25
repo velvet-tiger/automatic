@@ -42,3 +42,11 @@ export function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => voi
   });
   return { promise, resolve, reject };
 }
+
+/** What `connect_integration` answers. */
+export function connectReply(connection: IntegrationConnection, warning: string | null = null) {
+  return { connection, warning };
+}
+
+/** The attempt id the screen sends with a sign-in. */
+export const ATTEMPT_ID = /^[0-9a-f]{32}$/;

@@ -5,6 +5,7 @@ import { AssetTable } from "../../components/AssetTable";
 import { AccountStatusBadge } from "../../components/integrations/AccountStatusBadge";
 import { ErrorNote } from "../../components/integrations/ErrorNote";
 import { IncludedList } from "../../components/integrations/IncludedList";
+import { SignInNotices } from "../../components/integrations/SignInNotices";
 import { McpServerIcon } from "../../components/McpServerIcon";
 import { handleExternalLinkClick } from "../../lib/externalLinks";
 import {
@@ -16,7 +17,6 @@ import {
   withLiveStatus,
   type Integration,
 } from "../../lib/integrations";
-import { loadProjectSummaries, projectLabelFor, projectLabels, projectLabelText } from "../../lib/projectIdentity";
 import {
   UI2_BUTTON,
   UI2_DRAWER_HEADER,
@@ -32,12 +32,12 @@ import {
   UI2_TOOLBAR,
   UI2_TOOLBAR_ROW,
 } from "../../lib/ui2Classes";
-import { useIntegrations } from "../../lib/useIntegrations";
+import { useIntegrations, useIntegrationsChanged } from "../../lib/useIntegrations";
 import { useMcpConnectionChecks } from "../../lib/useMcpConnectionChecks";
+import { useProjectNames, type ProjectNames } from "../../lib/useProjectNames";
 import { IntegrationAccounts } from "./integrations/IntegrationAccounts";
 import { IntegrationProjects } from "./integrations/IntegrationProjects";
 import { UpdateReview } from "./integrations/UpdateReview";
-import type { ProjectSummary } from "./projects/types";
 
 interface IntegrationsProps {
   /** Opens this integration's drawer once the list has loaded. */
@@ -70,7 +70,9 @@ export default function Integrations({
   const reportError = useCallback((message: string) => setError(message), []);
   const hasAccounts = (read ?? []).some((item) => item.connections.length > 0);
   const { liveStatus, checkingNames, check, recheck } = useMcpConnectionChecks(reportError, hasAccounts);
-  const [summaries, setSummaries] = useState<ProjectSummary[] | null>(null);
+  // A new or renewed sign-in drops the server's live result, so check it again.
+  useIntegrationsChanged(recheck);
+  const projects = useProjectNames();
   const [search, setSearch] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
 
@@ -81,22 +83,11 @@ export default function Integrations({
   const checking = checkingNames.size > 0;
 
   useEffect(() => {
-    loadProjectSummaries()
-      .then(setSummaries)
-      .catch((err: unknown) => reportError(`Projects could not be loaded: ${err}`));
-  }, [reportError]);
-
-  useEffect(() => {
     if (!initialIntegration || !read) return;
     setOpenId(initialIntegration);
     onInitialIntegrationConsumed?.();
   }, [initialIntegration, read, onInitialIntegrationConsumed]);
 
-  const labels = useMemo(() => projectLabels(summaries ?? [], { markArchived: false }), [summaries]);
-  const projectName = (localKey: string | null, name: string) =>
-    localKey === null ? name : projectLabelText(projectLabelFor(labels, localKey, name));
-
-  /** A new or renewed sign-in drops the server's live result, so check it again. */
   const afterChange = async () => {
     await recheck();
     await reload();
@@ -151,6 +142,13 @@ export default function Integrations({
         </div>
       )}
 
+      {/* The drawer shows its own integration's results. */}
+      {open === null && (
+        <div className="shrink-0 px-4 py-3 empty:hidden">
+          <SignInNotices />
+        </div>
+      )}
+
       {items === null ? (
         <div className="flex flex-1 items-center justify-center p-8 text-[13px] text-text-muted">
           {loadError ? <ErrorNote message={loadError} onRetry={() => void reload()} /> : "Loading integrations…"}
@@ -181,8 +179,7 @@ export default function Integrations({
             key={open.id}
             item={open}
             checkingNames={checkingNames}
-            summaries={summaries}
-            projectName={projectName}
+            projects={projects}
             onChanged={afterChange}
           />
         )}
@@ -273,16 +270,15 @@ const TABS = [
 function IntegrationDetails({
   item,
   checkingNames,
-  summaries,
-  projectName,
+  projects,
   onChanged,
 }: {
   item: Integration;
   checkingNames: ReadonlySet<string>;
-  summaries: readonly ProjectSummary[] | null;
-  projectName: (localKey: string | null, name: string) => string;
+  projects: ProjectNames;
   onChanged: () => Promise<void>;
 }) {
+  const { summaries, error: summariesError, reload: reloadSummaries, projectName } = projects;
   const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("accounts");
   return (
     <div className="flex-1 flex flex-col h-full min-h-0">
@@ -325,12 +321,19 @@ function IntegrationDetails({
               </button>
             ))}
           </div>
-          {/* Stays mounted, so a sign-in that waits for the browser survives a look at another tab. */}
+          {/* Stays mounted, so a name the user typed survives a look at another tab. */}
           <div hidden={tab !== "accounts"}>
             <IntegrationAccounts item={item} checkingNames={checkingNames} projectName={projectName} onChanged={onChanged} />
           </div>
           {tab === "projects" && (
-            <IntegrationProjects item={item} summaries={summaries} projectName={projectName} onChanged={onChanged} />
+            <IntegrationProjects
+              item={item}
+              summaries={summaries}
+              summariesError={summariesError}
+              onRetrySummaries={reloadSummaries}
+              projectName={projectName}
+              onChanged={onChanged}
+            />
           )}
           {tab === "included" && <IncludedList item={item} />}
         </div>

@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { onSignInSettled } from "./integrationSignIns";
 import type { Integration } from "./integrations";
 import { mergedRefresh } from "./mergedRefresh";
 import { useProjectSweepFinished } from "./projectSweeps";
@@ -14,9 +16,26 @@ export interface IntegrationsList {
   reload: () => Promise<void>;
 }
 
+/** Sent when an account, an attachment or an active copy has changed. It has no payload. */
+export const INTEGRATIONS_CHANGED_EVENT = "integrations-changed";
+
+/** Calls `onChanged` after each change to an integration, here or on another screen. */
+export function useIntegrationsChanged(onChanged: () => void | Promise<void>): void {
+  const latest = useRef(onChanged);
+  latest.current = onChanged;
+  useEffect(() => {
+    const unlisten = listen(INTEGRATIONS_CHANGED_EVENT, () => void latest.current());
+    const forget = onSignInSettled(() => latest.current());
+    return () => {
+      forget();
+      unlisten.then((fn) => fn());
+    };
+  }, []);
+}
+
 /**
- * Reads the integrations on mount and after each background project update,
- * which is when accounts and project use change outside this screen.
+ * Reads the integrations on mount, after each change to one, and after each
+ * background project update.
  */
 export function useIntegrations(): IntegrationsList {
   const [items, setItems] = useState<Integration[] | null>(null);
@@ -36,6 +55,7 @@ export function useIntegrations(): IntegrationsList {
   );
 
   useEffect(() => void reload(), [reload]);
+  useIntegrationsChanged(reload);
   useProjectSweepFinished(() => void reload());
 
   return { items, error, reload };

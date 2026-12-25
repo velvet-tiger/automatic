@@ -134,7 +134,7 @@ describe("McpServers connection status", () => {
 
     await waitFor(() => expect(checkCalls()).toHaveLength(1));
     // Two for the connection checks, one for project updates that change the integrations.
-    expect(unlisteners).toHaveLength(3);
+    expect(unlisteners).toHaveLength(4);
     unmount();
     await waitFor(() => {
       for (const unlisten of unlisteners) expect(unlisten).toHaveBeenCalled();

@@ -6,8 +6,11 @@ import { AccountStatusBadge } from "../../../components/integrations/AccountStat
 import { ConnectAccount } from "../../../components/integrations/ConnectAccount";
 import { ErrorNote } from "../../../components/integrations/ErrorNote";
 import { SignInAgain } from "../../../components/integrations/SignInAgain";
+import { SignInNotices } from "../../../components/integrations/SignInNotices";
 import { LIST_BOX, QUIET_BUTTON, REMOVE_BUTTON, ROW_BUTTON, SECTION_LABEL } from "../../../components/integrations/styles";
 import { smallInputClass } from "../../../components/KvField";
+import { dialogName } from "../../../lib/dialogName";
+import { connectTarget, renewTarget, useSignIns } from "../../../lib/integrationSignIns";
 import { isHealthy, joinWords, needsAccount, type Integration, type IntegrationConnection } from "../../../lib/integrations";
 
 function accountDetail(account: IntegrationConnection): string {
@@ -17,15 +20,19 @@ function accountDetail(account: IntegrationConnection): string {
 
 /** What disconnecting `account` does, with the projects that lose it by name. */
 function disconnectQuestion(item: Integration, account: IntegrationConnection, projects: readonly string[]): string {
-  const lines = [`Disconnect the ${account.label} account from ${item.name}?`];
+  const name = dialogName(item.name);
+  const lines = [`Disconnect the ${dialogName(account.label)} account from ${name}?`];
   if (projects.length === 0) lines.push("No project uses this account.");
   else {
-    lines.push(
-      `${joinWords(projects)} ${projects.length === 1 ? "uses" : "use"} this account. ` +
-        `Agents there cannot use ${item.name} until you choose another account.`,
-    );
+    const one = projects.length === 1;
+    // The engine gives the first account to every project that waits for one.
+    const next =
+      item.connections.length > 1
+        ? `Agents there cannot use ${name} until you choose another account.`
+        : `Agents there cannot use ${name} after this. The next ${name} account you connect goes to ${one ? "this project" : "these projects"}.`;
+    lines.push(`${joinWords(projects.map(dialogName))} ${one ? "uses" : "use"} this account. ${next}`);
   }
-  if (account.adopted) lines.push(`The MCP server ${account.server} stays, but it is signed out.`);
+  if (account.adopted) lines.push(`The MCP server ${dialogName(account.server)} stays, but it is signed out.`);
   return lines.join("\n\n");
 }
 
@@ -50,6 +57,7 @@ export function IntegrationAccounts({
   const [renaming, setRenaming] = useState<{ id: string; label: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { running } = useSignIns();
 
   const run = async (action: () => Promise<unknown>, failure: string): Promise<boolean> => {
     setBusy(true);
@@ -99,14 +107,14 @@ export function IntegrationAccounts({
   }
 
   const none = item.connections.length === 0;
+  const connecting = running.some((attempt) => attempt.target === connectTarget(item.id));
   return (
     <section>
       <span className={SECTION_LABEL}>Accounts ({item.connections.length})</span>
-      {error && (
-        <div className="mb-3">
-          <ErrorNote message={error} onDismiss={() => setError(null)} />
-        </div>
-      )}
+      <div className="mb-3 space-y-2 empty:hidden">
+        {error && <ErrorNote message={error} onDismiss={() => setError(null)} />}
+        <SignInNotices ids={[item.id]} />
+      </div>
       {none && <p className="text-[13px] text-text-muted">No account is connected.</p>}
       {!none && (
         <ul className={LIST_BOX}>
@@ -164,11 +172,12 @@ export function IntegrationAccounts({
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    <SignInAgain account={account} onChanged={onChanged} onError={setError} />
+                    <SignInAgain item={item} account={account} />
                     <button
                       type="button"
                       onClick={() => void disconnect(account)}
-                      disabled={busy}
+                      // A sign-in that ends after this would store its token for an account that is gone.
+                      disabled={busy || running.some((attempt) => attempt.target === renewTarget(account.id))}
                       aria-label={`Disconnect ${account.label}`}
                       className={REMOVE_BUTTON}
                     >
@@ -182,10 +191,10 @@ export function IntegrationAccounts({
         </ul>
       )}
       <div className="mt-3">
-        {adding || none ? (
+        {adding || none || connecting ? (
           <ConnectAccount
             item={item}
-            onChanged={onChanged}
+            projectName={projectName}
             onConnected={() => setAdding(false)}
             onClose={none ? undefined : () => setAdding(false)}
           />
