@@ -310,7 +310,11 @@ function IgnoredRow({
           The repository asks for it. You ignored it on this computer, so nothing is set up.
         </div>
       </div>
-      {canUse && <UseIntegration item={item} blocked={blocked} buttonClass={TEXT_ACTION} onUse={onUse} />}
+      {canUse && (
+        <div className="flex flex-wrap items-center gap-3">
+          <UseIntegration item={item} blocked={blocked} buttonClass={TEXT_ACTION} onUse={onUse} />
+        </div>
+      )}
     </div>
   );
 }
