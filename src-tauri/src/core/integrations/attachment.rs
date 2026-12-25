@@ -58,19 +58,12 @@ pub fn project_account(
     Ok(usable.then_some(connection))
 }
 
-/// The account an attach uses: `chosen`, or the only one there is. `None`
-/// when there is no account yet. Several with none chosen is an error.
-pub fn account_for_attach(id: &str, chosen: Option<&str>) -> Result<Option<String>, String> {
-    let connections = connections_of(id)?;
-    match (chosen, connections.as_slice()) {
-        (Some(chosen), _) if connections.iter().any(|c| c.id == chosen) => {
-            Ok(Some(chosen.to_string()))
-        }
-        (Some(_), _) => Err("That account is not connected to this integration.".to_string()),
-        (None, []) => Ok(None),
-        (None, [only]) => Ok(Some(only.id.clone())),
-        (None, _) => Err("Choose which account this project uses.".to_string()),
+/// Refuse `account` unless it is a connected account of the integration `id`.
+pub fn ensure_account_of(id: &str, account: &str) -> Result<(), String> {
+    if connections_of(id)?.iter().any(|connection| connection.id == account) {
+        return Ok(());
     }
+    Err("That account is not connected to this integration.".to_string())
 }
 
 /// The servers among `names` that `project` lists and may not use: Automatic
@@ -274,6 +267,39 @@ fn release(
         project.disabled_mcp_servers.retain(|entry| !kind.same(entry, item));
     }
     true
+}
+
+/// Give `incoming`, a copy a save carries, the integrations `stored` has.
+/// Only the integration commands change them, and the copy may be from before
+/// one of those ran.
+///
+/// An item the copy's own records name and the stored ones do not came from
+/// the copy, so it leaves the lists, unless something else provides it or the
+/// stored project lists it too. The reconcile that follows adds what the copy
+/// does not know of yet. Reads no file.
+pub(crate) fn keep_stored_integrations(incoming: &mut Project, stored: &Project) {
+    incoming.integrations = stored.integrations.clone();
+    let records = stored.integration_contributions.clone();
+    let stale = std::mem::replace(&mut incoming.integration_contributions, records);
+
+    let mut stored = stored.clone();
+    for (kind, item) in stale.values().flat_map(items_of) {
+        if !kind.contains(kind.project_list_mut(&mut stored), &item) {
+            // No profiles: the reconcile puts back what an attached one lists.
+            release(incoming, &[], kind, &item);
+        }
+    }
+
+    // A server the copy does not know of cannot be switched off in it.
+    let kind = ProfileResourceKind::McpServer;
+    for server in stored.integration_contributions.values().flat_map(|r| &r.mcp_servers) {
+        if kind.contains(&stored.disabled_mcp_servers, server)
+            && !kind.contains(&incoming.mcp_servers, server)
+            && !kind.contains(&incoming.disabled_mcp_servers, server)
+        {
+            incoming.disabled_mcp_servers.push(server.clone());
+        }
+    }
 }
 
 /// Whether an attached integration records `item`, so a profile that stops

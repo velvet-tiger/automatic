@@ -20,12 +20,12 @@ mod store;
 mod view;
 
 pub use attachment::{
-    account_for_attach, attach_integration, integrations_providing_mcp_server, project_account,
+    attach_integration, ensure_account_of, integrations_providing_mcp_server, project_account,
     release_integration,
 };
 pub(crate) use attachment::{
-    is_recorded, pending_integration_ids, reconcile_project_integrations,
-    servers_needing_attachment,
+    is_recorded, keep_stored_integrations, pending_integration_ids,
+    reconcile_project_integrations, servers_needing_attachment,
 };
 pub(crate) use connections::{
     account_of_server, created_account, created_accounts, forget_every_sign_in,

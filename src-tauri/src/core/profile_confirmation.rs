@@ -742,29 +742,6 @@ pub fn record_context_edits(ident: &str, edits: &ContextEdits) -> Result<(), Str
     drop_project_context_retries(ident, &edits.removed)
 }
 
-/// Drop the confirmation and the account of integrations a save takes out of
-/// `integrations`, so an id a later pull adds back is asked about again. Call
-/// before the save, so a later failure leaves them not trusted. `requested` is
-/// the list the save carries.
-pub fn record_integration_edits(ident: &str, requested: &[String]) -> Result<(), String> {
-    let Some(stored) = read_project(ident)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Project>(&raw).ok())
-        .filter(|project| ensure_project_writable(project).is_ok())
-    else {
-        return Ok(());
-    };
-    let removed: Vec<String> =
-        stored.integrations.into_iter().filter(|id| !requested.contains(id)).collect();
-    if removed.is_empty() {
-        return Ok(());
-    }
-    edit_decisions(ident, |decisions| {
-        decisions.confirmed_integrations.retain(|id| !removed.contains(id));
-        decisions.integration_accounts.retain(|id, _| !removed.contains(id));
-    })
-}
-
 /// Record what the user chose for `slug` on this checkout, at the click. The
 /// pointer can hold a slug `contexts` does not list yet: the list follows with
 /// the editor's next save.

@@ -315,8 +315,8 @@ pub fn save_project(name: &str, data: &str, creating: Option<bool>) -> Result<St
     )
 }
 
-/// [`save_reconciled_project`], with what the save takes out of `contexts` and
-/// `integrations` forgotten first, so a failed save or sync cannot leave it trusted.
+/// [`save_reconciled_project`], with what the save takes out of `contexts`
+/// forgotten first, so a failed save or sync cannot leave it trusted.
 fn save_project_with(
     name: &str,
     data: &str,
@@ -329,7 +329,6 @@ fn save_project_with(
     let edits = if creating {
         core::ContextEdits::default()
     } else {
-        core::record_integration_edits(name, &requested.integrations)?;
         core::context_edits(name, &requested.contexts)
     };
     core::record_context_edits(name, &edits)?;
@@ -384,6 +383,10 @@ fn save_reconciled_project(
         .as_ref()
         .ok()
         .and_then(|raw| serde_json::from_str::<core::Project>(raw).ok());
+    // Before the reconciles, which act on the integrations.
+    if let Some(stored) = &stored {
+        core::integrations::keep_stored_integrations(&mut incoming, stored);
+    }
     if let Err(e) = &member_groups {
         eprintln!("Skipping the group reconcile for '{}': {}", name, e);
         if let Some(stored) = &stored {

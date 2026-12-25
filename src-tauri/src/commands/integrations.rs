@@ -226,9 +226,8 @@ fn save(ident: &str, project: &mut core::Project) -> Result<(), String> {
 
 /// Attach an integration to a project and accept it on this checkout.
 ///
-/// `connection_id` picks the account. It may be left out when there is one
-/// account, or none yet. With none, the project gets what needs no account
-/// and waits for the rest.
+/// `connection_id` names the account. Without one the project gets only what
+/// needs no account and waits for the rest, whatever accounts there are.
 #[tauri::command(async)]
 pub fn attach_integration_to_project(
     project_name: &str,
@@ -237,9 +236,11 @@ pub fn attach_integration_to_project(
 ) -> Result<(), String> {
     let _writes = hold_library_writes();
     let ident = writable_project(project_name)?;
-    let account = integrations::account_for_attach(id, connection_id.as_deref())?;
+    if let Some(account) = &connection_id {
+        integrations::ensure_account_of(id, account)?;
+    }
     integrations::install_integration_items(id)?;
-    attach(&ident, id, account.as_deref())
+    attach(&ident, id, connection_id.as_deref())
 }
 
 /// Change which account a project uses. The old account's server leaves the
@@ -258,10 +259,10 @@ pub fn set_project_integration_account(
     if !attached {
         return Err(format!("Integration '{}' is not attached to '{}'.", id, project.name));
     }
-    let account = integrations::account_for_attach(id, Some(connection_id))?;
+    integrations::ensure_account_of(id, connection_id)?;
     // Not the install an attach does: that puts back what the user deleted.
     integrations::update_integration_items(id)?;
-    attach(&ident, id, account.as_deref())
+    attach(&ident, id, Some(connection_id))
 }
 
 fn attach(ident: &str, id: &str, account: Option<&str>) -> Result<(), String> {
@@ -380,7 +381,7 @@ mod tests {
             let account = connect("cmd-life", "Acme");
             let (_keep, dir) = make_project("life", |_| {});
 
-            attach_to("life", "cmd-life", None);
+            attach_to("life", "cmd-life", Some(&account.id));
             let project = read_back("life");
             assert_eq!(project.integrations, ["cmd-life"]);
             assert_eq!(project.skills, ["cmd-life-skill"]);
@@ -413,7 +414,7 @@ mod tests {
             deliver(&[definition("cmd-files")]);
             let account = connect("cmd-files", "Acme");
             let (_keep, dir) = make_project("files", |_| {});
-            attach_to("files", "cmd-files", None);
+            attach_to("files", "cmd-files", Some(&account.id));
             let committed = std::fs::read_to_string(dir.join(".automatic.json")).expect("read");
             assert!(committed.contains("\"integrations\""));
             assert!(!committed.contains("contributions") && !committed.contains("local_"));
@@ -488,10 +489,6 @@ mod tests {
             let first = connect("cmd-swap", "Acme");
             let second = connect("cmd-swap", "Beta");
             let (_keep, _dir) = make_project("swap", |_| {});
-            let unclear = attach_integration_to_project("swap", "cmd-swap", None);
-            assert!(unclear.expect_err("must choose").contains("Choose which account"));
-            assert!(read_back("swap").integrations.is_empty());
-
             attach_to("swap", "cmd-swap", Some(&first.id));
             assert_eq!(read_back("swap").mcp_servers, ["cmd-swap-docs", first.server.as_str()]);
             set_project_integration_account("swap", "cmd-swap", &second.id).expect("switch");
@@ -567,7 +564,7 @@ mod tests {
             let (_a, _) = make_project("own", |p| p.mcp_servers = vec!["mine".into()]);
             let (_b, _) = make_project("attached", |_| {});
             let account = adopt_integration_server("cmd-mine", "mine", "Mine").expect("adopt");
-            attach_to("attached", "cmd-mine", None);
+            attach_to("attached", "cmd-mine", Some(&account.id));
             assert_eq!(read_back("attached").mcp_servers, ["cmd-mine-docs", "mine"]);
 
             assert_eq!(disconnect_integration(&account.id).expect("disconnect"), ["attached"]);
@@ -621,7 +618,7 @@ mod tests {
             assert_eq!(read_back(&key).local_ignored_integrations, ["cmd-clone"]);
             assert_pending();
 
-            attach_to(&key, "cmd-clone", None);
+            attach_to(&key, "cmd-clone", Some(&account.id));
             let project = read_back(&key);
             assert!(project.pending_integrations.is_empty());
             assert!(project.local_ignored_integrations.is_empty());
@@ -637,7 +634,7 @@ mod tests {
             let account = connect("cmd-reg", "Acme");
             let _keep = make_project("reg", |_| {});
             let key = core::canonical_project_ident("reg").expect("ident");
-            attach_to(&key, "cmd-reg", None);
+            attach_to(&key, "cmd-reg", Some(&account.id));
             ignore_project_integration(&key, "other").expect("ignore");
 
             core::confirm_project_profile(&key, "base").expect("profile");
@@ -700,7 +697,7 @@ mod tests {
             deliver(&[definition("cmd-up")]);
             let account = connect("cmd-up", "Acme");
             let (_keep, dir) = make_project("up", |_| {});
-            attach_to("up", "cmd-up", None);
+            attach_to("up", "cmd-up", Some(&account.id));
 
             let mut harmless = definition("cmd-up");
             harmless["version"] = json!("1.1.0");
@@ -744,7 +741,7 @@ mod tests {
             deliver(&[definition("cmd-move")]);
             let account = connect("cmd-move", "Acme");
             let _keep = make_project("move", |_| {});
-            attach_to("move", "cmd-move", None);
+            attach_to("move", "cmd-move", Some(&account.id));
             let mut moved = definition("cmd-move");
             moved["provides"]["mcp_servers"][0]["config"]["url"] = json!("https://cmd-moved.dev/mcp");
             deliver(&[moved]);
@@ -809,7 +806,7 @@ mod tests {
             deliver(&[definition("cmd-ren")]);
             let account = connect("cmd-ren", "Acme");
             let _keep = make_project("ren", |_| {});
-            attach_to("ren", "cmd-ren", None);
+            attach_to("ren", "cmd-ren", Some(&account.id));
             crate::commands::rename_mcp_server_config(&account.server, "work").expect("rename");
             assert_eq!(read_back("ren").mcp_servers, ["cmd-ren-docs", "work"]);
             detach_integration_from_project("ren", "cmd-ren").expect("detach");
@@ -887,7 +884,7 @@ mod tests {
             deliver(&[definition("cmd-edit")]);
             let account = connect("cmd-edit", "Acme");
             let _keep = make_project("edit", |_| {});
-            attach_to("edit", "cmd-edit", None);
+            attach_to("edit", "cmd-edit", Some(&account.id));
             for server in [account.server.as_str(), "cmd-edit-docs"] {
                 let mine = json!({ "type": "http", "url": "https://mine.dev/mcp", "headers": { "x-key": "private" } });
                 core::user_writes::save_mcp_server(server, &mine.to_string()).expect("edit");
@@ -919,7 +916,7 @@ mod tests {
             deliver(&[definition("cmd-head")]);
             let account = connect("cmd-head", "Acme");
             let _keep = make_project("head", |_| {});
-            attach_to("head", "cmd-head", None);
+            attach_to("head", "cmd-head", Some(&account.id));
             let servers = [account.server.as_str(), "cmd-head-docs"];
             for server in servers {
                 let mut limited = config_of(server);
@@ -992,28 +989,182 @@ mod tests {
     }
 
     #[test]
-    fn a_save_that_drops_an_integration_forgets_its_decisions() {
+    fn an_attach_without_an_account_never_picks_one() {
         with_temp_home(|_| {
-            deliver(&[definition("cmd-drop")]);
-            connect("cmd-drop", "Acme");
+            deliver(&[definition("cmd-null")]);
+            let only = connect("cmd-null", "Acme");
+            let _keep = make_project("null", |_| {});
+            let assert_no_account = || {
+                attach_to("null", "cmd-null", None);
+                let project = read_back("null");
+                assert_eq!(project.integrations, ["cmd-null"]);
+                assert!(project.local_integration_accounts.is_empty());
+                assert_eq!(project.mcp_servers, ["cmd-null-docs"]);
+            };
+            assert_no_account();
+            attach_to("null", "cmd-null", Some(&only.id));
+            assert_no_account();
+            connect("cmd-null", "Beta");
+            assert_no_account();
+            attach_integration_to_project("null", "cmd-null", Some("unknown".into()))
+                .expect_err("not an account");
+        });
+    }
+
+    /// The editor's save of the copy `project`.
+    fn save_from_editor(project: &core::Project) {
+        let text = serde_json::to_string(project).expect("json");
+        crate::commands::save_project(&project.local_key, &text, None).expect("save");
+    }
+
+    /// Two accounts of `id`: servers Automatic created, or ones of the user's.
+    fn two_accounts(id: &str, adopted: bool) -> [IntegrationConnection; 2] {
+        if !adopted {
+            return [connect(id, "Acme"), connect(id, "Beta")];
+        }
+        ["Acme", "Beta"].map(|label| {
+            let server = format!("{id}-own-{label}");
+            let config = json!({ "type": "http", "url": format!("https://{id}.dev/mcp") });
+            core::save_mcp_server_config(&server, &config.to_string()).expect("save");
+            integrations::adopt_integration_server(id, &server, label).expect("adopt")
+        })
+    }
+
+    /// Save a copy taken before `command` after it, twice, and check that only
+    /// its ordinary edit changes the project. `prepare` runs before the copy.
+    fn assert_stale_save_is_harmless(
+        id: &str,
+        prepare: impl Fn(&[IntegrationConnection; 2]),
+        command: impl Fn(&[IntegrationConnection; 2]),
+    ) {
+        for adopted in [false, true] {
+            with_temp_home(|_| {
+                let id = &format!("{id}-{adopted}");
+                deliver(&[definition(id)]);
+                let accounts = two_accounts(id, adopted);
+                let (_keep, dir) = make_project("stale", |_| {});
+                prepare(&accounts);
+                let mut stale = read_back("stale");
+                stale.description = "Edited.".into();
+
+                command(&accounts);
+                let after = read_back("stale");
+                let files = synced_servers(&dir);
+                for _ in 0..2 {
+                    save_from_editor(&stale);
+                    let saved = read_back("stale");
+                    assert_eq!(saved.description, "Edited.");
+                    assert_eq!(saved.integrations, after.integrations);
+                    assert_eq!(saved.integration_contributions, after.integration_contributions);
+                    assert_eq!(saved.mcp_servers, after.mcp_servers, "adopted: {adopted}");
+                    assert_eq!(saved.disabled_mcp_servers, after.disabled_mcp_servers);
+                    assert_eq!(saved.skills, after.skills);
+                    assert_eq!(saved.local_confirmed_integrations, after.local_confirmed_integrations);
+                    assert_eq!(saved.local_integration_accounts, after.local_integration_accounts);
+                    assert!(saved.pending_integrations.is_empty());
+                    assert_eq!(synced_servers(&dir), files, "adopted: {adopted}");
+                    let skill = dir.join(format!(".claude/skills/{id}-skill"));
+                    assert_eq!(skill.exists(), !after.skills.is_empty());
+                    assert_no_drift("stale");
+                }
+            });
+        }
+    }
+
+    fn id_of(accounts: &[IntegrationConnection; 2]) -> &str {
+        &accounts[0].integration
+    }
+
+    #[test]
+    fn a_copy_from_before_an_attach_keeps_the_attachment() {
+        assert_stale_save_is_harmless(
+            "cmd-old-attach",
+            |_| {},
+            |accounts| attach_to("stale", id_of(accounts), Some(&accounts[0].id)),
+        );
+    }
+
+    #[test]
+    fn a_copy_from_before_a_detach_brings_nothing_back() {
+        assert_stale_save_is_harmless(
+            "cmd-old-detach",
+            |accounts| attach_to("stale", id_of(accounts), Some(&accounts[0].id)),
+            |accounts| {
+                detach_integration_from_project("stale", id_of(accounts)).expect("detach");
+            },
+        );
+    }
+
+    #[test]
+    fn a_copy_from_before_an_account_switch_keeps_the_new_account() {
+        for switched_off in [false, true] {
+            assert_stale_save_is_harmless(
+                &format!("cmd-old-switch-{switched_off}"),
+                |accounts| {
+                    attach_to("stale", id_of(accounts), Some(&accounts[0].id));
+                    if switched_off {
+                        let mut project = read_back("stale");
+                        project.disabled_mcp_servers = vec![accounts[0].server.clone()];
+                        save_from_editor(&project);
+                    }
+                },
+                |accounts| {
+                    set_project_integration_account("stale", id_of(accounts), &accounts[1].id)
+                        .expect("switch");
+                    let off = read_back("stale").disabled_mcp_servers;
+                    assert_eq!(off.contains(&accounts[1].server), switched_off);
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn a_save_cannot_drop_or_add_an_integration() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-drop"), definition("cmd-drop-b")]);
+            let account = connect("cmd-drop", "Acme");
             let _keep = make_project("drop", |_| {});
-            attach_to("drop", "cmd-drop", None);
-            let ident = core::canonical_project_ident("drop").expect("ident");
-            let attached = read_back(&ident);
+            attach_to("drop", "cmd-drop", Some(&account.id));
+            let attached = read_back("drop");
 
-            let mut without = attached.clone();
-            without.integrations.clear();
-            let text = serde_json::to_string(&without).expect("json");
-            crate::commands::save_project(&ident, &text, None).expect("save");
-            let project = read_back(&ident);
-            assert!(project.local_confirmed_integrations.is_empty());
-            assert!(project.local_integration_accounts.is_empty());
+            let mut edited = attached.clone();
+            edited.integrations = vec!["cmd-drop-b".into()];
+            edited.integration_contributions.clear();
+            save_from_editor(&edited);
+            let project = read_back("drop");
+            assert_eq!(project.integrations, ["cmd-drop"]);
+            assert_eq!(project.integration_contributions, attached.integration_contributions);
+            assert_eq!(project.local_confirmed_integrations, ["cmd-drop"]);
+            assert_eq!(project.local_integration_accounts["cmd-drop"], account.id);
+        });
+    }
 
-            // A pull brings the id back.
-            let mut pulled = project;
-            pulled.integrations = attached.integrations;
-            save(&ident, &mut pulled).expect("save");
-            assert_eq!(read_back(&ident).pending_integrations, ["cmd-drop"]);
+    #[test]
+    fn a_stale_copy_leaves_an_item_something_else_still_holds() {
+        with_temp_home(|_| {
+            let mut second = definition("cmd-held-b");
+            second["provides"]["skills"] = json!([{ "name": "cmd-held-skill" }]);
+            deliver(&[definition("cmd-held"), second]);
+            save_profile("base", &[], &["cmd-held-docs"]);
+            let _keep = make_project("held", |p| p.profiles = vec!["base".into()]);
+            attach_to("held", "cmd-held", None);
+            attach_to("held", "cmd-held-b", None);
+            let stale = read_back("held");
+            detach_integration_from_project("held", "cmd-held").expect("detach");
+
+            save_from_editor(&stale);
+            let project = read_back("held");
+            assert_eq!(project.skills, ["cmd-held-skill"], "the other integration provides it");
+            assert!(project.mcp_servers.contains(&"cmd-held-docs".to_string()), "the profile does");
+
+            // The user lists it after the detach, and an older copy arrives.
+            detach_integration_from_project("held", "cmd-held-b").expect("detach");
+            let mut own = read_back("held");
+            assert!(own.skills.is_empty());
+            own.skills = vec!["cmd-held-skill".into()];
+            save_from_editor(&own);
+            save_from_editor(&stale);
+            assert_eq!(read_back("held").skills, ["cmd-held-skill"], "the user's own entry");
         });
     }
 
