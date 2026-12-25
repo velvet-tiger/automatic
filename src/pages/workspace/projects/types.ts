@@ -478,8 +478,24 @@ export const PROFILE_RESOURCE_KINDS: ProfileResourceKind[] = [
   "contexts",
 ];
 
+export const PROFILE_PLUGIN_HOSTS = [
+  { id: "codex", name: "Codex", one: "Codex plugin", many: "Codex plugins" },
+  { id: "claude", name: "Claude Code", one: "Claude Code plugin", many: "Claude Code plugins" },
+  { id: "droid", name: "Droid", one: "Droid plugin", many: "Droid plugins" },
+  { id: "gemini", name: "Gemini CLI", one: "Gemini CLI extension", many: "Gemini CLI extensions" },
+  { id: "opencode", name: "OpenCode 2", one: "OpenCode 2 plugin", many: "OpenCode 2 plugins" },
+  { id: "pi", name: "Pi / ThinkRail", one: "Pi / ThinkRail extension", many: "Pi / ThinkRail extensions" },
+] as const;
+
 /** The items one attached profile provides to a project (mirrors the Rust struct). */
-export type ProfileContribution = Partial<Record<ProfileResourceKind, string[]>>;
+export type ProfileContribution = Partial<Record<ProfileResourceKind, string[]>> & {
+  codex_plugins?: Record<string, boolean>;
+  claude_plugins?: Record<string, boolean>;
+  droid_plugins?: Record<string, boolean>;
+  pi_plugins?: Record<string, boolean>;
+  opencode_plugins?: Record<string, boolean>;
+  gemini_plugins?: Record<string, boolean>;
+};
 
 /**
  * A profile: a live bundle of library references. Saving it brings every
@@ -487,6 +503,12 @@ export type ProfileContribution = Partial<Record<ProfileResourceKind, string[]>>
  */
 export interface ProjectProfile {
   name: string;
+  codex_plugins?: Record<string, boolean>;
+  claude_plugins?: Record<string, boolean>;
+  droid_plugins?: Record<string, boolean>;
+  pi_plugins?: Record<string, boolean>;
+  opencode_plugins?: Record<string, boolean>;
+  gemini_plugins?: Record<string, boolean>;
   description: string;
   skills: string[];
   mcp_servers: string[];

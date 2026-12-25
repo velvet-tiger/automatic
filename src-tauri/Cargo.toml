@@ -88,7 +88,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "for
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 urlencoding = "2"
 toml = "1.0.3"
-toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 base64 = "0.23"
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.11"

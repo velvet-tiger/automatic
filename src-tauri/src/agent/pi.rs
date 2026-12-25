@@ -213,7 +213,10 @@ impl Agent for Pi {
 
 /// Pi's user-level directory: `$PI_CODING_AGENT_DIR` when set, otherwise
 /// `~/.pi/agent`.
-fn pi_agent_dir() -> Option<PathBuf> {
+pub(crate) fn pi_agent_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    return resolve_pi_agent_dir(None, super::home_dir());
+    #[cfg(not(test))]
     resolve_pi_agent_dir(std::env::var_os("PI_CODING_AGENT_DIR"), super::home_dir())
 }
 
@@ -1107,10 +1110,11 @@ mod tests {
 
     #[test]
     fn test_agent_dir_honours_the_environment() {
-        let home = PathBuf::from("/home/me");
+        let home = std::env::temp_dir().join("home");
+        let configured = std::env::temp_dir().join("work").join("pi");
         assert_eq!(
-            resolve_pi_agent_dir(Some("/work/pi".into()), Some(home.clone())),
-            Some(PathBuf::from("/work/pi"))
+            resolve_pi_agent_dir(Some(configured.clone().into_os_string()), Some(home.clone())),
+            Some(configured)
         );
         assert_eq!(
             resolve_pi_agent_dir(Some("~/work/pi".into()), Some(home.clone())),
@@ -1123,7 +1127,7 @@ mod tests {
     /// bare `~` and a trailing slash must resolve as Pi resolves them.
     #[test]
     fn test_agent_dir_expands_a_bare_tilde_from_the_shell() {
-        let home = PathBuf::from("/home/me");
+        let home = std::env::temp_dir().join("home");
         assert_eq!(
             resolve_pi_agent_dir(Some("~".into()), Some(home.clone())),
             Some(home.clone())

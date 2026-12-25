@@ -6,7 +6,7 @@ use super::project_sweeps::{
 };
 use super::projects::{
     detach_profile_from_projects, reconcile_projects_referencing_profile,
-    ensure_writable, rename_profile_in_projects, sync_project_if_configured, with_each_project_mut,
+    ensure_writable, rename_profile_in_projects, sync_after_profile_change, with_each_project_mut,
 };
 
 // ── Project Profiles ─────────────────────────────────────────────────────────
@@ -14,6 +14,36 @@ use super::projects::{
 // Thin wrappers over `core::project_profiles`. Every write that can change
 // what an attached project should contain fans out through the sweeps in
 // `commands::projects`, so projects never drift from their profiles.
+
+#[tauri::command]
+pub fn list_codex_plugins() -> Result<std::collections::BTreeMap<String, bool>, String> {
+    core::configured_codex_plugins()
+}
+
+#[tauri::command]
+pub fn list_claude_plugins() -> Result<std::collections::BTreeMap<String, Option<bool>>, String> {
+    core::configured_claude_plugins()
+}
+
+#[tauri::command]
+pub fn list_droid_plugins() -> Result<std::collections::BTreeMap<String, Option<bool>>, String> {
+    core::configured_droid_plugins()
+}
+
+#[tauri::command]
+pub fn list_pi_plugins() -> Result<std::collections::BTreeMap<String, Option<bool>>, String> {
+    core::configured_pi_plugins()
+}
+
+#[tauri::command]
+pub fn list_opencode_plugins() -> std::collections::BTreeMap<&'static str, Option<bool>> {
+    core::OPENCODE_BUILTINS.into_iter().map(|id| (id, None)).collect()
+}
+
+#[tauri::command]
+pub fn list_gemini_plugins() -> Result<std::collections::BTreeMap<String, Option<bool>>, String> {
+    core::configured_gemini_plugins()
+}
 
 #[tauri::command]
 pub fn get_project_profiles() -> Result<Vec<String>, String> {
@@ -115,8 +145,7 @@ pub fn attach_profile_to_project(project_name: &str, profile_name: &str) -> Resu
     // Last, so a failure before this leaves the name pending.
     core::confirm_project_profile(project_name, profile_name)?;
 
-    sync_project_if_configured(project_name, &mut project);
-    Ok(())
+    sync_after_profile_change(&mut project)
 }
 
 #[tauri::command(async)]
@@ -152,8 +181,7 @@ pub fn detach_profile_from_project(project_name: &str, profile_name: &str) -> Re
     let json = serde_json::to_string_pretty(&project)
         .map_err(|e| format!("Failed to serialise project: {}", e))?;
     core::save_project(project_name, &json)?;
-    sync_project_if_configured(project_name, &mut project);
-    Ok(())
+    sync_after_profile_change(&mut project)
 }
 
 /// Hide the notice for a pending profile on this checkout. The name stays in

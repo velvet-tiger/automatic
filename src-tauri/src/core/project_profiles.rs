@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -39,6 +40,18 @@ pub(super) const PROJECT_RULES_KEY: &str = "_project";
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
 pub struct ProjectProfile {
     pub name: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub codex_plugins: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub claude_plugins: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub droid_plugins: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pi_plugins: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub opencode_plugins: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gemini_plugins: BTreeMap<String, bool>,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
@@ -217,6 +230,99 @@ pub fn read_project_profile_parsed(name: &str) -> Result<ProjectProfile, String>
     Ok(profile)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum PluginHost {
+    Codex,
+    Claude,
+    Droid,
+    Pi,
+    OpenCode,
+    Gemini,
+}
+
+impl PluginHost {
+    pub(super) fn validate(self, id: &str) -> Result<(), String> {
+        let valid = match self {
+            Self::Codex | Self::Claude => valid_plugin_id(id),
+            Self::Droid => super::valid_droid_plugin(id),
+            Self::Pi => super::PI_BUILTINS.contains(&id),
+            Self::OpenCode => super::OPENCODE_BUILTINS.contains(&id),
+            Self::Gemini => super::valid_extension_name(id),
+        };
+        if valid {
+            return Ok(());
+        }
+        let name = match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+            Self::Droid => "Droid",
+            Self::Pi => "Pi / ThinkRail",
+            Self::OpenCode => "OpenCode 2",
+            Self::Gemini => "Gemini CLI",
+        };
+        Err(format!("Invalid {name} plugin ID: {id}"))
+    }
+}
+
+pub(super) fn valid_plugin_id(id: &str) -> bool {
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    };
+    id.split_once('@')
+        .is_some_and(|(name, market)| valid(name) && valid(market))
+}
+
+// The contribution record triggers sweeps. Only confirmed local library files
+// can authorize switches, never values supplied by the repository.
+pub(super) fn profile_plugin_choices(
+    project: &Project,
+    host: PluginHost,
+) -> Result<BTreeMap<String, bool>, String> {
+    let mut choices = BTreeMap::<String, bool>::new();
+    let pending = super::unconfirmed_profiles(project);
+    for name in &project.profiles {
+        if pending.contains(name) {
+            continue;
+        }
+        let profile = match super::read_project_profile_parsed(name) {
+            Ok(profile) => profile,
+            Err(err) => {
+                if project
+                    .profile_contributions
+                    .get(name)
+                    .is_some_and(|c| match host {
+                        PluginHost::Codex => !c.codex_plugins.is_empty(),
+                        PluginHost::Claude => !c.claude_plugins.is_empty(),
+                        PluginHost::Droid => !c.droid_plugins.is_empty(),
+                        PluginHost::Pi => !c.pi_plugins.is_empty(),
+                        PluginHost::OpenCode => !c.opencode_plugins.is_empty(),
+                        PluginHost::Gemini => !c.gemini_plugins.is_empty(),
+                    })
+                {
+                    return Err(err);
+                }
+                continue;
+            }
+        };
+        let plugins = match host {
+            PluginHost::Codex => profile.codex_plugins,
+            PluginHost::Claude => profile.claude_plugins,
+            PluginHost::Droid => profile.droid_plugins,
+            PluginHost::Pi => profile.pi_plugins,
+            PluginHost::OpenCode => profile.opencode_plugins,
+            PluginHost::Gemini => profile.gemini_plugins,
+        };
+        for (id, enabled) in plugins {
+            host.validate(&id)?;
+            *choices.entry(id).or_default() |= enabled;
+        }
+    }
+    Ok(choices)
+}
+
 pub fn save_project_profile(name: &str, data: &str) -> Result<(), String> {
     if !is_valid_name(name) {
         return Err("Invalid profile name".into());
@@ -224,6 +330,24 @@ pub fn save_project_profile(name: &str, data: &str) -> Result<(), String> {
 
     let mut profile: ProjectProfile =
         serde_json::from_str(data).map_err(|e| format!("Invalid profile data: {}", e))?;
+    for id in profile.codex_plugins.keys() {
+        PluginHost::Codex.validate(id)?;
+    }
+    for id in profile.claude_plugins.keys() {
+        PluginHost::Claude.validate(id)?;
+    }
+    for id in profile.droid_plugins.keys() {
+        PluginHost::Droid.validate(id)?;
+    }
+    for id in profile.pi_plugins.keys() {
+        PluginHost::Pi.validate(id)?;
+    }
+    for id in profile.opencode_plugins.keys() {
+        PluginHost::OpenCode.validate(id)?;
+    }
+    for id in profile.gemini_plugins.keys() {
+        PluginHost::Gemini.validate(id)?;
+    }
     profile.name = name.to_string();
     let pretty = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
 
@@ -507,7 +631,15 @@ pub fn reconcile_project_profiles(project: &mut Project) -> ProfileReconcileRepo
             .get(&profile.name)
             .cloned()
             .unwrap_or_default();
-        let mut next = ProfileContribution::default();
+        let mut next = ProfileContribution {
+            codex_plugins: profile.codex_plugins.clone(),
+            claude_plugins: profile.claude_plugins.clone(),
+            droid_plugins: profile.droid_plugins.clone(),
+            pi_plugins: profile.pi_plugins.clone(),
+            opencode_plugins: profile.opencode_plugins.clone(),
+            gemini_plugins: profile.gemini_plugins.clone(),
+            ..Default::default()
+        };
 
         for kind in ProfileResourceKind::ALL {
             let wanted = kind.profile_list(profile);
