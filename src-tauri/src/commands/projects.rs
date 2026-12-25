@@ -315,8 +315,8 @@ pub fn save_project(name: &str, data: &str, creating: Option<bool>) -> Result<St
     )
 }
 
-/// [`save_reconciled_project`], with what the save takes out of `contexts`
-/// forgotten first, so a failed save or sync cannot leave it trusted.
+/// [`save_reconciled_project`], with what the save takes out of `contexts` and
+/// `integrations` forgotten first, so a failed save or sync cannot leave it trusted.
 fn save_project_with(
     name: &str,
     data: &str,
@@ -325,12 +325,12 @@ fn save_project_with(
 ) -> Result<String, String> {
     let _writes = hold_library_writes();
     let requested = serde_json::from_str::<core::Project>(data)
-        .map_err(|e| format!("Invalid project data: {}", e))?
-        .contexts;
+        .map_err(|e| format!("Invalid project data: {}", e))?;
     let edits = if creating {
         core::ContextEdits::default()
     } else {
-        core::context_edits(name, &requested)
+        core::record_integration_edits(name, &requested.integrations)?;
+        core::context_edits(name, &requested.contexts)
     };
     core::record_context_edits(name, &edits)?;
     save_reconciled_project(name, data, creating, recommendations)

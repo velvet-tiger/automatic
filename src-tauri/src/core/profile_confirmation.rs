@@ -483,6 +483,21 @@ pub(crate) fn checkout_accepted_mcp_scope_id(ident: &str) -> Result<Option<Strin
     Ok(resolve_registry_entry(ident)?.and_then(|entry| entry_accepted_mcp_scope_id(&entry)))
 }
 
+/// Whether the registered checkout `ident` confirmed the integration
+/// `integration` and picked `connection` as its account.
+pub(crate) fn checkout_uses_account(
+    ident: &str,
+    integration: &str,
+    connection: &str,
+) -> Result<bool, String> {
+    let Some(entry) = resolve_registry_entry(ident)? else {
+        return Ok(false);
+    };
+    let decisions = ProfileDecisions::of_pointer(entry.contents.as_ref().map_err(Clone::clone)?);
+    Ok(decisions.confirmed_integrations.iter().any(|id| id == integration)
+        && decisions.integration_accounts.get(integration).is_some_and(|id| id == connection))
+}
+
 /// Every registered checkout that accepted its id's project MCP servers:
 /// `local_key` to that id. A checkout with no key is left out.
 pub fn list_accepted_mcp_scope_ids() -> Result<BTreeMap<String, String>, String> {
@@ -725,6 +740,29 @@ pub fn record_context_edits(ident: &str, edits: &ContextEdits) -> Result<(), Str
         decisions.confirmed_contexts.retain(|slug| !edits.removed.contains(slug));
     })?;
     drop_project_context_retries(ident, &edits.removed)
+}
+
+/// Drop the confirmation and the account of integrations a save takes out of
+/// `integrations`, so an id a later pull adds back is asked about again. Call
+/// before the save, so a later failure leaves them not trusted. `requested` is
+/// the list the save carries.
+pub fn record_integration_edits(ident: &str, requested: &[String]) -> Result<(), String> {
+    let Some(stored) = read_project(ident)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Project>(&raw).ok())
+        .filter(|project| ensure_project_writable(project).is_ok())
+    else {
+        return Ok(());
+    };
+    let removed: Vec<String> =
+        stored.integrations.into_iter().filter(|id| !requested.contains(id)).collect();
+    if removed.is_empty() {
+        return Ok(());
+    }
+    edit_decisions(ident, |decisions| {
+        decisions.confirmed_integrations.retain(|id| !removed.contains(id));
+        decisions.integration_accounts.retain(|id, _| !removed.contains(id));
+    })
 }
 
 /// Record what the user chose for `slug` on this checkout, at the click. The
