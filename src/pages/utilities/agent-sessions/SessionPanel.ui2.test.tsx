@@ -123,3 +123,18 @@ describe("SessionPanel header", () => {
     expect(branchLabel()).toHaveTextContent("session/retry");
   });
 });
+
+describe("SessionPanel work type", () => {
+  it.each([false, true])("names the session's work type beside its project (UI 2.0: %s)", async (ui2) => {
+    setUi2(ui2);
+    await renderPanel({ workType: { name: "Bug fix" } });
+    await railShown();
+    expect(screen.getByTitle("Work type: Bug fix")).toHaveTextContent("Bug fix");
+  });
+
+  it("shows nothing for a General session", async () => {
+    await renderPanel();
+    await railShown();
+    expect(screen.queryByTitle(/^Work type:/)).toBeNull();
+  });
+});

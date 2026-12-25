@@ -505,6 +505,7 @@ describe("AgentSessions", () => {
       worktree: null,
       title: null,
       externalRef: null,
+      workType: "general",
     });
     unmount();
 
@@ -570,6 +571,7 @@ describe("AgentSessions", () => {
       worktree: null,
       title: null,
       externalRef: null,
+      workType: "general",
     });
   });
 

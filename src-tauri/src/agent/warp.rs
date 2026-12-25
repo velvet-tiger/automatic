@@ -121,6 +121,10 @@ impl Agent for Warp {
         vec![project_mcp_config_path(dir)]
     }
 
+    fn mcp_start_folder_field(&self) -> Option<&'static str> {
+        Some("working_directory")
+    }
+
     fn write_mcp_config(&self, dir: &Path, servers: &Map<String, Value>) -> Result<String, String> {
         // Warp reads .warp/.mcp.json in the Claude-compatible dialect (root
         // key `mcpServers`, stdio entries without a `type`).  The file is

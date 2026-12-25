@@ -42,6 +42,9 @@ pub enum ProjectProblemKind {
     /// Claude Code blocks edits outside the working folder, and folders this
     /// project should be able to edit are listed nowhere it honours.
     WritableFoldersBlocked,
+    /// An agent config file holds an MCP server's `env` or header value in
+    /// plain text. An older version wrote it, and no sync has replaced it.
+    McpValuesInPlainText,
     /// Junie reads every markdown file in `.agents/` and its subfolders,
     /// except `skills/`, as a sub-agent.  The project's commands live in
     /// `.agents/commands/`, so Junie lists each one as a sub-agent.
@@ -105,6 +108,8 @@ pub struct WritableFoldersTargetNotice {
 /// - MCP servers in the project's managed list that also exist at user scope
 ///   for an agent with project-local MCP config.  All such conflicts are
 ///   reported as one problem, with fix steps for each affected agent.
+/// - Agent config files, in the project or its worktrees, that still hold an
+///   MCP server's values in plain text.
 /// - In Silent mode, servers listed in an agent's root MCP config that the
 ///   project does not manage.
 ///
@@ -117,6 +122,7 @@ pub fn check_project_problems(project: &Project) -> Result<ProjectProblemsReport
         let dir = PathBuf::from(&project.directory);
         if dir.exists() {
             problems.extend(user_scope_conflict_problem(project));
+            problems.extend(super::plain_text_values::plain_text_values_problem(project));
             problems.extend(junie_commands_as_subagents_problem(project));
             if project.mode == ProjectMode::Silent {
                 problems.extend(silent_stale_root_mcp_problem(project, &dir));
@@ -374,6 +380,7 @@ pub fn project_sync_warnings(project: &Project) -> Result<ProjectSyncWarnings, S
     } = project_mcp_selection(project)?;
     let selected_servers = build_selected_servers(
         automatic_project_env_value(project),
+        &project.directory,
         &enabled_mcp_servers,
         &mcp_config,
         StoreRead::Background,
@@ -405,6 +412,7 @@ pub fn project_sync_warnings(project: &Project) -> Result<ProjectSyncWarnings, S
                 .notes
                 .extend(project_client_secret_notes(agent_instance, &selected_servers));
         }
+        warnings.notes.extend(start_folder_note(agent_instance, &selected_servers, &mcp_config));
         let prepared = agent::prepare_mcp_servers(agent_instance, &selected_servers, &dir);
         for (name, server) in &prepared {
             if let Some(reason) = agent_instance.mcp_unsupported_reason(server) {
@@ -440,6 +448,41 @@ pub fn project_sync_warnings(project: &Project) -> Result<ProjectSyncWarnings, S
     let mut seen = HashSet::new();
     warnings.notes.retain(|line| seen.insert(line.clone()));
     Ok(warnings)
+}
+
+/// A note naming the servers that work only when `agent_instance` starts them
+/// in the project folder, and whose entry does not name that folder. `None`
+/// when there are no such servers.
+///
+/// A server that uses `${workspaceFolder}` is one when the agent's config has
+/// no field for the folder. A server limited to the project always is, because
+/// sync leaves the folder out of its entry. `library` holds the servers'
+/// library configs.
+fn start_folder_note(
+    agent_instance: &dyn agent::Agent,
+    selected: &Map<String, Value>,
+    library: &Map<String, Value>,
+) -> Option<String> {
+    if !agent_instance.capabilities().mcp_servers {
+        return None;
+    }
+    let has_field = agent_instance.mcp_start_folder_field().is_some();
+    let names: Vec<String> = selected
+        .iter()
+        .filter(|(name, entry)| agent::is_automatic_stub(name, entry))
+        .filter(|(name, entry)| match entry.get("cwd") {
+            Some(_) => !has_field,
+            None => library.get(name.as_str()).is_some_and(|config| crate::core::config_scope(config).is_some()),
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "{label} MCP servers {names}: these need the project folder, and their entries do not name it. They start only when {label} runs in the project folder.",
+            label = agent_instance.label(),
+            names = code_list(&names),
+        )
+    })
 }
 
 /// One note per server whose OAuth client secret the agent would read but
@@ -851,7 +894,7 @@ fn display_home_path(path: &std::path::Path) -> String {
 }
 
 /// Server names as backtick-wrapped code, joined for a sentence.
-fn code_list(names: &[String]) -> String {
+pub(super) fn code_list(names: &[String]) -> String {
     let wrapped: Vec<String> = names.iter().map(|n| format!("`{}`", n)).collect();
     join_words(&wrapped)
 }
@@ -993,6 +1036,7 @@ pub fn check_project_drift(project: &Project) -> Result<DriftReport, String> {
     // not ask a secret store that has just failed.
     let selected_servers = build_selected_servers(
         automatic_project_env_value(project),
+        &project.directory,
         &enabled_mcp_servers,
         &mcp_config,
         StoreRead::Background,
@@ -1003,6 +1047,7 @@ pub fn check_project_drift(project: &Project) -> Result<DriftReport, String> {
         .map(|ident| {
             build_selected_servers(
                 ident,
+                &project.directory,
                 &enabled_mcp_servers,
                 &mcp_config,
                 StoreRead::Background,
@@ -4910,7 +4955,7 @@ mod tests {
         let project = identity_project();
         let no_servers = Map::new();
         let expected =
-            build_selected_servers(automatic_project_env_value(&project), &[], &no_servers, StoreRead::Now)
+            build_selected_servers(automatic_project_env_value(&project), &project.directory, &[], &no_servers, StoreRead::Now)
                 .expect("no servers to check");
         assert_eq!(
             expected["automatic"]["env"]["AUTOMATIC_PROJECT"],
@@ -4920,7 +4965,7 @@ mod tests {
         let own = summary_of(&project, &project.name, &project.id, &project.local_key);
         let alternates: Vec<Map<String, Value>> = equivalent_project_idents(&project, &[own])
             .iter()
-            .map(|ident| build_selected_servers(ident, &[], &no_servers, StoreRead::Now).expect("no servers to check"))
+            .map(|ident| build_selected_servers(ident, &project.directory, &[], &no_servers, StoreRead::Now).expect("no servers to check"))
             .collect();
         assert_eq!(alternates.len(), 2, "the local key and the name");
 
@@ -4929,7 +4974,7 @@ mod tests {
         for (agent_instance, file) in agents {
             for legacy_value in [project.name.as_str(), project.local_key.as_str()] {
                 let dir = tempdir().unwrap();
-                let legacy = build_selected_servers(legacy_value, &[], &no_servers, StoreRead::Now)
+                let legacy = build_selected_servers(legacy_value, &project.directory, &[], &no_servers, StoreRead::Now)
                     .expect("no servers to check");
                 agent_instance.write_mcp_config(dir.path(), &legacy).unwrap();
                 let mut files: Vec<DriftedFile> = Vec::new();
@@ -4944,7 +4989,7 @@ mod tests {
             }
 
             let dir = tempdir().unwrap();
-            let stranger = build_selected_servers("someone-else", &[], &no_servers, StoreRead::Now)
+            let stranger = build_selected_servers("someone-else", &project.directory, &[], &no_servers, StoreRead::Now)
                 .expect("no servers to check");
             agent_instance.write_mcp_config(dir.path(), &stranger).unwrap();
             let mut files: Vec<DriftedFile> = Vec::new();

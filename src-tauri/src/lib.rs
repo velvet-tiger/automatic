@@ -33,7 +33,10 @@ pub mod desktop_notifications;
 pub mod doc_notes;
 pub mod languages;
 pub mod mcp;
+mod mcp_access;
 pub mod mcp_env_exec;
+mod mcp_relay;
+pub mod mcp_run;
 pub mod memory;
 pub mod node_runtime;
 pub mod oauth;
@@ -43,6 +46,7 @@ pub mod plugins;
 pub mod proxy;
 pub mod spawn_safe;
 pub mod speech;
+pub mod stub_environment;
 // Re-export the build plugin's features module under its previous top-level
 // path so that mcp.rs and other crates can continue to use `crate::features::`.
 pub use plugins::build::features;
@@ -188,6 +192,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             std::thread::spawn(|| {
                 bootstrap::move_gateway_tokens();
                 bootstrap::run_startup_housekeeping();
+                bootstrap::replace_plain_text_mcp_values();
                 commands::project_sweeps::queue_owed_repair();
             });
 
@@ -703,6 +708,9 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             agent_session_models,
             agent_session_default_choice,
             agent_session_start,
+            agent_session_work_types,
+            agent_session_save_work_type,
+            agent_session_delete_work_type,
             agent_session_folder_trust,
             agent_session_trust_folder,
             agent_session_create_worktree,

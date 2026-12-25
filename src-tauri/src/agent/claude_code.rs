@@ -63,7 +63,9 @@ impl Agent for ClaudeCode {
                 if transport == "stdio" {
                     obj.remove("type");
                     obj.remove("enabled");
-                    obj.remove("timeout");
+                    if !super::is_remote_stub(name, config) {
+                        obj.remove("timeout");
+                    }
                 }
                 write_claude_oauth_scopes(obj);
             }
@@ -271,7 +273,9 @@ impl Agent for ClaudeCode {
                 if transport == "stdio" {
                     obj.remove("type");
                     obj.remove("enabled");
-                    obj.remove("timeout");
+                    if !super::is_remote_stub(name, config) {
+                        obj.remove("timeout");
+                    }
                 }
                 write_claude_oauth_scopes(obj);
             }

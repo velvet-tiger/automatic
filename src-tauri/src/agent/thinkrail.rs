@@ -84,6 +84,10 @@ impl Agent for ThinkRail {
         Pi.write_mcp_config(dir, servers)
     }
 
+    fn mcp_start_folder_field(&self) -> Option<&'static str> {
+        Pi.mcp_start_folder_field()
+    }
+
     fn mcp_unsupported_reason(&self, server: &Value) -> Option<String> {
         Pi.mcp_unsupported_reason(server)
     }
@@ -145,6 +149,10 @@ impl Agent for ThinkRail {
 
     fn discover_global_mcp_servers(&self) -> Map<String, Value> {
         Pi.discover_global_mcp_servers()
+    }
+
+    fn discover_global_mcp_entry_names(&self) -> std::collections::HashSet<String> {
+        Pi.discover_global_mcp_entry_names()
     }
 
     // ── Cleanup ─────────────────────────────────────────────────────────

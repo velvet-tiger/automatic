@@ -129,11 +129,29 @@ fn autodetect_and_sync(project: &Project, adoption: AgentAdoption) -> Result<Vec
 /// dependency autodetection. Useful when reacting to registry changes
 /// (e.g. deleting a skill/server) to avoid re-importing stale local files.
 pub fn sync_project_without_autodetect(project: &mut Project) -> Result<Vec<String>, String> {
+    sync_reporting_worktrees(project).map(|(written, _)| written)
+}
+
+/// [`sync_project_without_autodetect`] that also fails when one of the
+/// project's worktrees could not be synced. For a caller that must know that
+/// every copy of the config was rewritten. The project's own files are
+/// written either way.
+pub(crate) fn sync_project_and_all_worktrees(project: &mut Project) -> Result<(), String> {
+    let (_, failures) = sync_reporting_worktrees(project)?;
+    if failures.is_empty() {
+        return Ok(());
+    }
+    Err(failures.join("; "))
+}
+
+/// Sync the project and its worktrees. Returns the files written in the
+/// project, and one line for each worktree that was not synced.
+fn sync_reporting_worktrees(project: &mut Project) -> Result<(Vec<String>, Vec<String>), String> {
     check_sync_target(project)?;
     // Read git status before anything is written, so a commit of this
     // sync's changes leaves out the user's own (see `core::auto_commit`).
     let auto_commit = begin_auto_commit(project, &[]);
-    sync_project_and_commit(project, auto_commit, &[])
+    sync_commit_and_copy(project, auto_commit, &[])
 }
 
 /// [`sync_project_without_autodetect`] for a caller that changed files in the
@@ -146,6 +164,16 @@ pub(crate) fn sync_project_and_commit(
     auto_commit: crate::core::auto_commit::Before,
     earlier: &[String],
 ) -> Result<Vec<String>, String> {
+    sync_commit_and_copy(project, auto_commit, earlier).map(|(written, _)| written)
+}
+
+/// The steps of [`sync_project_and_commit`], with the result of
+/// [`sync_reporting_worktrees`].
+fn sync_commit_and_copy(
+    project: &mut Project,
+    auto_commit: crate::core::auto_commit::Before,
+    earlier: &[String],
+) -> Result<(Vec<String>, Vec<String>), String> {
     check_sync_target(project)?;
 
     // Ensure the project config is written to the project directory
@@ -157,8 +185,8 @@ pub(crate) fn sync_project_and_commit(
     let mut changed = earlier.to_vec();
     changed.extend(written.iter().cloned());
     crate::core::auto_commit::after_sync(project, auto_commit, &changed, &instruction_file_paths(project));
-    super::worktrees::sync_project_worktrees(project);
-    Ok(written)
+    let not_synced = super::worktrees::sync_project_worktrees(project);
+    Ok((written, not_synced))
 }
 
 /// Refuse a sync of a project with no folder, one Automatic may not write,
@@ -274,6 +302,7 @@ fn sync_to_directory_inner(
     // OAuth token, so it also runs before anything is written.
     let selected_servers = build_selected_servers(
         automatic_project_env_value(project),
+        &project.directory,
         &enabled_mcp_servers,
         &mcp_config,
         StoreRead::Now,

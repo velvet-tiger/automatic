@@ -27,8 +27,78 @@ pub fn unique_temp_path(path: &Path) -> PathBuf {
 /// must already exist. On failure the temp file is removed, so a failed
 /// write leaves nothing behind.
 pub fn replace_via_temp(path: &Path, text: &str) -> Result<(), String> {
+    replace_through(path, |tmp| fs::write(tmp, text))
+}
+
+/// [`replace_via_temp`] for a file that can hold secrets. On Unix the result
+/// is for the user only: a new file is 0600, and an existing one keeps its
+/// mode for the user and loses every right of the group and of others.
+pub(crate) fn replace_private_via_temp(path: &Path, text: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    return replace_through(path, |tmp| write_for_user_only(path, tmp, text));
+    // Windows keeps the user's profile folder closed to other accounts.
+    #[cfg(not(unix))]
+    replace_via_temp(path, text)
+}
+
+/// Write `text` to the new file `tmp`, with the user's part of the mode
+/// `path` has, or 0600 when there is no such file.
+#[cfg(unix)]
+fn write_for_user_only(path: &Path, tmp: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mode = match fs::metadata(path) {
+        Ok(existing) => existing.permissions().mode() & 0o700,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0o600,
+        Err(e) => return Err(e),
+    };
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.set_permissions(fs::Permissions::from_mode(mode))
+}
+
+/// Create the folder `path`, or take the one there, and leave it to the user
+/// only. The folder above it must exist. Refuses a symlink, which could lead
+/// to a folder others can use.
+pub(crate) fn private_folder(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        match fs::DirBuilder::new().mode(0o700).create(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        // Set through the open folder, so a swapped path changes nothing.
+        let opened = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(path)?;
+        opened.set_permissions(fs::Permissions::from_mode(0o700))
+    }
+    // Windows keeps the user's profile folder closed to other accounts.
+    #[cfg(not(unix))]
+    fs::create_dir_all(path)
+}
+
+/// Open the file `path` for writing, or create it, for the user only. Its
+/// content is kept. Refuses a symlink.
+pub(crate) fn private_file(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = options.mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    options.open(path)
+}
+
+/// Let `write` fill a [`unique_temp_path`] and rename it to `path`. Removes
+/// the temp file when either step fails.
+fn replace_through(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), String> {
     let tmp = unique_temp_path(path);
-    let written = fs::write(&tmp, text)
+    let written = write(&tmp)
         .map_err(|e| format!("Could not write {}: {}", tmp.display(), e))
         .and_then(|()| fs::rename(&tmp, path).map_err(|e| format!("Could not save {}: {}", path.display(), e)));
     if written.is_err() {
@@ -68,6 +138,24 @@ mod write_helper_tests {
         let path = dir.path().join("record.json");
         replace_via_temp(&path, "one").unwrap();
         replace_via_temp(&path, "two").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "only the file itself");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_replace_leaves_the_file_to_the_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.json");
+        let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        replace_private_via_temp(&path, "one").unwrap();
+        assert_eq!(mode(), 0o600, "a new file");
+        for (before, after) in [(0o644, 0o600), (0o640, 0o600), (0o600, 0o600), (0o400, 0o400)] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(before)).unwrap();
+            replace_private_via_temp(&path, "two").unwrap();
+            assert_eq!(mode(), after);
+        }
         assert_eq!(fs::read_to_string(&path).unwrap(), "two");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "only the file itself");
     }

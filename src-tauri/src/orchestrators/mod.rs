@@ -347,15 +347,22 @@ fn tools_server(access: &control::RunAccess) -> ExtraServer {
     }
 }
 
-/// The library servers `names`, as sync builds them. Refuses a name that
-/// is not in the library, or that sync would leave out (blocked, or kept
-/// for one project), so a run never starts without a server it was given.
+/// The library servers `names`, with their real `env` and header values. No
+/// agent config file gets them. A Codex run gets them in its environment. A
+/// Claude run is the one exception to "no value in a file": its CLI reads them
+/// from a `--mcp-config` file (`extra_mcp`), which only this user can read, in
+/// a folder only this user can open. It is removed when the run ends, and
+/// leftovers are cleared at startup.
+///
+/// Refuses a name that is not in the library, or that sync would leave out
+/// (blocked, or kept for one project), so a run never starts without a server
+/// it was given.
 fn library_servers(names: &[String]) -> Result<Vec<ExtraServer>, String> {
     if names.is_empty() {
         return Ok(Vec::new());
     }
     let configs = crate::sync::load_mcp_server_configs(names)?;
-    let built = crate::sync::build_global_selected_servers(names, &configs)?;
+    let built = crate::sync::build_servers_with_values(names, &configs)?;
     names
         .iter()
         .map(|name| {
@@ -1106,6 +1113,23 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("Cursor"), "{}", err);
         assert!(!root.path().join("orch-1").exists(), "nothing was made");
+    }
+
+    #[test]
+    fn a_run_gets_the_real_values_of_its_servers() {
+        let _home = crate::core::temp_test_home();
+        let local = serde_json::json!({"command": "npx", "args": ["db"], "env": {"DB_KEY": "env-value", "REGION": ""}});
+        let remote = serde_json::json!({"type": "http", "url": "https://run.example/mcp", "headers": {"X-Api-Key": "header-value"}});
+        crate::core::save_mcp_server_config("run-local", &local.to_string()).unwrap();
+        crate::core::save_mcp_server_config("run-remote", &remote.to_string()).unwrap();
+
+        let servers = library_servers(&["run-local".into(), "run-remote".into()]).expect("servers");
+        let ExtraServer::Stdio { command, env, .. } = &servers[0] else { panic!("not a local server") };
+        assert_eq!(command, "npx");
+        assert_eq!(env, &vec![("DB_KEY".to_string(), Some("env-value".to_string())), ("REGION".to_string(), None)]);
+        let ExtraServer::Http { url, headers, .. } = &servers[1] else { panic!("not a remote server") };
+        assert_eq!(url, "https://run.example/mcp");
+        assert_eq!((headers[0].name.as_str(), headers[0].value.as_str()), ("X-Api-Key", "header-value"));
     }
 
     #[test]

@@ -13,7 +13,7 @@ import { AssetDrawer } from "../../components/AssetDrawer";
 import { BuiltInBadge, LockCell } from "../../components/ProtectionBadge";
 import { useBulkSelection } from "../../lib/useBulkSelection";
 import { nextAvailableName } from "../../lib/uniqueName";
-import { encryptedPrefixMessage, envKeysWithEncryptedPrefix } from "../../lib/encryptedEnvValues";
+import { encryptedPrefixError } from "../../lib/encryptedEnvValues";
 import { McpConfigFindings } from "../../components/McpConfigFindings";
 import { UrlTemplateFields } from "../../components/UrlTemplateFields";
 import { McpServerIcon } from "../../components/McpServerIcon";
@@ -925,9 +925,7 @@ export default function McpServers({
   // The backend refuses these values. Checking here too stops a rename from
   // going through before a save that would then fail. "Save anyway" does not
   // override it, because the backend would still refuse.
-  const encryptedPrefixKey = envKeysWithEncryptedPrefix(config?.env)[0];
-  const envPrefixError =
-    encryptedPrefixKey !== undefined ? encryptedPrefixMessage(encryptedPrefixKey) : null;
+  const valuePrefixError = config ? encryptedPrefixError(config) : null;
 
   const applyDockerFix = async () => {
     if (!config) return;
@@ -1030,8 +1028,8 @@ export default function McpServers({
     const name = isCreating ? newName.trim() : trimmedEdit;
     if (!name) return;
     if (saveBlockedByErrors || urlTemplateProblem) return;
-    if (envPrefixError) {
-      setError(envPrefixError);
+    if (valuePrefixError) {
+      setError(valuePrefixError);
       return;
     }
     let renamed = false;
@@ -1591,10 +1589,10 @@ export default function McpServers({
                       (!isCreating && !editName.trim()) ||
                       saveBlockedByErrors ||
                       !!urlTemplateProblem ||
-                      envPrefixError !== null
+                      valuePrefixError !== null
                     }
                     title={
-                      envPrefixError ??
+                      valuePrefixError ??
                       urlTemplateProblem ??
                       (saveBlockedByErrors ? "Fix the errors under Arguments, or tick \"Save anyway\"." : undefined)
                     }
@@ -1868,7 +1866,7 @@ export default function McpServers({
                                 <code className="font-mono text-text-base">{validation.remote_equivalent.url}</code>.
                                 It needs no Docker. After switching, sign in under OAuth Authentication, or add an{" "}
                                 <code className="font-mono">{validation.remote_equivalent.auth_header}</code> header.
-                                Headers are written to agent config files as plain text.
+                                Header values are never written to agent config files.
                               </p>
                               <button
                                 onClick={switchToRemoteEquivalent}
@@ -1928,15 +1926,15 @@ export default function McpServers({
                       colorKey
                       maskValue
                     />
-                    {envPrefixError && (
-                      <p className="mt-2 text-[11px] text-danger ui2:text-danger-text">{envPrefixError}</p>
+                    {encryptedPrefixError({ env: config.env }) && (
+                      <p className="mt-2 text-[11px] text-danger ui2:text-danger-text">
+                        {encryptedPrefixError({ env: config.env })}
+                      </p>
                     )}
                     <p className="mt-2 text-[11px] text-text-muted leading-relaxed">
-                      Values are encrypted at rest but{" "}
-                      <strong className="font-semibold text-text-base">written as plaintext to your project</strong>.
-                      {" "}Leave a value empty to write{" "}
-                      <code className="font-mono">{"${KEY}"}</code>
-                      {" "}instead, inheriting from your shell at runtime.
+                      Values are stored encrypted and added when an agent starts the server.
+                      They are never written to your project. Leave a value empty to read it from your
+                      shell instead.
                     </p>
                     {(() => {
                       const links = tokenLinksFor(catalogueEntry, config.env || {});
@@ -2014,6 +2012,15 @@ export default function McpServers({
                         valuePlaceholder="value"
                         colorKey
                       />
+                      {encryptedPrefixError({ headers: config.headers }) && (
+                        <p className="mt-2 text-[11px] text-danger ui2:text-danger-text">
+                          {encryptedPrefixError({ headers: config.headers })}
+                        </p>
+                      )}
+                      <p className="mt-2 text-[11px] text-text-muted leading-relaxed">
+                        Values are stored encrypted and added when an agent connects. They are never
+                        written to your project.
+                      </p>
                       {headerEnvReferences(config.headers || {}).length > 0 && (
                         <p className="mt-2 text-[11px] text-text-muted leading-relaxed">
                           Set{" "}
@@ -2023,8 +2030,7 @@ export default function McpServers({
                               <code className="font-mono">{name}</code>
                             </span>
                           ))}{" "}
-                          in your shell environment. Each agent reads it when it starts, so the
-                          value is never written to your project.
+                          in your shell environment. Each agent reads it when it starts.
                         </p>
                       )}
                     </section>

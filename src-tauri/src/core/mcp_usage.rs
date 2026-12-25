@@ -276,8 +276,9 @@ impl std::fmt::Display for RawReadError {
 }
 
 /// One stored server config as written on disk, or `None` when no config is
-/// stored under `name`. Env values stay encrypted, so the keychain is never
-/// asked for the key.
+/// stored under `name`. Env values and literal header values stay encrypted,
+/// so the keychain is never asked for the key. A caller must not show or send
+/// them.
 pub fn read_raw_mcp_server_config(name: &str) -> Result<Option<Value>, RawReadError> {
     if !is_valid_name(name) {
         return Err(RawReadError::Unreadable(format!("Invalid server name '{}'", name)));

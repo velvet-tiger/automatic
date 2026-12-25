@@ -99,6 +99,10 @@ impl Agent for Pi {
 
     // ── Config writing ──────────────────────────────────────────────────
 
+    fn mcp_start_folder_field(&self) -> Option<&'static str> {
+        Some("cwd")
+    }
+
     /// Write MCP servers in Claude-compatible JSON format to `.pi/mcp.json`.
     fn write_mcp_config(&self, dir: &Path, servers: &Map<String, Value>) -> Result<String, String> {
         let pi_dir = dir.join(".pi");
@@ -199,6 +203,12 @@ impl Agent for Pi {
         // intentionally not read here — it is the cross-tool shared config
         // and another agent may already own it.
         discover_mcp_servers_from_json(&agent_dir.join("mcp.json"), "mcpServers", |v| v)
+    }
+
+    fn discover_global_mcp_entry_names(&self) -> std::collections::HashSet<String> {
+        pi_agent_dir()
+            .map(|dir| super::read_global_mcp_entry_names_json(&dir.join("mcp.json"), "mcpServers"))
+            .unwrap_or_default()
     }
 
     // ── Cleanup ─────────────────────────────────────────────────────────

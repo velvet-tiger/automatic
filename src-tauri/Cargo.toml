@@ -118,6 +118,8 @@ portable-pty = "0.9"
 yaml-rust2 = { version = "0.13", default-features = false }
 
 [dev-dependencies]
+# Tests of long waits run on a clock that skips ahead.
+tokio = { version = "1", features = ["test-util"] }
 # A throwaway certificate for the in-memory TLS handshake test in `src/tls.rs`.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 
@@ -148,7 +150,10 @@ aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
 windows-native-keyring-store = "1.1"
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.56"

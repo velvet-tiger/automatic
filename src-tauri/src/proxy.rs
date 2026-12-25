@@ -1,21 +1,27 @@
-//! MCP Proxy — transparent stdio-to-HTTP bridge with keychain-backed auth.
+//! MCP Proxy — transparent stdio-to-HTTP bridge that adds a server's keys.
 //!
-//! Launched via `automatic mcp-proxy <server-name>`.
-//! Reads the server URL from `~/.automatic/mcp_servers/<name>.json`,
-//! loads the OAuth bearer token from the system keychain, and relays
-//! JSON-RPC messages between stdin/stdout and the remote HTTP server.
-//! The token never touches any file on disk.
+//! Launched via `automatic mcp-proxy <server-name>`, which sync writes in
+//! place of a remote server that has an OAuth token, or a literal header or
+//! env value. Reads the server's URL and headers from
+//! `~/.automatic/mcp_servers/<name>.json`, where literal values are encrypted,
+//! and its OAuth bearer token from the system keychain. [`crate::mcp_relay`]
+//! then relays JSON-RPC messages between stdin/stdout and the remote server.
+//! No token or header value is written to an agent's config file.
 
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead};
 use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::core::mcp_literals::{self, fill_references, Filled};
+use crate::core::mcp_value_fields::refuse_misplaced_values;
+use crate::mcp_relay::{Limits, OAuthAccess, RemoteServer, RemoteTransport, SseParser};
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
-const SESSION_HEADER: &str = "mcp-session-id";
-const MCP_PROTOCOL_VERSION_HEADER: &str = "mcp-protocol-version";
+pub(crate) const SESSION_HEADER: &str = "mcp-session-id";
+pub(crate) const MCP_PROTOCOL_VERSION_HEADER: &str = "mcp-protocol-version";
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
 // ── Keychain helpers ─────────────────────────────────────────────────────────
@@ -327,6 +333,21 @@ pub fn load_oauth_token(server_name: &str, url: &str) -> Result<String, String> 
             server_name
         )
     })
+}
+
+/// [`load_oauth_token`], read from the store even when this process remembers
+/// a value, because another process may have stored a newer one.
+pub(crate) fn reread_oauth_token(server_name: &str, url: &str) -> Result<String, String> {
+    forget_cached_oauth_token_value(server_name, url);
+    load_oauth_token(server_name, url)
+}
+
+/// The file name of the lock that guards refreshing a server's token at `url`.
+/// It is a digest, because a store entry's name can hold characters a file
+/// name cannot.
+pub(crate) fn oauth_lock_name(server_name: &str, url: &str) -> Result<String, String> {
+    let entries = oauth_entries(server_name, url)?;
+    Ok(format!("{}.lock", hex::encode(Sha256::digest(entries.token.as_bytes()))))
 }
 
 /// What a look for a server's token found.
@@ -928,150 +949,6 @@ fn write_moved_secrets(
         })
 }
 
-// ── Server config helpers ────────────────────────────────────────────────────
-
-/// Read the config of a named MCP server from the Automatic registry.
-fn read_server_config(server_name: &str) -> Result<Value, String> {
-    let raw = crate::core::read_mcp_server_config(server_name)?;
-    serde_json::from_str(&raw).map_err(|e| format!("invalid server config JSON: {}", e))
-}
-
-/// The `url` of a server config.
-fn config_url(server_name: &str, config: &Value) -> Result<String, String> {
-    config
-        .get("url")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .ok_or_else(|| format!("server config '{}' has no 'url' field", server_name))
-}
-
-/// Fail unless an agent running in `folder` may use the stored server
-/// `server_name`.
-///
-/// Any repository can commit an agent config that runs the proxy, so the
-/// stub's arguments prove nothing. The check uses the working directory the
-/// agent starts the proxy in. A plain copied config does not carry it. An
-/// agent that reads a `cwd` field from its config (Codex, VS Code) lets a
-/// config name another folder, so this check cannot stop a config that
-/// names the absolute path of an accepted checkout.
-///
-/// A project server is served only to the registered checkout around
-/// `folder`, and only when that checkout accepted its id's project servers.
-/// Global servers are open to every folder. The scope is read from the raw
-/// file, so a refusal comes before any secret is read, including the
-/// encrypted env values. Every error refuses.
-///
-/// A server that an integration created for an account has a second check: see
-/// [`ensure_account_may_be_used`].
-///
-/// Returns the scope it checked, so the caller can confirm the config it
-/// reads next still carries it.
-pub(crate) fn ensure_proxy_may_use(
-    server_name: &str,
-    folder: Option<&std::path::Path>,
-) -> Result<Option<String>, String> {
-    let scope = ensure_scope_allows(server_name, folder)?;
-    ensure_account_may_be_used(server_name, folder)?;
-    Ok(scope)
-}
-
-/// Fail when `server_name` was created for an integration's account and the
-/// registered checkout around `folder` has not picked that account.
-///
-/// Sync leaves such a server out of the checkout's files. A repository can
-/// still commit a config that runs the proxy, which only this check stops.
-fn ensure_account_may_be_used(
-    server_name: &str,
-    folder: Option<&std::path::Path>,
-) -> Result<(), String> {
-    let refuse = |why: String| {
-        format!("The proxy will not start for MCP server '{}': {}", server_name, why)
-    };
-    let created = crate::core::integrations::created_account(server_name)
-        .map_err(|e| refuse(format!("its account could not be checked: {}", e)))?;
-    let Some(account) = created else {
-        return Ok(());
-    };
-    let folder = folder.ok_or_else(|| refuse("the agent's folder is not known.".into()))?;
-    let summaries = crate::core::get_project_summaries()
-        .map_err(|e| refuse(format!("the project registry could not be read: {}", e)))?;
-    let Some(checkout) = crate::core::reading_checkout_of(Some(folder), &summaries) else {
-        return Err(refuse(format!(
-            "it holds an account, and '{}' is not in a project registered in Automatic. Add the project, then attach the integration to it.",
-            folder.display()
-        )));
-    };
-    // Without a key the checkout could only be found by name, which another
-    // checkout may share.
-    let picked = !checkout.local_key.is_empty()
-        && crate::core::checkout_uses_account(&checkout.local_key, &account.integration, &account.id)
-            .map_err(|e| refuse(format!("the project registry could not be read: {}", e)))?;
-    if picked {
-        return Ok(());
-    }
-    Err(refuse(format!(
-        "project '{}' does not use this account. Attach the integration '{}' to the project in the Automatic app.",
-        checkout.name, account.integration
-    )))
-}
-
-/// The project scope half of [`ensure_proxy_may_use`].
-fn ensure_scope_allows(
-    server_name: &str,
-    folder: Option<&std::path::Path>,
-) -> Result<Option<String>, String> {
-    let refuse = |why: String| {
-        format!(
-            "The proxy will not start for project MCP server '{}': {}",
-            server_name, why
-        )
-    };
-    let owner = match crate::core::read_mcp_server_scope(server_name) {
-        Ok(None) => return Ok(None),
-        Ok(Some(owner)) => owner,
-        // The scope is unknown here, so the message does not call it a
-        // project server.
-        Err(e) => {
-            return Err(format!(
-                "The proxy will not start for MCP server '{}': it could not be checked: {}",
-                server_name, e
-            ))
-        }
-    };
-    let folder = folder.ok_or_else(|| refuse("the agent's folder is not known.".into()))?;
-    let summaries = crate::core::get_project_summaries()
-        .map_err(|e| refuse(format!("the project registry could not be read: {}", e)))?;
-    let Some(checkout) = crate::core::reading_checkout_of(Some(folder), &summaries) else {
-        return Err(refuse(format!(
-            "'{}' is not in a project registered in Automatic.",
-            folder.display()
-        )));
-    };
-    if checkout.id != owner {
-        return Err(refuse(format!(
-            "it belongs to another project, not '{}'. Make it available to all projects to \
-             use it here.",
-            checkout.name
-        )));
-    }
-    // Without a key the checkout could only be found by name, which another
-    // checkout may share, so it counts as not accepted.
-    let accepted = if checkout.local_key.is_empty() {
-        None
-    } else {
-        crate::core::checkout_accepted_mcp_scope_id(&checkout.local_key)
-            .map_err(|e| refuse(format!("the project registry could not be read: {}", e)))?
-    };
-    if accepted.as_deref() == Some(owner.as_str()) {
-        return Ok(Some(owner));
-    }
-    Err(refuse(format!(
-        "project '{}' has not accepted its project MCP servers. Open it in the Automatic app \
-         and accept them.",
-        checkout.name
-    )))
-}
-
 // ── Protocol version ─────────────────────────────────────────────────────────
 //
 // MCP says a client sends the protocol version the server agreed in
@@ -1083,7 +960,7 @@ fn ensure_scope_allows(
 ///
 /// Other requests leave the version alone, and so does an `initialize`
 /// request without a string `params.protocolVersion`.
-fn track_requested_protocol_version(protocol_version: &Mutex<Option<String>>, request: &Value) {
+pub(crate) fn track_requested_protocol_version(protocol_version: &Mutex<Option<String>>, request: &Value) {
     if request.get("method").and_then(Value::as_str) != Some("initialize") {
         return;
     }
@@ -1100,7 +977,7 @@ fn track_requested_protocol_version(protocol_version: &Mutex<Option<String>>, re
 ///
 /// Call this only for a successful answer. Other requests, and answers that
 /// name no version, leave the version alone.
-fn track_negotiated_protocol_version(
+pub(crate) fn track_negotiated_protocol_version(
     protocol_version: &Mutex<Option<String>>,
     request: &Value,
     body: &str,
@@ -1163,50 +1040,13 @@ pub(crate) fn protocol_version_header_value(version: Option<&str>) -> HeaderValu
         .unwrap_or_else(|| HeaderValue::from_static(MCP_PROTOCOL_VERSION))
 }
 
-// ── Request helper ───────────────────────────────────────────────────────────
+// ── Writing to the agent ─────────────────────────────────────────────────────
 
-/// Send a single JSON-RPC request to the remote MCP server and return the response.
-async fn send_request(
-    client: &reqwest::Client,
-    url: &str,
-    token: &str,
-    session_id: &Arc<Mutex<Option<String>>>,
-    protocol_version: &Arc<Mutex<Option<String>>>,
-    body: &str,
-) -> Result<reqwest::Response, Box<dyn std::error::Error>> {
-    let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    headers.insert(
-        ACCEPT,
-        HeaderValue::from_static("application/json, text/event-stream"),
-    );
-    headers.insert(
-        AUTHORIZATION,
-        HeaderValue::from_str(&format!("Bearer {}", token))
-            .map_err(|e| format!("invalid token: {}", e))?,
-    );
-    let version = protocol_version.lock().unwrap().clone();
-    headers.insert(
-        HeaderName::from_static(MCP_PROTOCOL_VERSION_HEADER),
-        protocol_version_header_value(version.as_deref()),
-    );
-
-    if let Some(ref sid) = *session_id.lock().unwrap() {
-        if let Ok(val) = HeaderValue::from_str(sid) {
-            headers.insert(HeaderName::from_static(SESSION_HEADER), val);
-        }
-    }
-
-    Ok(client
-        .post(url)
-        .headers(headers)
-        .body(body.to_string())
-        .send()
-        .await?)
-}
-
-/// Write a successful response (JSON or SSE) to a writer.
-fn write_response<W: io::Write>(
+/// Write a successful response (JSON or SSE) to a writer, one message per
+/// line. A server may format its JSON over several lines. JSON holds a raw
+/// line break only between tokens, so replacing it with a space changes no
+/// value.
+pub(crate) fn write_response<W: io::Write + ?Sized>(
     response_body: &str,
     content_type: &str,
     out: &mut W,
@@ -1214,19 +1054,23 @@ fn write_response<W: io::Write>(
     if content_type.contains("text/event-stream") {
         for event_data in parse_sse_events(response_body) {
             if !event_data.trim().is_empty() {
-                writeln!(out, "{}", event_data)?;
+                writeln!(out, "{}", on_one_line(&event_data))?;
             }
         }
     } else if !response_body.trim().is_empty() {
-        writeln!(out, "{}", response_body.trim())?;
+        writeln!(out, "{}", on_one_line(response_body.trim()))?;
     }
     out.flush()?;
     Ok(())
 }
 
+fn on_one_line(message: &str) -> String {
+    message.replace(['\r', '\n'], " ")
+}
+
 /// Check whether an HTTP status code indicates an expired/revoked token
 /// that should trigger a refresh attempt.
-fn is_token_expired(status_code: u16) -> bool {
+pub(crate) fn is_token_expired(status_code: u16) -> bool {
     status_code == 401 || status_code == 403
 }
 
@@ -1250,28 +1094,15 @@ fn unreadable_oauth_token_message(server_name: &str, error: &str) -> String {
     )
 }
 
-/// The token stored for `server_name` at `url`, or the message the proxy
-/// ends with.
-fn stored_token_or_error(server_name: &str, url: &str) -> Result<String, String> {
-    match load_oauth_token_if_present(server_name, url) {
-        Ok(Some(token)) => Ok(token),
-        Ok(None) => Err(no_oauth_token_message(server_name)),
-        Err(e) => Err(unreadable_oauth_token_message(server_name, &e)),
-    }
-}
-
 /// Run the MCP proxy for `server_name`.
 ///
-/// Reads JSON-RPC from stdin, relays to the remote server over HTTP with the
-/// stored bearer token, and writes responses to stdout.  Runs until stdin is
-/// closed or the remote connection fails.
+/// Reads JSON-RPC from stdin, relays it to the remote server with the
+/// library's headers and the stored bearer token, and writes the answers to
+/// stdout. Runs until stdin is closed. See [`crate::mcp_relay`].
 ///
-/// When the remote server returns 401/403 (expired token), the proxy
-/// automatically attempts a token refresh and retries the request once.
-///
-/// A project MCP server is refused, before its token is read, unless the
+/// A project MCP server is refused, before any secret is read, unless the
 /// working directory is in a checkout that may use it. See
-/// [`ensure_proxy_may_use`].
+/// [`crate::mcp_access`].
 pub async fn run_proxy(server_name: &str) -> Result<(), Box<dyn std::error::Error>> {
     run_proxy_in(server_name, crate::core::detect_reading_folder().as_deref()).await
 }
@@ -1281,136 +1112,113 @@ pub(crate) async fn run_proxy_in(
     server_name: &str,
     folder: Option<&std::path::Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let checked = ensure_proxy_may_use(server_name, folder)?;
-    let config = read_server_config(server_name)?;
-    // The file is read twice. A save between the reads must not slip a
-    // different scope past the check.
-    if crate::core::config_scope(&config) != checked.as_deref() {
-        return Err(format!(
-            "MCP server '{}' changed while the proxy started. Start the agent again.",
-            server_name
-        )
-        .into());
-    }
-    let url = config_url(server_name, &config)?;
-    let mut token = stored_token_or_error(server_name, &url)?;
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()?;
-
-    let session_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let protocol_version: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-
-    for line in stdin.lock().lines() {
-        let line = line?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        // Validate it's JSON before sending.
-        let request: Value =
-            serde_json::from_str(trimmed).map_err(|e| format!("invalid JSON on stdin: {}", e))?;
-        track_requested_protocol_version(&protocol_version, &request);
-
-        let mut response =
-            send_request(&client, &url, &token, &session_id, &protocol_version, trimmed).await?;
-
-        // On 401/403, attempt a silent token refresh and retry once.
-        if is_token_expired(response.status().as_u16()) {
-            if let Ok(new_token) = crate::oauth::refresh_token(server_name, &url).await {
-                token = new_token;
-                response =
-                    send_request(&client, &url, &token, &session_id, &protocol_version, trimmed)
-                        .await?;
-            }
-        }
-
-        // Capture session ID from response headers.
-        if let Some(sid) = response.headers().get(SESSION_HEADER) {
-            if let Ok(s) = sid.to_str() {
-                *session_id.lock().unwrap() = Some(s.to_string());
-            }
-        }
-
-        let status = response.status();
-        let content_type = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            let error_msg = format!("HTTP {} from remote: {}", status.as_u16(), body);
-            let id = serde_json::from_str::<Value>(trimmed)
-                .ok()
-                .and_then(|v| v.get("id").cloned())
-                .unwrap_or(Value::Null);
-            let error_response = serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": {
-                    "code": -(status.as_u16() as i64),
-                    "message": error_msg,
-                }
-            });
-            let mut out = stdout.lock();
-            writeln!(out, "{}", error_response)?;
-            out.flush()?;
-            continue;
-        }
-
-        let body = response.text().await?;
-        track_negotiated_protocol_version(&protocol_version, &request, &body, &content_type);
-        let mut out = stdout.lock();
-        write_response(&body, &content_type, &mut out)?;
-    }
-
+    let config = crate::mcp_access::read_permitted_config(server_name, folder)?;
+    let server = remote_server(server_name, &config)?;
+    crate::mcp_relay::relay(server, Limits::default(), stdin_lines(), Arc::new(Mutex::new(io::stdout()))).await?;
     Ok(())
+}
+
+/// The lines of stdin, read on a thread of their own. A read blocks, and the
+/// relay must go on with other work meanwhile. The thread ends with stdin or
+/// with the process.
+fn stdin_lines() -> tokio::sync::mpsc::Receiver<io::Result<String>> {
+    let (sender, receiver) = tokio::sync::mpsc::channel(16);
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            let failed = line.is_err();
+            if sender.blocking_send(line).is_err() || failed {
+                break;
+            }
+        }
+    });
+    receiver
+}
+
+/// Everything the relay needs to talk to the server `config` describes.
+/// Reads the server's OAuth token.
+///
+/// A server with no token is allowed when it has headers, or a literal value
+/// that made sync write the stub. A server with none of these is signed out,
+/// and the error says so.
+fn remote_server(server_name: &str, config: &Value) -> Result<RemoteServer, String> {
+    let not_started = |e: String| format!("MCP server '{}' could not start: {}", server_name, e);
+    let saved_url = mcp_literals::remote_url(config)
+        .ok_or_else(|| format!("server config '{}' has no 'url' field", server_name))?;
+    refuse_misplaced_values(config).map_err(not_started)?;
+    let token = load_oauth_token_if_present(server_name, saved_url)
+        .map_err(|e| unreadable_oauth_token_message(server_name, &e))?;
+    let has_headers = config.get("headers").and_then(Value::as_object).is_some_and(|headers| !headers.is_empty());
+    if token.is_none() && !has_headers && !mcp_literals::has_literal_value(config) {
+        return Err(no_oauth_token_message(server_name));
+    }
+
+    let environment = |name: &str| {
+        std::env::var(name).ok().filter(|value| !mcp_literals::is_unexpanded_placeholder(name, value))
+    };
+    let url = mcp_literals::fill_url(config, &environment).map_err(not_started)?;
+    let lookup = |name: &str| mcp_literals::value_for_reference(config, name, &environment);
+    let (headers, unset) = library_headers(config, &lookup).map_err(not_started)?;
+    for (header, name) in unset {
+        eprintln!(
+            "mcp-proxy: MCP server '{}': the '{}' header is not sent, because ${{{}}} is not set",
+            server_name, header, name
+        );
+    }
+    Ok(RemoteServer {
+        name: server_name.to_string(),
+        url,
+        transport: match ["type", "transport", "transportType"].iter().find_map(|key| config.get(*key)?.as_str()) {
+            Some("sse") => RemoteTransport::LegacySse,
+            _ => RemoteTransport::StreamableHttp,
+        },
+        headers: crate::mcp_relay::without_protocol_headers(headers),
+        oauth: token.map(|token| OAuthAccess::new(saved_url.to_string(), token)),
+    })
+}
+
+/// The library's headers with their references filled in, and the headers
+/// left out because a name they refer to is not set, as header and name. An
+/// error names the header and never its value.
+fn library_headers(
+    config: &Value,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<(HeaderMap, Vec<(String, String)>), String> {
+    let mut headers = HeaderMap::new();
+    let mut left_out = Vec::new();
+    for (key, value) in config.get("headers").and_then(Value::as_object).into_iter().flatten() {
+        let text = match value {
+            Value::String(text) => text.clone(),
+            Value::Number(_) | Value::Bool(_) => value.to_string(),
+            Value::Null => continue,
+            Value::Array(_) | Value::Object(_) => return Err(format!("the value of header '{}' is not text", key)),
+        };
+        let filled = match fill_references(&text, lookup) {
+            Filled::Complete(filled) => filled,
+            Filled::Partial { unset, .. } => {
+                left_out.push((key.clone(), unset.join(", ")));
+                continue;
+            }
+            Filled::Unset(name) => {
+                left_out.push((key.clone(), name));
+                continue;
+            }
+        };
+        let name = HeaderName::from_bytes(key.as_bytes()).map_err(|_| format!("'{}' is not a header name", key))?;
+        let mut value =
+            HeaderValue::from_str(&filled).map_err(|_| format!("the value of header '{}' is not valid", key))?;
+        value.set_sensitive(true);
+        headers.insert(name, value);
+    }
+    Ok((headers, left_out))
 }
 
 // ── SSE parsing ──────────────────────────────────────────────────────────────
 
 /// Parse a raw SSE text body into individual `data:` payloads.
 fn parse_sse_events(body: &str) -> Vec<String> {
-    let mut events = Vec::new();
-    let mut current_data = String::new();
-
-    for line in body.lines() {
-        if let Some(data) = line.strip_prefix("data: ") {
-            if !current_data.is_empty() {
-                current_data.push('\n');
-            }
-            current_data.push_str(data);
-        } else if line.strip_prefix("data:").is_some() {
-            // `data:` with no space — the rest of the line is the value
-            let data = line.strip_prefix("data:").unwrap();
-            if !current_data.is_empty() {
-                current_data.push('\n');
-            }
-            current_data.push_str(data);
-        } else if line.is_empty() {
-            // Empty line = event boundary.
-            if !current_data.is_empty() {
-                events.push(current_data.clone());
-                current_data.clear();
-            }
-        }
-        // Ignore `event:`, `id:`, `retry:` lines — we only care about data.
-    }
-
-    // Flush any trailing data without a terminating blank line.
-    if !current_data.is_empty() {
-        events.push(current_data);
-    }
-
-    events
+    let mut parser = SseParser::default();
+    let events = parser.push(body.as_bytes());
+    events.into_iter().chain(parser.finish()).map(|event| event.data).collect()
 }
 
 #[cfg(test)]
@@ -2524,134 +2332,105 @@ mod tests {
         assert_eq!(sent, MCP_PROTOCOL_VERSION);
     }
 
-    /// The `mcp-protocol-version` value of a raw HTTP request, if it has one.
-    fn sent_protocol_version(request: &str) -> Option<String> {
-        request.lines().find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.trim()
-                .eq_ignore_ascii_case(MCP_PROTOCOL_VERSION_HEADER)
-                .then(|| value.trim().to_string())
-        })
+    // ── What the proxy sends ─────────────────────────────────────────────────
+
+    /// The headers of `config` as text, given an environment.
+    fn sent_headers(config: Value, environment: &[(&str, &str)]) -> (Vec<(String, String)>, Vec<(String, String)>) {
+        let environment = |name: &str| {
+            environment.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string())
+        };
+        let lookup = |name: &str| mcp_literals::value_for_reference(&config, name, &environment);
+        let (headers, left_out) = library_headers(&config, &lookup).expect("valid headers");
+        assert!(headers.values().all(HeaderValue::is_sensitive), "a debug print must not show them");
+        let headers =
+            headers.iter().map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_string())).collect();
+        (headers, left_out)
     }
 
-    /// Read one HTTP request: its headers, then a body of `Content-Length` bytes.
-    fn read_http_request(stream: &mut std::net::TcpStream) -> String {
-        use std::io::Read;
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 4096];
-        loop {
-            let n = stream.read(&mut chunk).unwrap();
-            if n == 0 {
-                break;
+    #[test]
+    fn header_references_are_filled_from_the_config_then_the_environment() {
+        let config = serde_json::json!({
+            "env": { "OWN": "own-value", "INHERITED": "", "ALIAS": "${SHELL_KEY}" },
+            "headers": {
+                "X-Own": "${OWN}", "X-Inherited": "a ${INHERITED}", "X-Alias": "${ALIAS}",
+                "X-Env": "Bearer ${env:SHELL_KEY}", "X-Unset": "${GONE}", "X-Mixed": "a ${GONE}", "X-Plain": "p"
             }
-            buf.extend_from_slice(&chunk[..n]);
-            if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                let head = String::from_utf8_lossy(&buf[..end]).to_string();
-                let length = head
-                    .lines()
-                    .find_map(|line| {
-                        let (name, value) = line.split_once(':')?;
-                        name.trim()
-                            .eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().ok())?
-                    })
-                    .unwrap_or(0);
-                if buf.len() >= end + 4 + length {
-                    break;
+        });
+        let (mut headers, mut left_out) =
+            sent_headers(config, &[("OWN", "ignored"), ("INHERITED", "i"), ("SHELL_KEY", "s")]);
+        headers.sort();
+        left_out.sort();
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+        };
+        assert_eq!(
+            headers,
+            pairs(&[
+                ("x-alias", "s"), ("x-env", "Bearer s"), ("x-inherited", "a i"), ("x-own", "own-value"), ("x-plain", "p")
+            ])
+        );
+        assert_eq!(left_out, pairs(&[("X-Mixed", "GONE"), ("X-Unset", "GONE")]));
+    }
+
+    #[test]
+    fn an_invalid_header_is_named_without_its_value() {
+        for (config, name) in [
+            (serde_json::json!({ "headers": { "X-Key": "sentinel\nvalue" } }), "X-Key"),
+            (serde_json::json!({ "headers": { "Bad Name": "sentinel" } }), "Bad Name"),
+            (serde_json::json!({ "headers": { "X-Nested": { "a": "sentinel" } } }), "X-Nested"),
+        ] {
+            let error = library_headers(&config, &|_| None).unwrap_err();
+            assert!(error.contains(name) && !error.contains("sentinel"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_server_with_a_literal_value_needs_no_token() {
+        let server = "proxy-no-token-fixture";
+        with_saved_server(server, URL, || {
+            for (config, starts) in [
+                (serde_json::json!({ "type": "http", "url": URL, "headers": { "X-Key": "literal" } }), true),
+                (serde_json::json!({ "type": "http", "url": URL, "headers": { "X-Key": "${GONE}" } }), true),
+                (serde_json::json!({ "type": "http", "url": URL, "env": { "KEY": "literal" } }), true),
+                (serde_json::json!({ "type": "http", "url": URL }), false),
+                (serde_json::json!({ "type": "http", "url": URL, "headers": {} }), false),
+            ] {
+                match remote_server(server, &config) {
+                    Ok(remote) => assert!(starts && remote.oauth.is_none(), "{config}"),
+                    Err(e) => assert!(!starts && e.contains("No OAuth token found"), "{config}: {e}"),
                 }
             }
-        }
-        String::from_utf8_lossy(&buf).to_string()
-    }
-
-    /// Answer one connection per entry of `responses`, in order, on a thread.
-    /// Returns the URL and a channel that receives the raw text of every
-    /// request once all of them are answered.
-    fn serve_in_order(
-        responses: Vec<String>,
-    ) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
-        use std::io::Write;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut requests = Vec::new();
-            for response in responses {
-                let (mut stream, _) = listener.accept().unwrap();
-                requests.push(read_http_request(&mut stream));
-                stream.write_all(response.as_bytes()).unwrap();
-            }
-            let _ = sender.send(requests);
+            store_oauth_token(server, URL, "token").expect("sign in");
+            let signed_in = remote_server(server, &serde_json::json!({ "type": "sse", "url": URL })).expect("signed in");
+            assert!(signed_in.oauth.is_some());
+            assert_eq!(signed_in.transport, RemoteTransport::LegacySse);
         });
-        (format!("http://{}/mcp", addr), receiver)
     }
 
-    /// A 202 answer with no body, as a notification gets.
-    fn http_accepted() -> String {
-        "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
-    }
-
-    /// A 200 answer with a JSON `body`.
-    fn http_json(body: &str) -> String {
-        format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-             Connection: close\r\n\r\n{}",
-            body.len(),
-            body
-        )
-    }
-
-    #[tokio::test]
-    async fn negotiated_protocol_version_is_sent_on_every_later_request() {
-        // The client asks for 2025-11-25 and the server agrees 2025-03-26.
-        // Neither is the constant, and each stage shows which value it sends.
-        let initialize_answer =
-            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}"#;
-        let (url, received) = serve_in_order(vec![
-            http_accepted(),
-            http_json(initialize_answer),
-            http_accepted(),
-            http_accepted(),
-        ]);
-        let lines = [
-            r#"{"jsonrpc":"2.0","id":0,"method":"ping"}"#,
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
-        ];
-
-        let client = reqwest::Client::new();
-        let session_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let protocol_version: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        for line in lines {
-            let request: Value = serde_json::from_str(line).unwrap();
-            track_requested_protocol_version(&protocol_version, &request);
-            let response =
-                send_request(&client, &url, "token", &session_id, &protocol_version, line)
-                    .await
-                    .unwrap();
-            let content_type = response
-                .headers()
-                .get(CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
+    #[test]
+    fn a_header_that_cannot_be_decrypted_stops_the_proxy_without_showing_it() {
+        let home = tempfile::tempdir().expect("tempdir");
+        with_test_home(home.path().to_path_buf(), || {
+            let config = serde_json::json!({ "type": "http", "url": URL, "headers": { "X-Key": "sentinel-value" } });
+            save_mcp_server_config("locked", &config.to_string()).expect("save");
+            crate::core::env_crypto::fail_key_reads_in_test(true);
+            let error = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(run_proxy_in("locked", None))
+                .expect_err("the key cannot be read")
                 .to_string();
-            let body = response.text().await.unwrap();
-            track_negotiated_protocol_version(&protocol_version, &request, &body, &content_type);
-        }
+            crate::core::env_crypto::fail_key_reads_in_test(false);
+            assert!(error.contains("'locked'") && error.contains("the test keychain is locked"), "{error}");
+            assert!(!error.contains("sentinel") && !error.contains("enc:v1:"), "{error}");
+        });
+    }
 
-        let requests = received
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the stub server received every request");
-        let sent: Vec<Option<String>> = requests.iter().map(|r| sent_protocol_version(r)).collect();
-        assert_eq!(
-            sent,
-            vec![
-                Some(MCP_PROTOCOL_VERSION.to_string()),
-                Some("2025-11-25".to_string()),
-                Some("2025-03-26".to_string()),
-                Some("2025-03-26".to_string()),
-            ]
-        );
+    #[test]
+    fn a_message_spread_over_lines_is_written_as_one() {
+        let mut out = Vec::new();
+        write_response("{\r\n  \"a\": 1\n}\n", "application/json", &mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
     }
 }

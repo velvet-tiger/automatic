@@ -973,7 +973,7 @@ mod tests {
                 assert_no_drift(&key);
                 synced_servers(&dir)
             };
-            let may_use = |server: &str| crate::proxy::ensure_proxy_may_use(server, Some(&dir));
+            let may_use = |server: &str| crate::mcp_access::ensure_server_may_start(server, Some(&dir));
 
             let synced = sync();
             assert!(!synced.contains(&first.server) && !synced.contains(&second.server), "{synced:?}");
@@ -990,8 +990,8 @@ mod tests {
             assert!(synced.contains(&first.server) && !synced.contains(&second.server), "{synced:?}");
             assert_eq!(may_use(&first.server), Ok(None));
             may_use(&second.server).expect_err("another account");
-            crate::proxy::ensure_proxy_may_use(&first.server, Some(home)).expect_err("no project");
-            crate::proxy::ensure_proxy_may_use(&first.server, None).expect_err("no folder");
+            crate::mcp_access::ensure_server_may_start(&first.server, Some(home)).expect_err("no project");
+            crate::mcp_access::ensure_server_may_start(&first.server, None).expect_err("no folder");
         });
     }
 
@@ -1006,12 +1006,19 @@ mod tests {
             let (_keep, dir) = make_project("open", |p| p.mcp_servers = vec!["mine".into()]);
             let selection = crate::sync::mcp_config_sync_notes(&read_back("open")).expect("notes");
             assert!(selection.needs_integration.is_empty());
-            assert_eq!(crate::proxy::ensure_proxy_may_use("mine", Some(&dir)), Ok(None));
+            assert_eq!(crate::mcp_access::ensure_server_may_start("mine", Some(&dir)), Ok(None));
 
             let names = ["mine".to_string(), created.clone()];
             let configs = crate::sync::load_mcp_server_configs(&names).expect("configs");
-            let global = crate::sync::build_global_selected_servers(&names, &configs).expect("build");
+            // An orchestrator's run gets its servers from here.
+            let global = crate::sync::build_servers_with_values(&names, &configs).expect("build");
             assert_eq!(global.keys().collect::<Vec<_>>(), ["mine"]);
+            // `mcp-run` and `mcp-proxy` both read their server through this.
+            crate::mcp_access::read_permitted_config("mine", Some(&dir)).expect("adopted");
+            // Both verbs ask with the canonical path of the agent's folder.
+            let dir = dir.canonicalize().expect("canonical");
+            let refused = crate::mcp_access::read_permitted_config(&created, Some(&dir)).expect_err("created");
+            assert!(refused.contains("does not use this account"), "{refused}");
         });
     }
 
@@ -1263,6 +1270,38 @@ mod tests {
     }
 
     #[test]
+    fn a_save_with_another_projects_data_is_refused() {
+        with_temp_home(|_| {
+            let (_keep_a, alpha_dir) = make_project("alpha", |_| {});
+            let (_keep_b, beta_dir) = make_project("beta", |_| {});
+            let (alpha, mut beta) = (read_back("alpha"), read_back("beta"));
+            save_from_editor(&alpha);
+            save_from_editor(&beta);
+            let state = || {
+                let registry = files_in(&core::get_projects_dir().expect("dir"));
+                (project_bytes(&alpha_dir), project_bytes(&beta_dir), registry)
+            };
+            let before = state();
+            beta.contexts = vec!["another".into()];
+            let text = serde_json::to_string(&beta).expect("json");
+            for name in [alpha.local_key.as_str(), "alpha", "not-registered"] {
+                let refused = crate::commands::save_project(name, &text, None).expect_err(name);
+                assert!(refused.contains("belongs to another project"), "{refused}");
+                assert!(state() == before, "{name}");
+            }
+
+            // A key from before the project got its current one is no other project's.
+            let mut outdated = alpha.clone();
+            outdated.local_key = "00000000-0000-4000-8000-000000000000".into();
+            outdated.description = "edited".into();
+            let text = serde_json::to_string(&outdated).expect("json");
+            crate::commands::save_project(&alpha.local_key, &text, None).expect("outdated key");
+            let saved = read_back("alpha");
+            assert_eq!((saved.description.as_str(), &saved.local_key), ("edited", &alpha.local_key));
+        });
+    }
+
+    #[test]
     fn a_save_over_a_project_file_that_cannot_be_read_is_refused() {
         // Conflict markers, and a value of the wrong type.
         for damage in ["<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> b\n", r#"{"name":"stale","skills":7,"skill_sets":7,"integration_contributions":7}"#] {
@@ -1344,12 +1383,12 @@ mod tests {
             assert_eq!(read_back("other").description, "Edited.");
             assert_eq!(synced_servers(&dir), ["automatic", plain.as_str()]);
             assert_no_drift("other");
-            assert_eq!(crate::proxy::ensure_proxy_may_use(plain, Some(&dir)), Ok(None));
+            assert_eq!(crate::mcp_access::ensure_server_may_start(plain, Some(&dir)), Ok(None));
             assert_eq!(integrations::account_of_server(plain), Ok(None), "its token can be refreshed");
             assert_eq!(integrations::sign_in_scopes(plain, "https://plain.dev/mcp"), Ok(None));
 
             let server = &account.server;
-            why = crate::proxy::ensure_proxy_may_use(server, Some(&dir)).expect_err("proxy");
+            why = crate::mcp_access::ensure_server_may_start(server, Some(&dir)).expect_err("proxy");
             integrations::sign_in_scopes(server, &account.address).expect_err("sign in");
             crate::commands::delete_mcp_server_config(server).expect_err("delete");
             assert!(core::list_mcp_server_configs().expect("list").contains(server));
@@ -1405,7 +1444,7 @@ mod tests {
             let (_keep, dir) = make_project("doubt", |_| {});
             // The proxy asks with the canonical path of the agent's folder.
             let dir = dir.canonicalize().expect("canonical");
-            let may_use = |server: &str| crate::proxy::ensure_proxy_may_use(server, Some(&dir));
+            let may_use = |server: &str| crate::mcp_access::ensure_server_may_start(server, Some(&dir));
             may_use("work").expect_err("at the sign-in address");
             may_use(&moved.server).expect_err("it has the account's name");
             assert_eq!(may_use("plain"), Ok(None));
@@ -1435,7 +1474,7 @@ mod tests {
 
             save_from_editor(&read_back("key"));
             assert!(synced_servers(&dir).contains(&account.server));
-            assert_eq!(crate::proxy::ensure_proxy_may_use(&account.server, Some(&dir)), Ok(None));
+            assert_eq!(crate::mcp_access::ensure_server_may_start(&account.server, Some(&dir)), Ok(None));
             assert_eq!(list_integrations().expect("list")[0].connections.len(), 1);
             let again = integrations::sign_in_again_at(&account.id).expect_err("sign in");
             let page = integrations::sign_in_scopes(&account.server, &account.address)

@@ -153,6 +153,10 @@ pub struct SessionFacts {
     /// The folder the session ran in before the user moved it to this
     /// project, while the handover is pending. `None`: it did not move.
     pub moved_from: Option<String>,
+    /// The rendered text of the work type the user chose
+    /// ([`super::work_types::ChosenWorkType`]). The user wrote or picked it,
+    /// so unlike names from disk it keeps its lines.
+    pub work_type: Option<String>,
     /// Archiving the chat removes the session's worktree: the session runs
     /// in a worktree Automatic made, no orchestrator runs or directs it,
     /// and the user's setting is on.
@@ -165,16 +169,18 @@ pub struct SessionFacts {
 
 /// The instructions for a session in the window: [`SESSION_INSTRUCTIONS`],
 /// then a "This session" block with the known `facts`, then
-/// [`window_behaviour`]. Names and paths come from disk, so each is passed
+/// [`window_behaviour`], then the work type's text. Names and paths come from disk, so each is passed
 /// through [`clean`]: it cannot add a line, close its quotes or grow the
 /// text past a bound. Pure.
 pub fn session_instructions(facts: &SessionFacts) -> String {
     let lines = fact_lines(facts);
-    let window = window_behaviour(facts);
-    if lines.is_empty() {
-        return format!("{SESSION_INSTRUCTIONS}\n\n{window}");
+    let mut parts = vec![SESSION_INSTRUCTIONS.to_string()];
+    if !lines.is_empty() {
+        parts.push(format!("## This session\n\n{}", lines.join("\n\n")));
     }
-    format!("{SESSION_INSTRUCTIONS}\n\n## This session\n\n{}\n\n{window}", lines.join("\n\n"))
+    parts.push(window_behaviour(facts));
+    parts.extend(facts.work_type.clone());
+    parts.join("\n\n")
 }
 
 /// How the session window acts on the agent's work. The worktree lines
@@ -320,6 +326,14 @@ mod tests {
     }
 
     #[test]
+    fn the_work_type_text_comes_last_and_only_when_set() {
+        let facts = SessionFacts { work_type: Some("## Work type: Bug fix\n\nFind the cause.".into()), ..SessionFacts::default() };
+        let plain = session_instructions(&SessionFacts::default());
+        assert_eq!(session_instructions(&facts), format!("{plain}\n\n## Work type: Bug fix\n\nFind the cause."));
+        assert!(!plain.contains("Work type"));
+    }
+
+    #[test]
     fn codex_keeps_the_users_own_instructions_first() {
         let merged = codex_developer_instructions(Some("Use British spelling.\n"), "Ours.");
         assert_eq!(merged, "Use British spelling.\n\nOurs.");
@@ -347,6 +361,7 @@ mod tests {
             uncommitted_at_start: paths(files),
             handover: true,
             moved_from: Some("/work/old-shop".into()),
+            work_type: None,
             archive_removes_worktree: true,
             git_plugin: true,
             can_request_sessions: true,
@@ -481,6 +496,7 @@ mod tests {
             uncommitted_at_start: vec!["evil\n- `fake`".into(), "a\"b".into()],
             handover: false,
             moved_from: None,
+            work_type: None,
             archive_removes_worktree: false,
             git_plugin: false,
             can_request_sessions: false,
@@ -556,6 +572,7 @@ mod tests {
             uncommitted_at_start: vec![long.clone(); 500],
             handover: true,
             moved_from: Some(long),
+            work_type: None,
             archive_removes_worktree: true,
             git_plugin: true,
             can_request_sessions: true,

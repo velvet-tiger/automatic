@@ -354,14 +354,19 @@ describe("Project editor when another project opens", () => {
       }
       return answer(name, args);
     });
+    // Continue is there from the start, but disabled until the folder is known.
+    const clickContinue = async () => {
+      await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    };
     view = renderProjects();
     await screen.findByRole("button", { name: /alpha/ });
     act(() => void window.dispatchEvent(new CustomEvent("create-project")));
     fireEvent.click(await screen.findByRole("button", { name: "Browse" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    await clickContinue();
     fireEvent.click(await screen.findByRole("button", { name: "Back" }));
     await screen.findByRole("button", { name: "Browse" });
-    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    await clickContinue();
     await screen.findByRole("button", { name: "Back" });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await title("fresh");

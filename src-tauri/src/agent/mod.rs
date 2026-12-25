@@ -312,6 +312,16 @@ pub trait Agent: Send + Sync {
         self.id()
     }
 
+    /// The field of a local server entry that names the folder this agent
+    /// starts the server in, or `None` when its documentation has none.
+    ///
+    /// A stub needs it when its server works on the project folder and the
+    /// agent may start servers elsewhere. Only a documented field is used: an
+    /// agent that checks its config may refuse an unknown one.
+    fn mcp_start_folder_field(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Rewrite the "inherit from the environment" markers of one server entry.
     ///
     /// Automatic stores an empty string in `env` to mean "read this from the
@@ -456,20 +466,29 @@ pub trait Agent: Send + Sync {
         Map::new()
     }
 
+    /// The MCP servers in this agent's config files in the project folder
+    /// `dir`, for a check that looks at files Automatic wrote. Never import
+    /// from it: an agent whose project file is not a trusted source of
+    /// servers returns nothing from [`Agent::discover_mcp_servers`] and its
+    /// real content here.
+    fn project_mcp_servers_on_disk(&self, dir: &Path) -> Map<String, Value> {
+        self.discover_mcp_servers(dir)
+    }
+
     /// Return the raw set of entry *names* present in this agent's global
     /// MCP config file.
     ///
     /// This differs from [`discover_global_mcp_servers`] in one specific way:
-    /// it does not filter Automatic-generated `mcp-proxy` stubs.  Global-scope
-    /// drift/status logic ([`crate::sync::global_mcp::preview_global_mcp`])
-    /// needs to know which names are on disk regardless of whether they were
-    /// written as a stub for a remote OAuth server — otherwise every managed
-    /// remote server reports as permanently missing.
+    /// it does not filter Automatic-generated stubs ([`is_automatic_stub`]).
+    /// Global-scope drift/status logic
+    /// ([`crate::sync::global_mcp::preview_global_mcp`]) needs to know which
+    /// names are on disk regardless of whether they were written as a stub —
+    /// otherwise every managed server that needs a secret reports as
+    /// permanently missing.
     ///
     /// The default implementation derives from `discover_global_mcp_servers`,
-    /// which is correct for agents whose discovery does not filter stubs
-    /// (Codex TOML, Goose YAML, Pi).  JSON-dialect agents should override to
-    /// return the raw key set of their on-disk servers object.
+    /// which leaves stubs out.  Every agent whose global config Automatic
+    /// writes must override it to return the raw names in the file.
     fn discover_global_mcp_entry_names(&self) -> HashSet<String> {
         self.discover_global_mcp_servers()
             .keys()
@@ -2407,7 +2426,8 @@ pub(crate) enum HeaderValuePart {
 /// [`expand_workspace_variables`], so they are never environment references.
 const LAUNCH_VARIABLES: &[&str] = &["workspaceFolder", "userHome"];
 
-fn is_env_variable_name(name: &str) -> bool {
+/// Whether `name` can name an environment variable. A launch variable cannot.
+pub(crate) fn is_env_variable_name(name: &str) -> bool {
     let mut chars = name.chars();
     matches!(chars.next(), Some(first) if first.is_ascii_alphabetic() || first == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -2595,6 +2615,9 @@ fn prepare_mcp_servers_impl(
                 agent.rewrite_inherited_env(obj, &inherited);
             }
             agent.rewrite_header_env_references(obj);
+            if is_automatic_stub(name, config) {
+                name_start_folder(agent, obj, workspace_folder.is_some());
+            }
 
             let keep_secret = workspace_folder.is_none() && agent.reads_oauth_client_secret();
             if !keep_secret {
@@ -2606,6 +2629,17 @@ fn prepare_mcp_servers_impl(
     }
 
     prepared
+}
+
+/// Give the `cwd` of a stub the name `agent` has for it. It is removed for an
+/// agent that has none, and in a global config, which has no project folder.
+fn name_start_folder(agent: &dyn Agent, stub: &mut Map<String, Value>, in_project: bool) {
+    let Some(folder) = stub.remove("cwd") else {
+        return;
+    };
+    if let Some(field) = agent.mcp_start_folder_field().filter(|_| in_project) {
+        stub.insert(field.to_string(), folder);
+    }
 }
 
 /// Blocks that can hold an OAuth client secret.  `oauth` is Automatic's own
@@ -2635,6 +2669,21 @@ fn remove_oauth_client_secret(server: &mut Map<String, Value>) {
         }
         if removed && block.is_empty() {
             server.remove(block_key);
+        }
+    }
+}
+
+/// Put `stand_in` in place of every OAuth client secret of a server entry, in
+/// any spelling [`remove_oauth_client_secret`] removes.
+pub(crate) fn replace_oauth_client_secrets(server: &mut Map<String, Value>, stand_in: &Value) {
+    for block_key in CLIENT_SECRET_BLOCKS {
+        let Some(Value::Object(block)) = server.get_mut(block_key) else {
+            continue;
+        };
+        for key in CLIENT_SECRET_KEYS {
+            if let Some(secret) = block.get_mut(key) {
+                *secret = stand_in.clone();
+            }
         }
     }
 }
@@ -2669,7 +2718,7 @@ pub(crate) fn has_oauth_client_secret(server: &Value) -> bool {
 /// still carrying `${workspaceFolder}` after preparation are meaningless at
 /// global scope; the eligibility helper [`server_uses_workspace_folder`]
 /// filters them out before they reach the writer.
-fn expand_workspace_variables(
+pub(crate) fn expand_workspace_variables(
     value: &mut Value,
     workspace_folder: Option<&Path>,
     home: Option<&Path>,
@@ -2739,7 +2788,7 @@ const MAX_DISCOVERY_BYTES: u64 = 64 * 1024 * 1024;
 /// against cloned repos, so a config that is a FIFO or a link to `/dev/zero`
 /// must not block or exhaust memory.  `stat` follows links without opening
 /// the file, so a FIFO is never opened.
-fn read_discovery_file(path: &Path) -> Option<String> {
+pub(crate) fn read_discovery_file(path: &Path) -> Option<String> {
     if !fs::metadata(path).is_ok_and(|m| m.is_file()) {
         return None;
     }
@@ -2799,13 +2848,12 @@ pub(crate) fn discover_mcp_servers_from_json_at(
         if name == "automatic" || name == "nexus" || !crate::core::is_valid_name(name) {
             continue;
         }
-        // Never re-import an Automatic-generated proxy stub.  Remote (HTTP/SSE)
-        // servers with a stored OAuth token are written into project files as a
-        // local `mcp-proxy` stub (see `sync::helpers::build_selected_servers`) so
-        // the token stays in the keychain.  Discovering that stub and saving it
-        // back over the authoritative registry entry is what silently reverts a
-        // remote server to "local" and breaks the proxy.
-        if is_automatic_proxy_stub(config) {
+        // Never re-import an Automatic-generated stub.  A server that needs a
+        // secret is written into agent files as a stub that only names it (see
+        // `sync::helpers::build_selected_servers`).  Saving that stub back over
+        // the authoritative registry entry would lose the server's own command
+        // or URL, and its values.
+        if is_automatic_stub(name, config) {
             continue;
         }
         result.insert(name.clone(), normalise(config.clone()));
@@ -2815,10 +2863,10 @@ pub(crate) fn discover_mcp_servers_from_json_at(
 }
 
 /// Read the raw set of MCP server entry names from a JSON config file, without
-/// the proxy-stub filter that [`discover_mcp_servers_from_json`] applies.
+/// the stub filter that [`discover_mcp_servers_from_json`] applies.
 ///
-/// The import-oriented discovery skips Automatic-generated `mcp-proxy` stubs
-/// to avoid re-slurping them back into the shared registry.  For drift/status
+/// The import-oriented discovery skips Automatic-generated stubs
+/// ([`is_automatic_stub`]) to avoid re-slurping them back into the shared registry.  For drift/status
 /// checks we want the opposite: the stub is a valid on-disk entry and its
 /// name still needs to compare against the managed set.  This helper keeps
 /// the `automatic`/`nexus`/invalid-name skips (drift never wants to treat
@@ -3063,26 +3111,45 @@ pub(crate) fn normalise_opencode_dialect_server(mut config: Value) -> Value {
     config
 }
 
-/// Return `true` if `config` is an Automatic-generated MCP proxy stub, i.e. a
-/// local stdio entry that invokes the Automatic binary with the `mcp-proxy`
-/// subcommand.  Such stubs are emitted for remote OAuth servers and must never
-/// be imported back into the shared MCP registry.
-pub(crate) fn is_automatic_proxy_stub(config: &Value) -> bool {
-    fn mentions_mcp_proxy(value: Option<&Value>) -> bool {
-        match value {
-            // Claude Code / Cursor / most agents: `"args": ["mcp-proxy", name]`.
-            Some(Value::Array(items)) => items.iter().any(|v| v.as_str() == Some("mcp-proxy")),
-            // Agents that model the command as a single array/string may fold
-            // the subcommand into `command`; cover that too.
-            Some(Value::String(s)) => s == "mcp-proxy",
-            _ => false,
+/// Whether `config`, the entry `name` of an agent's config file, is a stub
+/// that sync wrote: a local server that starts the Automatic binary with
+/// `mcp-proxy` or `mcp-run` and the name of a library server. A stub holds no
+/// real config, so importing it would overwrite the server's library entry.
+///
+/// The command may be split between `command` and `args`, folded into one
+/// array (OpenCode, Kilo) or folded into one string.
+///
+/// Other tools use the same words: `uvx mcp-proxy` runs an unrelated package.
+/// So the binary must be Automatic's, or the next word must be the entry's own
+/// name.
+pub(crate) fn is_automatic_stub(name: &str, config: &Value) -> bool {
+    let mut words = Vec::new();
+    match config.get("command") {
+        Some(Value::String(text)) if [" mcp-proxy ", " mcp-run "].iter().any(|verb| text.contains(verb)) => {
+            words.extend(text.split_whitespace());
         }
+        Some(Value::String(text)) => words.push(text.as_str()),
+        Some(Value::Array(items)) => words.extend(items.iter().filter_map(Value::as_str)),
+        _ => {}
     }
+    let args = config.get("args").and_then(Value::as_array);
+    words.extend(args.into_iter().flatten().filter_map(Value::as_str));
 
-    match config.as_object() {
-        Some(obj) => mentions_mcp_proxy(obj.get("args")) || mentions_mcp_proxy(obj.get("command")),
-        None => false,
-    }
+    let Some(verb) = words.iter().position(|word| matches!(*word, "mcp-proxy" | "mcp-run")) else {
+        return false;
+    };
+    let binary_is_automatic = verb
+        .checked_sub(1)
+        .and_then(|at| words[at].rsplit(['/', '\\']).next())
+        .is_some_and(|file| file.to_ascii_lowercase().starts_with("automatic"));
+    binary_is_automatic || words.get(verb + 1) == Some(&name)
+}
+
+/// Whether `config`, a prepared entry, is the stub of a remote server. An
+/// agent reaches that server through a local process, but its `timeout` still
+/// says how long a call to the remote server may take.
+pub(crate) fn is_remote_stub(name: &str, config: &Value) -> bool {
+    config.pointer("/args/0").and_then(Value::as_str) == Some("mcp-proxy") && is_automatic_stub(name, config)
 }
 
 // ── Global MCP entry-level merge ────────────────────────────────────────────
@@ -4528,28 +4595,53 @@ mod tests {
     }
 
     #[test]
-    fn proxy_stub_is_detected() {
+    fn stubs_are_detected_in_every_shape() {
         // Standard shape written by build_selected_servers for a remote OAuth
         // server: local stdio invocation of the Automatic binary.
         let stub = serde_json::json!({
             "command": "/usr/local/bin/automatic",
             "args": ["mcp-proxy", "linear"],
         });
-        assert!(is_automatic_proxy_stub(&stub));
+        assert!(is_automatic_stub("linear", &stub));
 
         // A genuine remote config is not a stub.
         let remote = serde_json::json!({
             "type": "http",
             "url": "https://mcp.linear.app/mcp",
         });
-        assert!(!is_automatic_proxy_stub(&remote));
+        assert!(!is_automatic_stub("linear", &remote));
 
         // A user's ordinary local stdio server is not a stub.
         let local = serde_json::json!({
             "command": "npx",
             "args": ["-y", "some-mcp-server"],
         });
-        assert!(!is_automatic_proxy_stub(&local));
+        assert!(!is_automatic_stub("some", &local));
+
+        for (stub, expected) in [
+            (json!({"command": "/usr/local/bin/automatic", "args": ["mcp-run", "db"]}), true),
+            (json!({"command": "C:\\Program Files\\Automatic\\Automatic.exe", "args": ["mcp-run", "db"]}), true),
+            // A copied file can hold another entry name.
+            (json!({"command": "automatic", "args": ["mcp-run", "other"]}), true),
+            // The binary may have been renamed.
+            (json!({"command": "/opt/hub", "args": ["mcp-run", "db"]}), true),
+            (json!({"type": "local", "command": ["/usr/local/bin/automatic", "mcp-run", "db"]}), true),
+            (json!({"type": "local", "command": ["/usr/local/bin/automatic", "mcp-proxy", "db"]}), true),
+            (json!({"command": "/usr/local/bin/automatic mcp-run db"}), true),
+            (json!({"command": "/usr/local/bin/automatic mcp-proxy db"}), true),
+            (json!({"command": "npx", "args": ["-y", "mcp-run", "some-package"]}), false),
+            // An unrelated package with the same name.
+            (json!({"command": "uvx", "args": ["mcp-proxy", "--transport", "streamablehttp", "https://e.com/mcp"]}), false),
+            (json!({"command": "uvx mcp-proxy https://e.com/sse"}), false),
+            (json!({"command": ["uvx", "mcp-proxy", "https://e.com/sse"]}), false),
+            (json!({"command": "/usr/local/bin/mcp-proxy", "args": ["https://e.com/sse"]}), false),
+            (json!({"command": "/opt/hub", "args": ["mcp-proxy", "db"]}), true),
+            (json!({"command": "automatic", "args": ["mcp-serve"]}), false),
+            (json!({"command": "/x/automatic-tools/server", "args": ["--mcp-run"]}), false),
+            (json!("mcp-proxy"), false),
+        ] {
+            assert_eq!(is_automatic_stub("db", &stub), expected, "{stub}");
+        }
     }
 
     #[test]

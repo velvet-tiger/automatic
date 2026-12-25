@@ -375,7 +375,7 @@ fn create_in_scope(project_id: &str, name: &str, data: &str) -> Result<(), Strin
         ));
     }
     let data = scoped_to(data, project_id)?;
-    super::mcp_servers::reject_undecryptable_env_values(&data)?;
+    super::mcp_servers::reject_undecryptable_values(&data)?;
     create_mcp_server_config(name, &data)
 }
 
@@ -927,7 +927,8 @@ mod tests {
             crate::sync::sync_project_without_autodetect(&mut copy).expect("sync copy");
 
             let real_file = fs::read_to_string(home.join("real").join(".mcp.json")).expect("real");
-            assert!(real_file.contains("real-secret"), "the accepted checkout syncs it");
+            assert!(real_file.contains("\"db\""), "the accepted checkout syncs it: {real_file}");
+            assert!(!real_file.contains("real-secret"), "the file only names the server");
             let copy_file =
                 fs::read_to_string(home.join("copy").join(".mcp.json")).unwrap_or_default();
             assert!(!copy_file.contains("real-secret"), "the copy must not get the secret");
@@ -952,7 +953,7 @@ mod tests {
             assert!(copy.pending_project_mcp_servers.is_empty());
             crate::sync::sync_project_without_autodetect(&mut copy).expect("sync copy");
             let copy_file = fs::read_to_string(home.join("copy").join(".mcp.json")).expect("copy");
-            assert!(copy_file.contains("real-secret"));
+            assert!(copy_file.contains("\"db\"") && !copy_file.contains("real-secret"), "{copy_file}");
         });
     }
 
@@ -1027,7 +1028,7 @@ mod tests {
     }
 
     fn proxy_check(server: &str, folder: Option<&std::path::Path>) -> Result<(), String> {
-        crate::proxy::ensure_proxy_may_use(server, folder).map(|_| ())
+        crate::mcp_access::ensure_server_may_start(server, folder).map(|_| ())
     }
 
     /// Register a checkout of `id` at `dir`, which may sit inside another.

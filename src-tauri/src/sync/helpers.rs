@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -950,10 +950,120 @@ pub(crate) fn automatic_server_entry(automatic_project: &str) -> Value {
     })
 }
 
+/// Fields of a library config that a stub never carries. They say how to
+/// reach or start the server, which the stub's own command replaces, or they
+/// can hold a secret. Names other dialects use for the same thing are listed
+/// too, because an imported config can still have them.
+const FIELDS_THE_STUB_REPLACES: [&str; 20] = [
+    "type",
+    "transport",
+    "transportType",
+    "command",
+    "args",
+    "env",
+    "env_vars",
+    "environment",
+    "cwd",
+    "url",
+    "serverUrl",
+    "httpUrl",
+    "headers",
+    "http_headers",
+    "env_http_headers",
+    "requestInit",
+    "oauth",
+    "auth",
+    "bearer_token",
+    "bearer_token_env_var",
+];
+
+/// The entry an agent gets in place of a server's own config: the Automatic
+/// binary with `verb` and the server's name. `verb` is `mcp-run` or
+/// `mcp-proxy`, which read the config from the library when the agent starts
+/// the server.
+///
+/// `forwarded` are the variables the agent must hand on. Each is written as
+/// an empty value, the "inherit" marker that every agent writer renders in
+/// its own way. Other settings, such as timeouts, are kept.
+fn stub_entry(verb: &str, server_name: &str, config: Value, forwarded: BTreeSet<String>) -> Value {
+    let mut stub = match config {
+        Value::Object(fields) => fields,
+        _ => Map::new(),
+    };
+    stub.retain(|field, _| !FIELDS_THE_STUB_REPLACES.contains(&field.as_str()));
+    stub.insert("command".to_string(), json!(find_automatic_binary()));
+    stub.insert("args".to_string(), json!([verb, server_name]));
+    if !forwarded.is_empty() {
+        let env = forwarded.into_iter().map(|name| (name, json!(""))).collect();
+        stub.insert("env".to_string(), Value::Object(env));
+    }
+    Value::Object(stub)
+}
+
+/// What to do with a server whose `env` or `headers` holds a literal value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiteralValues {
+    /// Write a stub. Every map that ends in an agent's config file uses this.
+    Stub,
+    /// Keep the values. Only for a caller that hands them to a process it
+    /// starts and never writes them to an agent's config file.
+    Keep,
+}
+
+/// The entry for one library server, or `None` when sync leaves it out.
+///
+/// A config that cannot work is left out of every agent file. Drift
+/// detection builds its expected map through this same function, so a
+/// skipped server never reads as drift.
+///
+/// An HTTP or SSE server with a stored OAuth token always becomes an
+/// `mcp-proxy` stub, so the token stays in the secret store. The store is
+/// asked only when the answer matters: reading it is expensive, and a server
+/// that gets a stub for its literal values gets the same one either way.
+fn server_entry(
+    server_name: &str,
+    server_config: &Value,
+    read: StoreRead,
+    literals: LiteralValues,
+) -> Result<Option<Value>, String> {
+    use crate::core::mcp_literals::{
+        forwarded_names_for_proxy, forwarded_names_for_run, has_literal_value, is_remote_server,
+    };
+
+    if crate::core::mcp_sync_block_reason(server_config).is_some() {
+        return Ok(None);
+    }
+    let cleaned = strip_internal_fields(server_config.clone());
+    let stub_literals = literals == LiteralValues::Stub && has_literal_value(&cleaned);
+
+    if stub_literals && !is_remote_server(&cleaned) {
+        let forwarded = forwarded_names_for_run(&cleaned);
+        return Ok(Some(stub_entry("mcp-run", server_name, cleaned, forwarded)));
+    }
+    let can_have_token = matches!(cleaned.get("type").and_then(Value::as_str), Some("http" | "sse"));
+    if stub_literals
+        || (can_have_token
+            && crate::proxy::oauth_token_presence(server_name, server_url(&cleaned), read)?)
+    {
+        let forwarded = forwarded_names_for_proxy(&cleaned);
+        return Ok(Some(stub_entry("mcp-proxy", server_name, cleaned, forwarded)));
+    }
+    // Empty env values are left as they are: they are the canonical "inherit
+    // from the environment" marker, and each agent renders them in its own
+    // placeholder syntax via `agent::prepare_mcp_servers` at write time.
+    Ok(Some(cleaned))
+}
+
 /// Build the selected MCP server map for a project, applying all
-/// transformations that the sync engine uses (stripping internal `_`-prefixed
-/// fields, substituting OAuth proxy configs for HTTP servers with stored
-/// tokens).
+/// transformations that the sync engine uses: internal `_`-prefixed fields
+/// are stripped, and a server that needs a secret becomes a stub.
+///
+/// The map never holds a literal `env` or `headers` value. A local server
+/// that has one becomes an `mcp-run` stub and a remote one an `mcp-proxy`
+/// stub. A remote server with a stored OAuth token is an `mcp-proxy` stub
+/// too. The stub names the server, and Automatic adds the values when the
+/// agent starts it. A stub whose server uses `${workspaceFolder}` has the project
+/// folder as its `cwd`, because an agent may start servers in another folder.
 ///
 /// Both `engine.rs` and `drift.rs` must use this function to ensure the
 /// expected config matches what is actually written to disk.
@@ -970,75 +1080,45 @@ pub(crate) fn automatic_server_entry(automatic_project: &str) -> Value {
 /// `read` says who is asking. A sync passes [`StoreRead::Now`]. The drift
 /// check runs on a timer and passes [`StoreRead::Background`], so it does not
 /// ask a store that has just failed.
+///
+/// `project_folder` is the project's own folder. In Silent mode it is not the
+/// folder the config files go to, so a stub's start folder is set here.
 pub(crate) fn build_selected_servers(
     automatic_project: &str,
+    project_folder: &str,
     server_names: &[String],
     mcp_config: &Map<String, Value>,
     read: StoreRead,
 ) -> Result<Map<String, Value>, String> {
     let mut selected_servers = Map::new();
-    let automatic_binary = find_automatic_binary();
 
     // Always include the Automatic MCP server
     selected_servers.insert("automatic".to_string(), automatic_server_entry(automatic_project));
 
-    // Add project-selected MCP servers from the Automatic registry.
-    // Strip Automatic-internal fields (prefixed with `_`) before writing to agent files.
-    //
-    // For HTTP servers that have a stored OAuth token in the keychain, we emit
-    // a local stdio proxy config instead of the remote URL.  This keeps the
-    // token out of every project file — the proxy loads it from the keychain
-    // at runtime.
-    for server_name in server_names {
-        if server_name == "automatic" {
+    for server_name in server_names.iter().filter(|name| *name != "automatic") {
+        let Some(server_config) = mcp_config.get(server_name) else {
             continue;
-        }
-        if let Some(server_config) = mcp_config.get(server_name) {
-            // A config that cannot work is left out of every agent file.
-            // Drift detection builds its expected map through this same
-            // function, so a skipped server never reads as drift.
-            if crate::core::mcp_sync_block_reason(server_config).is_some() {
-                continue;
-            }
-            let cleaned = strip_internal_fields(server_config.clone());
-
-            // Check if this is an HTTP server with a stored OAuth token. Only
-            // HTTP and SSE servers can have one, and reading the keychain is
-            // expensive enough that stdio servers should not pay for a lookup
-            // whose result is discarded.
-            let is_http = cleaned
-                .get("type")
-                .and_then(|v| v.as_str())
-                .map(|t| t == "http" || t == "sse")
-                .unwrap_or(false);
-
-            if is_http
-                && crate::proxy::oauth_token_presence(server_name, server_url(&cleaned), read)?
+        };
+        if let Some(mut entry) = server_entry(server_name, server_config, read, LiteralValues::Stub)? {
+            // `prepare_mcp_servers` drops the field for an agent that has
+            // none. A server that is only limited to the project does not get
+            // it: a copy of the file in another checkout would then pass the
+            // check in `mcp_access`.
+            if crate::agent::is_automatic_stub(server_name, &entry)
+                && crate::agent::server_uses_workspace_folder(server_config)
             {
-                // Emit a local proxy config instead of the remote URL.
-                selected_servers.insert(
-                    server_name.clone(),
-                    json!({
-                        "command": automatic_binary,
-                        "args": ["mcp-proxy", server_name],
-                    }),
-                );
-            } else {
-                // Empty env values are left as-is here: they are the canonical
-                // "inherit from the environment" marker, and each agent renders
-                // them in its own placeholder syntax via
-                // `agent::prepare_mcp_servers` at write time.
-                selected_servers.insert(server_name.clone(), cleaned);
+                entry["cwd"] = json!(project_folder);
             }
+            selected_servers.insert(server_name.clone(), entry);
         }
     }
 
     Ok(selected_servers)
 }
 
-/// Build the selected MCP server map for a *global* (user-level) write,
-/// applying the same OAuth-proxy substitution and internal-field stripping as
-/// [`build_selected_servers`] but with the project-only concerns removed:
+/// Build the selected MCP server map for a *global* (user-level) write, with
+/// the same stubs as [`build_selected_servers`] but with the project-only
+/// concerns removed:
 ///
 /// - The `"automatic"` builtin is NOT injected — its config bakes in a
 ///   project name via `AUTOMATIC_PROJECT` and registering it at multiple
@@ -1049,54 +1129,49 @@ pub(crate) fn build_selected_servers(
 /// A server an integration created for an account is left out too: only a
 /// project picks an account.
 ///
-/// OAuth'd HTTP servers still become `mcp-proxy` stubs — the proxy loads the
-/// token from the keychain and does not depend on any project context.
-///
 /// An error means the same as it does for [`build_selected_servers`].
 pub(crate) fn build_global_selected_servers(
     server_names: &[String],
     mcp_config: &Map<String, Value>,
 ) -> Result<Map<String, Value>, String> {
-    let mut selected_servers = Map::new();
-    let automatic_binary = find_automatic_binary();
-    let accounts = account_servers(server_names, mcp_config)?;
+    unscoped_servers(server_names, mcp_config, LiteralValues::Stub)
+}
 
-    for server_name in server_names {
-        if server_name == "automatic" || accounts.contains(server_name) {
-            continue;
-        }
+/// The library servers `server_names` with their real `env` and `headers`
+/// values, for a process Automatic starts itself and passes the values to
+/// safely. The result holds secrets: never write it to an agent's config file.
+///
+/// Leaves out the same servers as [`build_global_selected_servers`]. A server
+/// with a stored OAuth token is still an `mcp-proxy` stub, because only the
+/// proxy can refresh the token.
+pub(crate) fn build_servers_with_values(
+    server_names: &[String],
+    mcp_config: &Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
+    unscoped_servers(server_names, mcp_config, LiteralValues::Keep)
+}
+
+/// The entries for the servers that are not limited to one project and hold no
+/// account of an integration. A global agent config is shared by every
+/// project, so neither kind goes in.
+fn unscoped_servers(
+    server_names: &[String],
+    mcp_config: &Map<String, Value>,
+    literals: LiteralValues,
+) -> Result<Map<String, Value>, String> {
+    let accounts = account_servers(server_names, mcp_config)?;
+    let mut selected_servers = Map::new();
+    for server_name in server_names.iter().filter(|name| *name != "automatic" && !accounts.contains(name)) {
         let Some(server_config) = mcp_config.get(server_name) else {
             continue;
         };
-        if crate::core::mcp_sync_block_reason(server_config).is_some() {
-            continue;
-        }
-        // A global agent config is shared by every project, so a server
-        // limited to one project never goes in it.
         if crate::core::config_scope(server_config).is_some() {
             continue;
         }
-        let cleaned = strip_internal_fields(server_config.clone());
-
-        let is_http = cleaned
-            .get("type")
-            .and_then(|v| v.as_str())
-            .map(|t| t == "http" || t == "sse")
-            .unwrap_or(false);
-
-        if is_http && crate::proxy::has_oauth_token(server_name, server_url(&cleaned))? {
-            selected_servers.insert(
-                server_name.clone(),
-                json!({
-                    "command": automatic_binary,
-                    "args": ["mcp-proxy", server_name],
-                }),
-            );
-        } else {
-            selected_servers.insert(server_name.clone(), cleaned);
+        if let Some(entry) = server_entry(server_name, server_config, StoreRead::Now, literals)? {
+            selected_servers.insert(server_name.clone(), entry);
         }
     }
-
     Ok(selected_servers)
 }
 
@@ -1912,7 +1987,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(automatic_project_env_value(&project), project.id);
-        let servers = build_selected_servers(automatic_project_env_value(&project), &[], &Map::new(), StoreRead::Now)
+        let servers = build_selected_servers(automatic_project_env_value(&project), &project.directory, &[], &Map::new(), StoreRead::Now)
             .expect("no servers to check");
         assert_eq!(
             servers["automatic"]["env"]["AUTOMATIC_PROJECT"],
@@ -2061,6 +2136,7 @@ mod tests {
 
         let signed_in = build_selected_servers(
             "sync-stub-project",
+            "/work/project",
             &names,
             &registry("https://mcp.example.com/mcp"),
             StoreRead::Now,
@@ -2070,6 +2146,7 @@ mod tests {
 
         let other_url = build_selected_servers(
             "sync-stub-project",
+            "/work/project",
             &names,
             &registry("https://other.example/mcp"),
             StoreRead::Now,
@@ -2101,7 +2178,7 @@ mod tests {
         let entry = crate::proxy::oauth_token_entry(server, url);
 
         set_test_fault(&entry, Some(TestFault::Unreadable));
-        let built = build_selected_servers("sync-stub-project", &names, &registry, StoreRead::Now);
+        let built = build_selected_servers("sync-stub-project", "/work/project", &names, &registry, StoreRead::Now);
         set_test_fault(&entry, None);
 
         let err = built.expect_err("unreadable");
@@ -2122,7 +2199,7 @@ mod tests {
         crate::core::secret_store::store_secret(&entry, "token").expect("store token");
 
         set_test_fault(&entry, Some(TestFault::Unreadable));
-        let project = build_selected_servers("sync-stub-project", &names, &registry, StoreRead::Now);
+        let project = build_selected_servers("sync-stub-project", "/work/project", &names, &registry, StoreRead::Now);
         let global = build_global_selected_servers(&names, &registry);
         set_test_fault(&entry, None);
 
@@ -2133,7 +2210,7 @@ mod tests {
         }
 
         // The failed read was not cached as "no token".
-        let project = build_selected_servers("sync-stub-project", &names, &registry, StoreRead::Now).expect("build");
+        let project = build_selected_servers("sync-stub-project", "/work/project", &names, &registry, StoreRead::Now).expect("build");
         assert_eq!(project[server]["args"], json!(["mcp-proxy", server]));
         let global = build_global_selected_servers(&names, &registry).expect("build");
         assert_eq!(global[server]["args"], json!(["mcp-proxy", server]));

@@ -95,6 +95,10 @@ impl Agent for GeminiCli {
         vec![dir.join(".gemini").join("settings.json")]
     }
 
+    fn mcp_start_folder_field(&self) -> Option<&'static str> {
+        Some("cwd")
+    }
+
     fn write_mcp_config(&self, dir: &Path, servers: &Map<String, Value>) -> Result<String, String> {
         // Gemini CLI stores MCP servers in .gemini/settings.json under the
         // "mcpServers" key.  We must merge with existing settings to avoid
@@ -127,7 +131,9 @@ impl Agent for GeminiCli {
                 if transport == "stdio" {
                     obj.remove("type");
                     obj.remove("enabled");
-                    obj.remove("timeout");
+                    if !super::is_remote_stub(name, config) {
+                        obj.remove("timeout");
+                    }
                 }
             }
             gemini_servers.insert(name.clone(), server);
@@ -177,7 +183,9 @@ impl Agent for GeminiCli {
                 if transport == "stdio" {
                     obj.remove("type");
                     obj.remove("enabled");
-                    obj.remove("timeout");
+                    if !super::is_remote_stub(name, config) {
+                        obj.remove("timeout");
+                    }
                 }
             }
             rendered.insert(name.clone(), server);

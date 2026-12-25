@@ -1,4 +1,4 @@
-//! Encryption at rest for MCP server environment variable values.
+//! Encryption at rest for MCP server environment variable and header values.
 //!
 //! # Design
 //!
@@ -23,8 +23,14 @@
 //!
 //! # Scope
 //!
-//! Only the `env` field of stdio-type MCP server configs is encrypted.
-//! HTTP header values and all other config fields are left as-is.
+//! Two fields of an MCP server config are encrypted: every `env` value, and
+//! every `headers` value that is literal (`core::mcp_literals`). A header that
+//! only refers to the environment, such as `Bearer ${TOKEN}`, holds no secret
+//! and stays readable. All other config fields are left as they are.
+//!
+//! Every registry writer goes through [`encrypt_config_values`] and every
+//! reader that uses a value through [`decrypt_config_values`]. A reader that
+//! skips the decrypt sees ciphertext, and must not show or send it.
 
 use aes_gcm::{
     aead::{Aead, Generate, KeyInit},
@@ -33,11 +39,17 @@ use aes_gcm::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::Value;
 
+use crate::core::mcp_literals::{is_literal, ValueField};
+use crate::core::mcp_value_fields::{misplaced_value_field, refuse_misplaced_values, use_standard_value_fields};
+
 #[cfg(not(test))]
 use crate::core::secret_store;
 #[cfg(not(test))]
 const KEYCHAIN_USER: &str = "env_encryption_key";
 const SENTINEL: &str = "enc:v1:";
+
+/// The config fields whose values may be stored encrypted.
+pub const ENCRYPTED_FIELDS: [&str; 2] = ["env", "headers"];
 
 #[cfg(test)]
 thread_local! {
@@ -88,6 +100,16 @@ fn existing_key() -> Result<[u8; 32], DecryptError> {
         return key_for_decrypt(Err("the test keychain is locked".to_string()));
     }
     key_for_decrypt(Ok(TEST_KEY.with(|stored| stored.get()).map(hex::encode)))
+}
+
+/// Fail when the stored key cannot be read, as when the keychain is locked.
+/// No stored key is fine, since the first encrypted value creates one. For a
+/// caller with many values ahead of it, which would each ask again.
+pub fn check_key_is_readable() -> Result<(), String> {
+    match existing_key() {
+        Err(DecryptError::KeyUnreadable(e)) => Err(e),
+        Ok(_) | Err(DecryptError::Undecryptable(_)) => Ok(()),
+    }
 }
 
 /// Retrieve the encryption key from the keychain, creating and storing a new
@@ -324,6 +346,70 @@ pub fn decrypt_env_values(env: &mut Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Encrypt the literal string values of a JSON `headers` object in place.
+///
+/// Reference-only and empty values stay readable. A value that is already
+/// encrypted is left untouched, as in [`encrypt_env_values`].
+fn encrypt_header_values(headers: &mut Value) -> Result<(), String> {
+    if let Value::Object(map) = headers {
+        for value in map.values_mut() {
+            if let Value::String(text) = value {
+                if !is_encrypted(text) && is_literal(text, ValueField::Header) {
+                    *text = encrypt_value(text)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Encrypt a server config's `env` values and literal `headers` values in
+/// place, for writing to the registry. Values under another tool's field name
+/// are moved to these fields first. One that cannot be moved is an error,
+/// because it would be stored in plain text and never reach the server.
+pub fn encrypt_config_values(config: &mut Value) -> Result<(), String> {
+    use_standard_value_fields(config);
+    refuse_misplaced_values(config)?;
+    if let Some(env) = config.get_mut("env") {
+        encrypt_env_values(env)?;
+    }
+    if let Some(headers) = config.get_mut("headers") {
+        encrypt_header_values(headers)?;
+    }
+    Ok(())
+}
+
+/// Decrypt a server config's `env` and `headers` values in place. An error
+/// never includes a value.
+///
+/// A file an earlier version wrote can hold values under another tool's field
+/// name. They are moved to these fields too.
+pub fn decrypt_config_values(config: &mut Value) -> Result<(), String> {
+    use_standard_value_fields(config);
+    for field in ENCRYPTED_FIELDS {
+        if let Some(values) = config.get_mut(field) {
+            decrypt_env_values(values)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a stored config needs [`encrypt_config_values`]: it has a literal
+/// header in plain text, or values under another tool's field name. Reads no
+/// key.
+pub fn has_plain_text_value(config: &Value) -> bool {
+    let mut standard = config.clone();
+    use_standard_value_fields(&mut standard);
+    let moved = standard != *config || misplaced_value_field(&standard).is_some();
+    moved
+        || standard.get("headers").and_then(Value::as_object).is_some_and(|headers| {
+            headers
+                .values()
+                .filter_map(Value::as_str)
+                .any(|text| !is_encrypted(text) && is_literal(text, ValueField::Header))
+        })
 }
 
 #[cfg(test)]

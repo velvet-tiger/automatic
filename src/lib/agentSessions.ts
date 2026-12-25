@@ -968,6 +968,9 @@ export interface SessionSummary {
   /** The branch of the worktree Automatic made for this session, when
    * `folder` is that worktree. Missing or null for a project-folder session. */
   worktreeBranch?: string | null;
+  /** The work type chosen at the start, with its name as it was then.
+   * Missing for General and in records saved before work types existed. */
+  workType?: { name: string } | null;
   running: boolean;
   /** What a running session is doing. Null when it is not running. */
   activity: SessionActivity | null;
@@ -1802,6 +1805,8 @@ export function defaultWorktreeBranch(now: Date = new Date()): string {
  * asks before it acts. `plan` is the agent's plan; null is its Default plan.
  * `labels.title` names the session instead of its first message, and
  * `labels.externalRef` names the work it is for, such as `owner/repo#12`.
+ * `workType` is the id of the work type whose instructions the session gets;
+ * null is General.
  * The backend refuses a title or reference that is not one short line.
  */
 export function startSession(
@@ -1812,6 +1817,7 @@ export function startSession(
   worktree: { folder: string; branch: string; startBranch?: string | null } | null = null,
   plan: string | null = null,
   labels: { title?: string; externalRef?: string } = {},
+  workType: string | null = null,
 ): Promise<string> {
   return invoke<string>("agent_session_start", {
     project,
@@ -1823,6 +1829,7 @@ export function startSession(
     worktree,
     title: labels.title ?? null,
     externalRef: labels.externalRef ?? null,
+    workType,
   });
 }
 

@@ -43,6 +43,7 @@ In scope:
 
 - The Automatic desktop application (Tauri binary, Rust backend, React frontend)
 - The bundled MCP server (`mcp-serve` mode) and its tool surface
+- The MCP proxy and runner (`mcp-proxy` and `mcp-run`), which add stored keys to MCP servers
 - Configuration handling under `~/.agents/` and project sync logic
 - Auto-updater and code-signing pipeline
 - Bundled skills, rules, and templates shipped in releases

@@ -19,6 +19,8 @@ interface GlobalMcpStatus {
   in_sync: boolean;
   missing: string[];
   skipped: string[];
+  /** Servers whose values the file still holds in plain text. */
+  plain_text_values?: string[];
   /** Extra plans of the agent whose folders are out of sync. Mirrors `PlanDrift`. */
   plans?: { plan: string; label: string; problems: string[] }[];
 }
@@ -242,6 +244,20 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
           )}
         </div>
       </div>
+
+      {status?.plain_text_values && status.plain_text_values.length > 0 && (
+        <div className="flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-warning/40">
+          <AlertCircle size={14} className="text-warning flex-shrink-0 mt-0.5 ui2:text-warning-text" />
+          <div className="text-[12px] text-text-base leading-relaxed min-w-0">
+            <p className="font-medium">This file holds keys in plain text.</p>
+            <p className="text-text-muted mt-1 break-words">
+              <span className="font-mono">{status.target_path}</span> has environment or header values for:{" "}
+              {status.plain_text_values.join(", ")}. Re-apply to replace them with the server name only. If you
+              ever shared the file, replace the keys too.
+            </p>
+          </div>
+        </div>
+      )}
 
       {status?.plans && status.plans.length > 0 && (
         <div className="flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-warning/40">

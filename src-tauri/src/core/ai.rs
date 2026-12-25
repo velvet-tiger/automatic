@@ -600,7 +600,8 @@ fn read_mcp_server_tool_def() -> ToolDef {
         name: "read_mcp_server".into(),
         description:
             "Read the configuration for a single MCP server from the Automatic library by name. \
-            Returns the JSON config (command, args, env, etc.)."
+            Returns the JSON config (command, args, env, etc.). Values set in env and headers, and OAuth \
+            client secrets, are replaced by {\"hidden_by_automatic\": true}. Names and ${NAME} references are shown."
                 .into(),
         parameters: json!({
             "type": "object",
@@ -757,7 +758,10 @@ fn execute_read_mcp_server(input: &Value, work_path: &std::path::Path) -> String
     let missing = || format!("Error reading MCP server config '{}': MCP server '{}' not found", name, name);
     match crate::core::read_mcp_server_config(name) {
         Ok(content) => match serde_json::from_str::<Value>(&content) {
-            Ok(config) if crate::core::config_visible_to(&config, project_id.as_deref()) => content,
+            // The result goes to the AI provider, so it never holds a value.
+            Ok(config) if crate::core::config_visible_to(&config, project_id.as_deref()) => {
+                crate::core::mcp_value_fields::with_values_hidden(config).to_string()
+            }
             Ok(_) => missing(),
             Err(e) => format!("Error reading MCP server config '{}': invalid JSON: {}", name, e),
         },
@@ -1082,13 +1086,17 @@ mod tests {
             crate::core::create_project_mcp_server(
                 "real",
                 "db",
-                r#"{"command":"npx","env":{"TOKEN":"real-secret"}}"#,
+                r#"{"command":"npx","env":{"TOKEN":"real-secret","REGION":"${REGION}"},"headers":{"X-Key":"real-secret"}}"#,
             )
             .expect("create");
 
             let input = serde_json::json!({ "name": "db" });
             let folder = |name: &str| std::fs::canonicalize(home.path().join(name)).expect("canonical");
-            assert!(execute_read_mcp_server(&input, &folder("real")).contains("real-secret"));
+            let real = execute_read_mcp_server(&input, &folder("real"));
+            assert!(!real.contains("real-secret"), "{real}");
+            for shown in ["npx", "TOKEN", "X-Key", "${REGION}", "hidden_by_automatic"] {
+                assert!(real.contains(shown), "{shown}: {real}");
+            }
             let copy = execute_read_mcp_server(&input, &folder("copy"));
             assert!(!copy.contains("real-secret"), "{copy}");
             assert!(copy.contains("not found"), "{copy}");

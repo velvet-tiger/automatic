@@ -138,6 +138,10 @@ impl Agent for GitHubCopilot {
         vec![dir.join(".vscode").join("mcp.json")]
     }
 
+    fn mcp_start_folder_field(&self) -> Option<&'static str> {
+        Some("cwd")
+    }
+
     fn write_mcp_config(&self, dir: &Path, servers: &Map<String, Value>) -> Result<String, String> {
         // VS Code / GitHub Copilot uses .vscode/mcp.json with a "servers"
         // key.  We must merge with any existing file to avoid clobbering

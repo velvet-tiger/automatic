@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::env_crypto;
-use super::paths::{get_library_dir, is_valid_name};
+use super::mcp_value_fields::use_standard_value_fields;
+use super::paths::{get_library_dir, is_valid_name, replace_private_via_temp};
 use super::recently_added::{record_recently_added, remove_recently_added};
 
 // ── MCP Servers ──────────────────────────────────────────────────────────────
@@ -78,7 +79,7 @@ fn mcp_server_name_from_path(path: &Path) -> Option<&str> {
 }
 
 /// Read a single MCP server config from disk and return it as a JSON string
-/// with env values **decrypted** (plaintext) so the frontend and sync engine
+/// with env and header values **decrypted** (plaintext) so the frontend and sync engine
 /// see regular strings.
 ///
 /// Returns an error when no config is stored under `name`, as well as when
@@ -92,7 +93,7 @@ pub fn read_mcp_server_config(name: &str) -> Result<String, String> {
 /// Read a single MCP server config, or `None` when no config is stored under
 /// `name`. The JSON string is the one [`read_mcp_server_config`] returns.
 ///
-/// A failed read is an error here, never `None`. Decrypting env values needs
+/// A failed read is an error here, never `None`. Decrypting values needs
 /// the env-encryption key, so a locked keychain or a denied keychain prompt
 /// fails the read of a server that still exists. Use this wherever a missing
 /// server leads to a removal or an overwrite.
@@ -113,10 +114,7 @@ pub fn read_mcp_server_config_if_present(name: &str) -> Result<Option<String>, S
     let mut config: serde_json::Value =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON in config: {}", e))?;
 
-    // Decrypt env values if present.
-    if let Some(env) = config.get_mut("env") {
-        env_crypto::decrypt_env_values(env)?;
-    }
+    env_crypto::decrypt_config_values(&mut config)?;
 
     if config.get("_author").is_none() {
         if let Some(repo) = super::remote_sources::get_display_provenance("mcp_server", name) {
@@ -141,7 +139,7 @@ pub fn read_mcp_server_config_if_present(name: &str) -> Result<Option<String>, S
 /// prefix but is not valid ciphertext, and return its path.
 ///
 /// Tests use a fixed in-memory env-encryption key, so they cannot make the
-/// key itself unavailable. Reading this file fails in `decrypt_env_values`,
+/// key itself unavailable. Reading this file fails in `decrypt_config_values`,
 /// which is where a read fails when the key cannot be loaded.
 #[cfg(test)]
 pub(crate) fn write_undecryptable_mcp_server_config(name: &str) -> PathBuf {
@@ -156,8 +154,9 @@ pub(crate) fn write_undecryptable_mcp_server_config(name: &str) -> PathBuf {
     path
 }
 
-/// Persist a single MCP server config.  Env values are **encrypted** before
-/// writing so that API keys are never stored in plaintext on disk.
+/// Persist a single MCP server config.  Env values and literal header values
+/// are **encrypted** before writing so that API keys are never stored in
+/// plaintext on disk.
 ///
 /// This is the raw writer, for configs this install trusts: ones compiled
 /// into the app, such as plugin servers and the built-in `automatic` entry,
@@ -177,10 +176,7 @@ pub(crate) fn save_mcp_server_config(name: &str, data: &str) -> Result<(), Strin
     let mut config: serde_json::Value =
         serde_json::from_str(data).map_err(|e| format!("Invalid JSON: {}", e))?;
 
-    // Encrypt env values before writing to disk.
-    if let Some(env) = config.get_mut("env") {
-        env_crypto::encrypt_env_values(env)?;
-    }
+    env_crypto::encrypt_config_values(&mut config)?;
 
     let dir = get_mcp_servers_dir()?;
     if !dir.exists() {
@@ -191,7 +187,11 @@ pub(crate) fn save_mcp_server_config(name: &str, data: &str) -> Result<(), Strin
     let is_new = !path.exists();
     tidy_oauth_secrets_on_url_change(name, &config)?;
     let serialized = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-    fs::write(&path, serialized).map_err(|e| e.to_string())?;
+    // A crash or a full disk part way through must not lose the stored keys.
+    // A file kept elsewhere through a symlink is replaced there. OAuth client
+    // secrets, arguments and URLs are not encrypted, so the mode matters.
+    let target = fs::canonicalize(&path).unwrap_or(path);
+    replace_private_via_temp(&target, &serialized)?;
     super::invalidate_connection_status(name);
 
     if is_new {
@@ -205,70 +205,90 @@ pub(crate) fn save_mcp_server_config(name: &str, data: &str) -> Result<(), Strin
 /// from an agent's own config file, one a remote source provides, or one a
 /// cloud sync pull delivers.
 ///
-/// Env values with the encryption prefix are stored empty first, as
-/// [`blank_ciphertext_like_env_values`] describes. Every writer of outside
+/// Env and header values with the encryption prefix are stored empty first, as
+/// [`blank_ciphertext_like_values`] describes. Every writer of outside
 /// config goes through here, or through that same blanking step, so no such
 /// writer can store an entry that fails to decrypt. Otherwise this stores the
 /// config as [`save_mcp_server_config`] does, and replaces any existing entry.
 pub fn save_untrusted_mcp_server_config(name: &str, config_json: &str) -> Result<(), String> {
-    save_mcp_server_config(name, &blank_ciphertext_like_env_values(config_json))
+    save_mcp_server_config(name, &blank_ciphertext_like_values(config_json))
 }
 
 /// Store a config the user wrote, in the editor or a catalogue install.
 /// A pasted snippet also lands here, but the import dialog blanks prefixed
-/// env values before it calls the save.
+/// values before it calls the save.
 ///
-/// The editor loads env values decrypted, so it sends plain text. A plain
+/// The editor loads values decrypted, so it sends plain text. A plain
 /// value with the encryption prefix would be stored as it is and could never
 /// be decrypted. The save is refused instead, with a message that names the
-/// env key. Blanking the value would lose what the user typed without a word.
+/// env key or header. Blanking the value would lose what the user typed without a word.
 /// A prefixed value that decrypts with this install's key is real ciphertext
 /// and is accepted, so a config that carries one back unchanged still saves.
 pub fn save_user_mcp_server_config(name: &str, data: &str) -> Result<(), String> {
-    reject_undecryptable_env_values(data)?;
+    reject_undecryptable_values(data)?;
+    refuse_stub(name, data)?;
     save_mcp_server_config(name, data)
 }
 
-/// Fail on the first `env` string value that carries the encryption prefix
-/// but does not decrypt.
+/// Whether `data` is the stub sync writes to an agent's config file, and not
+/// a server's own config. Text that is not JSON is not one.
+fn is_stub(name: &str, data: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(data)
+        .is_ok_and(|config| crate::agent::is_automatic_stub(name, &config))
+}
+
+/// Fail when `data` is a stub. Saved in the library, a stub would point at
+/// itself, and the real config with its values would be gone.
+fn refuse_stub(name: &str, data: &str) -> Result<(), String> {
+    if is_stub(name, data) {
+        return Err(format!(
+            "'{}' is an entry Automatic wrote to an agent's config file. It only names the server. Enter the server's own command or URL instead.",
+            name
+        ));
+    }
+    Ok(())
+}
+
+/// Fail on the first `env` or `headers` string value that carries the
+/// encryption prefix but does not decrypt.
 ///
 /// A key that could not be read gets its own message. The value may then be
 /// real ciphertext, and the user should unlock the keychain rather than
 /// retype it. Neither message includes the value.
 ///
-/// A config that is not JSON, or has no `env` object, passes. The save that
+/// A config that is not JSON, or has neither object, passes. The save that
 /// follows parses it again and reports invalid JSON itself.
-pub(crate) fn reject_undecryptable_env_values(data: &str) -> Result<(), String> {
-    let Ok(config) = serde_json::from_str::<serde_json::Value>(data) else {
+pub(crate) fn reject_undecryptable_values(data: &str) -> Result<(), String> {
+    let Ok(mut config) = serde_json::from_str::<serde_json::Value>(data) else {
         return Ok(());
     };
-    let Some(env) = config.get("env").and_then(|env| env.as_object()) else {
-        return Ok(());
-    };
-    for (key, value) in env {
-        let serde_json::Value::String(text) = value else {
-            continue;
-        };
-        if !env_crypto::is_encrypted(text) {
-            continue;
-        }
-        match env_crypto::decrypt_value_reporting(text) {
-            Ok(_) => {}
-            Err(env_crypto::DecryptError::KeyUnreadable(e)) => {
-                return Err(format!(
-                    "Env value for '{}' looks encrypted, but the encryption key could not be read: {}",
-                    key, e
-                ));
-            }
-            Err(env_crypto::DecryptError::Undecryptable(_)) => {
-                return Err(format!(
-                    "Env value for '{}' cannot start with 'enc:v1:'. That prefix is reserved for encrypted values.",
-                    key
-                ));
+    use_standard_value_fields(&mut config);
+    for (field, label) in [("env", "Env value"), ("headers", "Header value")] {
+        for (key, value) in config.get(field).and_then(|v| v.as_object()).into_iter().flatten() {
+            if let serde_json::Value::String(text) = value {
+                reject_undecryptable_value(label, key, text)?;
             }
         }
     }
     Ok(())
+}
+
+/// [`reject_undecryptable_values`] for the one value `text` of `key`.
+fn reject_undecryptable_value(label: &str, key: &str, text: &str) -> Result<(), String> {
+    if !env_crypto::is_encrypted(text) {
+        return Ok(());
+    }
+    match env_crypto::decrypt_value_reporting(text) {
+        Ok(_) => Ok(()),
+        Err(env_crypto::DecryptError::KeyUnreadable(e)) => Err(format!(
+            "{} for '{}' looks encrypted, but the encryption key could not be read: {}",
+            label, key, e
+        )),
+        Err(env_crypto::DecryptError::Undecryptable(_)) => Err(format!(
+            "{} for '{}' cannot start with 'enc:v1:'. That prefix is reserved for encrypted values.",
+            label, key
+        )),
+    }
 }
 
 /// Store a config for a server that must be new, and refuse to replace any
@@ -278,25 +298,26 @@ pub(crate) fn reject_undecryptable_env_values(data: &str) -> Result<(), String> 
 /// caller's name check and this write is never overwritten. On a
 /// case-insensitive file system, a case variant of an existing name fails
 /// here too. Otherwise this stores the config as [`save_mcp_server_config`]
-/// does: env values are encrypted and stale OAuth secrets are tidied.
+/// does: env and header values are encrypted and stale OAuth secrets are tidied.
 pub(crate) fn create_mcp_server_config(name: &str, data: &str) -> Result<(), String> {
     use std::io::Write;
 
     if !is_valid_name(name) {
         return Err("Invalid server name".into());
     }
+    refuse_stub(name, data)?;
     let mut config: serde_json::Value =
         serde_json::from_str(data).map_err(|e| format!("Invalid JSON: {}", e))?;
-    if let Some(env) = config.get_mut("env") {
-        env_crypto::encrypt_env_values(env)?;
-    }
+    env_crypto::encrypt_config_values(&mut config)?;
     let serialized = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     let dir = get_mcp_servers_dir()?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{}.json", name));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
         .open(&path)
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists => {
@@ -314,6 +335,25 @@ pub(crate) fn create_mcp_server_config(name: &str, data: &str) -> Result<(), Str
     }
     super::invalidate_connection_status(name);
     record_recently_added("mcp_servers", name);
+    Ok(())
+}
+
+/// Close the library's MCP server folder to other accounts (0700). Older
+/// versions left it and its files readable, and a file can hold an OAuth
+/// client secret as text. Does nothing when there is no folder yet, or off
+/// Unix. Safe to run again.
+pub(crate) fn close_mcp_servers_dir_to_others() -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = get_mcp_servers_dir()?;
+        match fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("Could not make {} private: {}", dir.display(), e));
+            }
+            _ => {}
+        }
+    }
     Ok(())
 }
 
@@ -405,20 +445,26 @@ pub fn saved_mcp_server_url(name: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// The registry file of `name` as it is stored, or `None` when there is none.
-/// Env values stay encrypted, so this never reads the secret store.
+/// The config saved for `name` with its values in plain text and nothing added
+/// to it, or `None` when there is none.
+///
+/// Values that cannot be decrypted are an error, never a config that looks
+/// changed.
 pub(crate) fn stored_mcp_server_config(name: &str) -> Result<Option<serde_json::Value>, String> {
     if !is_valid_name(name) {
         return Err("Invalid server name".into());
     }
     let path = get_mcp_servers_dir()?.join(format!("{}.json", name));
-    match fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str(&raw)
-            .map(Some)
-            .map_err(|e| format!("The config of MCP server '{}' is not valid JSON: {}", name, e)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("Failed to read MCP server '{}': {}", name, e)),
-    }
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Failed to read MCP server '{}': {}", name, e)),
+    };
+    let mut config = serde_json::from_str(&raw)
+        .map_err(|e| format!("The config of MCP server '{}' is not valid JSON: {}", name, e))?;
+    env_crypto::decrypt_config_values(&mut config)
+        .map_err(|e| format!("The values of MCP server '{}' could not be decrypted: {}", name, e))?;
+    Ok(Some(config))
 }
 
 /// Whether `url` is the URL saved for the server `name`. False when the
@@ -595,8 +641,11 @@ pub fn comparable_mcp_url(url: &str) -> Option<String> {
 /// A config the sync guard would block is stored with the discovered marker,
 /// as [`mark_discovered_if_blocked`] describes.
 ///
-/// An env value that looks like Automatic's own ciphertext is stored empty,
-/// as [`blank_ciphertext_like_env_values`] describes.
+/// A value that looks like Automatic's own ciphertext is stored empty,
+/// as [`blank_ciphertext_like_values`] describes.
+///
+/// A stub that sync wrote is left out. Discovery filters stubs already, so
+/// this only guards a caller that reads agent files in another way.
 ///
 /// A discovered server is always global. Two projects often hold the same
 /// server name in their own files, and a server limited to the first one
@@ -605,6 +654,9 @@ pub fn comparable_mcp_url(url: &str) -> Option<String> {
 pub fn add_discovered_mcp_server_config(name: &str, config_json: &str) -> Result<(), String> {
     if !is_valid_name(name) {
         return Err("Invalid server name".into());
+    }
+    if is_stub(name, config_json) {
+        return Ok(());
     }
     if super::contains_ignore_ascii_case(&list_mcp_server_configs()?, name)
         || get_mcp_servers_dir()?.join(format!("{}.json", name)).exists()
@@ -617,16 +669,16 @@ pub fn add_discovered_mcp_server_config(name: &str, config_json: &str) -> Result
     save_untrusted_mcp_server_config(name, &super::mark_discovered_if_blocked(&global))
 }
 
-/// Replace every `env` value that carries the encryption prefix with an
-/// empty string, in a config that did not come from this install's registry:
+/// Replace every `env` and `headers` value that carries the encryption prefix
+/// with an empty string, in a config that did not come from this install's registry:
 /// one discovered in an agent file, one a remote source or agent package
 /// provides, or one a cloud sync pull delivers.  The key is kept.  Callers
 /// that replace an entry use [`save_untrusted_mcp_server_config`].
 ///
 /// Saving a config leaves a prefixed value as it is, because it is taken for
 /// a value that is already encrypted.  A prefixed value from an agent file is
-/// not ciphertext this install can read: sync writes decrypted values to
-/// agent files, so they never hold Automatic's ciphertext.  Nor is one from a
+/// not ciphertext this install can read: sync never writes Automatic's
+/// ciphertext to an agent file.  Nor is one from a
 /// remote source's repository, which was written on another machine.  Stored
 /// as it is, the registry entry could never be decrypted, and cloud sync and
 /// the project's own sync would stop on it until the user deleted the server.
@@ -636,22 +688,25 @@ pub fn add_discovered_mcp_server_config(name: &str, config_json: &str) -> Result
 /// string with the prefix, and the next save would store it unencrypted and
 /// make the entry unreadable again.
 ///
-/// Returns the input unchanged when it is not JSON, has no `env` object, or
+/// Returns the input unchanged when it is not JSON, has neither object, or
 /// has no prefixed value, leaving the save path to report any error.
-pub(crate) fn blank_ciphertext_like_env_values(config_json: &str) -> String {
+pub(crate) fn blank_ciphertext_like_values(config_json: &str) -> String {
     let Ok(mut config) = serde_json::from_str::<serde_json::Value>(config_json) else {
         return config_json.to_string();
     };
-    let Some(env) = config.get_mut("env").and_then(|env| env.as_object_mut()) else {
-        return config_json.to_string();
-    };
+    use_standard_value_fields(&mut config);
 
     let mut blanked = false;
-    for value in env.values_mut() {
-        if let serde_json::Value::String(text) = value {
-            if env_crypto::is_encrypted(text) {
-                text.clear();
-                blanked = true;
+    for field in env_crypto::ENCRYPTED_FIELDS {
+        let Some(values) = config.get_mut(field).and_then(|values| values.as_object_mut()) else {
+            continue;
+        };
+        for value in values.values_mut() {
+            if let serde_json::Value::String(text) = value {
+                if env_crypto::is_encrypted(text) {
+                    text.clear();
+                    blanked = true;
+                }
             }
         }
     }
@@ -968,8 +1023,11 @@ async fn check_http_endpoint_available(
         });
     };
 
+    // Redirects are not followed. The headers can carry keys, and a redirect
+    // could hand them to another host. A redirect is an answer, too.
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("failed to build HTTP client: {}", e))?;
 
@@ -1248,9 +1306,7 @@ mod tests {
         }
         let mut config: serde_json::Value =
             serde_json::from_str(data).map_err(|e| format!("Invalid JSON: {}", e))?;
-        if let Some(env) = config.get_mut("env") {
-            env_crypto::encrypt_env_values(env)?;
-        }
+        env_crypto::encrypt_config_values(&mut config)?;
         if !dir.exists() {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
@@ -1270,9 +1326,7 @@ mod tests {
         let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let mut config: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {}", e))?;
-        if let Some(env) = config.get_mut("env") {
-            env_crypto::decrypt_env_values(env)?;
-        }
+        env_crypto::decrypt_config_values(&mut config)?;
         serde_json::to_string(&config).map_err(|e| e.to_string())
     }
 
@@ -2803,7 +2857,7 @@ mod tests {
     // ── discovered configs: ciphertext-like env values ───────────────────────
 
     #[test]
-    fn blanking_empties_only_prefixed_env_strings_and_keeps_their_keys() {
+    fn blanking_empties_only_prefixed_env_and_header_strings_and_keeps_their_keys() {
         let incoming = serde_json::json!({
             "command": "npx",
             "args": ["enc:v1:not-an-env-value"],
@@ -2815,15 +2869,16 @@ mod tests {
                 "NUMBER": 7,
                 "NESTED": { "INNER": "enc:v1:AAAA" },
             },
-            "headers": { "Authorization": "enc:v1:AAAA" },
+            "headers": { "Authorization": "enc:v1:AAAA", "X-Plain": "value" },
         });
 
         let blanked: serde_json::Value =
-            serde_json::from_str(&blank_ciphertext_like_env_values(&incoming.to_string()))
+            serde_json::from_str(&blank_ciphertext_like_values(&incoming.to_string()))
                 .expect("parse");
 
         let mut expected = incoming.clone();
         expected["env"]["PLANTED"] = serde_json::json!("");
+        expected["headers"]["Authorization"] = serde_json::json!("");
         assert_eq!(blanked, expected);
     }
 
@@ -2836,7 +2891,7 @@ mod tests {
             r#"{"command":"npx","env":"enc:v1:AAAA"}"#,
             r#"{ "command": "npx",   "env": { "PLAIN": "value" } }"#,
         ] {
-            assert_eq!(blank_ciphertext_like_env_values(input), input);
+            assert_eq!(blank_ciphertext_like_values(input), input);
         }
     }
 
@@ -2877,6 +2932,70 @@ mod tests {
                 let notes = crate::sync::mcp_config_sync_notes(&project).expect("notes");
                 assert!(notes.other_project.is_empty(), "{id} must be able to sync it");
             }
+        });
+    }
+
+    // ── header values at rest ────────────────────────────────────────────────
+
+    #[test]
+    fn literal_headers_are_encrypted_by_every_writer_and_references_stay_readable() {
+        let home = tmp();
+        with_test_home(home.path().to_path_buf(), || {
+            let config = serde_json::json!({
+                "type": "http",
+                "url": "https://e.com/mcp",
+                "headers": {
+                    "X-Key": "sentinel-key", "X-Mixed": "sentinel ${TOKEN}",
+                    "Authorization": "Bearer ${TOKEN}", "X-Whole": "${TOKEN}", "X-Empty": ""
+                }
+            });
+            let text = config.to_string();
+            type Writer = fn(&str, &str) -> Result<(), String>;
+            let writers: [(&str, Writer); 5] = [
+                ("saved", save_mcp_server_config),
+                ("typed", save_user_mcp_server_config),
+                ("pulled", save_untrusted_mcp_server_config),
+                ("created", create_mcp_server_config),
+                ("discovered", add_discovered_mcp_server_config),
+            ];
+            for (name, write) in writers {
+                write(name, &text).expect(name);
+                let path = get_mcp_servers_dir().expect("dir").join(format!("{name}.json"));
+                let raw = fs::read_to_string(path).expect("read");
+                assert!(!raw.contains("sentinel"), "{name}: {raw}");
+                let raw: serde_json::Value = serde_json::from_str(&raw).expect("parse");
+                assert_eq!(raw["headers"]["Authorization"], "Bearer ${TOKEN}", "{name}");
+                assert_eq!(raw["headers"]["X-Whole"], "${TOKEN}", "{name}");
+                assert_eq!(raw["headers"]["X-Empty"], "", "{name}");
+
+                let read: serde_json::Value =
+                    serde_json::from_str(&read_mcp_server_config(name).expect("read")).expect("parse");
+                assert_eq!(read["headers"], config["headers"], "{name}");
+
+                // The editor sends back what it read, and so does a caller
+                // that never decrypted.
+                save_user_mcp_server_config(name, &read.to_string()).expect("save the plain form");
+                save_user_mcp_server_config(name, &raw.to_string()).expect("save the stored form");
+                let again: serde_json::Value =
+                    serde_json::from_str(&read_mcp_server_config(name).expect("read")).expect("parse");
+                assert_eq!(again["headers"], config["headers"], "{name}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_user_header_with_the_prefix_is_refused_and_an_outside_one_is_emptied() {
+        let home = tmp();
+        with_test_home(home.path().to_path_buf(), || {
+            let config = r#"{"type":"http","url":"https://e.com","headers":{"X-Key":"enc:v1:AAAA"}}"#;
+            assert_eq!(
+                save_user_mcp_server_config("typed", config).expect_err("refused"),
+                "Header value for 'X-Key' cannot start with 'enc:v1:'. That prefix is reserved for encrypted values."
+            );
+            save_untrusted_mcp_server_config("pulled", config).expect("save");
+            let read: serde_json::Value =
+                serde_json::from_str(&read_mcp_server_config("pulled").expect("readable")).expect("parse");
+            assert_eq!(read["headers"]["X-Key"], "");
         });
     }
 

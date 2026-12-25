@@ -9,9 +9,10 @@ import NewSession from "./NewSession";
 import { resetSessionDefaultsForTests } from "../../../lib/sessionDefaultsSetting";
 import type { AgentId, AgentSetup, ModelOption, SessionDefaults } from "../../../lib/agentSessions";
 import { agentSetup } from "../../../test/agentSetup";
-import { openModelPicker } from "../../../test/footerPickers";
+import { chooseModel, openModelPicker } from "../../../test/footerPickers";
 import { OPEN_SETTINGS_PAGE_EVENT } from "../../../lib/settingsNavigation";
 import { sessionFixture } from "../../../test/agentMapFixtures";
+import { GENERAL_WORK_TYPE, type WorkType } from "../../../lib/workTypes";
 
 const AGENTS: AgentSetup[] = [
   agentSetup({ agent: "claude", label: "Claude", version: "2" }),
@@ -827,5 +828,109 @@ describe("NewSession start-up steps", () => {
     expect(row("trust")).toHaveTextContent("trusted");
     expect(row("start")).toHaveTextContent("cancelled");
     expect(startCalls()).toEqual(["agent_session_folder_trust"]);
+  });
+});
+
+describe("NewSession work types", () => {
+  const FEATURE: WorkType = { ...GENERAL_WORK_TYPE, id: "new-feature", name: "New feature", instructions: "Plan.", effort: "high", worktree: true };
+  const typeButton = () => screen.getByRole("button", { name: "Work type" });
+  const pick = (picker: string, option: RegExp) => {
+    fireEvent.click(screen.getByRole("button", { name: picker }));
+    fireEvent.click(within(screen.getByRole("listbox", { name: picker })).getByRole("option", { name: option }));
+  };
+  const SONNET: ModelOption = { ...MODELS.claude[0]!, id: "sonnet", label: "Sonnet" };
+  const renderWithTypes = async (repositories = { projectIsRepository: true, repositories: [] as string[] }) => {
+    mockInvoke({
+      read_settings: { agent_session_defaults: { ...DEFAULTS, agent: "claude", claude: { model: "opus", effort: "low" }, worktree: false } },
+      agent_session_models: (args: InvokeArgs) => {
+        const { agent } = args as { agent: AgentId };
+        return agent === "claude" ? [...MODELS.claude, SONNET] : MODELS[agent];
+      },
+      agent_session_default_choice: { model: null, effort: null },
+      agent_session_worktree_repositories: repositories,
+      agent_session_work_types: { types: [GENERAL_WORK_TYPE, FEATURE], problem: null },
+      agent_session_folder_trust: { trusted: true },
+      agent_session_start: "session-1",
+    });
+    renderScreen();
+    await waitFor(() => expect(modelButton()).toHaveAccessibleDescription("Claude Opus Low"));
+  };
+
+  beforeEach(() => {
+    resetInvokeMock();
+    resetSessionDefaultsForTests();
+    localStorage.clear();
+  });
+
+  it("fills in the type's effort and folder, and General brings the user's own back", async () => {
+    await renderWithTypes();
+    expect(typeButton()).toHaveTextContent("Work type: General");
+    pick("Work type", /New feature/);
+    expect(modelButton()).toHaveAccessibleDescription("Claude Opus High");
+    expect(whereButton()).toHaveTextContent("New worktree");
+    expect(screen.getByText("New feature set effort to High and the folder to New worktree. You can change either.")).toBeTruthy();
+
+    pick("Work type", /General/);
+    expect(modelButton()).toHaveAccessibleDescription("Claude Opus Low");
+    expect(whereButton()).toHaveTextContent("Project folder");
+    expect(Object.keys(localStorage).filter((k) => k.includes("effort"))).toEqual([]);
+  });
+
+  it("lets a later choice win, and starts the session with the type", async () => {
+    await renderWithTypes();
+    pick("Work type", /New feature/);
+    pick("Where", /Project folder/);
+    expect(whereButton()).toHaveTextContent("Project folder");
+    await openModelPicker();
+    fireEvent.click(within(screen.getByRole("listbox", { name: "Effort" })).getByRole("option", { name: "Low" }));
+    expect(modelButton()).toHaveAccessibleDescription("Claude Opus Low");
+    expect(screen.queryByText(/New feature set/)).toBeNull();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Add a page" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("agent_session_start", expect.objectContaining({ workType: "new-feature", effort: "low", worktree: null })),
+    );
+  });
+
+  it("keeps the type's effort on another model or agent, without saving it as the user's own", async () => {
+    await renderWithTypes();
+    pick("Work type", /New feature/);
+    await chooseModel(/^Sonnet/);
+    expect(modelButton()).toHaveAccessibleDescription("Claude Sonnet High");
+    fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+    await waitFor(() => expect(modelButton()).toHaveAccessibleDescription(/^Codex.*High$/));
+    fireEvent.click(screen.getByRole("button", { name: "Claude" }));
+
+    pick("Work type", /General/);
+    await waitFor(() => expect(modelButton()).toHaveAccessibleDescription(/^Claude Sonnet/));
+    expect(modelButton()).not.toHaveAccessibleDescription(/High/);
+    expect(Object.values(localStorage)).not.toContain("high");
+  });
+
+  it("gives the effort the Default row names", async () => {
+    await renderWithTypes();
+    await chooseModel(/^Sonnet/);
+    pick("Work type", /New feature/);
+    await chooseModel(/^Default/);
+    expect(modelButton()).toHaveAccessibleDescription("Claude Opus Low");
+  });
+
+  it("stays in the project folder when a worktree cannot be made", async () => {
+    await renderWithTypes({ projectIsRepository: false, repositories: [] });
+    pick("Work type", /New feature/);
+    await waitFor(() => expect(whereButton()).toHaveTextContent("Project folder"));
+    expect(screen.getByText("New feature set effort to High. You can change it.")).toBeTruthy();
+  });
+
+  it("opens the editor without changing the type", async () => {
+    await renderWithTypes();
+    let page: unknown = null;
+    const onOpen = (e: Event) => (page = (e as CustomEvent).detail);
+    window.addEventListener(OPEN_SETTINGS_PAGE_EVENT, onOpen);
+    pick("Work type", /Edit work types/);
+    window.removeEventListener(OPEN_SETTINGS_PAGE_EVENT, onOpen);
+    expect(page).toBe("work-types");
+    expect(typeButton()).toHaveTextContent("Work type: General");
   });
 });

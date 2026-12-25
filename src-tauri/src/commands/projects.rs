@@ -315,6 +315,23 @@ pub fn save_project(name: &str, data: &str, creating: Option<bool>) -> Result<St
     )
 }
 
+/// Fail when `local_key`, from the data to save under `name`, is the key of
+/// another registered project. A save replaces the whole project, folder
+/// included, so it would point `name` at the other project's folder and
+/// overwrite the settings there.
+///
+/// A key that no project has passes: an editor may hold one from before the
+/// key changed, and the save keeps the stored key.
+fn ensure_not_another_projects_data(name: &str, local_key: &str) -> Result<(), String> {
+    if local_key.is_empty() || core::resolve_project_ident(local_key)?.as_deref() != Some(local_key) {
+        return Ok(());
+    }
+    if core::resolve_project_ident(name)?.as_deref() == Some(local_key) {
+        return Ok(());
+    }
+    Err("The project was not saved, because the data belongs to another project. Open the project again.".into())
+}
+
 /// [`save_reconciled_project`], with what the save takes out of `contexts`
 /// forgotten first, so a failed save or sync cannot leave it trusted.
 fn save_project_with(
@@ -326,6 +343,9 @@ fn save_project_with(
     let _writes = hold_library_writes();
     let requested = serde_json::from_str::<core::Project>(data)
         .map_err(|e| format!("Invalid project data: {}", e))?;
+    if !creating {
+        ensure_not_another_projects_data(name, &requested.local_key)?;
+    }
     let edits = if creating {
         core::ContextEdits::default()
     } else {

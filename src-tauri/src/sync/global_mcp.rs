@@ -21,6 +21,7 @@ use crate::core::global_mcp::{
     global_mcp_state_key, load_global_mcp_state, save_global_mcp_state, AgentGlobalMcp,
     PlanGlobalMcp,
 };
+use super::plain_text_values::values_in_global_file;
 use super::plan_homes;
 
 // ── Public shapes ────────────────────────────────────────────────────────────
@@ -110,6 +111,10 @@ pub struct GlobalMcpStatus {
     /// Names in the current selection that would be skipped by a re-apply
     /// (foreign collision).
     pub skipped: Vec<String>,
+    /// Servers whose values the file still holds in plain text, as an
+    /// earlier version wrote them. A re-apply replaces them. Any entry makes
+    /// `in_sync` false.
+    pub plain_text_values: Vec<String>,
     /// Extra plans of the agent whose folders are out of sync. Any entry
     /// makes `in_sync` false.
     pub plans: Vec<PlanDrift>,
@@ -239,7 +244,7 @@ fn apply_to_plans(
 }
 
 /// What each extra plan's folder of `agent_id` lacks or holds beyond the
-/// saved selection, by plan. Reads only. A plan whose folder is missing is
+/// saved selection, by plan, and the MCP values its file still holds. Reads only. A plan whose folder is missing is
 /// left out, as sync skips it.
 fn plan_drift(agent: &dyn agent::Agent, agent_id: &str, desired: &Map<String, Value>, record: Option<&AgentGlobalMcp>) -> Vec<PlanDrift> {
     let Some(kind) = plan_homes::plan_kind(agent_id) else { return Vec::new() };
@@ -259,6 +264,10 @@ fn plan_drift(agent: &dyn agent::Agent, agent_id: &str, desired: &Map<String, Va
             }
             if !remove.is_empty() {
                 problems.push(format!("MCP servers no longer selected: {}", remove.join(", ")));
+            }
+            let values = values_in_global_file(&path, &managed);
+            if !values.is_empty() {
+                problems.push(format!("{} holds values in plain text for: {}", shown, values.join(", ")));
             }
         }
         let default_home = match kind {
@@ -512,6 +521,7 @@ pub fn global_mcp_status(agent_id: &str) -> Result<GlobalMcpStatus, String> {
             in_sync: true,
             missing: vec![],
             skipped: vec![],
+            plain_text_values: vec![],
             plans: vec![],
         });
     };
@@ -526,10 +536,13 @@ pub fn global_mcp_status(agent_id: &str) -> Result<GlobalMcpStatus, String> {
     let (desired, rejected) = build_prepared_desired(agent, &selection, &mcp_config)?;
     let plans = plan_drift(agent, agent_id, &desired, state.record(agent_id));
     let preview = preview_prepared(agent, agent_id, desired, rejected)?;
+    let managed = state.record(agent_id).map(|a| a.managed_for(agent)).unwrap_or_default();
+    let plain_text_values = values_in_global_file(&target.path, &managed);
     let in_sync = preview.would_write.is_empty()
         && preview.would_remove.is_empty()
         && preview.would_skip.is_empty()
         && preview.rejected.is_empty()
+        && plain_text_values.is_empty()
         && plans.is_empty();
 
     Ok(GlobalMcpStatus {
@@ -541,6 +554,7 @@ pub fn global_mcp_status(agent_id: &str) -> Result<GlobalMcpStatus, String> {
         in_sync,
         missing: preview.would_write,
         skipped: preview.would_skip,
+        plain_text_values,
         plans,
     })
 }
@@ -1142,6 +1156,29 @@ mod tests {
         assert!(!status.in_sync);
         assert_eq!(status.plans[0].label, "Work");
         assert!(status.plans[0].problems[0].contains("alpha"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_file_that_holds_an_old_value_is_out_of_sync_until_a_re_apply() {
+        let _home = crate::core::temp_test_home();
+        let raw = r#"{"command":"npx","env":{"KEY":"SENTINEL"}}"#;
+        crate::core::save_mcp_server_config("plan-old", raw).unwrap();
+        let work = crate::agent_sessions::setup::add_plan(crate::agent_sessions::AgentKind::Claude, "Work").unwrap();
+        apply_global_mcp("claude", vec!["plan-old".to_string()]).expect("apply");
+        assert!(global_mcp_status("claude").unwrap().in_sync);
+
+        let file = std::path::Path::new(&work.home).join(".claude.json");
+        std::fs::write(&file, format!(r#"{{"mcpServers":{{"plan-old":{raw}}}}}"#)).unwrap();
+        let status = global_mcp_status("claude").unwrap();
+        assert!(!status.in_sync && status.plain_text_values.is_empty(), "{status:?}");
+        let problem = status.plans[0].problems.join(" ");
+        assert!(problem.contains("plan-old") && problem.contains(&file.display().to_string()), "{problem}");
+        assert!(!problem.contains("SENTINEL"));
+
+        apply_global_mcp("claude", vec!["plan-old".to_string()]).expect("re-apply");
+        assert!(global_mcp_status("claude").unwrap().in_sync);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("SENTINEL"));
     }
 
     #[cfg(unix)]
