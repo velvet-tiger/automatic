@@ -55,9 +55,21 @@ export function projectSaveKey(name: string): string {
   return `project:${name}`;
 }
 
-/** `save_project`, in order with every other save of this project. */
+/**
+ * `save_project`, for a caller that holds the project's turn. A save replaces
+ * the whole project, folder included, so it is refused when `data` belongs to
+ * another project than `name`. Data without a `local_key` has never been
+ * stored, and a new project gets a fresh one.
+ */
+export async function saveProjectInTurn<T = unknown>(name: string, data: string, creating = false): Promise<T> {
+  const { local_key: owner } = JSON.parse(data) as { local_key?: string };
+  if (!creating && owner && owner !== name) {
+    throw new Error("The project was not saved, because the data belongs to another project. Open the project again.");
+  }
+  return invoke<T>("save_project", { name, data, ...(creating ? { creating: true } : {}) });
+}
+
+/** {@link saveProjectInTurn}, in order with every other save of this project. */
 export function saveProject<T = unknown>(name: string, data: string, creating = false): Promise<T> {
-  return inSaveOrder(projectSaveKey(name), () =>
-    invoke<T>("save_project", { name, data, ...(creating ? { creating: true } : {}) }),
-  );
+  return inSaveOrder(projectSaveKey(name), () => saveProjectInTurn<T>(name, data, creating));
 }

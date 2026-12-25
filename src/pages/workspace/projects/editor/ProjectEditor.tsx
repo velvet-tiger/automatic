@@ -1,5 +1,5 @@
-import { projectSaveKey, savesWaiting, saveProject, takeSaveTurn } from "../../../../lib/projectSaves";
-import { useState, useEffect, useRef, useMemo, type ReactNode } from "react";
+import { projectSaveKey, savesWaiting, saveProject, saveProjectInTurn, takeSaveTurn } from "../../../../lib/projectSaves";
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, type ReactNode } from "react";
 import { DropdownMenu } from "../../../../components/DropdownMenu";
 import type { AgentOptions } from "../../../../components/AgentSelector";
 import { useProjectMemories } from "./useProjectMemories";
@@ -30,6 +30,7 @@ import {
   projectsNamed,
   sharedNameNote,
   withCheckoutDecisions,
+  projectNameForKey,
 } from "../../../../lib/projectIdentity";
 import type { ArchiveChange, ProjectSummary } from "../types";
 import { SELECTED_PROJECT_STORAGE_KEY } from "../../../../lib/projectStorageMigration";
@@ -123,7 +124,10 @@ import { NO_DRAFTS, useDocDrafts } from "./useDocDrafts";
 import { AgentsPanel } from "./panels/AgentsPanel";
 import { SkillsPanel } from "./panels/SkillsPanel";
 import { IntegrationsPanel } from "./panels/IntegrationsPanel";
+import { ErrorNote } from "../../../../components/integrations/ErrorNote";
 import { ProjectLockNotice, useFocusAfterLock } from "./ProjectLock";
+import { ProjectReadFailure } from "./ProjectReadFailure";
+import { useHeldProject } from "./useHeldProject";
 import { McpServersPanel } from "./panels/McpServersPanel";
 import { ToolsPanel } from "./panels/ToolsPanel";
 import { RulesPanel } from "./panels/RulesPanel";
@@ -216,6 +220,8 @@ interface ProjectEditorProps {
   /** local_key of the open project; null while creating. Names are display-only. */
   selectedKey: string | null;
   setSelectedKey: (projectKey: string | null) => void;
+  /** Moves when the user asks for a project, the open one included. */
+  openRequests?: number;
   isCreating: boolean;
   setIsCreating: (v: boolean) => void;
   reloadProjects: () => Promise<void>;
@@ -271,6 +277,7 @@ interface ProjectEditorProps {
 export function ProjectEditor({
   selectedKey,
   setSelectedKey,
+  openRequests = 0,
   isCreating,
   setIsCreating,
   reloadProjects,
@@ -303,10 +310,12 @@ export function ProjectEditor({
   const { log, update } = useTaskLog();
 
   // A project opened while its integrations change shows none: the copy is about to be replaced.
-  const [project, setProject] = useState<Project | null>(() =>
+  const openKey = isCreating ? null : selectedKey;
+  const { project, dirty, held, hold: replaceHeld, setProject, setDirty } = useHeldProject(openKey, () =>
     selectedKey && integrationsChanging(selectedKey) ? null : initialProject,
   );
-  const [dirty, setDirty] = useState(false);
+  /** Why the project with this key could not be read. */
+  const [readFailure, setReadFailure] = useState<{ key: string; error: string } | null>(null);
   const [newName, setNewName] = useState("");
   // Wizard step 1 name handling. The name follows the folder basename until
   // the user types in the name field.
@@ -622,6 +631,19 @@ export function ProjectEditor({
   // Counts edits, so a save that finishes after a newer edit does not replace
   // that edit with what it read back from disk.
   const editSeq = useRef(0);
+  /** The `editSeq` that the last save took. Edits after it are not saved yet. */
+  const savedSeq = useRef(0);
+  /** Saves made on leaving a project, by its key. Opening it again waits for them. */
+  const leaveSaves = useRef(new Map<string, Promise<void>>());
+  const heldRef = useRef(held);
+  heldRef.current = held;
+  /** Shows a project as it was read, in place of what was held and its edits. */
+  const hold: typeof replaceHeld = (next) => {
+    savedSeq.current = editSeq.current;
+    replaceHeld(next);
+  };
+  /** An open inline editor holds a draft entry in the project. */
+  const draftOpen = useRef(false);
   const selectedKeyRef = useRef(selectedKey);
   selectedKeyRef.current = selectedKey;
   /** Counts selections, so the reply of a slow read cannot replace a project opened after it. */
@@ -1057,6 +1079,86 @@ export function ProjectEditor({
     return () => document.removeEventListener("mousedown", handler);
   }, [openInDropdownOpen]);
 
+  draftOpen.current =
+    customRuleEditingIdx !== null ||
+    customAgentEditingIdx !== null ||
+    customCommandEditingIdx !== null ||
+    customSkillEditingIdx !== null;
+
+  /**
+   * Saves the edits of a project the user leaves, which its autosave no longer
+   * can. As with an autosave, an unfinished draft entry is not saved.
+   */
+  const saveOnLeave = ({ key, project: left, dirty: unsaved }: typeof held) => {
+    if (key === null || left === null || !unsaved || editSeq.current === savedSeq.current) return;
+    if (left.local_read_only === true || left.read_only_owner || draftOpen.current) return;
+    savedSeq.current = editSeq.current;
+    // The save takes the contexts attached since the last one, so they stay confirmed.
+    const attached = unsavedAttaches.current?.key === key ? unsavedAttaches.current.slugs : [];
+    const kept = attached.filter((slug) => left.contexts?.includes(slug));
+    if (unsavedAttaches.current && kept.length > 0) {
+      unsavedAttaches.current = { key, slugs: attached.filter((slug) => !kept.includes(slug)) };
+    }
+    const toSave = { ...left, updated_at: new Date().toISOString() };
+    const save = saveProject(key, JSON.stringify(toSave, null, 2))
+      .then(() => setProjectDetailsMap((prev) => new Map(prev).set(key, toSave)))
+      .catch((err: unknown) => {
+        console.error("Saving on leave failed:", err);
+        forgetAttaches(key, kept);
+        log(`The last changes to "${left.name}" were not saved: ${err}`, "error");
+      })
+      .finally(() => {
+        if (leaveSaves.current.get(key) === save) leaveSaves.current.delete(key);
+      });
+    leaveSaves.current.set(key, save);
+  };
+
+  // The state below belongs to the project that was open, so it goes with it.
+  useLayoutEffect(() => {
+    if (openKey === null) return;
+    return () => {
+      // The render that brings the new project also holds an edit made in the same step.
+      if (heldRef.current.key === openKey) saveOnLeave(heldRef.current);
+      setReadFailure(null);
+      setSyncStatus(null);
+      setIsRenaming(false);
+      setOpenInDropdownOpen(false);
+      setCustomAgentEditingIdx(null);
+      setCustomCommandEditingIdx(null);
+      setCustomSkillEditingIdx(null);
+      setProjectFiles([]);
+      setActiveProjectFile(null);
+      setProjectFileContent("");
+      setProjectFileEditing(false);
+      setProjectFileDirty(false);
+      setShowTemplatePicker(false);
+      setShowProjectTemplatePicker(false);
+      setDriftDiffFile(null);
+      setInstructionConflict(null);
+      setCustomAssetConflict(null);
+      setAgentRemoval(null);
+      setRebuildPreview(null);
+      setUnifiedSourcePicker(null);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openKey]);
+
+  // A removed project must not come back through a save of its last edits.
+  useEffect(() => {
+    const drop = (event: Event) => {
+      const removed = (event as CustomEvent<{ local_key?: string } | null>).detail?.local_key;
+      if (removed && heldRef.current.key === removed) savedSeq.current = editSeq.current;
+    };
+    window.addEventListener("project-removed", drop);
+    return () => window.removeEventListener("project-removed", drop);
+  }, []);
+
+  // Selecting the open project again reads it again when that failed before.
+  useEffect(() => {
+    if (openKey !== null && readFailure?.key === openKey) void selectProject(openKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequests]);
+
   // SEAM 1 — load the active project whenever `selectedKey` changes (not in create flow),
   // and again after each change to its integrations.
   useEffect(() => {
@@ -1173,14 +1275,7 @@ export function ProjectEditor({
   useEffect(() => {
     if (autosaveTick === 0 || !dirty || isCreating || !selectedKey || !project) return;
     if (readOnly) return;
-    if (
-      customRuleEditingIdx !== null ||
-      customAgentEditingIdx !== null ||
-      customCommandEditingIdx !== null ||
-      customSkillEditingIdx !== null
-    ) {
-      return;
-    }
+    if (draftOpen.current) return;
     // One save at a time: edits made meanwhile are covered by a single
     // follow-up save of the then-current project.
     if (autosaveInFlight.current) {
@@ -2270,7 +2365,11 @@ export function ProjectEditor({
       return;
     }
     releaseRead.current = release;
+    setReadFailure(null);
     try {
+      // The edits made before the user left this project are in what is read.
+      await leaveSaves.current.get(projectKey);
+      if (!isCurrent()) return;
       // Fetch both the stored state and the autodetected state in parallel so
       // we can tell whether detection found anything new that hasn't been saved.
       const [rawDetected, rawStored] = await Promise.all([
@@ -2280,6 +2379,12 @@ export function ProjectEditor({
       if (!isCurrent() || integrationsChanging(projectKey)) return;
       const parsed = JSON.parse(rawDetected);
       const stored = JSON.parse(rawStored);
+      if (stored.local_key && stored.local_key !== projectKey) {
+        // Opened by name, before the project had a key. From here on its key is its address.
+        setSelectedKey(stored.local_key);
+        void reloadProjects();
+        return;
+      }
 
       // Use stored config as the source of truth so that intentional user
       // removals (e.g. de-selecting an agent) are preserved. Autodetected
@@ -2372,9 +2477,8 @@ export function ProjectEditor({
       noteContextsLoaded(projectKey, data.contexts ?? []);
       setSelectedKey(projectKey);
       writeSelectedProject(projectKey);
-      setProject(data);
+      hold({ key: projectKey, project: data, dirty: detectedDiffers });
       setProjectDetailsMap((prev) => new Map(prev).set(projectKey, data));
-      setDirty(detectedDiffers);
       setIsCreating(false);
       setError(null);
       // Load project files for this project
@@ -2412,7 +2516,10 @@ export function ProjectEditor({
     } catch (err: any) {
       if (!isCurrent()) return;
       if (endRead) endRead(String(err));
-      else setError(`Failed to read project: ${err}`);
+      else {
+        hold({ key: projectKey, project: null, dirty: false });
+        setReadFailure({ key: projectKey, error: String(err) });
+      }
     } finally {
       release?.();
     }
@@ -2536,11 +2643,10 @@ export function ProjectEditor({
       };
       setSelectedKey(projectKey);
       setIsCreating(false);
-      setProject(data);
+      hold({ key: projectKey, project: data, dirty: false });
       noteContextsLoaded(projectKey, data.contexts ?? []);
       // Keep the overview card in sync whenever a project is reloaded from disk.
       setProjectDetailsMap((prev) => new Map(prev).set(projectKey, data));
-      setDirty(false);
 
       await loadAvailableSkills();
       await loadAvailableMcpServers();
@@ -2688,6 +2794,8 @@ export function ProjectEditor({
         // project we just successfully saved.
         wizardStubKey.current = null;
         resetWizardChoices();
+        // The new project stays on screen until it is read under its key.
+        hold({ key: name, project: { ...toSave, local_key: savedKey }, dirty: false });
         setIsCreating(false);
         setProjectTab("summary");
         setProjectGroup("summary");
@@ -2969,6 +3077,8 @@ export function ProjectEditor({
         ...currentProject,
         name,
         directory: dir,
+        // Not the key of an earlier draft, from before a step back.
+        local_key: stubKey,
         agents: mergedAgents,
         skills: mergedSkills,
         custom_skills: mergedCustomSkills,
@@ -3096,11 +3206,12 @@ export function ProjectEditor({
     const name = isCreating ? (wizardStubKey.current ?? displayName) : selectedKey;
     if (!name || !displayName) return false;
     const seq = editSeq.current;
+    savedSeq.current = seq;
     // The turn covers the re-read, so `saved` is this save and not a later one.
     const release = await takeSaveTurn(projectSaveKey(name));
     try {
       const toSave = { ...snapshot, name: displayName, updated_at: new Date().toISOString() };
-      await invoke("save_project", { name, data: JSON.stringify(toSave, null, 2) });
+      await saveProjectInTurn(name, JSON.stringify(toSave, null, 2));
       // Re-read the project — the backend may have enriched it (e.g. plugin
       // skills/rules added when a plugin tool is toggled on).
       let saved = toSave;
@@ -3111,7 +3222,7 @@ export function ProjectEditor({
         reread = true;
       } catch { /* fall back to pre-save snapshot */ }
       setProjectDetailsMap((prev) => new Map(prev).set(name, saved));
-      if (name === selectedKey) noteContextsSaved(saved.contexts);
+      if (name === selectedKeyRef.current) noteContextsSaved(saved.contexts);
       // The user may have moved to another project, or edited this one again,
       // while the save ran. Either way the editor state is newer than `saved`.
       const stillOpen = isCreating || selectedKeyRef.current === name;
@@ -3130,6 +3241,8 @@ export function ProjectEditor({
       return true;
     } catch (err: any) {
       console.error("Autosave failed:", err);
+      // Still not saved, so leaving the project tries once more.
+      if (savedSeq.current === seq) savedSeq.current = seq - 1;
       if (readOnly && selectedKey) {
         // The save was refused because the project is read only. Show the
         // stored project again rather than an edit that was not kept.
@@ -3544,6 +3657,10 @@ export function ProjectEditor({
   // with the top bar's switcher while SEAM 1 loads the project. The project
   // load runs autodetection first, which can take a moment. The buttons and
   // the editor body wait for the project.
+  const readError = openKey !== null && readFailure?.key === openKey ? readFailure.error : null;
+  /** The open project's name, which is known before the project is read. */
+  const openName =
+    openKey === null ? "" : (projectNameForKey(projectSummaries, openKey) ?? initialProject?.name ?? openKey);
   const areaShownWhileLoading = project === null && areaContent !== undefined && selectedKey !== null && !isCreating;
 
   // Rebuild, Apply Template and Attach Profile sit at the right of the
@@ -5057,6 +5174,14 @@ export function ProjectEditor({
             )}
             </div>
             )}
+            {areaShownWhileLoading && readError !== null && (
+              <div className="flex-shrink-0 px-6 py-2">
+                <ErrorNote
+                  message={`The settings of ${openName} could not be read: ${readError}`}
+                  onRetry={() => void selectProject(selectedKey)}
+                />
+              </div>
+            )}
             {areaContent !== undefined && <div className="flex-1 min-h-0">{areaContent}</div>}
           </div>
         ) : (
@@ -5064,8 +5189,27 @@ export function ProjectEditor({
           // populate `project` shortly. Render an empty pane to avoid flashing
           // the old "No Project Selected" empty state — the router now owns
           // the no-selection screen (ProjectsOverview). A project that is
-          // locked says so.
-          selectedKey && !isCreating && <ProjectLockNotice projectKey={selectedKey} change={integrationChange} />
+          // locked says so, and one that could not be read says why.
+          openKey !== null && (
+            <>
+              {readError !== null && topBarAccessory && (
+                <div className="flex h-11 flex-shrink-0 items-center border-b border-border-strong/40 px-4 ui2:border-line ui2:px-2">
+                  {topBarAccessory}
+                </div>
+              )}
+              <ProjectLockNotice projectKey={openKey} change={integrationChange} />
+              {!locked && (readError === null ? (
+                <p role="status" className="px-6 pt-4 text-[13px] text-text-muted">Loading {openName}…</p>
+              ) : (
+                <ProjectReadFailure
+                  name={openName}
+                  error={readError}
+                  onRetry={() => void selectProject(openKey)}
+                  onRemove={() => void handleRemove(openKey, openName)}
+                />
+              ))}
+            </>
+          )
         )}
       </div>
     </div>

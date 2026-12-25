@@ -133,6 +133,8 @@ export default function Projects({
   // ── Selection / wizard state ─────────────────────────────────────────────
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
+  /** Counts requests to open a project. A request for the open one does not change `selectedKey`. */
+  const [openRequests, setOpenRequests] = useState(0);
   /** Resolved templates seeded into the wizard via initialCreateWithTemplate. */
   const [createFromTemplates, setCreateFromTemplates] = useState<ProjectTemplate[] | null>(null);
   /** The group the user was viewing when they clicked Add Project, so the wizard can start with it. */
@@ -283,6 +285,7 @@ export default function Projects({
     if (key !== null && projects.includes(key)) {
       setSelectedKey(key);
       setIsCreating(false);
+      setOpenRequests((count) => count + 1);
       onInitialProjectConsumed?.();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -433,6 +436,7 @@ export default function Projects({
   const editorProps = {
     selectedKey,
     setSelectedKey,
+    openRequests,
     isCreating,
     setIsCreating,
     reloadProjects: loadProjects,
