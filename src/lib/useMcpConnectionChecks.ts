@@ -47,14 +47,19 @@ export function useMcpConnectionChecks(onError: (message: string) => void, enabl
   // Set once the status events are subscribed. A check started before then
   // could finish unheard.
   const listening = useRef(false);
+  // Changes with each subscription. A reply asked for under an earlier one
+  // names a run whose done event may have gone unheard.
+  const subscription = useRef(0);
 
   const check = useCallback(
     async (force: boolean) => {
       try {
+        const askedUnder = subscription.current;
         const requestedAt = Math.floor(Date.now() / 1000);
         const result = await invoke<McpConnectionCheck>("check_mcp_server_connections", { force });
         setLiveStatus((prev) => mergeLiveStatus(prev, result.statuses, requestedAt));
         const runId = result.run_id;
+        if (subscription.current !== askedUnder) return;
         if (runId !== null && result.checking.length > 0 && !finishedRuns.current.has(runId)) {
           setCheckingRuns((prev) => ({
             ...prev,
@@ -103,6 +108,8 @@ export function useMcpConnectionChecks(onError: (message: string) => void, enabl
     return () => {
       active = false;
       listening.current = false;
+      subscription.current++;
+      setCheckingRuns({});
       unlisteners.forEach((unlisten) => unlisten());
     };
   }, [enabled, check, onError]);
