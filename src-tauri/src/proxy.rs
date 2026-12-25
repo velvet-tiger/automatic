@@ -1127,10 +1127,7 @@ fn remote_server(server_name: &str, config: &Value) -> Result<RemoteServer, Stri
             _ => RemoteTransport::StreamableHttp,
         },
         headers: crate::mcp_relay::without_protocol_headers(headers),
-        oauth: token.map(|token| OAuthAccess {
-            saved_url: saved_url.to_string(),
-            token: tokio::sync::Mutex::new(token),
-        }),
+        oauth: token.map(|token| OAuthAccess::new(saved_url.to_string(), token)),
     })
 }
 

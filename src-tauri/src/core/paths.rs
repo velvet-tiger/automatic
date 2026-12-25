@@ -58,6 +58,42 @@ fn write_for_user_only(path: &Path, tmp: &Path, text: &str) -> std::io::Result<(
     file.set_permissions(fs::Permissions::from_mode(mode))
 }
 
+/// Create the folder `path`, or take the one there, and leave it to the user
+/// only. The folder above it must exist. Refuses a symlink, which could lead
+/// to a folder others can use.
+pub(crate) fn private_folder(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        match fs::DirBuilder::new().mode(0o700).create(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        // Set through the open folder, so a swapped path changes nothing.
+        let opened = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(path)?;
+        opened.set_permissions(fs::Permissions::from_mode(0o700))
+    }
+    // Windows keeps the user's profile folder closed to other accounts.
+    #[cfg(not(unix))]
+    fs::create_dir_all(path)
+}
+
+/// Open the file `path` for writing, or create it, for the user only. Its
+/// content is kept. Refuses a symlink.
+pub(crate) fn private_file(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = options.mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    options.open(path)
+}
+
 /// Let `write` fill a [`unique_temp_path`] and rename it to `path`. Removes
 /// the temp file when either step fails.
 fn replace_through(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), String> {

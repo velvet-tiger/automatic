@@ -111,8 +111,18 @@ pub(crate) struct RemoteServer {
 
 /// An OAuth token that is refreshed when the server refuses it.
 pub(crate) struct OAuthAccess {
-    pub saved_url: String,
-    pub token: tokio::sync::Mutex<String>,
+    saved_url: String,
+    /// Locked only to copy or replace it, so a refresh holds up no request
+    /// whose token is still good.
+    token: tokio::sync::Mutex<String>,
+    /// Held while a newer token is fetched, so requests share one refresh.
+    refreshing: tokio::sync::Mutex<()>,
+}
+
+impl OAuthAccess {
+    pub(crate) fn new(saved_url: String, token: String) -> Self {
+        Self { saved_url, token: tokio::sync::Mutex::new(token), refreshing: tokio::sync::Mutex::new(()) }
+    }
 }
 
 /// Where the relay writes the messages for the agent, one per line.
@@ -348,8 +358,8 @@ fn refuses_message(status: StatusCode) -> bool {
     is_token_expired(status.as_u16())
 }
 
-/// Whether an answer to the GET of an event stream means the token was
-/// refused. The relay opens streams without an agent asking, and a server can
+/// Whether an answer to the GET of a streamable HTTP server's event stream
+/// means the token was refused. The relay opens streams without an agent asking, and a server can
 /// answer 403 because it offers none, so a 403 is not worth a refresh.
 fn refuses_stream(status: StatusCode) -> bool {
     status == StatusCode::UNAUTHORIZED
@@ -392,12 +402,13 @@ async fn send_signed_in(
 /// A token newer than `refused`. Requests run side by side, and so do the
 /// proxies of other agents, so one of them may have refreshed it already.
 async fn newer_token(server: &RemoteServer, oauth: &OAuthAccess, refused: &str) -> Result<NewerToken, String> {
-    let mut token = oauth.token.lock().await;
-    if *token != refused {
-        return Ok(NewerToken { token: token.clone(), refreshed: false });
+    let _one_at_a_time = oauth.refreshing.lock().await;
+    let current = oauth.token.lock().await.clone();
+    if current != refused {
+        return Ok(NewerToken { token: current, refreshed: false });
     }
     let newer = crate::oauth::newer_token(&server.name, &oauth.saved_url, refused).await?;
-    *token = newer.token.clone();
+    *oauth.token.lock().await = newer.token.clone();
     Ok(newer)
 }
 
@@ -612,6 +623,9 @@ impl Connection {
     /// GET that names the last event, so the call itself is not sent again.
     /// `barren` counts the attempts since the last new event, and after
     /// [`MAX_RESUMES`] of them the call is given up.
+    ///
+    /// A resumed stream that stays open and silent has only the idle limit: a
+    /// server that never replays looks the same as a tool that is slow.
     async fn resume(&self, lost: &Messages, barren: &mut u32) -> Option<Messages> {
         let last_event = lost.last_event_id()?;
         if lost.has_new_event() {
@@ -713,13 +727,23 @@ impl Connection {
     /// Returns when the server does not offer one, or does not know the
     /// session any more. The next request then renews the session, which
     /// starts this again.
+    ///
+    /// A stream whose events have ids is continued after the last one, once
+    /// the time the server asked for is over. A server that refuses that is
+    /// asked for a stream from the start.
     async fn read_event_stream(&self) {
         let mut wait = ReopenWait::new();
+        let mut earlier: Option<Messages> = None;
         loop {
             let mut lasted = Duration::ZERO;
-            match self.open_event_stream(None).await {
+            let last_event = earlier.as_ref().and_then(Messages::last_event_id);
+            match self.open_event_stream(last_event.as_ref()).await {
+                Ok(None) if last_event.is_some() => earlier = None,
                 Ok(None) => return,
                 Ok(Some(mut messages)) => {
+                    if let Some(earlier) = &earlier {
+                        messages = messages.continuing(earlier);
+                    }
                     let opened = Instant::now();
                     while let Ok(Some(event)) = messages.next().await {
                         if event.is_message() && self.write(&event.data).is_err() {
@@ -727,10 +751,12 @@ impl Connection {
                         }
                     }
                     lasted = opened.elapsed();
+                    earlier = Some(messages);
                 }
                 Err(e) => eprintln!("mcp-proxy: the event stream of '{}' is not open: {}", self.server.name, e),
             }
-            wait.pause(lasted, &self.stream_wanted).await;
+            let asked = earlier.as_ref().and_then(Messages::retry).unwrap_or_default().min(LONGEST_REOPEN_WAIT);
+            tokio::join!(wait.pause(lasted, &self.stream_wanted), tokio::time::sleep(asked));
         }
     }
 
@@ -1009,7 +1035,8 @@ async fn open_legacy_stream(
 ) -> Result<Option<(Url, Messages)>, String> {
     let failed = |why: String| format!("could not connect to MCP server '{}': {}", server.name, why);
     let client = http_client(&server.url, limits, None)?;
-    let request = send_signed_in(server, refuses_stream, |mut headers| {
+    // This stream is the connection itself, so a 403 is worth a refresh.
+    let request = send_signed_in(server, refuses_message, |mut headers| {
         headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
         client.get(server.url.clone()).headers(headers)
     });
@@ -1388,7 +1415,7 @@ mod tests {
             RemoteTransport::StreamableHttp,
             &[("x-api-key", KEY), ("authorization", "Basic abc")],
         );
-        target.oauth = Some(OAuthAccess { saved_url: server.origin.clone(), token: tokio::sync::Mutex::new("tok".into()) });
+        target.oauth = Some(OAuthAccess::new(server.origin.clone(), "tok".into()));
         relay_lines(target, Limits::default(), &[call(1)]).await.0.unwrap();
         let request = &server.requests()[0];
         assert_eq!(request.header("authorization").as_deref(), Some("Bearer tok"));
@@ -1866,7 +1893,7 @@ mod tests {
         crate::proxy::store_oauth_credentials(name, &saved_url, &credentials.to_string()).unwrap();
         let mut target = remote(&saved_url, RemoteTransport::StreamableHttp, &[]);
         target.name = name.into();
-        target.oauth = Some(OAuthAccess { saved_url, token: tokio::sync::Mutex::new("stale".into()) });
+        target.oauth = Some(OAuthAccess::new(saved_url, "stale".into()));
         target
     }
 
@@ -1945,6 +1972,79 @@ mod tests {
         tokio::time::sleep(FIRST_REOPEN_WAIT).await;
         assert_eq!((count(&server, "GET "), count(&server, "POST /token ")), (1, 0));
         assert_eq!(agent.finish().await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_403_on_a_legacy_stream_refreshes_the_token() {
+        let _home = crate::core::temp_test_home();
+        let server = serve(|request, stream| {
+            if request.line.starts_with("POST /token ") {
+                respond(stream, "200 OK", "Content-Type: application/json\r\n", r#"{"access_token":"new","token_type":"Bearer"}"#);
+            } else if request.header("authorization").as_deref() != Some("Bearer new") {
+                respond(stream, "403 Forbidden", "", "expired");
+            } else {
+                open_events(stream);
+                let _ = write!(stream, "event: endpoint\ndata: /messages\n\n");
+            }
+        });
+        let mut remote = signed_in(&server, "relay-legacy-403-fixture");
+        remote.transport = RemoteTransport::LegacySse;
+        let opened = open_legacy_stream(&remote, Limits::default()).await.expect("opens");
+        assert!(opened.is_some_and(|(endpoint, _)| endpoint.path() == "/messages"));
+        assert_eq!(count(&server, "POST /token "), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_waits_holds_up_no_request_with_a_good_token() {
+        let _home = crate::core::temp_test_home();
+        let server = serve(|request, stream| respond_result(stream, &request.id()));
+        let remote = signed_in(&server, "relay-slow-refresh-fixture");
+        let _refreshing = remote.oauth.as_ref().unwrap().refreshing.lock().await;
+        let client = reqwest::Client::new();
+        let request = send_signed_in(&remote, refuses_message, |headers| {
+            client.post(remote.url.clone()).headers(headers).body(call(1))
+        });
+        let response = tokio::time::timeout(Duration::from_secs(5), request).await.expect("not held up").expect("answered");
+        assert!(response.status().is_success());
+    }
+
+    #[tokio::test]
+    async fn the_servers_own_stream_continues_after_its_last_event() {
+        for refuses_ids in [false, true] {
+            let server = serve(move |request, stream| {
+                if request.line.starts_with("GET") {
+                    if refuses_ids && request.header("last-event-id").is_some() {
+                        return respond(stream, "400 Bad Request", "", "");
+                    }
+                    open_events(stream);
+                    send_event(stream, "id: seven\nretry: 900\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/x\"}");
+                } else if request.id().is_null() {
+                    respond(stream, "202 Accepted", "", "");
+                } else {
+                    respond_result(stream, &request.id());
+                }
+            });
+            let agent = Agent::start(remote(&format!("{}/mcp", server.origin), RemoteTransport::StreamableHttp, &[]));
+            agent.send(INITIALIZE).await;
+            agent.send(INITIALIZED).await;
+            let opened = Instant::now();
+            let wanted = if refuses_ids { 3 } else { 2 };
+            while count(&server, "GET ") < wanted {
+                assert!(opened.elapsed() < Duration::from_secs(10), "the stream was not opened again");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(opened.elapsed() >= Duration::from_millis(850), "the server asked for 900 ms");
+            let ids: Vec<_> = server
+                .requests()
+                .iter()
+                .filter(|request| request.line.starts_with("GET"))
+                .take(wanted)
+                .map(|request| request.header("last-event-id"))
+                .collect();
+            let seven = Some("seven".to_string());
+            assert_eq!(ids, if refuses_ids { vec![None, seven, None] } else { vec![None, seven] });
+            assert_eq!(agent.finish().await, Ok(()));
+        }
     }
 
     // ── A call whose stream ends early ───────────────────────────────────────

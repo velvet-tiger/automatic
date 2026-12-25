@@ -22,9 +22,11 @@
 //! beside it.
 
 use std::collections::HashSet;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use crate::core::{private_file, private_folder};
 
 /// The folder in the data folder that holds the lock and the requests.
 /// Erasing the app's data leaves it in place: a new lock file would let a
@@ -99,8 +101,8 @@ fn claim_within(data_dir: &Path, args: &[String], wait: Duration) -> Result<Clai
     let path = folder.join(LOCK);
     let unusable = |e: std::io::Error| format!("Automatic could not check whether it is already open, using {}: {}", path.display(), e);
     fs::create_dir_all(data_dir).map_err(unusable)?;
-    private::folder(&folder).map_err(unusable)?;
-    let file = private::file(&path).map_err(unusable)?;
+    private_folder(&folder).map_err(unusable)?;
+    let file = private_file(&path).map_err(unusable)?;
     let deadline = Instant::now() + wait;
     let mut request: Option<Request> = None;
     loop {
@@ -136,44 +138,6 @@ fn clear_requests(folder: &Path) {
     }
 }
 
-/// Opens the lock's folder and files so that only the user can use them.
-/// Refuses a symlink, which could lead to a folder others can use.
-#[cfg(unix)]
-mod private {
-    use super::*;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-
-    pub fn folder(path: &Path) -> std::io::Result<()> {
-        match fs::DirBuilder::new().mode(0o700).create(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
-            _ => {}
-        }
-        // Set through the open folder, so a swapped path changes nothing.
-        let opened = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(path)?;
-        opened.set_permissions(fs::Permissions::from_mode(0o700))
-    }
-
-    pub fn file(path: &Path) -> std::io::Result<File> {
-        let file = OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path)?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        Ok(file)
-    }
-}
-
-/// Windows keeps the user's profile folder closed to other accounts.
-#[cfg(not(unix))]
-mod private {
-    use super::*;
-
-    pub fn folder(path: &Path) -> std::io::Result<()> {
-        fs::create_dir_all(path)
-    }
-
-    pub fn file(path: &Path) -> std::io::Result<File> {
-        OpenOptions::new().create(true).truncate(false).write(true).open(path)
-    }
-}
-
 /// This process's request. Dropping it takes its files away.
 struct Request {
     path: PathBuf,
@@ -186,7 +150,7 @@ impl Request {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let part = folder.join(format!("{}.part", id));
         let request = Self { path: folder.join(format!("{}.json", id)) };
-        private::file(&part).and_then(|mut file| file.write_all(serde_json::json!(args).to_string().as_bytes())).map_err(failed)?;
+        private_file(&part).and_then(|mut file| file.write_all(serde_json::json!(args).to_string().as_bytes())).map_err(failed)?;
         fs::rename(&part, &request.path).map_err(failed)?;
         Ok(request)
     }

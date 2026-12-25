@@ -754,16 +754,16 @@ async fn lock_refresh(server_name: &str, mcp_url: &str) -> Result<Option<std::fs
 }
 
 /// Open the lock file for the token of the server at `mcp_url`, and create it
-/// when there is none. It stays empty.
+/// when there is none. It stays empty. Only the user can open it: another
+/// account that held the lock would keep every refresh from running.
 fn open_refresh_lock(server_name: &str, mcp_url: &str) -> Result<std::fs::File, String> {
-    let folder = crate::core::get_automatic_dir()?.join(REFRESH_LOCKS);
-    std::fs::create_dir_all(&folder).map_err(|e| format!("could not create {}: {}", folder.display(), e))?;
+    let data = crate::core::get_automatic_dir()?;
+    let folder = data.join(REFRESH_LOCKS);
+    std::fs::create_dir_all(&data)
+        .and_then(|()| crate::core::private_folder(&folder))
+        .map_err(|e| format!("could not create {}: {}", folder.display(), e))?;
     let path = folder.join(crate::proxy::oauth_lock_name(server_name, mcp_url)?);
-    std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
+    crate::core::private_file(&path)
         .map_err(|e| format!("could not open {}: {}", path.display(), e))
 }
 
@@ -905,6 +905,30 @@ mod tests {
             .expect_err("no credentials for this url");
 
         assert!(!err.contains("refresh request failed"), "unexpected error: {err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_refresh_lock_is_for_the_user_only_and_is_no_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("tempdir");
+        with_test_home(home.path().to_path_buf(), || {
+            let (server, url) = ("refresh-lock-mode", "https://mcp.example.com/mcp");
+            let folder = crate::core::get_automatic_dir().unwrap().join(REFRESH_LOCKS);
+            let path = folder.join(crate::proxy::oauth_lock_name(server, url).unwrap());
+            let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            open_refresh_lock(server, url).expect("new");
+            // As an earlier build left them.
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            open_refresh_lock(server, url).expect("existing");
+            assert_eq!((mode(&folder), mode(&path)), (0o700, 0o600));
+
+            std::fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(home.path().join("elsewhere"), &path).unwrap();
+            assert!(open_refresh_lock(server, url).is_err());
+            assert!(!home.path().join("elsewhere").exists());
+        });
     }
 
     #[test]

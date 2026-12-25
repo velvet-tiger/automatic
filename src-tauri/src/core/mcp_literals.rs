@@ -251,49 +251,30 @@ fn own_value(config: &Value, name: &str) -> Option<String> {
     config.get("env")?.get(name).and_then(scalar_text).filter(|own| !own.is_empty())
 }
 
-/// `text`, an argument of `config`, with its references filled from the
-/// agent's `environment`.
+/// `text`, the command or an argument of `config`, with its references filled
+/// from the agent's `environment`.
 ///
-/// A reference to a name the config's own `env` gives a value stays as it is
-/// written, default included. Every account can read a command line, so a
-/// stored value must not be put there. The server has the name in its
+/// A reference to a name the config's own `env` gives a stored value stays as
+/// it is written, default included. Every account can read a command line, so
+/// a stored value must not be put there. The server has the name in its
 /// environment, where a tool such as `mcp-remote` looks it up itself.
-pub(crate) fn fill_argument(
+///
+/// An own value that is itself only a reference holds nothing stored, so it is
+/// followed into the agent's environment.
+pub(crate) fn fill_command_line(
     config: &Value,
     text: &str,
     environment: &dyn Fn(&str) -> Option<String>,
 ) -> Filled {
-    fill_except(text, environment, &|name| own_value(config, name).is_some())
-}
-
-/// `text`, the command of `config`, filled as [`fill_argument`] does, except
-/// that an own value which is itself only a reference is followed. Nothing
-/// looks the name up later for a command, so leaving it would stop the server
-/// from starting. Such a value is the agent's, not a stored one.
-pub(crate) fn fill_command(
-    config: &Value,
-    text: &str,
-    environment: &dyn Fn(&str) -> Option<String>,
-) -> Filled {
-    fill_except(text, &|name| value_for_reference(config, name, environment), &|name| {
-        own_value(config, name).is_some_and(|own| is_literal(&own, ValueField::Env))
-    })
-}
-
-/// `text` with its references filled by `lookup`. A reference to a name that
-/// `keep` accepts stays as written.
-fn fill_except(
-    text: &str,
-    lookup: &dyn Fn(&str) -> Option<String>,
-    keep: &dyn Fn(&str) -> bool,
-) -> Filled {
+    let is_stored = |name: &str| own_value(config, name).is_some_and(|own| is_literal(&own, ValueField::Env));
+    let lookup = |name: &str| value_for_reference(config, name, environment);
     let mut filled = String::new();
     let mut unset = Vec::new();
     for piece in pieces(text) {
         match piece {
             Piece::Text(literal) => filled.push_str(literal),
-            Piece::Reference { name, written, .. } if keep(name) => filled.push_str(written),
-            Piece::Reference { name, written, .. } => match fill_references(written, lookup) {
+            Piece::Reference { name, written, .. } if is_stored(name) => filled.push_str(written),
+            Piece::Reference { name, written, .. } => match fill_references(written, &lookup) {
                 Filled::Complete(value) => filled.push_str(&value),
                 Filled::Partial { .. } | Filled::Unset(_) => {
                     unset.push(name.to_string());

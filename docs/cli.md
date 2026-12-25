@@ -81,12 +81,12 @@ sync wrote for a server that uses `${workspaceFolder}`. The copy starts the
 server in the project it was written for.
 
 `mcp-run` fills in `${NAME}` references in a server's command and arguments from
-the environment the agent gives. When the server has a value for `NAME` in its
-own environment settings, the reference stays as written, so a stored value is
+the environment the agent gives. When the server has a stored value for `NAME`
+in its own environment settings, the reference stays as written, so the value is
 never on a command line that other accounts can read. The server finds the value
 in its environment. Tools such as `mcp-remote` fill in the reference themselves.
-A server that does not gets the reference as text. In the command itself, a value
-that is only a reference, such as `TOOLS` set to `${TOOLS}`, is followed.
+A server that does not gets the reference as text. A value that is only a
+reference, such as `TOOLS` set to `${TOOLS}`, holds nothing stored and is followed.
 
 `mcp-proxy` fills in references in the URL and headers. A value the server has
 for `NAME` in its own environment settings comes first, and then the environment
