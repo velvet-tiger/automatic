@@ -131,7 +131,7 @@ describe.each([false, true])("Discover > Integrations, UI 2.0 %s", (ui2) => {
   });
 
   it("uses an existing server from the item page", async () => {
-    show([integration({ adoptable: [{ server: "linear-vt" }] })], { adopt_integration_server: account("a", "Work") }, "linear-id");
+    show([integration({ adoptable: [{ server: "linear-vt" }] })], { adopt_integration_server: { connection: account("a", "Work"), warning: null } }, "linear-id");
     fireEvent.click(await screen.findByRole("tab", { name: "Use an existing server" }));
     fireEvent.click(screen.getByRole("button", { name: "MCP server to use" }));
     fireEvent.click(screen.getByRole("option", { name: "linear-vt" }));

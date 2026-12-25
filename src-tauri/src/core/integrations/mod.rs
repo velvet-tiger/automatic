@@ -34,7 +34,7 @@ pub(crate) use connections::{
     account_of_server, created_account, created_accounts, forget_every_sign_in,
 };
 pub use connections::{
-    adopt_integration_server, adoptable_servers, connect_integration, connection_using_server,
+    adopt_integration_server, adoptable_servers, connect_integration,
     connections_of, disconnect_integration, integration_guarding_server, list_connections,
     read_connection, rename_integration_connection, sign_in_again_at, sign_in_scopes,
     IntegrationConnection, SignInRequest,

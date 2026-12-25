@@ -10,7 +10,7 @@
 //! last of them stops providing it.
 
 use super::connections::{
-    connection_using_server, connections_of, created_accounts, has_usable_server, read_connection,
+    account_behind, connections_of, created_accounts, has_usable_server, read_connection,
     IntegrationConnection,
 };
 use super::definition::{is_valid_integration_id, IntegrationDefinition};
@@ -208,7 +208,7 @@ fn apply(
         if !kind.contains(kind.contribution(wanted), &item) {
             let was_off = kind == ProfileResourceKind::McpServer
                 && kind.contains(&project.disabled_mcp_servers, &item)
-                && connection_using_server(&item)
+                && account_behind(&item)
                     .is_ok_and(|account| account.is_some_and(|a| a.integration == id));
             account_was_off |= release(project, profiles, kind, &item) && was_off;
             changed = true;

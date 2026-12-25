@@ -12,11 +12,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::attempts::SignInAttempt;
-use super::definition::{is_valid_integration_id, IntegrationDefinition, SignInMethod};
+use super::definition::{is_valid_integration_id, IntegrationDefinition};
 use super::items::{
     config_digest, global_server_at, label_slug, same_name, update_created_entry,
 };
-use super::store::active_definition;
+use super::store::{active_definition, stored_ids};
 use crate::core::mcp_servers::{
     comparable_mcp_url, create_mcp_server_config, mcp_server_url_is, remove_mcp_server_entry,
     saved_mcp_server_url,
@@ -26,6 +26,9 @@ use crate::core::settings::write_atomically;
 use crate::core::{hold_library_writes, now_iso8601};
 use crate::oauth::SignedIn;
 
+/// The sign-in method this version can run, as a record names it.
+const MCP_OAUTH: &str = "mcp_oauth";
+
 /// One account of one integration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntegrationConnection {
@@ -33,7 +36,9 @@ pub struct IntegrationConnection {
     pub integration: String,
     /// The user's name for the account.
     pub label: String,
-    pub method: SignInMethod,
+    /// How it signs in. A later version may write one this version cannot run,
+    /// so any text is accepted and [`ensure_can_sign_in`] decides.
+    pub method: String,
     /// The library MCP server that holds the sign-in.
     pub server: String,
     pub created_at: String,
@@ -96,8 +101,8 @@ fn existing_connection(id: &str) -> Result<IntegrationConnection, String> {
     read_connection(id)?.ok_or_else(|| "This account is no longer connected.".to_string())
 }
 
-/// Every record, readable or not.
-fn read_connections() -> Result<Vec<Result<IntegrationConnection, String>>, String> {
+/// The id of every record, readable or not.
+fn record_ids() -> Result<Vec<String>, String> {
     let dir = connections_dir()?;
     let unreadable = |e: std::io::Error| format!("Failed to read {}: {}", dir.display(), e);
     let entries = match fs::read_dir(&dir) {
@@ -105,40 +110,32 @@ fn read_connections() -> Result<Vec<Result<IntegrationConnection, String>>, Stri
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(unreadable(e)),
     };
-    let mut records = Vec::new();
+    let mut ids = Vec::new();
     for entry in entries {
         let path = entry.map_err(unreadable)?.path();
         let id = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
         if path.extension().is_none_or(|ext| ext != "json") || !is_valid_integration_id(id) {
             continue;
         }
-        records.extend(read_connection(id).transpose());
+        ids.push(id.to_string());
     }
-    Ok(records)
+    Ok(ids)
 }
 
 /// Every connection, oldest first, for a list the user reads. An unreadable
 /// record is logged and left out, so it hides no other.
 ///
-/// A check that protects an account uses [`every_connection`].
+/// A check that protects an account uses [`account_behind`].
 pub fn list_connections() -> Result<Vec<IntegrationConnection>, String> {
     let mut connections = Vec::new();
-    for record in read_connections()? {
-        match record {
-            Ok(connection) => connections.push(connection),
+    for id in record_ids()? {
+        match read_connection(&id) {
+            Ok(connection) => connections.extend(connection),
             Err(e) => eprintln!("[automatic] {}", e),
         }
     }
     connections.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
     Ok(connections)
-}
-
-/// Every connection, or an error when any record cannot be read: that one
-/// may hold the account the caller is about to touch.
-fn every_connection() -> Result<Vec<IntegrationConnection>, String> {
-    read_connections()?.into_iter().collect::<Result<_, _>>().map_err(|e| {
-        format!("An account record could not be read, so nothing was changed. {}", e)
-    })
 }
 
 /// The connections of one integration, oldest first.
@@ -148,42 +145,171 @@ pub fn connections_of(integration: &str) -> Result<Vec<IntegrationConnection>, S
     Ok(connections)
 }
 
-/// The connection that signs in through the library server `server`. An
-/// error when any record cannot be read.
-pub fn connection_using_server(server: &str) -> Result<Option<IntegrationConnection>, String> {
-    Ok(every_connection()?.into_iter().find(|connection| same_name(&connection.server, server)))
+/// What the guards need to know of a record. Each field is read on its own,
+/// so one this version cannot read stops nothing that does not need it.
+#[derive(Debug, Clone)]
+pub(crate) struct ServerAccount {
+    pub id: String,
+    pub integration: String,
+    pub server: String,
+    /// `false` when the record does not say, which is the stricter reading.
+    pub adopted: bool,
+    method: String,
+}
+
+/// A record that does not say which server it is for.
+struct DamagedRecord {
+    id: String,
+    /// Names the file.
+    problem: String,
+}
+
+/// The accounts, as the guards see them.
+#[derive(Default)]
+struct ServerAccounts {
+    known: Vec<ServerAccount>,
+    damaged: Vec<DamagedRecord>,
+}
+
+impl ServerAccounts {
+    fn read() -> Result<Self, String> {
+        let mut accounts = Self::default();
+        for id in record_ids()? {
+            let path = record_path(&id)?;
+            let read = match fs::read_to_string(&path) {
+                // Disconnected just now.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => Err(format!("Failed to read {}: {}", path.display(), e)),
+                Ok(raw) => server_account(&id, &raw)
+                    .map_err(|why| format!("Invalid {}: {}", path.display(), why)),
+            };
+            match read {
+                Ok(account) => accounts.known.push(account),
+                Err(problem) => accounts.damaged.push(DamagedRecord { id, problem }),
+            }
+        }
+        Ok(accounts)
+    }
+
+    /// The account behind `server`. An error when a damaged record could be
+    /// for it.
+    fn behind(&self, server: &str) -> Result<Option<&ServerAccount>, String> {
+        if let Some(account) = self.known.iter().find(|account| same_name(&account.server, server)) {
+            return Ok(Some(account));
+        }
+        match self.damaged.iter().find(|record| could_be_behind(record, server)) {
+            Some(record) => Err(format!(
+                "MCP server '{}' may hold an account whose record could not be read. Repair the record. {}",
+                server, record.problem
+            )),
+            None => Ok(None),
+        }
+    }
+}
+
+fn server_account(id: &str, raw: &str) -> Result<ServerAccount, String> {
+    let record: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    let text = |field: &str| record.get(field).and_then(Value::as_str);
+    let server = text("server")
+        .filter(|server| !server.trim().is_empty())
+        .ok_or("it does not name its MCP server")?;
+    Ok(ServerAccount {
+        id: id.to_string(),
+        // Not a valid id, so it matches no integration.
+        integration: text("integration").unwrap_or("(unknown)").to_string(),
+        server: server.to_string(),
+        adopted: record.get("adopted").and_then(Value::as_bool).unwrap_or(false),
+        method: text("method").unwrap_or("(unknown)").to_string(),
+    })
+}
+
+/// Whether `server` could hold the account of the damaged `record`: it has the
+/// name Automatic gives that account's server, or an address where an
+/// integration signs in. An address nobody can compare counts too. That covers
+/// an entry the user adopted or renamed.
+fn could_be_behind(record: &DamagedRecord, server: &str) -> bool {
+    let named_for_it =
+        server.to_lowercase().ends_with(&format!("-{}", unique_part(&record.id).to_lowercase()));
+    named_for_it
+        || match saved_mcp_server_url(server) {
+            Ok(Some(url)) => is_sign_in_address(&url).unwrap_or(true),
+            Ok(None) => false,
+            Err(_) => true,
+        }
+}
+
+/// Whether an integration on this machine signs in at `url`, in comparable
+/// form. An error when a definition cannot be read.
+fn is_sign_in_address(url: &str) -> Result<bool, String> {
+    for id in stored_ids()? {
+        let address = active_definition(&id)?
+            .and_then(|definition| comparable_mcp_url(definition.sign_in_server()?.url()));
+        if address.as_deref() == Some(url) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The account that signs in through the library server `server`. An error
+/// when a record that cannot be read could be for it. Other servers are not
+/// held up by that record.
+pub(crate) fn account_behind(server: &str) -> Result<Option<ServerAccount>, String> {
+    Ok(ServerAccounts::read()?.behind(server)?.cloned())
 }
 
 /// The id of the connection behind the library server `server`.
 pub(crate) fn account_of_server(server: &str) -> Result<Option<String>, String> {
-    Ok(connection_using_server(server)?.map(|connection| connection.id))
+    Ok(account_behind(server)?.map(|account| account.id))
 }
 
-/// The connection behind `server` when Automatic created the server for it.
+/// The account behind `server` when Automatic created the server for it.
 /// Such a server is only for the projects that picked the account. An
 /// adopted one was the user's before, and stays open to every project.
-pub(crate) fn created_account(server: &str) -> Result<Option<IntegrationConnection>, String> {
-    Ok(connection_using_server(server)?.filter(|connection| !connection.adopted))
+pub(crate) fn created_account(server: &str) -> Result<Option<ServerAccount>, String> {
+    Ok(account_behind(server)?.filter(|account| !account.adopted))
 }
 
-/// The servers among `names` that Automatic created for an account.
-pub(crate) fn created_accounts(names: &[&str]) -> Result<Vec<IntegrationConnection>, String> {
-    let mut connections = every_connection()?;
-    connections.retain(|connection| {
-        !connection.adopted && names.iter().any(|name| same_name(name, &connection.server))
-    });
-    Ok(connections)
+/// The accounts of the servers among `names` that Automatic created.
+pub(crate) fn created_accounts(names: &[&str]) -> Result<Vec<ServerAccount>, String> {
+    let accounts = ServerAccounts::read()?;
+    let mut created = Vec::new();
+    for name in names {
+        created.extend(accounts.behind(name)?.filter(|account| !account.adopted).cloned());
+    }
+    Ok(created)
 }
 
 /// The name of the integration whose account keeps the library server
 /// `server` from being deleted. `None` when no account uses it, and when the
 /// definition cannot be used: Integrations shows no account then, so the
 /// delete itself has to disconnect it.
+///
+/// A delete cannot be undone, so any record that does not name its server
+/// stops it.
 pub fn integration_guarding_server(server: &str) -> Result<Option<String>, String> {
-    let Some(connection) = connection_using_server(server)? else {
-        return Ok(None);
-    };
-    Ok(active_definition(&connection.integration).ok().flatten().map(|d| d.name))
+    let accounts = ServerAccounts::read()?;
+    match (accounts.behind(server)?, accounts.damaged.first()) {
+        (Some(account), _) => {
+            Ok(active_definition(&account.integration).ok().flatten().map(|d| d.name))
+        }
+        (None, Some(record)) => Err(format!(
+            "An account record could not be read, so nothing was deleted. {}",
+            record.problem
+        )),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Refuse to sign in to an account whose method this version cannot run.
+fn ensure_can_sign_in(method: &str) -> Result<(), String> {
+    if method == MCP_OAUTH {
+        return Ok(());
+    }
+    Err(format!(
+        "This account signs in with '{}', which this version of Automatic does not support.",
+        method
+    ))
 }
 
 fn write_connection(connection: &IntegrationConnection) -> Result<(), String> {
@@ -203,7 +329,7 @@ fn new_connection(
         id: uuid::Uuid::new_v4().to_string(),
         integration: definition.id.clone(),
         label,
-        method: SignInMethod::McpOauth,
+        method: MCP_OAUTH.to_string(),
         server,
         created_at: now_iso8601(),
         adopted: false,
@@ -219,11 +345,16 @@ fn new_connection(
 /// name. A proxy that still runs, an old branch or a clone nobody registered
 /// may name a server long after its account was disconnected.
 fn created_server_name(base: &str, label: &str, id: &str) -> String {
-    let unique: String = id.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
+    let unique = unique_part(id);
     match label_slug(label).as_str() {
         "" => format!("{}-{}", base, unique),
         slug => format!("{}-{}-{}", base, slug, unique),
     }
+}
+
+/// The part of the connection `id` that its server's name ends with.
+fn unique_part(id: &str) -> String {
+    id.chars().filter(char::is_ascii_alphanumeric).take(8).collect()
 }
 
 // ── Connect ──────────────────────────────────────────────────────────────────
@@ -344,10 +475,14 @@ pub fn adoptable_servers(definition: &IntegrationDefinition) -> Result<Vec<Strin
     let Some(server) = definition.sign_in_server() else {
         return Ok(Vec::new());
     };
-    let connections = every_connection()?;
-    let mut servers = global_server_at(server.url())?;
-    servers.retain(|name| !connections.iter().any(|c| same_name(&c.server, name)));
-    Ok(servers)
+    let accounts = ServerAccounts::read()?;
+    let mut free = Vec::new();
+    for name in global_server_at(server.url())? {
+        if accounts.behind(&name)?.is_none() {
+            free.push(name);
+        }
+    }
+    Ok(free)
 }
 
 /// Record the existing library server `server` as an account of `id`. Changes
@@ -360,7 +495,7 @@ pub fn adopt_integration_server(
     let _writes = hold_library_writes();
     let definition = connectable(id)?;
     let label = checked_label(id, label, None)?;
-    if let Some(other) = connection_using_server(server)? {
+    if let Some(other) = account_behind(server)? {
         let name = active_definition(&other.integration).ok().flatten().map(|d| d.name);
         return Err(format!(
             "MCP server '{}' already belongs to a {} account.",
@@ -396,6 +531,7 @@ pub fn rename_integration_connection(id: &str, label: &str) -> Result<(), String
 /// for that service, not for wherever the entry points now.
 pub fn sign_in_again_at(id: &str) -> Result<(String, String), String> {
     let connection = existing_connection(id)?;
+    ensure_can_sign_in(&connection.method)?;
     let request = sign_in_request(&connectable(&connection.integration)?)?;
     if !mcp_server_url_is(&connection.server, &request.url)? {
         return Err(format!(
@@ -412,7 +548,7 @@ pub fn sign_in_again_at(id: &str) -> Result<(String, String), String> {
 /// An error when the server holds an account and its definition cannot say:
 /// asking for everything the service offers would be wider than the account.
 pub fn sign_in_scopes(server: &str, url: &str) -> Result<Option<Vec<String>>, String> {
-    let Some(connection) = connection_using_server(server)? else {
+    let Some(connection) = account_behind(server)? else {
         return Ok(None);
     };
     let unusable = |why: String| {
@@ -421,7 +557,8 @@ pub fn sign_in_scopes(server: &str, url: &str) -> Result<Option<Vec<String>>, St
             server, connection.integration, why
         )
     };
-    let request = connectable(&connection.integration)
+    let request = ensure_can_sign_in(&connection.method)
+        .and_then(|()| connectable(&connection.integration))
         .and_then(|definition| sign_in_request(&definition))
         .map_err(unusable)?;
     let points_at_it = comparable_mcp_url(&request.url) == comparable_mcp_url(url);
@@ -541,9 +678,10 @@ pub(super) fn update_created_servers(definition: &IntegrationDefinition) -> Resu
 /// Follow a renamed library server in the connection that uses it. The names
 /// are swapped to undo it.
 pub(super) fn rename_connection_server(old: &str, new: &str) -> Result<(), String> {
-    let Some(mut connection) = connection_using_server(old)? else {
+    let Some(account) = account_behind(old)? else {
         return Ok(());
     };
+    let mut connection = existing_connection(&account.id)?;
     connection.server = new.to_string();
     write_connection(&connection)
 }

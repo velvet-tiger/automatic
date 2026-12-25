@@ -178,7 +178,8 @@ describe("ConnectAccount", () => {
   });
 
   it("uses a server the user already has", async () => {
-    mockInvoke({ adopt_integration_server: account("a", "linear-vt", { adopted: true, server: "linear-vt" }) });
+    const adopted = account("a", "linear-vt", { adopted: true, server: "linear-vt" });
+    mockInvoke({ adopt_integration_server: connectReply(adopted, "web could not be updated") });
     const { onConnected } = show(integration({ adoptable: [{ server: "linear-vt" }, { server: "linear-aurabox" }] }));
     fireEvent.click(screen.getByRole("tab", { name: "Use an existing server" }));
     expect(button("Use this server")).toBeDisabled();
@@ -188,6 +189,10 @@ describe("ConnectAccount", () => {
     await waitFor(() => expect(onConnected).toHaveBeenCalled());
     expect(calls("adopt_integration_server")).toEqual([{ id: "linear-id", server: "linear-vt", label: "linear-vt" }]);
     expect(calls("connect_integration")).toEqual([]);
+    expect(onConnected.mock.calls[0][0]).toEqual(adopted);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Your MCP server is now used as a Linear account, but a later step failed: web could not be updated",
+    );
   });
 
   it("offers no server choice when none fits", () => {

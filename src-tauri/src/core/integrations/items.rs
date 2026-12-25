@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::definition::{DefinedServer, IntegrationDefinition};
-use super::connections::connection_using_server;
+use super::connections::account_behind;
 use super::store::{
     active_definition, active_skill_dir, copy_tree, integration_dir, staging_dir, stored_ids,
 };
@@ -276,7 +276,7 @@ fn install_shared_server(
 /// account with nobody choosing it.
 fn reusable_entry(url: &str) -> Result<Option<String>, String> {
     Ok(global_server_at(url)?.into_iter().find(|name| {
-        connection_using_server(name).is_ok_and(|account| account.is_none())
+        account_behind(name).is_ok_and(|account| account.is_none())
             && crate::proxy::has_oauth_token(name, url).is_ok_and(|signed_in| !signed_in)
     }))
 }
@@ -293,7 +293,7 @@ fn is_in_library(name: &str) -> Result<bool, String> {
 fn is_shared_entry(shared: &SharedServer, server: &DefinedServer) -> Result<bool, String> {
     let ours = shared.created
         || saved_mcp_server_url(&shared.entry)? == comparable_mcp_url(server.url());
-    Ok(ours && connection_using_server(&shared.entry)?.is_none())
+    Ok(ours && account_behind(&shared.entry)?.is_none())
 }
 
 /// The library entries of the shared servers of `definition` that are still

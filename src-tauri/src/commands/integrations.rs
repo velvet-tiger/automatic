@@ -66,7 +66,8 @@ pub fn list_integrations() -> Result<Vec<IntegrationView>, String> {
 
 // ── Accounts ─────────────────────────────────────────────────────────────────
 
-/// A new account. `warning` says what failed after it was recorded.
+/// A new account. `warning` is what failed after it was recorded. It gives
+/// only the reason, and the screen says that the account was added.
 #[derive(Debug, Serialize)]
 pub struct ConnectedAccount {
     pub connection: ConnectionView,
@@ -101,7 +102,7 @@ pub async fn connect_integration(
     Ok(run_blocking(move || use_new_connection(connection)).await.unwrap_or_else(|e| {
         ConnectedAccount {
             connection: integrations::unchecked_connection_view(recorded, e.clone()),
-            warning: Some(format!("The account was added, but projects were not updated: {}", e)),
+            warning: Some(format!("Projects that wait for it were not updated. {}", e)),
         }
     }))
 }
@@ -124,19 +125,15 @@ pub fn cancel_integration_sign_in(attempt_id: &str) -> CancelledSignIn {
 }
 
 /// Use a server already in the library as an account. Its config and its
-/// sign-in stay as they are.
+/// sign-in stay as they are. An error means no account was added.
 #[tauri::command(async)]
 pub fn adopt_integration_server(
     id: &str,
     server: &str,
     label: &str,
-) -> Result<ConnectionView, String> {
+) -> Result<ConnectedAccount, String> {
     let _changed = IntegrationsChanged::on_finish();
-    let added = use_new_connection(integrations::adopt_integration_server(id, server, label)?);
-    if let Some(warning) = added.warning {
-        eprintln!("[automatic] {}", warning);
-    }
-    Ok(added.connection)
+    Ok(use_new_connection(integrations::adopt_integration_server(id, server, label)?))
 }
 
 /// Give the first account of an integration to the projects that wait for
@@ -157,8 +154,7 @@ fn use_new_connection(connection: IntegrationConnection) -> ConnectedAccount {
         problems.push(format!("Its status could not be read. {}", e));
         integrations::unchecked_connection_view(connection, e)
     });
-    let warning =
-        (!problems.is_empty()).then(|| format!("The account was added. {}", problems.join(" ")));
+    let warning = (!problems.is_empty()).then(|| problems.join(" "));
     ConnectedAccount { connection: view, warning }
 }
 
@@ -704,7 +700,7 @@ mod tests {
             .expect("save");
             let (_a, _) = make_project("own", |p| p.mcp_servers = vec!["mine".into()]);
             let (_b, _) = make_project("attached", |_| {});
-            let account = adopt_integration_server("cmd-mine", "mine", "Mine").expect("adopt");
+            let account = adopt_integration_server("cmd-mine", "mine", "Mine").expect("adopt").connection;
             attach_to("attached", "cmd-mine", Some(&account.id));
             assert_eq!(read_back("attached").mcp_servers, ["cmd-mine-docs", "mine"]);
 
@@ -1259,6 +1255,227 @@ mod tests {
         }
     }
 
+    /// A project folder's files, for comparing them byte for byte.
+    fn project_bytes(dir: &Path) -> Vec<Vec<u8>> {
+        [".automatic.json", ".automatic/project.json", ".mcp.json"]
+            .map(|file| std::fs::read(dir.join(file)).expect("read"))
+            .to_vec()
+    }
+
+    #[test]
+    fn a_save_over_a_project_file_that_cannot_be_read_is_refused() {
+        // Conflict markers, and a value of the wrong type.
+        for damage in ["<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> b\n", r#"{"name":"stale","skills":7,"skill_sets":7,"integration_contributions":7}"#] {
+            for file in [".automatic.json", ".automatic/project.json"] {
+                with_temp_home(|_| {
+                    deliver(&[definition("cmd-torn")]);
+                    let [account, _] = two_accounts("cmd-torn", true);
+                    let (_keep, dir) = make_project("torn", |_| {});
+                    attach_to("torn", "cmd-torn", Some(&account.id));
+                    let stale = read_back("torn");
+                    detach_integration_from_project("torn", "cmd-torn").expect("detach");
+                    std::fs::write(dir.join(file), damage).expect("damage");
+                    let before = project_bytes(&dir);
+                    let registry = files_in(&core::get_projects_dir().expect("dir"));
+
+                    for _ in 0..2 {
+                        let text = serde_json::to_string(&stale).expect("json");
+                        let refused = crate::commands::save_project(&stale.local_key, &text, None)
+                            .expect_err("refused");
+                        let path = dir.join(file).display().to_string();
+                        assert!(refused.contains(&path), "{path}: {refused}");
+                        assert!(project_bytes(&dir) == before, "{file} {damage}");
+                        assert_eq!(files_in(&core::get_projects_dir().expect("dir")), registry);
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_over_a_registry_entry_that_cannot_be_read_is_refused() {
+        for damage in ["{", r#"{"name":"torn","skills":7}"#] {
+            with_temp_home(|_| {
+                deliver(&[definition("cmd-entry")]);
+                let (_keep, dir) = make_project("torn", |_| {});
+                attach_to("torn", "cmd-entry", None);
+                let held = read_back("torn");
+                let entry =
+                    core::get_projects_dir().expect("dir").join(format!("{}.json", held.local_key));
+                std::fs::write(&entry, damage).expect("damage");
+                let before = project_bytes(&dir);
+                let text = serde_json::to_string(&held).expect("json");
+                let refused =
+                    crate::commands::save_project(&held.local_key, &text, None).expect_err("refused");
+                assert!(refused.contains(&entry.display().to_string()), "{refused}");
+                assert!(project_bytes(&dir) == before);
+                assert_eq!(std::fs::read_to_string(&entry).expect("read"), damage);
+            });
+        }
+    }
+
+    fn record_of(account: &IntegrationConnection) -> PathBuf {
+        let dir = core::get_automatic_dir().expect("dir").join("connections");
+        dir.join(format!("{}.json", account.id))
+    }
+
+    /// Damage the record of an account with `damage`, and check that a project
+    /// with a plain remote server saves, syncs and runs it, while the
+    /// account's own server stays out of it. Returns why that is refused.
+    fn assert_only_its_own_server_stops(
+        id: &str,
+        damage: impl Fn(&IntegrationConnection) -> String,
+    ) -> String {
+        let mut why = String::new();
+        with_temp_home(|_| {
+            deliver(&[definition(id)]);
+            let account = connect(id, "Acme");
+            let plain = &format!("{id}-plain");
+            let config = json!({ "type": "http", "url": "https://plain.dev/mcp" });
+            core::save_mcp_server_config(plain, &config.to_string()).expect("save");
+            let (_a, dir) = make_project("other", |p| p.mcp_servers = vec![plain.clone()]);
+            // The proxy asks with the canonical path of the agent's folder.
+            let dir = dir.canonicalize().expect("canonical");
+            std::fs::write(record_of(&account), damage(&account)).expect("damage");
+
+            let mut project = read_back("other");
+            project.description = "Edited.".into();
+            save_from_editor(&project);
+            assert_eq!(read_back("other").description, "Edited.");
+            assert_eq!(synced_servers(&dir), ["automatic", plain.as_str()]);
+            assert_no_drift("other");
+            assert_eq!(crate::proxy::ensure_proxy_may_use(plain, Some(&dir)), Ok(None));
+            assert_eq!(integrations::account_of_server(plain), Ok(None), "its token can be refreshed");
+            assert_eq!(integrations::sign_in_scopes(plain, "https://plain.dev/mcp"), Ok(None));
+
+            let server = &account.server;
+            why = crate::proxy::ensure_proxy_may_use(server, Some(&dir)).expect_err("proxy");
+            integrations::sign_in_scopes(server, &account.address).expect_err("sign in");
+            crate::commands::delete_mcp_server_config(server).expect_err("delete");
+            assert!(core::list_mcp_server_configs().expect("list").contains(server));
+            let mut project = read_back("other");
+            project.mcp_servers.push(server.clone());
+            let text = serde_json::to_string(&project).expect("json");
+            let _ = crate::commands::save_project(&project.local_key, &text, None);
+            assert!(!synced_servers(&dir).contains(server));
+        });
+        why
+    }
+
+    #[test]
+    fn a_record_that_names_its_server_stops_that_server_alone() {
+        // From a later version, and one that is only half there.
+        let why = assert_only_its_own_server_stops("cmd-later", |account| {
+            let mut record = serde_json::to_value(account).expect("json");
+            record["method"] = json!("api_key");
+            record.to_string()
+        });
+        assert!(why.contains("Attach the integration 'cmd-later'"), "{why}");
+        assert_only_its_own_server_stops("cmd-half", |account| {
+            json!({ "server": account.server, "integration": 7, "label": 7 }).to_string()
+        });
+    }
+
+    #[test]
+    fn a_record_that_names_no_server_stops_only_what_could_be_its_own() {
+        for (n, damage) in ["{", r#"{"integration":"cmd-lone"}"#].iter().enumerate() {
+            let path = std::cell::RefCell::new(String::new());
+            let why = assert_only_its_own_server_stops(&format!("cmd-lone-{n}"), |account| {
+                *path.borrow_mut() = record_of(account).display().to_string();
+                damage.to_string()
+            });
+            assert!(why.contains(&path.take()), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_record_still_stops_every_server_that_could_be_its_own() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-doubt")]);
+            let account = connect("cmd-doubt", "Acme");
+            crate::commands::rename_mcp_server_config(&account.server, "work").expect("rename");
+            // An entry the user pointed elsewhere keeps the name it was given.
+            let moved = connect("cmd-doubt", "Moved");
+            let elsewhere = json!({ "type": "http", "url": "https://plain.dev/mcp" }).to_string();
+            core::user_writes::save_mcp_server(&moved.server, &elsewhere).expect("save");
+            core::save_mcp_server_config("plain", &elsewhere).expect("save");
+            for account in [&account, &moved] {
+                std::fs::write(record_of(account), "{").expect("damage");
+            }
+            let (_keep, dir) = make_project("doubt", |_| {});
+            // The proxy asks with the canonical path of the agent's folder.
+            let dir = dir.canonicalize().expect("canonical");
+            let may_use = |server: &str| crate::proxy::ensure_proxy_may_use(server, Some(&dir));
+            may_use("work").expect_err("at the sign-in address");
+            may_use(&moved.server).expect_err("it has the account's name");
+            assert_eq!(may_use("plain"), Ok(None));
+            for server in ["work", "plain"] {
+                crate::commands::delete_mcp_server_config(server).expect_err("may be the account's");
+            }
+
+            // With a definition that cannot be read, any address could be it.
+            let folder = core::get_automatic_dir().expect("dir").join("library/integrations/cmd-doubt");
+            std::fs::write(folder.join("active/integration.json"), "{").expect("damage");
+            may_use("plain").expect_err("nothing says where the account signs in");
+        });
+    }
+
+    #[test]
+    fn an_account_with_an_unknown_method_keeps_working_and_cannot_sign_in() {
+        with_temp_home(|_| {
+            deliver(&[definition("cmd-key")]);
+            let account = connect("cmd-key", "Acme");
+            let (_keep, dir) = make_project("key", |_| {});
+            // The proxy asks with the canonical path of the agent's folder.
+            let dir = dir.canonicalize().expect("canonical");
+            attach_to("key", "cmd-key", Some(&account.id));
+            let mut record = serde_json::to_value(&account).expect("json");
+            record["method"] = json!("api_key");
+            std::fs::write(record_of(&account), record.to_string()).expect("write");
+
+            save_from_editor(&read_back("key"));
+            assert!(synced_servers(&dir).contains(&account.server));
+            assert_eq!(crate::proxy::ensure_proxy_may_use(&account.server, Some(&dir)), Ok(None));
+            assert_eq!(list_integrations().expect("list")[0].connections.len(), 1);
+            let again = integrations::sign_in_again_at(&account.id).expect_err("sign in");
+            let page = integrations::sign_in_scopes(&account.server, &account.address)
+                .expect_err("sign in on the MCP page");
+            for refused in [again, page] {
+                assert!(refused.contains("api_key") && refused.contains("does not support"), "{refused}");
+            }
+            rename_integration_connection(&account.id, "Work").expect("rename");
+            let kept = std::fs::read_to_string(record_of(&account)).expect("read");
+            assert!(kept.contains("\"api_key\""), "{kept}");
+            disconnect_integration(&account.id).expect("disconnect");
+        });
+    }
+
+    #[test]
+    fn the_screens_sign_in_with_exactly_the_scopes_of_the_definition() {
+        with_temp_home(|_| {
+            let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let seen = asked.clone();
+            approve_in_browser(move |url| {
+                let url = reqwest::Url::parse(url).expect("url");
+                let scope = url.query_pairs().find(|(key, _)| key == "scope");
+                seen.borrow_mut().push(scope.map(|(_, scope)| scope.into_owned()));
+            });
+            with_service(
+                |_| {},
+                |base| async move {
+                    deliver_at("cmd-scope", &base);
+                    connect_integration("cmd-scope".into(), "Acme".into(), "cmd-scope-1".into())
+                        .await
+                        .expect("connect");
+                    let account = integrations::list_connections().expect("list").remove(0);
+                    sign_in_integration(account.id, "cmd-scope-2".into()).await.expect("sign in");
+                },
+            );
+            let read = Some("read".to_string());
+            assert_eq!(asked.take(), [read.clone(), read], "the service also offers write and admin");
+        });
+    }
+
     #[test]
     fn a_save_cannot_drop_or_add_an_integration() {
         with_temp_home(|_| {
@@ -1338,32 +1555,68 @@ mod tests {
         update
     }
 
+    /// A library release with the integrations `definitions`.
+    fn release_with(
+        definitions: &[serde_json::Value],
+    ) -> core::library_refresh::VerifiedLibrary {
+        let (assets, files) = library_with(definitions, "Better.");
+        let extracted = tempfile::tempdir().expect("tempdir");
+        let retired = ("retired.json".to_string(), br#"{"retired":[]}"#.to_vec());
+        for (path, bytes) in files.into_iter().chain([retired]) {
+            let path = extracted.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, bytes).expect("write");
+        }
+        core::library_refresh::VerifiedLibrary {
+            extracted,
+            manifest: core::bundled_library::RawManifest {
+                library_version: "9.9.9".to_string(),
+                manifest_schema: 1,
+                assets,
+            },
+            version: "9.9.9".to_string(),
+        }
+    }
+
     #[test]
     fn a_library_refresh_updates_the_projects() {
         with_temp_home(|_| {
             deliver(&[definition("cmd-fresh")]);
             let (_keep, dir) = make_project("fresh", |_| {});
             attach_to("fresh", "cmd-fresh", None);
-            let (assets, files) = library_with(&[harmless_update("cmd-fresh")], "Better.");
-            let extracted = tempfile::tempdir().expect("tempdir");
-            let retired = ("retired.json".to_string(), br#"{"retired":[]}"#.to_vec());
-            for (path, bytes) in files.into_iter().chain([retired]) {
-                let path = extracted.path().join(path);
-                std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-                std::fs::write(path, bytes).expect("write");
-            }
-            let library = core::library_refresh::VerifiedLibrary {
-                extracted,
-                manifest: core::bundled_library::RawManifest {
-                    library_version: "9.9.9".to_string(),
-                    manifest_schema: 1,
-                    assets,
-                },
-                version: "9.9.9".to_string(),
-            };
+            let library = release_with(&[harmless_update("cmd-fresh")]);
             crate::commands::library::apply_verified_library(&library).expect("apply");
             assert_updated("cmd-fresh", &dir);
         });
+    }
+
+    #[test]
+    fn an_integration_that_cannot_be_installed_holds_no_other_back() {
+        use crate::core::bundled_library::fixtures::with_bundled;
+        for refresh in [true, false] {
+            with_temp_home(|_| {
+                let (id, bad) = (&format!("cmd-part-{refresh}"), &format!("cmd-part-{refresh}-bad"));
+                deliver(&[definition(id)]);
+                let (_keep, dir) = make_project("part", |_| {});
+                attach_to("part", id, None);
+                // A file where the folder of the other one belongs.
+                let folder = core::get_automatic_dir().expect("dir").join("library/integrations");
+                std::fs::write(folder.join(bad), "").expect("write");
+                let updates = [definition(bad), harmless_update(id)];
+                EMITTED.take();
+                let mut failed = Ok(());
+                if refresh {
+                    failed = crate::commands::library::apply_verified_library(&release_with(&updates));
+                } else {
+                    with_bundled(library_with(&updates, "Better."), || {
+                        failed = crate::commands::reinstall_defaults();
+                    });
+                }
+                assert!(failed.expect_err("one failed").contains(bad.as_str()));
+                assert!(!EMITTED.take().is_empty(), "refresh: {refresh}");
+                assert_updated(id, &dir);
+            });
+        }
     }
 
     #[test]
@@ -1607,7 +1860,8 @@ mod tests {
             let added = use_new_connection(account.clone());
             assert_eq!(added.connection.id, account.id);
             let warning = added.warning.expect("warns");
-            assert!(warning.starts_with("The account was added."), "{warning}");
+            // Only the reason: the screen says that the account was added.
+            assert!(warning.starts_with("Projects that wait for it were not updated."), "{warning}");
         });
     }
 
@@ -1619,16 +1873,19 @@ mod tests {
             deliver(&[definition("cmd-deny")]);
             let _keep = make_project("denied", |_| {});
             attach_to("denied", "cmd-deny", None);
-            let account = connect("cmd-deny", "Acme");
+            let own = json!({ "type": "http", "url": "https://cmd-deny.dev/mcp" }).to_string();
+            core::save_mcp_server_config("deny-own", &own).expect("save");
             let registry = core::get_projects_dir().expect("dir");
             let allow = |mode| {
                 std::fs::set_permissions(&registry, std::fs::Permissions::from_mode(mode)).expect("mode")
             };
             allow(0o555);
-            let added = use_new_connection(account);
+            let added = adopt_integration_server("cmd-deny", "deny-own", "Own");
             allow(0o755);
+            let added = added.expect("the account is added");
+            assert_eq!(added.connection.server, "deny-own");
             let warning = added.warning.expect("warns");
-            assert!(warning.contains("'denied'"), "{warning}");
+            assert!(warning.starts_with("These projects could not take it: 'denied'"), "{warning}");
         });
     }
 

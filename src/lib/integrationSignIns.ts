@@ -40,6 +40,12 @@ export interface SignIns {
 
 type Outcome = { connection: IntegrationConnection | null; warning: string | null } | { error: unknown };
 
+/** The reply to a command that adds an account. `warning` is the reason a step after that failed. */
+interface AddedAccount {
+  connection: IntegrationConnection;
+  warning: string | null;
+}
+
 /** The working state of an attempt, which screens do not see. */
 interface Attempt {
   id: string;
@@ -135,7 +141,11 @@ function failureText(attempt: Attempt, error: unknown): string {
 function reportOutcome(attempt: Attempt, outcome: Outcome): void {
   if ("error" in outcome) report(attempt, "error", failureText(attempt, outcome.error));
   else if (outcome.warning) {
-    report(attempt, "error", `Your ${attempt.integrationName} account was added, but a later step failed: ${outcome.warning}`);
+    const added =
+      attempt.method === "existing_server"
+        ? `Your MCP server is now used as a ${attempt.integrationName} account`
+        : `Your ${attempt.integrationName} account was added`;
+    report(attempt, "error", `${added}, but a later step failed: ${outcome.warning}`);
   }
 }
 
@@ -205,7 +215,7 @@ function newAttempt(item: Integration, method: SignInMethod, target: string, acc
 export function connectAccount(item: Integration, label: string): Promise<IntegrationConnection | null> {
   const attempt = newAttempt(item, "sign_in", connectTarget(item.id), label);
   return start(attempt, "", () =>
-    invoke<{ connection: IntegrationConnection; warning: string | null }>("connect_integration", {
+    invoke<AddedAccount>("connect_integration", {
       id: item.id,
       label,
       attemptId: attempt.id,
@@ -215,10 +225,9 @@ export function connectAccount(item: Integration, label: string): Promise<Integr
 
 /** Connects a new account through an MCP server the user already has. It cannot be cancelled. */
 export function adoptServer(item: Integration, server: string, label: string): Promise<IntegrationConnection | null> {
-  return start(newAttempt(item, "existing_server", connectTarget(item.id), label), server, async () => ({
-    connection: await invoke<IntegrationConnection>("adopt_integration_server", { id: item.id, server, label }),
-    warning: null,
-  }));
+  return start(newAttempt(item, "existing_server", connectTarget(item.id), label), server, () =>
+    invoke<AddedAccount>("adopt_integration_server", { id: item.id, server, label }),
+  );
 }
 
 /** Signs in again to an account that exists. */
