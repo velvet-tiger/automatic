@@ -55,6 +55,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -2164,10 +2165,12 @@ fn remove_checked_worktree(
 /// can be lost. `doing` names the step in an error.
 ///
 /// Finder can write a `.DS_Store` while git deletes the folder. git then
-/// drops its record of the worktree but reports that the folder is not empty.
-/// When that is all that is left, the removal is finished here. Any other
-/// file may be new since the check, so it stays and git's error is returned.
+/// drops its record of the worktree and stops at the first folder it finds
+/// not empty, which can leave most of the files. The removal is finished
+/// here. A file made or changed since it started was not part of the check,
+/// so it stays and git's error is returned.
 fn force_remove_worktree(git: &WorktreeGit, main: &Path, folder: &Path, doing: &str) -> Result<(), String> {
+    let started = SystemTime::now();
     let Err(stopped) = run_ok(git.hookless_command()?.args(["worktree", "remove", "--force", "--"]).arg(folder), doing) else {
         return Ok(());
     };
@@ -2175,11 +2178,17 @@ fn force_remove_worktree(git: &WorktreeGit, main: &Path, folder: &Path, doing: &
         return Err(stopped);
     }
     // Finder may write its file again while this clears the folder.
-    const TRIES: usize = 3;
-    for _ in 0..TRIES {
-        match clear_finder_leftovers(folder) {
-            Ok(true) => return Ok(()),
-            Ok(false) => return Err(stopped),
+    const TRIES: usize = 5;
+    const PAUSE: Duration = Duration::from_millis(200);
+    for attempt in 0..TRIES {
+        if attempt > 0 {
+            std::thread::sleep(PAUSE);
+        }
+        match clear_leftovers(folder, started) {
+            Ok(None) => return Ok(()),
+            Ok(Some(kept)) => {
+                return Err(format!("{} {} is new or changed since the removal started, so it was kept.", stopped, kept.display()))
+            }
             Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => {}
             Err(e) => return Err(format!("{} Clearing what was left failed too: {}", stopped, e)),
         }
@@ -2187,47 +2196,103 @@ fn force_remove_worktree(git: &WorktreeGit, main: &Path, folder: &Path, doing: &
     Err(stopped)
 }
 
-/// Delete `folder` when it holds nothing but folders and Finder's
-/// `.DS_Store` files, at any depth. Returns whether it is gone. False, with
-/// nothing deleted, when it holds anything else or is not a folder. Only
-/// those files and empty folders are ever deleted, so a file that appears
-/// meanwhile is an error and stays.
-fn clear_finder_leftovers(folder: &Path) -> std::io::Result<bool> {
+/// Delete what a removal that began at `started` left of `folder`: every
+/// entry that is older, Finder's `.DS_Store` files, and the folders this
+/// empties. Links are deleted, never followed. Returns `None` when the folder
+/// is gone, or the first entry kept because it is not older. An entry that
+/// cannot be deleted does not stop the rest, and the first error is returned.
+fn clear_leftovers(folder: &Path, started: SystemTime) -> std::io::Result<Option<PathBuf>> {
     match fs::symlink_metadata(folder) {
         Ok(meta) if meta.file_type().is_dir() => {}
-        Ok(_) => return Ok(false),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
+        Ok(_) => return Ok(Some(folder.to_path_buf())),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     }
-    let (mut folders, mut files) = (vec![folder.to_path_buf()], Vec::new());
+    let (mut kept, mut failed) = (None, None);
+    let mut folders = vec![folder.to_path_buf()];
     let mut next = 0;
     while next < folders.len() {
-        for entry in fs::read_dir(&folders[next])? {
-            let entry = entry?;
-            // Of the entry itself, so a link is never followed.
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                folders.push(entry.path());
-            } else if kind.is_file() && entry.file_name() == DS_STORE {
-                files.push(entry.path());
-            } else {
-                return Ok(false);
+        match clear_files(&folders[next], started) {
+            Ok(cleared) => {
+                folders.extend(cleared.folders);
+                kept = kept.or(cleared.kept);
+                failed = failed.or(cleared.failed);
             }
+            Err(e) => failed = failed.or(Some(e)),
         }
         next += 1;
     }
-    let gone_is_fine = |result: std::io::Result<()>| match result {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        other => other,
-    };
-    for file in &files {
-        gone_is_fine(fs::remove_file(file))?;
-    }
     // Each folder was listed after the one that holds it.
     for folder in folders.iter().rev() {
-        gone_is_fine(fs::remove_dir(folder))?;
+        if let Err(e) = gone_is_fine(fs::remove_dir(folder)) {
+            failed = failed.or(Some(e));
+        }
     }
-    Ok(true)
+    match (kept, failed) {
+        // The folders around a kept file fail too, so it is the reason.
+        (Some(kept), _) => Ok(Some(kept)),
+        (None, Some(e)) => Err(e),
+        (None, None) => Ok(None),
+    }
+}
+
+/// What [`clear_files`] left in one folder.
+#[derive(Default)]
+struct ClearedFiles {
+    folders: Vec<PathBuf>,
+    /// The first entry that is not older than the removal.
+    kept: Option<PathBuf>,
+    /// The first entry that could not be deleted.
+    failed: Option<std::io::Error>,
+}
+
+/// Delete the entries of `folder` that are not folders and are older than
+/// `started`, or are Finder's. Fails only when the folder cannot be listed.
+fn clear_files(folder: &Path, started: SystemTime) -> std::io::Result<ClearedFiles> {
+    let mut cleared = ClearedFiles::default();
+    let entries = match fs::read_dir(folder) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(cleared),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        // Of the entry itself, so a link is never followed.
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => {
+                cleared.failed.get_or_insert(e);
+                continue;
+            }
+        };
+        if meta.is_dir() {
+            cleared.folders.push(entry.path());
+        } else if is_older(&meta, started) || (meta.is_file() && entry.file_name() == DS_STORE) {
+            if let Err(e) = gone_is_fine(fs::remove_file(entry.path())) {
+                cleared.failed.get_or_insert(e);
+            }
+        } else {
+            cleared.kept.get_or_insert_with(|| entry.path());
+        }
+    }
+    Ok(cleared)
+}
+
+/// Whether an entry was both made and last changed before `time`. The two
+/// are needed because a copy can keep an old change time. False when either
+/// cannot be read. The inode change time would not do: deleting one hard
+/// link of a file, as in a cargo `target`, updates it for the others.
+fn is_older(meta: &fs::Metadata, time: SystemTime) -> bool {
+    let before = |at: std::io::Result<SystemTime>| at.is_ok_and(|at| at < time);
+    before(meta.created()) && before(meta.modified())
+}
+
+/// `result` of a deletion, where something already gone is a success.
+fn gone_is_fine(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
 }
 
 /// `kept`, the outcome for the worktree `folder` that was not removed, after
@@ -6950,37 +7015,102 @@ mod tests {
         assert!(folder.join(DS_STORE).is_file() && main_checkout_of(&folder).is_ok());
     }
 
+    /// A git that drops its record of the worktree, deletes one file and
+    /// stops, as git does when Finder writes in the first folder it clears.
+    #[cfg(unix)]
     #[test]
-    fn only_folders_and_finders_files_are_cleared_after_a_removal() {
+    fn a_removal_git_stopped_early_is_finished() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = core::temp_test_home();
+        for (name, newer, finished) in [("wt-early", None, true), ("wt-early-new", Some("src/notes.txt"), false)] {
+            let (f, _project, folder) = removal_fixture(name);
+            fs::create_dir_all(folder.join("src/deep")).unwrap();
+            for old in ["src/a.rs", "src/deep/b.rs", "gone.rs"] {
+                fs::write(folder.join(old), "old").unwrap();
+            }
+            // As cargo does. Deleting one name must not make the other look new.
+            fs::hard_link(folder.join("src/a.rs"), folder.join("src/deep/a.rs")).unwrap();
+            let bin = tempfile::tempdir().unwrap();
+            let wrapper = bin.path().join("git-stopping");
+            let real = git_guard::git_install().unwrap();
+            let record = f.main.join(".git/worktrees").join(folder.file_name().unwrap());
+            assert!(record.is_dir(), "{name}");
+            let write_newer = newer.map(|file| format!("echo mine > '{}'\n", folder.join(file).display())).unwrap_or_default();
+            let script = format!(
+                "#!/bin/sh\ncase \" $* \" in *' worktree remove '*)\nrm -r '{record}'\nrm '{dir}/gone.rs'\n\
+                 echo x > '{dir}/src/.DS_Store'\n{write_newer}echo 'Directory not empty' >&2\nexit 255;;\nesac\nexec '{git}' \"$@\"\n",
+                record = record.display(),
+                dir = folder.display(),
+                git = real.path_for_tests().display(),
+            );
+            fs::write(&wrapper, script).unwrap();
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            let install = real.at_path(&wrapper);
+            let git = WorktreeGit::open(&f.main, Some(&install)).unwrap();
+
+            let removed = force_remove_worktree(&git, &f.main, &folder, "remove the session worktree");
+
+            assert_eq!(removed.is_ok(), finished, "{name}: {removed:?}");
+            assert_eq!(folder.exists(), !finished, "{name}");
+            if let Some(newer) = newer {
+                assert_eq!(fs::read_to_string(folder.join(newer)).unwrap(), "mine\n");
+                assert!(!folder.join("src/deep").exists(), "older files around it go");
+                assert!(removed.unwrap_err().contains(newer), "the message names what was kept");
+            }
+        }
+    }
+
+    #[test]
+    fn only_what_is_older_than_the_removal_and_finders_files_are_cleared() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().join("left");
-        assert!(clear_finder_leftovers(&folder).unwrap(), "already gone");
+        let hour = Duration::from_secs(3600);
+        let now = SystemTime::now();
+        assert_eq!(clear_leftovers(&folder, now).unwrap(), None, "already gone");
         fs::create_dir_all(folder.join("src/deep")).unwrap();
-        fs::write(folder.join(DS_STORE), "finder").unwrap();
         fs::write(folder.join("src/deep").join(DS_STORE), "finder").unwrap();
-
-        // Any other file keeps everything, Finder's files too.
         let notes = folder.join("src/notes.txt");
         fs::write(&notes, "mine").unwrap();
-        assert!(!clear_finder_leftovers(&folder).unwrap());
-        assert!(notes.is_file() && folder.join(DS_STORE).is_file());
-        fs::remove_file(&notes).unwrap();
+        let set_changed = |at| fs::File::options().write(true).open(&notes).unwrap().set_modified(at).unwrap();
 
-        #[cfg(unix)]
-        {
-            let outside = tmp.path().join("outside");
-            fs::create_dir(&outside).unwrap();
-            fs::write(outside.join(DS_STORE), "finder").unwrap();
-            let link = folder.join("link");
-            std::os::unix::fs::symlink(&outside, &link).unwrap();
-            assert!(!clear_finder_leftovers(&folder).unwrap(), "a link inside");
-            assert!(!clear_finder_leftovers(&link).unwrap(), "a link itself");
-            assert!(outside.join(DS_STORE).is_file());
-            fs::remove_file(&link).unwrap();
+        // Made since, though a copy kept its old change time. On macOS an old
+        // change time moves the creation time back too, so it is not tested there.
+        if !cfg!(target_os = "macos") {
+            set_changed(now - 2 * hour);
         }
+        assert_eq!(clear_leftovers(&folder, now - hour).unwrap(), Some(notes.clone()));
+        assert!(!folder.join("src/deep").exists(), "Finder's file and the empty folder go");
 
-        assert!(clear_finder_leftovers(&folder).unwrap());
+        // Made before, but changed since.
+        set_changed(now + 2 * hour);
+        assert_eq!(clear_leftovers(&folder, now + hour).unwrap(), Some(notes.clone()));
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "mine");
+
+        set_changed(now);
+        assert_eq!(clear_leftovers(&folder, now + hour).unwrap(), None);
         assert!(!folder.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clearing_what_is_left_never_follows_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (folder, outside) = (tmp.path().join("left"), tmp.path().join("outside"));
+        fs::create_dir(&folder).unwrap();
+        fs::create_dir(&outside).unwrap();
+        let theirs = outside.join("theirs.txt");
+        fs::write(&theirs, "theirs").unwrap();
+        fs::write(outside.join(DS_STORE), "finder").unwrap();
+        std::os::unix::fs::symlink(&outside, folder.join("link")).unwrap();
+        let root_link = tmp.path().join("root-link");
+        std::os::unix::fs::symlink(&outside, &root_link).unwrap();
+        let later = SystemTime::now() + Duration::from_secs(3600);
+
+        assert_eq!(clear_leftovers(&root_link, later).unwrap(), Some(root_link.clone()), "a link itself");
+        assert_eq!(clear_leftovers(&folder, later).unwrap(), None, "a link inside is deleted");
+
+        assert!(!folder.exists() && root_link.is_symlink());
+        assert!(theirs.is_file() && outside.join(DS_STORE).is_file());
     }
 
     #[test]
