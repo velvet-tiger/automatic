@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::env_crypto;
 use super::mcp_value_fields::use_standard_value_fields;
-use super::paths::{get_library_dir, is_valid_name, replace_via_temp};
+use super::paths::{get_library_dir, is_valid_name, replace_private_via_temp};
 use super::recently_added::{record_recently_added, remove_recently_added};
 
 // ── MCP Servers ──────────────────────────────────────────────────────────────
@@ -188,9 +188,10 @@ pub(crate) fn save_mcp_server_config(name: &str, data: &str) -> Result<(), Strin
     tidy_oauth_secrets_on_url_change(name, &config)?;
     let serialized = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     // A crash or a full disk part way through must not lose the stored keys.
-    // A file kept elsewhere through a symlink is replaced there.
+    // A file kept elsewhere through a symlink is replaced there. OAuth client
+    // secrets, arguments and URLs are not encrypted, so the mode matters.
     let target = fs::canonicalize(&path).unwrap_or(path);
-    replace_via_temp(&target, &serialized)?;
+    replace_private_via_temp(&target, &serialized)?;
     super::invalidate_connection_status(name);
 
     if is_new {
