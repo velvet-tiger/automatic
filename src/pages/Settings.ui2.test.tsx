@@ -53,7 +53,7 @@ describe("the Settings menu in UI 2.0", () => {
     expect(groups).toEqual([
       ["General", ["Account", "Appearance", "App", "Plugins"]],
       ["Projects", ["Sync", "Providers"]],
-      ["Agents", ["Agents", "Workspace", "Coding agents"]],
+      ["Agents", ["Agents", "Workspace", "Coding agents", "Work types"]],
       ["Help and tools", ["Command Line", "Support"]],
     ]);
   });

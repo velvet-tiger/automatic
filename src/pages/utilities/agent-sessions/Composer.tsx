@@ -276,9 +276,9 @@ export default function Composer({
 }
 
 /** A fixed footer value, for a session whose project and agent are set. Hidden when the message box is narrow. */
-export function FooterLabel({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
+export function FooterLabel({ icon, title, children }: { icon?: ReactNode; title?: string; children: ReactNode }) {
   return (
-    <span className="flex items-center gap-1.5 px-1.5 py-1 min-w-0 @max-[560px]/composer:hidden">
+    <span title={title} className="flex items-center gap-1.5 px-1.5 py-1 min-w-0 @max-[560px]/composer:hidden">
       {icon}
       <span className="truncate">{children}</span>
     </span>

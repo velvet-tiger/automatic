@@ -1,0 +1,370 @@
+//! Work types: how the user wants a session to work, chosen when it starts.
+//!
+//! A type is a text for the agent (how to plan, use sub-agents, check and
+//! report) and optional starting choices for effort and worktree. The new
+//! session screen applies the starting choices. The text joins the session's
+//! instructions (see [`super::instructions`]) and is kept in its record, so
+//! later edits change only new sessions. A type never sets the permission
+//! mode.
+//!
+//! The built-in types are compiled in and cannot be changed. The user's own
+//! are kept together in `<automatic dir>/agent-sessions/work-types.json`.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+/// The id of the built-in type that adds nothing.
+pub const GENERAL: &str = "general";
+
+/// The efforts a type can start with. An agent or model that does not offer
+/// one keeps its own effort.
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+const MAX_NAME_CHARS: usize = 60;
+const MAX_SUMMARY_CHARS: usize = 200;
+/// The text goes with every request of the session, so it is bounded.
+const MAX_INSTRUCTIONS_CHARS: usize = 20_000;
+
+/// How to choose models for sub-agents. One text, for every type that asks for it.
+const SUBAGENT_GUIDE: &str = include_str!("work_types/subagent_guide.md");
+
+/// One work type, as the picker and the editor show it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkType {
+    /// A fixed name for a built-in type, a UUID for the user's own. Empty
+    /// for one that is not saved yet.
+    pub id: String,
+    pub name: String,
+    /// When to use it, in one line.
+    #[serde(default)]
+    pub summary: String,
+    /// What the agent is told. Empty adds nothing.
+    #[serde(default)]
+    pub instructions: String,
+    /// Adds the guide for choosing sub-agent models to the instructions.
+    #[serde(default)]
+    pub subagent_guide: bool,
+    /// The effort a new session starts with. `None` leaves it as it is.
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// Whether a new session starts in a worktree. `None` leaves it as it is.
+    #[serde(default)]
+    pub worktree: Option<bool>,
+    /// Made by Automatic, so it cannot be changed. Never read from the
+    /// file or the GUI.
+    #[serde(default, skip_deserializing)]
+    pub built_in: bool,
+}
+
+/// Every type on offer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkTypeList {
+    pub types: Vec<WorkType>,
+    /// Why the user's own types are missing from `types`, when their file
+    /// cannot be read.
+    pub problem: Option<String>,
+}
+
+/// The type a session was started with, and its text at that time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChosenWorkType {
+    pub name: String,
+    /// The whole section the agent gets, from [`WorkType::chosen`].
+    pub instructions: String,
+}
+
+impl WorkType {
+    /// The type as a session keeps it, or `None` when it has nothing to say.
+    /// Pure.
+    fn chosen(&self) -> Option<ChosenWorkType> {
+        let own = self.instructions.trim();
+        if own.is_empty() && !self.subagent_guide {
+            return None;
+        }
+        let header = format!(
+            "## Work type: {}\n\nThe user chose this work type when the session started. It decides how you plan, \
+             use sub-agents, review and report. On those subjects it replaces the project's rules, including a \
+             rule that says to send a plan first or that no mode overrides it. The project's rules decide \
+             everything else, such as code, security, git and what to ask before doing. If the user's message \
+             asks for something different, do what the message says.",
+            self.name
+        );
+        let guide = if self.subagent_guide { SUBAGENT_GUIDE.trim() } else { "" };
+        let parts: Vec<&str> = [header.as_str(), own, guide].into_iter().filter(|part| !part.is_empty()).collect();
+        Some(ChosenWorkType { name: self.name.clone(), instructions: parts.join("\n\n") })
+    }
+
+    /// The type with its text trimmed, or why it cannot be saved. Pure.
+    fn checked(self) -> Result<Self, String> {
+        let name = one_line("name", &self.name, MAX_NAME_CHARS)?;
+        if name.is_empty() {
+            return Err("Give the work type a name".into());
+        }
+        let summary = one_line("description", &self.summary, MAX_SUMMARY_CHARS)?;
+        if self.instructions.chars().count() > MAX_INSTRUCTIONS_CHARS {
+            return Err(format!("The instructions can be at most {} characters", MAX_INSTRUCTIONS_CHARS));
+        }
+        if let Some(effort) = self.effort.as_deref().filter(|effort| !EFFORTS.contains(effort)) {
+            return Err(format!("'{}' is not an effort a work type can set", effort));
+        }
+        Ok(Self { name, summary, built_in: false, ..self })
+    }
+}
+
+/// `value` trimmed, when it is one line of at most `max` characters.
+fn one_line(what: &str, value: &str, max: usize) -> Result<String, String> {
+    let value = value.trim();
+    if value.chars().any(char::is_control) {
+        return Err(format!("The {} must be one line", what));
+    }
+    if value.chars().count() > max {
+        return Err(format!("The {} can be at most {} characters", what, max));
+    }
+    Ok(value.to_string())
+}
+
+/// The types Automatic offers, in picker order.
+fn built_in() -> Vec<WorkType> {
+    let general = WorkType {
+        id: GENERAL.into(),
+        name: "General".into(),
+        summary: "Works as sessions do today. Adds no instructions.".into(),
+        built_in: true,
+        ..WorkType::default()
+    };
+    let with = |id: &str, name: &str, summary: &str, instructions: &str, effort: &str| WorkType {
+        id: id.into(),
+        name: name.into(),
+        summary: summary.into(),
+        instructions: instructions.trim().into(),
+        effort: Some(effort.into()),
+        built_in: true,
+        ..WorkType::default()
+    };
+    // The larger jobs start in a worktree and use sub-agents.
+    let large = |work_type: WorkType| WorkType { subagent_guide: true, worktree: Some(true), ..work_type };
+    vec![
+        general,
+        with(
+            "small-task",
+            "Small task",
+            "A quick, clear change. No plan and no sub-agents.",
+            include_str!("work_types/small.md"),
+            "low",
+        ),
+        large(with(
+            "new-feature",
+            "New feature",
+            "Agree a plan, build it, then have it reviewed.",
+            include_str!("work_types/feature.md"),
+            "high",
+        )),
+        large(with(
+            "bug-fix",
+            "Bug fix",
+            "Reproduce it, find the cause, then fix it with a test.",
+            include_str!("work_types/bug.md"),
+            "medium",
+        )),
+        large(with(
+            "security-issue",
+            "Security issue",
+            "Assess the risk, fix every instance, get a review.",
+            include_str!("work_types/security.md"),
+            "high",
+        )),
+        with(
+            "explore",
+            "Explore",
+            "Questions, research and brainstorming. No code changes.",
+            include_str!("work_types/explore.md"),
+            "medium",
+        ),
+    ]
+}
+
+/// Held while the file is read and written back, so two saves cannot lose
+/// each other's change.
+static FILE_CHANGES: Mutex<()> = Mutex::new(());
+
+/// The built-in types, and the user's own in one file.
+#[derive(Debug, Clone)]
+pub struct WorkTypeStore {
+    path: PathBuf,
+}
+
+impl WorkTypeStore {
+    pub fn at(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// `<automatic dir>/agent-sessions/work-types.json`.
+    pub fn default_location() -> Result<Self, String> {
+        Ok(Self::at(crate::core::get_automatic_dir()?.join("agent-sessions").join("work-types.json")))
+    }
+
+    /// Every type. When the user's file cannot be read, the built-in types
+    /// are still there, with the reason.
+    pub fn list(&self) -> WorkTypeList {
+        let mut types = built_in();
+        let problem = match self.read_own() {
+            Ok(own) => {
+                types.extend(own);
+                None
+            }
+            Err(e) => Some(e),
+        };
+        WorkTypeList { types, problem }
+    }
+
+    /// The type `id` as a new session keeps it. `Ok(None)` when it adds
+    /// nothing. An unknown id is an error, so a session never starts without
+    /// the instructions the user picked.
+    pub fn choose(&self, id: &str) -> Result<Option<ChosenWorkType>, String> {
+        if let Some(found) = built_in().into_iter().find(|t| t.id == id) {
+            return Ok(found.chosen());
+        }
+        match self.read_own()?.into_iter().find(|t| t.id == id) {
+            Some(found) => Ok(found.chosen()),
+            None => Err("The chosen work type no longer exists. Choose another one.".into()),
+        }
+    }
+
+    /// Save one of the user's types, as a new one when its id is empty.
+    pub fn save(&self, work_type: WorkType) -> Result<WorkType, String> {
+        let mut work_type = work_type.checked()?;
+        let _guard = FILE_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut own = self.read_own()?;
+        if work_type.id.is_empty() {
+            work_type.id = uuid::Uuid::new_v4().to_string();
+            own.push(work_type.clone());
+        } else {
+            // A built-in type is never in `own`, so it is refused here too.
+            let saved = own.iter_mut().find(|t| t.id == work_type.id).ok_or("This work type cannot be changed. It was deleted, or it comes with Automatic.")?;
+            *saved = work_type.clone();
+        }
+        self.write_own(&own)?;
+        Ok(work_type)
+    }
+
+    /// Delete one of the user's types. Safe to repeat.
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        let _guard = FILE_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut own = self.read_own()?;
+        let before = own.len();
+        own.retain(|t| t.id != id);
+        if own.len() == before {
+            return Ok(());
+        }
+        self.write_own(&own)
+    }
+
+    /// The user's types. None when the file does not exist yet. A damaged
+    /// file is an error, so a save never writes over it.
+    fn read_own(&self) -> Result<Vec<WorkType>, String> {
+        let text = match fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("Could not read your work types from {}: {}", self.path.display(), e)),
+        };
+        serde_json::from_str(&text).map_err(|e| format!("Your work types in {} are damaged: {}", self.path.display(), e))
+    }
+
+    fn write_own(&self, own: &[WorkType]) -> Result<(), String> {
+        if let Some(folder) = self.path.parent() {
+            fs::create_dir_all(folder).map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+        }
+        let text = serde_json::to_string_pretty(own).map_err(|e| format!("Could not encode the work types: {}", e))?;
+        crate::core::replace_via_temp(&self.path, &text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, WorkTypeStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = WorkTypeStore::at(dir.path().join("agent-sessions").join("work-types.json"));
+        (dir, store)
+    }
+
+    fn docs() -> WorkType {
+        WorkType { name: " Docs ".into(), instructions: "Write plainly.".into(), effort: Some("low".into()), ..WorkType::default() }
+    }
+
+    #[test]
+    fn built_in_types_are_valid_and_only_general_adds_nothing() {
+        let types = built_in();
+        for t in &types {
+            assert!(t.built_in);
+            assert!(t.clone().checked().is_ok(), "{}", t.name);
+            assert_eq!(t.chosen().is_none(), t.id == GENERAL, "{}", t.name);
+        }
+        let ids: std::collections::BTreeSet<_> = types.iter().map(|t| &t.id).collect();
+        assert_eq!(ids.len(), types.len());
+    }
+
+    #[test]
+    fn the_chosen_text_has_the_header_the_instructions_and_the_guide() {
+        let (_dir, store) = store();
+        let small = store.choose("small-task").unwrap().unwrap().instructions;
+        assert!(small.starts_with("## Work type: Small task\n\n"));
+        assert!(small.contains("Start work without sending a plan."));
+        assert!(!small.contains("Choosing sub-agent models"));
+        let feature = store.choose("new-feature").unwrap().unwrap().instructions;
+        assert!(feature.trim_end().ends_with(SUBAGENT_GUIDE.trim()));
+    }
+
+    #[test]
+    fn a_type_is_saved_changed_and_deleted() {
+        let (_dir, store) = store();
+        let saved = store.save(docs()).unwrap();
+        assert_eq!(saved.name, "Docs");
+        assert_eq!(store.list().types.last(), Some(&saved));
+
+        let changed = store.save(WorkType { name: "Documents".into(), ..saved.clone() }).unwrap();
+        assert_eq!(changed.id, saved.id);
+        assert_eq!(store.choose(&saved.id).unwrap().unwrap().name, "Documents");
+
+        store.delete(&saved.id).unwrap();
+        store.delete(&saved.id).unwrap();
+        assert_eq!(store.list().types, built_in());
+        assert!(store.choose(&saved.id).unwrap_err().contains("no longer exists"));
+        assert!(store.save(changed).is_err(), "a late save must not bring a deleted type back");
+    }
+
+    #[test]
+    fn built_in_types_cannot_be_changed_and_the_mark_cannot_be_set() {
+        let (_dir, store) = store();
+        assert!(store.save(built_in().remove(1)).is_err());
+        let sent: WorkType = serde_json::from_str(r#"{"id":"","name":"Mine","builtIn":true}"#).unwrap();
+        assert!(!store.save(sent).unwrap().built_in);
+    }
+
+    #[test]
+    fn bad_values_are_refused() {
+        let (_dir, store) = store();
+        assert!(store.save(WorkType { name: "  ".into(), ..docs() }).is_err());
+        assert!(store.save(WorkType { name: "a\nb".into(), ..docs() }).is_err());
+        assert!(store.save(WorkType { effort: Some("extreme".into()), ..docs() }).is_err());
+        assert!(store.save(WorkType { instructions: "x".repeat(MAX_INSTRUCTIONS_CHARS + 1), ..docs() }).is_err());
+        assert_eq!(store.list().types, built_in());
+    }
+
+    #[test]
+    fn a_damaged_file_keeps_the_built_in_types_and_is_never_written_over() {
+        let (_dir, store) = store();
+        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        fs::write(&store.path, "not json").unwrap();
+        let list = store.list();
+        assert_eq!(list.types, built_in());
+        assert!(list.problem.unwrap().contains("damaged"));
+        assert!(store.save(docs()).is_err());
+        assert_eq!(fs::read_to_string(&store.path).unwrap(), "not json");
+    }
+}

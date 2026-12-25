@@ -142,6 +142,11 @@ pub struct SessionRecord {
     /// id. An orchestrator uses it so it does not start the same work twice.
     #[serde(default)]
     pub external_ref: Option<String>,
+    /// The work type the user chose, with its text as it was then, so a
+    /// resume or a change of agent keeps it after the type is edited or
+    /// deleted. `None` for General, and in records saved before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_type: Option<super::work_types::ChosenWorkType>,
     /// Set when this session is a run of an orchestrator: the orchestrator's
     /// id. A run is hidden from the session list, never resumes, and is the
     /// only kind of session that gets the orchestrator tools.
@@ -570,6 +575,7 @@ impl SessionRecord {
             orchestrator_id: None,
             requested_by: None,
             external_ref: None,
+            work_type: None,
             orchestrator_run: None,
             reviews: None,
             held_by: None,
@@ -915,6 +921,7 @@ mod tests {
             orchestrator_id: None,
             requested_by: None,
             external_ref: None,
+            work_type: None,
             orchestrator_run: None,
             reviews: None,
             held_by: None,

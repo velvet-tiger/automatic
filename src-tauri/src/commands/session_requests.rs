@@ -252,6 +252,7 @@ impl<S: Sessions> SessionHost<S> {
             worktree: made.as_ref().map(|(branch, made)| (branch.clone(), made.start_branch.clone())),
             title: Some(request.title.clone()),
             external_ref: None,
+            work_type: None,
             requested_by,
         };
         let launched = match new.record().await {
