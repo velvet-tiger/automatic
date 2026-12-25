@@ -3393,6 +3393,10 @@ impl AutomaticMcpServer {
                     Ok(notes) if !notes.is_empty() => {
                         response["mcp_servers_not_synced"] = serde_json::json!(notes.skipped);
                         response["mcp_server_warnings"] = serde_json::json!(notes.warnings);
+                        if !notes.needs_integration.is_empty() {
+                            response["mcp_servers_needing_integration"] =
+                                serde_json::json!(notes.needs_integration);
+                        }
                     }
                     Ok(_) => {}
                     Err(e) => {

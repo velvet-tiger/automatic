@@ -396,6 +396,9 @@ pub(crate) struct ProjectMcpSelection {
     /// notice asks the user to accept them, and this list's problem advises
     /// making a server global, which would hand it to every project.
     pub other_project: Vec<String>,
+    /// Enabled servers the project lists that hold an account this checkout
+    /// has not picked for it.
+    pub needs_integration: Vec<String>,
 }
 
 /// The servers `project` syncs, as names and library configs, plus the names
@@ -410,6 +413,11 @@ pub(crate) struct ProjectMcpSelection {
 /// The committed `id` can be copied too, so a project server counts as this
 /// project's only once this checkout accepted the id (see
 /// `core::accepted_mcp_scope_id`). Until then it is left out the same way.
+///
+/// A server an integration created for an account is left out unless this
+/// checkout confirmed the integration and picked that account. An account
+/// record that cannot be read is an error, because nothing then says which
+/// servers those are.
 pub(crate) fn project_mcp_selection(
     project: &Project,
 ) -> Result<ProjectMcpSelection, String> {
@@ -438,7 +446,15 @@ pub(crate) fn project_mcp_selection(
         names.retain(|name| !hidden(name));
         configs.retain(|name, _| !hidden(name));
     }
-    Ok(ProjectMcpSelection { names, configs, other_project })
+    let remote: Vec<&str> = names
+        .iter()
+        .filter(|name| configs.get(name.as_str()).is_some_and(|c| c.get("url").is_some()))
+        .map(String::as_str)
+        .collect();
+    let needs_integration = crate::core::integrations::servers_needing_attachment(project, &remote)?;
+    names.retain(|name| !needs_integration.contains(name));
+    configs.retain(|name, _| !needs_integration.contains(name));
+    Ok(ProjectMcpSelection { names, configs, other_project, needs_integration })
 }
 
 /// Read all skill contents from the global registry for the given names.
@@ -1030,6 +1046,9 @@ pub(crate) fn build_selected_servers(
 ///   [`crate::core::ensure_automatic_in_global_mcp`].
 /// - `AUTOMATIC_PROJECT` env is therefore absent from every entry.
 ///
+/// A server an integration created for an account is left out too: only a
+/// project picks an account.
+///
 /// OAuth'd HTTP servers still become `mcp-proxy` stubs — the proxy loads the
 /// token from the keychain and does not depend on any project context.
 ///
@@ -1040,9 +1059,10 @@ pub(crate) fn build_global_selected_servers(
 ) -> Result<Map<String, Value>, String> {
     let mut selected_servers = Map::new();
     let automatic_binary = find_automatic_binary();
+    let accounts = account_servers(server_names, mcp_config)?;
 
     for server_name in server_names {
-        if server_name == "automatic" {
+        if server_name == "automatic" || accounts.contains(server_name) {
             continue;
         }
         let Some(server_config) = mcp_config.get(server_name) else {
@@ -1080,6 +1100,24 @@ pub(crate) fn build_global_selected_servers(
     Ok(selected_servers)
 }
 
+/// The servers among `server_names` that an integration created for an
+/// account.
+pub(crate) fn account_servers(
+    server_names: &[String],
+    mcp_config: &Map<String, Value>,
+) -> Result<Vec<String>, String> {
+    let remote: Vec<&str> = server_names
+        .iter()
+        .filter(|name| mcp_config.get(name.as_str()).is_some_and(|c| c.get("url").is_some()))
+        .map(String::as_str)
+        .collect();
+    if remote.is_empty() {
+        return Ok(Vec::new());
+    }
+    let accounts = crate::core::integrations::created_accounts(&remote)?;
+    Ok(accounts.into_iter().map(|account| account.server).collect())
+}
+
 /// Validation messages for one MCP server, as reported after a sync.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct McpServerNote {
@@ -1097,11 +1135,18 @@ pub struct McpConfigSyncNotes {
     /// leaves them out of every agent file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_project: Vec<String>,
+    /// Servers the project lists that hold an account of an integration the
+    /// project does not use here. Sync leaves them out as well.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs_integration: Vec<String>,
 }
 
 impl McpConfigSyncNotes {
     pub fn is_empty(&self) -> bool {
-        self.skipped.is_empty() && self.warnings.is_empty() && self.other_project.is_empty()
+        self.skipped.is_empty()
+            && self.warnings.is_empty()
+            && self.other_project.is_empty()
+            && self.needs_integration.is_empty()
     }
 }
 

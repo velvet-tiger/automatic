@@ -360,7 +360,7 @@ fn library_servers(names: &[String]) -> Result<Vec<ExtraServer>, String> {
         .iter()
         .map(|name| {
             let config = built.get(name).ok_or_else(|| {
-                format!("The MCP server '{}' is not in the library, or cannot be used outside its project", name)
+                format!("The MCP server '{}' is not in the library, or cannot be used outside its project. For an integration's account, attach the integration to the project instead", name)
             })?;
             extra_mcp::from_library_config(name, config)
         })
