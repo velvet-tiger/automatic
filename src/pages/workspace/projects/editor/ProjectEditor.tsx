@@ -624,7 +624,7 @@ export function ProjectEditor({
   const selectionSeq = useRef(0);
   /** Gives back the save turn that the read after an integration change holds. */
   const releaseRead = useRef<(() => void) | null>(null);
-  /** Counts reads and saves of the docs index, so the reply of an older read cannot undo a save. */
+  /** Counts reads and saves of the docs index, so the reply of an older read replaces neither. */
   const docsSeq = useRef(0);
   const projectFileBusy = useRef(false);
   projectFileBusy.current = projectFileDirty || projectFileEditing;
@@ -1864,7 +1864,7 @@ export function ProjectEditor({
 
   const loadDocs = async (projectKey: string) => {
     const request = ++docsSeq.current;
-    const outdated = () => docsSeq.current !== request || selectedKeyRef.current !== projectKey;
+    const outdated = () => docsSeq.current !== request;
     try {
       const docs = JSON.parse(await invoke<string>("get_project_docs", { name: projectKey }));
       if (!outdated()) setProjectDocs(docs);

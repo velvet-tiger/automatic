@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../test/tauriMock";
 import { renderProjects } from "../../test/renderProjects";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { resetIntegrationChanges } from "../../lib/projectIntegrationChanges";
+import { changeProjectIntegrations, resetIntegrationChanges } from "../../lib/projectIntegrationChanges";
 import { account, deferred, integration } from "../../test/integrationFixtures";
 import { IntegrationProjects } from "./integrations/IntegrationProjects";
 import Projects from "./Projects";
@@ -213,6 +213,7 @@ function backend() {
     get_project_file_info: JSON.stringify([{ filename: "CLAUDE.md", agents: ["Claude Code"], exists: true }]),
     read_project_file: "Old text",
     save_project_file: null,
+    save_project_docs_raw: null,
     attach_integration_to_project: (args: InvokeArgs) => change(args, linear, (list) => [...list, "linear-work"]),
     detach_integration_from_project: (args: InvokeArgs) =>
       change(args, none, (list) => list.filter((name) => name !== "linear-work")),
@@ -580,6 +581,62 @@ describe("Project editor while an integration changes", () => {
     await removeServer("own-one");
     await waitFor(() => expect(servers("key-alpha", stored)).toEqual(["own-two", "linear-work"]));
     expect(stored["key-alpha"]!.directory).toBe("/tmp/moved");
+  });
+
+  it("keeps a skill import that finishes while the project is read again", async () => {
+    const { command, stored } = backend();
+    stored["key-alpha"] = { ...stored["key-alpha"]!, custom_skills: [{ name: "old-skill", content: "x" }] };
+    const download = deferred<void>();
+    const answer = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((name: string, args: InvokeArgs) => (name === "save_skill" ? download.promise : answer(name, args)));
+    await openProject("alpha");
+    await openTab("Skills");
+    fireEvent.click(await screen.findByTitle("Import to global skill registry"));
+    await attach();
+    const reread = holdReply("read_project", (args) => args?.name === "key-alpha");
+    await act(async () => command.resolve());
+    await waitFor(() => expect(reread.used()).toBe(true));
+    await act(async () => download.resolve());
+    await quiet();
+    await reread.release();
+    await unlocked();
+    await openTab("MCP");
+    await removeServer("own-one");
+    await waitFor(() => expect(servers("key-alpha", stored)).toEqual(["own-two", "linear-work"]));
+    expect(stored["key-alpha"]).toMatchObject({ skills: ["old-skill"] });
+    expect(stored["key-alpha"]!.custom_skills ?? []).toEqual([]);
+  });
+
+  it("gives the save turn back when the user leaves during a read that never returns", async () => {
+    const { command } = backend();
+    await openProject("alpha");
+    await attach();
+    const hung = holdReply("read_project", (args) => args?.name === "key-alpha");
+    await act(async () => command.resolve());
+    await waitFor(() => expect(hung.used()).toBe(true));
+    cleanup();
+    const next = vi.fn(async () => {});
+    await act(async () => void (await changeProjectIntegrations("key-alpha", "Linear", "Failed", next)));
+    expect(next).toHaveBeenCalled();
+  });
+
+  it("keeps a link added before a slow read of the docs answers", async () => {
+    const { command } = backend();
+    await openProject("alpha");
+    await attach();
+    const docs = holdReply("get_project_docs");
+    await act(async () => command.resolve());
+    await unlocked();
+    await openTab("Documentation");
+    fireEvent.click(await screen.findByRole("button", { name: "Links" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+    fireEvent.change(await screen.findByPlaceholderText("https://docs.example.com/reference"), { target: { value: "https://example.com/guide" } });
+    fireEvent.change(screen.getByPlaceholderText("What is this link useful for?"), { target: { value: "Guide" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add link" }));
+    expect(await screen.findByText("https://example.com/guide")).toBeInTheDocument();
+    await docs.release();
+    await quiet();
+    expect(screen.getByText("https://example.com/guide")).toBeInTheDocument();
   });
 
   it.each([
