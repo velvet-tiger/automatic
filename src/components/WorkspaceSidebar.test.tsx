@@ -4,6 +4,9 @@ import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../tes
 import type { SessionSummary } from "../lib/agentSessions";
 import { FAVOURITES_COLLAPSED_STORAGE_KEY, FAVOURITES_STORAGE_KEY } from "../lib/favouriteProjects";
 import { ALL_MAP_TAB, ALL_PULLS_TAB, ALL_SESSIONS_TAB } from "../lib/sections";
+import { ask, message } from "@tauri-apps/plugin-dialog";
+import { changeProjectIntegrations, resetIntegrationChanges } from "../lib/projectIntegrationChanges";
+import { deferred } from "../test/integrationFixtures";
 import WorkspaceSidebar from "./WorkspaceSidebar";
 
 const running = (id: string, project: string, activity: SessionSummary["activity"]): SessionSummary => ({
@@ -61,6 +64,32 @@ function dotIn(text: string): string | null {
   const button = screen.getByText(text).closest("button")!;
   return button.querySelector("[data-session-state]")?.getAttribute("data-session-state") ?? null;
 }
+
+describe("WorkspaceSidebar removing a project", () => {
+  it("does not remove a project while its integrations change", async () => {
+    resetInvokeMock();
+    localStorage.clear();
+    vi.mocked(ask).mockReset().mockResolvedValue(true);
+    mockInvoke({
+      get_project_summaries: [{ name: "app", local_key: "key-app", id: "id-app", directory: "/app" }],
+      list_groups: [],
+      delete_project: null,
+    });
+    renderSidebar(null);
+    const remove = await screen.findByRole("button", { name: "Remove app" });
+    const command = deferred<void>();
+    const change = changeProjectIntegrations("key-app", "Linear", "Failed", () => command.promise);
+    await act(async () => {});
+    fireEvent.click(remove);
+    await waitFor(() => expect(message).toHaveBeenCalledWith(expect.stringContaining("is being updated"), expect.anything()));
+    expect(ask).not.toHaveBeenCalled();
+    command.resolve();
+    await act(async () => void (await change));
+    fireEvent.click(remove);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("delete_project", { name: "key-app" }));
+    act(() => resetIntegrationChanges());
+  });
+});
 
 describe("WorkspaceSidebar session dots", () => {
   beforeEach(() => {

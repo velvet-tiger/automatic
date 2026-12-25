@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeRoute } from "../../../../../test/tauriMock";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ComponentProps } from "react";
+import { useEffect, type ComponentProps, type ReactNode } from "react";
 import { setUi2 } from "../../../../../lib/ui2";
 import type { Integration } from "../../../../../lib/integrations";
 import { resetSignIns } from "../../../../../lib/integrationSignIns";
-import { resetIntegrationChanges } from "../../../../../lib/projectIntegrationChanges";
+import { integrationRead, resetIntegrationChanges, useIntegrationChange } from "../../../../../lib/projectIntegrationChanges";
 import { account, ATTEMPT_ID, connectionStatus, deferred, integration } from "../../../../../test/integrationFixtures";
 import { emptyProject } from "../../helpers";
 import type { Project } from "../../types";
@@ -33,18 +33,26 @@ function show({
   const reload = vi.fn(async () => {});
   const onOpenInLibrary = vi.fn();
   const onOpenInDiscover = vi.fn();
+  /** Reads the project after each change, as the editor around the panel does. */
+  function Editor({ children }: { children: ReactNode }) {
+    const { reads } = useIntegrationChange("k-web");
+    useEffect(() => integrationRead("k-web")?.(), [reads]);
+    return children;
+  }
   render(
-    <IntegrationsPanel
-      project={{ ...emptyProject("web"), ...project }}
-      projectKey="k-web"
-      integrations={{ items, error, reload }}
-      readOnly={false}
-      archived={false}
-      dirty={false}
-      onOpenInLibrary={onOpenInLibrary}
-      onOpenInDiscover={onOpenInDiscover}
-      {...props}
-    />,
+    <Editor>
+      <IntegrationsPanel
+        project={{ ...emptyProject("web"), ...project }}
+        projectKey="k-web"
+        integrations={{ items, error, reload }}
+        readOnly={false}
+        archived={false}
+        dirty={false}
+        onOpenInLibrary={onOpenInLibrary}
+        onOpenInDiscover={onOpenInDiscover}
+        {...props}
+      />
+    </Editor>,
   );
   return { reload, onOpenInLibrary, onOpenInDiscover };
 }
@@ -287,17 +295,6 @@ describe.each([false, true])("Project > Integrations, UI 2.0 %s", (ui2) => {
     if (reason === "unsaved edits") return;
     await waitFor(() => expect(button("Ignore")).toBeEnabled());
     expect(reload).toHaveBeenCalled();
-  });
-
-  it.each(["succeeds", "fails"])("turns the actions on again once a command %s, before the list has loaded", async (end) => {
-    const running = deferred<void>();
-    const { reload } = show({ project: ASKED, routes: { ignore_project_integration: () => running.promise } });
-    reload.mockReturnValue(new Promise(() => {}));
-    fireEvent.click(button("Ignore"));
-    expect(button("Ignore")).toBeDisabled();
-    await act(async () => (end === "fails" ? running.reject("No.") : running.resolve()));
-    expect(reload).toHaveBeenCalled();
-    expect(button("Ignore")).toBeEnabled();
   });
 
   it("shows a refusal, and says when the project needs something this computer lacks", async () => {

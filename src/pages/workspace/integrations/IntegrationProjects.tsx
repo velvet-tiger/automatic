@@ -12,6 +12,7 @@ import { isArchived, projectKeyOf } from "../../../lib/projectIdentity";
 import {
   changeProjectIntegrations,
   dismissIntegrationChangeError,
+  isBusy,
   useIntegrationChange,
 } from "../../../lib/projectIntegrationChanges";
 import { UI2_PLAIN_PILL } from "../../../lib/ui2Classes";
@@ -21,7 +22,7 @@ const TAG = `shrink-0 px-1.5 py-0.5 rounded bg-surface text-text-muted text-[10p
 
 /** Takes the integration out of one project. Off while that project's integrations change. */
 function RemoveFromProject({ projectKey, name, onRemove }: { projectKey: string; name: string; onRemove: () => void }) {
-  const { busy } = useIntegrationChange(projectKey);
+  const busy = isBusy(useIntegrationChange(projectKey));
   return (
     <button type="button" onClick={onRemove} disabled={busy} aria-label={`Remove from ${name}`} className={REMOVE_BUTTON}>
       <X size={11} /> Remove
@@ -67,13 +68,13 @@ export function IntegrationProjects({
     .sort((a, b) => a.name.localeCompare(b.name));
   // A project added while the picker was open can no longer be chosen.
   const chosen = others.some((summary) => projectKeyOf(summary) === target) ? target : "";
-  const { busy } = useIntegrationChange(chosen);
+  const busy = isBusy(useIntegrationChange(chosen));
   const chooseAccount = item.connections.length > 1;
   const chosenAccount = item.connections.some((c) => c.id === account) ? account : "";
 
   const run = async (projectKey: string, action: () => Promise<unknown>, failure: string) => {
     setChanged(projectKey);
-    const done = await changeProjectIntegrations(projectKey, failure, action);
+    const done = await changeProjectIntegrations(projectKey, item.name, failure, action);
     // Another project may have been changed meanwhile, and a failure must show.
     if (!done) setChanged(projectKey);
     await onChanged();

@@ -22,6 +22,8 @@ import {
 import {
   changeProjectIntegrations,
   dismissIntegrationChangeError,
+  isBusy,
+  isLocked,
   useIntegrationChange,
 } from "../../../../../lib/projectIntegrationChanges";
 import { UI2_PANEL_COUNT, UI2_PANEL_HEADING, UI2_PANEL_TEXT_ACTION } from "../../../../../lib/ui2Classes";
@@ -69,11 +71,12 @@ export function IntegrationsPanel({
   onOpenInDiscover,
 }: IntegrationsPanelProps) {
   const { items, error: loadError, reload } = integrations;
-  const { busy, error } = useIntegrationChange(projectKey);
+  const change = useIntegrationChange(projectKey);
+  const { error } = change;
   const [openId, setOpenId] = useState<string | null>(null);
 
   const locked = lockedReason({ readOnly, archived });
-  const blocked = busy || dirty;
+  const blocked = isBusy(change) || isLocked(change) || dirty;
 
   const attached = project.integrations ?? [];
   const pending = project.pending_integrations ?? [];
@@ -87,20 +90,22 @@ export function IntegrationsPanel({
   const addable = all.filter((item) => isAdded(item) && !attached.includes(item.id));
   const unknown = items === null ? 0 : attached.filter((id) => !all.some((item) => item.id === id)).length;
 
-  const run = async (action: () => Promise<unknown>, failure: string) => {
-    await changeProjectIntegrations(projectKey, failure, action);
+  const run = async (item: Integration, action: () => Promise<unknown>, failure: string) => {
+    await changeProjectIntegrations(projectKey, item.name, failure, action);
     await reload();
   };
 
   /** `connectionId` is the account the screen named, or null when there is none to give. */
   const use = (item: Integration, connectionId: string | null) =>
     run(
+      item,
       () => invoke("attach_integration_to_project", { projectName: projectKey, id: item.id, connectionId }),
       `${item.name} could not be added`,
     );
 
   const ignore = (item: Integration) =>
     run(
+      item,
       () => invoke("ignore_project_integration", { projectName: projectKey, id: item.id }),
       `The request for ${item.name} could not be ignored`,
     );
@@ -150,6 +155,11 @@ export function IntegrationsPanel({
 
       <div className="space-y-2">
         {error && <ErrorNote message={error} onDismiss={() => dismissIntegrationChangeError(projectKey)} />}
+        {change.phase === "waiting" && (
+          <p role="status" className="text-[12px] text-text-muted">
+            Waiting for this project's changes to be saved…
+          </p>
+        )}
         <SignInNotices ids={used.map((item) => item.id)} />
         {loadError && <ErrorNote message={loadError} onRetry={() => void reload()} />}
         {locked && <p className="text-[12px] text-text-muted">{locked}</p>}
@@ -173,12 +183,14 @@ export function IntegrationsPanel({
             blocked={blocked}
             onChooseAccount={(connectionId) =>
               void run(
+                item,
                 () => invoke("set_project_integration_account", { projectName: projectKey, id: item.id, connectionId }),
                 `The ${item.name} account could not be changed`,
               )
             }
             onRemove={() =>
               void run(
+                item,
                 () => invoke("detach_integration_from_project", { projectName: projectKey, id: item.id }),
                 `${item.name} could not be removed`,
               )

@@ -13,7 +13,13 @@ import { ask, message } from "@tauri-apps/plugin-dialog";
 import { handleExternalLinkClick } from "../../../../lib/externalLinks";
 import { useProjectNavLayout } from "../../../../lib/projectNavLayout";
 import { useProjectSweepFinished } from "../../../../lib/projectSweeps";
-import { useIntegrationChangeEnd } from "../../../../lib/projectIntegrationChanges";
+import {
+  integrationRead,
+  integrationsChanging,
+  isLocked,
+  useIntegrationChange,
+  useReportUnsaved,
+} from "../../../../lib/projectIntegrationChanges";
 import { useIntegrations } from "../../../../lib/useIntegrations";
 import {
   loadProjectSummaries,
@@ -113,6 +119,7 @@ import { useProjectActivity } from "./useProjectActivity";
 import { AgentsPanel } from "./panels/AgentsPanel";
 import { SkillsPanel } from "./panels/SkillsPanel";
 import { IntegrationsPanel } from "./panels/IntegrationsPanel";
+import { ProjectLockNotice, useFocusAfterLock } from "./ProjectLock";
 import { McpServersPanel } from "./panels/McpServersPanel";
 import { ToolsPanel } from "./panels/ToolsPanel";
 import { RulesPanel } from "./panels/RulesPanel";
@@ -291,7 +298,10 @@ export function ProjectEditor({
   const { userId } = useCurrentUser();
   const { log, update } = useTaskLog();
 
-  const [project, setProject] = useState<Project | null>(initialProject);
+  // A project opened while its integrations change shows none: the copy is about to be replaced.
+  const [project, setProject] = useState<Project | null>(() =>
+    selectedKey && integrationsChanging(selectedKey) ? null : initialProject,
+  );
   const [dirty, setDirty] = useState(false);
   const [newName, setNewName] = useState("");
   // Wizard step 1 name handling. The name follows the folder basename until
@@ -614,6 +624,14 @@ export function ProjectEditor({
   const selectionSeq = useRef(0);
   const projectFileBusy = useRef(false);
   projectFileBusy.current = projectFileDirty || projectFileEditing;
+
+  // While its integrations change, the project takes no edits: every area that
+  // can change it is `inert`. It unlocks once SEAM 1 has read it again.
+  const integrationChange = useIntegrationChange(isCreating ? "" : (selectedKey ?? ""));
+  const locked = isLocked(integrationChange);
+  const editorBody = useRef<HTMLDivElement>(null);
+  useReportUnsaved(isCreating ? null : selectedKey, dirty || projectFileDirty);
+  useFocusAfterLock(selectedKey, locked, editorBody);
 
   // A read-only project is shown but never saved. An edit to it is undone
   // by reloading the stored project, and the header label says why.
@@ -1046,12 +1064,24 @@ export function ProjectEditor({
     return () => document.removeEventListener("mousedown", handler);
   }, [openInDropdownOpen]);
 
-  // SEAM 1 — load the active project whenever `selectedKey` changes (not in create flow).
+  // SEAM 1 — load the active project whenever `selectedKey` changes (not in create flow),
+  // and again after each change to its integrations.
   useEffect(() => {
     selectionSeq.current += 1;
-    if (selectedKey && !isCreating) void selectProject(selectedKey);
+    if (!selectedKey || isCreating) return;
+    if (integrationsChanging(selectedKey)) {
+      setProject(null);
+      setDirty(false);
+      return;
+    }
+    if (integrationChange.reads > 0) {
+      // An integration adds servers and skills to the library.
+      void loadAvailableMcpServers();
+      void loadAvailableSkills();
+    }
+    void selectProject(selectedKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedKey]);
+  }, [selectedKey, integrationChange.reads]);
 
   // After a project is selected via the router, switch to the requested tab.
   useEffect(() => {
@@ -1690,39 +1720,6 @@ export function ProjectEditor({
     setProject((held) => (held ? withCheckoutDecisions(held, fresh, base) : held));
   };
 
-  // Shows what a change to the project's integrations left. Unsaved edits are
-  // left alone: their save goes out as it is, and the project is read after it.
-  const [integrationsChanged, setIntegrationsChanged] = useState<{ key: string } | null>(null);
-  useIntegrationChangeEnd((key) => setIntegrationsChanged({ key }));
-  const heldKey = project?.local_key ?? project?.name;
-  useEffect(() => {
-    const key = integrationsChanged?.key;
-    // Right after a switch, the held project is still the one open before.
-    if (!key || key !== selectedKey || key !== heldKey || isCreating || dirty) return;
-    let superseded = false;
-    invoke<string>("read_project", { name: key, includePending: true })
-      .then((raw) => {
-        if (superseded) return;
-        const fresh = JSON.parse(raw) as Project;
-        setIntegrationsChanged(null);
-        noteContextsSaved(fresh.contexts);
-        setProject(fresh);
-        setProjectDetailsMap((prev) => new Map(prev).set(key, fresh));
-        // An integration adds servers and skills to the library, and rules to the files.
-        void loadAvailableMcpServers();
-        void loadAvailableSkills();
-        if (fresh.directory && !projectFileBusy.current) void loadProjectFiles(key);
-        notifyProjectUpdated();
-      })
-      .catch((err: unknown) => {
-        if (!superseded) setError(`The project could not be read again: ${err}`);
-      });
-    return () => {
-      superseded = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [integrationsChanged, selectedKey, heldKey, isCreating, dirty]);
-
   /** A group change must not read as a failure because its refresh failed. */
   const refreshAfterGroupChange = async (projectKey: string) => {
     try {
@@ -2295,6 +2292,7 @@ export function ProjectEditor({
       await cancelCreate();
     }
     const selection = ++selectionSeq.current;
+    const endRead = integrationRead(projectKey);
     try {
       // Fetch both the stored state and the autodetected state in parallel so
       // we can tell whether detection found anything new that hasn't been saved.
@@ -2302,7 +2300,7 @@ export function ProjectEditor({
         invoke<string>("autodetect_project_dependencies", { name: projectKey }),
         invoke<string>("read_project", { name: projectKey, includePending: true }),
       ]);
-      if (selectionSeq.current !== selection) return;
+      if (selectionSeq.current !== selection || integrationsChanging(projectKey)) return;
       const parsed = JSON.parse(rawDetected);
       const stored = JSON.parse(rawStored);
 
@@ -2426,8 +2424,11 @@ export function ProjectEditor({
       // selectedKey effect above has already started reloading it. Clearing here can win
       // the race against that load and wipe the top-level tool tabs (e.g. Build).
       setToolTab(null);
+      endRead?.();
     } catch (err: any) {
-      if (selectionSeq.current === selection) setError(`Failed to read project: ${err}`);
+      if (selectionSeq.current !== selection) return;
+      if (endRead) endRead(String(err));
+      else setError(`Failed to read project: ${err}`);
     }
   };
 
@@ -3630,7 +3631,7 @@ export function ProjectEditor({
               <div className="flex items-center">{topBarAccessory}</div>
 
               {project && (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2" inert={locked}>
                 {syncStatus && syncStatus !== "syncing" && (
                   <span className={`text-[12px] ${syncStatus.startsWith("Sync failed") ? "text-danger" : "text-success"}`}>
                     {syncStatus}
@@ -3793,10 +3794,12 @@ export function ProjectEditor({
             {/* The editor body stays mounted under `areaContent`, so unsaved edits and the open tab are kept. */}
             {project && (
             <div className={areaContent === undefined ? "flex flex-1 min-h-0 flex-col" : "hidden"}>
+            {selectedKey && !isCreating && <ProjectLockNotice projectKey={selectedKey} change={integrationChange} />}
             {/* ── Archived notice ─────────────────────────────────── */}
             {archived && (
               <div
                 role="status"
+                inert={locked}
                 className="flex flex-shrink-0 items-center justify-between gap-3 border-b border-border-strong/35 bg-bg-input px-6 py-2 text-[12px] text-text-muted"
               >
                 <span className="flex min-w-0 items-center gap-1.5">
@@ -3819,6 +3822,7 @@ export function ProjectEditor({
             {!archived && missingAfterUnarchive.length > 0 && (
               <div
                 role="status"
+                inert={locked}
                 className="flex flex-shrink-0 items-start justify-between gap-3 border-b border-border-strong/35 bg-bg-input px-6 py-2 text-[12px] text-warning"
               >
                 <span className="min-w-0">
@@ -3836,7 +3840,10 @@ export function ProjectEditor({
             )}
             {/* ── Project title ───────────────────────────────────── */}
             {!isCreating && (
-              <div className="flex flex-shrink-0 items-start justify-between gap-4 border-b border-border-strong/35 px-6 pt-4 pb-3">
+              <div
+                className="flex flex-shrink-0 items-start justify-between gap-4 border-b border-border-strong/35 px-6 pt-4 pb-3 inert:opacity-60"
+                inert={locked}
+              >
                 {/* Left: name + directory */}
                 <div className="min-w-0 flex-1">
                   {isRenaming ? (
@@ -4489,6 +4496,7 @@ export function ProjectEditor({
             })()}
 
             {/* Tab content */}
+            <div ref={editorBody} tabIndex={-1} inert={locked} className="flex min-h-0 flex-1 flex-col outline-none inert:opacity-60">
 
             {/* ── Project File tab (full-bleed layout) ──────────── */}
             {projectTab === "project_file" && project && (
@@ -4977,6 +4985,7 @@ export function ProjectEditor({
               </div>
             </div>
             )}
+            </div>
                 </>
               );
               if (navLayout === "sidebar" && !isSecondaryActive) {
@@ -5064,12 +5073,14 @@ export function ProjectEditor({
           // Loading: SEAM 1 (selectProject) or SEAM 2 (startCreate) will
           // populate `project` shortly. Render an empty pane to avoid flashing
           // the old "No Project Selected" empty state — the router now owns
-          // the no-selection screen (ProjectsOverview).
-          null
+          // the no-selection screen (ProjectsOverview). A project that is
+          // locked says so.
+          selectedKey && !isCreating && <ProjectLockNotice projectKey={selectedKey} change={integrationChange} />
         )}
       </div>
     </div>
 
+    {!locked && <>
     {/* ── Drift diff modal ─────────────────────────────────────────────── */}
     {driftDiffFile && (
       <DriftDiffModal
@@ -5226,6 +5237,7 @@ export function ProjectEditor({
         }}
       />
     )}
+    </>}
 
     </>
   );
