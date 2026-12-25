@@ -133,3 +133,76 @@ fn a_server_that_cannot_start_is_named_on_stderr_without_its_values() {
         assert!(error.contains(name) && !error.contains("library-value"), "{name}: {error}");
     }
 }
+
+/// A project server starts only in its own project. The refusal comes before
+/// any value is read: this one cannot be decrypted, and the error would say so.
+#[test]
+fn a_project_server_is_refused_outside_its_project_before_its_values_are_read() {
+    let home = home();
+    let config = |scope: &str| format!(r#"{{"command":"/bin/sh",{scope}"env":{{"DB_KEY":"enc:v1:not-real-ciphertext"}}}}"#);
+    save_server(&home, "scoped", &config(r#""_project":"another-project","#));
+    save_server(&home, "open", &config(""));
+    for (name, reason, other) in
+        [("scoped", "will not start project MCP server", "could not be read"), ("open", "could not be read", "will not start")]
+    {
+        let output = mcp_run(&home, name);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && output.stdout.is_empty(), "{name}");
+        assert!(error.contains(reason) && !error.contains(other), "{name}: {error}");
+    }
+}
+
+/// Accept connections on a free port and return its address and what arrived
+/// first on each connection. Each one gets the answer to a call with id 1.
+fn listen() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let address = format!("http://{}", listener.local_addr().expect("an address"));
+    let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = received.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap_or(0);
+            seen.lock().unwrap().push(String::from_utf8_lossy(&request[..read]).to_string());
+            let body = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+            // The client may have gone. The test looks at what arrived.
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (address, received)
+}
+
+#[test]
+fn a_proxy_from_the_agents_environment_never_sees_a_plain_http_servers_keys() {
+    use std::io::Write;
+    let home = home();
+    let (server, at_server) = listen();
+    let (proxy, at_proxy) = listen();
+    save_server(&home, "plain", &format!(r#"{{"type":"http","url":"{server}/mcp","headers":{{"X-Key":"library-value"}}}}"#));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_automatic"))
+        .args(["mcp-proxy", "plain"])
+        .env("HOME", home.dir.path())
+        .env_remove("AUTOMATIC_KEYCHAIN")
+        .envs(["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"].map(|name| (name, proxy.as_str())))
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .current_dir(home.dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary starts");
+    let mut stdin = child.stdin.take().expect("stdin");
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"ping"}}"#).expect("write");
+    drop(stdin);
+    let output = child.wait_with_output().expect("the child ends");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("\"result\""), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(at_server.lock().unwrap()[0].contains("library-value"));
+    assert!(at_proxy.lock().unwrap().is_empty(), "the proxy was used");
+}
