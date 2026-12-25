@@ -253,6 +253,28 @@ pub fn read_project(name: &str) -> Result<String, String> {
     serde_json::to_string_pretty(&project).map_err(|e| e.to_string())
 }
 
+/// The project stored for `ident`, or `None` when nothing is registered under
+/// it. An error when its registry entry or a file in its folder is there and
+/// cannot be read, naming that file. A save must not take that for a new
+/// project: it would replace the file with whatever the caller holds.
+///
+/// [`read_project`] reads a damaged registry entry as an empty project.
+pub fn stored_project(ident: &str) -> Result<Option<Project>, String> {
+    if !is_valid_name(ident) {
+        return Ok(None);
+    }
+    let Some(entry) = resolve_registry_entry(ident)? else {
+        return Ok(None);
+    };
+    let parsed = entry.contents.and_then(|contents| {
+        serde_json::from_value::<Project>(contents)
+            .map_err(|e| format!("Failed to parse {}: {}", entry.path.display(), e))
+    });
+    parsed.map_err(|e| format!("Invalid project registry data: {}", e))?;
+    let raw = read_project(ident)?;
+    serde_json::from_str(&raw).map(Some).map_err(|e| format!("Invalid project data: {}", e))
+}
+
 /// [`read_project`] plus `pending_project_mcp_servers`, for the app's
 /// project editor and its notice.
 ///

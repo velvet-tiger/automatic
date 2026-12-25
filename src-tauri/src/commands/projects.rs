@@ -378,11 +378,11 @@ fn save_reconciled_project(
     let member_groups = core::groups_listing(name);
     // Read once: the group reconcile, the new-project check and the agent
     // diff below all compare against the project as stored before this save.
-    let stored_raw = core::read_project(name);
-    let stored = stored_raw
-        .as_ref()
-        .ok()
-        .and_then(|raw| serde_json::from_str::<core::Project>(raw).ok());
+    // Files that are there and cannot be read stop the save, before anything
+    // is written: it would replace them.
+    let stored = core::stored_project(name).map_err(|e| {
+        format!("The project was not saved, because its stored copy could not be read. Repair the file, then save again. {}", e)
+    })?;
     // Before the reconciles, which act on the integrations.
     if let Some(stored) = &stored {
         core::integrations::keep_stored_integrations(&mut incoming, stored);
@@ -416,7 +416,7 @@ fn save_reconciled_project(
     }
 
     // Detect whether this is a brand-new project (no existing registry entry).
-    let is_new = stored_raw.is_err();
+    let is_new = stored.is_none();
 
     if is_new {
         // ── Case 1: Project is being added for the first time ─────────────

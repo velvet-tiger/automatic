@@ -283,7 +283,15 @@ pub fn read_project_files(
         fields.insert("name".into(), Value::String(fallback_name.to_string()));
     }
     let project: Project = serde_json::from_value(Value::Object(fields))
-        .map_err(|e| format!("Invalid project config in {}: {}", directory, e))?;
+        .map_err(|e| {
+            // The fields are merged, so either file can hold the bad one.
+            let files: Vec<String> = existing_config_path(directory)
+                .into_iter()
+                .chain(Some(project_state_path(directory)).filter(|path| path.is_file()))
+                .map(|path| path.display().to_string())
+                .collect();
+            format!("Invalid project config in {}: {}", files.join(" or "), e)
+        })?;
     // A cloned repo controls these names, and sync turns them into paths.
     super::validate_custom_asset_names(&project).map_err(|e| {
         let file = project_config_source_path(directory)
