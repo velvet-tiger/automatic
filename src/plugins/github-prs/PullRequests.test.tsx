@@ -115,7 +115,7 @@ describe("inbox loading", () => {
     });
     renderPage();
     await screen.findByText("Stored change");
-    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
     await screen.findByText("Or use a personal access token");
     expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBeNull();
   });
