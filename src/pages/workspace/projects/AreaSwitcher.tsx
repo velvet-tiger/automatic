@@ -3,8 +3,8 @@ import type { ProjectArea } from "../../../lib/projectAreas";
 import SessionDot from "../../utilities/agent-sessions/SessionDot";
 
 /**
- * A button of the switcher. A project's areas, plus Projects: a group's
- * project list, shown only on a group's pages, and Map: the Agent Map of
+ * A button of the switcher. A project's areas, plus Projects: the project
+ * list of the All and group pages, and Map: the Agent Map of
  * the All and group pages. Neither is a ProjectArea, because a project
  * never opens on them.
  */

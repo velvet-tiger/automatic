@@ -61,15 +61,15 @@ describe("AllAgentMap", () => {
   });
 
   it("shows the switcher with Map pressed, and its buttons leave for the other areas", () => {
-    const { onShowScopeSessions, onOpenScopeSettings } = renderPage(null, () => {});
+    const { onShowScopeSessions, onShowScopeProjects } = renderPage(null, () => {});
     const switcher = screen.getByRole("group", { name: "Workspace area" });
-    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Map", "Settings", "Pull Requests"]);
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Map", "Projects", "Pull Requests"]);
     expect(within(switcher).getByRole("button", { name: "Map" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("heading", { name: "Agent map" })).toHaveClass("sr-only");
     fireEvent.click(within(switcher).getByRole("button", { name: "Sessions" }));
     expect(onShowScopeSessions).toHaveBeenCalledTimes(1);
-    fireEvent.click(within(switcher).getByRole("button", { name: "Settings" }));
-    expect(onOpenScopeSettings).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(switcher).getByRole("button", { name: "Projects" }));
+    expect(onShowScopeProjects).toHaveBeenCalledTimes(1);
   });
 
   it("leaves paused sessions out of the dot on Sessions", () => {

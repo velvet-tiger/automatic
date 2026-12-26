@@ -37,8 +37,8 @@ function useClock(): number {
  * the provider narrows the sessions to it. The area switcher sits in the
  * top bar. `onShowScopeSessions` is its Sessions, and is also where Open
  * session and Open orchestrator go after opening the item.
- * `onOpenScopeSettings` is its Settings. `onShowScopeProjects` is its
- * Projects, shown only for a group. `onShowScopePulls` is its Pull
+ * `onShowScopeProjects` is its Projects. `onOpenScopeSettings` is its
+ * Settings, shown only for a group. `onShowScopePulls` is its Pull
  * Requests, shown only while it is set.
  */
 export default function AllAgentMap({ scope, onShowScopeSessions, onOpenScopeSettings, onShowScopeProjects, onShowScopePulls }: {
@@ -79,8 +79,8 @@ export default function AllAgentMap({ scope, onShowScopeSessions, onOpenScopeSet
   const areas: SwitcherArea[] = [
     "sessions",
     "map",
-    ...(groupScope ? (["projects"] as const) : []),
-    "settings",
+    "projects",
+    ...(groupScope ? (["settings"] as const) : []),
     ...(onShowScopePulls ? (["pulls"] as const) : []),
   ];
   return (

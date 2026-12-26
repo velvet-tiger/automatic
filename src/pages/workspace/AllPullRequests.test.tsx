@@ -37,7 +37,7 @@ describe("AllPullRequests", () => {
   it("shows every pull request with no scope, and the switcher with Pull Requests pressed", () => {
     const onShowScopeSessions = vi.fn();
     const onShowScopeMap = vi.fn();
-    const onOpenScopeSettings = vi.fn();
+    const onShowScopeProjects = vi.fn();
     render(
       <AllPullRequests
         scope={null}
@@ -45,21 +45,21 @@ describe("AllPullRequests", () => {
         sessions={[]}
         onShowScopeSessions={onShowScopeSessions}
         onShowScopeMap={onShowScopeMap}
-        onOpenScopeSettings={onOpenScopeSettings}
-        onShowScopeProjects={() => {}}
+        onOpenScopeSettings={() => {}}
+        onShowScopeProjects={onShowScopeProjects}
         onOpenSession={() => {}}
       />,
     );
     expect(screen.getByTestId("pulls-pane")).toHaveTextContent(/^every$/);
     const switcher = screen.getByRole("group", { name: "Workspace area" });
-    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Map", "Settings", "Pull Requests"]);
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Map", "Projects", "Pull Requests"]);
     expect(within(switcher).getByRole("button", { name: "Pull Requests" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(within(switcher).getByRole("button", { name: "Sessions" }));
     expect(onShowScopeSessions).toHaveBeenCalled();
     fireEvent.click(within(switcher).getByRole("button", { name: "Map" }));
     expect(onShowScopeMap).toHaveBeenCalled();
-    fireEvent.click(within(switcher).getByRole("button", { name: "Settings" }));
-    expect(onOpenScopeSettings).toHaveBeenCalled();
+    fireEvent.click(within(switcher).getByRole("button", { name: "Projects" }));
+    expect(onShowScopeProjects).toHaveBeenCalled();
   });
 
   it("limits a group to its projects and leaves out Sessions with agents off", () => {

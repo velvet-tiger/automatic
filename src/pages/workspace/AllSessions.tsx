@@ -34,11 +34,9 @@ function scopeTitle(scope: SessionScope): string {
  * Projects shows only its projects' sessions; the provider applies that
  * filter. The area switcher sits in the top bar, and Pause All and Stop All
  * sit at its right end. They act on the sessions this view shows.
- * `onOpenScopeSettings` is
- * its Settings: the Workspace front page, or a group's settings page.
- * `onShowScopeProjects` is its Projects, shown only for a group: the
- * group's project list. All and Other Projects have no Projects button,
- * because their Settings is already their project list.
+ * `onShowScopeProjects` is its Projects: the scope's project list.
+ * `onOpenScopeSettings` is its Settings, shown only for a group: the
+ * group's settings page. All and Other Projects have no settings page.
  * `onShowScopeMap` is its Map, the Agent Map, shown only while it is set.
  * `onShowScopePulls` is its Pull Requests, shown only while it is set (the
  * GitHub plugin is on). `onOpenSettings` opens a session's project in its
@@ -89,8 +87,8 @@ export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePro
   const areas: SwitcherArea[] = [
     "sessions",
     ...(onShowScopeMap ? (["map"] as const) : []),
-    ...(groupScope ? (["projects"] as const) : []),
-    "settings",
+    "projects",
+    ...(groupScope ? (["settings"] as const) : []),
     ...(onShowScopePulls ? (["pulls"] as const) : []),
   ];
   return (

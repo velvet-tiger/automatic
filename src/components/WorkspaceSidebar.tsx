@@ -138,7 +138,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
   // from a Sessions view or a project's Sessions area opens the scope's
   // Sessions view, as picking a project in a Sessions area keeps Sessions.
   // Pull Requests works the same way, and the Map keeps the Map. From
-  // anywhere else it opens the front page, which is the scope's Settings.
+  // anywhere else it opens the front page, which is the scope's Projects.
   const sessionsViewShown = activeTab === ALL_SESSIONS_TAB;
   const mapViewShown = activeTab === ALL_MAP_TAB;
   const pullsViewShown = activeTab === ALL_PULLS_TAB;

@@ -22,9 +22,9 @@ const NO_KEYS: ReadonlySet<string> = new Set();
  * This page opens the pull requests asked for from a session's chat, in
  * any scope (see `requestOpenPull`). Map, the Agent
  * Map, shows only while `onShowScopeMap` is set.
- * `onOpenScopeSettings` is its Settings: the Workspace front page, or a
- * group's settings page. `onShowScopeProjects` is its Projects, shown
- * only for a group: the group's project list. `onOpenSession` shows a
+ * `onShowScopeProjects` is its Projects: the scope's project list.
+ * `onOpenScopeSettings` is its Settings, shown only for a group: the
+ * group's settings page. `onOpenSession` shows a
  * project's Sessions area after "Review with agent" started a session in
  * it.
  */
@@ -70,8 +70,8 @@ export default function AllPullRequests({
   const areas: SwitcherArea[] = [
     ...(onShowScopeSessions ? (["sessions"] as const) : []),
     ...(onShowScopeMap ? (["map"] as const) : []),
-    ...(groupScope ? (["projects"] as const) : []),
-    "settings",
+    "projects",
+    ...(groupScope ? (["settings"] as const) : []),
     "pulls",
   ];
   return (

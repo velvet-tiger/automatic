@@ -816,18 +816,17 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
     </div>
   );
 
-  // The area switcher: Sessions and Map (agents on), Settings and Pull Requests
-  // (GitHub plugin on). Settings is this page for every project and Other
-  // Projects. A group's Settings is its own page, so a group's overview is
-  // its Projects button, pressed here. With neither Sessions nor Pull
-  // Requests on, a group shows the Group Settings button and no switcher.
+  // The area switcher: Sessions and Map (agents on), Projects, Settings (a
+  // group only) and Pull Requests (GitHub plugin on). This page is Projects,
+  // pressed here. With neither Sessions nor Pull Requests on there is no
+  // switcher, and a group shows the Group Settings button.
   const realGroup = filterGroup && filterGroup !== "__ungrouped__" ? filterGroup : null;
   const otherViews = onShowScopeSessions !== undefined || onShowScopeMap !== undefined || onShowScopePulls !== undefined;
   const scopeAreas: SwitcherArea[] = [
     ...(onShowScopeSessions ? (["sessions"] as const) : []),
     ...(onShowScopeMap ? (["map"] as const) : []),
-    ...(realGroup && otherViews ? (["projects"] as const) : []),
-    "settings",
+    "projects",
+    ...(realGroup ? (["settings"] as const) : []),
     ...(onShowScopePulls ? (["pulls"] as const) : []),
   ];
   const scopeState = onShowScopeSessions
@@ -836,10 +835,10 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
       return counts ? countsState(counts) : null;
     }))
     : null;
-  const scopeSwitcher = scopeAreas.length > 1 ? (
+  const scopeSwitcher = otherViews ? (
     <AreaSwitcher
       label={realGroup ? "Group area" : "Workspace area"}
-      area={realGroup ? "projects" : "settings"}
+      area="projects"
       areas={scopeAreas}
       sessionState={scopeState}
       onChange={(next) => {
