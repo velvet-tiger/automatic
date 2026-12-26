@@ -502,7 +502,7 @@ export default function SessionPanel({
     directActions === null
       ? null
       : mergeQueue.place !== null
-        ? whileQueued(directActions)
+        ? whileQueued(directActions, mergeQueue.place)
         : mergeQueue.known && offerQueue
           ? withMergeQueue(directActions, savedQueueArchive(session.project))
           : directActions;
@@ -580,6 +580,9 @@ export default function SessionPanel({
         return;
       case "archive":
         onArchive();
+        return;
+      case "archiveWhenDone":
+        if (!mergeQueue.busy) mergeQueue.archiveWhenDone();
         return;
       case "mergeQueue":
         if (mergeQueue.busy) return;

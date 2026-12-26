@@ -179,7 +179,8 @@ describe("Add to merge queue", () => {
     expect(addButton()).toBeNull();
     expect(mergeButton()).toBeNull();
     expect(screen.getByRole("button", { name: "Explain changes" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Archive chat" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Archive when done" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Archive chat" })).toBeNull();
   });
 
   it("adds the session to be archived after its merge, from the button's menu", async () => {
@@ -301,6 +302,21 @@ describe("a queued session", () => {
     await waitFor(() => expect(screen.queryByText("In merge queue · 1st")).toBeNull());
     expect(calls("session_merge_queue_remove")).toEqual([{ project: PROJECT_KEY, session: SESSION_ID }]);
     expect(mergeButton()).toBeInTheDocument();
+  });
+
+  it("archives when done, not now, while it merges", async () => {
+    let queue = [row(SESSION_ID, { merging: true })];
+    await renderPanel(2, {
+      session_merge_queue_list: () => queue,
+      session_merge_queue_archive_when_done: () => {
+        queue = [row(SESSION_ID, { merging: true, archiveAfter: true })];
+        return null;
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Archive when done" }));
+    expect(await screen.findByText("Merging now · Archives after merge")).toBeInTheDocument();
+    expect(calls("session_merge_queue_archive_when_done")).toEqual([{ project: PROJECT_KEY, session: SESSION_ID }]);
+    expect(screen.queryByRole("button", { name: /^Archive/ })).toBeNull();
   });
 
   it("cannot be removed while it merges, and reads the git step again once it leaves", async () => {

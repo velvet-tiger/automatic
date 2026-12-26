@@ -111,6 +111,8 @@ describe("the bar's buttons", () => {
       "Explain changes",
       "Archive chat",
     ]);
-    expect(labels(whileQueued(unmergedActions()))).toEqual(["Explain changes", "Archive chat"]);
+    const place = { position: 1, branch: "session/s1", into: "main", waiting: null, agentCanFix: false, merging: false, archiveAfter: false };
+    expect(labels(whileQueued(unmergedActions(), place))).toEqual(["Explain changes", "Archive when done"]);
+    expect(labels(whileQueued(unmergedActions(), { ...place, archiveAfter: true }))).toEqual(["Explain changes"]);
   });
 });

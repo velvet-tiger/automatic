@@ -579,6 +579,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             git_session_merge,
             session_merge_queue_add,
             session_merge_queue_remove,
+            session_merge_queue_archive_when_done,
             session_merge_queue_list,
             git_rebase_branch,
             git_cherry_pick,

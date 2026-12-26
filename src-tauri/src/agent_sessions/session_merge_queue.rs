@@ -223,6 +223,25 @@ impl SessionMergeQueue {
         })
     }
 
+    /// Archive session `session_id` once its branch is merged. Allowed while
+    /// its merge runs, unlike [`SessionMergeQueue::remove`]. Refused when it
+    /// is not in `project`'s queue, as when its merge has just ended.
+    /// Returns whether the queue changed.
+    pub fn archive_when_done(&self, project: &str, session_id: &str) -> Result<bool, String> {
+        let _guard = self.lock();
+        let mut found = false;
+        let changed = self.change(project, |items| {
+            if let Some(item) = items.iter_mut().find(|i| i.session_id == session_id) {
+                found = true;
+                item.archive_after = true;
+            }
+        })?;
+        if !found {
+            return Err("This session is no longer in the merge queue.".to_string());
+        }
+        Ok(changed)
+    }
+
     /// Take session `session_id` out of `project`'s queue at the user's
     /// request. Refused while its merge runs. Returns whether it was there.
     pub fn remove(&self, project: &str, session_id: &str) -> Result<bool, String> {
@@ -258,8 +277,10 @@ impl SessionMergeQueue {
     /// end the claim. A session queued again at another commit meanwhile
     /// stays, for its new work. With `conflicts`, the files `item` conflicts
     /// in, the same save notes that its agent has to be told. When the save
-    /// fails, [`SessionMergeQueue::settle_unsaved`] does it later.
-    pub fn settle(&self, project: &str, item: &QueueItem, conflicts: Vec<String>) -> Result<bool, String> {
+    /// fails, [`SessionMergeQueue::settle_unsaved`] does it later. Returns
+    /// the item as it was when it left, because the user can choose to
+    /// archive its session while it merges.
+    pub fn settle(&self, project: &str, item: &QueueItem, conflicts: Vec<String>) -> Result<Option<QueueItem>, String> {
         let mut live = self.lock();
         live.claims.remove(project);
         live.unsaved.insert(project.to_string(), (item.clone(), conflicts));
@@ -269,20 +290,23 @@ impl SessionMergeQueue {
     /// Save the removal that a failed [`SessionMergeQueue::settle`] left, if
     /// any, so an item already in its chat is not tried or recorded again.
     fn settle_unsaved(&self, project: &str) -> Result<bool, String> {
-        self.save_settled(&mut self.lock(), project)
+        Ok(self.save_settled(&mut self.lock(), project)?.is_some())
     }
 
-    /// Take `project`'s done item out of the file. Returns whether that
-    /// changed the queue.
-    fn save_settled(&self, live: &mut LiveState, project: &str) -> Result<bool, String> {
-        let Some((item, files)) = live.unsaved.get(project) else { return Ok(false) };
+    /// Take `project`'s done item out of the file. Returns it as it was
+    /// there, or `None` when it had left already.
+    fn save_settled(&self, live: &mut LiveState, project: &str) -> Result<Option<QueueItem>, String> {
+        let Some((item, files)) = live.unsaved.get(project) else { return Ok(None) };
         let mut queue = self.load()?;
-        let removed = change_list(&mut queue.projects, project, |items| items.retain(|i| !i.same_work(item)));
+        let mut removed = None;
+        change_list(&mut queue.projects, project, |items| {
+            removed = items.iter().position(|i| i.same_work(item)).map(|at| items.remove(at));
+        });
         if !files.is_empty() {
             let unsent = UnsentConflict { session_id: item.session_id.clone(), work: item.work.clone(), files: files.clone() };
             queue.unsent_conflicts.entry(project.to_string()).or_default().push(unsent);
         }
-        if removed || !files.is_empty() {
+        if removed.is_some() || !files.is_empty() {
             self.save(&queue)?;
         }
         live.unsaved.remove(project);
@@ -457,7 +481,7 @@ pub async fn drain_pass<W: QueueWork>(queue: &Arc<SessionMergeQueue>, project: &
 /// behind a blocked item does not count in the others' places.
 async fn drop_gone<W: QueueWork>(queue: &SessionMergeQueue, project: &str, work: &Arc<W>) -> Result<(), String> {
     for item in queue.items(project)? {
-        if work.standing(&item.session_id).await == Standing::Gone && queue.settle(project, &item, Vec::new())? {
+        if work.standing(&item.session_id).await == Standing::Gone && queue.settle(project, &item, Vec::new())?.is_some() {
             work.changed();
         }
     }
@@ -528,7 +552,7 @@ async fn finish_step<W: QueueWork>(
     item: &QueueItem,
     step: QueueStep,
 ) -> Result<(), String> {
-    let archive = item.archive_after && all_merged(&step);
+    let merged = all_merged(&step);
     let (events, conflicts) = match step {
         QueueStep::Settled(event) => (vec![event], Vec::new()),
         QueueStep::Conflicts(files) => (vec![conflict_event(&item.work, files.len(), true)], files),
@@ -543,8 +567,8 @@ async fn finish_step<W: QueueWork>(
     }
     let settled = queue.settle(project, item, conflicts);
     work.changed();
-    settled?;
-    if archive && !queue.holds(project, &item.session_id)? {
+    let archive_after = settled?.is_some_and(|left| left.archive_after);
+    if merged && archive_after && !queue.holds(project, &item.session_id)? {
         work.archive(&item.session_id).await;
     }
     send_conflicts(queue, project, work).await
