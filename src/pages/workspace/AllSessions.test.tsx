@@ -1,12 +1,21 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { ask } from "@tauri-apps/plugin-dialog";
 import type { ProjectEditorTab } from "../../lib/contextRail";
 import type { SessionSummary } from "../../lib/agentSessions";
+import type { OrchestratorSummary } from "../../lib/orchestrators";
+import { orchestratorFixture, sessionFixture } from "../../test/agentMapFixtures";
 
 const provider = vi.hoisted(() => ({
   sessions: [] as Partial<SessionSummary>[],
   scopeFilter: null as ReadonlySet<string> | null,
+  orchestrators: [] as OrchestratorSummary[],
+  bulkBusy: false,
+  pauseAll: vi.fn(async (): Promise<string | null> => null),
+  stopAll: vi.fn(async (): Promise<string | null> => null),
 }));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(async () => true) }));
 
 vi.mock("../utilities/agent-sessions/AgentSessionsProvider", () => {
   const projects = [
@@ -18,6 +27,10 @@ vi.mock("../utilities/agent-sessions/AgentSessionsProvider", () => {
       projects,
       sessions: provider.sessions,
       scopeFilter: provider.scopeFilter,
+      orchestrators: provider.orchestrators,
+      bulkBusy: provider.bulkBusy,
+      pauseAll: provider.pauseAll,
+      stopAll: provider.stopAll,
       projectName: (key: string) => projects.find((p) => p.key === key)?.name ?? key,
     }),
   };
@@ -150,5 +163,87 @@ describe("AllSessions", () => {
       provider.sessions = [];
       provider.scopeFilter = null;
     }
+  });
+});
+
+/** Lets the bulk action's dialog answer and its follow-up code run. */
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
+describe("AllSessions Pause All and Stop All", () => {
+  const renderAll = (scope: "Docs group" | null = null) =>
+    render(<AllSessions scope={scope} onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onOpenSettings={() => {}} onShowInProject={() => {}} />);
+
+  beforeEach(() => {
+    provider.sessions = [sessionFixture("a", "key-app", { turnActive: true }), sessionFixture("b", "key-docs", { turnActive: true })];
+    provider.scopeFilter = null;
+    provider.orchestrators = [];
+    provider.bulkBusy = false;
+    provider.pauseAll.mockClear();
+    provider.stopAll.mockClear();
+    vi.mocked(ask).mockReset();
+    vi.mocked(ask).mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    provider.sessions = [];
+    provider.scopeFilter = null;
+    provider.orchestrators = [];
+    provider.bulkBusy = false;
+  });
+
+  it("disables both buttons when no session can pause or stop", () => {
+    provider.sessions = [sessionFixture("a", "key-app", { activity: "waiting" })];
+    renderAll();
+    expect(screen.getByRole("button", { name: "Pause All" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Stop All" })).toBeDisabled();
+  });
+
+  it("disables both buttons while a bulk action runs", () => {
+    provider.bulkBusy = true;
+    renderAll();
+    expect(screen.getByRole("button", { name: "Pause All" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Stop All" })).toBeDisabled();
+  });
+
+  it("shows the message the action returns in the bar", async () => {
+    provider.pauseAll.mockResolvedValueOnce("Could not pause 1 of 2: boom");
+    renderAll();
+    fireEvent.click(screen.getByRole("button", { name: "Pause All" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not pause 1 of 2: boom");
+  });
+
+  it("runs nothing when the user answers no", async () => {
+    vi.mocked(ask).mockResolvedValueOnce(false);
+    renderAll();
+    fireEvent.click(screen.getByRole("button", { name: "Pause All" }));
+    await settle();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(provider.pauseAll).not.toHaveBeenCalled();
+  });
+
+  it("asks with the counts, then pauses the shown sessions and their orchestrators", async () => {
+    provider.orchestrators = [orchestratorFixture("o1", ["key-app"])];
+    renderAll();
+    fireEvent.click(screen.getByRole("button", { name: "Pause All" }));
+    await waitFor(() => expect(provider.pauseAll).toHaveBeenCalledWith({ sessionIds: ["a", "b"], orchestratorIds: ["o1"] }));
+    expect(ask).toHaveBeenCalledWith(
+      expect.stringContaining("Each session finishes its current step, then waits."),
+      expect.objectContaining({ title: "Pause 2 sessions and 1 orchestrator?", okLabel: "Pause all", kind: "warning" }),
+    );
+  });
+
+  it("stops only the sessions of the group it shows", async () => {
+    provider.scopeFilter = new Set(["key-docs"]);
+    renderAll("Docs group");
+    fireEvent.click(screen.getByRole("button", { name: "Stop All" }));
+    await waitFor(() => expect(provider.stopAll).toHaveBeenCalledWith({ sessionIds: ["b"], orchestratorIds: [] }));
+  });
+
+  it("shows an error, and runs nothing, when the confirmation cannot open", async () => {
+    vi.mocked(ask).mockRejectedValueOnce(new Error("no dialog"));
+    renderAll();
+    fireEvent.click(screen.getByRole("button", { name: "Pause All" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not show the confirmation");
+    expect(provider.pauseAll).not.toHaveBeenCalled();
   });
 });

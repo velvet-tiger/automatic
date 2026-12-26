@@ -1831,8 +1831,8 @@ mod tests {
             "t",
         );
         record.orchestrator_run = Some("o".into());
-        let asking = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::NeedsApproval, since: "t".into(), background_tasks: 0, retry_pending: false, running_subagents: Vec::new() };
-        let working = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::Working, since: "t".into(), background_tasks: 0, retry_pending: false, running_subagents: Vec::new() };
+        let asking = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::NeedsApproval, since: "t".into(), background_tasks: 0, retry_pending: false, turn_active: false, running_subagents: Vec::new() };
+        let working = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::Working, since: "t".into(), background_tasks: 0, retry_pending: false, turn_active: true, running_subagents: Vec::new() };
         assert!(run_needs_user(&[(record.clone(), Some(asking))], "o"));
         assert!(!run_needs_user(&[(record.clone(), Some(working))], "o"));
         assert!(!run_needs_user(&[(record, None)], "o"));

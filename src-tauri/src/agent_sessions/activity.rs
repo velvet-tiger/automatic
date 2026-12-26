@@ -162,6 +162,12 @@ impl Activity {
         self.retry_pending
     }
 
+    /// Whether a turn is in progress. A session can be at work with no turn,
+    /// when a subagent runs on after its turn ended. Cancelling does nothing then.
+    pub fn turn_active(&self) -> bool {
+        self.turn_active
+    }
+
     /// When the state last changed.
     pub fn since(&self) -> &str {
         &self.since
@@ -501,8 +507,10 @@ mod tests {
     fn a_subagent_that_outlives_its_turn_keeps_the_session_working() {
         let mut activity = Activity::new("t0");
         activity.apply(&SessionEvent::TurnStarted, "t1");
+        assert!(activity.turn_active());
         activity.apply(&subagent("a1", SubagentStatus::Running), "t2");
         assert_eq!(activity.apply(&ended(TurnStop::Completed), "t3"), None, "the session is still at work");
+        assert!(!activity.turn_active(), "the turn ended, and only the subagent runs");
         assert_eq!(activity.state(), SessionActivity::Working);
         assert_eq!(activity.since(), "t1", "the state did not change");
 

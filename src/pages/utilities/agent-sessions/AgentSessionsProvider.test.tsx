@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
+import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../../test/tauriMock";
 import { listen } from "@tauri-apps/api/event";
 import { AGENT_SESSION_EVENT, SESSIONS_CHANGED_EVENT, type SessionSummary } from "../../../lib/agentSessions";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
@@ -408,5 +408,115 @@ describe("AgentSessionsProvider list errors", () => {
       await loadOrchestratorsEnabled();
     });
     await waitFor(() => expect(state!.error).toBeNull());
+  });
+});
+
+describe("AgentSessionsProvider Pause All and Stop All", () => {
+  const running = (id: string): SessionSummary => ({ ...session(id, "key-app"), running: true, activity: "working", turnActive: true });
+
+  beforeEach(() => {
+    resetInvokeMock();
+    state = null;
+  });
+
+  it("pauses the orchestrators first, then each session, and reads the list before and after", async () => {
+    mount([running("s1"), running("s2")]);
+    await waitFor(() => expect(state!.sessions).toHaveLength(2));
+    invokeMock.mockClear();
+    const reads = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "agent_session_list").length;
+    const before = reads();
+
+    let message: string | null = "unset";
+    await act(async () => {
+      message = await state!.pauseAll({ sessionIds: ["s1", "s2"], orchestratorIds: ["o1"] });
+    });
+
+    const commands = invokeMock.mock.calls.map(([cmd]) => cmd);
+    expect(commands.indexOf("orchestrator_pause")).toBeLessThan(commands.indexOf("agent_session_pause"));
+    expect(invokeMock).toHaveBeenCalledWith("orchestrator_pause", { id: "o1" });
+    expect(invokeMock).toHaveBeenCalledWith("agent_session_pause", { sessionId: "s1" });
+    expect(invokeMock).toHaveBeenCalledWith("agent_session_pause", { sessionId: "s2" });
+    expect(reads() - before).toBe(2);
+    expect(message).toBeNull();
+    expect(state!.sessionError).toBeNull();
+    expect(state!.bulkBusy).toBe(false);
+  });
+
+  it("keeps going after one session fails, and returns the count", async () => {
+    mount([running("s1"), running("s2")]);
+    await waitFor(() => expect(state!.sessions).toHaveLength(2));
+    mockInvoke({
+      agent_session_list_agents: [],
+      agent_session_list: [running("s1"), running("s2")],
+      agent_session_transcript: [],
+      get_project_summaries: [],
+      agent_session_pause: (args: InvokeArgs) => {
+        if (args?.sessionId === "s2") throw new Error("backend said no");
+        return "sent";
+      },
+    });
+
+    let message: string | null = "unset";
+    await act(async () => {
+      message = await state!.pauseAll({ sessionIds: ["s1", "s2"], orchestratorIds: [] });
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith("agent_session_pause", { sessionId: "s1" });
+    expect(message).toBe("Could not pause 1 of 2: Error: backend said no");
+    expect(state!.sessionError).toBeNull();
+  });
+
+  it("leaves out a session that stopped working while the orchestrators paused", async () => {
+    mount([running("s1"), running("s2")]);
+    await waitFor(() => expect(state!.sessions).toHaveLength(2));
+    mockInvoke({
+      agent_session_list_agents: [],
+      agent_session_list: [running("s1"), { ...running("s2"), activity: "waiting" }],
+      agent_session_transcript: [],
+      get_project_summaries: [],
+    });
+    invokeMock.mockClear();
+
+    let message: string | null = "unset";
+    await act(async () => {
+      message = await state!.pauseAll({ sessionIds: ["s1", "s2"], orchestratorIds: [] });
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith("agent_session_pause", { sessionId: "s1" });
+    expect(invokeMock).not.toHaveBeenCalledWith("agent_session_pause", { sessionId: "s2" });
+    expect(message).toBeNull();
+  });
+
+  it("cancels each target's running turn when it stops them", async () => {
+    mount([running("s1")]);
+    await waitFor(() => expect(state!.sessions).toHaveLength(1));
+    invokeMock.mockClear();
+
+    await act(async () => {
+      await state!.stopAll({ sessionIds: ["s1"], orchestratorIds: [] });
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith("agent_session_cancel", { sessionId: "s1" });
+    expect(invokeMock).not.toHaveBeenCalledWith("agent_session_pause", expect.anything());
+  });
+
+  it("leaves out a session whose turn has ended while a subagent still runs", async () => {
+    mount([running("s1")]);
+    await waitFor(() => expect(state!.sessions).toHaveLength(1));
+    mockInvoke({
+      agent_session_list_agents: [],
+      agent_session_list: [{ ...running("s1"), turnActive: false, runningSubagents: ["a1"] }],
+      agent_session_transcript: [],
+      get_project_summaries: [],
+    });
+    invokeMock.mockClear();
+
+    let message: string | null = "unset";
+    await act(async () => {
+      message = await state!.stopAll({ sessionIds: ["s1"], orchestratorIds: [] });
+    });
+
+    expect(invokeMock).not.toHaveBeenCalledWith("agent_session_cancel", expect.anything());
+    expect(message).toBeNull();
   });
 });

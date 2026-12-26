@@ -17,6 +17,9 @@ import {
   renameSession,
   setSessionComplete,
   setSessionOnHold,
+  cancelTurn,
+  canPause,
+  canStopTurn,
   pauseSession,
   PROMPT_PENDING_NOTICE,
   restartPausedSession,
@@ -27,6 +30,8 @@ import {
   withTranscript,
   type AgentSetup,
   type ArchiveFrom,
+  type BulkTargets,
+  type PromptStatus,
   type SessionEventPayload,
   type SessionFeed,
   type SessionSummary,
@@ -35,6 +40,7 @@ import { forgetFeatureChoice } from "../../../lib/contextRail";
 import { forgetNextStep, peekNextStep } from "./nextStepCache";
 import {
   listOrchestrators,
+  pauseOrchestrator,
   setFocusedSession,
   ORCHESTRATOR_CHANGED_EVENT,
   type OrchestratorSummary,
@@ -43,6 +49,54 @@ import { useAgentSessionsEnabled } from "../../../lib/agentSessionsSetting";
 import { useOrchestratorsEnabled } from "../../../lib/orchestratorsSetting";
 import { isArchived, loadProjectSummaries, projectKeyOf } from "../../../lib/projectIdentity";
 import { mergedRefresh } from "../../../lib/mergedRefresh";
+
+/** One session's part of a bulk Pause All or Stop All. */
+type BulkStep = (sessionId: string) => Promise<PromptStatus | void>;
+
+/**
+ * Runs a bulk Pause All or Stop All. Orchestrators pause first, so none starts
+ * new work. Then `step` runs on each target session that `eligible` still
+ * accepts, judged on a fresh read: a turn can end while the orchestrators pause.
+ * A failure counts once, and the first error is kept. Returns the message to
+ * show, or null.
+ */
+async function applyBulk(
+  verb: "pause" | "stop",
+  targets: BulkTargets,
+  eligible: (session: SessionSummary) => boolean,
+  step: BulkStep,
+): Promise<string | null> {
+  let failed = 0;
+  let firstError: unknown = null;
+  for (const id of targets.orchestratorIds) {
+    try {
+      await pauseOrchestrator(id);
+    } catch (e: unknown) {
+      failed += 1;
+      firstError ??= e;
+    }
+  }
+  let current: SessionSummary[];
+  try {
+    current = await listSessions();
+  } catch (e: unknown) {
+    return `Could not check the sessions before they ${verb}: ${String(e)}`;
+  }
+  const ready = new Set(current.filter(eligible).map((s) => s.id));
+  const sessionIds = targets.sessionIds.filter((id) => ready.has(id));
+  const results = await Promise.allSettled(sessionIds.map(async (id) => step(id)));
+  let pending = false;
+  for (const result of results) {
+    if (result.status === "rejected") {
+      failed += 1;
+      firstError ??= result.reason;
+    } else if (result.value === "pending") {
+      pending = true;
+    }
+  }
+  if (failed > 0) return `Could not ${verb} ${failed} of ${sessionIds.length + targets.orchestratorIds.length}: ${String(firstError)}`;
+  return pending ? PROMPT_PENDING_NOTICE : null;
+}
 import type { ProjectOption } from "./NewSession";
 
 /**
@@ -109,6 +163,18 @@ export interface AgentSessionsState {
   setOnHold: (sessionId: string, onHold: boolean) => Promise<void>;
   /** Pause a working session (true), or ask a paused one to carry on (false). */
   setPaused: (sessionId: string, paused: boolean) => Promise<void>;
+  /**
+   * Pause every target: its orchestrators first, then the sessions that can
+   * still pause. Resolves to the message to show, or null.
+   */
+  pauseAll: (targets: BulkTargets) => Promise<string | null>;
+  /**
+   * Cancel the running work of each target session that still has some, after
+   * pausing its orchestrators as Pause All does. Resolves to the message to show, or null.
+   */
+  stopAll: (targets: BulkTargets) => Promise<string | null>;
+  /** True while a Pause All or Stop All runs. */
+  bulkBusy: boolean;
   /**
    * Move a saved session to another project, by key. It then runs in that
    * project's folder. A running session restarts there.
@@ -596,6 +662,32 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     [refreshSessions],
   );
 
+  /** Runs one bulk action at a time. The provider keeps the flag, so leaving the view does not reset it. */
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const bulkRunning = useRef(false);
+
+  /** Runs a bulk action, then refreshes both lists. Resolves to the message to show, or null. */
+  const runBulk = useCallback(
+    async (verb: "pause" | "stop", targets: BulkTargets, eligible: (session: SessionSummary) => boolean, step: BulkStep) => {
+      if (bulkRunning.current) return "Another pause or stop is still running.";
+      bulkRunning.current = true;
+      setBulkBusy(true);
+      try {
+        return await applyBulk(verb, targets, eligible, step);
+      } finally {
+        await refreshSessions();
+        await refreshOrchestrators();
+        bulkRunning.current = false;
+        setBulkBusy(false);
+      }
+    },
+    [refreshSessions, refreshOrchestrators],
+  );
+
+  const pauseAll = useCallback((targets: BulkTargets) => runBulk("pause", targets, canPause, pauseSession), [runBulk]);
+
+  const stopAll = useCallback((targets: BulkTargets) => runBulk("stop", targets, canStopTurn, cancelTurn), [runBulk]);
+
   const moveToProject = useCallback(
     async (sessionId: string, project: string) => {
       setSessionError(null);
@@ -684,6 +776,9 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     setArchived,
     setOnHold,
     setPaused,
+    pauseAll,
+    stopAll,
+    bulkBusy,
     moveToProject,
     setComplete,
     rename,

@@ -11,6 +11,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { NextStepState } from "../pages/utilities/agent-sessions/nextStep";
 import { shortHash } from "../pages/workspace/projects/git/logic";
 import type { GitTrustScan } from "./gitTrust";
+import type { OrchestratorSummary } from "./orchestrators";
 
 // ── Backend shapes ───────────────────────────────────────────────────────────
 
@@ -982,6 +983,9 @@ export interface SessionSummary {
   /** Whether a failed turn waits to be retried. Missing from builds before
    * the field existed. */
   retryPending?: boolean;
+  /** Whether a turn is in progress. False when only a subagent runs on after
+   * its turn. Missing from builds before the field existed. */
+  turnActive?: boolean;
   /** The ids of the subagents running now, sorted. Empty when not running.
    * Missing from builds before the field existed. */
   runningSubagents?: string[];
@@ -1098,6 +1102,94 @@ export function pauseLabel(session: SessionSummary): "Pausing" | "Paused" {
 export function canPause(session: SessionSummary): boolean {
   if (!session.running || session.onHold === true || session.paused === true) return false;
   return session.activity === "working" || session.backgroundTasks > 0 || session.retryPending === true;
+}
+
+/**
+ * Whether Stop All cancels the session's work: a turn in progress, or a
+ * failed turn waiting to be retried, which cancelling drops. Cancelling does
+ * nothing for a subagent that runs on after its turn, so that session is left
+ * out. The Stop button in the message box follows the open feed, which the
+ * list does not hold, so this reads the summary instead.
+ */
+export function canStopTurn(session: SessionSummary): boolean {
+  return session.running && (session.turnActive === true || session.retryPending === true);
+}
+
+/** The sessions and orchestrators that Pause All or Stop All acts on, by id. */
+export interface BulkTargets {
+  sessionIds: string[];
+  orchestratorIds: string[];
+}
+
+/**
+ * The orchestrators a bulk action pauses: each one in scope that is not
+ * paused already. A null scope covers every project.
+ */
+function bulkOrchestrators(orchestrators: readonly OrchestratorSummary[], scope: ReadonlySet<string> | null): OrchestratorSummary[] {
+  return orchestrators.filter((o) => !o.paused && (scope === null || o.projects.some((p) => scope.has(p))));
+}
+
+/**
+ * The targets of a bulk action over the sessions in `shown`, where
+ * `eligible` picks the sessions it acts on. A paused orchestrator holds the
+ * workers it started, so those sessions are left to that pause.
+ */
+function bulkTargets(
+  shown: readonly SessionSummary[],
+  orchestrators: readonly OrchestratorSummary[],
+  scope: ReadonlySet<string> | null,
+  eligible: (session: SessionSummary) => boolean,
+): BulkTargets {
+  const paused = bulkOrchestrators(orchestrators, scope);
+  const pausedIds = new Set(paused.map((o) => o.id));
+  const sessionIds = shown
+    .filter((s) => eligible(s) && !(s.orchestratorId && pausedIds.has(s.orchestratorId)))
+    .map((s) => s.id);
+  return { sessionIds, orchestratorIds: paused.map((o) => o.id) };
+}
+
+/** What Pause All acts on. `scope` is the shown sessions' scope, null for every project. */
+export function pauseAllTargets(
+  shown: readonly SessionSummary[],
+  orchestrators: readonly OrchestratorSummary[],
+  scope: ReadonlySet<string> | null,
+): BulkTargets {
+  return bulkTargets(shown, orchestrators, scope, canPause);
+}
+
+/** What Stop All acts on. It pauses the same orchestrators Pause All does. */
+export function stopAllTargets(
+  shown: readonly SessionSummary[],
+  orchestrators: readonly OrchestratorSummary[],
+  scope: ReadonlySet<string> | null,
+): BulkTargets {
+  return bulkTargets(shown, orchestrators, scope, canStopTurn);
+}
+
+/** The count with its noun, in the plural unless it is one. */
+function counted(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+/**
+ * The confirm dialog for a bulk action: its title, body and button. The
+ * counts come from the targets, so the user sees what happens before it does.
+ */
+export function bulkConfirmText(action: "pause" | "stop", targets: BulkTargets): { title: string; message: string; okLabel: string } {
+  const sessions = targets.sessionIds.length;
+  const orchestrators = targets.orchestratorIds.length;
+  const parts = [sessions > 0 ? counted(sessions, "session") : null, orchestrators > 0 ? counted(orchestrators, "orchestrator") : null];
+  const what = parts.filter((p): p is string => p !== null).join(" and ");
+  const lines: string[] = [];
+  if (sessions > 0) {
+    lines.push(action === "pause" ? "Each session finishes its current step, then waits. Its CLI keeps running." : "Each running turn is cut off. The sessions stay open.");
+  }
+  if (orchestrators > 0) lines.push("Each orchestrator ends its run, starts no new work, and holds the sessions it started.");
+  return {
+    title: `${action === "pause" ? "Pause" : "Stop"} ${what}?`,
+    message: lines.join(" "),
+    okLabel: action === "pause" ? "Pause all" : "Stop all",
+  };
 }
 
 /**
