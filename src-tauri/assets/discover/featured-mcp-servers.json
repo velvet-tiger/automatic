@@ -84,7 +84,7 @@
     "local": {
       "registry": "npm",
       "package": "@modelcontextprotocol/server-filesystem",
-      "version": null,
+      "version": "2.6.0",
       "transport": "stdio",
       "command": "npx -y @modelcontextprotocol/server-filesystem"
     },
@@ -619,9 +619,10 @@
     "local": {
       "registry": "pypi",
       "package": "mcp-server-git",
-      "version": "2026.1.14",
+      "version": "2026.12.25",
       "transport": "stdio",
-      "command": "uvx mcp-server-git"
+      "command": "uvx",
+      "args": ["--python", ">=3.11", "mcp-server-git>=2026.12.25"]
     },
     "auth": {
       "method": "none",
