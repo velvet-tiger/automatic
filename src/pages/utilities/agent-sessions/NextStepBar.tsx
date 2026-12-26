@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertCircle, ChevronDown, CircleCheck, FolderGit2, GitBranch, X } from "lucide-react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
@@ -18,7 +18,7 @@ import {
 } from "./nextStep";
 import { fixRequest, placeText } from "./mergeQueue";
 import type { SessionMergeQueue } from "./useMergeQueue";
-import { keepNextStep, keptNextStep, startNextStepRead } from "./nextStepCache";
+import { keepNextStep, keptNextStep, startNextStepRead, watchNextStep } from "./nextStepCache";
 import { GitChip } from "./NoticeLine";
 import { useOptionalRail } from "./rail/RailContext";
 import { SessionCommitBox, SessionGitResult, SessionMergePanel } from "./git/SessionGitPanels";
@@ -27,35 +27,24 @@ import { withNote } from "./git/sessionGitLogic";
 /**
  * The session's next step, read from git each time `enabled` turns on,
  * and again each time `refresh` changes, such as after a git action.
- * When it turns on, it starts with the step the app kept for the session,
- * such as one read when the turn ended, so the bar shows at once. `null`
- * while it loads with nothing kept, when it is off, and when the read
- * fails. A failed read is logged rather than shown, because the bar only
- * saves clicks. A read again keeps the last step until the new one arrives,
- * and keeps the same object when nothing changed, so a timed read does not
- * render the chat again.
+ * It shows the step the app keeps for the session, whichever read found it,
+ * so the bar shows at once after a read when the turn ended, and changes
+ * at once when a merge is recorded. `null` while it loads with nothing
+ * kept, and when it is off. A failed read is logged rather than shown,
+ * because the bar only saves clicks. A read again keeps the last step until
+ * the new one arrives.
  */
 export function useNextStep(sessionId: string, enabled: boolean, refresh: string | number = 0): NextStep | null {
-  const [step, setStep] = useState<NextStep | null>(() => (enabled ? keptNextStep(sessionId) : null));
-  useEffect(() => {
-    setStep(enabled ? keptNextStep(sessionId) : null);
-  }, [sessionId, enabled]);
+  const watch = useCallback((onChange: () => void) => watchNextStep(sessionId, onChange), [sessionId]);
+  const step = useSyncExternalStore(watch, () => keptNextStep(sessionId));
   useEffect(() => {
     if (!enabled) return;
-    let current = true;
     const read = startNextStepRead();
     invoke<unknown>("agent_session_next_step", { sessionId })
-      .then((reply) => {
-        const found = parseNextStep(reply);
-        keepNextStep(sessionId, found, read);
-        if (current) setStep((last) => (JSON.stringify(last) === JSON.stringify(found) ? last : found));
-      })
+      .then((reply) => keepNextStep(sessionId, parseNextStep(reply), read))
       .catch((e: unknown) => console.warn("[agent-sessions] could not read the next step", e));
-    return () => {
-      current = false;
-    };
   }, [sessionId, enabled, refresh]);
-  return step;
+  return enabled ? step : null;
 }
 
 /** What a button does, for its tooltip. */

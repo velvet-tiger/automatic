@@ -64,6 +64,14 @@ pub struct GitRepoState {
     pub has_commits: bool,
 }
 
+/// A repository's state and the commit it is on, without its history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitCheckoutState {
+    pub repo: GitRepoState,
+    /// The full hash HEAD is on. `None` before the first commit.
+    pub head: Option<String>,
+}
+
 /// Everything the Summary shows about a project's repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GitActivity {
@@ -82,16 +90,19 @@ pub struct GitActivity {
 // ── Parsing ───────────────────────────────────────────────────────────────────
 
 /// Parse `git status --porcelain=v2 --branch -z` output.
-fn parse_status(output: &[u8]) -> GitRepoState {
+fn parse_status(output: &[u8]) -> GitCheckoutState {
     let parsed = parse_porcelain_status(output);
     let header = parsed.header;
-    GitRepoState {
-        has_commits: header.head.is_some(),
-        branch: header.branch,
-        uncommitted_files: parsed.records,
-        upstream: header.upstream,
-        ahead: header.ahead,
-        behind: header.behind,
+    GitCheckoutState {
+        repo: GitRepoState {
+            has_commits: header.head.is_some(),
+            branch: header.branch,
+            uncommitted_files: parsed.records,
+            upstream: header.upstream,
+            ahead: header.ahead,
+            behind: header.behind,
+        },
+        head: header.head,
     }
 }
 
@@ -258,6 +269,35 @@ pub fn read_git_activity(
     read_git_activity_with(project_dir, project, git_install())
 }
 
+/// The state of the repository at `project_dir`, without its history. For
+/// callers that must answer fast: counting the lines of a busy repository's
+/// recent commits takes seconds. `Ok(None)` as for [`read_git_activity`].
+pub fn read_git_checkout(project_dir: &Path) -> Result<Option<GitCheckoutState>, String> {
+    match GitRepo::open_with(project_dir, git_install(), "see its history")? {
+        Some(git_repo) => read_status(&git_repo, project_dir),
+        None => Ok(None),
+    }
+}
+
+/// The state of `git_repo`, limited to `project_dir`. `Ok(None)` when it is
+/// not a repository.
+fn read_status(git_repo: &GitRepo, project_dir: &Path) -> Result<Option<GitCheckoutState>, String> {
+    let status_args = [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "-z",
+        "--ignore-submodules=all",
+        "--",
+        ".",
+    ];
+    match run_git(git_repo, &status_args, "status")? {
+        GitRun::NotARepository => Ok(None),
+        GitRun::TooLarge => Err(too_large_message("status", project_dir)),
+        GitRun::Output(out) => Ok(Some(parse_status(&out))),
+    }
+}
+
 /// [`read_git_activity`] with `git`, the install to run. `None` means there is
 /// no usable git.
 fn read_git_activity_with(
@@ -269,19 +309,8 @@ fn read_git_activity_with(
         return Ok(None);
     };
 
-    let status_args = [
-        "status",
-        "--porcelain=v2",
-        "--branch",
-        "-z",
-        "--ignore-submodules=all",
-        "--",
-        ".",
-    ];
-    let repo = match run_git(&git_repo, &status_args, "status")? {
-        GitRun::NotARepository => return Ok(None),
-        GitRun::TooLarge => return Err(too_large_message("status", project_dir)),
-        GitRun::Output(out) => parse_status(&out),
+    let Some(GitCheckoutState { repo, .. }) = read_status(&git_repo, project_dir)? else {
+        return Ok(None);
     };
     let line_stats = !git_repo.partial_clone();
     if !repo.has_commits {
@@ -429,7 +458,7 @@ mod tests {
 2 R. N... 100644 100644 100644 a a R100 new.rs\0old.rs\0\
 u UU N... 1 2 3 4 a b c conflict.rs\0\
 ? scratch/\0";
-        let state = parse_status(out);
+        let state = parse_status(out).repo;
         assert_eq!(state.branch.as_deref(), Some("main"));
         assert_eq!(state.upstream.as_deref(), Some("origin/main"));
         assert_eq!(state.ahead, Some(2));
@@ -440,7 +469,7 @@ u UU N... 1 2 3 4 a b c conflict.rs\0\
 
     #[test]
     fn a_gone_upstream_keeps_its_name_without_counts() {
-        let state = parse_status(b"# branch.oid abc\0# branch.head main\0# branch.upstream origin/old\0");
+        let state = parse_status(b"# branch.oid abc\0# branch.head main\0# branch.upstream origin/old\0").repo;
         assert_eq!(state.upstream.as_deref(), Some("origin/old"));
         assert_eq!(state.ahead, None);
     }
@@ -448,7 +477,7 @@ u UU N... 1 2 3 4 a b c conflict.rs\0\
     #[test]
     fn status_without_upstream_or_commits() {
         let out = b"# branch.oid (initial)\0# branch.head main\0";
-        let state = parse_status(out);
+        let state = parse_status(out).repo;
         assert_eq!(state.upstream, None);
         assert_eq!(state.ahead, None);
         assert_eq!(state.behind, None);
@@ -458,7 +487,7 @@ u UU N... 1 2 3 4 a b c conflict.rs\0\
 
     #[test]
     fn detached_head_has_no_branch() {
-        let state = parse_status(b"# branch.oid abc\0# branch.head (detached)\0");
+        let state = parse_status(b"# branch.oid abc\0# branch.head (detached)\0").repo;
         assert_eq!(state.branch, None);
     }
 

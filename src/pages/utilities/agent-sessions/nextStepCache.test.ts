@@ -3,10 +3,10 @@
  * or the step was forgotten after it started, and a read ahead of time
  * uses the command that saves nothing.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import type { NextStep } from "./nextStep";
-import { forgetNextStep, keepNextStep, keptNextStep, peekNextStep, startNextStepRead } from "./nextStepCache";
+import { forgetNextStep, keepNextStep, keptNextStep, noteMerged, peekNextStep, startNextStepRead, watchNextStep } from "./nextStepCache";
 
 const step = (aheadOfMain: number): NextStep => ({
   state: "unmerged",
@@ -56,5 +56,38 @@ describe("kept next step", () => {
     mockInvoke({ agent_session_peek_next_step: () => { throw new Error("no git"); } });
     await peekNextStep("s1");
     expect(keptNextStep("s1")).toBeNull();
+  });
+
+  it("does not let a read that started before a merge bring the unmerged step back", () => {
+    keepNextStep("s1", step(1), startNextStepRead());
+    const slow = startNextStepRead();
+    noteMerged("s1", "fix/scroll", "main");
+    keepNextStep("s1", step(1), slow);
+    expect(keptNextStep("s1")).toMatchObject({ state: "merged", aheadOfMain: 0 });
+    // A read that starts after the merge still has the last word.
+    keepNextStep("s1", step(2), startNextStepRead());
+    expect(keptNextStep("s1")).toMatchObject({ state: "unmerged", aheadOfMain: 2 });
+  });
+
+  it("does not let a read that started before a merge keep its step when none was kept", () => {
+    const slow = startNextStepRead();
+    noteMerged("s1", "fix/scroll", "main");
+    keepNextStep("s1", step(1), slow);
+    expect(keptNextStep("s1")).toBeNull();
+  });
+
+  it("tells watchers of a change, and not of an equal step", () => {
+    const onChange = vi.fn();
+    const stop = watchNextStep("s1", onChange);
+    keepNextStep("s1", step(1), startNextStepRead());
+    const first = keptNextStep("s1");
+    keepNextStep("s1", step(1), startNextStepRead());
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(keptNextStep("s1")).toBe(first);
+    noteMerged("s1", "fix/scroll", "main");
+    expect(onChange).toHaveBeenCalledTimes(2);
+    stop();
+    forgetNextStep("s1");
+    expect(onChange).toHaveBeenCalledTimes(2);
   });
 });
