@@ -48,14 +48,14 @@ describe("MissingSkillsNotice", () => {
     expect(screen.queryByRole("button", { name: "Restore gone" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Restore kept" }));
     await waitFor(() => expect(onRepaired).toHaveBeenCalledWith("app", { removed: null, error: null }));
-    expect(invokeMock).toHaveBeenCalledWith("restore_missing_skill", { name: "app", skillName: "kept", acknowledged: [] });
+    expect(invokeMock).toHaveBeenCalledWith("restore_missing_skill", { name: "app", skillName: "kept", acknowledged: [], acknowledgedFolders: [] });
   });
 
   it("removes only after the user confirms, and warns that the copy goes too", async () => {
     const onRepaired = renderNotice();
     fireEvent.click(screen.getByRole("button", { name: "Remove kept from project" }));
     let confirm = screen.getByRole("group", { name: "Remove kept?" });
-    expect(confirm).toHaveTextContent(/deletes the project's folder for it, which may hold the last copy. Restore it first/);
+    expect(confirm).toHaveTextContent(/deletes the project's copies of it, which may be the last ones. Copy the files .* first. Restore keeps only the copy in .agents\/skills/);
     fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
     expect(invokeMock).not.toHaveBeenCalled();
 
@@ -85,7 +85,7 @@ describe("MissingSkillsNotice", () => {
     expect(screen.queryByRole("button", { name: "Restore odd" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Remove odd from project" }));
     expect(screen.getByRole("group", { name: "Remove odd?" })).toHaveTextContent(
-      /deletes the project's folder for it, which may hold the last copy. Copy it somewhere else first/,
+      /deletes the project's copies of it, which may be the last ones. Copy the files .* first\./,
     );
   });
 
@@ -107,8 +107,8 @@ describe("MissingSkillsNotice", () => {
     mockInvoke({
       restore_missing_skill: (args: InvokeArgs) => {
         const seen = args!.acknowledged as string[];
-        if (seen.length === 0) return { status: "needs_confirmation", projects: [a] };
-        if (seen.length === 1) return { status: "needs_confirmation", projects: [a, b] };
+        if (seen.length === 0) return { status: "needs_confirmation", projects: [a], own_folders: [] };
+        if (seen.length === 1) return { status: "needs_confirmation", projects: [a, b], own_folders: [] };
         return { status: "restored", sync_error: null };
       },
     });
@@ -136,7 +136,26 @@ describe("MissingSkillsNotice", () => {
       name: "app",
       skillName: "kept",
       acknowledged: ["key-a", "key-b"],
+      acknowledgedFolders: [],
     });
+  });
+
+  it("asks before a restore replaces this project's own agent copy, and names the folder", async () => {
+    const folder = "/work/app/.claude/skills/kept";
+    mockInvoke({
+      restore_missing_skill: (args: InvokeArgs) =>
+        (args!.acknowledgedFolders as string[]).includes(folder)
+          ? { status: "restored", sync_error: null }
+          : { status: "needs_confirmation", projects: [], own_folders: [folder] },
+    });
+    const onRepaired = renderNotice();
+    fireEvent.click(screen.getByRole("button", { name: "Restore kept" }));
+    const ask = await screen.findByRole("group", { name: "Restore kept?" });
+    expect(ask).toHaveTextContent(`This project's own copy of "kept" in "${folder}" is different`);
+    expect(onRepaired).not.toHaveBeenCalled();
+    await waitFor(() => expect(within(ask).getByRole("button", { name: "Restore" })).toBeEnabled());
+    fireEvent.click(within(ask).getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(onRepaired).toHaveBeenCalledWith("app", { removed: null, error: null }));
   });
 
   it("tells a failed sync apart from a repair that changed nothing", async () => {

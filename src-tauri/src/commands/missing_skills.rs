@@ -8,7 +8,7 @@ use crate::core;
 
 use super::project_sweeps::{ensure_not_being_deleted, hold_library_writes};
 use super::projects::{
-    ensure_writable, is_sync_target, sync_configured_project, with_each_project_mut,
+    ensure_writable, sync_configured_project, with_each_project_mut,
 };
 use super::skills::queue_skill_sweep;
 
@@ -19,9 +19,14 @@ pub enum SkillRestore {
     /// The skill is back in the library. `sync_error` says why this project
     /// could not be synced afterwards, if it could not.
     Restored { sync_error: Option<String> },
-    /// Nothing changed. These projects hold different content for the skill,
-    /// which the restore would replace. Call again with their keys to go on.
-    NeedsConfirmation { projects: Vec<AffectedProject> },
+    /// Nothing changed. The restore would replace different content for the
+    /// skill in other `projects`, or in this project's own agent folders,
+    /// given in `own_folders` by path. Call again with the keys and paths to
+    /// go on.
+    NeedsConfirmation {
+        projects: Vec<AffectedProject>,
+        own_folders: Vec<String>,
+    },
 }
 
 /// A project whose own content for a skill a restore would replace.
@@ -42,9 +47,11 @@ pub struct SkillRemoval {
 /// Put a missing skill back in the library from the project's own copy, and
 /// sync the projects that name it. `name` is the project's identifier.
 ///
-/// That sync replaces the copies other projects hold. When one differs and
-/// its key is not in `acknowledged`, nothing changes and the reply names
-/// every such project, see [`SkillRestore::NeedsConfirmation`].
+/// That sync replaces the copies other projects hold, and those in this
+/// project's own agent folders, such as `.claude/skills/<name>`. When one
+/// differs and is not in `acknowledged` (project keys) or
+/// `acknowledged_folders` (paths), nothing changes and the reply names every
+/// such copy, see [`SkillRestore::NeedsConfirmation`].
 ///
 /// Allowed for a read-only or archived project, whose folder is only read.
 /// See [`core::stage_missing_skill`] for what is refused. An error means that
@@ -54,6 +61,7 @@ pub fn restore_missing_skill(
     name: &str,
     skill_name: &str,
     acknowledged: Vec<String>,
+    acknowledged_folders: Vec<String>,
 ) -> Result<SkillRestore, String> {
     ensure_not_being_deleted(&format!("skill:{skill_name}"), skill_name)?;
     let writes = hold_library_writes();
@@ -61,8 +69,16 @@ pub fn restore_missing_skill(
     let mut project = read_project(&ident)?;
     let staged = core::stage_missing_skill(&project, skill_name)?;
     let projects = projects_with_other_content(&ident, skill_name, &staged);
-    if projects.iter().any(|other| !acknowledged.contains(&other.key)) {
-        return Ok(SkillRestore::NeedsConfirmation { projects });
+    let writable = ensure_writable(&ident).is_ok();
+    let own_folders: Vec<String> = if writable {
+        staged.replaced_agent_folders(&project).iter().map(|f| f.display().to_string()).collect()
+    } else {
+        Vec::new()
+    };
+    if projects.iter().any(|other| !acknowledged.contains(&other.key))
+        || own_folders.iter().any(|folder| !acknowledged_folders.contains(folder))
+    {
+        return Ok(SkillRestore::NeedsConfirmation { projects, own_folders });
     }
     staged.publish()?;
     activity::log(
@@ -72,10 +88,7 @@ pub fn restore_missing_skill(
         skill_name,
     );
     // Synced here as well as in the sweep, so a failure reaches the user.
-    let synced = match ensure_writable(&ident) {
-        Ok(()) => sync_configured_project(&mut project),
-        Err(_) => Ok(()),
-    };
+    let synced = if writable { sync_configured_project(&mut project) } else { Ok(()) };
     drop(writes);
     // Other projects may name the skill too.
     queue_skill_sweep(skill_name);
@@ -92,7 +105,6 @@ fn projects_with_other_content(
     let mut affected = Vec::new();
     with_each_project_mut(|key, project| {
         if key != ident
-            && is_sync_target(project)
             && project.skills.iter().any(|skill| skill == skill_name)
             && staged.replaces_other_content(project)
         {
@@ -167,7 +179,7 @@ mod tests {
 
     /// Restore as the first click does, with nothing acknowledged.
     fn restore(name: &str) -> Result<SkillRestore, String> {
-        restore_missing_skill(name, "lost", Vec::new())
+        restore_missing_skill(name, "lost", Vec::new(), Vec::new())
     }
 
     const RESTORED: SkillRestore = SkillRestore::Restored { sync_error: None };
@@ -396,7 +408,10 @@ mod tests {
 
             assert_eq!(
                 restore("app"),
-                Ok(SkillRestore::NeedsConfirmation { projects: vec![affected(&first_key, "first")] })
+                Ok(SkillRestore::NeedsConfirmation {
+                    projects: vec![affected(&first_key, "first")],
+                    own_folders: Vec::new(),
+                })
             );
             assert_eq!(core::read_skill_raw("lost").unwrap(), "", "nothing changed");
             assert_eq!(text(&first), "# First\n");
@@ -405,8 +420,9 @@ mod tests {
 
             // Another project differs by the time the user confirms.
             fs::write(second.join(".agents/skills/lost/SKILL.md"), "# Second\n").expect("write");
-            let again = restore_missing_skill("app", "lost", vec![first_key.clone()]).unwrap();
-            let SkillRestore::NeedsConfirmation { projects } = again else {
+            let again =
+                restore_missing_skill("app", "lost", vec![first_key.clone()], Vec::new()).unwrap();
+            let SkillRestore::NeedsConfirmation { projects, .. } = again else {
                 panic!("must ask again: {again:?}");
             };
             assert_eq!(projects.len(), 2);
@@ -414,12 +430,94 @@ mod tests {
             assert_eq!(text(&second), "# Second\n");
 
             assert_eq!(
-                restore_missing_skill("app", "lost", vec![first_key, second_key]),
+                restore_missing_skill("app", "lost", vec![first_key, second_key], Vec::new()),
                 Ok(RESTORED)
             );
             assert_eq!((text(&first), text(&second)), ("# Lost\n".into(), "# Lost\n".into()));
             assert_eq!(text(&locked), "# Locked\n");
             assert_eq!(text(&archived), "# Archived\n");
+        });
+    }
+
+    #[test]
+    fn restore_asks_before_it_replaces_this_projects_own_agent_copy() {
+        with_temp_home(|_| {
+            let (_keep, dir) = make_project("app", |p| p.skills = vec!["lost".to_string()]);
+            write_copy(&dir);
+            let own = dir.join(".claude/skills/lost");
+            fs::create_dir_all(&own).expect("mkdir");
+            fs::write(own.join("SKILL.md"), "# Edited\n").expect("write");
+            fs::write(own.join("extra.md"), "mine").expect("write");
+            let folder = own.display().to_string();
+
+            assert_eq!(
+                restore("app"),
+                Ok(SkillRestore::NeedsConfirmation {
+                    projects: Vec::new(),
+                    own_folders: vec![folder.clone()],
+                })
+            );
+            assert_eq!(core::read_skill_raw("lost").unwrap(), "", "nothing changed");
+            assert_eq!(fs::read_to_string(own.join("SKILL.md")).unwrap(), "# Edited\n");
+            assert!(own.join("extra.md").exists());
+
+            assert_eq!(
+                restore_missing_skill("app", "lost", Vec::new(), vec![folder]),
+                Ok(RESTORED)
+            );
+            assert_eq!(fs::read_to_string(own.join("SKILL.md")).unwrap(), "# Lost\n");
+        });
+    }
+
+    #[test]
+    fn restore_does_not_ask_about_own_copies_that_no_sync_would_touch() {
+        for stop in ["read-only", "archived", "no agents"] {
+            with_temp_home(|_| {
+                let (_keep, dir) = make_project("app", |p| {
+                    p.skills = vec!["lost".to_string()];
+                    if stop == "no agents" {
+                        p.agents.clear();
+                    }
+                });
+                write_copy(&dir);
+                let own = dir.join(".claude/skills/lost");
+                fs::create_dir_all(&own).expect("mkdir");
+                fs::write(own.join("SKILL.md"), "# Edited\n").expect("write");
+                match stop {
+                    "read-only" => drop(core::set_project_read_only("app", true).expect("set")),
+                    "archived" => core::set_project_archived("app", true).expect("set"),
+                    _ => {}
+                }
+                assert_eq!(restore("app"), Ok(RESTORED), "{stop}");
+                assert_eq!(fs::read_to_string(own.join("SKILL.md")).unwrap(), "# Edited\n");
+            });
+        }
+    }
+
+    #[test]
+    fn restore_asks_about_a_copy_whose_name_is_also_a_custom_skill() {
+        with_temp_home(|_| {
+            let (_a, dir) = make_project("app", |p| p.skills = vec!["lost".to_string()]);
+            write_copy(&dir);
+            let (_b, other) = make_project("other", |p| {
+                p.skills = vec!["lost".to_string()];
+                p.custom_skills = Some(vec![core::CustomSkill {
+                    name: "lost".to_string(),
+                    content: "# Mine\n".to_string(),
+                }]);
+            });
+            write_copy(&other);
+            let copy = other.join(".agents/skills/lost/SKILL.md");
+            fs::write(&copy, "# Mine\n").expect("write");
+
+            let SkillRestore::NeedsConfirmation { projects, .. } = restore("app").unwrap() else {
+                panic!("must ask");
+            };
+            assert_eq!(projects[0].name, "other");
+            // The library wins over the custom skill, which is why it asks.
+            let keys = projects.into_iter().map(|project| project.key).collect();
+            assert_eq!(restore_missing_skill("app", "lost", keys, Vec::new()), Ok(RESTORED));
+            assert_eq!(fs::read_to_string(&copy).unwrap(), "# Lost\n");
         });
     }
 

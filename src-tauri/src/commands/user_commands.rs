@@ -69,7 +69,7 @@ pub fn delete_user_command(machine_name: String) -> Result<(), String> {
 /// use those profiles back in step. Run after the command is deleted.
 pub(crate) fn prune_user_command_references(machine_name: &str, progress: &SweepProgress) {
     for profile in
-        core::prune_asset_from_profiles(core::ProfileResourceKind::UserCommand, machine_name)
+        super::projects::prune_from_profiles(core::ProfileResourceKind::UserCommand, machine_name, progress)
     {
         reconcile_projects_referencing_profile(&profile, progress);
     }

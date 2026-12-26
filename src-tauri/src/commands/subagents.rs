@@ -75,7 +75,7 @@ pub fn delete_subagent(machine_name: String) -> Result<(), String> {
 /// profiles must stop listing it or the next reconcile would re-add it.
 pub(crate) fn prune_subagent_references(machine_name: &str, progress: &SweepProgress) {
     for profile in
-        core::prune_asset_from_profiles(core::ProfileResourceKind::UserAgent, machine_name)
+        super::projects::prune_from_profiles(core::ProfileResourceKind::UserAgent, machine_name, progress)
     {
         reconcile_projects_referencing_profile(&profile, progress);
     }

@@ -1,4 +1,6 @@
-import { projectSaveKey, savesWaiting, saveProject, saveProjectInTurn, takeSaveTurn } from "../../../../lib/projectSaves";
+import {
+  projectSaveKey, savesWaiting, saveProject, saveProjectInTurn, skillRemovalMark, takeSaveTurn, withoutSkillsRemovedSince,
+} from "../../../../lib/projectSaves";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, type ReactNode } from "react";
 import { DropdownMenu } from "../../../../components/DropdownMenu";
 import type { AgentOptions } from "../../../../components/AgentSelector";
@@ -3217,10 +3219,12 @@ export function ProjectEditor({
     if (!name || !displayName) return false;
     const seq = editSeq.current;
     savedSeq.current = seq;
+    const mark = skillRemovalMark();
     // The turn covers the re-read, so `saved` is this save and not a later one.
     const release = await takeSaveTurn(projectSaveKey(name));
     try {
-      const toSave = { ...snapshot, name: displayName, updated_at: new Date().toISOString() };
+      const current = withoutSkillsRemovedSince(name, snapshot, mark);
+      const toSave = { ...current, name: displayName, updated_at: new Date().toISOString() };
       await saveProjectInTurn(name, JSON.stringify(toSave, null, 2));
       // Re-read the project — the backend may have enriched it (e.g. plugin
       // skills/rules added when a plugin tool is toggled on).

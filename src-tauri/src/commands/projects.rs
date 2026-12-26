@@ -1858,7 +1858,9 @@ enum Unreadable {
 /// Projects are chosen first, so `progress` knows the total, and then handled
 /// one at a time. Each is read again under the project write lock, because
 /// anything read earlier may be stale by the time the sweep reaches it. A
-/// project that fails is recorded and the sweep carries on.
+/// project that fails is recorded and the sweep carries on. A project whose
+/// turn comes after the job no longer applies is left alone, see
+/// [`SweepProgress::run_while`].
 fn sweep_projects<S, A>(
     idents: Vec<String>,
     progress: &SweepProgress,
@@ -1896,7 +1898,7 @@ fn sweep_projects<S, A>(
         let writes = hold_library_writes();
         let outcome = read_swept_project(&ident).and_then(|mut project| {
             shown = project.name.clone();
-            if wanted(&ident, &project) {
+            if progress.still_applies() && wanted(&ident, &project) {
                 apply(&ident, &mut project)
             } else {
                 Ok(())
@@ -1936,18 +1938,9 @@ fn sweep_project_changes<M, A>(
     );
 }
 
-/// Whether a project has somewhere to sync to. An archived project has
-/// none: every library sweep and follow-up sync skips it.
-pub(crate) fn is_sync_target(project: &core::Project) -> bool {
-    !project.directory.is_empty()
-        && !project.agents.is_empty()
-        && !project.is_read_only_here()
-        && !project.local_archived
-}
-
 /// Sync a project that has somewhere to sync to.
 pub(crate) fn sync_configured_project(project: &mut core::Project) -> Result<(), String> {
-    if !is_sync_target(project) {
+    if !project.is_sync_target() {
         return Ok(());
     }
     sync::sync_project_without_autodetect(project).map(|_| ())
@@ -1972,7 +1965,7 @@ where
         all_project_idents(progress),
         progress,
         Unreadable::Log,
-        |_, project| is_sync_target(project) && references(project),
+        |_, project| project.is_sync_target() && references(project),
         |_, project| sync_configured_project(project),
     );
 }
@@ -2592,6 +2585,20 @@ pub(crate) fn rename_mcp_server_in_templates(old_name: &str, new_name: &str) {
         }
         changed
     });
+}
+
+/// Take a deleted item out of every profile, unless `progress` says the job
+/// no longer applies. Returns the profiles that changed.
+pub(crate) fn prune_from_profiles(
+    kind: core::ProfileResourceKind,
+    name: &str,
+    progress: &SweepProgress,
+) -> Vec<String> {
+    let _writes = hold_library_writes();
+    if !progress.still_applies() {
+        return Vec::new();
+    }
+    core::prune_asset_from_profiles(kind, name)
 }
 
 /// Remove `rule_name` from every template's `unified_rules`. A template that

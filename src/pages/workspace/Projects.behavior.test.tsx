@@ -404,7 +404,7 @@ describe("Projects — characterization", () => {
      * A project that names the missing skill "lost". `remove` is the reply to
      * its removal, which takes the name out of the stored project.
      */
-    function missingSkillRoutes(remove: { sync_error: string | null }, extra: Record<string, unknown> = {}) {
+    function missingSkillRoutes(remove: { sync_error: string | null } | Promise<{ sync_error: string | null }>, extra: Record<string, unknown> = {}) {
       let removed = false;
       const read = () =>
         JSON.stringify({
@@ -487,6 +487,30 @@ describe("Projects — characterization", () => {
         return JSON.parse((call![1] as { data: string }).data) as { skills: string[] };
       });
       expect(saved.skills).toEqual([]);
+    });
+
+    it("does not let an edit made during a removal save the skill back", async () => {
+      let finish: (reply: { sync_error: null }) => void = () => {};
+      mockInvoke(missingSkillRoutes(new Promise((resolve) => (finish = resolve))));
+      renderProjects();
+      await userEvent.click(await screen.findByRole("button", { name: /alpha/i }));
+      await userEvent.click(await screen.findByRole("button", { name: /^MCP/ }));
+      await userEvent.click(await screen.findByRole("button", { name: "Remove lost from project" }));
+      const question = screen.getByRole("group", { name: "Remove lost?" });
+      await userEvent.click(within(question).getByRole("button", { name: "Remove" }));
+      const row = (await screen.findByText("own-server")).closest(".group") as HTMLElement;
+      fireEvent.click(within(row).getByTitle("Remove"));
+      await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 60))));
+      const saves = () =>
+        invokeMock.mock.calls
+          .filter(([command]) => command === "save_project")
+          .map(([, args]) => JSON.parse((args as { data: string }).data) as { skills: string[]; mcp_servers: string[] });
+      expect(saves(), "the save waits for the removal").toEqual([]);
+
+      await act(async () => finish({ sync_error: null }));
+      await waitFor(() => expect(saves()).not.toEqual([]));
+      expect(saves().every((saved) => saved.skills.length === 0)).toBe(true);
+      expect(saves()[0]!.mcp_servers).toEqual([]);
     });
 
     it("reports a missing skill for a project without agents", async () => {

@@ -393,10 +393,14 @@ export interface AffectedProject {
   name: string;
 }
 
-/** Reply of `restore_missing_skill`. With `needs_confirmation`, nothing changed yet. */
+/**
+ * Reply of `restore_missing_skill`. With `needs_confirmation`, nothing changed
+ * yet. `own_folders` are paths of different copies in this project's own agent
+ * folders, which the restore would also replace.
+ */
 export type SkillRestore =
   | { status: "restored"; sync_error: string | null }
-  | { status: "needs_confirmation"; projects: AffectedProject[] };
+  | { status: "needs_confirmation"; projects: AffectedProject[]; own_folders: string[] };
 
 /** Reply of `remove_missing_skill`: the name is out, whatever `sync_error` says. */
 export interface SkillRemoval {

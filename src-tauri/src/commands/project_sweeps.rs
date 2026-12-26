@@ -89,6 +89,8 @@ pub(crate) struct SweepProgress {
     reporter: Option<Arc<dyn SweepReporter>>,
     started: Instant,
     tally: Mutex<Tally>,
+    /// Set by [`SweepProgress::run_while`].
+    applies: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
 }
 
 impl SweepProgress {
@@ -110,7 +112,29 @@ impl SweepProgress {
             reporter,
             started: Instant::now(),
             tally: Mutex::new(Tally::default()),
+            applies: Mutex::new(None),
         }
+    }
+
+    /// Run `work`, and leave alone each project or shared file whose turn
+    /// comes when `applies` is false. It is asked under the library write
+    /// lock, just before each one is changed.
+    pub(crate) fn run_while(
+        &self,
+        applies: impl Fn() -> bool + Send + Sync + 'static,
+        work: impl FnOnce(),
+    ) {
+        *lock_ignoring_poison(&self.applies) = Some(Arc::new(applies));
+        work();
+        *lock_ignoring_poison(&self.applies) = None;
+    }
+
+    /// Whether the current work still has to be done. Always true outside
+    /// [`SweepProgress::run_while`]. Ask while holding the library write lock.
+    pub(crate) fn still_applies(&self) -> bool {
+        // Cloned out, so the question is not asked while this lock is held.
+        let applies = lock_ignoring_poison(&self.applies).clone();
+        applies.is_none_or(|applies| applies())
     }
 
     pub(crate) fn add_total(&self, projects: usize) {

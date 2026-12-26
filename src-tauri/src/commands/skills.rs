@@ -71,7 +71,7 @@ pub fn delete_skill(name: &str) -> Result<(), String> {
 /// Take a deleted skill out of every profile and project, and re-sync the
 /// projects that changed. Run after the skill is deleted.
 pub(crate) fn prune_skill_references(name: &str, progress: &SweepProgress) {
-    core::prune_asset_from_profiles(core::ProfileResourceKind::Skill, name);
+    super::projects::prune_from_profiles(core::ProfileResourceKind::Skill, name, progress);
     super::projects::prune_skill_from_projects(name, progress);
 }
 

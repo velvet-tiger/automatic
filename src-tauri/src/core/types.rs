@@ -704,6 +704,16 @@ impl Project {
         self.local_read_only || self.read_only_owner.is_some()
     }
 
+    /// Whether a sync of this project writes to its folder. It needs a folder
+    /// and an agent, and an archived or read-only project gets no sync. As of
+    /// when the project was read.
+    pub fn is_sync_target(&self) -> bool {
+        !self.directory.is_empty()
+            && !self.agents.is_empty()
+            && !self.is_read_only_here()
+            && !self.local_archived
+    }
+
     pub fn enabled_mcp_servers(&self) -> Vec<String> {
         self.mcp_servers
             .iter()

@@ -13,7 +13,7 @@
 
 use crate::core::cloud_sync::{asset_exists, DeletedAsset, SyncPreview, SyncSummary};
 
-use super::project_sweeps::{hold_library_writes, run_sweep_and_wait};
+use super::project_sweeps::{run_sweep_and_wait, SweepProgress};
 use super::remote_sources::prune_removed_resource;
 
 const FLAG: &str = "cloud_sync";
@@ -63,31 +63,48 @@ pub async fn cloud_sync_library() -> Result<SyncSummary, String> {
 /// deleted. Blocks until the sweep queue has run it.
 ///
 /// Nothing stops the user from saving or restoring an asset between the
-/// delete and its turn in the queue. One that is back keeps its references.
+/// delete and the end of this job. See [`prune_assets`] for what that keeps.
 fn prune_deleted_assets(deleted: Vec<DeletedAsset>) -> Result<(), String> {
     if deleted.is_empty() {
         return Ok(());
     }
     run_sweep_and_wait("items deleted by a cloud sync".to_string(), move |progress| {
-        for asset in &deleted {
-            // Held from the check to the end of the prune, so the asset
-            // cannot come back in between.
-            let _writes = hold_library_writes();
-            match asset_exists(asset) {
-                Ok(false) => {}
-                Ok(true) => continue,
-                Err(e) => {
-                    progress.report_failure(
-                        &asset.name,
-                        format!("Could not check whether '{}' is still deleted: {e}", asset.name),
-                    );
-                    continue;
-                }
-            }
-            prune_removed_resource(resource_type(&asset.kind), &asset.name, progress);
-        }
+        prune_assets(&deleted, progress);
         Ok(())
     })
+}
+
+/// Take each asset out of what names it, one project or step at a time.
+///
+/// Before each one, under the library write lock, the asset is looked up
+/// again. Once it is back, the projects and shared files still to come keep
+/// their references. Those already handled do not get theirs back. The lock
+/// is released between them, so other writes get a turn.
+///
+/// Some saves, such as `save_skill`, do not take the lock. An asset saved
+/// after the look-up can still lose its reference in the one project, or the
+/// one step over the profiles, templates or global servers, that is being
+/// updated at that moment.
+fn prune_assets(deleted: &[DeletedAsset], progress: &SweepProgress) {
+    for asset in deleted {
+        match asset_exists(asset) {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(e) => {
+                progress.report_failure(
+                    &asset.name,
+                    format!("Could not check whether '{}' is still deleted: {e}", asset.name),
+                );
+                continue;
+            }
+        }
+        let wanted = asset.clone();
+        // An asset that cannot be looked up may be back.
+        let gone = move || matches!(asset_exists(&wanted), Ok(false));
+        progress.run_while(gone, || {
+            prune_removed_resource(resource_type(&asset.kind), &asset.name, progress)
+        });
+    }
 }
 
 /// The remote source type for a kind in the sync contract. Only sub-agents
@@ -131,6 +148,102 @@ mod tests {
         };
         let mut state = CloudSyncState::new_for_this_install();
         apply_sync_response(&mut state, &[], &response)
+    }
+
+    /// Brings a skill back when the first project is done, as a user could.
+    struct SaveAfterFirstProject {
+        reports: std::sync::Mutex<Vec<bool>>,
+    }
+
+    impl crate::commands::project_sweeps::SweepReporter for SaveAfterFirstProject {
+        fn report(&self, event: &crate::commands::project_sweeps::SweepEvent) {
+            if event.done == 0 {
+                return;
+            }
+            if event.done == 1 {
+                core::save_skill("cloud-mid-skill", "# Skill\n").expect("skill");
+            }
+            self.reports.lock().unwrap().push(core::holds_library_writes());
+        }
+    }
+
+    #[test]
+    fn an_asset_that_is_back_during_the_prune_stays_in_the_projects_still_to_come() {
+        with_temp_home(|_| {
+            core::save_skill("cloud-mid-skill", "# Skill\n").expect("skill");
+            let names = ["one", "two", "three"];
+            let _keep: Vec<_> = names
+                .iter()
+                .map(|name| {
+                    make_project(name, |p| p.skills = vec!["cloud-mid-skill".to_string()])
+                })
+                .collect();
+            let deleted = apply_remote_deletes(&[("skill", "cloud-mid-skill")]);
+
+            let reporter = std::sync::Arc::new(SaveAfterFirstProject { reports: Default::default() });
+            prune_assets(&deleted, &SweepProgress::reporting(reporter.clone()));
+
+            let kept = names.iter().filter(|name| !read_back(name).skills.is_empty()).count();
+            assert_eq!(kept, 2, "only the first project was handled before it came back");
+            let locked = reporter.reports.lock().unwrap().clone();
+            assert_eq!(locked, [false; 3], "the lock is released between projects");
+        });
+    }
+
+    #[test]
+    fn a_prune_that_no_longer_applies_changes_no_profile_template_project_or_global_server() {
+        with_temp_home(|_| {
+            let one = |name: &str| vec![name.to_string()];
+            core::save_mcp_server_config("cloud-off-server", r#"{"type":"stdio","command":"echo"}"#)
+                .expect("server");
+            core::save_rule("cloud-off-rule", "Rule", "Body\n").expect("rule");
+            let profile = core::ProjectProfile {
+                name: "cloud-off-profile".to_string(),
+                skills: one("cloud-off-skill"),
+                mcp_servers: one("cloud-off-server"),
+                rules: one("cloud-off-rule"),
+                user_commands: one("cloud-off-command"),
+                user_agents: one("cloud-off-agent"),
+                ..Default::default()
+            };
+            core::save_project_profile(&profile.name, &serde_json::to_string(&profile).unwrap())
+                .expect("profile");
+            let template = core::ProjectTemplate {
+                name: "cloud-off-template".to_string(),
+                unified_rules: one("cloud-off-rule"),
+                ..Default::default()
+            };
+            core::save_template(&template.name, &serde_json::to_string(&template).unwrap())
+                .expect("template");
+            crate::sync::global_mcp::apply_global_mcp("claude", one("cloud-off-server"))
+                .expect("global");
+            let (_keep, _) = make_project("app", |p| p.skills = one("cloud-off-skill"));
+
+            let progress = SweepProgress::silent();
+            for (kind, name) in [
+                ("skill", "cloud-off-skill"),
+                ("rule", "cloud-off-rule"),
+                ("agent", "cloud-off-agent"),
+                ("command", "cloud-off-command"),
+                ("mcp_server", "cloud-off-server"),
+            ] {
+                progress.run_while(|| false, || prune_removed_resource(kind, name, &progress));
+            }
+            assert!(progress.still_applies(), "the condition ends with the work");
+
+            let after = core::read_project_profile_parsed(&profile.name).expect("profile");
+            assert_eq!(after.skills, profile.skills);
+            assert_eq!(after.mcp_servers, profile.mcp_servers);
+            assert_eq!(after.rules, profile.rules);
+            assert_eq!(after.user_commands, profile.user_commands);
+            assert_eq!(after.user_agents, profile.user_agents);
+            let after: core::ProjectTemplate =
+                serde_json::from_str(&core::read_template(&template.name).unwrap()).unwrap();
+            assert_eq!(after.unified_rules, template.unified_rules);
+            let global = core::global_mcp::load_global_mcp_state().expect("state");
+            assert_eq!(global.agents["claude"].selected, one("cloud-off-server"));
+            assert_eq!(read_back("app").skills, one("cloud-off-skill"));
+        });
     }
 
     #[test]

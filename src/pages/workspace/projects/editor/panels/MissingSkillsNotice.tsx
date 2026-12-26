@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { AffectedProject, MissingSkill, ProjectProblem, SkillRemoval, SkillRepair, SkillRestore } from "../../types";
+import { removeSkillInSaveOrder } from "../../../../../lib/projectSaves";
 import { renderInlineCode } from "./inlineCode";
 import { NOTICE_DANGER_BUTTON, NOTICE_PRIMARY_BUTTON, NOTICE_SECONDARY_BUTTON, NoticeRow } from "./NoticeRow";
 
@@ -21,8 +22,15 @@ interface MissingSkillsNoticeProps {
 /** A repair that waits for the user's answer. */
 type Question =
   | { kind: "remove"; skillName: string }
-  /** The projects whose own content the restore would replace. */
-  | { kind: "restore"; skillName: string; projects: AffectedProject[] };
+  | ({ kind: "restore"; skillName: string } & ReplacedCopies);
+
+/** The different copies of a skill that a restore would replace. */
+interface ReplacedCopies {
+  /** Other projects that hold one. */
+  projects: AffectedProject[];
+  /** This project's own agent folders that hold one, by path. */
+  ownFolders: string[];
+}
 
 /** The project names skills the library no longer has. Offers a repair for each. */
 export function MissingSkillsNotice({ problem, selectedKey, readOnly, syncing, onRepaired }: MissingSkillsNoticeProps) {
@@ -45,15 +53,16 @@ export function MissingSkillsNotice({ problem, selectedKey, readOnly, syncing, o
     }
   };
 
-  const restore = (skillName: string, acknowledged: AffectedProject[]) =>
+  const restore = (skillName: string, acknowledged: ReplacedCopies) =>
     repair(skillName, "restore", async () => {
       const reply = await invoke<SkillRestore>("restore_missing_skill", {
         name: selectedKey,
         skillName,
-        acknowledged: acknowledged.map((project) => project.key),
+        acknowledged: acknowledged.projects.map((project) => project.key),
+        acknowledgedFolders: acknowledged.ownFolders,
       });
       if (reply.status === "needs_confirmation") {
-        setQuestion({ kind: "restore", skillName, projects: reply.projects });
+        setQuestion({ kind: "restore", skillName, projects: reply.projects, ownFolders: reply.own_folders });
         return null;
       }
       return { removed: null, error: syncFailure(`"${skillName}" is back in your library`, reply.sync_error) };
@@ -61,7 +70,9 @@ export function MissingSkillsNotice({ problem, selectedKey, readOnly, syncing, o
 
   const remove = (skillName: string) =>
     repair(skillName, "remove", async () => {
-      const reply = await invoke<SkillRemoval>("remove_missing_skill", { name: selectedKey, skillName });
+      const reply = await removeSkillInSaveOrder(selectedKey, skillName, () =>
+        invoke<SkillRemoval>("remove_missing_skill", { name: selectedKey, skillName }),
+      );
       return {
         removed: skillName,
         error: syncFailure(`"${skillName}" was removed from the project`, reply.sync_error),
@@ -69,7 +80,7 @@ export function MissingSkillsNotice({ problem, selectedKey, readOnly, syncing, o
     });
 
   const answer = (asked: Question) =>
-    void (asked.kind === "remove" ? remove(asked.skillName) : restore(asked.skillName, asked.projects));
+    void (asked.kind === "remove" ? remove(asked.skillName) : restore(asked.skillName, asked));
 
   return (
     <NoticeRow severity="problem" title={problem.title}>
@@ -83,7 +94,7 @@ export function MissingSkillsNotice({ problem, selectedKey, readOnly, syncing, o
             disabled={busy !== null || syncing}
             busy={busy === skill.name}
             question={question?.skillName === skill.name ? question : null}
-            onRestore={() => void restore(skill.name, [])}
+            onRestore={() => void restore(skill.name, { projects: [], ownFolders: [] })}
             onAskRemove={() => setQuestion({ kind: "remove", skillName: skill.name })}
             onCancel={() => setQuestion(null)}
             onConfirm={answer}
@@ -126,7 +137,7 @@ function MissingSkillRow({
       </div>
       {question ? (
         <div role="group" aria-label={`${verb} ${skill.name}?`} className="flex flex-wrap items-center gap-2 basis-full">
-          <span className="flex-1 min-w-0 basis-64 text-text-base">
+          <span className="flex-1 min-w-0 basis-64 text-text-base break-words">
             {question.kind === "restore" ? restoreWarning(question) : removalWarning(skill)}
           </span>
           <button type="button" onClick={() => onConfirm(question)} disabled={disabled} className={NOTICE_DANGER_BUTTON}>
@@ -198,14 +209,28 @@ function quoted(names: string[]): string {
 function removalWarning(skill: MissingSkill): string {
   const ask = `Remove "${skill.name}" from this project?`;
   if (!skill.removal_deletes) return ask;
-  const keep = canRestore(skill) ? "Restore it first" : "Copy it somewhere else first";
-  return `${ask} Automatic then deletes the project's folder for it, which may hold the last copy. ${keep} if you want to keep it.`;
+  // A restore replaces the agents' own copies, so it is no way to keep those.
+  const restore = canRestore(skill) ? " Restore keeps only the copy in .agents/skills." : "";
+  return `${ask} Automatic then deletes the project's copies of it, which may be the last ones. Copy the files you want to keep somewhere else first.${restore}`;
 }
 
-/** What the user confirms before a restore that reaches other projects. */
-function restoreWarning({ skillName, projects }: { skillName: string; projects: AffectedProject[] }): string {
-  const names = quoted(projects.map((project) => project.name));
-  return projects.length === 1
-    ? `The project ${names} has a different copy of "${skillName}". Restoring replaces it with this project's copy. Restore anyway?`
-    : `The projects ${names} have different copies of "${skillName}". Restoring replaces them with this project's copy. Restore anyway?`;
+/** What the user confirms before a restore that replaces different copies. */
+function restoreWarning({ skillName, projects, ownFolders }: { skillName: string } & ReplacedCopies): string {
+  const parts: string[] = [];
+  if (ownFolders.length > 0) {
+    parts.push(
+      ownFolders.length === 1
+        ? `This project's own copy of "${skillName}" in ${quoted(ownFolders)} is different from the one that Restore uses. Restoring deletes it and puts the restored skill there.`
+        : `This project's own copies of "${skillName}" in ${quoted(ownFolders)} are different from the one that Restore uses. Restoring deletes them and puts the restored skill there.`,
+    );
+  }
+  if (projects.length > 0) {
+    const names = quoted(projects.map((project) => project.name));
+    parts.push(
+      projects.length === 1
+        ? `The project ${names} has a different copy of "${skillName}". Restoring replaces it with the restored skill.`
+        : `The projects ${names} have different copies of "${skillName}". Restoring replaces them with the restored skill.`,
+    );
+  }
+  return `${parts.join(" ")} Restore anyway?`;
 }

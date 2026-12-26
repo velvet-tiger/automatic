@@ -72,21 +72,24 @@ fn shared_skills_dir(project: &Project) -> PathBuf {
 fn agent_skills_dirs(project: &Project) -> Vec<PathBuf> {
     let write_dir = crate::sync::project_write_dir(Path::new(&project.directory), &project.mode);
     let shared = shared_skills_dir(project);
-    project
-        .agents
-        .iter()
-        .filter_map(|id| crate::agent::from_id(id))
-        .flat_map(|agent| agent.skill_dirs(&write_dir))
-        .filter(|dir| *dir != shared)
-        .collect()
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for agent in project.agents.iter().filter_map(|id| crate::agent::from_id(id)) {
+        for dir in agent.skill_dirs(&write_dir) {
+            if dir != shared && !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    dirs
 }
 
 /// Whether taking `name` out of `project` lets a sync delete a folder that
 /// holds the skill: in the shared folder or in a configured agent's own. The
 /// folder need not be one that can be restored. A symlink does not count, as
-/// the sync deletes only the link. Reads only.
+/// the sync deletes only the link. False when no sync of the project would
+/// run. Reads only.
 pub fn removal_deletes_skill_folder(project: &Project, name: &str) -> bool {
-    if project.directory.is_empty() || !super::is_valid_name(name) {
+    if !project.is_sync_target() || !super::is_valid_name(name) {
         return false;
     }
     let mut dirs = agent_skills_dirs(project);
@@ -202,17 +205,29 @@ pub fn stage_missing_skill(project: &Project, name: &str) -> Result<StagedSkill,
 impl StagedSkill {
     /// Whether a sync of `project` after the restore would replace content
     /// that differs from this copy, in the shared folder or in an agent's
-    /// own. A folder that cannot be compared counts as different. A custom
-    /// skill of the project keeps its own text, so it is not replaced.
+    /// own. A folder that cannot be compared counts as different. False when
+    /// no sync of the project would run.
+    ///
+    /// A custom skill of the same name does not protect the content: sync
+    /// writes the library's skill for a name the project also lists.
     pub fn replaces_other_content(&self, project: &Project) -> bool {
-        let custom = project.custom_skills.as_deref().unwrap_or(&[]);
-        if project.directory.is_empty() || custom.iter().any(|skill| skill.name == self.name) {
-            return false;
+        project.is_sync_target()
+            && (self.differs_from(&shared_skills_dir(project).join(&self.name), false)
+                || !self.replaced_agent_folders(project).is_empty())
+    }
+
+    /// The folders for this skill among the agents' own in `project` that a
+    /// sync after the restore would replace, and whose content differs from
+    /// this copy. Empty when no sync of the project would run.
+    pub fn replaced_agent_folders(&self, project: &Project) -> Vec<PathBuf> {
+        if !project.is_sync_target() {
+            return Vec::new();
         }
-        self.differs_from(&shared_skills_dir(project).join(&self.name), false)
-            || agent_skills_dirs(project)
-                .iter()
-                .any(|dir| self.differs_from(&dir.join(&self.name), true))
+        agent_skills_dirs(project)
+            .into_iter()
+            .map(|dir| dir.join(&self.name))
+            .filter(|folder| self.differs_from(folder, true))
+            .collect()
     }
 
     /// `may_be_partial` accepts a folder that holds the same SKILL.md and
@@ -597,6 +612,15 @@ mod tests {
             assert!(removal_deletes_skill_folder(&project, "lost"));
             // Without its SKILL.md it cannot be restored, but it still goes.
             fs::remove_file(copy.join("SKILL.md")).expect("remove");
+            for stop in [
+                |p: &mut Project| p.agents.clear(),
+                |p: &mut Project| p.local_read_only = true,
+                |p: &mut Project| p.local_archived = true,
+            ] {
+                let mut unsynced = project.clone();
+                stop(&mut unsynced);
+                assert!(!removal_deletes_skill_folder(&unsynced, "lost"), "no sync runs");
+            }
             assert!(removal_deletes_skill_folder(&project, "lost"));
             fs::remove_dir_all(&copy).expect("remove");
             assert!(!removal_deletes_skill_folder(&project, "lost"));
@@ -605,8 +629,6 @@ mod tests {
             fs::create_dir_all(&claude).expect("mkdir");
             assert!(removal_deletes_skill_folder(&project, "lost"));
             assert!(!removal_deletes_skill_folder(&project, "../skills/lost"));
-            project.agents.clear();
-            assert!(!removal_deletes_skill_folder(&project, "lost"), "no agent's folder is cleaned");
         });
     }
 
@@ -614,7 +636,9 @@ mod tests {
     #[test]
     fn removal_deletes_only_the_link_of_a_linked_skill() {
         with_temp_home(|home| {
-            let (project, copy) = project_with_copy(home);
+            let (mut project, copy) = project_with_copy(home);
+            project.agents = vec!["claude".to_string()];
+            assert!(removal_deletes_skill_folder(&project, "lost"));
             let elsewhere = home.join("elsewhere");
             fs::rename(&copy, &elsewhere).expect("move");
             std::os::unix::fs::symlink(&elsewhere, &copy).expect("link");
@@ -642,9 +666,8 @@ mod tests {
 
             fs::write(copy.join("notes.md"), "mine").expect("write");
             assert!(staged.replaces_other_content(&other), "another file");
-            other.custom_skills =
-                Some(vec![CustomSkill { name: "lost".to_string(), content: String::new() }]);
-            assert!(!staged.replaces_other_content(&other), "a custom skill is kept");
+            other.agents.clear();
+            assert!(!staged.replaces_other_content(&other), "no sync runs");
         });
     }
 
