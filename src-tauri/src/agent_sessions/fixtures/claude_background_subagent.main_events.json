@@ -75,6 +75,12 @@
   },
   {
     "count": 1,
+    "tasks": [
+      {
+        "description": "Sleep for 25 seconds in background",
+        "id": "bzwfib3as"
+      }
+    ],
     "type": "backgroundTasksChanged"
   },
   {
@@ -108,6 +114,12 @@
   },
   {
     "count": 1,
+    "tasks": [
+      {
+        "description": "Sleep for 25 seconds in background",
+        "id": "bzwfib3as"
+      }
+    ],
     "type": "backgroundTasksChanged"
   },
   {

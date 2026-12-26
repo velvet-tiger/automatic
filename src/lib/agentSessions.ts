@@ -852,7 +852,7 @@ export type SessionEvent =
    * Null follows the detected state again. Not shown in the chat. */
   | { type: "completeMarked"; complete: boolean | null }
   /** The number of open background tasks that are not subagents changed. */
-  | { type: "backgroundTasksChanged"; count: number }
+  | { type: "backgroundTasksChanged"; count: number; tasks?: { id: string; description: string }[] }
   /** Plan limits or context use. A null field did not change. */
   | {
       type: "usageUpdated";
@@ -992,6 +992,13 @@ export interface SessionSummary {
   /** Open background tasks that are not subagents, such as shell commands.
    * The agent starts a turn by itself when one ends. 0 when not running. */
   backgroundTasks: number;
+  /** How many of `backgroundTasks` the agent may be waiting for. The rest
+   * are taken for servers it left running. Missing from builds before the
+   * field existed. */
+  awaitedBackgroundTasks?: number;
+  /** What each open background task is, in the agent's words. Missing from
+   * builds before the field existed. */
+  backgroundTaskDescriptions?: string[];
   /** Whether a failed turn waits to be retried. Missing from builds before
    * the field existed. */
   retryPending?: boolean;
@@ -1068,21 +1075,27 @@ export interface SessionGroups {
   earlier: SessionSummary[];
 }
 
+/** How many open background tasks the agent may be waiting for. */
+export function awaitedTasks(session: SessionSummary): number {
+  return session.awaitedBackgroundTasks ?? session.backgroundTasks;
+}
+
 /** What a running session is doing. The session list and the project column both rank by it. */
 export type SessionState = "needsYou" | "waiting" | "working";
 
 /**
  * The state of a running session, or null when the session has ended. Work
  * that waits on review or a merge (see `isStagedWork`) is working: its
- * orchestrator moves it on, not the user. So is a session with background
- * tasks open: the agent goes on by itself when one ends. Every dot, count
+ * orchestrator moves it on, not the user. So is a session that waits on a
+ * background task: the agent goes on by itself when it ends. A session that
+ * only left a server running waits for the user. Every dot, count
  * and grouping reads the state from here, so they agree. `worker_counts` in
  * `commands/orchestrators.rs` follows the same rule.
  */
 export function sessionState(session: SessionSummary): SessionState | null {
   if (!session.running) return null;
   if (session.activity === "question" || session.activity === "needsApproval") return "needsYou";
-  if (session.activity === "working" || session.backgroundTasks > 0 || isStagedWork(session)) return "working";
+  if (session.activity === "working" || awaitedTasks(session) > 0 || isStagedWork(session)) return "working";
   return "waiting";
 }
 
@@ -1546,16 +1559,20 @@ export function attentionLabel(activity: SessionActivity | null): string | null 
 }
 
 /**
- * Why a session between turns still counts as working: "Waiting on
- * background task" while a shell or other background task it started
- * still runs. The agent goes on by itself when the task ends. Null
- * otherwise.
+ * What a session between turns says about its open background tasks, or
+ * null when it has none. "Waiting on background task" while the agent may be
+ * waiting for one, since it goes on by itself when the task ends. "1
+ * background task running" when all of them look like servers.
  */
 export function backgroundTasksLabel(session: SessionSummary): string | null {
   if (!session.running || session.activity !== "waiting" || session.backgroundTasks < 1) return null;
-  return session.backgroundTasks === 1
-    ? "Waiting on background task"
-    : `Waiting on ${session.backgroundTasks} background tasks`;
+  const awaited = awaitedTasks(session);
+  if (awaited === 0) {
+    return session.backgroundTasks === 1
+      ? "1 background task running"
+      : `${session.backgroundTasks} background tasks running`;
+  }
+  return awaited === 1 ? "Waiting on background task" : `Waiting on ${awaited} background tasks`;
 }
 
 /** What a model's effort values set. Mirrors `EffortKind` in `agent_sessions/choice.rs`. */

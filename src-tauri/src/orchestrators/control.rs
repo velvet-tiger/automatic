@@ -57,6 +57,10 @@ pub struct WorkerInfo {
     /// Background tasks, other than subagents, that it has open. The agent
     /// starts a turn by itself when one ends.
     pub background_tasks: usize,
+    /// How many of them the agent may be waiting for, for the window's
+    /// counts. Orchestrators see and act on every open task.
+    #[serde(skip)]
+    pub awaited_background_tasks: usize,
     pub on_hold: bool,
     /// The user paused it. Orchestrators leave it alone until the user
     /// restarts it, as they do for the user's hold.

@@ -1096,6 +1096,8 @@ describe("session groups", () => {
     expect(sessionDotState(background)).toBe("working");
     expect(groupSessions([background]).working).toEqual([background]);
     expect(countSessions([background])).toEqual({ needsYou: 0, working: 1, waiting: 0, total: 1 });
+    expect(sessionState({ ...background, awaitedBackgroundTasks: 0 })).toBe("waiting");
+    expect(canPause({ ...background, awaitedBackgroundTasks: 0 })).toBe(true);
     expect(sessionState({ ...background, activity: "question" })).toBe("needsYou");
     expect(sessionDotState({ ...background, paused: true })).toBe("paused");
     expect(sessionDotState({ ...background, onHold: true })).toBe("onHold");
@@ -1868,6 +1870,11 @@ describe("countSessions", () => {
     expect(backgroundTasksLabel(live("one", "waiting", { backgroundTasks: 1 }))).toBe("Waiting on background task");
     expect(backgroundTasksLabel(live("two", "waiting", { backgroundTasks: 2 }))).toBe("Waiting on 2 background tasks");
     expect(backgroundTasksLabel(live("none", "waiting"))).toBeNull();
+    // Tasks the agent does not wait for, such as a dev server.
+    const servers = { backgroundTasks: 2, awaitedBackgroundTasks: 0 };
+    expect(backgroundTasksLabel(live("servers", "waiting", servers))).toBe("2 background tasks running");
+    expect(backgroundTasksLabel(live("server", "waiting", { ...servers, backgroundTasks: 1 }))).toBe("1 background task running");
+    expect(backgroundTasksLabel(live("both", "waiting", { ...servers, awaitedBackgroundTasks: 1 }))).toBe("Waiting on background task");
     // Mid-turn or asking, the row already says what the session does.
     expect(backgroundTasksLabel(live("busy", "working", { backgroundTasks: 1 }))).toBeNull();
     expect(backgroundTasksLabel(live("ask", "question", { backgroundTasks: 1 }))).toBeNull();

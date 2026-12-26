@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::events::{SessionEvent, SubagentStatus, TurnStop};
+use super::events::{BackgroundTask, SessionEvent, SubagentStatus, TurnStop};
 use super::pause::paused_after;
 
 /// What a running session is doing now. The session list ranks Question and
@@ -70,6 +70,33 @@ pub fn attention_for(before: SessionActivity, after: SessionActivity, event: &Se
     }
 }
 
+/// How long a background task can count as one the agent waits for. A
+/// longer one is taken for a server, which never ends by itself.
+pub const TASK_WAIT_LIMIT: chrono::Duration = chrono::Duration::minutes(10);
+
+/// An open background task, and what tells a wait from a server. The agent
+/// CLI does not say which a task is.
+#[derive(Debug, Clone, PartialEq)]
+struct OpenTask {
+    task: BackgroundTask,
+    /// When it was first listed, as RFC 3339.
+    opened: String,
+    /// It was open when a message arrived between turns.
+    open_at_prompt: bool,
+    /// It was still open when the turn that message started ended.
+    outlasted_turn: bool,
+}
+
+impl OpenTask {
+    /// Whether the agent may still be waiting for the task at `now`. An
+    /// unreadable time counts as no time passed.
+    fn awaited(&self, now: &str) -> bool {
+        let parse = |text: &str| chrono::DateTime::parse_from_rfc3339(text).ok();
+        let expired = parse(&self.opened).zip(parse(now)).is_some_and(|(opened, now)| now - opened >= TASK_WAIT_LIMIT);
+        !self.outlasted_turn && !expired
+    }
+}
+
 /// The open requests, turn state and running subagents of one running
 /// session.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,7 +109,7 @@ pub struct Activity {
     /// Open background tasks that are not subagents, such as shell
     /// commands. They do not change the state: one can run for hours, such
     /// as a dev server, and the session would never call for the user.
-    background_tasks: usize,
+    background_tasks: Vec<OpenTask>,
     /// Open approvals and questions, by request id, with the subagent
     /// that asked. `None`: the main agent asked.
     approvals: HashMap<String, Option<String>>,
@@ -104,7 +131,7 @@ impl Activity {
         Self {
             turn_active: false,
             subagents: HashSet::new(),
-            background_tasks: 0,
+            background_tasks: Vec::new(),
             approvals: HashMap::new(),
             questions: HashMap::new(),
             session_requests: HashSet::new(),
@@ -154,7 +181,7 @@ impl Activity {
     /// Whether the agent has work a pause can stop: a turn, a subagent, a
     /// background task or a retry that waits. A question left open after its turn is not work.
     pub fn has_work(&self) -> bool {
-        self.turn_active || !self.subagents.is_empty() || self.background_tasks > 0 || self.retry_pending
+        self.turn_active || !self.subagents.is_empty() || !self.background_tasks.is_empty() || self.retry_pending
     }
 
     /// Whether a failed turn waits to be retried.
@@ -177,7 +204,32 @@ impl Activity {
     /// agent starts a turn by itself when one ends, so a Waiting session
     /// with open tasks is not only waiting for the user.
     pub fn background_tasks(&self) -> usize {
-        self.background_tasks
+        self.background_tasks.len()
+    }
+
+    /// How many of [`Activity::background_tasks`] the agent may be waiting
+    /// for at `now`. A task stops counting once it outlasts a turn that a
+    /// later message started, or after [`TASK_WAIT_LIMIT`].
+    pub fn awaited_background_tasks(&self, now: &str) -> usize {
+        self.background_tasks.iter().filter(|open| open.awaited(now)).count()
+    }
+
+    /// What each open background task is, in the agent's order.
+    pub fn background_task_descriptions(&self) -> Vec<String> {
+        self.background_tasks.iter().map(|open| open.task.description.clone()).collect()
+    }
+
+    /// Replace the open tasks with `tasks`, keeping what is known about
+    /// the ones that were open already.
+    fn set_background_tasks(&mut self, tasks: &[BackgroundTask], now: &str) {
+        let known = std::mem::take(&mut self.background_tasks);
+        self.background_tasks = tasks
+            .iter()
+            .map(|task| match known.iter().find(|open| open.task.id == task.id) {
+                Some(open) => OpenTask { task: task.clone(), ..open.clone() },
+                None => OpenTask { task: task.clone(), opened: now.to_string(), open_at_prompt: false, outlasted_turn: false },
+            })
+            .collect();
     }
 
     /// The ids of the subagents that are running now, sorted so callers
@@ -195,7 +247,14 @@ impl Activity {
         let before = self.state();
         let agent_before = self.agent_state();
         match event {
-            SessionEvent::UserPrompt { origin, .. } => self.paused = paused_after(origin.as_ref()),
+            SessionEvent::UserPrompt { origin, .. } => {
+                self.paused = paused_after(origin.as_ref());
+                // A message that joins a running turn says nothing about a
+                // task that same turn started.
+                if !self.turn_active {
+                    self.background_tasks.iter_mut().for_each(|open| open.open_at_prompt = true);
+                }
+            }
             SessionEvent::TurnStarted => {
                 self.turn_active = true;
                 self.retry_pending = false;
@@ -214,7 +273,7 @@ impl Activity {
                     self.questions.retain(|_, asker| asker.as_deref() != Some(subagent_id.as_str()));
                 }
             }
-            SessionEvent::BackgroundTasksChanged { count } => self.background_tasks = *count,
+            SessionEvent::BackgroundTasksChanged { tasks, .. } => self.set_background_tasks(tasks, now),
             SessionEvent::PermissionRequested { request_id, subagent_id, .. } => {
                 self.approvals.insert(request_id.clone(), subagent_id.clone());
             }
@@ -240,6 +299,7 @@ impl Activity {
             // end withdraws them.
             SessionEvent::TurnEnded { .. } => {
                 self.turn_active = false;
+                self.background_tasks.iter_mut().for_each(|open| open.outlasted_turn |= open.open_at_prompt);
                 let running = &self.subagents;
                 self.approvals.retain(|_, asker| asker.as_ref().is_some_and(|id| running.contains(id)));
             }
@@ -247,7 +307,7 @@ impl Activity {
             SessionEvent::Exited { .. } => {
                 self.turn_active = false;
                 self.subagents.clear();
-                self.background_tasks = 0;
+                self.background_tasks.clear();
                 self.retry_pending = false;
                 self.approvals.clear();
                 self.questions.clear();
@@ -280,6 +340,11 @@ mod tests {
 
     fn question(id: &str) -> SessionEvent {
         SessionEvent::QuestionAsked { request_id: id.into(), questions: Vec::new(), answer_as_message: false, subagent_id: None }
+    }
+
+    fn open_tasks(ids: &[&str]) -> SessionEvent {
+        let tasks = ids.iter().map(|id| BackgroundTask { id: (*id).into(), description: format!("Run {}", id) }).collect();
+        SessionEvent::BackgroundTasksChanged { count: ids.len(), tasks }
     }
 
     #[test]
@@ -434,9 +499,9 @@ mod tests {
         let mut activity = Activity::new("t0");
         activity.apply(&question("q"), "t1");
         assert!(!activity.has_work(), "a question left after its turn");
-        activity.apply(&SessionEvent::BackgroundTasksChanged { count: 1 }, "t2");
+        activity.apply(&open_tasks(&["b1"]), "t2");
         assert!(activity.has_work());
-        activity.apply(&SessionEvent::BackgroundTasksChanged { count: 0 }, "t3");
+        activity.apply(&open_tasks(&[]), "t3");
         activity.apply(&subagent("a", SubagentStatus::Running), "t4");
         assert!(activity.has_work());
         activity.apply(&subagent("a", SubagentStatus::Completed), "t5");
@@ -577,7 +642,7 @@ mod tests {
     fn background_tasks_are_counted_without_changing_the_state() {
         let mut activity = Activity::new("t0");
         activity.apply(&SessionEvent::TurnStarted, "t1");
-        activity.apply(&SessionEvent::BackgroundTasksChanged { count: 2 }, "t2");
+        activity.apply(&open_tasks(&["b1", "b2"]), "t2");
         assert_eq!(activity.state(), SessionActivity::Working);
         assert_eq!(
             activity.apply(&ended(TurnStop::Completed), "t3"),
@@ -587,15 +652,51 @@ mod tests {
         assert_eq!(activity.state(), SessionActivity::Waiting);
         assert_eq!(activity.background_tasks(), 2);
 
-        activity.apply(&SessionEvent::BackgroundTasksChanged { count: 0 }, "t4");
+        activity.apply(&open_tasks(&[]), "t4");
         assert_eq!(activity.background_tasks(), 0);
         assert_eq!(activity.since(), "t3", "the state did not change");
+    }
+
+    const TEN: &str = "2026-12-26T10:00:00+00:00";
+
+    #[test]
+    fn a_task_that_outlasts_the_users_next_turn_is_no_longer_awaited() {
+        let mut activity = Activity::new(TEN);
+        let mut step = |event: SessionEvent| {
+            activity.apply(&event, TEN);
+            (activity.background_tasks(), activity.awaited_background_tasks(TEN))
+        };
+        step(sent(None));
+        step(SessionEvent::TurnStarted);
+        step(open_tasks(&["server"]));
+        assert_eq!(step(sent(None)), (1, 1), "a message that joins the turn");
+        assert_eq!(step(ended(TurnStop::Completed)), (1, 1), "the turn that started it");
+        step(SessionEvent::TurnStarted);
+        assert_eq!(step(ended(TurnStop::Completed)), (1, 1), "a turn the agent started by itself");
+        step(sent(None));
+        step(SessionEvent::TurnStarted);
+        assert_eq!(step(open_tasks(&["server", "build"])), (2, 2));
+        assert_eq!(step(ended(TurnStop::Completed)), (2, 1), "only the new build is awaited");
+        assert_eq!(step(open_tasks(&["server"])), (1, 0), "a new list keeps what is known of the server");
+        assert_eq!(activity.background_task_descriptions(), vec!["Run server"]);
+    }
+
+    #[test]
+    fn a_task_is_awaited_for_ten_minutes_at_most() {
+        let mut activity = Activity::new(TEN);
+        activity.apply(&open_tasks(&["b1"]), TEN);
+        activity.apply(&open_tasks(&["b1", "b2"]), "2026-12-26T10:05:00+00:00");
+        assert_eq!(activity.awaited_background_tasks("2026-12-26T10:09:59+00:00"), 2);
+        assert_eq!(activity.awaited_background_tasks("2026-12-26T10:10:00+00:00"), 1);
+        assert_eq!(activity.awaited_background_tasks("2026-12-26T10:15:00+00:00"), 0);
+        assert_eq!(activity.background_tasks(), 2);
+        assert!(activity.has_work(), "Pause still counts them");
     }
 
     #[test]
     fn an_exit_clears_the_background_tasks() {
         let mut activity = Activity::new("t0");
-        activity.apply(&SessionEvent::BackgroundTasksChanged { count: 1 }, "t1");
+        activity.apply(&open_tasks(&["b1"]), "t1");
         activity.apply(&SessionEvent::Exited { code: Some(0), requested: false }, "t2");
         assert_eq!(activity.background_tasks(), 0);
     }

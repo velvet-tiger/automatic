@@ -11,6 +11,15 @@ use super::next_step::NextStepState;
 use super::usage::{ContextUsage, UsageLimit};
 use super::AgentKind;
 
+/// An open background task that is not a subagent, such as a shell command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundTask {
+    /// The agent's own id for the task.
+    pub id: String,
+    /// What the agent says the task is. Empty when it does not say.
+    pub description: String,
+}
+
 /// A file attached to a message, as the transcript keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachedFile {
@@ -306,7 +315,13 @@ pub enum SessionEvent {
     /// shell commands, changed. They can run on after a turn has ended,
     /// and the agent starts a turn by itself when one ends. Only true
     /// while the session runs: the tasks end with the CLI.
-    BackgroundTasksChanged { count: usize },
+    BackgroundTasksChanged {
+        count: usize,
+        /// The open tasks, one per `count`. Empty in transcripts saved
+        /// before Automatic kept them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tasks: Vec<BackgroundTask>,
+    },
     /// The agent needs the user's permission before it goes on.
     #[serde(rename_all = "camelCase")]
     PermissionRequested {
@@ -1229,8 +1244,11 @@ mod tests {
                 json!({ "type": "autoNamed", "title": "Fix the build", "replaces": "the build is broken again" }),
             ),
             (
-                SessionEvent::BackgroundTasksChanged { count: 2 },
-                json!({ "type": "backgroundTasksChanged", "count": 2 }),
+                SessionEvent::BackgroundTasksChanged {
+                    count: 1,
+                    tasks: vec![BackgroundTask { id: "b1".into(), description: "Start the app".into() }],
+                },
+                json!({ "type": "backgroundTasksChanged", "count": 1, "tasks": [{ "id": "b1", "description": "Start the app" }] }),
             ),
             (
                 SessionEvent::CompactingChanged { active: true },
@@ -1462,6 +1480,11 @@ mod tests {
                 note: None,
             }
         );
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), old);
+        // A count saved before the tasks were kept.
+        let old = json!({ "type": "backgroundTasksChanged", "count": 2 });
+        let loaded: SessionEvent = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(loaded, SessionEvent::BackgroundTasksChanged { count: 2, tasks: vec![] });
         assert_eq!(serde_json::to_value(&loaded).unwrap(), old);
         // A prompt saved before attachments or origins existed still loads, as the user's.
         let old: SessionEvent = serde_json::from_value(json!({ "type": "userPrompt", "text": "hi" })).unwrap();

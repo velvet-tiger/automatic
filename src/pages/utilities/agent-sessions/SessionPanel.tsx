@@ -62,7 +62,7 @@ import {
   type PermissionMode,
   isPaused,
   sessionDotState,
-  backgroundTasksLabel,
+  awaitedTasks,
   type SessionRequest,
   type SessionRequestAnswerKind,
   type SessionSummary,
@@ -73,6 +73,7 @@ import {
   type Verbosity,
 } from "../../../lib/agentSessions";
 import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
+import BackgroundTasks from "./BackgroundTasks";
 import SessionTitleInput from "./SessionTitleInput";
 import DismissButton from "./DismissButton";
 import SessionDot from "./SessionDot";
@@ -438,8 +439,9 @@ export default function SessionPanel({
   // waiting on the user. Closing it hides it until the next turn. A
   // background subagent is still changing the work, so the bar waits for it:
   // its buttons could delete the subagent's worktree or archive the chat.
-  // Open background tasks, such as a subagent's own shell checks, wait the
-  // same way: the agent starts a turn by itself when they end.
+  // A background task the agent may be waiting for holds the bar the same
+  // way: the agent starts a turn by itself when it ends. A server it left
+  // running does not.
   const [nextStepHidden, setNextStepHidden] = useState(false);
   const subagentsRunning = runningSubagents(view.entries);
   // The saved record says whether the session is paused: a hold ends a pause
@@ -456,7 +458,6 @@ export default function SessionPanel({
   };
   const hasWork = turnRunning || (running && (subagentsRunning.length > 0 || session.backgroundTasks > 0 || session.retryPending === true));
   const pausable = onSetPaused !== undefined && hasWork && !session.paused && !session.onHold && !settingPause;
-  const backgroundWait = canStartTurn ? backgroundTasksLabel(session) : null;
   const nextStepWanted =
     canStartTurn &&
     !session.paused &&
@@ -464,7 +465,7 @@ export default function SessionPanel({
     view.permissions.length === 0 &&
     view.questions.length === 0 &&
     subagentsRunning.length === 0 &&
-    session.backgroundTasks === 0 &&
+    awaitedTasks(session) === 0 &&
     hasConversation(view);
   useEffect(() => {
     if (turnRunning) setNextStepHidden(false);
@@ -713,7 +714,7 @@ export default function SessionPanel({
                 verbosity={verbosity}
                 engineLinks={engineLinks}
                 onRunCommand={onRunCommand}
-                liveGitCard={nextActions === null && session.backgroundTasks === 0}
+                liveGitCard={nextActions === null && awaitedTasks(session) === 0}
                 requests={{
                   permissions: view.permissions,
                   questions: view.questions,
@@ -758,12 +759,7 @@ export default function SessionPanel({
                   Working
                 </p>
               )}
-              {backgroundWait && (
-                <p className="flex items-center gap-2 text-[13px] text-text-muted">
-                  <Loader2 size={13} className="animate-spin" />
-                  {backgroundWait}
-                </p>
-              )}
+              {canStartTurn && <BackgroundTasks session={session} />}
               {nextStep && nextActions && (
                 <div ref={nextStepRef}>
                   <NextStepBar

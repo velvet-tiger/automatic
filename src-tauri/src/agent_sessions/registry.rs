@@ -107,6 +107,11 @@ pub struct LiveActivity {
     pub since: String,
     /// Open background tasks that are not subagents, such as shells.
     pub background_tasks: usize,
+    /// How many of them the agent may be waiting for, as opposed to servers
+    /// it left running. See [`Activity::awaited_background_tasks`].
+    pub awaited_background_tasks: usize,
+    /// What each open background task is.
+    pub background_task_descriptions: Vec<String>,
     /// Whether a failed turn waits to be retried.
     pub retry_pending: bool,
     /// Whether a turn is in progress, as opposed to only a subagent running on.
@@ -383,6 +388,7 @@ impl SessionRegistry {
 
     /// What each running session is doing, by session id.
     pub fn activities(&self) -> HashMap<String, LiveActivity> {
+        let now = now();
         self.sessions
             .lock()
             .unwrap()
@@ -392,6 +398,8 @@ impl SessionRegistry {
                     state: handle.activity.state(),
                     since: handle.activity.since().to_string(),
                     background_tasks: handle.activity.background_tasks(),
+                    awaited_background_tasks: handle.activity.awaited_background_tasks(&now),
+                    background_task_descriptions: handle.activity.background_task_descriptions(),
                     retry_pending: handle.activity.retry_pending(),
                     turn_active: handle.activity.turn_active(),
                     running_subagents: handle.activity.running_subagents(),
@@ -399,6 +407,11 @@ impl SessionRegistry {
                 (id.clone(), activity)
             })
             .collect()
+    }
+
+    /// Whether session `session_id` runs with a background task open.
+    pub fn has_background_tasks(&self, session_id: &str) -> bool {
+        self.sessions.lock().unwrap().get(session_id).is_some_and(|h| h.activity.background_tasks() > 0)
     }
 
     /// Whether session `session_id` has work a pause can stop (see

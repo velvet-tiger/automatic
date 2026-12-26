@@ -191,6 +191,7 @@ pub(crate) fn workers_from(
                 running: activity.is_some(),
                 activity,
                 background_tasks: live.map_or(0, |a| a.background_tasks),
+                awaited_background_tasks: live.map_or(0, |a| a.awaited_background_tasks),
                 project,
                 title: r.title,
                 agent: r.agent,
@@ -810,8 +811,8 @@ fn many_scope_label(names: &[String]) -> String {
 /// How many of the `workers` orchestrator `id` started are doing what.
 /// Work that waits on review or a merge counts as working, by `stages`
 /// (see [`crate::orchestrators::work_list::waits_on_orchestrator`]). So does
-/// a worker with background tasks open, which goes on by itself when one
-/// ends. `sessionState` in `src/lib/agentSessions.ts` is the same rule.
+/// a worker that waits on a background task, which goes on by itself when
+/// it ends. One that only left a server running waits for a message. `sessionState` in `src/lib/agentSessions.ts` is the same rule.
 fn worker_counts(
     id: &str,
     workers: &[WorkerInfo],
@@ -822,6 +823,9 @@ fn worker_counts(
     for w in workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(id)) {
         match status_of(w, None) {
             WorkStatus::Idle if waits_on_orchestrator(stages.get(&w.id).copied()) => counts.working += 1,
+            WorkStatus::Background if w.awaited_background_tasks == 0 && !waits_on_orchestrator(stages.get(&w.id).copied()) => {
+                counts.waiting += 1
+            }
             WorkStatus::Working | WorkStatus::Background => counts.working += 1,
             WorkStatus::Question | WorkStatus::Approval => counts.question += 1,
             status if status.held() => counts.held += 1,
@@ -1401,15 +1405,16 @@ mod tests {
     fn a_worker_with_background_tasks_counts_as_working_unless_set_aside_or_asking() {
         use crate::agent_sessions::activity::SessionActivity;
         use crate::orchestrators::tools::tests::{my_worker, ORCH};
-        let background = |id: &str| WorkerInfo { activity: Some(SessionActivity::Waiting), background_tasks: 1, ..my_worker(id, "p") };
+        let background = |id: &str| WorkerInfo { activity: Some(SessionActivity::Waiting), background_tasks: 1, awaited_background_tasks: 1, ..my_worker(id, "p") };
         let workers = [
             background("build"),
-            WorkerInfo { background_tasks: 0, ..background("idle") },
+            WorkerInfo { background_tasks: 0, awaited_background_tasks: 0, ..background("idle") },
+            WorkerInfo { awaited_background_tasks: 0, ..background("server") },
             WorkerInfo { paused: true, ..background("paused") },
             WorkerInfo { activity: Some(SessionActivity::Question), ..background("asks") },
         ];
         let counts = worker_counts(ORCH, &workers, &std::collections::HashMap::new());
-        assert_eq!((counts.working, counts.waiting, counts.held, counts.question), (1, 1, 1, 1));
+        assert_eq!((counts.working, counts.waiting, counts.held, counts.question), (1, 2, 1, 1));
     }
 
     #[test]
@@ -1831,8 +1836,8 @@ mod tests {
             "t",
         );
         record.orchestrator_run = Some("o".into());
-        let asking = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::NeedsApproval, since: "t".into(), background_tasks: 0, retry_pending: false, turn_active: false, running_subagents: Vec::new() };
-        let working = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::Working, since: "t".into(), background_tasks: 0, retry_pending: false, turn_active: true, running_subagents: Vec::new() };
+        let asking = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::NeedsApproval, since: "t".into(), background_tasks: 0, awaited_background_tasks: 0, background_task_descriptions: Vec::new(), retry_pending: false, turn_active: false, running_subagents: Vec::new() };
+        let working = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::Working, since: "t".into(), background_tasks: 0, awaited_background_tasks: 0, background_task_descriptions: Vec::new(), retry_pending: false, turn_active: true, running_subagents: Vec::new() };
         assert!(run_needs_user(&[(record.clone(), Some(asking))], "o"));
         assert!(!run_needs_user(&[(record.clone(), Some(working))], "o"));
         assert!(!run_needs_user(&[(record, None)], "o"));

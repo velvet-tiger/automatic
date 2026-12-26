@@ -200,9 +200,16 @@ pub struct WorkStateUpdate {
 
 /// What a check that found `state` does to `record`. Pure, so the decision
 /// is tested without git or the disk.
-pub fn work_state_update(record: &SessionRecord, state: NextStepState, setting_on: bool) -> WorkStateUpdate {
+///
+/// `tasks_open`: the session has background tasks open. Archiving stops the
+/// CLI, and with it a server the user may be using, so it waits. The state
+/// is not saved then, so the first check after the tasks end archives.
+pub fn work_state_update(record: &SessionRecord, state: NextStepState, setting_on: bool, tasks_open: bool) -> WorkStateUpdate {
     let store = record.work_state != Some(state);
     let archive = store && !record.archived && auto_archive_due(state, record.complete_override, setting_on);
+    if archive && tasks_open {
+        return WorkStateUpdate { store: false, archive: false };
+    }
     WorkStateUpdate { store, archive }
 }
 
@@ -547,51 +554,61 @@ mod tests {
         // Unchanged: nothing is written, even when the setting would archive.
         let finished = saved(Some(NextStepState::Finished), false, None);
         assert_eq!(
-            work_state_update(&finished, NextStepState::Finished, true),
+            work_state_update(&finished, NextStepState::Finished, true, false),
             WorkStateUpdate { store: false, archive: false }
         );
 
         // Newly finished: stored, and archived when the setting is on.
         let fresh = saved(Some(NextStepState::Merged), false, None);
         assert_eq!(
-            work_state_update(&fresh, NextStepState::Finished, true),
+            work_state_update(&fresh, NextStepState::Finished, true, false),
             WorkStateUpdate { store: true, archive: true }
         );
         assert_eq!(
-            work_state_update(&fresh, NextStepState::Finished, false),
+            work_state_update(&fresh, NextStepState::Finished, false, false),
+            WorkStateUpdate { store: true, archive: false }
+        );
+
+        // Held back while a server runs, and due again once it ends.
+        assert_eq!(
+            work_state_update(&fresh, NextStepState::Finished, true, true),
+            WorkStateUpdate { store: false, archive: false }
+        );
+        assert_eq!(
+            work_state_update(&fresh, NextStepState::Finished, false, true),
             WorkStateUpdate { store: true, archive: false }
         );
 
         // Already archived: stored, not archived again.
         let archived = saved(Some(NextStepState::Merged), true, None);
         assert_eq!(
-            work_state_update(&archived, NextStepState::Finished, true),
+            work_state_update(&archived, NextStepState::Finished, true, false),
             WorkStateUpdate { store: true, archive: false }
         );
 
         // Marked not complete: stored, not archived.
         let reopened = saved(Some(NextStepState::Merged), false, Some(false));
         assert_eq!(
-            work_state_update(&reopened, NextStepState::Finished, true),
+            work_state_update(&reopened, NextStepState::Finished, true, false),
             WorkStateUpdate { store: true, archive: false }
         );
 
         // A mark of complete does not stop the archive.
         let marked = saved(Some(NextStepState::Unmerged), false, Some(true));
         assert_eq!(
-            work_state_update(&marked, NextStepState::Finished, true),
+            work_state_update(&marked, NextStepState::Finished, true, false),
             WorkStateUpdate { store: true, archive: true }
         );
 
         // Merged is stored but never archived.
         let unmerged = saved(Some(NextStepState::Unmerged), false, None);
         assert_eq!(
-            work_state_update(&unmerged, NextStepState::Merged, true),
+            work_state_update(&unmerged, NextStepState::Merged, true, false),
             WorkStateUpdate { store: true, archive: false }
         );
         let no_state = saved(None, false, None);
         assert_eq!(
-            work_state_update(&no_state, NextStepState::Unmerged, true),
+            work_state_update(&no_state, NextStepState::Unmerged, true, false),
             WorkStateUpdate { store: true, archive: false }
         );
     }

@@ -112,7 +112,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::events::{
-    capped_detail, check_answers, question_answered, Answers, CompactTrigger, PermissionOption, Question, QuestionOption,
+    capped_detail, check_answers, question_answered, Answers, BackgroundTask, CompactTrigger, PermissionOption, Question, QuestionOption,
     SessionEvent, SubagentChange, SubagentStatus, SubagentUsage, ToolStatus, TurnStop,
 };
 #[cfg(test)]
@@ -121,6 +121,7 @@ use super::attachments::{self, Attachment};
 use super::choice::ModelChoice;
 use super::mode::PermissionMode;
 use super::session::{AgentProtocol, Step};
+use super::transcript::title_from;
 use super::usage::{claude_context, claude_limits};
 use super::AgentKind;
 
@@ -1245,15 +1246,24 @@ fn is_subagent_task(task: &Value) -> bool {
         || str_at(task, "task_type").is_some_and(|t| t.ends_with("agent"))
 }
 
-/// The count of background tasks that are not subagents, from a
+/// The background tasks that are not subagents, from a
 /// `background_tasks_changed` message. Claude sends the whole list each
 /// time it changes, and an empty list when the last task ends. Subagents
 /// are tracked by their own `task_*` messages. `None` when the message has
 /// no list.
 fn background_tasks_event(message: &Value) -> Option<SessionEvent> {
     let tasks = message.get("tasks")?.as_array()?;
-    let count = tasks.iter().filter(|task| !is_subagent_task(task)).count();
-    Some(SessionEvent::BackgroundTasksChanged { count })
+    let text = |task: &Value, key: &str| str_at(task, key).unwrap_or_default().to_string();
+    let tasks: Vec<BackgroundTask> = tasks
+        .iter()
+        .filter(|task| !is_subagent_task(task))
+        .map(|task| BackgroundTask {
+            id: text(task, "task_id"),
+            // One short line: each change saves the whole list again.
+            description: title_from(&text(task, "description")).unwrap_or_default(),
+        })
+        .collect();
+    Some(SessionEvent::BackgroundTasksChanged { count: tasks.len(), tasks })
 }
 
 /// A subagent status from a `task_updated` patch or `task_notification`.
@@ -2792,7 +2802,7 @@ mod tests {
         let counts: Vec<usize> = events
             .iter()
             .filter_map(|e| match e {
-                SessionEvent::BackgroundTasksChanged { count } => Some(*count),
+                SessionEvent::BackgroundTasksChanged { count, .. } => Some(*count),
                 _ => None,
             })
             .collect();
@@ -2816,10 +2826,16 @@ mod tests {
         let mut claude = ClaudeProtocol::new();
         let list = json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [
             { "task_id": "a1", "task_type": "local_agent", "subagent_type": "Explore" },
-            { "task_id": "b1", "task_type": "local_bash" },
+            { "task_id": "b1", "task_type": "local_bash", "description": "Start the app\nin the background" },
             { "task_id": "b2", "task_type": "local_bash", "parent_task_id": "a1" },
         ] });
-        assert_eq!(claude.on_message(&list).events, vec![SessionEvent::BackgroundTasksChanged { count: 2 }]);
+        assert_eq!(claude.on_message(&list).events, vec![SessionEvent::BackgroundTasksChanged {
+            count: 2,
+            tasks: vec![
+                BackgroundTask { id: "b1".into(), description: "Start the app".into() },
+                BackgroundTask { id: "b2".into(), description: String::new() },
+            ],
+        }]);
         let malformed = json!({ "type": "system", "subtype": "background_tasks_changed" });
         assert!(claude.on_message(&malformed).events.is_empty());
     }

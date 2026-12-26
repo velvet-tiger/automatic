@@ -4,7 +4,7 @@
 // frontend as one `agent-session-event` with `{ sessionId, seq, event }`, and
 // is saved to the session's transcript first.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,7 @@ use crate::agent_sessions::attachments::{self, OfferedFiles};
 use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
 use crate::agent_sessions::cursor_mcp;
 use crate::agent_sessions::defaults;
-use crate::agent_sessions::activity::{Attention, SessionActivity};
+use crate::agent_sessions::activity::{Attention, SessionActivity, TASK_WAIT_LIMIT};
 use crate::agent_sessions::events::{Answers, ArchiveSource, PromptOrigin, SessionEvent};
 use crate::agent_sessions::extra_mcp::ExtraServer;
 use crate::agent_sessions::handover::{handover_text, HANDOVER_LIMIT};
@@ -79,6 +79,11 @@ pub struct SessionSummary {
     /// Open background tasks that are not subagents, such as shell
     /// commands. 0 when it is not running.
     background_tasks: usize,
+    /// How many of them the agent may be waiting for. The rest are taken
+    /// for servers it left running.
+    awaited_background_tasks: usize,
+    /// What each open background task is, in the agent's words.
+    background_task_descriptions: Vec<String>,
     /// Whether a failed turn waits to be retried.
     retry_pending: bool,
     /// Whether a turn is in progress. False when it is not running, and
@@ -100,6 +105,8 @@ impl SessionSummary {
             running: activity.is_some(),
             activity: activity.as_ref().map(|a| a.state),
             background_tasks: activity.as_ref().map_or(0, |a| a.background_tasks),
+            awaited_background_tasks: activity.as_ref().map_or(0, |a| a.awaited_background_tasks),
+            background_task_descriptions: activity.as_ref().map_or_else(Vec::new, |a| a.background_task_descriptions.clone()),
             retry_pending: activity.as_ref().is_some_and(|a| a.retry_pending),
             turn_active: activity.as_ref().is_some_and(|a| a.turn_active),
             running_subagents: activity.as_ref().map_or_else(Vec::new, |a| a.running_subagents.clone()),
@@ -1600,8 +1607,9 @@ async fn launch_with(
     let recorded = registry::recording_sink(Arc::clone(&recorder), emit);
     let announcer = app.clone();
     let announce = move || announce_sessions_changed(&announcer);
-    let named = named_sink(watch, sessions.clone(), naming::prepare, announce, Arc::clone(&recorded));
-    let sink = holding(tools, observed_sink(app.clone(), &saved, named));
+    let named = named_sink(watch, sessions.clone(), naming::prepare, announce.clone(), Arc::clone(&recorded));
+    let timed = task_wait_sink(TASK_WAIT_LIMIT, announce, named);
+    let sink = holding(tools, observed_sink(app.clone(), &saved, timed));
     if let Err(e) = sessions.start_recorded(kind, &spec, &id, &recorder, Arc::clone(&sink), on_attention) {
         // Another start of this session won the race. It is running, so
         // its record must stay live.
@@ -1876,6 +1884,39 @@ fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSi
         app.state::<Hub>().observe(&origin, &event);
         super::session_merge_queue::session_moved_on(&app, &origin.project, session_id, &event);
         sink(session_id, event);
+    })
+}
+
+/// `sink`, also calling `announce` once each new background task has been
+/// open for `limit`, when it stops counting as one the agent waits for. No
+/// event says so, and the windows only read the list again when told.
+fn task_wait_sink(
+    limit: chrono::Duration,
+    announce: impl Fn() + Clone + Send + Sync + 'static,
+    sink: registry::EventSink,
+) -> registry::EventSink {
+    let timed: Mutex<HashSet<String>> = Mutex::default();
+    Arc::new(move |session_id: &str, event: SessionEvent| {
+        let mut opened = false;
+        if let SessionEvent::BackgroundTasksChanged { tasks, .. } = &event {
+            let mut timed = timed.lock().unwrap();
+            let open: HashSet<String> = tasks.iter().map(|task| task.id.clone()).collect();
+            opened = !open.is_subset(&timed);
+            *timed = open;
+        }
+        sink(session_id, event);
+        if opened {
+            let announce = announce.clone();
+            let due = chrono::Utc::now() + limit;
+            tauri::async_runtime::spawn(async move {
+                // Short steps against the clock, because a sleep does not
+                // count the time the computer was asleep.
+                while let Ok(left) = (due - chrono::Utc::now()).to_std() {
+                    tokio::time::sleep(left.clamp(std::time::Duration::from_millis(1), std::time::Duration::from_secs(30))).await;
+                }
+                announce();
+            });
+        }
     })
 }
 
@@ -3168,7 +3209,7 @@ async fn record_work_state(
 ) -> Result<bool, String> {
     let setting_on = auto_archive_enabled();
     let record = load_saved_record(session_id).await?;
-    let update = next_step::work_state_update(&record, state, setting_on);
+    let update = next_step::work_state_update(&record, state, setting_on, sessions.has_background_tasks(session_id));
     if !update.store {
         return Ok(false);
     }
@@ -3545,13 +3586,38 @@ esac
         assert_eq!((json[1]["id"].as_str(), &json[1]["workStage"]), (Some("mine"), &serde_json::Value::Null));
     }
 
+    #[tokio::test]
+    async fn the_windows_hear_when_each_new_background_task_reaches_the_limit() {
+        use crate::agent_sessions::events::BackgroundTask;
+        let (heard, mut hears) = tokio::sync::mpsc::unbounded_channel();
+        let announce = move || heard.send(()).unwrap();
+        let sink = task_wait_sink(chrono::Duration::milliseconds(20), announce, Arc::new(|_: &str, _| {}));
+        let open = |ids: &[&str]| {
+            let tasks: Vec<_> = ids.iter().map(|id| BackgroundTask { id: (*id).into(), description: String::new() }).collect();
+            sink("s1", SessionEvent::BackgroundTasksChanged { count: tasks.len(), tasks });
+        };
+        open(&["a"]);
+        open(&["a"]);
+        open(&["a", "b"]);
+        open(&["b"]);
+        open(&[]);
+        let limit = std::time::Duration::from_secs(10);
+        for _ in 0..2 {
+            tokio::time::timeout(limit, hears.recv()).await.unwrap().unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(hears.try_recv().is_err(), "a task that ends or stays open starts no timer");
+    }
+
     #[test]
     fn the_list_carries_the_running_subagents_of_running_sessions_only() {
         let record = |id: &str| SessionRecord::new(id, AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
         let live = registry::LiveActivity {
             state: SessionActivity::Working,
             since: "t1".into(),
-            background_tasks: 0,
+            background_tasks: 2,
+            awaited_background_tasks: 1,
+            background_task_descriptions: vec!["Start the app".into(), "Build".into()],
             retry_pending: true,
             turn_active: true,
             running_subagents: vec!["a1".into(), "b2".into()],
@@ -3559,6 +3625,8 @@ esac
         let listed = summaries(vec![record("live"), record("ended")], HashMap::from([("live".to_string(), live)]), &HashMap::new());
         let json: Vec<serde_json::Value> = listed.iter().map(|s| serde_json::to_value(s).unwrap()).collect();
         assert_eq!(json[0]["runningSubagents"], serde_json::json!(["a1", "b2"]));
+        assert_eq!((&json[0]["backgroundTasks"], &json[0]["awaitedBackgroundTasks"]), (&2.into(), &1.into()));
+        assert_eq!(json[0]["backgroundTaskDescriptions"], serde_json::json!(["Start the app", "Build"]));
         assert_eq!((&json[0]["turnActive"], &json[1]["turnActive"]), (&true.into(), &false.into()));
         assert_eq!((&json[0]["retryPending"], &json[1]["retryPending"]), (&true.into(), &false.into()));
         assert_eq!(json[1]["runningSubagents"], serde_json::json!([]), "a session that is not running has none");

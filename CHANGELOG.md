@@ -19,6 +19,7 @@ All notable changes to Automatic are documented here.
 
 ### Fixed
 
+- A chat no longer says it waits on background tasks when its agent only left a server running. It says how many tasks run, lists what they are, and shows the Next Step bar. A task counts as a wait until it outlasts your next message, for 10 minutes at most.
 - The Next Step bar turns green as soon as a merge finishes. It could keep offering the merge for many seconds in a busy repository.
 - The Next Step bar shows on a busy computer without leaving the chat and coming back. A slow git check was thrown away each time a new one started.
 - Dictation keeps the words you already said when you pause. Before, the text after a pause replaced the text before it.

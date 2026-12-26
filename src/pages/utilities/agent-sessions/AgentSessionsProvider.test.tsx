@@ -347,8 +347,12 @@ describe("AgentSessionsProvider list errors", () => {
     await waitFor(() => expect(state!.error).toContain("Could not list the orchestrators: Error: denied"));
 
     const before = sessionReads();
+    const orchestratorReads = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "orchestrator_list").length;
+    const orchestratorsBefore = orchestratorReads();
     await fire(SESSIONS_CHANGED_EVENT, null);
     await waitFor(() => expect(sessionReads()).toBeGreaterThan(before));
+    // Their worker counts follow the sessions, so they are read again too.
+    await waitFor(() => expect(orchestratorReads()).toBeGreaterThan(orchestratorsBefore));
     await act(() => new Promise((done) => setTimeout(done, 0)));
     expect(state!.error).toContain("Could not list the orchestrators");
 

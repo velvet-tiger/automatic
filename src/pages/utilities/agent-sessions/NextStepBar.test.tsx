@@ -328,6 +328,24 @@ describe("Next Step bar", () => {
     expect(screen.queryByRole("button", { name: /Merge to main/ })).not.toBeInTheDocument();
   });
 
+  it("shows the bar beside servers left running, and lists what they are", async () => {
+    renderPanel(ended, {
+      session: {
+        ...session,
+        activity: "waiting",
+        activitySince: "2026-12-10T00:00:00Z",
+        backgroundTasks: 2,
+        awaitedBackgroundTasks: 0,
+        backgroundTaskDescriptions: ["Start the app", "Start the worker"],
+      },
+    });
+    expect(await screen.findByRole("region", { name: "Next step" })).toBeInTheDocument();
+    expect(screen.getByText("2 background tasks running")).toBeInTheDocument();
+    expect(screen.queryByText(/Waiting on/)).not.toBeInTheDocument();
+    expect(screen.getByText("Archiving this chat stops them.")).toBeInTheDocument();
+    expect(screen.getByText("Start the worker")).toBeInTheDocument();
+  });
+
   it("does not read git while a turn runs or before the first message", async () => {
     renderPanel({ ...ended, turnActive: true });
     renderPanel(EMPTY_SESSION);

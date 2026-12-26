@@ -390,7 +390,11 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   useEffect(() => {
     let subscribed = true;
     let unlisten: UnlistenFn | null = null;
-    listen(SESSIONS_CHANGED_EVENT, () => void refreshSessions())
+    listen(SESSIONS_CHANGED_EVENT, () => {
+      void refreshSessions();
+      // Their worker counts follow what the sessions do.
+      void refreshOrchestrators();
+    })
       .then((fn) => {
         if (subscribed) unlisten = fn;
         else fn();
@@ -400,7 +404,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       subscribed = false;
       unlisten?.();
     };
-  }, [refreshSessions]);
+  }, [refreshSessions, refreshOrchestrators]);
 
   // Projects are read on every visit, not once: an agent can register one
   // through the MCP server, which sends no window event.

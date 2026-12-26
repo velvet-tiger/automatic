@@ -3307,6 +3307,7 @@ pub(crate) mod tests {
             running: true,
             activity: Some(SessionActivity::Waiting),
             background_tasks: 0,
+            awaited_background_tasks: 0,
             on_hold: false,
             paused: false,
             archived: false,
