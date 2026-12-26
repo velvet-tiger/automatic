@@ -3,11 +3,13 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { Plus } from "lucide-react";
 import { FooterSelect } from "../../components/FooterSelect";
 import { effortLabel } from "../../lib/agentSessions";
+import { saveDefaultWorkType, useSessionDefaults, useSessionDefaultsSettled } from "../../lib/sessionDefaultsSetting";
 import {
   deleteWorkType,
   GENERAL_WORK_TYPE,
   restoreWorkType,
   saveWorkType,
+  startingWorkType,
   useWorkTypes,
   WORK_TYPE_EFFORTS,
   type WorkType,
@@ -55,6 +57,12 @@ export default function WorkTypes() {
   const [busy, setBusy] = useState(false);
   const own = types.filter((t) => !t.builtIn);
   const selected = types.find((t) => t.id === selectedId) ?? types[0] ?? GENERAL_WORK_TYPE;
+  const defaults = useSessionDefaults();
+  const defaultsSettled = useSessionDefaultsSettled();
+  const defaultMissing = defaults?.work_type !== undefined && !types.some((t) => t.id === defaults.work_type);
+  /** Null while it is not known, as when the user's own types cannot be read. */
+  const defaultId =
+    !loaded || defaults === null || (defaultMissing && problem !== null) ? null : startingWorkType(types, defaults.work_type).id;
 
   useEffect(() => {
     // Each save makes the list load again, so a new list holds every finished save.
@@ -67,18 +75,19 @@ export default function WorkTypes() {
     try {
       await action();
     } catch (e: unknown) {
-      setError(`Could not ${what} the work type: ${String(e)}`);
+      setError(`Could not ${what}: ${String(e)}`);
     } finally {
       setBusy(false);
     }
   };
   const add = (from: WorkType) =>
-    run("add", async () => {
+    run("add the work type", async () => {
       const saved = await saveWorkType({ ...from, id: "", builtIn: false });
       setSelectedId(saved.id);
     });
+  const makeDefault = (workType: WorkType) => run("set the default work type", () => saveDefaultWorkType(workType.id));
   const remove = (workType: WorkType, replaceDraft: ReplaceDraft) =>
-    run("delete", async () => {
+    run("delete the work type", async () => {
       const sure = await ask(`Delete "${workType.name}"? Sessions that already use it keep its instructions.`, {
         title: "Delete work type?",
         kind: "warning",
@@ -92,7 +101,7 @@ export default function WorkTypes() {
       });
     });
   const restore = (workType: WorkType, replaceDraft: ReplaceDraft) =>
-    run("restore", async () => {
+    run("restore the work type", async () => {
       const sure = await ask(`Restore the original "${workType.name}"? Your changes to it are lost. Sessions that already use it keep its instructions.`, {
         title: "Restore work type?",
         kind: "warning",
@@ -108,12 +117,13 @@ export default function WorkTypes() {
       type="button"
       aria-current={t.id === selected.id}
       onClick={() => setSelectedId(t.id)}
-      className={`block w-full truncate rounded-md px-2 py-1.5 text-left text-[13px] ${
+      className={`flex w-full items-baseline gap-1.5 rounded-md px-2 py-1.5 text-left text-[13px] ${
         t.id === selected.id ? "bg-surface-hover text-text-base ui2:bg-selected" : "text-text-muted hover:bg-surface-hover ui2:hover:bg-hovered"
       }`}
     >
-      {t.name}
-      {t.edited && <span className="ml-1.5 text-[11.5px] text-text-subtle">Edited</span>}
+      <span className="min-w-0 truncate">{t.name}</span>
+      {t.edited && <span className="shrink-0 text-[11.5px] text-text-subtle"> Edited</span>}
+      {t.id === defaultId && <span className="ml-auto shrink-0 text-[11.5px] text-text-subtle"> Default</span>}
     </button>
   );
 
@@ -122,7 +132,7 @@ export default function WorkTypes() {
       <h2 className={`text-lg font-medium mb-1 text-text-base ${UI2_PAGE_TITLE}`}>Work types</h2>
       <p className={`text-[13px] text-text-muted mb-6 ${UI2_PAGE_INTRO}`}>
         A work type tells the agent how to plan, use sub-agents, check its work and report. You choose one when you
-        start a session.
+        start a session. The default is chosen for you.
       </p>
       {(error ?? problem) && (
         <p role="alert" className="mb-4 text-[13px] text-danger ui2:text-danger-text">
@@ -152,9 +162,20 @@ export default function WorkTypes() {
             key={`${selected.id}:${problem === null}`}
             locked={problem !== null}
             workType={selected}
+            isDefault={selected.id === defaultId}
             onLeftUnsaved={(name, reason) => setError(`"${name || "Your work type"}" has changes that are not saved: ${reason}. Open it again to fix them.`)}
             actions={(draft, notSaved, replaceDraft) => (
               <>
+                {selected.id !== defaultId && (
+                  <button
+                    type="button"
+                    disabled={busy || problem !== null || !defaultsSettled}
+                    onClick={() => void makeDefault(selected)}
+                    className={BUTTON}
+                  >
+                    Set as default
+                  </button>
+                )}
                 <button type="button" disabled={busy || problem !== null} onClick={() => void add(copyOf(draft))} className={BUTTON}>
                   Duplicate
                 </button>
@@ -199,11 +220,14 @@ type ReplaceDraft = (action: () => Promise<WorkType | null>) => Promise<void>;
  */
 function Editor({
   workType,
+  isDefault,
   locked,
   actions,
   onLeftUnsaved,
 }: {
   workType: WorkType;
+  /** New sessions start with this type. */
+  isDefault: boolean;
   locked: boolean;
   /** `notSaved` is true when the last save failed. */
   actions: (draft: WorkType, notSaved: boolean, replaceDraft: ReplaceDraft) => ReactNode;
@@ -297,9 +321,9 @@ function Editor({
         {actions(draft, typeof status === "object", replaceDraft)}
       </div>
       <fieldset disabled={locked} className="min-w-0 space-y-5 disabled:opacity-60">
-        {workType.id === GENERAL_WORK_TYPE.id && (
+        {isDefault && (
           <p className="text-[12px] text-text-muted ui2:text-text-subtle">
-            The New session screen starts with this work type. Instructions you add here go to every session you start there, unless you pick another type.
+            The New session screen starts with this work type. Its instructions and starting choices apply to every session you start there, unless you change them or pick another type.
           </p>
         )}
         <label className="block text-[12.5px] text-text-base">

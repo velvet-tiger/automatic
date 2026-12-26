@@ -50,7 +50,7 @@ import {
   type SessionWorktree,
   type SessionSummary,
 } from "../../../lib/agentSessions";
-import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
+import { useSessionDefaultsSettled, useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
 import { saveFavourites, useFavouriteProjects, withFavourite } from "../../../lib/favouriteProjects";
 import type { SidebarGroup } from "../../../lib/useProjectGroups";
 import { groupNamesByProject, projectActivity } from "./projectPickerOptions";
@@ -61,7 +61,7 @@ import ModelPicker from "./ModelPicker";
 import { addAttachments, fileName, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay } from "./Composer";
 import { FooterSelect } from "../../../components/FooterSelect";
-import { GENERAL_WORK_TYPE, useWorkTypes } from "../../../lib/workTypes";
+import { startingWorkType, useWorkTypes } from "../../../lib/workTypes";
 import ModeSelect from "./ModeSelect";
 import SkillsModal from "./SkillsModal";
 import { TrustReview } from "./TrustReview";
@@ -226,10 +226,16 @@ export default function NewSession({
   /** Where picked in this chat. Null: the default. */
   const [pickedWhere, setWhere] = useState<Where | null>(null);
   const workTypes = useWorkTypes();
-  const [workTypeId, setWorkTypeId] = useState(GENERAL_WORK_TYPE.id);
-  // A type deleted since it was picked falls back to General.
-  const typeById = (id: string) => workTypes.types.find((t) => t.id === id);
-  const workType = typeById(workTypeId) ?? typeById(GENERAL_WORK_TYPE.id) ?? GENERAL_WORK_TYPE;
+  /** The work type picked in this chat. Null: the default. */
+  const [pickedWorkType, setPickedWorkType] = useState<string | null>(null);
+  // A picked type that was deleted since gives way to the default.
+  const workType =
+    workTypes.types.find((t) => t.id === pickedWorkType) ?? startingWorkType(workTypes.types, startDefaults.work_type);
+  const defaultsSettled = useSessionDefaultsSettled();
+  /** False while the default type is still being read, when a start would use General instead. */
+  const workTypeReady =
+    pickedWorkType !== null ||
+    (defaultsSettled && (startDefaults.work_type === undefined || workTypes.loaded || workTypes.problem !== null));
   /** The work type's starting choices the user has since changed here. */
   const [presetsOff, setPresetsOff] = useState({ effort: false, where: false });
   // Named up front, so a chat that starts in a worktree has a branch.
@@ -395,7 +401,7 @@ export default function NewSession({
       openSettingsPage("work-types");
       return;
     }
-    setWorkTypeId(next);
+    setPickedWorkType(next);
     setPresetsOff({ effort: false, where: false });
     if (branch === "") setBranch(defaultWorktreeBranch());
   };
@@ -481,6 +487,7 @@ export default function NewSession({
     setup !== undefined &&
     setup.enabled &&
     canStartWith(setup) &&
+    workTypeReady &&
     (!inWorktree || (branch.trim() !== "" && worktreeReady));
   /** Why the start steps' retry cannot start now, as its tooltip, or null when it can. */
   const retryBlocked = busy
@@ -963,7 +970,7 @@ export default function NewSession({
           agent={agent}
           args={text}
           canRun={canSend && !busy}
-          blockedReason={startBlockedReason(setup, inWorktree)}
+          blockedReason={startBlockedReason(setup, workTypeReady, inWorktree)}
           workType={{ value: workType.id, types: workTypes.types, onChange: pickWorkType }}
           onRun={runSkill}
           onClose={() => setSkillsOpen(false)}
@@ -1002,9 +1009,10 @@ function isEmpty(draft: Draft): boolean {
 }
 
 /** Why a new session cannot start now, for a Run button that is off. */
-function startBlockedReason(setup: AgentSetup | undefined, inWorktree: boolean): string {
+function startBlockedReason(setup: AgentSetup | undefined, workTypeReady: boolean, inWorktree: boolean): string {
   if (setup !== undefined && !setup.enabled) return "This agent is turned off in Settings > Coding agents.";
   if (setup === undefined || !canStartWith(setup)) return "The agent cannot start. Fix its setup first.";
+  if (!workTypeReady) return "Your default work type is still loading.";
   if (inWorktree) return "Name the new branch and pick a repository first.";
   return "A session cannot start yet.";
 }

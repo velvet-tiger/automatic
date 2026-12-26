@@ -205,7 +205,7 @@ describe("AgentSessions", () => {
     render(page());
 
     await screen.findByRole("button", { name: "Model" });
-    typeAndSend("Fix the build");
+    await sendWhenReady("Fix the build");
     expect(await screen.findByText("Trust this folder?")).toBeTruthy();
     expect(screen.getByText("Runs without asking: Bash(*)")).toBeTruthy();
     expect(screen.getByText("github: npx gh")).toBeTruthy();
@@ -340,7 +340,7 @@ describe("AgentSessions", () => {
     );
     render(page());
     await screen.findByRole("button", { name: "Model" });
-    typeAndSend("Fix the build");
+    await sendWhenReady("Fix the build");
     expect(await screen.findByText("pre-commit hook")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Trust and start/ }));
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
@@ -366,7 +366,7 @@ describe("AgentSessions", () => {
     );
     render(page());
     await screen.findByRole("button", { name: "Model" });
-    typeAndSend("Fix the build");
+    await sendWhenReady("Fix the build");
     await screen.findByText("Trust this folder?");
     git = scannedGit("git-2", [sshSetting("ssh -i key")]);
     fireEvent.click(screen.getByRole("button", { name: /Trust and start/ }));
@@ -493,7 +493,7 @@ describe("AgentSessions", () => {
     await screen.findByRole("button", { name: "Model" });
     await chooseModel("Opus");
     await chooseEffort("XHigh");
-    typeAndSend("Hello");
+    await sendWhenReady("Hello");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
     expect(callsTo("agent_session_start")[0][1]).toEqual({
       project: "key-app",
@@ -559,7 +559,7 @@ describe("AgentSessions", () => {
     );
     render(page());
     await screen.findByRole("button", { name: "Model" });
-    typeAndSend("Hello");
+    await sendWhenReady("Hello");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
     expect(callsTo("agent_session_start")[0][1]).toEqual({
       project: "key-app",
@@ -585,7 +585,7 @@ describe("AgentSessions", () => {
     );
     render(page());
     await screen.findByRole("button", { name: "Model" });
-    typeAndSend("Hello");
+    await sendWhenReady("Hello");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
     await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
     expect(screen.queryByText("Trust this folder?")).toBeNull();
@@ -607,7 +607,7 @@ describe("AgentSessions", () => {
     );
     render(page());
     await screen.findByRole("button", { name: "Model" });
-    typeAndSend("Hello");
+    await sendWhenReady("Hello");
     expect(await screen.findByText("Done, the build passes.")).toBeTruthy();
     expect(screen.getByText(PROMPT_PENDING_NOTICE)).toBeTruthy();
   });
@@ -633,7 +633,7 @@ describe("AgentSessions", () => {
     );
     render(page());
     await screen.findByRole("button", { name: "Model" });
-    typeAndSend("Hello");
+    await sendWhenReady("Hello");
     await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
 
     fireEvent.click(await screen.findByRole("button", { name: /Write the docs/ }));
@@ -891,7 +891,7 @@ describe("AgentSessions", () => {
     await waitFor(() => expect(shownText("Permission mode")).toBe("Allow all"));
     expect(picker.parentElement?.className).toContain("text-danger");
 
-    typeAndSend("Hello");
+    await sendWhenReady("Hello");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
     expect(callsTo("agent_session_start")[0][1]).toMatchObject({ permissionMode: "allowAll" });
   });
@@ -923,7 +923,7 @@ describe("AgentSessions", () => {
 
     await choose("Project", "App");
     await waitFor(() => expect(shownText("Permission mode")).toBe("Accept edits"));
-    typeAndSend("Hello");
+    await sendWhenReady("Hello");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
     expect(callsTo("agent_session_start")[0][1]).toMatchObject({ project: "key-app", permissionMode: "acceptEdits" });
   });
@@ -1266,7 +1266,7 @@ describe("AgentSessions", () => {
     expect(await agentInPicker("Claude Code · Default")).toHaveAttribute("aria-pressed", "true");
     await chooseAgent("Claude Code · Work");
     await waitFor(() => expect(callsTo("agent_session_models").some(([, a]) => (a as InvokeArgs)?.plan === "0123456789abcdef0123456789abcdef")).toBe(true));
-    typeAndSend("Hello");
+    await sendWhenReady("Hello");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
     expect(callsTo("agent_session_start")[0][1]).toMatchObject({ agent: "claude", plan: "0123456789abcdef0123456789abcdef" });
   });

@@ -46,6 +46,11 @@ export const GENERAL_WORK_TYPE: WorkType = {
   edited: false,
 };
 
+/** The type a new session starts with: `id`'s, or General when there is none or it was deleted. */
+export function startingWorkType(types: readonly WorkType[], id: string | undefined): WorkType {
+  return types.find((t) => t.id === id) ?? types.find((t) => t.id === GENERAL_WORK_TYPE.id) ?? GENERAL_WORK_TYPE;
+}
+
 /** Sent when a type was saved or deleted, so an open picker reads the list again. */
 const CHANGED_EVENT = "automatic:work-types-changed";
 
