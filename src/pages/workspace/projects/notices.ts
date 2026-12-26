@@ -44,11 +44,12 @@ function waitingFor(pending: string[] | undefined, ignored: string[] | undefined
  * A problem's identity across checks. It must not depend on the problem's
  * position, or fixing one problem would make the next look new and reopen a
  * hidden list. Some titles change with the number of servers ("MCP server"
- * or "MCP servers"), so the plural is folded away. The plain-text title
- * counts files, and a project has at most one such problem.
+ * or "MCP servers"), so the plural is folded away. The titles of plain-text
+ * values and missing skills hold a count, and a project has at most one
+ * problem of each of those kinds.
  */
 function problemKey(problem: ProjectProblem): string {
-  if (problem.kind === "mcp_values_in_plain_text") return `problem:${problem.kind}`;
+  if (problem.kind === "mcp_values_in_plain_text" || problem.kind === "missing_skills") return `problem:${problem.kind}`;
   return `problem:${problem.kind}:${problem.title.toLowerCase().replace(/\bservers\b/g, "server")}`;
 }
 
@@ -80,9 +81,9 @@ export function collectProjectNotices(inputs: ProjectNoticeInputs): ProjectNotic
   }
 
   // A failed check is shown even with unsaved edits: the user must be able
-  // to see that the checks are not running.
-  if (checked) {
-    for (const failure of checkFailureNotices(driftCheckError, problemsCheckError)) {
+  // to see that the checks are not running. Drift needs agents to check.
+  if (project.directory) {
+    for (const failure of checkFailureNotices(checked ? driftCheckError : null, problemsCheckError)) {
       notices.push({
         id: `check_failure:${failure.title}`,
         severity: "problem",
@@ -93,9 +94,11 @@ export function collectProjectNotices(inputs: ProjectNoticeInputs): ProjectNotic
   }
 
   const report = problemsReport;
-  if (checked && !dirty && report?.has_problems) {
+  if (project.directory && !dirty && report?.has_problems) {
     const seen = new Map<string, number>();
-    report.problems.forEach((problem) => {
+    // The other problems are about the files agents read.
+    const shown = checked ? report.problems : report.problems.filter((problem) => problem.kind === "missing_skills");
+    shown.forEach((problem) => {
       const key = problemKey(problem);
       const repeat = seen.get(key) ?? 0;
       seen.set(key, repeat + 1);

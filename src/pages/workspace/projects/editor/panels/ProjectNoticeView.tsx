@@ -9,6 +9,7 @@ import type {
   Project,
   ProjectNotice,
   ProjectProblem,
+  SkillRepair,
   ValuesRemoval,
 } from "../../types";
 import {
@@ -19,6 +20,7 @@ import {
   NoticeRow,
 } from "./NoticeRow";
 import { renderInlineCode } from "./inlineCode";
+import { MissingSkillsNotice } from "./MissingSkillsNotice";
 import { PlainTextValuesNotice, ValuesRemovalNotice } from "./PlainTextValuesNotice";
 import { PendingProfilesNotice } from "./PendingProfilesNotice";
 import { PendingContextsNotice } from "./PendingContextsNotice";
@@ -65,6 +67,8 @@ export interface ProjectNoticeActions {
   /** Plain-text MCP values were removed: show the result and check again. */
   onValuesRemoved: (projectKey: string, removal: ValuesRemoval) => Promise<void>;
   onDismissValuesRemoval: () => void;
+  /** The repair of a missing skill ended: read the project and its checks again, and show its error. */
+  onSkillRepaired: (projectKey: string, repair: SkillRepair) => Promise<void>;
 }
 
 interface ProjectNoticeViewProps extends ProjectNoticeActions {
@@ -112,6 +116,17 @@ export function ProjectNoticeView({ notice, ...actions }: ProjectNoticeViewProps
             readOnly={actions.readOnly}
             syncing={actions.syncing}
             onRemoved={actions.onValuesRemoved}
+          />
+        );
+      }
+      if (source.problem.kind === "missing_skills") {
+        return (
+          <MissingSkillsNotice
+            problem={source.problem}
+            selectedKey={actions.selectedKey}
+            readOnly={actions.readOnly}
+            syncing={actions.syncing}
+            onRepaired={actions.onSkillRepaired}
           />
         );
       }

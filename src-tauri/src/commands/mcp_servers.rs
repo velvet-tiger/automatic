@@ -292,12 +292,15 @@ pub fn delete_mcp_server_config(name: &str) -> Result<(), String> {
 /// selection, and re-sync what changed. Run after the server's config is
 /// deleted.
 pub(crate) fn prune_mcp_server_references(name: &str, progress: &SweepProgress) {
-    core::prune_asset_from_profiles(core::ProfileResourceKind::McpServer, name);
+    super::projects::prune_from_profiles(core::ProfileResourceKind::McpServer, name, progress);
     prune_mcp_server_from_projects(name, progress);
     // Drop the server from every agent's global selection and rewrite the
     // affected files so the entry disappears from any place Automatic
     // manages it.
-    crate::sync::global_mcp::prune_server_from_global(name);
+    let _writes = hold_library_writes();
+    if progress.still_applies() {
+        crate::sync::global_mcp::prune_server_from_global(name);
+    }
 }
 
 #[tauri::command]

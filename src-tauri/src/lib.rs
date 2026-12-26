@@ -502,6 +502,8 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             remove_plain_text_mcp_values,
             adopt_stale_skill,
             remove_stale_skill,
+            restore_missing_skill,
+            remove_missing_skill,
             adopt_custom_asset,
             overwrite_custom_asset,
             get_project_docs,

@@ -17,13 +17,18 @@ const TABS: { scope: SkillScope; label: string }[] = [
   { scope: "library", label: "Library Skills" },
 ];
 
+/** Why a missing skill's Run is off, and where to fix it. */
+const MISSING_SKILL_REASON =
+  "This skill is not in your library, so the agent may not have it. Open the project and use the problem list at the top to restore or remove it.";
+
 /**
  * The skills a session can run, on two tabs, each skill with a Run button.
  * Project Skills are synced into the project, and Run sends the skill's
  * name. Library Skills are the rest of Automatic's skills, and Run sends
  * the skill's text. Either way the text typed in the message box goes as
  * the skill's input. `canRun` false keeps the list readable but turns Run
- * off, and `blockedReason` says why. Without a project there are no tabs,
+ * off, and `blockedReason` says why. A project skill the library no longer
+ * has is listed with Run off. Without a project there are no tabs,
  * only the library's skills.
  *
  * With `workType`, a picker above the footer sets how the new session works.
@@ -110,6 +115,7 @@ export default function SkillsModal({
   );
 
   const run = (skill: SessionSkill) => {
+    if (skill.missing) return;
     setRunError(null);
     if (scope === "project") {
       onRun(skillInvocation(agent, skill.name, args));
@@ -245,6 +251,9 @@ export default function SkillsModal({
                     <p className="text-[13px] font-medium text-text-base truncate" title={skill.name}>
                       {skill.name}
                     </p>
+                    {skill.missing && (
+                      <p className="mt-0.5 text-[12px] text-warning ui2:text-warning-text">Not in your library</p>
+                    )}
                     {skill.description && (
                       <p className="mt-0.5 text-[12px] text-text-muted line-clamp-2" title={skill.description}>
                         {skill.description}
@@ -254,13 +263,15 @@ export default function SkillsModal({
                   <button
                     type="button"
                     onClick={() => run(skill)}
-                    disabled={!canRun || preparing !== null}
+                    disabled={!canRun || skill.missing || preparing !== null}
                     title={
-                      !canRun
-                        ? blockedReason
-                        : tab === "project"
-                          ? `Send ${skillInvocation(agent, skill.name, args)}`
-                          : `Send the text of ${skill.name}`
+                      skill.missing
+                        ? MISSING_SKILL_REASON
+                        : !canRun
+                          ? blockedReason
+                          : tab === "project"
+                            ? `Send ${skillInvocation(agent, skill.name, args)}`
+                            : `Send the text of ${skill.name}`
                     }
                     aria-label={`Run ${skill.name}`}
                     className="flex items-center gap-1.5 shrink-0 px-2.5 py-1 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"

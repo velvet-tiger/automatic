@@ -69,7 +69,43 @@ export async function saveProjectInTurn<T = unknown>(name: string, data: string,
   return invoke<T>("save_project", { name, data, ...(creating ? { creating: true } : {}) });
 }
 
+/** The skills taken out of stored projects since the app started, oldest first. */
+const skillRemovals: { projectKey: string; skillName: string }[] = [];
+
+/** Marks this moment for {@link withoutSkillsRemovedSince}. Take it with the snapshot to save. */
+export function skillRemovalMark(): number {
+  return skillRemovals.length;
+}
+
+/**
+ * `project` without the skills removed from it since `mark`. A save that
+ * waited for its turn during a removal holds the older list, and would put the
+ * name back. A skill added again after the removal has a later mark and stays.
+ */
+export function withoutSkillsRemovedSince<T extends { skills?: string[] }>(projectKey: string, project: T, mark: number): T {
+  const removed = skillRemovals.slice(mark).filter((removal) => removal.projectKey === projectKey);
+  if (!project.skills?.some((skill) => removed.some((removal) => removal.skillName === skill))) return project;
+  return { ...project, skills: project.skills.filter((skill) => !removed.some((removal) => removal.skillName === skill)) };
+}
+
+/**
+ * Run `remove`, a command that takes `skillName` out of the stored project, in
+ * the project's save order. Saves made meanwhile land after it, without the name.
+ */
+export function removeSkillInSaveOrder<T>(projectKey: string, skillName: string, remove: () => Promise<T>): Promise<T> {
+  return inSaveOrder(projectSaveKey(projectKey), async () => {
+    const reply = await remove();
+    skillRemovals.push({ projectKey, skillName });
+    return reply;
+  });
+}
+
 /** {@link saveProjectInTurn}, in order with every other save of this project. */
 export function saveProject<T = unknown>(name: string, data: string, creating = false): Promise<T> {
-  return inSaveOrder(projectSaveKey(name), () => saveProjectInTurn<T>(name, data, creating));
+  const mark = skillRemovalMark();
+  return inSaveOrder(projectSaveKey(name), () => {
+    const held = JSON.parse(data) as { skills?: string[] };
+    const kept = withoutSkillsRemovedSince(name, held, mark);
+    return saveProjectInTurn<T>(name, kept === held ? data : JSON.stringify(kept, null, 2), creating);
+  });
 }

@@ -26,7 +26,7 @@ pub use cleanup::{get_agent_cleanup_preview, remove_agent_from_project};
 pub use drift::{
     check_project_drift, check_project_problems, collect_instruction_conflicts_pub,
     mcp_config_sync_notes, project_sync_warnings, AgentDrift, ProjectSyncWarnings,
-    DriftReport, DriftedFile, InstructionFileConflict, PlainTextFile, ProjectProblem, ProjectProblemKind,
+    DriftReport, DriftedFile, InstructionFileConflict, MissingSkill, PlainTextFile, ProjectProblem, ProjectProblemKind,
     ProjectProblemsReport, WritableFoldersTargetNotice,
 };
 pub use plain_text_cleanup::replace_plain_text_values;
@@ -39,7 +39,8 @@ pub(crate) use helpers::{
 // Contained project reads and writes, shared with the agent writers and the
 // core instruction and rule writers.
 pub(crate) use helpers::{
-    checked_project_write_dir, create_project_dir, escaped_silent_dir, project_write_refusal,
+    checked_project_write_dir, create_project_dir, escaped_silent_dir, project_write_dir,
+    project_write_refusal,
     read_project_text,
     remove_dropped_agent_files, write_project_file, write_project_file_or_skip,
 };

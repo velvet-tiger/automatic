@@ -10,7 +10,7 @@ import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs } from "../../
 import { renderProjects } from "../../test/renderProjects";
 import Projects, { addProjectsToGroup } from "./Projects";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, act, fireEvent, within } from "@testing-library/react";
 import type React from "react";
 import { useLayoutEffect, useState } from "react";
 import { ProjectEditor } from "./projects/editor/ProjectEditor";
@@ -398,6 +398,126 @@ describe("Projects — characterization", () => {
       expect(screen.getByText(/Review and commit the change/)).toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
       expect(screen.queryByText("Removed MCP values from 1 file")).toBeNull();
+    });
+
+    /**
+     * A project that names the missing skill "lost". `remove` is the reply to
+     * its removal, which takes the name out of the stored project.
+     */
+    function missingSkillRoutes(remove: { sync_error: string | null } | Promise<{ sync_error: string | null }>, extra: Record<string, unknown> = {}) {
+      let removed = false;
+      const read = () =>
+        JSON.stringify({
+          ...emptyProject("alpha"),
+          local_key: "key-alpha",
+          directory: "/tmp/alpha",
+          agents: ["claude"],
+          mcp_servers: ["own-server"],
+          skills: removed ? [] : ["lost"],
+          ...extra,
+        });
+      return baselineRoutes({
+        get_project_summaries: [summary("alpha")],
+        read_project: read,
+        autodetect_project_dependencies: read,
+        list_mcp_server_configs: ["own-server"],
+        list_mcp_server_scopes: {},
+        get_project_file_info: JSON.stringify([{ filename: "CLAUDE.md", agents: ["Claude Code"], exists: true }]),
+        read_project_file: "Old text",
+        check_project_drift: JSON.stringify({ drifted: false, agents: [] }),
+        check_project_problems: () =>
+          JSON.stringify({
+            has_problems: !removed,
+            problems: removed
+              ? []
+              : [
+                  {
+                    kind: "missing_skills",
+                    title: "A skill is not in your library",
+                    description: "Automatic cannot find it.",
+                    agents: [],
+                    resources: ["lost"],
+                    missing_skills: [
+                      { name: "lost", has_copy: false, removal_deletes: false, profiles: [], integrations: [] },
+                    ],
+                  },
+                ],
+          }),
+        remove_missing_skill: () => {
+          removed = true;
+          return remove;
+        },
+      });
+    }
+
+    const removeLost = async () => {
+      await userEvent.click(await screen.findByRole("button", { name: "Remove lost from project" }));
+      await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(screen.queryByText("A skill is not in your library")).toBeNull());
+    };
+
+    it("reads the project again after a missing skill is removed, and keeps a sync failure on screen", async () => {
+      mockInvoke(missingSkillRoutes({ sync_error: "disk full" }));
+      renderProjects();
+      await userEvent.click(await screen.findByRole("button", { name: /alpha/i }));
+      await screen.findByRole("button", { name: "Remove lost from project" });
+      const reads = () => invokeMock.mock.calls.filter(([command]) => command === "read_project").length;
+      const before = reads();
+      await removeLost();
+      expect(reads()).toBeGreaterThan(before);
+      expect(screen.getByText(/"lost" was removed from the project, but .* could not be synced: disk full/)).toBeInTheDocument();
+    });
+
+    it("does not save a removed skill back with unsaved edits, and keeps those edits", async () => {
+      mockInvoke(missingSkillRoutes({ sync_error: null }));
+      renderProjects();
+      await userEvent.click(await screen.findByRole("button", { name: /alpha/i }));
+      await userEvent.click(await screen.findByRole("button", { name: /^Instructions/ }));
+      await userEvent.click(await screen.findByRole("button", { name: /Edit/ }));
+      fireEvent.change(await screen.findByDisplayValue("Old text"), { target: { value: "New text" } });
+      await removeLost();
+      expect(screen.getByDisplayValue("New text")).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole("button", { name: /^MCP/ }));
+      const row = (await screen.findByText("own-server")).closest(".group") as HTMLElement;
+      await userEvent.click(within(row).getByTitle("Remove"));
+      const saved = await waitFor(() => {
+        const call = invokeMock.mock.calls.find(([command]) => command === "save_project");
+        expect(call).toBeDefined();
+        return JSON.parse((call![1] as { data: string }).data) as { skills: string[] };
+      });
+      expect(saved.skills).toEqual([]);
+    });
+
+    it("does not let an edit made during a removal save the skill back", async () => {
+      let finish: (reply: { sync_error: null }) => void = () => {};
+      mockInvoke(missingSkillRoutes(new Promise((resolve) => (finish = resolve))));
+      renderProjects();
+      await userEvent.click(await screen.findByRole("button", { name: /alpha/i }));
+      await userEvent.click(await screen.findByRole("button", { name: /^MCP/ }));
+      await userEvent.click(await screen.findByRole("button", { name: "Remove lost from project" }));
+      const question = screen.getByRole("group", { name: "Remove lost?" });
+      await userEvent.click(within(question).getByRole("button", { name: "Remove" }));
+      const row = (await screen.findByText("own-server")).closest(".group") as HTMLElement;
+      fireEvent.click(within(row).getByTitle("Remove"));
+      await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 60))));
+      const saves = () =>
+        invokeMock.mock.calls
+          .filter(([command]) => command === "save_project")
+          .map(([, args]) => JSON.parse((args as { data: string }).data) as { skills: string[]; mcp_servers: string[] });
+      expect(saves(), "the save waits for the removal").toEqual([]);
+
+      await act(async () => finish({ sync_error: null }));
+      await waitFor(() => expect(saves()).not.toEqual([]));
+      expect(saves().every((saved) => saved.skills.length === 0)).toBe(true);
+      expect(saves()[0]!.mcp_servers).toEqual([]);
+    });
+
+    it("reports a missing skill for a project without agents", async () => {
+      mockInvoke(missingSkillRoutes({ sync_error: null }, { agents: [] }));
+      renderProjects();
+      await userEvent.click(await screen.findByRole("button", { name: /alpha/i }));
+      await removeLost();
     });
 
     it("keeps a file that waits for a commit in the result of a second removal", async () => {

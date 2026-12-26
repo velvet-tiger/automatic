@@ -55,9 +55,12 @@ pub fn delete_rule(machine_name: &str) -> Result<(), String> {
 /// Take a deleted rule out of every profile, project and template, and
 /// re-sync the projects that changed. Run after the rule is deleted.
 pub(crate) fn prune_rule_references(machine_name: &str, progress: &SweepProgress) {
-    core::prune_asset_from_profiles(core::ProfileResourceKind::Rule, machine_name);
+    super::projects::prune_from_profiles(core::ProfileResourceKind::Rule, machine_name, progress);
     prune_rule_from_projects(machine_name, progress);
-    prune_rule_from_templates(machine_name);
+    let _writes = hold_library_writes();
+    if progress.still_applies() {
+        prune_rule_from_templates(machine_name);
+    }
 }
 
 /// A project that references a rule, with its current sync status.

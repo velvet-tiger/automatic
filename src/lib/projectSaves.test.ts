@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../test/tauriMock";
-import { inSaveOrder, saveProject, saveProjectInTurn, takeSaveTurn } from "./projectSaves";
+import { inSaveOrder, removeSkillInSaveOrder, saveProject, saveProjectInTurn, takeSaveTurn } from "./projectSaves";
 
 function deferred() {
   let resolve: () => void = () => {};
@@ -89,5 +89,31 @@ describe("saving a project under its own key", () => {
     await saveProject("beta", data(""));
     await saveProject("beta", data("key-old"), true);
     expect(invokeMock).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("removeSkillInSaveOrder", () => {
+  const skillsSaved = () =>
+    invokeMock.mock.calls.map(([, args]) => (JSON.parse((args as { data: string }).data) as { skills: string[] }).skills);
+  const data = (skills: string[]) => JSON.stringify({ skills });
+
+  beforeEach(() => {
+    resetInvokeMock();
+    mockInvoke({ save_project: null });
+  });
+
+  it("takes the skill out of a save that waited for the removal, and only for that project", async () => {
+    const removal = removeSkillInSaveOrder("removal-a", "lost", () => Promise.resolve(null));
+    await Promise.all([removal, saveProject("removal-a", data(["lost", "kept"])), saveProject("removal-b", data(["lost"]))]);
+    expect(skillsSaved()).toHaveLength(2);
+    expect(skillsSaved()).toEqual(expect.arrayContaining([["kept"], ["lost"]]));
+  });
+
+  it("keeps a skill that is added again later, and one whose removal failed", async () => {
+    await removeSkillInSaveOrder("removal-c", "lost", () => Promise.resolve(null));
+    await saveProject("removal-c", data(["lost"]));
+    const failed = removeSkillInSaveOrder("removal-d", "lost", () => Promise.reject(new Error("no")));
+    await Promise.all([expect(failed).rejects.toThrow("no"), saveProject("removal-d", data(["lost"]))]);
+    expect(skillsSaved()).toEqual([["lost"], ["lost"]]);
   });
 });

@@ -137,13 +137,13 @@ fn prune_update_removals(result: &remote_sources::UpdateResult, progress: &Sweep
     }
 }
 
-/// Take a resource a source removed out of every place that names it, with
-/// the pruning its delete command runs. `resource_type` is the type the
-/// source lists it under. Nothing names a template.
+/// Take a resource that a source or a cloud sync removed out of every place
+/// that names it, with the pruning its delete command runs. `resource_type`
+/// is the type a source lists it under. Nothing names a template.
 ///
 /// A skill name that still resolves to a skill in another skill folder,
 /// such as `~/.agents/skills`, is the user's skill, so its references stay.
-fn prune_removed_resource(resource_type: &str, name: &str, progress: &SweepProgress) {
+pub(crate) fn prune_removed_resource(resource_type: &str, name: &str, progress: &SweepProgress) {
     match resource_type {
         "skills" | "skill" if remote_sources::skill_resolves_outside_library(name) => {}
         "skills" | "skill" => super::skills::prune_skill_references(name, progress),
