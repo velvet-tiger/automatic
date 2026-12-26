@@ -359,6 +359,14 @@ name?: string  — defaults to the current project
 
 ---
 
+### `automatic_list_scripts`
+
+List the commands the user can run in this project: npm scripts, make targets and similar found in its files, plus the ones the user saved in the Scripts area. Each entry has `name`, the full `command` line, the `folder` it runs in, and the `file` that defines it (null for a saved one). `problems` names project files that could not be read. The tool takes no arguments and runs nothing. It is refused while the Scripts plugin is off.
+
+**When to use:** When the user asks what they can run, or before you suggest a build, test or similar command.
+
+---
+
 ### `automatic_list_sessions`
 
 List active Claude Code sessions tracked by Automatic's hooks. Each entry includes session id, working directory (`cwd`), model, and `started_at` timestamp.

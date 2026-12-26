@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { MemoryRecord } from "../../../../components/MemoryBrowser";
 import type { McpConnectionStatus } from "../../../../components/McpConnectionBadge";
 import type { DevServerStatus } from "../../../../plugins/dev-servers/types";
+import type { ScriptList } from "../../../../plugins/scripts/types";
 import type { Feature } from "../../../../plugins/build/Features";
 import { FULL_USAGE_SUPPORT, type SessionUsage, type UsageSupport } from "../../../../lib/agentSessions";
 import { usePlugin } from "../../../../plugins/usePlugin";
@@ -28,6 +29,7 @@ import {
   useProjectDocs,
   useProjectFeatures,
   useProjectMemoryRecord,
+  useProjectScripts,
   useWorktreeGitActivity,
   type DocsIndex,
   type Loaded,
@@ -78,6 +80,10 @@ export interface RailValue {
   serversOn: boolean;
   servers: Loaded<DevServerStatus[]>;
   reloadServers: () => Promise<void>;
+  /** True when the Scripts plugin is on. */
+  scriptsOn: boolean;
+  /** The project's scripts, read in the session's own folder. */
+  scripts: Loaded<ScriptList>;
   /** The worktree's git state for a worktree session, else the project folder's. */
   git: ProjectGitState;
   /** True when the Pull Requests plugin is on. */
@@ -96,7 +102,7 @@ export interface RailValue {
   compact?: () => void;
   /** What the session's agent reports about usage, and whether it compacts. */
   usageSupport: UsageSupport;
-  /** Read the project, its docs, memories, features and git state again. */
+  /** Read the project, its docs, memories, features, scripts and git state again. */
   refresh: () => void;
   /**
    * True after a sync from the rail while the session ran. The session keeps
@@ -200,6 +206,7 @@ export function RailProvider(props: RailProviderProps) {
   const mcpStatus = useMcpLocalStatus(projectKey, enabled);
   const buildPlugin = usePlugin("build");
   const serversOn = usePlugin("dev-servers");
+  const scriptsOn = usePlugin("scripts");
   const pullsOn = usePlugin("github_prs");
   const pulls = useSessionPulls(projectKey, pullsOn ? props.worktree?.branch ?? null : null);
   // The feature tools refuse a project without the Build tool, so the chip
@@ -207,6 +214,7 @@ export function RailProvider(props: RailProviderProps) {
   const buildOn = enabled && buildPlugin && (project.project?.tools ?? []).includes("build");
   const [features, reloadFeatures] = useProjectFeatures(projectKey, buildOn);
   const [servers, reloadServers] = useDevServerStatuses(projectKey, enabled && serversOn);
+  const [scripts, reloadScripts] = useProjectScripts(projectKey, props.worktree?.folder ?? null, enabled && scriptsOn);
   const [refreshKey, setRefreshKey] = useState(0);
   const inWorktree = props.worktree !== null;
   const projectGit = useProjectGitActivity(enabled && !inWorktree ? projectKey : null, refreshKey);
@@ -224,8 +232,9 @@ export function RailProvider(props: RailProviderProps) {
     void reloadDocs();
     void reloadMemories();
     void reloadFeatures();
+    void reloadScripts();
     setRefreshKey((k) => k + 1);
-  }, [reloadProject, reloadDocs, reloadMemories, reloadFeatures]);
+  }, [reloadProject, reloadDocs, reloadMemories, reloadFeatures, reloadScripts]);
 
   const [syncPending, setSyncPending] = useState(false);
   const runningRef = useRef(props.running);
@@ -238,7 +247,7 @@ export function RailProvider(props: RailProviderProps) {
     if (runningRef.current) setSyncPending(true);
   }, []);
 
-  // The agent may change memories, features or files during a turn.
+  // The agent may change memories, features, scripts or files during a turn.
   const wasActive = useRef(props.turnActive);
   useEffect(() => {
     if (wasActive.current && !props.turnActive) refresh();
@@ -286,6 +295,8 @@ export function RailProvider(props: RailProviderProps) {
           serversOn,
           servers,
           reloadServers,
+          scriptsOn,
+          scripts,
           git: inWorktree ? worktreeGit : projectGit,
           pullsOn,
           pulls,

@@ -2,8 +2,8 @@
  * The last Next Step each session's git check found, kept in memory so
  * the bar shows at once when the user opens a chat. The app reads a
  * session's step ahead of time when its turn ends, and the open chat
- * checks again and keeps what it finds. The bar shows the kept step and
- * follows its changes.
+ * checks again and keeps what it finds. The open chat shows the kept step
+ * and hears of each change, so it does not matter which read found it.
  *
  * Each read gets a number as it starts. A read keeps its step only when
  * no later read has kept one and the step was not forgotten after it
@@ -17,21 +17,19 @@ const kept = new Map<string, { step: NextStep; read: number }>();
 /** For each session, the read number current when its step was last forgotten. */
 const forgotten = new Map<string, number>();
 let reads = 0;
-/** For each session, who to tell when its kept step changes. */
-const listeners = new Map<string, Set<() => void>>();
+/** Called after any session's kept step changes. */
+const listeners = new Set<() => void>();
 
-/** Call `onChange` each time session `sessionId`'s kept step changes. Returns how to stop. */
-export function watchNextStep(sessionId: string, onChange: () => void): () => void {
-  const watching = listeners.get(sessionId) ?? new Set();
-  listeners.set(sessionId, watching.add(onChange));
-  return () => {
-    watching.delete(onChange);
-    if (watching.size === 0 && listeners.get(sessionId) === watching) listeners.delete(sessionId);
-  };
+function announce(): void {
+  for (const listener of [...listeners]) listener();
 }
 
-function tellWatchers(sessionId: string): void {
-  for (const onChange of [...(listeners.get(sessionId) ?? [])]) onChange();
+/** Call `listener` after any kept step changes. Returns a function that stops it. */
+export function subscribeNextSteps(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 /** The step last found for session `sessionId`, or `null` when none is kept. */
@@ -46,20 +44,20 @@ export function startNextStepRead(): number {
 }
 
 /**
- * Keep `step`, found by read number `read`, for session `sessionId`. An
- * equal step keeps the same object, so a timed read that finds nothing new
- * does not render the chat again.
+ * Keep `step`, found by read number `read`, for session `sessionId`. A step
+ * equal to the kept one leaves the same object in place and tells no
+ * listener, so a timed read that finds nothing new does not render the chat.
  */
 export function keepNextStep(sessionId: string, step: NextStep, read: number): void {
   const current = kept.get(sessionId);
   if (current && current.read > read) return;
   if ((forgotten.get(sessionId) ?? 0) > read) return;
   if (current && JSON.stringify(current.step) === JSON.stringify(step)) {
-    kept.set(sessionId, { step: current.step, read });
+    current.read = read;
     return;
   }
   kept.set(sessionId, { step, read });
-  tellWatchers(sessionId);
+  announce();
 }
 
 /**
@@ -80,9 +78,9 @@ export function noteMerged(sessionId: string, branch: string, into: string): voi
  * cannot keep their step afterwards.
  */
 export function forgetNextStep(sessionId: string): void {
-  kept.delete(sessionId);
+  const had = kept.delete(sessionId);
   forgotten.set(sessionId, startNextStepRead());
-  tellWatchers(sessionId);
+  if (had) announce();
 }
 
 /**

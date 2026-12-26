@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import type { NextStep } from "./nextStep";
-import { forgetNextStep, keepNextStep, keptNextStep, noteMerged, peekNextStep, startNextStepRead, watchNextStep } from "./nextStepCache";
+import { forgetNextStep, keepNextStep, keptNextStep, noteMerged, peekNextStep, startNextStepRead, subscribeNextSteps } from "./nextStepCache";
 
 const step = (aheadOfMain: number): NextStep => ({
   state: "unmerged",
@@ -78,7 +78,7 @@ describe("kept next step", () => {
 
   it("tells watchers of a change, and not of an equal step", () => {
     const onChange = vi.fn();
-    const stop = watchNextStep("s1", onChange);
+    const stop = subscribeNextSteps(onChange);
     keepNextStep("s1", step(1), startNextStepRead());
     const first = keptNextStep("s1");
     keepNextStep("s1", step(1), startNextStepRead());

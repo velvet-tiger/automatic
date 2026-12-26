@@ -293,6 +293,27 @@ When neither field is set, the tool is never auto-detected.
 
 _No bundled plugins currently declare runtime commands via `invoke_tool_command`. See `src-tauri/src/plugins/` for the current set of bundled plugins and their manifests._
 
+## Scripts
+
+Scripts (`src-tauri/src/plugins/scripts/`, `src/plugins/scripts/`) lists the commands of a project that run once and end. Dev Servers holds the ones that keep running. The plugin is off by default and declares no project tool, so it applies to every project while it is on.
+
+**Two kinds of script**
+
+- **Saved** scripts are the user's own. They live in `~/.automatic/scripts/<local_key>.json`, on this machine only, so a cloned repository cannot add one.
+- **Found** scripts are read from the project's root folder each time: `package.json`, `Makefile`, `justfile`, `Taskfile.yml`, `deno.json`, `composer.json`, `Cargo.toml`, and `pyproject.toml` beside a `uv.lock` or `poetry.lock`. The user can hide one, or save a changed copy.
+
+**Safety rules**
+
+- Automatic only reads project files. It never runs a tool to ask for its targets.
+- A found script becomes a line for the user's shell. `is_plain_command` in `found.rs` drops every line with a character outside its allow list.
+- A saved command must pass `checked_command` in `src-tauri/src/terminal/shell.rs`, the same rules the terminal applies.
+- A project file that is a link out of the folder is refused, and a TOML error never quotes the file. Agents read these messages.
+- A saved script's folder must stay inside the project. `check_run_folder` in `registry.rs` checks it on save and again before each run, because a link can replace the folder in between.
+
+**Where a script runs:** always in a new terminal tab. The Scripts area uses the project folder. The Scripts chip in an agent session uses the session's folder, so a worktree session runs its worktree's scripts.
+
+**Agents** read the list with the `automatic_list_scripts` MCP tool. It leaves out hidden scripts, covers only the folder's own project, runs nothing, and is refused while the plugin is off. Scripts run with the terminal's Node, not the version chosen by "Use nvm for Dev Servers".
+
 ## Dev Servers: Node version selection
 
 Dev Servers run `npm`, `pnpm` or `yarn` directly, with the `PATH` captured once at startup by `src-tauri/src/path_env.rs`. That `PATH` comes from the user's login shell in their home directory. It does not follow a project's `.nvmrc`.

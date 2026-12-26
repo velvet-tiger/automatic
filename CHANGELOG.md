@@ -4,13 +4,20 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Scripts keeps each project's commands in one list and runs them in the terminal. It finds npm scripts, make targets and similar on its own, and you can add your own or hide any. Sessions have a Scripts chip, and agents can read the list. It is off by default. Turn it on in Settings > Plugins.
+
 ### Changed
 
+- A project's Pull Requests tab lists every open pull request in its GitHub repositories, also ones that do not involve you. The Review requested, Mine, Assigned and Mentioned filters start off there.
 - The merge queue button remembers your last choice in each project: Add to merge queue, or Add to queue and archive.
 - While a session is in the merge queue or merging, the Next Step bar shows Archive when done. The chat is archived after its merge.
 
 ### Fixed
 
+- The Next Step bar turns green as soon as a merge finishes. It could keep offering the merge for many seconds in a busy repository.
+- The Next Step bar shows on a busy computer without leaving the chat and coming back. A slow git check was thrown away each time a new one started.
 - Dictation keeps the words you already said when you pause. Before, the text after a pause replaced the text before it.
 
 ## [1.55.0] - 2026-12-26

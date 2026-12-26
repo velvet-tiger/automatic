@@ -1,9 +1,9 @@
 mod arguments;
 pub mod commands;
-mod detect;
+pub(crate) mod detect;
 mod process;
 pub(crate) mod registry;
-mod suggestions;
+pub(crate) mod suggestions;
 mod types;
 
 pub use types::{DevServerStatus, LogLine, LogStream, PackageManager, ScriptSuggestion, ServerConfig};

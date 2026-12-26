@@ -7,7 +7,7 @@
 //! | Store | Key |
 //! |---|---|
 //! | Memory, features, group membership | project `id` (shared by every checkout) |
-//! | Activity, recommendations, dev servers | `local_key` (one checkout) |
+//! | Activity, recommendations, dev servers, scripts | `local_key` (one checkout) |
 //!
 //! Commands and MCP tools accept an identifier: a `local_key`, a name, or
 //! (for id-keyed stores) an `id`. [`project_store_keys`] turns it into all
@@ -34,7 +34,8 @@ pub struct ProjectStoreKeys {
     pub name: String,
     /// Key for id-keyed stores: memory, features, group membership.
     pub id: String,
-    /// Key for checkout-keyed stores: activity, recommendations, dev servers.
+    /// Key for checkout-keyed stores: activity, recommendations,
+    /// dev servers, scripts.
     pub local_key: String,
 }
 
@@ -124,8 +125,8 @@ pub fn project_store_id(ident: &str) -> Result<String, String> {
     Ok(project_store_keys(ident)?.id)
 }
 
-/// The key checkout-keyed stores (activity, recommendations, dev servers)
-/// use for `ident`.
+/// The key checkout-keyed stores (activity, recommendations, dev servers,
+/// scripts) use for `ident`.
 pub fn project_store_local_key(ident: &str) -> Result<String, String> {
     Ok(project_store_keys(ident)?.local_key)
 }

@@ -15,11 +15,17 @@ use super::remote_url::parse_github_remote;
 use super::types::ProjectTag;
 use super::validate::RepoSlug;
 use crate::core::git_guard::{self, GitInstall};
+use crate::core::ProjectSummary;
 
 /// Ends the "Update git to ..." sentence of a refusal.
 const GIT_PURPOSE: &str = "match its pull requests to projects";
 /// A local `git config` read. Slower than this counts as unreadable.
 const GIT_READ_LIMIT: Duration = Duration::from_secs(10);
+
+/// The most repositories one load of a project's pull requests reads. A
+/// folder can hold any number of them, and each costs part of the user's
+/// hourly GitHub limit.
+pub(crate) const MAX_PROJECT_REPOS: usize = 50;
 
 /// One repository of one project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +75,49 @@ pub(crate) fn repository_folders(project_dir: &Path) -> Vec<(Option<String>, Pat
         .collect()
 }
 
+/// The key of a project's tag: its `local_key`, or its name while it has none.
+fn tag_key(summary: &ProjectSummary) -> &str {
+    if summary.local_key.is_empty() { &summary.name } else { &summary.local_key }
+}
+
+/// One project's repositories on github.com, and what could not be read.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProjectRepos {
+    pub repos: Vec<ProjectRepo>,
+    /// The folder names of repositories whose `origin` could not be read.
+    pub unreadable: Vec<String>,
+}
+
+/// The github.com repositories in the folder of `summary`. Blocks: it runs
+/// git. A repository that cannot be read is logged and named in
+/// `unreadable`.
+fn read_project(install: &GitInstall, summary: &ProjectSummary) -> ProjectRepos {
+    let mut found = ProjectRepos::default();
+    if summary.directory.is_empty() {
+        return found;
+    }
+    for (repository, dir) in repository_folders(Path::new(&summary.directory)) {
+        match cached_origin(install, &dir) {
+            Ok(Some(slug)) => found.repos.push(ProjectRepo {
+                tag: ProjectTag {
+                    key: tag_key(summary).to_string(),
+                    name: summary.name.clone(),
+                    repository,
+                    read_only: summary.read_only,
+                    owner: slug.owner().to_string(),
+                },
+                slug,
+            }),
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("[github] cannot read the origin of {}: {}", dir.display(), e);
+                found.unreadable.push(repository.unwrap_or_else(|| summary.name.clone()));
+            }
+        }
+    }
+    found
+}
+
 /// Every registered project's github.com repositories. Blocks: it runs git.
 /// A project or repository that cannot be read is logged and skipped.
 pub(crate) fn project_repositories() -> Vec<ProjectRepo> {
@@ -82,27 +131,46 @@ pub(crate) fn project_repositories() -> Vec<ProjectRepo> {
     let Some(install) = git_guard::git_install() else {
         return Vec::new();
     };
-    let mut repos = Vec::new();
-    for summary in summaries.iter().filter(|s| !s.directory.is_empty()) {
-        let key = if summary.local_key.is_empty() { summary.name.clone() } else { summary.local_key.clone() };
-        for (repository, dir) in repository_folders(Path::new(&summary.directory)) {
-            match cached_origin(install, &dir) {
-                Ok(Some(slug)) => repos.push(ProjectRepo {
-                    tag: ProjectTag {
-                        key: key.clone(),
-                        name: summary.name.clone(),
-                        repository,
-                        read_only: summary.read_only,
-                        owner: slug.owner().to_string(),
-                    },
-                    slug,
-                }),
-                Ok(None) => {}
-                Err(e) => eprintln!("[github] cannot read the origin of {}: {}", dir.display(), e),
-            }
+    summaries.iter().flat_map(|summary| read_project(install, summary).repos).collect()
+}
+
+/// The github.com repositories of the project whose tag key is `key`,
+/// without running git for the others. Blocks. An unknown key, a folder
+/// that cannot be listed and a missing git are errors, so that none of them
+/// looks like a project without repositories.
+pub(crate) fn repositories_of(key: &str) -> Result<ProjectRepos, String> {
+    repositories_in(&crate::core::get_project_summaries()?, key)
+}
+
+/// [`repositories_of`], among `summaries`.
+fn repositories_in(summaries: &[ProjectSummary], key: &str) -> Result<ProjectRepos, String> {
+    let summary = find_project(summaries, key)?;
+    if !summary.directory.is_empty() {
+        std::fs::read_dir(&summary.directory)
+            .map_err(|e| format!("Cannot read the folder of {} ({}): {}", summary.name, summary.directory, e))?;
+    }
+    let install = git_guard::git_install().ok_or("Git was not found, so the project's repositories cannot be read")?;
+    Ok(read_project(install, summary))
+}
+
+/// The project whose tag key is `key`. Pure.
+fn find_project<'a>(summaries: &'a [ProjectSummary], key: &str) -> Result<&'a ProjectSummary, String> {
+    summaries
+        .iter()
+        .find(|summary| tag_key(summary) == key)
+        .ok_or_else(|| "The project was not found".to_string())
+}
+
+/// Each repository of `repos` once, in order. Two folders can hold the same
+/// one. Pure.
+pub(crate) fn distinct_slugs(repos: &[ProjectRepo]) -> Vec<RepoSlug> {
+    let mut slugs: Vec<RepoSlug> = Vec::new();
+    for repo in repos {
+        if !slugs.iter().any(|slug| slug.same_repo(&repo.slug)) {
+            slugs.push(repo.slug.clone());
         }
     }
-    repos
+    slugs
 }
 
 /// A remembered origin, and the config file time it was read at.
@@ -197,6 +265,92 @@ mod tests {
         let repos = [repo("b", "acme/web", None), repo("a", "acme/api", None), repo("b", "acme/web", None)];
         let keys: Vec<String> = distinct_tags(&repos).into_iter().map(|t| t.key).collect();
         assert_eq!(keys, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn distinct_slugs_lists_a_repository_once_whatever_its_case() {
+        let repos = [repo("a", "acme/web", None), repo("a", "Acme/WEB", Some("copy")), repo("a", "acme/api", None)];
+        let slugs: Vec<String> = distinct_slugs(&repos).iter().map(RepoSlug::full).collect();
+        assert_eq!(slugs, vec!["acme/web", "acme/api"]);
+        assert!(distinct_slugs(&[]).is_empty());
+    }
+
+    fn project(local_key: &str, name: &str, directory: &str) -> ProjectSummary {
+        ProjectSummary {
+            local_key: local_key.into(),
+            id: String::new(),
+            name: name.into(),
+            directory: directory.into(),
+            read_only: false,
+            archived: false,
+            awaiting_confirmation: false,
+        }
+    }
+
+    #[test]
+    fn a_project_is_found_by_its_tag_key_and_an_unknown_key_is_an_error() {
+        let summaries = [project("k-web", "Web", "/web"), project("", "Old", "/old")];
+        assert_eq!(find_project(&summaries, "k-web").unwrap().name, "Web");
+        // Without a local key, the name is the tag key.
+        assert_eq!(find_project(&summaries, "Old").unwrap().directory, "/old");
+        assert!(find_project(&summaries, "Web").is_err());
+        assert!(find_project(&summaries, "").is_err());
+    }
+
+    #[test]
+    fn a_project_without_a_github_repository_has_none_and_nothing_unreadable() {
+        let Some(install) = git_guard::git_install() else {
+            return;
+        };
+        assert_eq!(read_project(install, &project("k", "None", "")), ProjectRepos::default());
+        let tmp = tempfile::tempdir().unwrap();
+        let summary = project("k", "Plain", tmp.path().to_str().unwrap());
+        assert_eq!(read_project(install, &summary), ProjectRepos::default());
+        git(tmp.path(), &["init", "-q"]);
+        git(tmp.path(), &["remote", "add", "origin", "https://gitlab.com/acme/api.git"]);
+        assert_eq!(read_project(install, &summary), ProjectRepos::default());
+    }
+
+    #[test]
+    fn a_project_folder_that_cannot_be_listed_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        for path in [tmp.path().join("missing"), file] {
+            let summaries = [project("k", "Gone", path.to_str().unwrap())];
+            let error = repositories_in(&summaries, "k").unwrap_err();
+            assert!(error.starts_with("Cannot read the folder of Gone"), "{error}");
+        }
+        assert_eq!(repositories_in(&[], "k").unwrap_err(), "The project was not found");
+    }
+
+    #[test]
+    fn a_linked_worktree_holds_no_known_repository() {
+        if git_guard::git_install().is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(".git"), "gitdir: /elsewhere\n").unwrap();
+        let summaries = [project("k", "Worktree", tmp.path().to_str().unwrap())];
+        assert_eq!(repositories_in(&summaries, "k").unwrap(), ProjectRepos::default());
+    }
+
+    #[test]
+    fn a_repository_whose_origin_cannot_be_read_is_named() {
+        let Some(install) = git_guard::git_install() else {
+            return;
+        };
+        let holder = tempfile::tempdir().unwrap();
+        for name in ["api", "broken"] {
+            let dir = holder.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            git(&dir, &["init", "-q"]);
+            git(&dir, &["remote", "add", "origin", &format!("https://github.com/acme/{name}.git")]);
+        }
+        std::fs::write(holder.path().join("broken/.git/config"), "[remote \"origin\"\n").unwrap();
+        let found = read_project(install, &project("k", "Two", holder.path().to_str().unwrap()));
+        assert_eq!(found.repos.iter().map(|r| r.slug.full()).collect::<Vec<_>>(), vec!["acme/api"]);
+        assert_eq!(found.unreadable, vec!["broken"]);
     }
 
     fn git(dir: &Path, args: &[&str]) {

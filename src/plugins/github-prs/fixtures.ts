@@ -1,4 +1,4 @@
-import type { GitHubStatus, Inbox, PullDetail, PullSummary } from "./types";
+import type { GitHubStatus, Inbox, ProjectPulls, PullDetail, PullSummary } from "./types";
 
 export const SIGNED_IN: GitHubStatus = { source: "gh", login: "ana", ghInstalled: true, problem: null, rejected: false };
 
@@ -51,6 +51,19 @@ export function summary(number: number, title: string): PullSummary {
 
 export function inbox(...pulls: PullSummary[]): Inbox {
   return { login: "ana", pulls, truncated: false, projects: [TAG] };
+}
+
+/** A project's own list. Its rows carry no reasons, as GitHub's do. */
+export function projectPulls(...pulls: PullSummary[]): ProjectPulls {
+  return {
+    login: "ana",
+    pulls: pulls.map((pull) => ({ ...pull, reasons: [] })),
+    truncated: false,
+    unreadable: [],
+    unreadableFolders: [],
+    repositoryCount: 1,
+    skippedCount: 0,
+  };
 }
 
 export function detail(number: number, title: string): PullDetail {

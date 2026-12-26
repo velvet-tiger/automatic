@@ -923,6 +923,14 @@
     "name": "automatic_list_rules"
   },
   {
+    "description": "List the commands the user can run in this folder's project: npm scripts, make targets and similar found in its files, plus the ones the user saved. Each has `name`, the full `command` line, the `folder` it runs in, and the `file` that defines it (null for a saved one). `problems` names project files that could not be read. Read this when the user asks what they can run, or before you suggest a build, test or similar command. This tool runs nothing. It is refused while the Scripts plugin is off.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "automatic_list_scripts"
+  },
+  {
     "description": "List active Claude Code sessions tracked by the Automatic hooks (session id, working directory, model, started_at)",
     "inputSchema": {
       "properties": {},

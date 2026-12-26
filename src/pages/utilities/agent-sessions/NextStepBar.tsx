@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertCircle, ChevronDown, CircleCheck, FolderGit2, GitBranch, X } from "lucide-react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
+import { mergedRefresh } from "../../../lib/mergedRefresh";
 import {
   nextStepSummary,
   offersKind,
@@ -18,7 +19,7 @@ import {
 } from "./nextStep";
 import { fixRequest, placeText } from "./mergeQueue";
 import type { SessionMergeQueue } from "./useMergeQueue";
-import { keepNextStep, keptNextStep, startNextStepRead, watchNextStep } from "./nextStepCache";
+import { keepNextStep, keptNextStep, startNextStepRead, subscribeNextSteps } from "./nextStepCache";
 import { GitChip } from "./NoticeLine";
 import { useOptionalRail } from "./rail/RailContext";
 import { SessionCommitBox, SessionGitResult, SessionMergePanel } from "./git/SessionGitPanels";
@@ -27,23 +28,41 @@ import { withNote } from "./git/sessionGitLogic";
 /**
  * The session's next step, read from git each time `enabled` turns on,
  * and again each time `refresh` changes, such as after a git action.
- * It shows the step the app keeps for the session, whichever read found it,
- * so the bar shows at once after a read when the turn ended, and changes
- * at once when a merge is recorded. `null` while it loads with nothing
- * kept, and when it is off. A failed read is logged rather than shown,
- * because the bar only saves clicks. A read again keeps the last step until
- * the new one arrives.
+ * It returns the step the app keeps for the session, whichever read found
+ * it, so a step read when the turn ended shows as soon as it arrives.
+ * `null` while nothing is kept and when it is off. A failed read is logged
+ * rather than shown, because the bar only saves clicks.
+ *
+ * One read runs at a time, with one follow-up behind it. On a busy machine
+ * a read can take longer than the time between refreshes, so a refresh
+ * must not discard the read in progress: the bar would then never show.
  */
 export function useNextStep(sessionId: string, enabled: boolean, refresh: string | number = 0): NextStep | null {
-  const watch = useCallback((onChange: () => void) => watchNextStep(sessionId, onChange), [sessionId]);
-  const step = useSyncExternalStore(watch, () => keptNextStep(sessionId));
+  const step = useSyncExternalStore(subscribeNextSteps, () => keptNextStep(sessionId));
+  // The session to read for, or null when off, so a follow-up that starts
+  // after the bar turned off or closed does not reach git.
+  const wanted = useRef<string | null>(null);
+  const readStep = useMemo(
+    () =>
+      mergedRefresh(async () => {
+        if (wanted.current !== sessionId) return;
+        const read = startNextStepRead();
+        try {
+          keepNextStep(sessionId, parseNextStep(await invoke<unknown>("agent_session_next_step", { sessionId })), read);
+        } catch (e: unknown) {
+          console.warn("[agent-sessions] could not read the next step", e);
+        }
+      }),
+    [sessionId],
+  );
   useEffect(() => {
     if (!enabled) return;
-    const read = startNextStepRead();
-    invoke<unknown>("agent_session_next_step", { sessionId })
-      .then((reply) => keepNextStep(sessionId, parseNextStep(reply), read))
-      .catch((e: unknown) => console.warn("[agent-sessions] could not read the next step", e));
-  }, [sessionId, enabled, refresh]);
+    wanted.current = sessionId;
+    void readStep();
+    return () => {
+      wanted.current = null;
+    };
+  }, [sessionId, enabled, refresh, readStep]);
   return enabled ? step : null;
 }
 

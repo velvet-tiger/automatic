@@ -1,7 +1,8 @@
 /**
  * The areas of an open project in the Workspace: Settings (the project
  * editor), Sessions (the project's agent sessions), Servers (the project's
- * dev servers, from the Dev Servers plugin), Pull Requests (the
+ * dev servers, from the Dev Servers plugin), Scripts (the project's
+ * commands, from the Scripts plugin), Pull Requests (the
  * project's pull requests, from the GitHub plugin) and Git (the project's
  * repository, from the Git plugin). Each project opens on
  * the area the user last used for it. A project never opened before opens
@@ -9,9 +10,9 @@
  */
 
 /** An area of an open project. */
-export type ProjectArea = "settings" | "sessions" | "servers" | "pulls" | "git";
+export type ProjectArea = "settings" | "sessions" | "servers" | "scripts" | "pulls" | "git";
 
-const PROJECT_AREAS: readonly ProjectArea[] = ["settings", "sessions", "servers", "pulls", "git"];
+const PROJECT_AREAS: readonly ProjectArea[] = ["settings", "sessions", "servers", "scripts", "pulls", "git"];
 
 /** Where the last area of each project is kept, keyed by local_key. */
 export const LAST_AREAS_STORAGE_KEY = "automatic.projectAreas";
@@ -97,7 +98,8 @@ export function areaToOpen(projectKey: string, request: AreaRequest | null, area
 /**
  * The area to show. Sessions shows only while agents are on, Servers only
  * while the Dev Servers plugin is on, Pull Requests only while the GitHub
- * plugin is on, and Git only while the Git plugin is on. Otherwise, or
+ * plugin is on, Git only while the Git plugin is on, and Scripts only while
+ * the Scripts plugin is on. Otherwise, or
  * while the agents setting is still loading (null), the project shows
  * Settings. The chosen area is not changed, so it returns once its feature
  * is on.
@@ -107,6 +109,7 @@ export function areaToOpen(projectKey: string, request: AreaRequest | null, area
  * @param serversEnabled whether the Dev Servers plugin is on
  * @param pullsEnabled whether the GitHub plugin is on
  * @param gitEnabled whether the Git plugin is on
+ * @param scriptsEnabled whether the Scripts plugin is on
  */
 export function shownArea(
   area: ProjectArea,
@@ -114,9 +117,11 @@ export function shownArea(
   serversEnabled: boolean,
   pullsEnabled: boolean,
   gitEnabled: boolean,
+  scriptsEnabled: boolean,
 ): ProjectArea {
   if (area === "sessions") return agentsEnabled === true ? "sessions" : "settings";
   if (area === "servers") return serversEnabled ? "servers" : "settings";
+  if (area === "scripts") return scriptsEnabled ? "scripts" : "settings";
   if (area === "pulls") return pullsEnabled ? "pulls" : "settings";
   if (area === "git") return gitEnabled ? "git" : "settings";
   return "settings";
