@@ -58,6 +58,10 @@ interface ServersPanelProps {
    * agents are off.
    */
   onSendToAgent?: (message: string) => void;
+  /** The id of a server to expand and scroll to, once. */
+  initialServerId?: string | null;
+  /** Called when that server is shown, so it is not shown again. */
+  onInitialServerConsumed?: () => void;
 }
 
 interface FormState {
@@ -118,13 +122,20 @@ function statusFor(statuses: DevServerStatus[], id: string): DevServerStatus | u
   return statuses.find((s) => s.id === id);
 }
 
-export default function ServersPanel({ projectKey, projectDirectory, onSendToAgent }: ServersPanelProps) {
+export default function ServersPanel({
+  projectKey,
+  projectDirectory,
+  onSendToAgent,
+  initialServerId = null,
+  onInitialServerConsumed,
+}: ServersPanelProps) {
   const [configs, setConfigs] = useState<ServerConfig[]>([]);
   const [statuses, setStatuses] = useState<DevServerStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const [logLines, setLogLines] = useState<LogLine[]>([]);
   const [form, setForm] = useState<FormState | null>(null);
   const [detectedScripts, setDetectedScripts] = useState<ScriptSuggestion[]>([]);
@@ -182,6 +193,16 @@ export default function ServersPanel({ projectKey, projectDirectory, onSendToAge
     const interval = setInterval(() => void refreshStatuses(), STATUS_POLL_MS);
     return () => clearInterval(interval);
   }, [refreshStatuses]);
+
+  // Waits until the list holds the server, as the list loads after the panel opens.
+  useEffect(() => {
+    if (initialServerId === null || loading) return;
+    const index = configs.findIndex((config) => config.id === initialServerId);
+    if (index === -1) return;
+    setExpandedId(initialServerId);
+    listRef.current?.children[index]?.scrollIntoView({ block: "start" });
+    onInitialServerConsumed?.();
+  }, [initialServerId, loading, configs, onInitialServerConsumed]);
 
   useEffect(() => {
     if (!expandedId) {
@@ -506,7 +527,7 @@ export default function ServersPanel({ projectKey, projectDirectory, onSendToAge
             )}
           </div>
         ) : (
-          <div className="space-y-2">
+          <div ref={listRef} className="space-y-2">
             {rows.map(({ config, status }) => (
               <ServerRow
                 key={config.id}

@@ -66,6 +66,7 @@ export interface RailSpies {
   insert: Mock<(text: string) => void>;
   attach: Mock<(paths: string[]) => void>;
   openProject: Mock<(tab?: ProjectEditorTab) => void>;
+  openServer: Mock<(serverId: string) => void>;
   openSkills: Mock<() => void>;
   onPinned: Mock<() => void>;
   compact: Mock<() => void>;
@@ -92,6 +93,7 @@ export function renderInRail(
     insert: vi.fn<(text: string) => void>(),
     attach: vi.fn<(paths: string[]) => void>(),
     openProject: vi.fn<(tab?: ProjectEditorTab) => void>(),
+    openServer: vi.fn<(serverId: string) => void>(),
     openSkills: vi.fn<() => void>(),
     onPinned: vi.fn<() => void>(),
     compact: vi.fn<() => void>(),
@@ -111,6 +113,7 @@ export function renderInRail(
       insert={spies.insert}
       attach={spies.attach}
       openProject={spies.openProject}
+      openServer={spies.openServer}
       openSkills={spies.openSkills}
       onPinned={spies.onPinned}
     >
