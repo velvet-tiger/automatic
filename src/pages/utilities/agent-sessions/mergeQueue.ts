@@ -5,7 +5,7 @@
  *
  * An orchestrator's "mergeQueue" work stage is a separate feature.
  */
-import type { NextStepActions, NextStepQueue, NextStepState } from "./nextStep";
+import type { NextStepAction, NextStepActions, NextStepQueue, NextStepState } from "./nextStep";
 
 /** The event the backend sends when a project's queue changed. */
 export const MERGE_QUEUE_EVENT = "session-merge-queue-changed";
@@ -110,17 +110,38 @@ export function offersMergeQueue(state: NextStepState, directGit: boolean, openS
 
 const ADD_ONLY: NextStepQueue = { id: "mergeQueue", label: "Add to merge queue", kind: "mergeQueue", archiveAfter: false };
 
-const ADD_TO_QUEUE: NextStepQueue = {
-  ...ADD_ONLY,
-  choices: [ADD_ONLY, { id: "mergeQueueArchive", label: "Add to queue and archive", kind: "mergeQueue", archiveAfter: true }],
+const ADD_AND_ARCHIVE: NextStepQueue = {
+  id: "mergeQueueArchive",
+  label: "Add to queue and archive",
+  kind: "mergeQueue",
+  archiveAfter: true,
 };
 
-/** `actions` with "Add to merge queue" after the merge button. */
-export function withMergeQueue(actions: NextStepActions): NextStepActions {
-  return { ...actions, actions: actions.actions.flatMap((a) => (a.id === "merge" ? [a, ADD_TO_QUEUE] : [a])) };
+/**
+ * `actions` with the merge queue button after the merge button. The button
+ * itself archives the chat after the merge when `archiveAfter` is true.
+ * Its menu always offers both ways, in the same order.
+ */
+export function withMergeQueue(actions: NextStepActions, archiveAfter: boolean): NextStepActions {
+  const add: NextStepQueue = { ...(archiveAfter ? ADD_AND_ARCHIVE : ADD_ONLY), choices: [ADD_ONLY, ADD_AND_ARCHIVE] };
+  return { ...actions, actions: actions.actions.flatMap((a) => (a.id === "merge" ? [a, add] : [a])) };
 }
 
-/** `actions` for a queued session: the queue does the merge, so its button goes. */
-export function whileQueued(actions: NextStepActions): NextStepActions {
-  return { ...actions, actions: actions.actions.filter((a) => a.id !== "merge") };
+const ARCHIVE_WHEN_DONE: NextStepAction = { id: "archiveWhenDone", label: "Archive when done", kind: "archiveWhenDone" };
+
+/**
+ * `actions` for a session queued at `place`. The queue does the merge, so
+ * its button goes. Archiving now would take the session out of the queue, so
+ * Archive waits for the merge instead. It goes once that is chosen, because
+ * the queue's line then says the chat archives after the merge.
+ */
+export function whileQueued(actions: NextStepActions, place: QueuePlace): NextStepActions {
+  return {
+    ...actions,
+    actions: actions.actions.flatMap((a) => {
+      if (a.id === "merge") return [];
+      if (a.kind !== "archive") return [a];
+      return place.archiveAfter ? [] : [ARCHIVE_WHEN_DONE];
+    }),
+  };
 }

@@ -73,6 +73,8 @@ function describe(action: NextStepAction): string {
         : "Merges this branch in the background, after the sessions queued before it. A conflict comes back to this chat.";
     case "archive":
       return "Archives this chat. Removes its worktree if it has no changes and the setting is on. You can unarchive it from the session list.";
+    case "archiveWhenDone":
+      return "Archives this chat once its branch is merged. After a conflict or a failed merge the chat stays open.";
   }
 }
 

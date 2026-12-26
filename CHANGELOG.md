@@ -4,6 +4,11 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- The merge queue button remembers your last choice in each project: Add to merge queue, or Add to queue and archive.
+- While a session is in the merge queue or merging, the Next Step bar shows Archive when done. The chat is archived after its merge.
+
 ## [1.55.0] - 2026-12-26
 
 ### Added

@@ -36,6 +36,11 @@ interface ProjectAreasProps {
   area: ProjectArea;
   /** Show `area` for this project. A Settings `tab` opens that editor tab. */
   onOpenArea: (area: ProjectArea, tab?: ProjectEditorTab) => void;
+  /** The dev server to show in the Servers area, once. */
+  initialServerId?: string | null;
+  onInitialServerConsumed?: () => void;
+  /** Show one of this project's dev servers in its Servers area. */
+  onOpenServer?: (serverId: string) => void;
   /** Show a project's Sessions area, after "Review with agent" started a session in it. */
   onOpenSession: (projectKey: string) => void;
   /** Every saved session, for the dot on the Sessions button. Null while not read or agents are off. */
@@ -69,6 +74,9 @@ export default function ProjectAreas({
   readOnly,
   area,
   onOpenArea,
+  initialServerId,
+  onInitialServerConsumed,
+  onOpenServer,
   onOpenSession,
   sessions,
   editorProps,
@@ -127,7 +135,13 @@ export default function ProjectAreas({
         {directory === null ? (
           <p className="p-6 text-[13px] text-text-muted">This project has no folder, so it cannot run dev servers.</p>
         ) : (
-          <ServersPanel projectKey={projectKey} projectDirectory={directory} onSendToAgent={sendToAgent} />
+          <ServersPanel
+            projectKey={projectKey}
+            projectDirectory={directory}
+            onSendToAgent={sendToAgent}
+            initialServerId={initialServerId}
+            onInitialServerConsumed={onInitialServerConsumed}
+          />
         )}
       </div>
     ) : undefined;
@@ -189,6 +203,7 @@ export default function ProjectAreas({
           <AgentSessions
             onOpenSettings={(_projectKey, tab) => onOpenArea("settings", tab)}
             onOpenGit={gitEnabled ? () => onOpenArea("git") : undefined}
+            onOpenServer={serversEnabled && onOpenServer ? (_projectKey, serverId) => onOpenServer(serverId) : undefined}
             newSessionBlocked={newSessionBlocked}
           />
         </div>

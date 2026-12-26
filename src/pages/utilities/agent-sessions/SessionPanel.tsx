@@ -39,7 +39,9 @@ import {
   requestAskerLabel,
   runningSubagents,
   sidebarSubagents,
+  savedQueueArchive,
   saveLastDefaultModel,
+  saveQueueArchive,
   savedDetailsSidebarOpen,
   savedDetailsSidebarWidth,
   saveDetailsSidebarWidth,
@@ -162,6 +164,7 @@ export default function SessionPanel({
   engineLinks,
   onRunCommand,
   onOpenGitArea,
+  onOpenServer,
   onOpenInNewSession,
   openSessions = 1,
 }: {
@@ -181,6 +184,8 @@ export default function SessionPanel({
   onOpenProject: (tab?: ProjectEditorTab) => void;
   /** Open the session's project in its Git area. Undefined hides the links to it. */
   onOpenGitArea?: () => void;
+  /** Show a dev server in the project's Servers area. Undefined hides the links to it. */
+  onOpenServer?: (serverId: string) => void;
   /** Open this session in its project's own Sessions area. Undefined hides
    * the button, as in a project's own area or for an unknown project. */
   onShowInProject?: () => void;
@@ -500,9 +505,9 @@ export default function SessionPanel({
     directActions === null
       ? null
       : mergeQueue.place !== null
-        ? whileQueued(directActions)
+        ? whileQueued(directActions, mergeQueue.place)
         : mergeQueue.known && offerQueue
-          ? withMergeQueue(directActions)
+          ? withMergeQueue(directActions, savedQueueArchive(session.project))
           : directActions;
   // The files from before the session, kept from the last read for the
   // rail's commit box, which shows between turns too.
@@ -579,8 +584,13 @@ export default function SessionPanel({
       case "archive":
         onArchive();
         return;
+      case "archiveWhenDone":
+        if (!mergeQueue.busy) mergeQueue.archiveWhenDone();
+        return;
       case "mergeQueue":
-        if (!mergeQueue.busy) mergeQueue.add(action.archiveAfter);
+        if (mergeQueue.busy) return;
+        saveQueueArchive(session.project, action.archiveAfter);
+        mergeQueue.add(action.archiveAfter);
         return;
       case "commitBox":
       case "mergePreview":
@@ -1005,6 +1015,7 @@ export default function SessionPanel({
       insert={insert}
       attach={attach}
       openProject={onOpenProject}
+      openServer={onOpenServer}
       openSkills={() => setSkillsOpen(true)}
       onPinned={openSidebar}
     >

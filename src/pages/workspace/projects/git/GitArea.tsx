@@ -1,6 +1,5 @@
 import { useCallback, useState } from "react";
-import { AlertCircle, CheckCircle2, GitBranch, Loader2, SquareTerminal, WrapText, X } from "lucide-react";
-import { useOptionalTerminal } from "../../../../components/terminal/TerminalContext";
+import { AlertCircle, CheckCircle2, GitBranch, Loader2, WrapText, X } from "lucide-react";
 import ChangesTab from "./ChangesTab";
 import HistoryTab from "./HistoryTab";
 import { BranchesTab, StashesTab, TagsTab } from "./RefTabs";
@@ -209,9 +208,8 @@ function ActionStatus() {
   );
 }
 
-/** The branch, its upstream with what there is to push and pull, the last fetch, Fetch, Pull, Sync, Push and Terminal. */
+/** The branch, its upstream with what there is to push and pull, the last fetch, Fetch, Pull, Sync and Push. */
 function RepoHeader({ projectKey, status, tick }: { projectKey: string; status: GitStatus; tick: number }) {
-  const terminal = useOptionalTerminal();
   return (
     <div className="flex items-center gap-3 flex-wrap px-4 pt-4">
       <span className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input font-mono text-[12px] text-text-base">
@@ -237,17 +235,6 @@ function RepoHeader({ projectKey, status, tick }: { projectKey: string; status: 
       <span className="text-[11px] text-text-muted">{fetchedText(status.lastFetchSecs, Date.now())}</span>
       <span className="flex-1" />
       <HeaderActions projectKey={projectKey} status={status} tick={tick} />
-      {terminal !== null && (
-        <button
-          type="button"
-          onClick={() => terminal.newTab()}
-          title="Open a terminal tab in this folder"
-          className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input text-[12px] text-text-base hover:bg-surface-hover"
-        >
-          <SquareTerminal size={13} aria-hidden="true" />
-          Terminal
-        </button>
-      )}
     </div>
   );
 }

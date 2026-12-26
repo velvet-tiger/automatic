@@ -16,12 +16,14 @@ import { Act, Dot, Item, List, Muted, Note } from "./ui";
 const SHOWN_LOG_LINES = 6;
 
 /**
- * The project's dev servers, with start, stop, restart and open. A failed
+ * The project's dev servers, with start, stop, restart and open. A server's
+ * name opens it in the project's Servers area. A failed
  * server shows its last log lines, and can add the last 50 to the message
  * box as a code block. Logs live in memory, so they are pasted, not attached.
  */
 export function ServersPanel({ onDone }: { onDone?: () => void }) {
   const rail = useRail();
+  const { openServer } = rail;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,7 +56,12 @@ export function ServersPanel({ onDone }: { onDone?: () => void }) {
           return (
             <li key={status.id}>
               <ul>
-                <Item title={<span className="flex items-center gap-2"><Dot tone={failed ? "bad" : status.running ? "good" : "idle"} />{name}</span>} detail={serverDetail(status, url)}>
+                <Item
+                  title={<span className="flex items-center gap-2"><Dot tone={failed ? "bad" : status.running ? "good" : "idle"} />{name}</span>}
+                  detail={serverDetail(status, url)}
+                  onOpen={openServer && (() => openServer(status.id))}
+                  openLabel={`Show ${name} in the project's servers`}
+                >
                   {status.running && url && (
                     <Act aria-label={`Open ${name}`} onClick={() => void openExternalUrl(url)}>Open</Act>
                   )}

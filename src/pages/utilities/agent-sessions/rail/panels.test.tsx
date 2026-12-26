@@ -209,6 +209,19 @@ describe("ServersPanel", () => {
   });
 });
 
+describe("ServersPanel links", () => {
+  it("opens the clicked server in the project", async () => {
+    await mockRail({
+      list_dev_server_statuses: [
+        { id: "s1", project: "App", name: "Vite", package_manager: "npm", script: "dev", subdirectory: "", running: true },
+      ],
+    });
+    const spies = renderInRail(<ServersPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Show Vite in the project's servers" }));
+    expect(spies.openServer).toHaveBeenCalledWith("s1");
+  });
+});
+
 describe("FeaturePanel", () => {
   const feature = (id: string, title: string, state: string, updated_at: string) => ({
     id, project: "App", title, description: "", state, priority: "medium", assignee: null, tags: [], linked_files: [],
