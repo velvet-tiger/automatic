@@ -2295,10 +2295,8 @@ fn missing_library_references(project: &core::Project) -> Vec<String> {
     for name in rules {
         note("rule", name, core::read_rule(name).is_ok());
     }
-    for name in &project.skills {
-        // A skill with no file reads as empty, not as an error.
-        let present = core::read_skill(name).is_ok_and(|content| !content.is_empty());
-        note("skill", name, present);
+    for name in &core::missing_library_skills(project) {
+        note("skill", name, false);
     }
     for name in &project.mcp_servers {
         let present = core::is_builtin_mcp_server(name) || core::read_mcp_server_config(name).is_ok();

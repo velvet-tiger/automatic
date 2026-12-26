@@ -49,6 +49,8 @@ pub enum ProjectProblemKind {
     /// except `skills/`, as a sub-agent.  The project's commands live in
     /// `.agents/commands/`, so Junie lists each one as a sub-agent.
     JunieCommandsAsSubagents,
+    /// The project names skills that no skill folder has.  Sync skips them.
+    MissingSkills,
 }
 
 /// A single actionable problem in a project's configuration.
@@ -75,6 +77,21 @@ pub struct ProjectProblem {
     /// [`ProjectProblemKind::McpValuesInPlainText`]. Empty for other kinds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<PlainTextFile>,
+    /// The skills to repair, for [`ProjectProblemKind::MissingSkills`].
+    /// Empty for other kinds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_skills: Vec<MissingSkill>,
+}
+
+/// A skill the project names that the library no longer has.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct MissingSkill {
+    pub name: String,
+    /// Whether the project folder holds a copy that can be restored.
+    pub has_copy: bool,
+    /// The attached profiles that provide it.  The name cannot be removed
+    /// from the project while one does.
+    pub profiles: Vec<String>,
 }
 
 /// One agent config file that holds MCP server values in plain text.
@@ -127,6 +144,7 @@ pub struct WritableFoldersTargetNotice {
 ///   MCP server's values in plain text.
 /// - In Silent mode, servers listed in an agent's root MCP config that the
 ///   project does not manage.
+/// - Skills the project names that the library no longer has.
 ///
 /// This is a read-only operation — nothing is written.
 pub fn check_project_problems(project: &Project) -> Result<ProjectProblemsReport, String> {
@@ -136,6 +154,7 @@ pub fn check_project_problems(project: &Project) -> Result<ProjectProblemsReport
     if !project.directory.is_empty() && !project.agents.is_empty() {
         let dir = PathBuf::from(&project.directory);
         if dir.exists() {
+            problems.extend(missing_skills_problem(project));
             problems.extend(user_scope_conflict_problem(project));
             problems.extend(super::plain_text_values::plain_text_values_problem(project));
             problems.extend(junie_commands_as_subagents_problem(project));
@@ -181,6 +200,45 @@ pub fn check_project_problems(project: &Project) -> Result<ProjectProblemsReport
         problems,
         notes,
         writable_folders_target,
+    })
+}
+
+/// One problem that lists every skill the project names and nothing supplies.
+fn missing_skills_problem(project: &Project) -> Option<ProjectProblem> {
+    let missing_skills: Vec<MissingSkill> = crate::core::missing_library_skills(project)
+        .into_iter()
+        .map(|name| MissingSkill {
+            has_copy: crate::core::project_skill_copy(project, &name).is_ok(),
+            profiles: crate::core::profiles_providing_skill(project, &name),
+            name,
+        })
+        .collect();
+    if missing_skills.is_empty() {
+        return None;
+    }
+    let one = missing_skills.len() == 1;
+    let (skills, them) = if one { ("a skill", "it") } else { ("skills", "them") };
+    Some(ProjectProblem {
+        kind: ProjectProblemKind::MissingSkills,
+        title: if one {
+            "A skill is not in your library".to_string()
+        } else {
+            format!("{} skills are not in your library", missing_skills.len())
+        },
+        description: format!(
+            "This project uses {skills}, but Automatic cannot find {them}. Sync skips {them}, so \
+             agents may not have {them}, and new worktrees do not get {them}.",
+        ),
+        solution: vec![
+            "Restore a skill from the project's own copy, add it to your library again, or \
+             remove it from the project."
+                .to_string(),
+        ],
+        reference_url: None,
+        agents: Vec::new(),
+        resources: missing_skills.iter().map(|skill| skill.name.clone()).collect(),
+        files: Vec::new(),
+        missing_skills,
     })
 }
 
@@ -251,6 +309,7 @@ fn writable_folders_problem(
     }
     Some(ProjectProblem {
         files: Vec::new(),
+        missing_skills: Vec::new(),
         kind: ProjectProblemKind::WritableFoldersBlocked,
         title: "Claude Code cannot edit related folders".to_string(),
         description,
@@ -544,6 +603,7 @@ fn junie_commands_as_subagents_problem(project: &Project) -> Option<ProjectProbl
     let label = junie.label();
     Some(ProjectProblem {
         files: Vec::new(),
+        missing_skills: Vec::new(),
         kind: ProjectProblemKind::JunieCommandsAsSubagents,
         title: "Junie loads commands as sub-agents".to_string(),
         description: format!(
@@ -568,6 +628,7 @@ fn agent_sync_limits_problem(warnings: Vec<String>) -> Option<ProjectProblem> {
     }
     Some(ProjectProblem {
         files: Vec::new(),
+        missing_skills: Vec::new(),
         kind: ProjectProblemKind::AgentSyncLimits,
         title: "Sub-agents not written".to_string(),
         description: "The agent cannot restrict these sub-agents as written, so Automatic did not write them. Change the definition, or remove the agent from the project.".to_string(),
@@ -600,6 +661,7 @@ fn mcp_config_problems(notes: &McpConfigSyncNotes) -> Vec<ProjectProblem> {
         );
         problems.push(ProjectProblem {
             files: Vec::new(),
+            missing_skills: Vec::new(),
             kind: ProjectProblemKind::McpServerConfigInvalid,
             title: "MCP servers not synced".to_string(),
             description: "These servers cannot start with their current settings, so Automatic leaves them out of every agent config file.".to_string(),
@@ -621,6 +683,7 @@ fn mcp_config_problems(notes: &McpConfigSyncNotes) -> Vec<ProjectProblem> {
         );
         problems.push(ProjectProblem {
             files: Vec::new(),
+            missing_skills: Vec::new(),
             kind: ProjectProblemKind::McpServerConfigInvalid,
             title: "MCP servers from another project".to_string(),
             description: "This project lists servers that belong to another project, so Automatic leaves them out of every agent config file.".to_string(),
@@ -633,6 +696,7 @@ fn mcp_config_problems(notes: &McpConfigSyncNotes) -> Vec<ProjectProblem> {
     if !notes.needs_integration.is_empty() {
         problems.push(ProjectProblem {
             files: Vec::new(),
+            missing_skills: Vec::new(),
             kind: ProjectProblemKind::McpServerConfigInvalid,
             title: "MCP servers that need an integration".to_string(),
             description: "These servers hold an account of an integration, and this project does not use that account on this machine. Automatic leaves them out of every agent config file.".to_string(),
@@ -648,6 +712,7 @@ fn mcp_config_problems(notes: &McpConfigSyncNotes) -> Vec<ProjectProblem> {
     if !notes.warnings.is_empty() {
         problems.push(ProjectProblem {
             files: Vec::new(),
+            missing_skills: Vec::new(),
             kind: ProjectProblemKind::McpServerConfigInvalid,
             title: "MCP server configuration warnings".to_string(),
             description: "These servers are synced, but their settings are likely to cause trouble.".to_string(),
@@ -751,6 +816,7 @@ fn user_scope_conflict_problem(project: &Project) -> Option<ProjectProblem> {
 
     Some(ProjectProblem {
         files: Vec::new(),
+        missing_skills: Vec::new(),
         kind: ProjectProblemKind::McpUserScopeConflict,
         title: format!(
             "MCP {} also configured at user scope",
@@ -873,6 +939,7 @@ fn silent_stale_root_mcp_problem(project: &Project, dir: &std::path::Path) -> Op
 
     Some(ProjectProblem {
         files: Vec::new(),
+        missing_skills: Vec::new(),
         kind: ProjectProblemKind::SilentModeStaleRootMcp,
         title: format!(
             "Unmanaged MCP {} in the project folder",

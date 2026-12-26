@@ -3966,7 +3966,7 @@ fn remove_exact_file(dir: &Path, file_name: &str, what: &str) -> Result<(), Stri
 // ── Utilities ───────────────────────────────────────────────────────────────
 
 /// Recursively copy a directory.
-fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
+pub(crate) fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
     if !dest.exists() {
         fs::create_dir_all(dest)
             .map_err(|e| format!("Failed to create directory {}: {}", dest.display(), e))?;

@@ -3613,6 +3613,20 @@ export function ProjectEditor({
     await Promise.all([refreshProblemsReport(projectKey), recheckDrift(projectKey)]);
   };
 
+  // The repair is done and may have synced the project, so a failed refresh
+  // must not read as a failed repair.
+  const handleSkillRepaired = async (projectKey: string) => {
+    notifyProjectUpdated();
+    if (selectedKeyRef.current !== projectKey) return;
+    await Promise.all([
+      refreshCheckoutDecisions(projectKey).catch((err: unknown) =>
+        console.warn(`Could not refresh '${projectKey}' after a skill repair:`, err),
+      ),
+      refreshProblemsReport(projectKey),
+      recheckDrift(projectKey),
+    ]);
+  };
+
   const handleRebuild = async () => {
     const name = isCreating ? newName.trim() : selectedKey;
     if (!name) return;
@@ -4074,6 +4088,7 @@ export function ProjectEditor({
                       reloadProject={refreshCheckoutDecisions}
                       refreshProblems={() => refreshProblemsReport(selectedKey)}
                       onValuesRemoved={handleValuesRemoved}
+                      onSkillRepaired={handleSkillRepaired}
                       onDismissValuesRemoval={() =>
                         setValuesRemovals(({ [selectedKey]: _dismissed, ...others }) => others)
                       }

@@ -58,6 +58,7 @@ mod mcp_scope;
 mod mcp_connection_status;
 mod mcp_usage;
 mod mcp_servers;
+mod missing_skills;
 mod newsletter;
 mod paths;
 mod plugins;
@@ -97,6 +98,7 @@ mod whats_new;
 mod workflow_skill_migration;
 
 pub use agent_package::*;
+pub use missing_skills::*;
 pub use app_plugins::*;
 pub use archive::*;
 pub use asset_security::*;

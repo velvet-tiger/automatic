@@ -114,6 +114,25 @@ pub struct SyncSummary {
     pub server_time: String,
 }
 
+/// A library asset a sync removed from this device, by its kind in the sync
+/// contract (such as `sub_agent`) and its name in the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedAsset {
+    pub kind: String,
+    pub name: String,
+}
+
+/// What [`run_sync`] did once the server had answered.
+#[derive(Debug)]
+pub struct SyncRun {
+    /// An error means the sync state could not be saved. The library has
+    /// changed either way.
+    pub summary: Result<SyncSummary, String>,
+    /// The assets the sync deleted here. Projects and profiles may still
+    /// name them, so the caller prunes those references.
+    pub deleted: Vec<DeletedAsset>,
+}
+
 // ── Orchestration ─────────────────────────────────────────────────────────────
 
 /// Compute what the next sync would send, without making any network calls
@@ -151,7 +170,7 @@ pub fn preview_sync() -> Result<SyncPreview, String> {
 }
 
 /// Full sync: diff → upload → reconcile → save state.
-pub async fn run_sync() -> Result<SyncSummary, String> {
+pub async fn run_sync() -> Result<SyncRun, String> {
     let mut state = cloud_sync_state::load_or_init()?;
     let disk = read_all_disk_assets()?;
     let delta = diff(&disk, &state, &now_rfc3339());
@@ -195,11 +214,9 @@ pub async fn run_sync() -> Result<SyncSummary, String> {
 
     let response = upload_bundle(&bundle).await?;
 
-    apply_sync_response(&mut state, &sent_upserts, &response);
+    let deleted = apply_sync_response(&mut state, &sent_upserts, &response);
 
-    cloud_sync_state::save(&state)?;
-
-    Ok(SyncSummary {
+    let summary = cloud_sync_state::save(&state).map(|()| SyncSummary {
         accepted_upserts: response.accepted_upserts,
         rejected_upserts: response.rejected_upserts,
         applied_tombstones: response.applied_tombstones,
@@ -207,7 +224,8 @@ pub async fn run_sync() -> Result<SyncSummary, String> {
         remote_upsert_count: response.remote_upserts.len(),
         remote_tombstone_count: response.remote_tombstones.len(),
         server_time: response.server_time,
-    })
+    });
+    Ok(SyncRun { summary, deleted })
 }
 
 fn upsert_to_bundle_entry(r: UpsertRecord) -> UpsertBundleEntry {
@@ -474,15 +492,17 @@ type AssetKey = (String, String);
 /// newer one in the cloud.
 ///
 /// Makes no network call and does not save `state`. The caller saves it.
-fn apply_sync_response(
+/// Returns the assets deleted from disk.
+pub(crate) fn apply_sync_response(
     state: &mut CloudSyncState,
     sent_upserts: &[UpsertRecord],
     response: &ServerSyncResponse,
-) {
+) -> Vec<DeletedAsset> {
     let prior_seen = prior_seen_of_remote_upserts(state, response);
     let plan = apply_server_response(state, sent_upserts, response);
-    let failed_writes = apply_file_ops_plan(&plan);
-    restore_seen_of_failed_writes(state, &prior_seen, &failed_writes);
+    let outcome = apply_file_ops_plan(&plan);
+    restore_seen_of_failed_writes(state, &prior_seen, &outcome.failed_writes);
+    outcome.deleted
 }
 
 /// The `seen` entry each remote upsert in `response` has before the reconcile
@@ -534,16 +554,23 @@ fn restore_seen_of_failed_writes(
     }
 }
 
+/// What [`apply_file_ops_plan`] did.
+struct FileOpsOutcome {
+    failed_writes: Vec<AssetKey>,
+    deleted: Vec<DeletedAsset>,
+}
+
 /// Execute the disk writes and deletes returned by `apply_server_response`,
-/// and return the assets whose write failed.
+/// and return the assets whose write failed and the ones deleted.
 ///
 /// A failed write or delete is logged and the remaining operations still
 /// run. One broken asset must not stop the rest of the sync. The caller
 /// uses the returned list to undo the `seen` update of each failed write, so
 /// the asset is not treated as stored on this device. A failed delete is
 /// logged only.
-fn apply_file_ops_plan(plan: &FileOpsPlan) -> Vec<AssetKey> {
+fn apply_file_ops_plan(plan: &FileOpsPlan) -> FileOpsOutcome {
     let mut failed_writes = Vec::new();
+    let mut deleted = Vec::new();
     for op in &plan.ops {
         match op {
             FileOp::WriteAsset {
@@ -561,16 +588,72 @@ fn apply_file_ops_plan(plan: &FileOpsPlan) -> Vec<AssetKey> {
                 }
             }
             FileOp::DeleteAsset { kind, machine_name } => {
-                if let Err(e) = delete_asset(kind, machine_name) {
-                    eprintln!(
+                let held = match prunable_assets(kind, machine_name) {
+                    Ok(held) => held,
+                    Err(e) => {
+                        eprintln!("cloud_sync: references to {}:{} stay — {}", kind, machine_name, e);
+                        Vec::new()
+                    }
+                };
+                match delete_asset(kind, machine_name) {
+                    Ok(()) => deleted.extend(held),
+                    Err(e) => eprintln!(
                         "cloud_sync: failed to delete {}:{} — {}",
                         kind, machine_name, e
-                    );
+                    ),
                 }
             }
         }
     }
-    failed_writes
+    // A delete can leave the asset in place (a name that differs in case on
+    // a case-sensitive file system), and a later write can bring it back.
+    deleted.retain(|asset| {
+        prunable_assets(&asset.kind, &asset.name).is_ok_and(|left| !left.contains(asset))
+    });
+    FileOpsOutcome { failed_writes, deleted }
+}
+
+/// The assets on this device that deleting `machine_name` could remove and
+/// that projects or profiles can name.
+///
+/// The delete of an asset this device never held succeeds too. Its name may
+/// be in a project a teammate shared, so it must not be pruned. The match
+/// ignores letter case, as the file system may.
+///
+/// Assets that Automatic or a plugin provides are left out: the user's own
+/// delete refuses them, and a bundled skill is installed again on the next
+/// launch, so its references must stay.
+fn prunable_assets(kind: &str, machine_name: &str) -> Result<Vec<DeletedAsset>, String> {
+    use super::deletion_guards::{protection_of, LibraryAssetKind};
+    let (guard, names) = match kind {
+        "skill" => (LibraryAssetKind::Skill, super::skills::list_skill_names()),
+        "rule" => (
+            LibraryAssetKind::Rule,
+            super::rules::list_rules().map(|all| all.into_iter().map(|e| e.id).collect()),
+        ),
+        "sub_agent" => (
+            LibraryAssetKind::Subagent,
+            super::subagents::list_subagents().map(|all| all.into_iter().map(|e| e.id).collect()),
+        ),
+        "command" => (
+            LibraryAssetKind::Command,
+            super::commands::list_user_commands()
+                .map(|all| all.into_iter().map(|e| e.id).collect()),
+        ),
+        "mcp_server" => (
+            LibraryAssetKind::McpServer,
+            super::mcp_servers::list_mcp_server_configs(),
+        ),
+        // Nothing names an asset of another kind.
+        _ => return Ok(Vec::new()),
+    };
+    let names: Vec<String> = names?;
+    Ok(names
+        .into_iter()
+        .filter(|name| name.eq_ignore_ascii_case(machine_name))
+        .filter(|name| matches!(protection_of(guard, name), Ok(None)))
+        .map(|name| DeletedAsset { kind: kind.to_string(), name })
+        .collect())
 }
 
 /// Dispatch a write to the right per-kind writer. The `payload` shape matches

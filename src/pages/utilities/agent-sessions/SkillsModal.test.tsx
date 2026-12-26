@@ -110,6 +110,23 @@ describe("SkillsModal", () => {
     expect(onRun).not.toHaveBeenCalled();
   });
 
+  it("lists a skill the library no longer has with Run off, and says where to fix it", async () => {
+    mockInvoke({
+      ...PROJECT_ROUTES,
+      read_project: JSON.stringify({ name: "Demo", skills: ["git-commit", "lost"] }),
+      read_skill: "",
+    });
+    const { onRun } = renderModal();
+    expect(await screen.findByText("Not in your library")).toBeInTheDocument();
+    const run = screen.getByRole("button", { name: "Run lost" });
+    expect(run).toBeDisabled();
+    expect(run).toHaveAttribute("title", expect.stringMatching(/not in your library.*problem list/));
+    run.removeAttribute("disabled");
+    fireEvent.click(run);
+    expect(onRun).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Run git-commit" })).toBeEnabled();
+  });
+
   it("filters by name or description", async () => {
     renderModal();
     await screen.findByText("git-commit");

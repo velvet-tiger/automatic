@@ -8,6 +8,11 @@ export interface SessionSkill {
   name: string;
   /** One-line summary from the skill's frontmatter, when it has one. */
   description: string | null;
+  /**
+   * The project names it, but no skill folder has it. Sync skips it, so the
+   * agent may not have it and it must not be run by name.
+   */
+  missing: boolean;
 }
 
 /** The parts of `read_project` the Skills list reads. */
@@ -72,21 +77,50 @@ export function parseProjectSkillFields(raw: string): ProjectSkillFields {
   return { skills, customSkills };
 }
 
+/** The project's skills that are neither custom nor in the `get_skills` list. */
+export function unlistedSkills(project: ProjectSkillFields, library: LibrarySkill[]): string[] {
+  const known = new Set([...library.map((s) => s.name), ...project.customSkills.map((s) => s.name)]);
+  return project.skills.filter((name) => !known.has(name));
+}
+
+/**
+ * Which of `names` Automatic cannot read. `get_skills` leaves out some skills
+ * sync can still read: one beside a `skill.json` that does not list it, or
+ * one whose name differs only in letter case on macOS. So each name is read,
+ * by the rule the project's problems check uses: no text means no skill.
+ */
+async function missingSkills(names: string[]): Promise<Set<string>> {
+  const texts = await Promise.all(
+    names.map((name) =>
+      invoke<string>("read_skill", { name }).catch((e: unknown) => {
+        console.warn(`Could not read the skill '${name}':`, e);
+        return "";
+      }),
+    ),
+  );
+  return new Set(names.filter((_, i) => !texts[i]));
+}
+
 /**
  * The project's skills, sorted by name, each with its description. Library
  * skills take theirs from `library`. Custom skills take theirs from their
  * own frontmatter, and win over a library skill of the same name, as sync
- * writes them last. Names `isRunnableSkillName` refuses are left out.
+ * writes them last. The names in `missing` are marked as missing. Names
+ * `isRunnableSkillName` refuses are left out.
  */
-export function sessionSkillList(project: ProjectSkillFields, library: LibrarySkill[]): SessionSkill[] {
+export function sessionSkillList(
+  project: ProjectSkillFields,
+  library: LibrarySkill[],
+  missing: ReadonlySet<string>,
+): SessionSkill[] {
   const descriptions = new Map(library.map((s) => [s.name, s.description]));
   const byName = new Map<string, SessionSkill>();
   for (const name of project.skills) {
-    byName.set(name, { name, description: descriptions.get(name) ?? null });
+    byName.set(name, { name, description: descriptions.get(name) ?? null, missing: missing.has(name) });
   }
   for (const custom of project.customSkills) {
     const description = parseFrontmatter(custom.content).meta.description?.trim();
-    byName.set(custom.name, { name: custom.name, description: description || null });
+    byName.set(custom.name, { name: custom.name, description: description || null, missing: false });
   }
   return [...byName.values()]
     .filter((s) => isRunnableSkillName(s.name))
@@ -112,7 +146,7 @@ export function librarySkillList(project: SessionSkill[], library: LibrarySkill[
   const inProject = new Set(project.map((s) => s.name));
   return library
     .filter((s) => !inProject.has(s.name) && isRunnableSkillName(s.name))
-    .map((s) => ({ name: s.name, description: s.description }))
+    .map((s) => ({ name: s.name, description: s.description, missing: false }))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
 }
 
@@ -128,7 +162,9 @@ export async function loadSessionSkills(project: string | null): Promise<Session
     invoke<{ name: string; description?: string | null }[]>("get_skills"),
   ]);
   const library = entries.map((s) => ({ name: s.name, description: s.description ?? null }));
-  const projectList = raw === null ? [] : sessionSkillList(parseProjectSkillFields(raw), library);
+  const fields = raw === null ? { skills: [], customSkills: [] } : parseProjectSkillFields(raw);
+  const missing = await missingSkills(unlistedSkills(fields, library));
+  const projectList = sessionSkillList(fields, library, missing);
   return { project: projectList, library: librarySkillList(projectList, library) };
 }
 

@@ -353,7 +353,8 @@ export type ProjectProblemKind =
   | "agent_sync_limits"
   | "writable_folders_blocked"
   | "mcp_values_in_plain_text"
-  | "junie_commands_as_subagents";
+  | "junie_commands_as_subagents"
+  | "missing_skills";
 
 export interface ProjectProblem {
   kind: ProjectProblemKind;
@@ -366,6 +367,17 @@ export interface ProjectProblem {
   resources: string[];
   /** The files that hold values, for `mcp_values_in_plain_text`. */
   files?: PlainTextFile[];
+  /** The skills to repair, for `missing_skills`. */
+  missing_skills?: MissingSkill[];
+}
+
+/** A skill the project names that the library no longer has. */
+export interface MissingSkill {
+  name: string;
+  /** The project folder holds a copy that can be restored. */
+  has_copy: boolean;
+  /** The attached profiles that provide it. It cannot be removed while one does. */
+  profiles: string[];
 }
 
 /** One agent config file that holds MCP server values in plain text. */

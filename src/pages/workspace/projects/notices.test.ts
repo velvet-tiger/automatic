@@ -249,6 +249,15 @@ describe("collectProjectNotices: writable folders target", () => {
   });
 });
 
+describe("missing skills", () => {
+  it("keeps one id while the count in the title changes", () => {
+    const missing = (title: string): ProjectProblem => ({ ...problem, kind: "missing_skills", title });
+    const id = (title: string) =>
+      ids(inputs({ problemsReport: { has_problems: true, problems: [missing(title)] } }));
+    expect(id("A skill is not in your library")).toEqual(id("2 skills are not in your library"));
+  });
+});
+
 describe("countNotices", () => {
   it("adds up rows by severity", () => {
     const notices = collectProjectNotices(

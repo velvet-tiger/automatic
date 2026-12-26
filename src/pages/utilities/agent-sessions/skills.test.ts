@@ -7,6 +7,7 @@ import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import {
   librarySkillList,
   librarySkillMessage,
+  loadSessionSkills,
   parseProjectSkillFields,
   parseSkillRunBrief,
   sessionSkillList,
@@ -61,16 +62,16 @@ describe("sessionSkillList", () => {
     const list = sessionSkillList({ skills: ["Zeta", "alpha", "gone"], customSkills: [] }, [
       { name: "alpha", description: "First" },
       { name: "Zeta", description: null },
-    ]);
+    ], new Set(["gone"]));
     expect(list).toEqual([
-      { name: "alpha", description: "First" },
-      { name: "gone", description: null },
-      { name: "Zeta", description: null },
+      { name: "alpha", description: "First", missing: false },
+      { name: "gone", description: null, missing: true },
+      { name: "Zeta", description: null, missing: false },
     ]);
   });
 
   it("leaves out names that cannot be run", () => {
-    const list = sessionSkillList({ skills: ["ok", "has space", "tab\tname"], customSkills: [] }, []);
+    const list = sessionSkillList({ skills: ["ok", "has space", "tab\tname"], customSkills: [] }, [], new Set());
     expect(list.map((s) => s.name)).toEqual(["ok"]);
   });
 
@@ -78,23 +79,41 @@ describe("sessionSkillList", () => {
     const content = "---\nname: mine\ndescription: From the project\n---\n\nBody";
     const list = sessionSkillList({ skills: ["mine"], customSkills: [{ name: "mine", content }] }, [
       { name: "mine", description: "From the library" },
-    ]);
-    expect(list).toEqual([{ name: "mine", description: "From the project" }]);
+    ], new Set());
+    expect(list).toEqual([{ name: "mine", description: "From the project", missing: false }]);
   });
 });
 
 describe("librarySkillList", () => {
   it("lists library skills the project lacks, sorted by name", () => {
-    const list = librarySkillList([{ name: "have", description: null }], [
+    const list = librarySkillList([{ name: "have", description: null, missing: false }], [
       { name: "zed", description: "Z" },
       { name: "have", description: "In the project" },
       { name: "Alpha", description: null },
       { name: "bad name", description: null },
     ]);
     expect(list).toEqual([
-      { name: "Alpha", description: null },
-      { name: "zed", description: "Z" },
+      { name: "Alpha", description: null, missing: false },
+      { name: "zed", description: "Z", missing: false },
     ]);
+  });
+});
+
+describe("loadSessionSkills", () => {
+  beforeEach(() => resetInvokeMock());
+
+  it("marks only the skills that Automatic cannot read and the project does not define", async () => {
+    mockInvoke({
+      read_project: JSON.stringify({
+        skills: ["listed", "unlisted", "gone", "mine"],
+        custom_skills: [{ name: "mine", content: "Body" }],
+      }),
+      get_skills: [{ name: "listed", description: null }],
+      // `get_skills` can leave out a skill that can still be read.
+      read_skill: (args: unknown) => ((args as { name: string }).name === "unlisted" ? "# Unlisted" : ""),
+    });
+    const { project } = await loadSessionSkills("app");
+    expect(project.filter((s) => s.missing).map((s) => s.name)).toEqual(["gone"]);
   });
 });
 

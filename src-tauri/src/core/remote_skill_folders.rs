@@ -808,7 +808,7 @@ fn sparse_folder_pattern(folder: &str) -> Result<String, String> {
 /// Skips the clone's own `.git` folder when `dir` is the clone root. Fails
 /// on a symlink, a name that is not UTF-8 or holds a control character or
 /// a backslash, or anything that is neither file nor folder.
-fn files_on_disk(dir: &Path, is_clone_root: bool) -> Result<HashMap<String, u64>, String> {
+pub(crate) fn files_on_disk(dir: &Path, is_clone_root: bool) -> Result<HashMap<String, u64>, String> {
     fn walk(root: &Path, dir: &Path, skip_git: bool, out: &mut HashMap<String, u64>) -> Result<(), String> {
         for entry in fs::read_dir(dir).map_err(|e| format!("failed to read {}: {}", dir.display(), e))? {
             let entry = entry.map_err(|e| format!("failed to read {}: {}", dir.display(), e))?;

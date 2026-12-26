@@ -257,5 +257,6 @@ pub(super) fn plain_text_values_problem(project: &Project) -> Option<ProjectProb
         agents: agents.into_iter().collect(),
         resources,
         files,
+        missing_skills: Vec::new(),
     })
 }

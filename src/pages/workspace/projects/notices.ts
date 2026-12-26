@@ -44,11 +44,12 @@ function waitingFor(pending: string[] | undefined, ignored: string[] | undefined
  * A problem's identity across checks. It must not depend on the problem's
  * position, or fixing one problem would make the next look new and reopen a
  * hidden list. Some titles change with the number of servers ("MCP server"
- * or "MCP servers"), so the plural is folded away. The plain-text title
- * counts files, and a project has at most one such problem.
+ * or "MCP servers"), so the plural is folded away. The titles of plain-text
+ * values and missing skills hold a count, and a project has at most one
+ * problem of each of those kinds.
  */
 function problemKey(problem: ProjectProblem): string {
-  if (problem.kind === "mcp_values_in_plain_text") return `problem:${problem.kind}`;
+  if (problem.kind === "mcp_values_in_plain_text" || problem.kind === "missing_skills") return `problem:${problem.kind}`;
   return `problem:${problem.kind}:${problem.title.toLowerCase().replace(/\bservers\b/g, "server")}`;
 }
 

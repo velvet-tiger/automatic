@@ -400,6 +400,44 @@ describe("Projects — characterization", () => {
       expect(screen.queryByText("Removed MCP values from 1 file")).toBeNull();
     });
 
+    it("reads the project and its problems again after a missing skill is removed", async () => {
+      let removed = false;
+      mockInvoke(
+        baselineRoutes({
+          get_project_summaries: [summary("alpha")],
+          check_project_drift: JSON.stringify({ drifted: false, agents: [] }),
+          check_project_problems: () =>
+            JSON.stringify({
+              has_problems: !removed,
+              problems: removed
+                ? []
+                : [
+                    {
+                      kind: "missing_skills",
+                      title: "A skill is not in your library",
+                      description: "Automatic cannot find it.",
+                      agents: [],
+                      resources: ["lost"],
+                      missing_skills: [{ name: "lost", has_copy: false, profiles: [] }],
+                    },
+                  ],
+            }),
+          remove_missing_skill: () => {
+            removed = true;
+            return null;
+          },
+        }),
+      );
+      renderProjects();
+      await userEvent.click(await screen.findByRole("button", { name: /alpha/i }));
+      await userEvent.click(await screen.findByRole("button", { name: "Remove lost from project" }));
+      const reads = () => invokeMock.mock.calls.filter(([command]) => command === "read_project").length;
+      const before = reads();
+      await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(screen.queryByText("A skill is not in your library")).toBeNull());
+      expect(reads()).toBeGreaterThan(before);
+    });
+
     it("keeps a file that waits for a commit in the result of a second removal", async () => {
       const left = {
         kind: "mcp_values_in_plain_text",
