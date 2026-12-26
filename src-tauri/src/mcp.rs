@@ -1123,6 +1123,9 @@ fn without_held_checkouts(
     }
 }
 
+const SCRIPTS_OFF: &str = "The Scripts plugin is off, so this project's scripts are not listed. \
+     Continue without them, and do not retry.";
+
 const GROUPS_UNREADABLE: &str = "Automatic could not read its project groups, so it will not \
      share contexts or project details until they are repaired.";
 
@@ -3279,6 +3282,43 @@ impl AutomaticMcpServer {
         }
     }
 
+    // ── Scripts tool ─────────────────────────────────────────────────────
+
+    #[tool(
+        name = "automatic_list_scripts",
+        description = "List the commands the user can run in this folder's project: npm scripts, make \
+                       targets and similar found in its files, plus the ones the user saved. Each has \
+                       `name`, the full `command` line, the `folder` it runs in, and the `file` that \
+                       defines it (null for a saved one). `problems` names project files that could not \
+                       be read. Read this when the user asks what they can run, or before you suggest a \
+                       build, test or similar command. This tool runs nothing. It is refused while the \
+                       Scripts plugin is off."
+    )]
+    async fn list_scripts(&self) -> Result<CallToolResult, McpError> {
+        match crate::core::is_app_plugin_enabled(crate::plugins::scripts::PLUGIN_ID) {
+            Ok(true) => {}
+            Ok(false) => return Ok(tool_error(SCRIPTS_OFF.to_string())),
+            Err(e) => return Ok(tool_error(format!("Failed to read plugin state: {}", e))),
+        }
+        let scope = match self.reading_scope().await {
+            Ok(scope) => scope,
+            Err(e) => return Ok(tool_error(e)),
+        };
+        // Only the folder's own project: a saved command can hold a secret.
+        let checkout = match scope.own_checkout() {
+            Ok(checkout) => checkout,
+            Err(e) => return Ok(tool_error(e)),
+        };
+        let folder = crate::plugins::scripts::agent_folder(
+            std::path::Path::new(&checkout.directory),
+            self.reading_folder.as_deref(),
+        );
+        match crate::plugins::scripts::script_list(crate::core::checkout_ident(checkout), &folder) {
+            Ok(list) => Ok(tool_json(&crate::plugins::scripts::agent_script_list(&list))),
+            Err(e) => Ok(tool_error(format!("Failed to list scripts: {}", e))),
+        }
+    }
+
     // ── Skills Store tool ────────────────────────────────────────────────
 
     #[tool(
@@ -4188,6 +4228,48 @@ mod tests {
                     .is_empty(),
                 "nothing is stored under the name"
             );
+        });
+    }
+
+    fn turn_scripts_plugin(on: bool) {
+        let dir = crate::core::get_automatic_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = serde_json::json!({ "plugins": { "scripts": on } });
+        std::fs::write(dir.join("app_plugins.json"), state.to_string()).unwrap();
+    }
+
+    #[test]
+    fn list_scripts_gives_the_folders_own_scripts_without_hidden_ones() {
+        let home = tempfile::tempdir().expect("tempdir");
+        with_test_home(home.path().to_path_buf(), || {
+            let folders = save_registry_in_folders();
+            std::fs::write(folders.api.join("Makefile"), "build:\n\ttrue\nclean:\n\ttrue\n").unwrap();
+            crate::plugins::scripts::registry::set_hidden(API_KEY, "make clean", true).unwrap();
+            turn_scripts_plugin(true);
+
+            let listed = call(server_in(&folders.api, None).list_scripts());
+            assert_ne!(listed.is_error, Some(true), "{:?}", listed.content);
+            let value: serde_json::Value = serde_json::from_str(&result_text(&listed)).expect("json");
+            let commands: Vec<_> = value["scripts"].as_array().unwrap().iter().map(|s| s["command"].clone()).collect();
+            assert_eq!(commands, vec![serde_json::json!("make build")]);
+
+            // A folder in no project reads nothing, whatever the environment names.
+            let outside = call(server_in(&folders.outside, Some(API_KEY)).list_scripts());
+            assert_eq!(outside.is_error, Some(true));
+            assert!(!result_text(&outside).contains("make build"));
+        });
+    }
+
+    #[test]
+    fn list_scripts_is_refused_while_the_plugin_is_off() {
+        let home = tempfile::tempdir().expect("tempdir");
+        with_test_home(home.path().to_path_buf(), || {
+            let folders = save_registry_in_folders();
+            std::fs::write(folders.api.join("Makefile"), "build:\n\ttrue\n").unwrap();
+            turn_scripts_plugin(false);
+            let refused = call(server_in(&folders.api, None).list_scripts());
+            assert_eq!(refused.is_error, Some(true));
+            assert_eq!(result_text(&refused), SCRIPTS_OFF);
         });
     }
 

@@ -11,6 +11,7 @@ import {
   summaryLine,
   parseNextStep,
   quotePath,
+  stepAfterMerge,
   type NextStep,
   type NextStepAction,
   type NextStepSend,
@@ -355,5 +356,26 @@ describe("nextStepSummary", () => {
   it("shows a worktree outside the session folder in full", () => {
     expect(displayFolder("/elsewhere/wt", SESSION)).toBe("/elsewhere/wt");
     expect(displayFolder("/work/app-other", SESSION)).toBe("/work/app-other");
+  });
+});
+
+describe("stepAfterMerge", () => {
+  const at = (over: Record<string, unknown> = {}) =>
+    parseNextStep({ state: "unmerged", folder: "/wt", inWorktree: true, branch: "fix/x", mainBranch: "main", aheadOfMain: 2, ...over });
+
+  it("is merged in a worktree and clean outside one, as the backend finds", () => {
+    expect(stepAfterMerge(at(), "fix/x", "main")).toMatchObject({ state: "merged", aheadOfMain: 0 });
+    expect(stepAfterMerge(at({ inWorktree: false }), "fix/x", "main")).toMatchObject({ state: "clean", aheadOfMain: 0 });
+  });
+
+  it("still asks to commit files that are not committed", () => {
+    const step = at({ state: "uncommitted", uncommittedFiles: 1 });
+    expect(stepAfterMerge(step, "fix/x", "main")).toMatchObject({ state: "uncommitted", uncommittedFiles: 1, aheadOfMain: 0 });
+  });
+
+  it("changes nothing for a merge of another branch or into another branch", () => {
+    const step = at();
+    expect(stepAfterMerge(step, "fix/y", "main")).toBe(step);
+    expect(stepAfterMerge(step, "fix/x", "develop")).toBe(step);
   });
 });

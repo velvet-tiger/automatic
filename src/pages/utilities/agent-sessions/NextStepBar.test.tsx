@@ -6,13 +6,14 @@
  * this harness renders.
  */
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SessionPanel from "./SessionPanel";
+import { useNextStep } from "./NextStepBar";
 import { DIRECTORY, mockRail } from "./rail/railFixtures";
 import { EMPTY_SESSION, type SessionSummary, type SessionView } from "../../../lib/agentSessions";
 import { parseNextStep } from "./nextStep";
-import { forgetNextStep, keepNextStep, startNextStepRead } from "./nextStepCache";
+import { forgetNextStep, keepNextStep, noteMerged, startNextStepRead } from "./nextStepCache";
 
 const session: SessionSummary = {
   id: "s1",
@@ -298,6 +299,23 @@ describe("Next Step bar", () => {
     expect(await screen.findByText("1 commit not in main")).toBeInTheDocument();
   });
 
+  it("turns green as soon as a merge is recorded, while every git read is still running", async () => {
+    keepNextStep("s1", parseNextStep(unmerged), startNextStepRead());
+    let answer: (reply: unknown) => void = () => {};
+    mockInvoke({
+      agent_session_models: [],
+      agent_session_next_step: () => new Promise((resolve) => (answer = resolve)),
+    });
+    renderPanel(ended);
+    expect(await screen.findByText("1 commit not in main")).toBeInTheDocument();
+    act(() => noteMerged("s1", "fix/scroll", "main"));
+    expect(screen.getByText("Merged into main")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Merge to main/ })).not.toBeInTheDocument();
+    // The read that started before the merge ends late.
+    await act(async () => answer(unmerged));
+    expect(screen.getByText("Merged into main")).toBeInTheDocument();
+  });
+
   it("waits for open background tasks instead of showing the bar", async () => {
     renderPanel(
       { ...ended, entries: [...ended.entries, { kind: "assistant", text: "```automatic-git\nmerge\n```" }] },
@@ -315,6 +333,66 @@ describe("Next Step bar", () => {
     renderPanel(EMPTY_SESSION);
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("agent_session_models", expect.anything()));
     expect(invokeMock).not.toHaveBeenCalledWith("agent_session_next_step", expect.anything());
+  });
+});
+
+describe("useNextStep with slow git reads", () => {
+  /** Replies for each `agent_session_next_step` call, sent when the test says so. */
+  function heldReads() {
+    const replies: ((value: unknown) => void)[] = [];
+    mockInvoke({ agent_session_next_step: () => new Promise((resolve) => replies.push(resolve)) });
+    return replies;
+  }
+  const renderStep = () =>
+    renderHook(({ enabled, refresh }) => useNextStep("s1", enabled, refresh), {
+      initialProps: { enabled: true, refresh: 0 },
+    });
+
+  it("shows a read that outlasts a refresh, then runs one follow-up for all the refreshes", async () => {
+    const replies = heldReads();
+    const { result, rerender } = renderStep();
+    rerender({ enabled: true, refresh: 1 });
+    rerender({ enabled: true, refresh: 2 });
+    expect(replies).toHaveLength(1);
+
+    await act(async () => replies[0](unmerged));
+    expect(result.current?.state).toBe("unmerged");
+    await waitFor(() => expect(replies).toHaveLength(2));
+
+    await act(async () => replies[1]({ ...unmerged, state: "merged" }));
+    expect(result.current?.state).toBe("merged");
+    expect(replies).toHaveLength(2);
+  });
+
+  it("drops a read that a new turn overtook", async () => {
+    const replies = heldReads();
+    const { result, rerender } = renderStep();
+    rerender({ enabled: false, refresh: 0 });
+    act(() => forgetNextStep("s1"));
+    rerender({ enabled: true, refresh: 0 });
+
+    await act(async () => replies[0](unmerged));
+    expect(result.current).toBeNull();
+    await waitFor(() => expect(replies).toHaveLength(2));
+    await act(async () => replies[1]({ ...unmerged, state: "merged" }));
+    expect(result.current?.state).toBe("merged");
+  });
+
+  it("shows the step read at the turn's end while its own read still runs", () => {
+    heldReads();
+    const { result } = renderStep();
+    expect(result.current).toBeNull();
+    act(() => keepNextStep("s1", parseNextStep(unmerged), startNextStepRead()));
+    expect(result.current?.state).toBe("unmerged");
+  });
+
+  it("starts no follow-up after the bar closes", async () => {
+    const replies = heldReads();
+    const { rerender, unmount } = renderStep();
+    rerender({ enabled: true, refresh: 1 });
+    unmount();
+    await act(async () => replies[0](unmerged));
+    expect(replies).toHaveLength(1);
   });
 });
 

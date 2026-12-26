@@ -325,7 +325,7 @@ export function runnableBlockCommand(lang: string, code: string): ShellBlock | n
   return block.kind === "line" && checkChatCommand(block.command).ok ? block : null;
 }
 
-/** The longest command a chat may run. Mirrors `MAX_CHAT_COMMAND` in `terminal/shell.rs`. */
+/** The longest command a chat or a script may run. Mirrors `MAX_CHAT_COMMAND` in `terminal/shell.rs`. */
 export const MAX_CHAT_COMMAND = 500;
 
 /** A character a chat command may hold: printable ASCII (0x20 to 0x7E) or tab. */
@@ -347,7 +347,7 @@ export function checkChatCommand(command: string): { ok: true; command: string }
   if (characters.length > MAX_CHAT_COMMAND) {
     return {
       ok: false,
-      reason: `The command is ${characters.length} characters long. A command from chat can be at most ${MAX_CHAT_COMMAND} characters.`,
+      reason: `The command is ${characters.length} characters long. A command can be at most ${MAX_CHAT_COMMAND} characters.`,
     };
   }
   const index = characters.findIndex((c) => !ALLOWED_CHARACTER.test(c));
@@ -355,7 +355,7 @@ export function checkChatCommand(command: string): { ok: true; command: string }
     const code = (characters[index].codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0");
     return {
       ok: false,
-      reason: `The command has a character that is not plain printable ASCII (U+${code}) at position ${index + 1}. A command from chat may use only printable ASCII characters and tabs.`,
+      reason: `The command has a character that is not plain printable ASCII (U+${code}) at position ${index + 1}. A command may use only printable ASCII characters and tabs.`,
     };
   }
   if (cleaned.startsWith(">")) {

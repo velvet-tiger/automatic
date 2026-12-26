@@ -43,6 +43,10 @@ vi.mock("../../../plugins/dev-servers/ServersPanel", () => ({
   ),
 }));
 
+vi.mock("../../../plugins/scripts/ScriptsPanel", () => ({
+  default: ({ projectKey }: { projectKey: string }) => <div data-testid="scripts-pane">{projectKey}</div>,
+}));
+
 vi.mock("../../../plugins/github-prs/PullRequests", () => ({
   default: ({ scope, onOpenSession }: { scope?: { kind: string; key?: string }; onOpenSession: (key: string) => void }) => (
     <div data-testid="pulls-pane">
@@ -96,14 +100,15 @@ const running = (over: Partial<SessionSummary>): SessionSummary => ({
   ...over,
 });
 
-/** Set the Enable agents setting, the Dev Servers, GitHub and Git plugins, and load them. */
-async function setAgents(enabled: boolean, servers = false, pulls = false, git = false) {
+/** Set the Enable agents setting, the Dev Servers, GitHub, Git and Scripts plugins, and load them. */
+async function setAgents(enabled: boolean, servers = false, pulls = false, git = false, scripts = false) {
   mockInvoke({
     read_settings: { agent_sessions_enabled: enabled },
     list_app_plugins: [
       { id: "dev-servers", enabled: servers },
       { id: "github_prs", enabled: pulls },
       { id: "git", enabled: git },
+      { id: "scripts", enabled: scripts },
     ],
   });
   await act(() => loadAgentSessionsEnabled());
@@ -293,6 +298,24 @@ describe("ProjectAreas", () => {
     expect(screen.getByTestId("editor")).toHaveAttribute("data-servers-area-shown", "true");
     const switcher = screen.getByRole("group", { name: "Project area" });
     expect(within(switcher).getByRole("button", { name: "Servers" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("shows the project's scripts only while the Scripts plugin is on", async () => {
+    await setAgents(false, false, false, false, true);
+    const onOpenArea = renderAreas({ area: "scripts" });
+    expect(screen.getByTestId("scripts-pane")).toHaveTextContent("key-a");
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(onOpenArea).toHaveBeenCalledWith("settings");
+    await setAgents(false, true);
+    expect(screen.queryByTestId("scripts-pane")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Scripts" })).toBeNull();
+  });
+
+  it("says why a project without a folder cannot run scripts", async () => {
+    await setAgents(false, false, false, false, true);
+    renderAreas({ area: "scripts", directory: null, hasFolder: false });
+    expect(screen.queryByTestId("scripts-pane")).toBeNull();
+    expect(screen.getByText(/has no folder, so it cannot run scripts/)).toBeInTheDocument();
   });
 
   it("says why a project without a folder cannot run dev servers", async () => {

@@ -14,6 +14,7 @@ use yaml_rust2::Event;
 
 use super::detect::{first_file, DENO_FILES, JUST_FILES, MAKE_FILES, TASK_FILES};
 use super::types::{PackageManager, ScriptSuggestion};
+use crate::sync::{project_write_refusal, read_project_text};
 
 /// The largest project file read for suggestions.
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -24,7 +25,7 @@ const MAX_SUGGESTIONS: usize = 200;
 /// The longest name offered, in characters.
 const MAX_NAME_CHARS: usize = 100;
 
-/// The most of a command shown, in characters.
+/// The most of a command shown, in characters. A longer one ends in `…`.
 const MAX_COMMAND_CHARS: usize = 500;
 
 /// Names mapped to what each one runs, where the file says so.
@@ -34,6 +35,25 @@ type Found = BTreeMap<String, Option<String>>;
 /// `MAX_SUGGESTIONS`. Empty for a custom command. Errors when the runner's file is missing, too large or
 /// malformed.
 pub fn list_suggestions(dir: &Path, package_manager: PackageManager) -> Result<Vec<ScriptSuggestion>, String> {
+    suggestions(dir, package_manager, Links::Follow)
+}
+
+/// [`list_suggestions`], refusing a file that a link takes outside `dir`. For
+/// a list that agents read: a link must not show them another folder's text.
+pub fn list_suggestions_inside(dir: &Path, package_manager: PackageManager) -> Result<Vec<ScriptSuggestion>, String> {
+    suggestions(dir, package_manager, Links::StayInside)
+}
+
+/// What to do with a project file that is a link.
+#[derive(Clone, Copy)]
+enum Links {
+    Follow,
+    /// Refuse one that leads outside the folder, or into its `.git`.
+    StayInside,
+}
+
+fn suggestions(dir: &Path, package_manager: PackageManager, links: Links) -> Result<Vec<ScriptSuggestion>, String> {
+    let read_project_file = |dir: &Path, names: &[&str]| read_project_file(dir, names, links);
     let found = match package_manager {
         PackageManager::Npm | PackageManager::Pnpm | PackageManager::Yarn | PackageManager::Bun => {
             package_scripts(&read_project_file(dir, &["package.json"])?)?
@@ -56,14 +76,19 @@ pub fn list_suggestions(dir: &Path, package_manager: PackageManager) -> Result<V
         .filter(|(name, _)| name.chars().count() <= MAX_NAME_CHARS)
         .take(MAX_SUGGESTIONS)
         .map(|(name, command)| ScriptSuggestion {
-            command: command
-                .unwrap_or_else(|| package_manager.command_line(&name))
-                .chars()
-                .take(MAX_COMMAND_CHARS)
-                .collect(),
+            command: shortened(&command.unwrap_or_else(|| package_manager.command_line(&name)), MAX_COMMAND_CHARS),
             name,
         })
         .collect())
+}
+
+/// `text`, cut to `max` characters. A cut text ends in `…`, so it does not
+/// pass for the whole.
+pub(crate) fn shortened(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    text.chars().take(max - 1).chain(['…']).collect()
 }
 
 /// Whether a name from a repository file is safe to offer. Windows runs the
@@ -90,28 +115,50 @@ fn is_entry_point_name(name: &str) -> bool {
 struct ProjectFile {
     path: PathBuf,
     text: String,
+    links: Links,
 }
 
 impl ProjectFile {
     fn invalid(&self, reason: impl std::fmt::Display) -> String {
         format!("Invalid {}: {}", self.path.display(), reason)
     }
+
+    /// The file as TOML. A TOML error prints the line it failed on, which can
+    /// hold anything, so only its reason and line number are passed on.
+    fn toml(&self) -> Result<toml::Table, String> {
+        toml::from_str(&self.text).map_err(|e: toml::de::Error| {
+            let before = e.span().and_then(|span| self.text.get(..span.start));
+            match before {
+                Some(before) => self.invalid(format!("{} at line {}", e.message(), before.matches('\n').count() + 1)),
+                None => self.invalid(e.message()),
+            }
+        })
+    }
 }
 
 /// Read the first of `names` found in `dir`, up to `MAX_FILE_BYTES`.
-fn read_project_file(dir: &Path, names: &[&str]) -> Result<ProjectFile, String> {
-    let path = first_file(dir, names).ok_or_else(|| format!("No {} in '{}'", names.join(" or "), dir.display()))?;
+fn read_project_file(dir: &Path, names: &[&str], links: Links) -> Result<ProjectFile, String> {
+    let missing = || format!("No {} in '{}'", names.join(" or "), dir.display());
+    let path = first_file(dir, names).ok_or_else(missing)?;
+    let text = match links {
+        Links::Follow => read_linked_text(&path)?,
+        Links::StayInside => read_project_text(dir, &path)?.ok_or_else(missing)?,
+    };
+    let text = text.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(text);
+    Ok(ProjectFile { path, text, links })
+}
+
+/// The text at `path`, wherever a link takes it.
+fn read_linked_text(path: &Path) -> Result<String, String> {
     let unreadable = |e: &dyn std::fmt::Display| format!("Could not read {}: {}", path.display(), e);
     let mut bytes = Vec::new();
-    std::fs::File::open(&path)
+    std::fs::File::open(path)
         .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|e| unreadable(&e))?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(unreadable(&format!("it is larger than {MAX_FILE_BYTES} bytes")));
     }
-    let text = String::from_utf8(bytes).map_err(|e| unreadable(&e))?;
-    let text = text.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(text);
-    Ok(ProjectFile { path, text })
+    String::from_utf8(bytes).map_err(|e| unreadable(&e))
 }
 
 // ── JSON files ───────────────────────────────────────────────────────────────
@@ -143,13 +190,15 @@ fn package_scripts(file: &ProjectFile) -> Result<Found, String> {
 
 /// Deno reads comments and trailing commas in both `deno.json` and
 /// `deno.jsonc`. A task is a command, or an object that may only group
-/// dependencies and have no command.
+/// dependencies and have no command. Its description is then shown, marked as
+/// one so it does not read as the command.
 fn deno_tasks(file: &ProjectFile) -> Result<Found, String> {
     json_entries(file, crate::core::commented_json::parse(&file.text), "tasks", |task| match task {
         Value::String(command) => Some(command.clone()),
         Value::Object(task) => {
             let text = |key: &str| task.get(key).and_then(Value::as_str);
-            Some(text("command").or_else(|| text("description")).unwrap_or_default().to_string())
+            let description = || text("description").map(|description| format!("Description: {description}"));
+            Some(text("command").map(str::to_string).or_else(description).unwrap_or_default())
         }
         _ => None,
     })
@@ -202,7 +251,7 @@ fn composer_scripts(file: &ProjectFile) -> Result<Found, String> {
 /// Empty when the manifest has no package or the package has no binary,
 /// because `cargo run` would fail.
 fn cargo_runs(file: &ProjectFile) -> Result<Found, String> {
-    let manifest: toml::Table = toml::from_str(&file.text).map_err(|e| file.invalid(e))?;
+    let manifest = file.toml()?;
     let bins = cargo_binaries(file, &manifest)?;
     let has_default = manifest.get("package").and_then(|package| package.get("default-run")).is_some();
     let mut found = Found::new();
@@ -238,20 +287,25 @@ fn cargo_binaries(file: &ProjectFile, manifest: &toml::Table) -> Result<BTreeSet
         .and_then(toml::Value::as_bool)
         .unwrap_or(!(is_2015 && !listed.is_empty()));
     if searches {
-        let found = found_binaries(root, text(package, "name"));
+        let found = found_binaries(root, text(package, "name"), file.links);
         bins.extend(found.into_iter().filter(|(_, path)| !paths.contains(&root.join(path))).map(|(name, _)| name));
     }
     Ok(bins)
 }
 
 /// The binaries in cargo's standard places, each with its path from `root`:
-/// `src/main.rs`, `src/bin/<name>.rs` and `src/bin/<name>/main.rs`.
-fn found_binaries(root: &Path, package_name: Option<String>) -> Vec<(String, PathBuf)> {
+/// `src/main.rs`, `src/bin/<name>.rs` and `src/bin/<name>/main.rs`. With
+/// [`Links::StayInside`], a `src/bin` that leads out of `root` is not listed.
+fn found_binaries(root: &Path, package_name: Option<String>, links: Links) -> Vec<(String, PathBuf)> {
     let main = PathBuf::from("src/main.rs");
     let mut found: Vec<_> =
         package_name.filter(|_| root.join(&main).is_file()).map(|name| (name, main)).into_iter().collect();
+    let bin_dir = root.join("src/bin");
+    if matches!(links, Links::StayInside) && project_write_refusal(root, &bin_dir).is_some() {
+        return found;
+    }
     // Most packages have no `src/bin`, so a folder that cannot be listed holds none.
-    let entries = std::fs::read_dir(root.join("src/bin")).into_iter().flatten().flatten();
+    let entries = std::fs::read_dir(bin_dir).into_iter().flatten().flatten();
     found.extend(entries.take(MAX_SUGGESTIONS).filter_map(|entry| {
         let file_name = entry.file_name().into_string().ok().filter(|name| !name.starts_with('.'))?;
         let path = Path::new("src/bin").join(&file_name);
@@ -267,7 +321,7 @@ fn found_binaries(root: &Path, package_name: Option<String>) -> Vec<(String, Pat
 /// The script names in each of `tables`, given as key paths in
 /// `pyproject.toml`.
 fn python_scripts(file: &ProjectFile, tables: &[&[&str]]) -> Result<Found, String> {
-    let manifest: toml::Table = toml::from_str(&file.text).map_err(|e| file.invalid(e))?;
+    let manifest = file.toml()?;
     let mut found = Found::new();
     for path in tables {
         let mut table = Some(&manifest);
@@ -651,6 +705,16 @@ mod tests {
         }
     }
 
+    /// The line may come from a linked file, or be written to be read by an agent.
+    #[test]
+    fn a_toml_error_names_the_line_but_does_not_quote_it() {
+        for (pm, file) in [(PackageManager::Cargo, "Cargo.toml"), (PackageManager::Uv, "pyproject.toml")] {
+            let err = list(pm, file, "[package]\n//host/:_authToken=hunter2\n").unwrap_err();
+            assert!(err.ends_with("at line 2"), "{err}");
+            assert!(!err.contains("hunter2") && !err.contains("authToken"), "{err}");
+        }
+    }
+
     #[test]
     fn a_file_over_the_size_limit_or_not_text_is_an_error() {
         let big = "#".repeat(MAX_FILE_BYTES as usize + 1);
@@ -716,7 +780,8 @@ mod tests {
         let listed = list(PackageManager::Npm, "package.json", &scripts.to_string()).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, longest);
-        assert_eq!(listed[0].command.len(), MAX_COMMAND_CHARS);
+        assert_eq!(listed[0].command.chars().count(), MAX_COMMAND_CHARS);
+        assert!(listed[0].command.ends_with("c…"), "a cut command says so");
     }
 
     #[test]
@@ -731,7 +796,7 @@ mod tests {
         }"#;
         let tasks = list(PackageManager::Deno, "deno.jsonc", config).unwrap();
         let shown: Vec<_> = tasks.iter().map(|t| (t.name.as_str(), t.command.as_str())).collect();
-        assert_eq!(shown, [("all", "Everything"), ("dev", "deno run http://x/y.ts"), ("serve", "deno serve")]);
+        assert_eq!(shown, [("all", "Description: Everything"), ("dev", "deno run http://x/y.ts"), ("serve", "deno serve")]);
     }
 
     #[test]

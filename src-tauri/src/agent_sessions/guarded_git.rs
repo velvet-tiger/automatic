@@ -262,6 +262,16 @@ impl<'a> GuardedGit<'a> {
             .filter(|hash| is_commit_hash(hash)))
     }
 
+    /// When the commit HEAD points at was made. `None` in a repository with
+    /// no commits.
+    pub(crate) fn head_commit_time(&self) -> Result<Option<chrono::DateTime<chrono::FixedOffset>>, String> {
+        if self.head_commit()?.is_none() {
+            return Ok(None);
+        }
+        let output = self.run_ok(&["log", "-1", "--no-show-signature", "--format=%cI", "HEAD", "--"], "log")?;
+        Ok(chrono::DateTime::parse_from_rfc3339(String::from_utf8_lossy(&output.stdout).trim()).ok())
+    }
+
     /// Whether `hash` names a commit this repository still has. `hash` must
     /// already be a full hash, so it cannot be read as an option.
     pub(crate) fn has_commit(&self, hash: &str) -> Result<bool, String> {

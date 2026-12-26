@@ -50,6 +50,60 @@ pub fn detect_package_manager(dir: &Path) -> Option<PackageManager> {
         .map(|(_, package_manager)| *package_manager)
 }
 
+/// Every runner the files in `dir` can be run with, each with the name of the
+/// file that defines its scripts. A `package.json` gives one JavaScript
+/// runner, picked by lockfile. A `pyproject.toml` counts only beside a lock
+/// file, which says whether uv or poetry runs it.
+pub fn detect_runners(dir: &Path) -> Vec<(PackageManager, String)> {
+    const PYPROJECT: &[&str] = &["pyproject.toml"];
+    let has = |names: &[&str]| first_file(dir, names).is_some();
+    let javascript = if has(&["pnpm-lock.yaml"]) {
+        PackageManager::Pnpm
+    } else if has(&["yarn.lock"]) {
+        PackageManager::Yarn
+    } else if has(&["bun.lock", "bun.lockb"]) {
+        PackageManager::Bun
+    } else {
+        PackageManager::Npm
+    };
+    let mut candidates: Vec<(PackageManager, &[&str])> = vec![
+        (javascript, &["package.json"]),
+        (PackageManager::Make, MAKE_FILES),
+        (PackageManager::Just, JUST_FILES),
+        (PackageManager::Task, TASK_FILES),
+        (PackageManager::Deno, DENO_FILES),
+        (PackageManager::Composer, &["composer.json"]),
+        (PackageManager::Cargo, &["Cargo.toml"]),
+    ];
+    if has(&["uv.lock"]) {
+        candidates.push((PackageManager::Uv, PYPROJECT));
+    } else if has(&["poetry.lock"]) {
+        candidates.push((PackageManager::Poetry, PYPROJECT));
+    }
+    candidates
+        .into_iter()
+        .filter_map(|(runner, names)| {
+            let file = first_file(dir, names)?;
+            Some((runner, name_on_disk(dir, file.file_name()?.to_str()?)))
+        })
+        .collect()
+}
+
+/// `name` as the folder spells it. On a file system that ignores case,
+/// looking for `makefile` also finds `Makefile`.
+fn name_on_disk(dir: &Path, name: &str) -> String {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let spellings: Vec<String> = entries
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|entry| entry.eq_ignore_ascii_case(name))
+        .collect();
+    if spellings.iter().any(|spelling| spelling == name) {
+        return name.to_string();
+    }
+    // The file was found, so a folder that cannot be listed costs only its spelling.
+    spellings.into_iter().next().unwrap_or_else(|| name.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,6 +119,22 @@ mod tests {
         write(tmp.path(), "package.json", "{}");
         write(tmp.path(), "pnpm-lock.yaml", "");
         assert_eq!(detect_package_manager(tmp.path()), Some(PackageManager::Pnpm));
+    }
+
+    #[test]
+    fn lists_every_runner_with_its_file_as_spelled() {
+        let tmp = TempDir::new().unwrap();
+        for name in ["package.json", "Makefile", "Justfile", "Cargo.toml", "pyproject.toml"] {
+            write(tmp.path(), name, "");
+        }
+        let runners = |dir: &Path| detect_runners(dir).into_iter().map(|(_, file)| file).collect::<Vec<_>>();
+        assert_eq!(
+            runners(tmp.path()),
+            ["package.json", "Makefile", "Justfile", "Cargo.toml"],
+            "without a lock file, nothing says what runs pyproject.toml"
+        );
+        write(tmp.path(), "uv.lock", "");
+        assert_eq!(detect_runners(tmp.path()).last(), Some(&(PackageManager::Uv, "pyproject.toml".to_string())));
     }
 
     #[test]

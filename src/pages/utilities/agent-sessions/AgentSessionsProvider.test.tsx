@@ -12,7 +12,8 @@ import { AGENT_SESSION_EVENT, SESSIONS_CHANGED_EVENT, type SessionSummary } from
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
 import { ORCHESTRATOR_CHANGED_EVENT, type OrchestratorSummary } from "../../../lib/orchestrators";
 import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../../../lib/orchestratorsSetting";
-import { forgetNextStep, keptNextStep } from "./nextStepCache";
+import { parseNextStep } from "./nextStep";
+import { forgetNextStep, keepNextStep, keptNextStep, startNextStepRead } from "./nextStepCache";
 import { AgentSessionsProvider, useAgentSessions, type AgentSessionsState } from "./AgentSessionsProvider";
 
 const session = (id: string, project: string): SessionSummary => ({
@@ -171,6 +172,28 @@ describe("AgentSessionsProvider when the backend changes the list", () => {
     await waitFor(() => expect(keptNextStep("s-app")?.state).toBe("clean"));
     await send("turnStarted");
     expect(keptNextStep("s-app")).toBeNull();
+    forgetNextStep("s-app");
+  });
+
+  it("turns the kept Next Step to merged as soon as the merge is recorded, without a git read", async () => {
+    mount([session("s-app", "key-app")]);
+    await waitFor(() => expect(state!.sessions).toHaveLength(1));
+    keepNextStep(
+      "s-app",
+      parseNextStep({ state: "unmerged", folder: "/x", inWorktree: true, branch: "session/x", mainBranch: "main", aheadOfMain: 1 }),
+      startNextStepRead(),
+    );
+    const subscription = vi.mocked(listen).mock.calls.find(([name]) => name === AGENT_SESSION_EVENT);
+    const handler = subscription![1] as (event: { event: string; id: number; payload: unknown }) => void;
+    const merged = (commit: string | null) => {
+      const event = { type: "gitActed", action: "merge", branch: "session/x", into: "main", commit };
+      return act(async () => handler({ event: AGENT_SESSION_EVENT, id: 1, payload: { sessionId: "s-app", seq: 1, event } }));
+    };
+    // With no commit, the branch has newer commits that are not merged.
+    await merged(null);
+    expect(keptNextStep("s-app")?.state).toBe("unmerged");
+    await merged("f5c805e7");
+    expect(keptNextStep("s-app")?.state).toBe("merged");
     forgetNextStep("s-app");
   });
 

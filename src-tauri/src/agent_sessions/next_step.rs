@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent_sessions::before_session::{before_session_paths, split_before_session, FileFingerprints};
 use crate::agent_sessions::guarded_git::GuardedGit;
 use crate::agent_sessions::transcript::SessionRecord;
-use crate::core::git_activity::{read_git_activity, GitActivity};
+use crate::core::git_activity::{read_git_checkout, GitCheckoutState};
 use crate::core::git_guard::git_install;
 use crate::core::git_ops::branches::MergeHints;
 use crate::core::Project;
@@ -261,7 +261,7 @@ fn next_step_for(record: &SessionRecord, project: &Project) -> Result<NextStep, 
         }
         return read_next_step(&session_folder, true, project, StartRecord { head: None, dirty, branch: record.worktree_start_branch.as_deref() });
     }
-    match newest_new_worktree(record, &session_folder, project)? {
+    match newest_new_worktree(record, &session_folder)? {
         Some(worktree) => read_next_step(&worktree, true, project, StartRecord::default()),
         None => {
             let start = StartRecord { head: record.head_at_start.as_deref(), dirty, branch: None };
@@ -276,7 +276,6 @@ fn next_step_for(record: &SessionRecord, project: &Project) -> Result<NextStep, 
 fn newest_new_worktree(
     record: &SessionRecord,
     session_folder: &Path,
-    project: &Project,
 ) -> Result<Option<PathBuf>, String> {
     let Some(at_start) = &record.worktrees_at_start else {
         return Ok(None);
@@ -285,11 +284,12 @@ fn newest_new_worktree(
     if found.len() <= 1 {
         return Ok(found.into_iter().next());
     }
+    let Some(install) = git_install() else {
+        return Ok(None);
+    };
     let mut newest: Option<(Option<chrono::DateTime<chrono::FixedOffset>>, PathBuf)> = None;
     for worktree in found {
-        let at = read_git_activity(&worktree, project)?
-            .and_then(|a| a.commits.first().map(|c| c.timestamp.clone()))
-            .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok());
+        let at = GuardedGit::open(install, &worktree, PURPOSE)?.head_commit_time()?;
         if newest.as_ref().is_none_or(|(best, _)| at >= *best) {
             newest = Some((at, worktree));
         }
@@ -350,7 +350,7 @@ pub(crate) fn agent_config_paths(folder: &Path, project: &Project) -> Vec<String
 /// The state of `folder`. `start` is what the session's record says about
 /// where it started.
 fn read_next_step(folder: &Path, in_worktree: bool, project: &Project, start: StartRecord) -> Result<NextStep, String> {
-    let Some(activity) = read_git_activity(folder, project)? else {
+    let Some(checkout) = read_git_checkout(folder)? else {
         return Ok(NextStep::none(folder, in_worktree));
     };
     let Some(install) = git_install() else {
@@ -360,7 +360,7 @@ fn read_next_step(folder: &Path, in_worktree: bool, project: &Project, start: St
     let uncommitted = git.uncommitted_paths(&agent_config_paths(folder, project))?;
     let before = before_session_paths(&git, folder, start.dirty, &uncommitted)?;
     let (session_files, before_session_files) = split_before_session(uncommitted, &before);
-    let session_commits = match (start.head, activity.repo.has_commits) {
+    let session_commits = match (start.head, checkout.repo.has_commits) {
         (Some(head), true) if !in_worktree => git.commits_since(head)?,
         _ => None,
     };
@@ -368,20 +368,20 @@ fn read_next_step(folder: &Path, in_worktree: bool, project: &Project, start: St
     // refuses and says why.
     let hints = MergeHints { setting: project.merge_branch.as_deref(), recorded_start: start.branch };
     let main_branch = git.merge_branch(hints)?.found();
-    let ahead_of_main = match (&main_branch, activity.repo.has_commits) {
+    let ahead_of_main = match (&main_branch, checkout.repo.has_commits) {
         (Some(main), true) => git.ahead_of(main)?,
         _ => None,
     };
     // Only a worktree with nothing to merge needs to know whether its
     // branch ever moved, so the other states skip the extra git call.
-    let branch_moved = match (&activity.repo.branch, ahead_of_main) {
+    let branch_moved = match (&checkout.repo.branch, ahead_of_main) {
         (Some(branch), Some(0)) if in_worktree => git.reflog_entries(branch)? > 1,
         _ => false,
     };
     Ok(next_step_from(
         folder,
         in_worktree,
-        &activity,
+        &checkout,
         Counts { session_files: session_files.len(), before_session_files, ahead_of_main, session_commits },
         main_branch,
         branch_moved,
@@ -400,12 +400,12 @@ struct Counts {
 fn next_step_from(
     folder: &Path,
     in_worktree: bool,
-    activity: &GitActivity,
+    checkout: &GitCheckoutState,
     counts: Counts,
     main_branch: Option<String>,
     branch_moved: bool,
 ) -> NextStep {
-    let repo = &activity.repo;
+    let repo = &checkout.repo;
     let Counts { session_files: uncommitted_files, before_session_files, ahead_of_main, session_commits } = counts;
     let state = classify(&Facts {
         has_commits: repo.has_commits,
@@ -426,7 +426,7 @@ fn next_step_from(
         before_session_files,
         ahead_of_main,
         session_commits,
-        head: activity.commits.first().map(|c| c.hash.chars().take(SHORT_HASH).collect()),
+        head: checkout.head.as_ref().map(|hash| hash.chars().take(SHORT_HASH).collect()),
     }
 }
 
@@ -653,6 +653,29 @@ mod tests {
         );
         record.worktrees_at_start = at_start;
         record
+    }
+
+    /// The bar names HEAD itself, not the newest commit of the Summary's
+    /// recent history, whose line counts take seconds in a busy repository.
+    #[test]
+    fn names_head_however_old_its_commit_is() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let wt = worktree(&root, "fix/old");
+        let output = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+            .args(["commit", "-q", "--allow-empty", "-m", "old"])
+            .env("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+            .current_dir(&wt)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let step = read_next_step(&wt, true, &project(&root), StartRecord::default()).unwrap();
+        assert_eq!(step.state, NextStepState::Unmerged);
+        assert_eq!(step.head.as_deref(), Some(&head(&wt)[..SHORT_HASH]));
     }
 
     #[test]
@@ -1029,16 +1052,15 @@ mod tests {
             return;
         }
         let (_tmp, root) = repo();
-        let p = project(&root);
         let old = worktree(&root, "old");
         let at_start = worktrees_now(&root);
         assert_eq!(at_start, vec![old.to_string_lossy().into_owned()]);
         let made = worktree(&root, "fix/scroll");
 
-        let found = newest_new_worktree(&record(&root, Some(at_start)), &root, &p).unwrap();
+        let found = newest_new_worktree(&record(&root, Some(at_start)), &root).unwrap();
         assert_eq!(found, Some(made));
         // A record saved before the snapshot existed does not guess.
-        assert_eq!(newest_new_worktree(&record(&root, None), &root, &p).unwrap(), None);
+        assert_eq!(newest_new_worktree(&record(&root, None), &root).unwrap(), None);
     }
 
     #[test]
@@ -1047,7 +1069,6 @@ mod tests {
             return;
         }
         let (_tmp, root) = repo();
-        let p = project(&root);
         let first = worktree(&root, "first");
         let second = worktree(&root, "second");
         let later = |dir: &Path, date: &str| {
@@ -1064,7 +1085,7 @@ mod tests {
         };
         later(&first, "2030-01-02T00:00:00Z");
         later(&second, "2030-01-01T00:00:00Z");
-        let found = newest_new_worktree(&record(&root, Some(Vec::new())), &root, &p).unwrap();
+        let found = newest_new_worktree(&record(&root, Some(Vec::new())), &root).unwrap();
         assert_eq!(found, Some(first));
     }
 }

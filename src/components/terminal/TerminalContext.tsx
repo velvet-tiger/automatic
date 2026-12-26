@@ -21,8 +21,8 @@ export interface TerminalTab {
   /** The folder the terminal started in. Null for the home folder. */
   cwd: string | null;
   /**
-   * The command a command tab runs, from chat. Null for an interactive
-   * shell, which never receives text from chat.
+   * The command a command tab runs, from chat or a script. Null for an
+   * interactive shell, which never receives text from either.
    */
   command: string | null;
   /** The backend terminal's id. Null while it starts, or when it failed to. */
@@ -52,9 +52,9 @@ export interface ChatTarget {
   insert: (text: string) => void;
 }
 
-/** A command from chat, and the folder it runs in. */
+/** A command from chat or a script, and the folder it runs in. */
 export interface ChatCommand {
-  /** The session's working folder: its worktree, or the project folder. */
+  /** The session's working folder (its worktree, or the project folder), or the script's folder. */
   folder: string;
   command: string;
 }
@@ -98,6 +98,12 @@ export interface TerminalState {
    * start, or null once it started. Always settles.
    */
   runCommand: (command: ChatCommand) => Promise<string | null>;
+  /**
+   * Run `command` at once in a new command tab in `folder`, show it and give
+   * it the keyboard. For a Run button beside a script the user chose, which
+   * may ask for input. Resolves as `runCommand` does.
+   */
+  runScript: (command: ChatCommand) => Promise<string | null>;
   /**
    * Show the panel with `command` and its folder, and run it only when the
    * user presses Run there. For a reply's Run button. Resolves to why it
@@ -410,6 +416,8 @@ export function TerminalProvider({
   // `!command` comes from the composer, which keeps the keyboard.
   const runCommand = useCallback((request: ChatCommand) => startCommand(request, false), [startCommand]);
 
+  const runScript = useCallback((request: ChatCommand) => startCommand(request, true), [startCommand]);
+
   const setConfirmState = useCallback((next: PendingConfirm | null) => {
     confirmRef.current = next;
     setConfirm(next);
@@ -496,6 +504,7 @@ export function TerminalProvider({
       closeTab,
       focusTab,
       runCommand,
+      runScript,
       requestRun,
       answerConfirm,
       attachSink,
@@ -504,7 +513,7 @@ export function TerminalProvider({
       chatTarget,
       registerChatTarget,
     }),
-    [activeKey, answerConfirm, attachReader, attachSink, chatTarget, closeTab, confirm, focusRequest, focusTab, height, hide, isOpen, newTab, readTerminal, registerChatTarget, requestRun, runCommand, saveHeight, setHeight, show, tabs, toggle],
+    [activeKey, answerConfirm, attachReader, attachSink, chatTarget, closeTab, confirm, focusRequest, focusTab, height, hide, isOpen, newTab, readTerminal, registerChatTarget, requestRun, runCommand, runScript, saveHeight, setHeight, show, tabs, toggle],
   );
 
   return <TerminalContext.Provider value={value}>{children}</TerminalContext.Provider>;
