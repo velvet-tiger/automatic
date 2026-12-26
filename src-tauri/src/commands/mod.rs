@@ -55,6 +55,7 @@ mod writable_folders;
 pub use crate::plugins::build::commands::*;
 pub use crate::plugins::dev_servers::commands::*;
 pub use crate::plugins::maildev::commands::*;
+pub use crate::plugins::scripts::commands::*;
 pub use account::*;
 pub use activity::*;
 pub use agent_package::*;

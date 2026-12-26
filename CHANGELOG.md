@@ -4,6 +4,10 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Scripts keeps each project's commands in one list and runs them in the terminal. It finds npm scripts, make targets and similar on its own, and you can add your own or hide any. Sessions have a Scripts chip, and agents can read the list. It is off by default. Turn it on in Settings > Plugins.
+
 ### Changed
 
 - The merge queue button remembers your last choice in each project: Add to merge queue, or Add to queue and archive.

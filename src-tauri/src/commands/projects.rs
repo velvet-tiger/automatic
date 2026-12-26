@@ -836,6 +836,15 @@ pub fn delete_project_config(directory: &str) -> Result<(), String> {
     core::delete_project_config(directory)
 }
 
+/// Whether a registered project other than `ident` (a unique identifier) is
+/// called `name`.
+fn name_belongs_to_another_project(name: &str, ident: &str) -> Result<bool, String> {
+    Ok(core::get_project_summaries()?.iter().any(|summary| {
+        let is_this_one = if summary.local_key.is_empty() { summary.name == ident } else { summary.local_key == ident };
+        !is_this_one && core::same_project_name(&summary.name, name)
+    }))
+}
+
 #[tauri::command(async)]
 pub fn rename_project(old_name: &str, new_name: &str) -> Result<(), String> {
     let _writes = hold_library_writes();
@@ -855,14 +864,21 @@ pub fn rename_project(old_name: &str, new_name: &str) -> Result<(), String> {
     // are keyed by `id` or `local_key`, which a rename does not change, so
     // nothing moves. Dev servers still keyed by the old name (not migrated
     // yet) are moved under the key, or the new name for a project without
-    // one, so a running server keeps its stop control (VEL-160).
+    // one, so a running server keeps its stop control (VEL-160). Saved
+    // scripts follow the same rule. Files under a name another project still
+    // has are left alone: they may be that project's.
     // Best-effort — the rename has already succeeded.
     let store_key = crate::core::project_store_local_key(ident)?;
-    if let Err(e) = crate::plugins::dev_servers::adopt_legacy_project(&old_display_name, &store_key) {
-        eprintln!(
-            "rename_project: could not move dev-server config '{}' -> '{}': {}",
-            old_display_name, store_key, e
-        );
+    if !name_belongs_to_another_project(&old_display_name, ident)? {
+        if let Err(e) = crate::plugins::dev_servers::adopt_legacy_project(&old_display_name, &store_key) {
+            eprintln!(
+                "rename_project: could not move dev-server config '{}' -> '{}': {}",
+                old_display_name, store_key, e
+            );
+        }
+        if let Err(e) = crate::plugins::scripts::registry::rename_project(&old_display_name, &store_key) {
+            eprintln!("rename_project: could not move the scripts of '{}' to '{}': {}", old_display_name, store_key, e);
+        }
     }
 
     // Agent configs name the project by `id` in AUTOMATIC_PROJECT, and a
@@ -976,22 +992,25 @@ pub fn delete_project(name: &str) -> Result<(), String> {
     // Best-effort — the project delete has already succeeded.
     // The legacy file is left alone while another project still has the
     // name: it may be that project's.
-    let mut dev_server_keys = vec![keys.local_key.clone()];
+    let mut checkout_store_keys = vec![keys.local_key.clone()];
     if keys.local_key != *name {
-        dev_server_keys.push(name.clone());
+        checkout_store_keys.push(name.clone());
     }
     if let Some(display_name) = display_name {
         let name_still_used = !matches!(core::resolve_project_name(&display_name), Ok(None));
-        if !name_still_used && !dev_server_keys.contains(&display_name) {
-            dev_server_keys.push(display_name);
+        if !name_still_used && !checkout_store_keys.contains(&display_name) {
+            checkout_store_keys.push(display_name);
         }
     }
-    for key in dev_server_keys {
+    for key in checkout_store_keys {
         if let Err(e) = crate::plugins::dev_servers::registry::remove_project(&key) {
             eprintln!(
                 "delete_project: could not remove dev-server config '{}' for '{}': {}",
                 key, name, e
             );
+        }
+        if let Err(e) = crate::plugins::scripts::registry::remove_project(&key) {
+            eprintln!("delete_project: could not remove scripts '{}' for '{}': {}", key, name, e);
         }
     }
 

@@ -1723,6 +1723,8 @@ struct LaunchReads {
     archive_setting_on: bool,
     /// The Git plugin is on.
     git_plugin: bool,
+    /// The Scripts plugin is on.
+    scripts_plugin: bool,
 }
 
 /// What the agent is told about `record` when it launches. Reads the
@@ -1765,7 +1767,10 @@ fn read_for_launch(record: &SessionRecord) -> LaunchReads {
         .map_err(|e| log("the settings", e))
         .unwrap_or(false);
     let git_plugin = crate::core::is_app_plugin_enabled("git").map_err(|e| log("the Git plugin setting", e)).unwrap_or(false);
-    LaunchReads { project_name, main_checkout, merge_branch, dirty_now, archive_setting_on, git_plugin }
+    let scripts_plugin = crate::core::is_app_plugin_enabled(crate::plugins::scripts::PLUGIN_ID)
+        .map_err(|e| log("the Scripts plugin setting", e))
+        .unwrap_or(false);
+    LaunchReads { project_name, main_checkout, merge_branch, dirty_now, archive_setting_on, git_plugin, scripts_plugin }
 }
 
 /// The facts for `record`, given what was read for it. Files uncommitted
@@ -1791,6 +1796,7 @@ fn facts_from(record: &SessionRecord, reads: LaunchReads) -> SessionFacts {
         work_type: record.work_type.as_ref().map(|chosen| chosen.instructions.clone()),
         archive_removes_worktree: removable_worktree_branch(record, reads.archive_setting_on).is_some(),
         git_plugin: reads.git_plugin,
+        scripts_plugin: reads.scripts_plugin,
         // Known only once the launch has the tools; see `launch_spec_for`.
         can_request_sessions: false,
     }
@@ -4052,6 +4058,7 @@ esac
             dirty_now: None,
             archive_setting_on: true,
             git_plugin: true,
+            scripts_plugin: true,
         }
     }
 
@@ -4080,6 +4087,7 @@ esac
                 work_type: None,
                 archive_removes_worktree: true,
                 git_plugin: true,
+                scripts_plugin: true,
                 can_request_sessions: false,
             }
         );

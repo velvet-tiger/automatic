@@ -5,7 +5,7 @@
  */
 import { invokeMock, resetInvokeMock } from "../../../../test/tauriMock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { clearGitActivityCache } from "../../../workspace/projects/editor/useProjectGitActivity";
 import type { SessionUsage } from "../../../../lib/agentSessions";
 import ContextRail from "./ContextRail";
@@ -184,6 +184,19 @@ describe("ContextRail", () => {
       expect(screen.getByRole("region", { name: "Pull request" })).toHaveTextContent("#7 Fix the login drawer");
       expect(JSON.parse(localStorage.getItem("automatic.agentSessions.rail.pinnedPanels")!)).toEqual(["pulls"]);
     });
+  });
+
+  it("shows the Scripts chip with its count only while the plugin is on", async () => {
+    const list_project_scripts = {
+      scripts: [{ origin: "found", id: null, name: "check", command: "make check", detail: null, file: "Makefile", subdirectory: "", folder: "/work/app" }],
+      hidden: [],
+      problems: [],
+    };
+    await renderRail({ list_app_plugins: [{ id: "scripts", enabled: true }], list_project_scripts });
+    await waitFor(() => expect(chip("scripts")).toHaveTextContent("Scripts1"));
+    cleanup();
+    await renderRail({ list_app_plugins: [{ id: "scripts", enabled: false }], list_project_scripts });
+    expect(chip("scripts")).toBeNull();
   });
 
   it("shows the Dev servers chip only when servers are configured", async () => {

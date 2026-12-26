@@ -55,7 +55,7 @@ let lastResult: string | null = "pending";
 
 /** Buttons that send a chat command the two ways chat does. */
 function ChatButtons({ command = "npm test" }: { command?: string }) {
-  const { runCommand, requestRun } = useTerminal();
+  const { runCommand, runScript, requestRun } = useTerminal();
   const track = (result: Promise<string | null>) => {
     lastResult = "pending";
     void result.then((r) => (lastResult = r));
@@ -63,6 +63,7 @@ function ChatButtons({ command = "npm test" }: { command?: string }) {
   return (
     <>
       <button onClick={() => track(runCommand({ folder: "/work/tree", command }))}>bang</button>
+      <button onClick={() => track(runScript({ folder: "/work/tree", command }))}>script</button>
       <button onClick={() => track(requestRun({ folder: "/work/tree", command }))}>offer</button>
     </>
   );
@@ -197,6 +198,16 @@ describe("TerminalPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send to chat" }));
     expect(inserted).toHaveLength(0);
     expect(screen.getByRole("status")).toHaveTextContent("This terminal has no output to send.");
+  });
+
+  it("runs a script at once in its own tab and gives it the keyboard", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "script" }));
+    const view = await screen.findByTestId("view-term-1");
+    expect(view).toHaveAttribute("data-focus", "requested");
+    await waitFor(() => expect(lastResult).toBeNull());
+    const runs = invokeMock.mock.calls.filter(([cmd]) => cmd === "terminal_run_command").map(([, args]) => args);
+    expect(runs).toEqual([expect.objectContaining({ cwd: "/work/tree", command: "npm test" })]);
   });
 
   it("toggles on Ctrl+`", async () => {
