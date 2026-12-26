@@ -104,7 +104,7 @@ import { GroupsPanel } from "./panels/GroupsPanel";
 import { ProfilesPanel } from "./panels/ProfilesPanel";
 import { ProjectNoticeList } from "./panels/ProjectNoticeList";
 import { ProjectNoticeView } from "./panels/ProjectNoticeView";
-import { collectProjectNotices } from "../notices";
+import { collectProjectNotices, mergeValuesRemoval } from "../notices";
 import {
   ContextsPanel,
   forgetAttaches,
@@ -545,7 +545,7 @@ export function ProjectEditor({
   // Project problems state (e.g. MCP user-scope conflicts)
   // null = unknown/not yet checked, ProjectProblemsReport = result of last check
   const [problemsReport, setProblemsReport] = useState<ProjectProblemsReport | null>(null);
-  const [valuesRemoval, setValuesRemoval] = useState<{ projectKey: string; removal: ValuesRemoval } | null>(null);
+  const [valuesRemovals, setValuesRemovals] = useState<Record<string, ValuesRemoval>>({});
   // Why the last problems check could not run, when it could not. A failed
   // check must not leave an older report, or no banner at all, on screen.
   const [problemsCheckError, setProblemsCheckError] = useState<string | null>(null);
@@ -3573,7 +3573,7 @@ export function ProjectEditor({
         problemsReport,
         problemsCheckError,
         checksKey,
-        valuesRemoval,
+        valuesRemovals,
       })
     : [];
 
@@ -3608,7 +3608,7 @@ export function ProjectEditor({
   // The removal may have synced the project, so everything a sync refreshes
   // is refreshed here too.
   const handleValuesRemoved = async (projectKey: string, removal: ValuesRemoval) => {
-    setValuesRemoval({ projectKey, removal });
+    setValuesRemovals((shown) => ({ ...shown, [projectKey]: mergeValuesRemoval(shown[projectKey], removal) }));
     notifyProjectUpdated();
     await Promise.all([refreshProblemsReport(projectKey), recheckDrift(projectKey)]);
   };
@@ -4074,7 +4074,9 @@ export function ProjectEditor({
                       reloadProject={refreshCheckoutDecisions}
                       refreshProblems={() => refreshProblemsReport(selectedKey)}
                       onValuesRemoved={handleValuesRemoved}
-                      onDismissValuesRemoval={() => setValuesRemoval(null)}
+                      onDismissValuesRemoval={() =>
+                        setValuesRemovals(({ [selectedKey]: _dismissed, ...others }) => others)
+                      }
                     />
                   )}
                 />

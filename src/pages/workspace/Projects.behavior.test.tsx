@@ -400,6 +400,42 @@ describe("Projects — characterization", () => {
       expect(screen.queryByText("Removed MCP values from 1 file")).toBeNull();
     });
 
+    it("keeps a file that waits for a commit in the result of a second removal", async () => {
+      const left = {
+        kind: "mcp_values_in_plain_text",
+        title: "MCP keys may be exposed in 1 file",
+        description: "An agent config file holds values.",
+        agents: [],
+        resources: ["db"],
+        files: [{ path: ".zed/settings.json", servers: ["db"], in_worktree: false }],
+      };
+      const failed = [{ path: ".zed/settings.json", reason: "The file holds comments" }];
+      let clicks = 0;
+      mockInvoke(
+        baselineRoutes({
+          get_project_summaries: [summary("alpha")],
+          check_project_drift: JSON.stringify({ drifted: false, agents: [] }),
+          check_project_problems: JSON.stringify({ has_problems: true, problems: [left] }),
+          remove_plain_text_mcp_values: () => {
+            clicks += 1;
+            const first = clicks === 1 ? ["opencode.json"] : [];
+            return { cleaned: first, to_commit: first, failed, problems: [] };
+          },
+        }),
+      );
+      renderProjects();
+      await userEvent.click(await screen.findByRole("button", { name: /alpha/i }));
+      await userEvent.click(await screen.findByRole("button", { name: "Remove values" }));
+      expect(await screen.findByText("opencode.json")).toBeInTheDocument();
+      expect(screen.getByText(/The file holds comments/)).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Remove values" })).toBeEnabled());
+      await userEvent.click(screen.getByRole("button", { name: "Remove values" }));
+      await waitFor(() => expect(clicks).toBe(2));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Remove values" })).toBeEnabled());
+      expect(screen.getByText("opencode.json")).toBeInTheDocument();
+      expect(screen.getByText(/Review and commit the change/)).toBeInTheDocument();
+    });
+
     it("B13: a failed problems check shows on its own and drops the old report", async () => {
       const problemsError = "MCP server 'linear' holds invalid JSON: expected value";
       let problemsFail = false;

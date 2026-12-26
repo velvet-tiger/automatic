@@ -38,6 +38,58 @@ impl Syntax {
     }
 }
 
+/// An agent config file as JSON values.
+pub(super) struct Parsed {
+    pub root: Value,
+    /// False for JSON that holds comments or trailing commas.
+    pub strict: bool,
+}
+
+/// `text` parsed, or `None` when it is not valid. JSON with comments and
+/// trailing commas is read too, because some agents accept it.
+pub(super) fn parse_config(text: &str, syntax: Syntax) -> Option<Parsed> {
+    let strict = match syntax {
+        Syntax::Toml => toml::from_str(text).ok(),
+        Syntax::Json => serde_json::from_str(text).ok(),
+    };
+    match (strict, syntax) {
+        (Some(root), _) => Some(Parsed { root, strict: true }),
+        (None, Syntax::Json) => serde_json::from_str(&plain_json(text)).ok().map(|root| Parsed { root, strict: false }),
+        (None, Syntax::Toml) => None,
+    }
+}
+
+/// `text` without its comments and trailing commas.
+fn plain_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // Where in `out` a comma stands that nothing but space has followed.
+    let mut comma = None;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if let Some(comment) = rest.strip_prefix("//") {
+            rest = &comment[comment.find('\n').unwrap_or(comment.len())..];
+            continue;
+        }
+        if let Some(comment) = rest.strip_prefix("/*") {
+            rest = comment.find("*/").map_or("", |end| &comment[end + 2..]);
+            continue;
+        }
+        let len = if c == '"' { value_end(rest, 0).unwrap_or(rest.len()) } else { c.len_utf8() };
+        match (c, comma) {
+            (']' | '}', Some(at)) => {
+                out.remove(at);
+                comma = None;
+            }
+            (',', _) => comma = Some(out.len()),
+            _ if !c.is_whitespace() => comma = None,
+            _ => {}
+        }
+        out.push_str(&rest[..len]);
+        rest = &rest[len..];
+    }
+    out
+}
+
 /// One server's entry as an agent's own writer rendered it.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Entry {
@@ -119,9 +171,12 @@ fn edit_toml(text: &str, name: &str, section: Option<&str>) -> Result<String, St
 // ── JSON ─────────────────────────────────────────────────────────────────────
 
 fn edit_json(text: &str, name: &str, replacement: Option<&Value>) -> Result<String, String> {
-    // Comments and trailing commas end here: serde_json refuses both.
-    let mut expected: Value =
-        serde_json::from_str(text).map_err(|_| "The file is not plain JSON. It may hold comments".to_string())?;
+    let Parsed { root: mut expected, strict } = parse_config(text, Syntax::Json).ok_or("The file is not valid JSON")?;
+    if !strict {
+        return Err("The file holds comments or trailing commas, so Automatic does not edit it. \
+                    Remove the server's values from it yourself"
+            .to_string());
+    }
     let maps_with = |holds_value: bool| -> Vec<&[&str]> {
         SERVER_MAPS
             .into_iter()
@@ -333,6 +388,19 @@ mod tests {
         ] {
             let error = removed(text, Syntax::Json).unwrap_err();
             assert!(!error.contains("SECRET"), "{error}");
+        }
+    }
+
+    #[test]
+    fn json_with_comments_and_trailing_commas_is_read_and_not_edited() {
+        let text = "{ // one, }\n \"a\": [1, 2, /* , ] */ ], \"u\": \"http://x, }\",\n \"mcpServers\": {\"db\": {\"env\": {\"K\": \"SECRET\",},},}, }";
+        let parsed = parse_config(text, Syntax::Json).expect("read");
+        assert!(!parsed.strict);
+        assert_eq!(parsed.root, json!({"a": [1, 2], "u": "http://x, }", "mcpServers": {"db": {"env": {"K": "SECRET"}}}}));
+        let error = removed(text, Syntax::Json).unwrap_err();
+        assert!(error.contains("comments") && !error.contains("SECRET"), "{error}");
+        for broken in ["{ /* open", "{\"a\": \"", "{,}x", "//"] {
+            assert!(parse_config(broken, Syntax::Json).is_none(), "{broken}");
         }
     }
 

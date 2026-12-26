@@ -4009,21 +4009,27 @@ fn modified_tracked_files(
 }
 
 /// Which of `files` in `folder` git tracks and sees as changed, so the change
-/// still has to be committed. A folder outside any repository has none. Fails
-/// when git cannot say.
+/// still has to be committed. For a file that is a link, or is reached through
+/// one, that is the file the link leads to. A folder outside any repository
+/// has none. Fails when git cannot say.
 pub(super) fn files_to_commit(folder: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     if !folder.ancestors().any(|dir| dir.join(".git").exists()) {
         return Ok(Vec::new());
     }
+    let real_folder = fs::canonicalize(folder).map_err(|e| format!("Cannot resolve {}: {e}", folder.display()))?;
+    let mut places = files.to_vec();
+    for file in files {
+        let real = fs::canonicalize(file).map_err(|e| format!("Cannot resolve {}: {e}", file.display()))?;
+        places.extend(real.strip_prefix(&real_folder).ok().map(|path| folder.join(path)));
+    }
+    places.sort();
+    places.dedup();
     let git = WorktreeGit::open(folder, git_guard::git_install())?;
-    let modified = modified_tracked_files(&git, &literal_pathspecs(folder, files))?;
-    Ok(files
-        .iter()
-        .filter(|file| {
-            core::git_activity::relative_slash_path(folder, file).is_some_and(|path| modified.contains(&path))
-        })
-        .cloned()
-        .collect())
+    let modified = modified_tracked_files(&git, &literal_pathspecs(folder, &places))?;
+    places.retain(|file| {
+        core::git_activity::relative_slash_path(folder, file).is_some_and(|path| modified.contains(&path))
+    });
+    Ok(places)
 }
 
 /// How one tracked path looked before the sync.
@@ -4681,6 +4687,57 @@ mod tests {
             let synced = read(&folder.join(".mcp.json"));
             assert!(synced.contains("mcp-run") && !synced.contains("PLAIN-KEY"), "{synced}");
         }
+    }
+
+    #[test]
+    fn the_removal_keeps_servers_added_by_hand_in_a_worktree() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-hand-added");
+        let config = r#"{"command":"npx","env":{"DB_KEY":"PLAIN-KEY"}}"#;
+        core::save_mcp_server_config("wt-hand-db", config).unwrap();
+        let mut project = load_project("wt-hand-added");
+        project.mcp_servers = vec!["wt-hand-db".into(), "only-here".into()];
+        let key = core::project_ident(&project).to_string();
+        core::save_project(&key, &serde_json::to_string(&project).unwrap()).unwrap();
+        let mine = r#""mine":{"command":"mine"},"only-here":{"command":"x","env":{"K":"ONLY-COPY"}}"#;
+        let file = f.worktree.join(".mcp.json");
+        fs::write(&file, format!(r#"{{"mcpServers":{{"wt-hand-db":{config},{mine}}}}}"#)).unwrap();
+
+        let removal = super::super::remove_plain_text_values(&key).expect("removal");
+
+        let left = read(&file);
+        assert!(left.contains(mine) && left.contains("mcp-run") && !left.contains("PLAIN-KEY"), "{left}");
+        assert_eq!(removal.failed.len(), 1, "{removal:?}");
+        assert!(removal.failed[0].reason.contains("`only-here`"), "{removal:?}");
+        assert!(!format!("{removal:?}").contains("ONLY-COPY"));
+    }
+
+    #[test]
+    fn the_removal_leaves_a_worktree_inside_a_read_only_project_alone() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-inside-read-only");
+        let config = r#"{"command":"npx","env":{"DB_KEY":"PLAIN-KEY"}}"#;
+        core::save_mcp_server_config("wt-inside-db", config).unwrap();
+        let mut project = load_project("wt-inside-read-only");
+        project.mcp_servers = vec!["wt-inside-db".into()];
+        let key = core::project_ident(&project).to_string();
+        core::save_project(&key, &serde_json::to_string(&project).unwrap()).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let inside = fs::canonicalize(other.path()).unwrap().join("wt");
+        git(&f.main, &["worktree", "add", "-q", "-b", "inside", inside.to_str().unwrap()]);
+        let mut owner = Project { name: "wt-owner".into(), directory: other.path().display().to_string(), ..Default::default() };
+        core::prepare_new_project_keys(&mut owner).unwrap();
+        core::save_project("wt-owner", &serde_json::to_string(&owner).unwrap()).unwrap();
+        core::set_project_read_only("wt-owner", true).expect("read-only");
+        let old = format!(r#"{{"mcpServers":{{"wt-inside-db":{config}}}}}"#);
+        fs::write(inside.join(".mcp.json"), &old).unwrap();
+
+        let removal = super::super::remove_plain_text_values(&key).expect("removal");
+
+        assert_eq!(read(&inside.join(".mcp.json")), old);
+        assert!(removal.cleaned.is_empty(), "{removal:?}");
+        assert_eq!(removal.failed.len(), 1, "{removal:?}");
+        assert!(removal.failed[0].reason.contains("wt-owner"), "{removal:?}");
     }
 
     #[test]

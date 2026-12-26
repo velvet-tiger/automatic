@@ -3,6 +3,7 @@ mod autodetect;
 mod cleanup;
 pub mod drift;
 mod engine;
+mod entry_match;
 pub mod global_mcp;
 pub(crate) mod plan_homes;
 mod helpers;

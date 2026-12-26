@@ -106,7 +106,7 @@ pub(crate) fn read_project_text(root: &Path, path: &Path) -> Result<Option<Strin
 /// The fully resolved `path`, when it lies inside `root` and outside any
 /// `.git` directory.  A `.git/config` target could carry credentials in a
 /// remote URL, and drift shows file contents.
-fn project_file_target(root: &Path, path: &Path) -> Result<PathBuf, String> {
+pub(super) fn project_file_target(root: &Path, path: &Path) -> Result<PathBuf, String> {
     let outside = || {
         format!(
             "{} resolves to something other than a file inside the project",

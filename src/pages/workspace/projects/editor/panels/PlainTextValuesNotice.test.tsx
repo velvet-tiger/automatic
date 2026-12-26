@@ -37,6 +37,11 @@ describe("PlainTextValuesNotice", () => {
     expect(screen.getByText(".claude/worktrees/a/opencode.json")).toBeInTheDocument();
   });
 
+  it("says before the click that servers go from the files of agents the project does not use", () => {
+    renderNotice();
+    expect(screen.getByText(/deletes these servers from the files of agents this project does not use/)).toBeInTheDocument();
+  });
+
   it("removes the values and hands over the result", async () => {
     mockInvoke({ remove_plain_text_mcp_values: clean });
     const onRemoved = renderNotice();

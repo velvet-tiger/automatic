@@ -64,8 +64,9 @@ export function PlainTextValuesNotice({ problem, selectedKey, readOnly, syncing,
         </ul>
       ) : (
         <div className="mt-1">
-          Remove values cleans every file listed here. Agents this project uses keep working, because Automatic adds the
-          values when they start the server. If a file was ever committed or shared, replace its keys too.
+          Remove values deletes these servers from the files of agents this project does not use, so they stop working
+          there. Agents it does use keep them, because Automatic adds the values when they start the server. If a file
+          was ever committed or shared, replace its keys too.
         </div>
       )}
       {files.length > 0 && (

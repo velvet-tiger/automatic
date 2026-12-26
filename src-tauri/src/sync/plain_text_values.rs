@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::drift::{PlainTextFile, ProjectProblem, ProjectProblemKind};
-use super::helpers::{project_write_dir, refused_root_mcp_file};
+use super::helpers::{project_write_dir, read_project_text, refused_root_mcp_file};
+use super::mcp_entry_edit::{parse_config, Parsed, Syntax};
 use crate::agent::{self, Agent};
 use crate::core::mcp_literals::holds_value_in_agent_file;
 use crate::core::Project;
@@ -64,34 +65,53 @@ pub(crate) fn plain_text_values(project: &Project) -> Vec<PlainTextValues> {
     let mut agents = agent::all();
     let uses = |agent: &dyn Agent| project.agents.iter().any(|id| id == agent.id());
     agents.sort_by_key(|agent| !uses(*agent));
-    let mut folders = vec![root.to_path_buf()];
-    folders.extend(super::worktrees::worktrees_with_project_config(project));
 
     let mut found: Vec<PlainTextValues> = Vec::new();
-    for folder in &folders {
-        // Silent mode writes under its own folder, and the project root can
-        // still hold what a sync wrote before the mode was turned on.
-        let written = project_write_dir(folder, &project.mode);
-        let dirs = if written == *folder { vec![folder.clone()] } else { vec![folder.clone(), written.clone()] };
-        for dir in &dirs {
-            for agent in &agents {
-                for (file, servers) in values_in(*agent, dir, &names) {
-                    if found.iter().all(|earlier| earlier.file != file) {
-                        found.push(PlainTextValues {
-                            file,
-                            folder: folder.clone(),
-                            dir: dir.clone(),
-                            in_worktree: folder != root,
-                            agent: *agent,
-                            synced: uses(*agent) && *dir == written,
-                            servers,
-                        });
-                    }
+    for place in config_dirs(project) {
+        for agent in &agents {
+            for (file, servers) in values_in(*agent, &place.dir, &names) {
+                if found.iter().all(|earlier| earlier.file != file) {
+                    found.push(PlainTextValues {
+                        file,
+                        folder: place.folder.clone(),
+                        dir: place.dir.clone(),
+                        in_worktree: place.in_worktree,
+                        agent: *agent,
+                        synced: uses(*agent) && place.written_by_sync,
+                        servers,
+                    });
                 }
             }
         }
     }
     found
+}
+
+/// A folder that can hold agent config files of a project.
+pub(super) struct ConfigDir {
+    /// The project folder or a worktree of it.
+    pub folder: PathBuf,
+    /// The folder the agents' paths start from.
+    pub dir: PathBuf,
+    pub in_worktree: bool,
+    /// Whether a sync writes here. Silent mode writes under its own folder,
+    /// and the root can still hold what a sync wrote before it was turned on.
+    pub written_by_sync: bool,
+}
+
+/// Every [`ConfigDir`] of `project`: its own, then those of its worktrees.
+pub(super) fn config_dirs(project: &Project) -> Vec<ConfigDir> {
+    let own = (PathBuf::from(&project.directory), false);
+    let worktrees = super::worktrees::worktrees_with_project_config(project).into_iter().map(|dir| (dir, true));
+    let mut dirs = Vec::new();
+    for (folder, in_worktree) in std::iter::once(own).chain(worktrees) {
+        let written = project_write_dir(&folder, &project.mode);
+        if written != folder {
+            dirs.push(ConfigDir { folder: folder.clone(), dir: folder.clone(), in_worktree, written_by_sync: false });
+        }
+        dirs.push(ConfigDir { folder, dir: written, in_worktree, written_by_sync: true });
+    }
+    dirs
 }
 
 /// The config files of `agent` in `dir` that hold a value of a server in
@@ -102,48 +122,71 @@ fn values_in(agent: &dyn Agent, dir: &Path, names: &BTreeSet<String>) -> Vec<(Pa
         eprintln!("[automatic] problems: skipping the check for plain-text MCP values: {reason}");
         return Vec::new();
     }
-    let mut servers: Vec<String> = agent
+    let read_by_agent: Vec<String> = agent
         .project_mcp_servers_on_disk(dir)
         .into_iter()
         .filter(|(name, entry)| names.contains(name) && holds_value_in_agent_file(entry))
         .map(|(name, _)| name)
         .collect();
-    if servers.is_empty() {
-        return Vec::new();
+    let names: Vec<String> = names.iter().cloned().collect();
+    let mut found = Vec::new();
+    for file in agent.project_mcp_files(dir) {
+        let text = match read_project_text(dir, &file) {
+            Ok(Some(text)) => text,
+            Ok(None) => continue,
+            Err(reason) => {
+                eprintln!("[automatic] problems: skipping a file in the check for plain-text MCP values: {reason}");
+                continue;
+            }
+        };
+        let held = match parse_config(&text, Syntax::of(&file)) {
+            Some(Parsed { root, strict: true }) => values_in_root(&root, &read_by_agent),
+            // Discovery reads strict JSON only, so the entries are read here.
+            Some(Parsed { root, strict: false }) => values_in_root(&root, &names),
+            None => Vec::new(),
+        };
+        if !held.is_empty() {
+            found.push((file, held));
+        }
     }
-    servers.sort();
-    agent
-        .project_mcp_files(dir)
-        .into_iter()
-        .map(|file| {
-            let held = values_in_file(&file, &servers);
-            (file, held)
-        })
-        .filter(|(_, held)| !held.is_empty())
-        .collect()
+    found
 }
 
 /// Where agents keep their servers in a config file.
 pub(super) const SERVER_MAPS: [&[&str]; 6] =
     [&["mcpServers"], &["servers"], &["context_servers"], &["mcp_servers"], &["mcp", "servers"], &["mcp"]];
 
-/// The servers of `managed` whose values the agent config file at `path`
+/// The servers of `managed` whose values the user-level config file at `path`
 /// holds in plain text, sorted. A file that is missing or cannot be parsed
 /// holds none.
-pub(super) fn values_in_file(path: &Path, managed: &[String]) -> Vec<String> {
-    let Some(text) = agent::read_discovery_file(path) else {
-        return Vec::new();
-    };
-    let is_toml = path.extension().is_some_and(|extension| extension == "toml");
-    let root: Option<Value> = if is_toml { toml::from_str(&text).ok() } else { serde_json::from_str(&text).ok() };
-    let Some(root) = root else {
-        return Vec::new();
-    };
-    let maps = SERVER_MAPS.iter().filter_map(|keys| keys.iter().try_fold(&root, |node, key| node.get(key)));
-    let found: BTreeSet<&String> = maps
-        .flat_map(|servers| managed.iter().filter(|name| servers.get(name.as_str()).is_some_and(holds_value_in_agent_file)))
+pub(super) fn values_in_global_file(path: &Path, managed: &[String]) -> Vec<String> {
+    let parsed = agent::read_discovery_file(path).and_then(|text| parse_config(&text, Syntax::of(path)));
+    match parsed {
+        Some(Parsed { root, strict: true }) => values_in_root(&root, managed),
+        Some(Parsed { strict: false, .. }) | None => Vec::new(),
+    }
+}
+
+/// The servers of `names` with an entry in `root`, a parsed agent config,
+/// that holds a value. Sorted. Automatic's own launcher entries do not count.
+pub(super) fn values_in_root(root: &Value, names: &[String]) -> Vec<String> {
+    let found: BTreeSet<&String> = names
+        .iter()
+        .filter(|name| {
+            entries_of(root, name).any(|entry| holds_value_in_agent_file(entry) && !agent::is_automatic_stub(name, entry))
+        })
         .collect();
     found.into_iter().cloned().collect()
+}
+
+/// Every entry of the server `name` in `root`, a parsed agent config.
+pub(super) fn entries_of<'a>(root: &'a Value, name: &'a str) -> impl Iterator<Item = &'a Value> {
+    server_maps(root).filter_map(move |servers| servers.get(name))
+}
+
+/// Every map of servers in `root`, a parsed agent config.
+pub(super) fn server_maps(root: &Value) -> impl Iterator<Item = &Value> {
+    SERVER_MAPS.iter().filter_map(move |keys| keys.iter().try_fold(root, |node, key| node.get(key)))
 }
 
 /// What the user must do about the values, one entry per step.

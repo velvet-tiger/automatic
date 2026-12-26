@@ -29,8 +29,8 @@ export interface ProjectNoticeInputs {
    * `selectedKey`.
    */
   checksKey: string | null;
-  /** What the last removal of plain-text MCP values did, until dismissed. */
-  valuesRemoval?: { projectKey: string; removal: ValuesRemoval } | null;
+  /** What removing plain-text MCP values did, by project key, until dismissed. */
+  valuesRemovals?: Record<string, ValuesRemoval>;
 }
 
 export const NOTICE_SEVERITIES: readonly ProjectNoticeSeverity[] = ["problem", "warning", "notice"];
@@ -110,15 +110,15 @@ export function collectProjectNotices(inputs: ProjectNoticeInputs): ProjectNotic
 
   // Kept apart from the problem, which is gone once every file is clean. The
   // user still has to hear which files need a commit.
-  const done = inputs.valuesRemoval;
-  if (done && done.projectKey === selectedKey) {
-    const { to_commit, failed, problems } = done.removal;
+  const removal = selectedKey ? inputs.valuesRemovals?.[selectedKey] : undefined;
+  if (removal) {
+    const { to_commit, failed, problems } = removal;
     const needsAction = to_commit.length + failed.length + problems.length > 0;
     notices.push({
       id: "values_removal",
       severity: needsAction ? "warning" : "notice",
       count: 1,
-      source: { kind: "values_removal", removal: done.removal },
+      source: { kind: "values_removal", removal },
     });
   }
 
@@ -187,6 +187,23 @@ export function collectProjectNotices(inputs: ProjectNoticeInputs): ProjectNotic
 
   // Stable sort: within one severity the order above is kept.
   return notices.sort((a, b) => NOTICE_SEVERITIES.indexOf(a.severity) - NOTICE_SEVERITIES.indexOf(b.severity));
+}
+
+/**
+ * The result to show after a removal, when the user has not dismissed the
+ * `earlier` one. The files that wait for a commit are carried over: the
+ * second removal does not touch them again, so its own result leaves them out.
+ */
+export function mergeValuesRemoval(earlier: ValuesRemoval | undefined, latest: ValuesRemoval): ValuesRemoval {
+  if (!earlier) return latest;
+  const failed = new Set(latest.failed.map((file) => file.path));
+  const join = (before: string[], now: string[]) =>
+    [...new Set([...before, ...now])].filter((path) => !failed.has(path));
+  return {
+    ...latest,
+    cleaned: join(earlier.cleaned, latest.cleaned),
+    to_commit: join(earlier.to_commit, latest.to_commit),
+  };
 }
 
 /** How many rows of each severity the list shows. */

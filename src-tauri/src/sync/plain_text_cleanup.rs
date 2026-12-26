@@ -138,7 +138,7 @@ pub fn replace_plain_text_values() -> Result<Vec<String>, String> {
 }
 
 /// The library config `name` as stored, with its values still encrypted.
-fn stored_config(name: &str) -> Result<(String, Value), String> {
+pub(super) fn stored_config(name: &str) -> Result<(String, Value), String> {
     let path = core::get_mcp_servers_dir()?.join(format!("{}.json", name));
     let text = std::fs::read_to_string(&path).map_err(|e| format!("Could not read the MCP server '{}': {}", name, e))?;
     // The parse error is not passed on, because it can quote the file.

@@ -138,7 +138,7 @@ fn both_opencode_files_are_cleaned_and_their_other_settings_stay() {
     let dir = tempfile::tempdir().unwrap();
     let project = register(&project_for("claude", dir.path(), "rm-opencode"));
     for name in ["opencode.json", ".opencode.json"] {
-        let text = "{\n  \"theme\": \"x\",\n  \"mcp\": {\n    \"mine\": {\"type\": \"local\", \"environment\": {\"K\": \"my-own\"}},\n    \"pt-local\": {\"type\": \"local\", \"environment\": {\"DB_KEY\": \"SENTINEL\"}}\n  },\n  \"agent\": {}\n}\n";
+        let text = "{\n  \"theme\": \"x\",\n  \"mcp\": {\n    \"mine\": {\"type\": \"local\", \"environment\": {\"K\": \"my-own\"}},\n    \"pt-local\": {\"type\": \"local\", \"command\": [\"npx\", \"-y\", \"db-mcp\"], \"environment\": {\"DB_KEY\": \"SENTINEL\"}}\n  },\n  \"agent\": {}\n}\n";
         fs::write(dir.path().join(name), text).unwrap();
     }
 
@@ -220,12 +220,12 @@ fn permissions_stay_and_a_link_out_of_the_project_is_never_followed() {
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let project = register(&project_for("claude", dir.path(), "rm-links"));
-    let text = r#"{"mcp":{"pt-local":{"type":"local","environment":{"DB_KEY":"SENTINEL"}}}}"#;
+    let text = r#"{"mcp":{"pt-local":{"type":"local","command":["npx","-y","db-mcp"],"environment":{"DB_KEY":"SENTINEL"}}}}"#;
     let file = dir.path().join("opencode.json");
     fs::write(&file, text).unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     let target = outside.path().join("mcp.json");
-    let linked = r#"{"mcpServers":{"pt-local":{"env":{"DB_KEY":"SENTINEL"}}}}"#;
+    let linked = r#"{"mcpServers":{"pt-local":{"command":"npx","args":["-y","db-mcp"],"env":{"DB_KEY":"SENTINEL"}}}}"#;
     fs::write(&target, linked).unwrap();
     fs::create_dir(dir.path().join(".cursor")).unwrap();
     symlink(&target, dir.path().join(".cursor/mcp.json")).unwrap();
@@ -265,4 +265,165 @@ fn a_tracked_file_is_left_uncommitted_even_with_auto_commit_on() {
     assert_eq!(removal.to_commit, ["opencode.json"], "{removal:?}");
     assert!(git(&["show", "HEAD:opencode.json"]).contains(SENTINEL), "the edit was committed");
     assert!(!git(&["show", "HEAD:.mcp.json"]).contains(SENTINEL), "auto-commit was not on");
+}
+
+/// `.mcp.json` text with `pt-local` as an older version wrote it, and `more`.
+fn old_claude_file(more: &str) -> String {
+    format!(
+        r#"{{"mcpServers":{{"pt-local":{{"command":"npx","args":["-y","db-mcp"],"env":{{"DB_KEY":"SENTINEL"}}}},{more}}}}}"#
+    )
+}
+
+#[test]
+fn a_server_the_user_added_to_a_used_agents_file_survives() {
+    let _home = core::temp_test_home();
+    save_library();
+    let dir = tempfile::tempdir().unwrap();
+    let mut project = project_for("claude", dir.path(), "rm-hand-added");
+    project.mcp_servers.push("only-here".into());
+    let project = register(&project);
+    let mine = r#""mine":{"command":"mine","env":{"K":"my-own"}}"#;
+    let only_here = r#""only-here":{"command":"x","env":{"K":"SENTINEL-only"}}"#;
+    let file = dir.path().join(".mcp.json");
+    fs::write(&file, old_claude_file(&format!("{mine},{only_here}"))).unwrap();
+
+    let removal = remove_plain_text_values(key(&project)).expect("removal");
+
+    let left = fs::read_to_string(&file).unwrap();
+    assert!(left.contains(mine) && left.contains(only_here), "{left}");
+    assert!(left.contains("mcp-run") && !left.contains("db-mcp"), "{left}");
+    assert!(removal.cleaned.is_empty(), "{removal:?}");
+    assert_eq!(removal.failed.len(), 1, "{removal:?}");
+    assert!(removal.failed[0].reason.contains("`only-here`"), "{removal:?}");
+    assert!(!format!("{removal:?}").contains(SENTINEL));
+}
+
+#[test]
+fn a_server_the_user_added_to_a_jsonc_file_survives() {
+    let _home = core::temp_test_home();
+    save_library();
+    let dir = tempfile::tempdir().unwrap();
+    let project = register(&project_for("kilo", dir.path(), "rm-jsonc"));
+    let mine = r#""mine":{"type":"local","command":["mine"]}"#;
+    let old = r#""pt-local":{"type":"local","command":["npx","-y","db-mcp"],"environment":{"DB_KEY":"SENTINEL"}}"#;
+    let file = dir.path().join("kilo.jsonc");
+    fs::write(&file, format!(r#"{{"mcp":{{{old},{mine}}}}}"#)).unwrap();
+
+    let removal = remove_plain_text_values(key(&project)).expect("removal");
+
+    let left = fs::read_to_string(&file).unwrap();
+    assert!(left.contains(mine) && left.contains("mcp-run") && !left.contains(SENTINEL), "{left}");
+    assert_eq!(removal.cleaned, ["kilo.jsonc"], "{removal:?}");
+}
+
+#[test]
+fn another_server_under_a_library_name_stays_and_is_reported() {
+    let _home = core::temp_test_home();
+    save_library();
+    for used in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = if used { "claude" } else { "codex" };
+        let project = register(&project_for(agent, dir.path(), &format!("rm-differs-{used}")));
+        let text = r#"{"mcpServers":{"pt-local":{"command":"mine","env":{"DB_KEY":"SENTINEL"}}}}"#;
+        fs::write(dir.path().join(".mcp.json"), text).unwrap();
+
+        let removal = remove_plain_text_values(key(&project)).expect("removal");
+
+        assert_eq!(fs::read_to_string(dir.path().join(".mcp.json")).unwrap(), text, "{used}");
+        assert_eq!(removal.failed.len(), 1, "{removal:?}");
+        assert!(removal.failed[0].reason.contains("command or arguments"), "{removal:?}");
+        assert!(!format!("{removal:?}").contains(SENTINEL));
+    }
+}
+
+#[test]
+fn a_file_with_comments_is_listed_and_its_reason_is_reported() {
+    let _home = core::temp_test_home();
+    save_library();
+    let dir = tempfile::tempdir().unwrap();
+    let project = register(&project_for("claude", dir.path(), "rm-comments"));
+    let file = dir.path().join(".zed/settings.json");
+    fs::create_dir(file.parent().unwrap()).unwrap();
+    let text = "{\n  // Mine\n  \"context_servers\": {\"pt-local\": {\"command\": \"npx\", \"args\": [\"-y\", \"db-mcp\"], \"env\": {\"DB_KEY\": \"SENTINEL\"}},},\n}\n";
+    fs::write(&file, text).unwrap();
+
+    let problem = plain_text_problem(&project).expect("listed");
+    assert_eq!(problem.files[0].path, ".zed/settings.json");
+    let removal = remove_plain_text_values(key(&project)).expect("removal");
+
+    assert_eq!(removal.failed.len(), 1, "{removal:?}");
+    assert!(removal.failed[0].reason.contains("comments"), "{removal:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    fs::write(&file, "{ broken").unwrap();
+    assert!(plain_text_problem(&project).is_none(), "a file nobody can read is not listed");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_opencode_file_outside_the_project_is_not_read() {
+    let _home = core::temp_test_home();
+    save_library();
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let project = register(&project_for("claude", dir.path(), "rm-outside"));
+    let text = r#"{"mcp":{"pt-local":{"type":"local","command":["npx","-y","db-mcp"],"environment":{"DB_KEY":"SENTINEL"}}}}"#;
+    fs::write(dir.path().join("opencode.json"), text).unwrap();
+    fs::write(outside.path().join("other.json"), text).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("other.json"), dir.path().join(".opencode.json")).unwrap();
+
+    let files = plain_text_problem(&project).expect("listed").files;
+    assert_eq!(files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["opencode.json"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_project_stays_and_its_tracked_target_needs_the_commit() {
+    let _home = core::temp_test_home();
+    save_library();
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let done = Command::new("git").arg("-C").arg(dir.path()).args(args).status().expect("git");
+        assert!(done.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    let target = dir.path().join("cfg/m.json");
+    fs::create_dir(dir.path().join("cfg")).unwrap();
+    fs::create_dir(dir.path().join(".cursor")).unwrap();
+    fs::write(&target, old_claude_file(r#""mine":{"command":"mine"}"#)).unwrap();
+    let link = dir.path().join(".cursor/mcp.json");
+    std::os::unix::fs::symlink("../cfg/m.json", &link).unwrap();
+    git(&["add", "-f", "."]);
+    git(&["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "old"]);
+    let project = register(&project_for("claude", dir.path(), "rm-inner-link"));
+
+    let removal = remove_plain_text_values(key(&project)).expect("removal");
+
+    assert_eq!(removal.cleaned, [".cursor/mcp.json"], "{removal:?}");
+    assert_eq!(removal.to_commit, ["cfg/m.json"], "{removal:?}");
+    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"mcpServers":{"mine":{"command":"mine"}}}"#);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_that_fails_leaves_the_file_whole_and_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let _home = core::temp_test_home();
+    save_library();
+    let dir = tempfile::tempdir().unwrap();
+    let project = register(&project_for("claude", dir.path(), "rm-write-fails"));
+    let folder = dir.path().join(".cursor");
+    fs::create_dir(&folder).unwrap();
+    let text = old_claude_file(r#""mine":{"command":"mine"}"#);
+    fs::write(folder.join("mcp.json"), &text).unwrap();
+    // No temporary file can be made in the folder.
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let removal = remove_plain_text_values(key(&project)).expect("removal");
+
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(removal.cleaned.is_empty(), "{removal:?}");
+    assert_eq!(removal.failed.len(), 1, "{removal:?}");
+    assert_eq!(fs::read_to_string(folder.join("mcp.json")).unwrap(), text);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1, "a temporary file was left");
 }
