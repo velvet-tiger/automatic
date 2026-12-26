@@ -261,7 +261,7 @@ fn render_member_value(text: &str, member: &Member, depth: usize, value: &Value)
     if indent.is_empty() || !indent.bytes().all(|b| b == b' ' || b == b'\t') {
         return serde_json::to_string(value).ok();
     }
-    let step = if indent.len() % depth == 0 { &indent[..indent.len() / depth] } else { "  " };
+    let step = if indent.len().is_multiple_of(depth) { &indent[..indent.len() / depth] } else { "  " };
     let mut out = Vec::new();
     let formatter = serde_json::ser::PrettyFormatter::with_indent(step.as_bytes());
     value.serialize(&mut serde_json::Serializer::with_formatter(&mut out, formatter)).ok()?;
