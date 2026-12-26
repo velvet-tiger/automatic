@@ -12,6 +12,7 @@ All notable changes to Automatic are documented here.
 ### Fixed
 
 - The Next Step bar shows on a busy computer without leaving the chat and coming back. A slow git check was thrown away each time a new one started.
+- Dictation keeps the words you already said when you pause. Before, the text after a pause replaced the text before it.
 
 ## [1.55.0] - 2026-12-26
 

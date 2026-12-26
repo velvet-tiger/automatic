@@ -179,6 +179,7 @@ objc2-speech = { version = "0.3", default-features = false, features = [
     "block2",
     "objc2-avf-audio",
     "SFErrors",
+    "SFSpeechRecognitionMetadata",
     "SFSpeechRecognitionRequest",
     "SFSpeechRecognitionResult",
     "SFSpeechRecognitionTask",
