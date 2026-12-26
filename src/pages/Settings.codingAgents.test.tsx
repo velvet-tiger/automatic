@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock } from "../test/tauriMock";
+import { AgentCommandsProvider } from "../components/terminal/AgentCommands";
 import { TaskLogProvider } from "../contexts/TaskLogContext";
 import { UpdateProvider } from "../contexts/UpdateContext";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../lib/agentSessionsSetting";
@@ -31,7 +32,9 @@ function renderAt(page: string) {
   render(
     <TaskLogProvider>
       <UpdateProvider>
-        <Settings initialPage={page} />
+        <AgentCommandsProvider>
+          <Settings initialPage={page} />
+        </AgentCommandsProvider>
       </UpdateProvider>
     </TaskLogProvider>,
   );

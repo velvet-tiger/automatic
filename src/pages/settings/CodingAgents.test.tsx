@@ -4,7 +4,9 @@ import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../
 import { agentSetup } from "../../test/agentSetup";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { AGENT_CLIS_CHANGED_EVENT, type AgentId, type AgentSetup, type CliUpdate, type CliUpdates } from "../../lib/agentSessions";
+import { AgentCommandsProvider } from "../../components/terminal/AgentCommands";
 import type { TerminalTab } from "../../components/terminal/TerminalContext";
+import { recall, remember } from "../../lib/planUsage";
 import SettingsCodingAgents from "./CodingAgents";
 
 vi.mock("@tauri-apps/api/path", () => ({ homeDir: vi.fn().mockResolvedValue("/Users/you") }));
@@ -86,6 +88,9 @@ const detail = (label: string) => screen.getByRole("region", { name: label });
  */
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
+/** The page, inside the provider that runs its commands. */
+const renderPage = () => render(<SettingsCodingAgents />, { wrapper: AgentCommandsProvider });
+
 describe("Settings > Coding agents", () => {
   beforeEach(() => {
     resetInvokeMock();
@@ -95,7 +100,7 @@ describe("Settings > Coding agents", () => {
 
   it("shows the switch that names new sessions, and what turning its agent off does", async () => {
     mockAgents([claude(), codex()]);
-    render(<SettingsCodingAgents />);
+    renderPage();
     const naming = await screen.findByRole("region", { name: "Name new sessions" });
     await waitFor(() => expect(within(naming).getByRole("switch")).not.toBeDisabled());
     expect(naming).not.toHaveTextContent("is turned off");
@@ -105,7 +110,7 @@ describe("Settings > Coding agents", () => {
 
   it("shows a ready agent with its account and actions", async () => {
     mockAgents([claude(), codex()]);
-    render(<SettingsCodingAgents />);
+    renderPage();
     const pane = await screen.findByRole("region", { name: "Claude Code" });
     expect(within(pane).getByText("Signed in with your plan. Sessions can start.")).toBeTruthy();
     expect(within(pane).getByText("you@example.com")).toBeTruthy();
@@ -133,7 +138,7 @@ describe("Settings > Coding agents", () => {
         actions: [{ id: state === "notInstalled" ? "install" : "signIn", label: button, command }],
       }),
     ]);
-    render(<SettingsCodingAgents />);
+    renderPage();
     const pane = await screen.findByRole("region", { name: "Claude Code" });
     expect(within(pane).getByText(new RegExp(text))).toBeTruthy();
     expect(within(pane).getByRole("button", { name: button })).toBeTruthy();
@@ -142,7 +147,7 @@ describe("Settings > Coding agents", () => {
   it("shows why a set location cannot be used, with no fix buttons", async () => {
     const message = "The Claude Code location you set cannot be used: '/nowhere/claude' does not exist. Change it in Settings > Coding agents.";
     mockAgents([claude({ state: "locationInvalid", program: null, location: "/nowhere/claude", fromOverride: false, message, actions: [], account: null })]);
-    render(<SettingsCodingAgents />);
+    renderPage();
     const pane = await screen.findByRole("region", { name: "Claude Code" });
     expect(within(pane).getByText(message)).toBeTruthy();
     expect(within(pane).queryByRole("button", { name: /Sign|Update|Install/ })).toBeNull();
@@ -151,7 +156,7 @@ describe("Settings > Coding agents", () => {
 
   it("runs an action's command in the home folder and checks again when it ends", async () => {
     mockAgents([claude()]);
-    const { rerender } = render(<SettingsCodingAgents />);
+    const { rerender } = renderPage();
     const pane = await screen.findByRole("region", { name: "Claude Code" });
     fireEvent.click(within(pane).getByRole("button", { name: "Switch account" }));
     await waitFor(() =>
@@ -162,13 +167,17 @@ describe("Settings > Coding agents", () => {
     terminal.tabs = [
       { key: "t1", title: "x", cwd: "/Users/you", command: `'${CLAUDE}' auth login`, terminalId: "1", exit: { exitCode: 0, signal: null }, error: null },
     ];
+    // The command may have signed in another account, so no usage read before it may show.
+    const plan = { agent: "claude", plan: null } as const;
+    remember(plan, { reading: { usage: { plan: null, account: null, limits: [] }, account: null, at: Date.now() } });
     rerender(<SettingsCodingAgents />);
     await waitFor(() => expect(calls("agent_session_list_agents")).toHaveLength(2));
+    expect(recall(plan).reading).toBeNull();
   });
 
   it("checks again when a command's tab is closed before it ends", async () => {
     mockAgents([claude()]);
-    const { rerender } = render(<SettingsCodingAgents />);
+    const { rerender } = renderPage();
     const pane = await screen.findByRole("region", { name: "Claude Code" });
     const signIn = within(pane).getByRole("button", { name: "Switch account" });
     fireEvent.click(signIn);
@@ -193,7 +202,7 @@ describe("Settings > Coding agents", () => {
     const listener = (e: Event) => announced.push((e as CustomEvent<AgentSetup[]>).detail);
     window.addEventListener(AGENT_CLIS_CHANGED_EVENT, listener);
     try {
-      render(<SettingsCodingAgents />);
+      renderPage();
       await waitFor(() => expect(announced).toHaveLength(1));
       expect(announced[0].map((a) => a.enabled)).toEqual([true, true]);
       fireEvent.click(screen.getByRole("switch", { name: "Offer Codex for new sessions" }));
@@ -206,7 +215,7 @@ describe("Settings > Coding agents", () => {
 
   it("saves a typed location and then the switch, each sending only its own field", async () => {
     mockAgents([claude()]);
-    render(<SettingsCodingAgents />);
+    renderPage();
     const input = await screen.findByLabelText("Location");
     fireEvent.change(input, { target: { value: "/opt/tools/claude" } });
     fireEvent.blur(input);
@@ -219,7 +228,7 @@ describe("Settings > Coding agents", () => {
   it("shows why a command could not start", async () => {
     mockAgents([claude()]);
     terminal.runCommand.mockResolvedValue("The terminal is busy.");
-    render(<SettingsCodingAgents />);
+    renderPage();
     const pane = await screen.findByRole("region", { name: "Claude Code" });
     fireEvent.click(within(pane).getByRole("button", { name: "Sign out" }));
     await settle();
@@ -228,7 +237,7 @@ describe("Settings > Coding agents", () => {
 
   it("saves a location on Enter and checks again", async () => {
     mockAgents([claude()]);
-    render(<SettingsCodingAgents />);
+    renderPage();
     const input = (await screen.findByLabelText("Location")) as HTMLInputElement;
     expect(input.placeholder).toBe(CLAUDE);
     fireEvent.change(input, { target: { value: "  /opt/tools/claude  " } });
@@ -242,7 +251,7 @@ describe("Settings > Coding agents", () => {
     mockAgents([claude()], {
       agent_session_set_cli_location: () => Promise.reject("'/opt/tools/claude' is not executable."),
     });
-    render(<SettingsCodingAgents />);
+    renderPage();
     const input = await screen.findByLabelText("Location");
     fireEvent.change(input, { target: { value: "/opt/tools/claude" } });
     fireEvent.blur(input);
@@ -253,7 +262,7 @@ describe("Settings > Coding agents", () => {
 
   it("clears the location when the field is emptied", async () => {
     mockAgents([claude({ location: "/opt/tools/claude", fromOverride: true, program: "/opt/tools/claude" })]);
-    render(<SettingsCodingAgents />);
+    renderPage();
     const input = await screen.findByLabelText("Location");
     fireEvent.change(input, { target: { value: "" } });
     fireEvent.blur(input);
@@ -263,7 +272,7 @@ describe("Settings > Coding agents", () => {
 
   it("turns an agent off for new sessions, sending only the switch", async () => {
     mockAgents([claude(), codex({ location: CODEX, fromOverride: true })]);
-    render(<SettingsCodingAgents />);
+    renderPage();
     const toggle = await screen.findByRole("switch", { name: "Offer Codex for new sessions" });
     expect(toggle).toHaveAttribute("aria-checked", "true");
     fireEvent.click(toggle);
@@ -279,7 +288,7 @@ describe("Settings > Coding agents", () => {
     mockAgents([claude(), codex()], {
       agent_session_agent_account: () => new Promise((resolve) => (answer = resolve)),
     });
-    render(<SettingsCodingAgents />);
+    renderPage();
     await screen.findByRole("region", { name: "Claude Code" });
     expect(calls("agent_session_agent_account")).toHaveLength(0);
 
@@ -293,7 +302,7 @@ describe("Settings > Coding agents", () => {
 
   it("says when Codex's account cannot be read", async () => {
     mockAgents([codex()], { agent_session_agent_account: () => Promise.reject("Codex did not read its account in time") });
-    render(<SettingsCodingAgents />);
+    renderPage();
     expect(await screen.findByText("Could not read the account: Codex did not read its account in time")).toBeTruthy();
   });
 
@@ -312,7 +321,7 @@ describe("Settings > Coding agents", () => {
 
     it("lists each plan under its agent, with the Default plan named", async () => {
       mockAgents([claude(), work({ state: "ready", account: { email: "work@example.com", organisation: null, plan: "Team", expires: null } }), codex()]);
-      render(<SettingsCodingAgents />);
+      renderPage();
       const list = await screen.findByRole("list", { name: "Coding agents" });
       expect(within(list).getByText("Claude Code · Default")).toBeTruthy();
       expect(within(list).getByText("Work")).toBeTruthy();
@@ -324,7 +333,7 @@ describe("Settings > Coding agents", () => {
 
     it("shows a plan's status with its own sign-in command", async () => {
       mockAgents([claude(), work()]);
-      render(<SettingsCodingAgents />);
+      renderPage();
       fireEvent.click(await screen.findByRole("button", { name: "Claude Code · Work" }));
       const pane = detail("Claude Code · Work");
       expect(within(pane).getByText("Claude Code is not signed in. Sessions cannot start.")).toBeTruthy();
@@ -349,7 +358,7 @@ describe("Settings > Coding agents", () => {
           return { id: WORK, label: args?.label, home: HOME };
         },
       });
-      render(<SettingsCodingAgents />);
+      renderPage();
       fireEvent.click(await screen.findByRole("button", { name: "Add Claude Code plan" }));
       const field = screen.getByRole("textbox", { name: "Name of the new Claude Code plan" });
       fireEvent.change(field, { target: { value: "  Work  " } });
@@ -362,7 +371,7 @@ describe("Settings > Coding agents", () => {
 
     it("shows why a plan name was refused and keeps the field open", async () => {
       mockAgents([claude()], { agent_session_add_plan: () => Promise.reject("Claude Code already has a plan called \"Work\".") });
-      render(<SettingsCodingAgents />);
+      renderPage();
       fireEvent.click(await screen.findByRole("button", { name: "Add Claude Code plan" }));
       const field = screen.getByRole("textbox", { name: "Name of the new Claude Code plan" });
       fireEvent.change(field, { target: { value: "Work" } });
@@ -373,7 +382,7 @@ describe("Settings > Coding agents", () => {
 
     it("renames a plan when its name field loses focus", async () => {
       mockAgents([claude(), work()], { agent_session_rename_plan: null });
-      render(<SettingsCodingAgents />);
+      renderPage();
       fireEvent.click(await screen.findByRole("button", { name: "Claude Code · Work" }));
       const name = within(detail("Claude Code · Work")).getByLabelText("Name");
       fireEvent.change(name, { target: { value: "Team" } });
@@ -385,7 +394,7 @@ describe("Settings > Coding agents", () => {
     it("asks before removing a plan, and again before deleting its folder", async () => {
       mockAgents([claude(), work()], { agent_session_remove_plan: null });
       vi.mocked(ask).mockReset().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
-      render(<SettingsCodingAgents />);
+      renderPage();
       fireEvent.click(await screen.findByRole("button", { name: "Claude Code · Work" }));
       fireEvent.click(within(detail("Claude Code · Work")).getByRole("button", { name: "Remove" }));
       await settle();
@@ -396,7 +405,7 @@ describe("Settings > Coding agents", () => {
     it("removes nothing when the user cancels", async () => {
       mockAgents([claude(), work()], { agent_session_remove_plan: null });
       vi.mocked(ask).mockReset().mockResolvedValueOnce(false);
-      render(<SettingsCodingAgents />);
+      renderPage();
       fireEvent.click(await screen.findByRole("button", { name: "Claude Code · Work" }));
       fireEvent.click(within(detail("Claude Code · Work")).getByRole("button", { name: "Remove" }));
       await settle();
@@ -406,7 +415,7 @@ describe("Settings > Coding agents", () => {
     it("reads each Codex plan's own account", async () => {
       const codexWork = codex({ plan: WORK, planLabel: "Work" });
       mockAgents([codex(), codexWork], { agent_session_agent_account: () => null });
-      render(<SettingsCodingAgents />);
+      renderPage();
       await screen.findByRole("region", { name: "Codex · Default" });
       fireEvent.click(screen.getByRole("button", { name: "Codex · Work" }));
       await settle();
@@ -419,7 +428,7 @@ describe("Settings > Coding agents", () => {
   describe("updates", () => {
     it("shows a newer version on the row and in the detail, with the manual command", async () => {
       mockAgents([claude(), codex()], { get_cli_updates: () => cliUpdates([CLAUDE_UPDATE]) });
-      render(<SettingsCodingAgents />);
+      renderPage();
       const pane = await screen.findByRole("region", { name: "Claude Code" });
       expect(await within(pane).findByText("2.1.341 available")).toBeTruthy();
       expect(screen.getByRole("button", { name: /Claude Code v2.1.340/ }).textContent).toContain("Update available");
@@ -435,7 +444,7 @@ describe("Settings > Coding agents", () => {
         update_agent_cli: () =>
           cliUpdates([{ ...CLAUDE_UPDATE, installed: "2.1.341", updateAvailable: false, status: { status: "updated", version: "2.1.341" } }]),
       });
-      render(<SettingsCodingAgents />);
+      renderPage();
       const pane = await screen.findByRole("region", { name: "Claude Code" });
       fireEvent.click(await within(pane).findByRole("button", { name: "Update" }));
       await settle();
@@ -450,7 +459,7 @@ describe("Settings > Coding agents", () => {
       [{ status: "failed", message: "npm ERR! EACCES" } as const, "Update failed"],
     ])("shows the %o status on the row", async (status, text) => {
       mockAgents([claude()], { get_cli_updates: () => cliUpdates([{ ...CLAUDE_UPDATE, status }]) });
-      render(<SettingsCodingAgents />);
+      renderPage();
       await screen.findByRole("region", { name: "Claude Code" });
       await settle();
       expect(screen.getByRole("button", { name: /Claude Code v2.1.340/ }).textContent).toContain(text);
@@ -460,14 +469,14 @@ describe("Settings > Coding agents", () => {
       mockAgents([claude()], {
         get_cli_updates: () => cliUpdates([{ ...CLAUDE_UPDATE, status: { status: "failed", message: "npm ERR! EACCES" } }]),
       });
-      render(<SettingsCodingAgents />);
+      renderPage();
       const pane = await screen.findByRole("region", { name: "Claude Code" });
       expect(await within(pane).findByText("Update failed: npm ERR! EACCES")).toBeTruthy();
     });
 
     it("turns auto-update off", async () => {
       mockAgents([claude()]);
-      render(<SettingsCodingAgents />);
+      renderPage();
       const toggle = await screen.findByRole("switch", { name: "Keep agent CLIs up to date" });
       expect(toggle).toHaveAttribute("aria-checked", "true");
       expect(toggle).not.toHaveAttribute("title");
@@ -480,21 +489,21 @@ describe("Settings > Coding agents", () => {
     it("offers Update all only with auto-update off and two or more updates", async () => {
       let state = cliUpdates([CLAUDE_UPDATE, CODEX_UPDATE]);
       mockAgents([claude(), codex()], { get_cli_updates: () => state, update_all_agent_clis: () => cliUpdates([], { autoUpdate: false }) });
-      const { unmount } = render(<SettingsCodingAgents />);
+      const { unmount } = renderPage();
       await screen.findByRole("region", { name: "Claude Code" });
       await settle();
       expect(screen.queryByRole("button", { name: "Update all" })).toBeNull();
       unmount();
 
       state = cliUpdates([CLAUDE_UPDATE], { autoUpdate: false });
-      const second = render(<SettingsCodingAgents />);
+      const second = renderPage();
       await screen.findByRole("region", { name: "Claude Code" });
       await settle();
       expect(screen.queryByRole("button", { name: "Update all" })).toBeNull();
       second.unmount();
 
       state = cliUpdates([CLAUDE_UPDATE, CODEX_UPDATE], { autoUpdate: false });
-      render(<SettingsCodingAgents />);
+      renderPage();
       fireEvent.click(await screen.findByRole("button", { name: "Update all" }));
       await settle();
       expect(calls("update_all_agent_clis")).toHaveLength(1);
@@ -503,7 +512,7 @@ describe("Settings > Coding agents", () => {
 
     it("checks for new versions from the header", async () => {
       mockAgents([claude()], { check_cli_updates: () => cliUpdates([CLAUDE_UPDATE]) });
-      render(<SettingsCodingAgents />);
+      renderPage();
       await screen.findByRole("region", { name: "Claude Code" });
       await settle();
       fireEvent.click(screen.getByRole("button", { name: /Checked/ }));

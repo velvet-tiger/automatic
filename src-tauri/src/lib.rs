@@ -694,6 +694,8 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             github_merge_pull,
             agent_session_list_agents,
             agent_session_agent_account,
+            agent_session_check_agent,
+            agent_session_plan_usage,
             agent_session_set_cli_location,
             agent_session_set_cli_enabled,
             agent_session_set_naming,

@@ -551,6 +551,15 @@ export interface SessionUsage {
   context: ContextUsage | null;
 }
 
+/** How much of one plan is used, read with no session. Mirrors `PlanUsage` in `agent_sessions/usage.rs`. */
+export interface PlanUsage {
+  plan: string | null;
+  /** Null for Claude Code, whose account comes with its setup. */
+  account: AgentAccount | null;
+  /** Empty when the plan has no limits, or the agent never reports any. */
+  limits: UsageLimit[];
+}
+
 /** At or above these percents a meter shows warning or danger. Match `usage.rs`. */
 const WARNING_PERCENT = 75;
 const DANGER_PERCENT = 90;
@@ -622,10 +631,13 @@ export function paceReading(limit: UsageLimit, now: Date = new Date()): PaceRead
 
 /** The pace line under a limit, such as "Even pace 11% · 5 under pace". */
 export function paceLabel(pace: PaceReading): string {
-  let position = "on pace";
-  if (pace.gap > 0) position = `${pace.gap} under pace`;
-  if (pace.gap < 0) position = `${-pace.gap} over pace`;
-  return `Even pace ${pace.evenPercent}% · ${position}`;
+  return `Even pace ${pace.evenPercent}% · ${paceGapLabel(pace.gap)}`;
+}
+
+/** How far use is from an even rate, such as "5 under pace". */
+export function paceGapLabel(gap: number): string {
+  if (gap === 0) return "on pace";
+  return gap > 0 ? `${gap} under pace` : `${-gap} over pace`;
 }
 
 /**
@@ -1488,6 +1500,11 @@ export function listAgents(): Promise<AgentSetup[]> {
   return invoke<AgentSetup[]>("agent_session_list_agents");
 }
 
+/** The setup of `agent` on one plan. Rejects when the plan is no longer in the settings. */
+export function checkAgent(agent: AgentId, plan: string | null = null): Promise<AgentSetup> {
+  return invoke<AgentSetup>("agent_session_check_agent", { agent, plan });
+}
+
 /**
  * Whether new sessions offer `agent`, from settings.json as `read_settings`
  * returns it. Mirrors `AgentClis` in `core/settings.rs`: a missing entry or
@@ -1544,6 +1561,15 @@ export function agentChoicesIn(settings: Record<string, unknown>, labels: Record
 /** The account `agent`'s CLI is signed in to on `plan`, or null when signed out. Codex takes about a second. */
 export function agentAccount(agent: AgentId, plan: string | null = null): Promise<AgentAccount | null> {
   return invoke<AgentAccount | null>("agent_session_agent_account", { agent, plan });
+}
+
+/**
+ * How much of `agent`'s plan `plan` is used. Asks the CLI, which starts no
+ * session and uses no quota, but takes several seconds. Rejects when the
+ * CLI does not answer.
+ */
+export function planUsage(agent: AgentId, plan: string | null = null): Promise<PlanUsage> {
+  return invoke<PlanUsage>("agent_session_plan_usage", { agent, plan });
 }
 
 /** Add a plan called `label` to `agent`. It starts signed out. Rejects with why a label cannot be used. */
@@ -2294,6 +2320,9 @@ export function lastPickLayer(project: string): StartLayer {
 
 /** The agents a session can run, in picker order. */
 export const AGENT_IDS: readonly AgentId[] = ["claude", "codex", "cursor"];
+
+/** The full name of each agent. Mirrors `AgentKind::label`. */
+export const AGENT_LABELS: Record<AgentId, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor" };
 
 /**
  * What a new chat starts with. Mirrors `SessionDefaults` in

@@ -3,7 +3,7 @@
 //! [`read_codex_models`] starts `codex app-server` in a new private folder
 //! ([`launch::private_check_folder`]), sends `initialize` and `model/list`, and ends the process. It
 //! never starts a thread, so no project's settings are loaded.
-//! [`app_server_call`] does the same for any one call, such as
+//! [`app_server_calls`] does the same for any calls, such as
 //! `account/read`.
 //!
 //! [`read_cursor_models`] asks Cursor the same way: `cursor-agent acp` in
@@ -18,6 +18,8 @@
 //! [`read_claude_models`] starts Claude Code in its stream-json protocol in
 //! a new private folder and sends only `initialize`, whose reply lists the
 //! models. No message is sent, so no model runs and no quota is used.
+//! [`read_claude_usage`] sends `get_usage` after it, for the plan limits,
+//! on the same terms.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -41,10 +43,16 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 const CURSOR_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long Claude Code may take to answer `initialize`.
 const CLAUDE_LIST_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long Claude Code may take to answer `get_usage`. It asks its server,
+/// and took 8 seconds with 2.1.358.
+const CLAUDE_USAGE_TIMEOUT: Duration = Duration::from_secs(40);
 const INITIALIZE_ID: u64 = 1;
+/// The id of the first call after `initialize`. The next ones count up.
 const CALL_ID: u64 = 2;
 /// The `request_id` of Claude Code's `initialize`.
 const CLAUDE_INITIALIZE_ID: &str = "models-initialize";
+/// The `request_id` of Claude Code's `get_usage`.
+const CLAUDE_USAGE_ID: &str = "plan-usage";
 
 /// The models Codex at `program` offers, with `env` set (a plan's
 /// `CODEX_HOME`, from `setup::plan_env`), since the list depends on the
@@ -55,13 +63,7 @@ pub async fn read_codex_models(program: PathBuf, env: Vec<(String, String)>) -> 
     Ok(codex_models(&result))
 }
 
-/// Start `codex app-server` from `program` in a new private folder, removed
-/// afterwards,
-/// without the variables sessions remove and with `env` set, send `initialize` and then
-/// `method` with no parameters, and return the reply's `result`. The
-/// process and everything it started end afterwards. Errors when Codex
-/// does not answer within `limit` or answers with an error. `what` says
-/// what the call does, as in "list its models", for the error messages.
+/// [`app_server_calls`] for the one call `method`.
 pub(crate) async fn app_server_call(
     program: PathBuf,
     env: Vec<(String, String)>,
@@ -69,9 +71,27 @@ pub(crate) async fn app_server_call(
     limit: Duration,
     what: &str,
 ) -> Result<Value, String> {
+    let [result] = app_server_calls(program, env, [method], limit, what).await?;
+    result
+}
+
+/// Start `codex app-server` from `program` in a new private folder, removed
+/// afterwards, without the variables sessions remove and with `env` set,
+/// send `initialize` and then each of `methods` with no parameters, and
+/// return each reply's `result` in the same order, or the error Codex
+/// answered it with. The process and everything it started end afterwards.
+/// Errors when Codex does not answer them all within `limit`. `what` says
+/// what the calls do, as in "list its models", for the error messages.
+pub(crate) async fn app_server_calls<const N: usize>(
+    program: PathBuf,
+    env: Vec<(String, String)>,
+    methods: [&str; N],
+    limit: Duration,
+    what: &str,
+) -> Result<[Result<Value, String>; N], String> {
     let late = format!("Codex did not {} in time", what);
     in_private_folder(private_spec(program, codex_args(), env), limit, late, |stdin, stdout, program, _| async move {
-        exchange(stdin, stdout, &program, method, what).await
+        exchange(stdin, stdout, &program, methods, what).await
     })
     .await
 }
@@ -102,7 +122,8 @@ pub(super) fn private_spec(program: PathBuf, args: Vec<String>, env: Vec<(String
 }
 
 /// Start `spec` in a new private folder, removed afterwards, and run `talk`
-/// with the CLI's input, its output, the program and the folder. The
+/// with the CLI's input, its output, the program and the folder. Its error
+/// output is read and dropped, so a CLI that logs a lot is never held up. The
 /// process and everything it started end afterwards, since some CLIs do
 /// not exit when their input closes. Errors with `late` when `talk` takes
 /// longer than `limit`.
@@ -114,8 +135,18 @@ where
     let mut cli = PrivateCli::start(&mut spec)?;
     let stdin = cli.child.stdin.take().ok_or("The CLI's input was not piped")?;
     let stdout = cli.child.stdout.take().ok_or("The CLI's output was not piped")?;
-    let result = tokio::time::timeout(limit, talk(stdin, stdout, spec.program.clone(), spec.cwd.clone())).await;
-    result.unwrap_or(Err(late))
+    let mut stderr = cli.child.stderr.take().ok_or("The CLI's error output was not piped")?;
+    let mut nowhere = tokio::io::sink();
+    let drain = async {
+        // Closed or unreadable error output changes nothing: `talk` decides.
+        let _ = tokio::io::copy(&mut stderr, &mut nowhere).await;
+        std::future::pending::<std::convert::Infallible>().await
+    };
+    let talk = tokio::time::timeout(limit, talk(stdin, stdout, spec.program.clone(), spec.cwd.clone()));
+    tokio::select! {
+        result = talk => result.unwrap_or(Err(late)),
+        never = drain => match never {},
+    }
 }
 
 /// A CLI running in a private folder of its own. Dropping it ends the
@@ -186,7 +217,16 @@ pub(super) async fn output_in_private_folder(mut spec: LaunchSpec, limit: Durati
     tokio::time::timeout(limit, work).await.unwrap_or(Err(late))
 }
 
-async fn exchange(mut stdin: ChildStdin, stdout: ChildStdout, program: &Path, method: &str, what: &str) -> Result<Value, String> {
+/// Send `initialize`, then `methods`, and collect their replies, which may
+/// come in any order.
+async fn exchange<const N: usize>(
+    mut stdin: ChildStdin,
+    stdout: ChildStdout,
+    program: &Path,
+    methods: [&str; N],
+    what: &str,
+) -> Result<[Result<Value, String>; N], String> {
+    let mut replies: [Option<Result<Value, String>>; N] = std::array::from_fn(|_| None);
     let mut lines = BufReader::new(stdout).lines();
     let write = |message: Value| {
         let mut line = message.to_string();
@@ -205,21 +245,31 @@ async fn exchange(mut stdin: ChildStdin, stdout: ChildStdout, program: &Path, me
             .await
             .map_err(|e| format!("Could not read from {}: {}", program.display(), e))?
             .ok_or_else(|| format!("Codex closed its output before it could {}", what))?;
-        // Codex also sends notifications and requests; only the two
-        // replies matter here. A line that is not JSON is skipped.
+        // Codex also sends notifications and requests; only the replies
+        // matter here. A line that is not JSON is skipped.
         let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
         match reply_id(&message) {
             Some(INITIALIZE_ID) => {
                 reply_result(&message, "Codex", what)?;
-                let next = write(json!({ "jsonrpc": "2.0", "method": "initialized" }))
-                    + &write(json!({ "jsonrpc": "2.0", "id": CALL_ID, "method": method, "params": {} }));
+                let mut next = write(json!({ "jsonrpc": "2.0", "method": "initialized" }));
+                for (id, method) in (CALL_ID..).zip(methods) {
+                    next += &write(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": {} }));
+                }
                 stdin
                     .write_all(next.as_bytes())
                     .await
                     .map_err(|e| format!("Could not write to {}: {}", program.display(), e))?;
             }
-            Some(CALL_ID) => return reply_result(&message, "Codex", what).cloned(),
-            _ => {}
+            Some(id) => {
+                let call = id.checked_sub(CALL_ID).and_then(|i| usize::try_from(i).ok());
+                if let Some(reply) = call.and_then(|i| replies.get_mut(i)) {
+                    *reply = Some(reply_result(&message, "Codex", what).cloned());
+                }
+            }
+            None => {}
+        }
+        if replies.iter().all(Option::is_some) {
+            return Ok(replies.map(|reply| reply.expect("every reply was just checked")));
         }
     }
 }
@@ -291,14 +341,28 @@ async fn acp_list_models(mut stdin: ChildStdin, stdout: ChildStdout, program: &P
 pub async fn read_claude_models(program: PathBuf, env: Vec<(String, String)>) -> Result<Vec<ModelOption>, String> {
     let late = "Claude Code did not list its models in time".to_string();
     let spec = private_spec(program, claude_list_args(), env);
+    let requests = [(CLAUDE_INITIALIZE_ID, "initialize")];
     let response = in_private_folder(spec, CLAUDE_LIST_TIMEOUT, late, |stdin, stdout, program, _| async move {
-        claude_initialize(stdin, stdout, &program).await
+        claude_control(stdin, stdout, &program, &requests, "list its models").await
     })
     .await?;
     Ok(claude_initialize_models(&response))
 }
 
-/// The arguments that start Claude Code for [`read_claude_models`]: the
+/// Claude Code's `get_usage` reply from `program`, with `env` set (a plan's
+/// `CLAUDE_CONFIG_DIR`, from `setup::plan_env`). See the module docs.
+/// Errors when Claude Code does not answer in time or answers with an error.
+pub(super) async fn read_claude_usage(program: PathBuf, env: Vec<(String, String)>) -> Result<Value, String> {
+    let late = "Claude Code did not report its plan limits in time".to_string();
+    let requests = [(CLAUDE_INITIALIZE_ID, "initialize"), (CLAUDE_USAGE_ID, "get_usage")];
+    in_private_folder(private_spec(program, claude_list_args(), env), CLAUDE_USAGE_TIMEOUT, late, |stdin, stdout, program, _| async move {
+        claude_control(stdin, stdout, &program, &requests, "report its plan limits").await
+    })
+    .await
+}
+
+/// The arguments that start Claude Code for [`read_claude_models`] and
+/// [`read_claude_usage`]: the
 /// stream-json protocol, the user's settings only, none of their MCP
 /// servers, and no hooks, so nothing of the user's or a plugin's runs in
 /// the check folder. No permission flags: no tool ever runs. The list is
@@ -322,11 +386,24 @@ fn claude_list_args() -> Vec<String> {
     .collect()
 }
 
-/// Send Claude Code's `initialize` and return its reply's `response`.
-async fn claude_initialize(mut stdin: ChildStdin, stdout: ChildStdout, program: &Path) -> Result<Value, String> {
-    let request = json!({ "type": "control_request", "request_id": CLAUDE_INITIALIZE_ID, "request": { "subtype": "initialize" } });
+/// Send Claude Code each control request in `requests`, as its
+/// `request_id` and subtype, and return the `response` of the last one's
+/// reply. An error reply to any of them is an error. `what` says what the
+/// requests do, as in "list its models".
+async fn claude_control(
+    mut stdin: ChildStdin,
+    stdout: ChildStdout,
+    program: &Path,
+    requests: &[(&str, &str)],
+    what: &str,
+) -> Result<Value, String> {
+    let lines: String = requests
+        .iter()
+        .map(|(id, subtype)| format!("{}\n", json!({ "type": "control_request", "request_id": id, "request": { "subtype": subtype } })))
+        .collect();
+    let last = requests.last().map(|(id, _)| *id).ok_or("No request to send to Claude Code")?;
     stdin
-        .write_all(format!("{}\n", request).as_bytes())
+        .write_all(lines.as_bytes())
         .await
         .map_err(|e| format!("Could not write to {}: {}", program.display(), e))?;
     let mut lines = BufReader::new(stdout).lines();
@@ -335,28 +412,32 @@ async fn claude_initialize(mut stdin: ChildStdin, stdout: ChildStdout, program: 
             .next_line()
             .await
             .map_err(|e| format!("Could not read from {}: {}", program.display(), e))?
-            .ok_or("Claude Code closed its output before it could list its models")?;
-        // Claude also sends `system` messages; only the reply matters.
+            .ok_or_else(|| format!("Claude Code closed its output before it could {}", what))?;
+        // Claude also sends `system` messages; only the replies matter.
         let Ok(message) = serde_json::from_str::<Value>(&text) else { continue };
-        if let Some(response) = claude_initialize_reply(&message) {
-            return response;
+        for (id, _) in requests {
+            match claude_reply(&message, id, what) {
+                Some(Ok(_)) if *id != last => {}
+                Some(reply) => return reply,
+                None => {}
+            }
         }
     }
 }
 
-/// The `response` of `message` when it answers Claude Code's `initialize`,
-/// or the error it gives. `None` for any other message.
-fn claude_initialize_reply(message: &Value) -> Option<Result<Value, String>> {
+/// The `response` of `message` when it answers the control request `id`, or
+/// the error it gives. `None` for any other message.
+fn claude_reply(message: &Value, id: &str, what: &str) -> Option<Result<Value, String>> {
     if message.get("type").and_then(Value::as_str) != Some("control_response") {
         return None;
     }
     let response = message.get("response")?;
-    if response.get("request_id").and_then(Value::as_str) != Some(CLAUDE_INITIALIZE_ID) {
+    if response.get("request_id").and_then(Value::as_str) != Some(id) {
         return None;
     }
     if response.get("subtype").and_then(Value::as_str) != Some("success") {
         let reason = response.get("error").and_then(Value::as_str).unwrap_or("unknown error");
-        return Some(Err(format!("Claude Code could not list its models: {}", reason)));
+        return Some(Err(format!("Claude Code could not {}: {}", what, reason)));
     }
     Some(Ok(response.get("response").cloned().unwrap_or(Value::Null)))
 }
@@ -479,6 +560,40 @@ done
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_cli_that_logs_more_than_a_pipe_holds_still_answers() {
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let script = r#"#!/bin/sh
+head -c 1000000 /dev/zero >&2
+while read -r line; do
+  case "$line" in
+    *'"subtype":"get_usage"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"plan-usage","response":{"answered":true}}}' ;;
+  esac
+done
+"#;
+        let program = stub(bin.path(), "claude", script.to_string());
+        assert_eq!(read_claude_usage(program, Vec::new()).await.unwrap(), json!({ "answered": true }));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_error_reply_to_any_request_is_an_error() {
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let script = r#"#!/bin/sh
+while read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"control_response","response":{"subtype":"error","request_id":"models-initialize","error":"not today"}}' ;;
+  esac
+done
+"#;
+        let program = stub(bin.path(), "claude", script.to_string());
+        let err = read_claude_usage(program, Vec::new()).await.unwrap_err();
+        assert_eq!(err, "Claude Code could not report its plan limits: not today");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_cli_that_closes_its_input_and_fails_reports_its_exit_at_once() {
         let _home = crate::core::temp_test_home();
         let bin = tempfile::tempdir().unwrap();
@@ -505,11 +620,13 @@ done
     #[test]
     fn claudes_initialize_reply_is_found_among_its_messages() {
         let ok = json!({ "type": "control_response", "response": { "subtype": "success", "request_id": CLAUDE_INITIALIZE_ID, "response": { "models": [] } } });
-        assert_eq!(claude_initialize_reply(&ok), Some(Ok(json!({ "models": [] }))));
+        let read = |message: &Value| claude_reply(message, CLAUDE_INITIALIZE_ID, "list its models");
+        assert_eq!(read(&ok), Some(Ok(json!({ "models": [] }))));
+        assert_eq!(claude_reply(&ok, CLAUDE_USAGE_ID, "report its plan limits"), None, "another request's reply");
         let refused = json!({ "type": "control_response", "response": { "subtype": "error", "request_id": CLAUDE_INITIALIZE_ID, "error": "nope" } });
-        assert!(matches!(claude_initialize_reply(&refused), Some(Err(e)) if e.contains("nope")));
-        assert_eq!(claude_initialize_reply(&json!({ "type": "system" })), None);
-        assert_eq!(claude_initialize_reply(&json!({ "type": "control_response", "response": { "request_id": "x" } })), None);
+        assert!(matches!(read(&refused), Some(Err(e)) if e.contains("nope")));
+        assert_eq!(read(&json!({ "type": "system" })), None);
+        assert_eq!(read(&json!({ "type": "control_response", "response": { "request_id": "x" } })), None);
     }
 
     #[test]

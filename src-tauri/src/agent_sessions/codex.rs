@@ -87,7 +87,7 @@ use super::events::{
 };
 use super::mode::PermissionMode;
 use super::session::{AgentProtocol, Step};
-use super::usage::{codex_context, codex_limits, codex_plan};
+use super::usage::{codex_context, codex_limit_id, codex_snapshots, codex_usage};
 use super::AgentKind;
 
 /// The arguments that start Codex in this protocol.
@@ -386,33 +386,16 @@ impl CodexProtocol {
         let Some(result) = message.get("result") else {
             return Step::default();
         };
-        // Every limit id when Codex lists them, else the main one.
-        let snapshots: Vec<Value> = match result.get("rateLimitsByLimitId").and_then(Value::as_object) {
-            Some(by_id) => by_id.values().cloned().collect(),
-            None => result.get("rateLimits").into_iter().cloned().collect(),
-        };
-        self.rate_limits_updated(&snapshots).map(Step::event).unwrap_or_default()
+        self.rate_limits_updated(codex_snapshots(result).values()).map(Step::event).unwrap_or_default()
     }
 
     /// Keep `snapshots` as the latest for their limit ids, and report every
     /// limit known. `None` when there is nothing to report.
     fn rate_limits_updated<'a>(&mut self, snapshots: impl IntoIterator<Item = &'a Value>) -> Option<SessionEvent> {
         for snapshot in snapshots {
-            let id = str_at(snapshot, "limitId").unwrap_or("codex").to_string();
-            self.rate_limits.insert(id, snapshot.clone());
+            self.rate_limits.insert(codex_limit_id(snapshot).to_string(), snapshot.clone());
         }
-        // The main limit first: it is the one most users run into.
-        let ordered = self
-            .rate_limits
-            .get("codex")
-            .into_iter()
-            .chain(self.rate_limits.iter().filter(|(id, _)| *id != "codex").map(|(_, s)| s));
-        let mut plan = None;
-        let mut limits = Vec::new();
-        for snapshot in ordered {
-            plan = plan.or_else(|| codex_plan(snapshot));
-            limits.extend(codex_limits(snapshot));
-        }
+        let (plan, limits) = codex_usage(&self.rate_limits);
         (!limits.is_empty()).then_some(SessionEvent::UsageUpdated {
             plan,
             limits: Some(limits),

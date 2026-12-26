@@ -4,6 +4,10 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Tools > Usage shows how much of each Claude Code and Codex plan you have used, with its pace and reset times. It covers every plan you added, and it starts no session.
+
 ### Changed
 
 - The merge queue button remembers your last choice in each project: Add to merge queue, or Add to queue and archive.

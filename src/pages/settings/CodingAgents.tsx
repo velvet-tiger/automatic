@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { homeDir } from "@tauri-apps/api/path";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { Plus, RefreshCw } from "lucide-react";
 import { AgentIcon } from "../../components/AgentIcon";
-import { useTerminal, type TerminalTab } from "../../components/terminal/TerminalContext";
+import { useAgentCommands } from "../../components/terminal/AgentCommands";
 import {
   addAgentPlan,
   agentAccount,
@@ -58,29 +57,6 @@ type AccountRead =
   | { status: "done"; account: AgentAccount | null }
   | { status: "failed"; error: string };
 
-/**
- * A fix command started from the page: the tabs that already ran the same
- * command before it, and once seen, the key of the tab it runs in.
- */
-interface WatchedCommand {
-  before: Set<string>;
-  tab: string | null;
-}
-
-/**
- * Whether the watched `command` has ended: its tab has an exit, or the tab
- * was seen and then closed. Records the tab's key the first time it shows.
- */
-function commandEnded(watch: WatchedCommand, command: string, tabs: TerminalTab[]): boolean {
-  if (watch.tab === null) {
-    const started = tabs.find((t) => t.command === command && !watch.before.has(t.key));
-    if (started === undefined) return false;
-    watch.tab = started.key;
-  }
-  const tab = tabs.find((t) => t.key === watch.tab);
-  return tab === undefined || tab.exit !== null;
-}
-
 /** `updates` with each agent in `agents` marked as updating. */
 function markedUpdating(updates: CliUpdates, agents: AgentId[]): CliUpdates {
   return {
@@ -115,7 +91,6 @@ const CHECKED_TICK_MS = 30_000;
  * command ends.
  */
 export default function SettingsCodingAgents() {
-  const { runCommand, tabs } = useTerminal();
   const [agents, setAgents] = useState<AgentSetup[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -128,9 +103,6 @@ export default function SettingsCodingAgents() {
   const accountRequest = useRef(0);
   const [planError, setPlanError] = useState<string | null>(null);
   const [toggleError, setToggleError] = useState<string | null>(null);
-  /** Commands started from this page, by command. */
-  const watched = useRef(new Map<string, WatchedCommand>());
-  const [running, setRunning] = useState<Set<string>>(new Set());
   const [runError, setRunError] = useState<string | null>(null);
   /** The CLIs' versions and update state, from the backend's cache. */
   const [updates, setUpdates] = useState<CliUpdates | null>(null);
@@ -257,37 +229,13 @@ export default function SettingsCodingAgents() {
     [],
   );
 
-  // A watched command's tab that ended, or was closed before it ended,
-  // means the CLI may have changed.
-  useEffect(() => {
-    let ended = false;
-    for (const [command, watch] of watched.current) {
-      if (commandEnded(watch, command, tabs)) {
-        watched.current.delete(command);
-        ended = true;
-      }
-    }
-    if (!ended) return;
-    setRunning(new Set(watched.current.keys()));
-    void recheck();
-  }, [tabs, recheck]);
+  const onCommandEnded = useCallback(() => void recheck(), [recheck]);
+  const { running, run: runWatched } = useAgentCommands(onCommandEnded);
 
-  const run = async (action: AgentAction) => {
+  const run = async (action: AgentAction, setup: AgentSetup) => {
     setRunError(null);
-    const before = new Set(tabs.filter((t) => t.command === action.command).map((t) => t.key));
-    watched.current.set(action.command, { before, tab: null });
-    setRunning(new Set(watched.current.keys()));
-    let problem: string | null;
-    try {
-      problem = await runCommand({ command: action.command, folder: await homeDir() });
-    } catch (e: unknown) {
-      problem = String(e);
-    }
-    if (problem !== null) {
-      watched.current.delete(action.command);
-      setRunning(new Set(watched.current.keys()));
-      setRunError(`Could not run "${action.label}": ${problem}`);
-    }
+    const problem = await runWatched(action.command, setup);
+    if (problem !== null) setRunError(`Could not run "${action.label}": ${problem}`);
   };
 
   const addPlan = async (agent: AgentId, label: string): Promise<string | null> => {
@@ -433,7 +381,7 @@ export default function SettingsCodingAgents() {
               checking={checking}
               update={updateFor(shown.agent)}
               onUpdate={() => void runUpdates([shown.agent], () => updateAgentCli(shown.agent))}
-              onRun={(action) => void run(action)}
+              onRun={(action) => void run(action, shown)}
               onRecheck={() => void recheck()}
               onSaved={() => void recheck()}
               onRemove={() => void removePlan(shown)}
@@ -700,7 +648,7 @@ function AgentDetail({
   /** The agent's name, with the plan's when it has more than one. */
   title: string;
   account: AccountRead | null;
-  running: Set<string>;
+  running: ReadonlySet<string>;
   runError: string | null;
   checking: boolean;
   update: CliUpdate | null;

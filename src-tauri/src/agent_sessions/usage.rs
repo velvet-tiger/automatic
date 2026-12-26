@@ -20,13 +20,19 @@
 //!   so its sessions send no usage events. The GUI says so instead of
 //!   waiting for a reading.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use super::account::AgentAccount;
 
 /// At or above this percent a limit shows in the warning colour.
 const WARNING_PERCENT: f64 = 75.0;
 /// At or above this percent a limit shows in the danger colour.
 const DANGER_PERCENT: f64 = 90.0;
+/// The id of Codex's main limit. Any other covers only part of the work.
+const CODEX_MAIN_LIMIT: &str = "codex";
 
 /// Window lengths in minutes, for the limits whose length is fixed.
 const FIVE_HOUR_MINUTES: u64 = 5 * 60;
@@ -138,6 +144,34 @@ pub enum ContextPartKind {
     Reserved,
 }
 
+/// How much of one plan is used, as Tools > Usage shows it. Read by
+/// [`super::setup::read_plan_usage`] with no session.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanUsage {
+    /// The plan's name, when the CLI gives it with the limits.
+    pub plan: Option<String>,
+    /// The account, when it was read with the limits. `None` for Claude
+    /// Code, whose account comes with its setup check.
+    pub account: Option<AgentAccount>,
+    /// Empty when the CLI says the plan has no limits, or never reports any.
+    pub limits: Vec<UsageLimit>,
+}
+
+/// The plan usage in Claude's `get_usage` reply. A plan that Claude says
+/// has no limits gets an empty list. Any other reply with no readable limit
+/// is an error, so it never passes for an unused plan.
+pub fn claude_plan_usage(response: &Value) -> Result<PlanUsage, String> {
+    if let Some((plan, limits)) = claude_limits(response) {
+        return Ok(PlanUsage { plan, account: None, limits });
+    }
+    if response.get("rate_limits_available").and_then(Value::as_bool) == Some(false) {
+        let plan = str_at(response, "subscription_type").map(plan_label);
+        return Ok(PlanUsage { plan, account: None, limits: Vec::new() });
+    }
+    Err("Claude Code did not report its plan limits".into())
+}
+
 /// The plan name and limits from Claude's `get_usage` reply. `None` when
 /// the reply holds no limits Automatic can read.
 pub fn claude_limits(response: &Value) -> Option<(Option<String>, Vec<UsageLimit>)> {
@@ -243,9 +277,9 @@ fn claude_part(category: &Value) -> Option<ContextPart> {
 /// The limits in one Codex rate limit snapshot. Codex's main limit id is
 /// `codex`. Any other is named in the label, since it covers only part of
 /// what the user does, such as one model.
-pub fn codex_limits(snapshot: &Value) -> Vec<UsageLimit> {
+fn codex_limits(snapshot: &Value) -> Vec<UsageLimit> {
     let prefix = match str_at(snapshot, "limitId") {
-        Some("codex") | None => None,
+        Some(CODEX_MAIN_LIMIT) | None => None,
         Some(id) => Some(str_at(snapshot, "limitName").unwrap_or(id).to_string()),
     };
     ["primary", "secondary"]
@@ -265,8 +299,51 @@ pub fn codex_limits(snapshot: &Value) -> Vec<UsageLimit> {
         .collect()
 }
 
+/// The snapshots in Codex's `account/rateLimits/read` result, by limit id:
+/// every one when Codex lists them, else the main one.
+pub fn codex_snapshots(result: &Value) -> BTreeMap<String, Value> {
+    let snapshots: Vec<&Value> = match result.get("rateLimitsByLimitId").and_then(Value::as_object) {
+        Some(by_id) => by_id.values().collect(),
+        None => result.get("rateLimits").into_iter().collect(),
+    };
+    snapshots.into_iter().map(|s| (codex_limit_id(s).to_string(), s.clone())).collect()
+}
+
+/// The limit id of a Codex snapshot. One that names none is the main limit.
+pub fn codex_limit_id(snapshot: &Value) -> &str {
+    str_at(snapshot, "limitId").unwrap_or(CODEX_MAIN_LIMIT)
+}
+
+/// The plan name and every limit in `snapshots`, which are keyed by limit
+/// id. The main limit comes first: it is the one most users run into.
+pub fn codex_usage(snapshots: &BTreeMap<String, Value>) -> (Option<String>, Vec<UsageLimit>) {
+    let ordered = snapshots
+        .get(CODEX_MAIN_LIMIT)
+        .into_iter()
+        .chain(snapshots.iter().filter(|(id, _)| *id != CODEX_MAIN_LIMIT).map(|(_, s)| s));
+    let mut plan = None;
+    let mut limits = Vec::new();
+    for snapshot in ordered {
+        plan = plan.or_else(|| codex_plan(snapshot));
+        limits.extend(codex_limits(snapshot));
+    }
+    (plan, limits)
+}
+
+/// The plan usage in Codex's `account/rateLimits/read` result, with the
+/// account read beside it. An error when the result holds no snapshot, so
+/// it never passes for an unused plan.
+pub fn codex_plan_usage(result: &Value, account: Option<AgentAccount>) -> Result<PlanUsage, String> {
+    let snapshots = codex_snapshots(result);
+    if snapshots.values().all(Value::is_null) {
+        return Err("Codex did not report its plan limits".into());
+    }
+    let (plan, limits) = codex_usage(&snapshots);
+    Ok(PlanUsage { plan, account, limits })
+}
+
 /// The plan named in a Codex snapshot, unless Codex does not know it.
-pub fn codex_plan(snapshot: &Value) -> Option<String> {
+fn codex_plan(snapshot: &Value) -> Option<String> {
     str_at(snapshot, "planType")
         .filter(|plan| *plan != "unknown")
         .map(plan_label)
@@ -421,6 +498,47 @@ mod tests {
         assert_eq!(claude_limits(&json!({ "rate_limits": { "limits": [{ "kind": "weekly_all" }] } })), None);
         // A top-level list is not where Claude puts it.
         assert_eq!(claude_limits(&json!({ "limits": [{ "kind": "weekly_all", "percent": 5 }] })), None);
+    }
+
+    #[test]
+    fn claude_plan_usage_tells_a_plan_without_limits_from_an_unreadable_reply() {
+        let read = claude_plan_usage(&claude_usage()).unwrap();
+        assert_eq!((read.plan.as_deref(), read.limits.len(), read.account), (Some("Max"), 2, None));
+
+        let none = claude_plan_usage(&json!({ "subscription_type": "enterprise", "rate_limits_available": false })).unwrap();
+        assert_eq!((none.plan.as_deref(), none.limits.len()), (Some("Enterprise"), 0));
+
+        for unreadable in [json!({}), json!({ "rate_limits_available": true, "rate_limits": null })] {
+            assert!(claude_plan_usage(&unreadable).unwrap_err().contains("did not report"), "{}", unreadable);
+        }
+    }
+
+    #[test]
+    fn codex_plan_usage_puts_the_main_limit_first() {
+        let window = |percent: u64| json!({ "usedPercent": percent, "windowDurationMins": 10080, "resetsAt": 1798432289 });
+        let result = json!({ "rateLimitsByLimitId": {
+            "a-model": { "limitId": "a-model", "limitName": "A model", "primary": window(7), "secondary": null },
+            "codex": { "limitId": "codex", "planType": "plus", "primary": window(41), "secondary": null }
+        } });
+        let usage = codex_plan_usage(&result, None).unwrap();
+        assert_eq!(usage.plan.as_deref(), Some("Plus"));
+        assert_eq!(
+            usage.limits.iter().map(|l| (l.label.as_str(), l.percent)).collect::<Vec<_>>(),
+            vec![("Weekly", 41.0), ("A model · Weekly", 7.0)]
+        );
+        // Older versions send only the main snapshot.
+        let main_only = codex_plan_usage(&json!({ "rateLimits": { "primary": window(3) } }), None).unwrap();
+        assert_eq!(main_only.limits.len(), 1);
+    }
+
+    #[test]
+    fn codex_plan_usage_without_a_snapshot_is_an_error() {
+        for unreadable in [json!({}), json!({ "rateLimits": null }), json!({ "rateLimitsByLimitId": {} })] {
+            assert!(codex_plan_usage(&unreadable, None).unwrap_err().contains("did not report"), "{}", unreadable);
+        }
+        // A plan with no window at all is a plan without limits.
+        let none = codex_plan_usage(&json!({ "rateLimits": { "limitId": "codex", "primary": null, "secondary": null } }), None).unwrap();
+        assert!(none.limits.is_empty());
     }
 
     #[test]

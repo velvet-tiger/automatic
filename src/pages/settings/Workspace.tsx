@@ -5,6 +5,7 @@ import { setAgentSessionsEnabled, useAgentSessionsEnabled } from "../../lib/agen
 import { setOrchestratorsEnabled, useOrchestratorsEnabled } from "../../lib/orchestratorsSetting";
 import { setAgentMapEnabled, useAgentMapEnabled } from "../../lib/agentMapSetting";
 import {
+  AGENT_LABELS,
   agentChoicesIn,
   FALLBACK_SESSION_DEFAULTS,
   type AgentChoice,
@@ -400,9 +401,6 @@ function NotificationPermissionNotice() {
     </>
   );
 }
-
-/** The agent names the model picker shows. */
-const AGENT_LABELS: Record<AgentId, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor" };
 
 /** The agents a new session can start with, each on its Default plan, before settings are read. */
 const SESSION_AGENTS: AgentChoice[] = [

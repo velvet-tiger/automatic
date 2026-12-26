@@ -21,6 +21,8 @@ use serde_json::Value;
 
 use super::account::{self, AgentAccount};
 use super::launch::{self, REMOVED_ENV};
+use super::model_list;
+use super::usage::{claude_plan_usage, PlanUsage};
 use super::AgentKind;
 use crate::core::{AgentCli, AgentPlan, Settings};
 
@@ -874,6 +876,25 @@ pub async fn read_account(kind: AgentKind, program: PathBuf, plan: Option<AgentP
     }
 }
 
+/// How much of `plan` (`None`: the Default plan) is used, asked of `kind`'s
+/// CLI at `program`. Starts no session and sends no message, so it uses no
+/// quota. Claude Code and Codex ask their servers, which takes several
+/// seconds. Cursor reports no limits, so only its account is read.
+pub async fn read_plan_usage(kind: AgentKind, program: PathBuf, plan: Option<AgentPlan>) -> Result<PlanUsage, String> {
+    if let Some(plan) = &plan {
+        check_plan_folder(kind, plan)?;
+    }
+    let env = plan_env(kind, plan.as_ref());
+    match kind {
+        AgentKind::Claude => claude_plan_usage(&model_list::read_claude_usage(program, env).await?),
+        AgentKind::Codex => account::read_codex_usage(program, env).await,
+        AgentKind::Cursor => {
+            let account = read_account(kind, program, plan).await?;
+            Ok(PlanUsage { plan: None, account, limits: Vec::new() })
+        }
+    }
+}
+
 /// `claude auth status --json`: `loggedIn`, and `authMethod` of
 /// `claude.ai` for a plan login.
 pub fn parse_claude_auth(stdout: &str) -> Result<SetupState, String> {
@@ -925,8 +946,10 @@ pub(crate) mod test_cli {
 
     /// A stub of `kind`'s CLI in `dir`, new enough and signed in with a
     /// plan. Claude Code's sign-in names the plan folder it was given as the
-    /// email. Codex's app-server answers `account/read` with the folder as
-    /// the email, and `model/list` with one model named after the folder.
+    /// email, and its `get_usage` says one weekly limit is 58% used. Codex's
+    /// app-server answers `account/read` with the folder as the email,
+    /// `account/rateLimits/read` sent after it with one weekly limit 71%
+    /// used, and `model/list` with one model named after the folder.
     /// Cursor's `status` and `about` answer signed in as "default", and its
     /// `acp` answers `initialize`, and `session/new` and
     /// `cursor/list_available_models` with one model, Auto.
@@ -935,7 +958,12 @@ pub(crate) mod test_cli {
             AgentKind::Claude => r#"case "$1" in
   --version) echo "9.9.9 (Claude Code)" ;;
   auth) printf '{"loggedIn":true,"authMethod":"claude.ai","email":"%s"}\n' "${CLAUDE_CONFIG_DIR:-default}" ;;
-  *) cat >/dev/null ;;
+  *)
+    while read -r line; do
+      case "$line" in
+        *'"subtype":"get_usage"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"plan-usage","response":{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"limits":[{"group":"weekly","percent":58}]}}}}' ;;
+      esac
+    done ;;
 esac
 "#
             .to_string(),
@@ -947,6 +975,7 @@ esac
       case "$line" in
         *'"id":1,'*|*'"id":1}'*) echo '{"jsonrpc":"2.0","id":1,"result":{}}' ;;
         *'"method":"account/read"'*) printf '{"jsonrpc":"2.0","id":2,"result":{"account":{"email":"%s"}}}\n' "${CODEX_HOME:-default}" ;;
+        *'"method":"account/rateLimits/read"'*) echo '{"jsonrpc":"2.0","id":3,"result":{"rateLimits":{"limitId":"codex","planType":"plus","primary":{"usedPercent":71,"windowDurationMins":10080}}}}' ;;
         *'"method":"model/list"'*) printf '{"jsonrpc":"2.0","id":2,"result":{"data":[{"model":"m%s"}]}}\n' "$(basename "${CODEX_HOME:-default}")" ;;
       esac
     done ;;
@@ -1600,6 +1629,75 @@ esac
         assert_eq!(account.email, work.home);
         let account = read_account(AgentKind::Codex, program, None).await.unwrap().unwrap();
         assert_eq!(account.email, "default", "the Default plan sets no folder");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plan_usage_is_read_for_the_plan_it_is_given() {
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let shown = |usage: &PlanUsage| usage.limits.iter().map(|l| (l.label.clone(), l.percent)).collect::<Vec<_>>();
+
+        let claude = test_cli::stub(dir.path(), AgentKind::Claude);
+        let usage = read_plan_usage(AgentKind::Claude, claude, None).await.unwrap();
+        assert_eq!((usage.plan.as_deref(), shown(&usage)), (Some("Max"), vec![("Weekly".to_string(), 58.0)]));
+
+        let codex = test_cli::stub(dir.path(), AgentKind::Codex);
+        let work = add_plan(AgentKind::Codex, "Work").unwrap();
+        let usage = read_plan_usage(AgentKind::Codex, codex, Some(work.clone())).await.unwrap();
+        assert_eq!(shown(&usage), vec![("Weekly".to_string(), 71.0)]);
+        assert_eq!(usage.account.unwrap().email, work.home, "it ran in the plan's folder");
+
+        let cursor = test_cli::stub(dir.path(), AgentKind::Cursor);
+        let usage = read_plan_usage(AgentKind::Cursor, cursor, None).await.unwrap();
+        assert!(usage.limits.is_empty());
+        assert_eq!(usage.account.unwrap().plan.as_deref(), Some("Pro+"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plan_usage_fails_when_the_cli_stops_or_the_plan_folder_is_gone() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let stops = dir.path().join("stops");
+        std::fs::write(&stops, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&stops, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for kind in [AgentKind::Claude, AgentKind::Codex] {
+            let err = read_plan_usage(kind, stops.clone(), None).await.unwrap_err();
+            assert!(err.contains("report its plan limits") || err.contains("Could not write"), "{:?}: {}", kind, err);
+        }
+
+        let claude = test_cli::stub(dir.path(), AgentKind::Claude);
+        let work = add_plan(AgentKind::Claude, "Work").unwrap();
+        std::fs::remove_dir_all(&work.home).unwrap();
+        let err = read_plan_usage(AgentKind::Claude, claude, Some(work)).await.unwrap_err();
+        assert!(err.contains("is missing"), "{}", err);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_limits_stand_without_its_account() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("codex");
+        // The limits come first, and the account call fails.
+        let script = r#"#!/bin/sh
+while read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+    *'"method":"account/rateLimits/read"'*)
+      echo '{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":5,"windowDurationMins":300}}}}'
+      echo '{"id":2,"error":{"message":"no account"}}' ;;
+  esac
+done
+"#;
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let usage = read_plan_usage(AgentKind::Codex, program, None).await.unwrap();
+        assert_eq!((usage.limits[0].label.as_str(), usage.limits[0].percent), ("5-hour", 5.0));
+        assert_eq!(usage.account, None);
     }
 
     #[cfg(unix)]

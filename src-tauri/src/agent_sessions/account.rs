@@ -11,12 +11,18 @@
 //! The `parse_*` and `*_plan_label` functions are pure.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use super::launch::CLI_CHECK_LIMIT;
 use super::model_list;
+use super::usage::{codex_plan_usage, PlanUsage};
+
+/// How long Codex may take to report its plan limits. It asks its server,
+/// and took 4 seconds with 0.172.0.
+const CODEX_USAGE_LIMIT: Duration = Duration::from_secs(30);
 
 /// The account an agent CLI is signed in to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -134,6 +140,19 @@ fn title_case(raw: &str) -> String {
 pub async fn read_codex_account(program: PathBuf, env: Vec<(String, String)>) -> Result<Option<AgentAccount>, String> {
     let result = model_list::app_server_call(program, env, "account/read", CLI_CHECK_LIMIT, "read its account").await?;
     parse_codex_account(&result)
+}
+
+/// Ask Codex at `program` for its plan limits and its account in one run,
+/// on the terms of [`read_codex_account`]. An account that cannot be read
+/// is left out, since the limits stand without it.
+pub async fn read_codex_usage(program: PathBuf, env: Vec<(String, String)>) -> Result<PlanUsage, String> {
+    let calls = ["account/read", "account/rateLimits/read"];
+    let [account, limits] = model_list::app_server_calls(program, env, calls, CODEX_USAGE_LIMIT, "report its plan limits").await?;
+    let account = account.and_then(|result| parse_codex_account(&result)).unwrap_or_else(|e| {
+        eprintln!("[automatic] The Codex account could not be read with its plan limits: {}", e);
+        None
+    });
+    codex_plan_usage(&limits?, account)
 }
 
 /// Ask Cursor at `program` which account it is signed in to, with

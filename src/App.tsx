@@ -31,6 +31,7 @@ import LibraryTools from "./pages/workspace/Tools";
 import ToolsHome from "./pages/tools/ToolsHome";
 import LibraryGenerator from "./pages/tools/LibraryGenerator";
 import McpSetup from "./pages/tools/McpSetup";
+import Usage from "./pages/tools/Usage";
 import TokenEstimator from "./pages/utilities/TokenEstimator";
 import AiPlayground from "./pages/utilities/AiPlayground";
 import { AgentSessionsProvider } from "./pages/utilities/agent-sessions/AgentSessionsProvider";
@@ -54,6 +55,7 @@ import SettingsFileBanner from "./components/SettingsFileBanner";
 import WhatsNewModal from "./components/WhatsNewModal";
 import RemoteInstallDialog from "./components/RemoteInstallDialog";
 import WorkspaceSidebar from "./components/WorkspaceSidebar";
+import { AgentCommandsProvider } from "./components/terminal/AgentCommands";
 import { TerminalProvider, useTerminal } from "./components/terminal/TerminalContext";
 import { TerminalToggleButton, useTerminalShortcut } from "./components/terminal/TerminalPanel";
 import { TerminalDock, TerminalDockProvider } from "./components/terminal/TerminalDock";
@@ -72,7 +74,7 @@ import { InboxTaskLog } from "./plugins/github-prs/InboxTaskLog";
 import { clearInbox } from "./plugins/github-prs/inboxStore";
 import { onOpenPullRequested } from "./plugins/github-prs/openPull";
 import { usePlugin, usePluginState } from "./plugins/usePlugin";
-import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, Plug, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail, GitPullRequest } from "lucide-react";
+import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, Plug, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Gauge, Mail, GitPullRequest } from "lucide-react";
 import { flag } from "./lib/flags";
 import { useAgentSessionsEnabled } from "./lib/agentSessionsSetting";
 import { useAgentMapEnabled } from "./lib/agentMapSetting";
@@ -788,6 +790,7 @@ function App() {
     <TaskLogProvider>
     <ProfileProvider>
     <TerminalProvider defaultFolder={terminalFolder}>
+    <AgentCommandsProvider>
     <TerminalDockProvider>
     <TerminalShortcut />
     <AgentSessionsProvider
@@ -1010,6 +1013,7 @@ function App() {
           {activeSection === "tools" && (
             <ul className="space-y-0.5">
               <NavItem id="tools-home" icon={Wrench} label="Overview" />
+              <NavItem id="usage" icon={Gauge} label="Usage" />
               <NavItem id="library-generator" icon={Sparkles} label="Library Generator" />
               <NavItem id="token-estimator" icon={Hash} label="Token Estimator" />
               {flag("ai_playground") && (
@@ -1149,6 +1153,11 @@ function App() {
           {activeTab === "tools-home" && (
             <div className="flex-1 h-full">
               <ToolsHome onNavigate={setActiveTabWithSection} />
+            </div>
+          )}
+          {activeTab === "usage" && (
+            <div className="flex-1 h-full">
+              <Usage onOpenAgentSettings={agentSessionsEnabled === true ? () => navigateToSettings("coding-agents") : undefined} />
             </div>
           )}
           {activeTab === "library-generator" && (
@@ -1375,6 +1384,7 @@ function App() {
     </RightPanelProvider>
     </AgentSessionsProvider>
     </TerminalDockProvider>
+    </AgentCommandsProvider>
     </TerminalProvider>
     </ProfileProvider>
     </TaskLogProvider>

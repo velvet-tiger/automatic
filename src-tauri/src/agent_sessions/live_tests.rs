@@ -428,6 +428,22 @@ async fn codex_reads_its_account() {
     assert!(account.is_some(), "a signed-in Codex has an account");
 }
 
+/// Reading plan usage starts no session and uses no plan quota.
+#[tokio::test]
+#[ignore = "runs the real Claude Code and Codex CLIs"]
+async fn plan_usage_is_read_from_the_real_clis() {
+    let read = |kind: AgentKind| async move {
+        let (program, plan) = super::setup::ready_program(kind, None).expect("the CLI is installed and signed in");
+        super::setup::read_plan_usage(kind, program, plan).await
+    };
+    let (claude, codex) = tokio::join!(read(AgentKind::Claude), read(AgentKind::Codex));
+    for usage in [claude.expect("Claude reports its limits"), codex.expect("Codex reports its limits")] {
+        eprintln!("{:?} {:#?}", usage.plan, usage.limits);
+        assert!(!usage.limits.is_empty(), "a plan has limits");
+        assert!(usage.limits.iter().all(|l| l.resets_at.is_some()), "each says when it resets");
+    }
+}
+
 /// Ask the agent to create a file, and check it does so without asking.
 async fn touch_without_asking(live: &mut Live, project: &Path, file: &str) {
     live.send(SessionCommand::text(format!(

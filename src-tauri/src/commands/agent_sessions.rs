@@ -37,6 +37,7 @@ use crate::agent_sessions::restart;
 use crate::agent_sessions::session_requests::{open_request_ids, SessionToolAccess};
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::account::AgentAccount;
+use crate::agent_sessions::usage::PlanUsage;
 use crate::agent_sessions::setup::{self, AgentSetup, ProgramChoice};
 use crate::agent_sessions::transcript::{self, Recorder, SavedEvent, SessionRecord, TranscriptStore};
 use crate::agent_sessions::folder_git::ShownFolder;
@@ -121,6 +122,21 @@ pub async fn agent_session_list_agents() -> Result<Vec<AgentSetup>, String> {
     .map_err(|e| format!("could not check the agent CLIs: {}", e))
 }
 
+/// The setup of one plan of `agent` (`None`: the Default plan), as
+/// [`agent_session_list_agents`] gives it. Tools > Usage checks each plan
+/// with its own call, so a CLI that hangs holds up only its own row.
+#[tauri::command]
+pub async fn agent_session_check_agent(agent: String, plan: Option<String>) -> Result<AgentSetup, String> {
+    let kind = AgentKind::parse(&agent)?;
+    blocking(move || {
+        let settings = crate::core::read_settings()?;
+        let cli = setup::cli_settings(&settings, kind);
+        let plan = setup::find_plan(kind, cli, plan.as_deref())?;
+        Ok(setup::check_agent(kind, cli, plan))
+    })
+    .await
+}
+
 /// The account `agent`'s CLI is signed in to on `plan` (`None`: the
 /// Default plan), or `None` when it is signed out. Runs the CLI it would
 /// run for a session. For Codex this starts its app-server for about a
@@ -129,6 +145,22 @@ pub async fn agent_session_list_agents() -> Result<Vec<AgentSetup>, String> {
 #[tauri::command]
 pub async fn agent_session_agent_account(agent: String, plan: Option<String>) -> Result<Option<AgentAccount>, String> {
     let kind = AgentKind::parse(&agent)?;
+    let (program, plan) = chosen_cli(kind, plan).await?;
+    setup::read_account(kind, program, plan).await
+}
+
+/// How much of `agent`'s plan `plan` (`None`: the Default plan) is used, for
+/// Tools > Usage. See [`setup::read_plan_usage`].
+#[tauri::command]
+pub async fn agent_session_plan_usage(agent: String, plan: Option<String>) -> Result<PlanUsage, String> {
+    let kind = AgentKind::parse(&agent)?;
+    let (program, plan) = chosen_cli(kind, plan).await?;
+    setup::read_plan_usage(kind, program, plan).await
+}
+
+/// The CLI a session of `kind` would run, and its plan with the id `plan`,
+/// with no check that either is ready.
+async fn chosen_cli(kind: AgentKind, plan: Option<String>) -> Result<(PathBuf, Option<crate::core::AgentPlan>), String> {
     let settings = crate::core::read_settings()?;
     let plan = setup::find_plan(kind, setup::cli_settings(&settings, kind), plan.as_deref())?.cloned();
     let chosen = tauri::async_runtime::spawn_blocking(move || {
@@ -141,7 +173,7 @@ pub async fn agent_session_agent_account(agent: String, plan: Option<String>) ->
         ProgramChoice::NotFound => return Err(format!("{} is not installed.", kind.label())),
         ProgramChoice::Invalid(message) => return Err(message),
     };
-    setup::read_account(kind, program, plan).await
+    Ok((program, plan))
 }
 
 /// Save where `agent`'s CLI is. See [`setup::save_cli_location`].
@@ -3837,6 +3869,22 @@ esac
         let err = launch_spec_for(&record, &trust, None, Some(&run), None).unwrap_err();
         assert!(err.contains("was removed"), "{}", err);
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_plan_is_checked_on_its_own() {
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let program = setup::test_cli::stub(bin.path(), AgentKind::Claude);
+        setup::save_cli_location(AgentKind::Claude, Some(program.to_string_lossy().into_owned())).unwrap();
+        let work = setup::add_plan(AgentKind::Claude, "Work").unwrap();
+        let checked = agent_session_check_agent("claude".into(), Some(work.id.clone())).await.unwrap();
+        assert_eq!((checked.plan.as_deref(), checked.plan_label.as_deref()), (Some(work.id.as_str()), Some("Work")));
+        assert_eq!(checked.account.unwrap().email, work.home);
+        let gone = agent_session_check_agent("claude".into(), Some("gone".into())).await;
+        assert!(gone.unwrap_err().contains("was removed"));
+        assert!(agent_session_check_agent("nobody".into(), None).await.is_err());
     }
 
     #[cfg(unix)]

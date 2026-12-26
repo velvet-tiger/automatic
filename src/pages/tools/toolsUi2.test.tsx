@@ -13,6 +13,7 @@ vi.mock("../../plugins/usePlugin", () => ({ usePlugin: (id: string) => plugins.h
 vi.mock("../../lib/flags", () => ({ flag: (name: string) => flags.has(name) }));
 
 const TOOLS: [title: string, tab: string][] = [
+  ["Usage", "usage"],
   ["Library Generator", "library-generator"],
   ["Token Estimator", "token-estimator"],
   ["Insights", "recommendations"],

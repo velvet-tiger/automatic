@@ -2,6 +2,7 @@ import {
   ArrowRight,
   ChevronRight,
   FlaskConical,
+  Gauge,
   Hash,
   Lightbulb,
   Mail,
@@ -37,6 +38,22 @@ interface ToolCard {
 }
 
 const BASE_CARDS: ToolCard[] = [
+  {
+    tab: "usage",
+    title: "Usage",
+    description:
+      "See how much of each Claude Code and Codex plan you have used, and when its limits reset.",
+    summary: "See how much of each coding agent plan you have used.",
+    icon: Gauge,
+    classes: {
+      cardHover: "hover:border-icon-agent/50",
+      iconBg: "bg-icon-agent/10",
+      iconBgHover: "group-hover:bg-icon-agent/20",
+      iconBorder: "border-icon-agent/20",
+      iconText: "text-icon-agent",
+      ctaText: "text-icon-agent",
+    },
+  },
   {
     tab: "library-generator",
     title: "Library Generator",
