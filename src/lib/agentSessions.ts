@@ -2313,6 +2313,8 @@ export interface SessionDefaults {
   permission_mode: PermissionMode;
   /** True to start in a new git worktree instead of the project folder. */
   worktree: boolean;
+  /** The work type the New session screen starts with, by id. Missing: General. */
+  work_type?: string;
 }
 
 /** What a chat starts with when no layer says otherwise. */
@@ -2339,6 +2341,7 @@ export interface StartLayer {
   cursor?: Partial<ModelChoice>;
   permission_mode?: PermissionMode;
   worktree?: boolean;
+  work_type?: string;
 }
 
 /**
@@ -2367,6 +2370,7 @@ export function resolveStart(layers: readonly StartLayer[]): SessionDefaults {
   };
   // A plan belongs to its agent, so it comes from the layer that set the agent.
   const agentLayer = layers.find((layer) => layer.agent !== undefined);
+  const workType = first((layer) => layer.work_type, undefined);
   return {
     agent: agentLayer?.agent ?? FALLBACK_SESSION_DEFAULTS.agent,
     ...(agentLayer?.plan ? { plan: agentLayer.plan } : {}),
@@ -2378,6 +2382,7 @@ export function resolveStart(layers: readonly StartLayer[]): SessionDefaults {
       FALLBACK_SESSION_DEFAULTS.permission_mode,
     ),
     worktree: first((layer) => layer.worktree, FALLBACK_SESSION_DEFAULTS.worktree),
+    ...(workType === undefined ? {} : { work_type: workType }),
   };
 }
 
@@ -2401,6 +2406,7 @@ export function parseSessionDefaults(raw: unknown): SessionDefaults {
     cursor: parseCursorChoice(record.cursor),
     permission_mode: mode,
     worktree: record.worktree === true,
+    ...(typeof record.work_type === "string" && /^[a-z0-9-]{1,100}$/.test(record.work_type) ? { work_type: record.work_type } : {}),
   };
 }
 

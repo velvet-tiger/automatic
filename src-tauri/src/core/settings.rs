@@ -308,6 +308,10 @@ pub struct SessionDefaults {
     pub permission_mode: DefaultPermissionMode,
     /// True to start in a new git worktree instead of the project folder.
     pub worktree: bool,
+    /// The work type the New session screen starts with, by id. `None` is
+    /// General. A type that was deleted since also starts as General.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_type: Option<String>,
 }
 
 /// The agent CLI a new session runs. Same ids as `agent_sessions::AgentKind`.
@@ -383,8 +387,24 @@ impl SessionDefaults {
                 .get("permission_mode")
                 .map_or_else(DefaultPermissionMode::default, DefaultPermissionMode::from_value),
             worktree,
+            work_type: session_work_type(map.get("work_type")),
         }
     }
+}
+
+/// The work type id in `value`, or `None` when it is missing or does not have
+/// the shape of one: a built-in type's name or a UUID.
+fn session_work_type(value: Option<&serde_json::Value>) -> Option<String> {
+    let value = value.filter(|v| !v.is_null())?;
+    let id = value.as_str().filter(|id| {
+        !id.is_empty()
+            && id.len() <= MAX_SESSION_NAME
+            && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    });
+    if id.is_none() {
+        warn_session_default("work_type", "is not a work type id, so General is used");
+    }
+    id.map(str::to_string)
 }
 
 impl SessionAgent {
@@ -1636,6 +1656,7 @@ mod tests {
         assert_eq!(loaded.claude, SessionChoice::default());
         assert_eq!(loaded.permission_mode, DefaultPermissionMode::Ask);
         assert!(!loaded.worktree);
+        assert_eq!(loaded.work_type, None);
     }
 
     #[test]
@@ -1658,6 +1679,7 @@ mod tests {
             },
             permission_mode: DefaultPermissionMode::AcceptEdits,
             worktree: true,
+            work_type: Some("bug-fix".to_string()),
         };
         let settings = Settings {
             agent_session_defaults: defaults.clone(),
@@ -1675,7 +1697,8 @@ mod tests {
                 "codex": { "model": "gpt-5.5-codex", "effort": null },
                 "cursor": { "model": "gpt-6[reasoning=high,fast=false]", "effort": null },
                 "permission_mode": "acceptEdits",
-                "worktree": true
+                "worktree": true,
+                "work_type": "bug-fix"
             })
         );
     }
@@ -1705,6 +1728,7 @@ mod tests {
                 "codex": "fast",
                 "permission_mode": "yolo",
                 "worktree": "yes",
+                "work_type": "../Bug fix",
                 "future_field": 1
             }
         }"#;

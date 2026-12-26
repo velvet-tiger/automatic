@@ -1702,6 +1702,7 @@ describe("new session defaults", () => {
     expect(parseSessionDefaults(undefined)).toEqual(FALLBACK_SESSION_DEFAULTS);
     expect(parseSessionDefaults("claude")).toEqual(FALLBACK_SESSION_DEFAULTS);
     expect(parseSessionDefaults(global)).toEqual(global);
+    expect(parseSessionDefaults({ ...global, work_type: "bug-fix" })).toEqual({ ...global, work_type: "bug-fix" });
     expect(
       parseSessionDefaults({
         agent: "gemini",
@@ -1709,6 +1710,7 @@ describe("new session defaults", () => {
         codex: null,
         permission_mode: "allowAll",
         worktree: "yes",
+        work_type: "../Bug fix",
       }),
     ).toEqual(FALLBACK_SESSION_DEFAULTS);
   });
