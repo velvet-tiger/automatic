@@ -4,6 +4,10 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- The merge queue button remembers your last choice in each project: Add to merge queue, or Add to queue and archive.
+
 ## [1.55.0] - 2026-12-26
 
 ### Added

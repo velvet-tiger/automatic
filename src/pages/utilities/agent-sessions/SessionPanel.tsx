@@ -39,7 +39,9 @@ import {
   requestAskerLabel,
   runningSubagents,
   sidebarSubagents,
+  savedQueueArchive,
   saveLastDefaultModel,
+  saveQueueArchive,
   savedDetailsSidebarOpen,
   savedDetailsSidebarWidth,
   saveDetailsSidebarWidth,
@@ -502,7 +504,7 @@ export default function SessionPanel({
       : mergeQueue.place !== null
         ? whileQueued(directActions)
         : mergeQueue.known && offerQueue
-          ? withMergeQueue(directActions)
+          ? withMergeQueue(directActions, savedQueueArchive(session.project))
           : directActions;
   // The files from before the session, kept from the last read for the
   // rail's commit box, which shows between turns too.
@@ -580,7 +582,9 @@ export default function SessionPanel({
         onArchive();
         return;
       case "mergeQueue":
-        if (!mergeQueue.busy) mergeQueue.add(action.archiveAfter);
+        if (mergeQueue.busy) return;
+        saveQueueArchive(session.project, action.archiveAfter);
+        mergeQueue.add(action.archiveAfter);
         return;
       case "commitBox":
       case "mergePreview":

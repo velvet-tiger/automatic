@@ -2465,6 +2465,32 @@ export function saveMode(project: string, mode: PermissionMode): void {
   }
 }
 
+const QUEUE_ARCHIVE_KEY = "automatic.agentSessions.queueArchive";
+
+/**
+ * Whether "Add to merge queue" in `project` also archives the chat after
+ * its merge: the last choice made there, else false. `project` is a
+ * local_key or name.
+ */
+export function savedQueueArchive(project: string): boolean {
+  try {
+    return localStorage.getItem(`${QUEUE_ARCHIVE_KEY}.${project}`) === "true";
+  } catch (e: unknown) {
+    // Storage can be unavailable. Keeping the chat is the safe choice.
+    console.warn("[agent-sessions] could not read the saved merge queue choice", e);
+    return false;
+  }
+}
+
+/** Remember whether the user chose to archive the chat after its merge in `project`. */
+export function saveQueueArchive(project: string, archiveAfter: boolean): void {
+  try {
+    localStorage.setItem(`${QUEUE_ARCHIVE_KEY}.${project}`, String(archiveAfter));
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the merge queue choice", e);
+  }
+}
+
 /**
  * How much of a session's conversation to show. A display preference only:
  * the agent and the saved transcript are the same in every setting.

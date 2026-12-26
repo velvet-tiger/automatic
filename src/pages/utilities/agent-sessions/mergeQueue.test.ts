@@ -105,7 +105,7 @@ describe("the bar's buttons", () => {
 
   it("puts it after the merge button, and drops both once queued", () => {
     const labels = (actions: { actions: { label: string }[] }) => actions.actions.map((a) => a.label);
-    expect(labels(withMergeQueue(unmergedActions()))).toEqual([
+    expect(labels(withMergeQueue(unmergedActions(), false))).toEqual([
       "Merge to main…",
       "Add to merge queue",
       "Explain changes",

@@ -110,14 +110,21 @@ export function offersMergeQueue(state: NextStepState, directGit: boolean, openS
 
 const ADD_ONLY: NextStepQueue = { id: "mergeQueue", label: "Add to merge queue", kind: "mergeQueue", archiveAfter: false };
 
-const ADD_TO_QUEUE: NextStepQueue = {
-  ...ADD_ONLY,
-  choices: [ADD_ONLY, { id: "mergeQueueArchive", label: "Add to queue and archive", kind: "mergeQueue", archiveAfter: true }],
+const ADD_AND_ARCHIVE: NextStepQueue = {
+  id: "mergeQueueArchive",
+  label: "Add to queue and archive",
+  kind: "mergeQueue",
+  archiveAfter: true,
 };
 
-/** `actions` with "Add to merge queue" after the merge button. */
-export function withMergeQueue(actions: NextStepActions): NextStepActions {
-  return { ...actions, actions: actions.actions.flatMap((a) => (a.id === "merge" ? [a, ADD_TO_QUEUE] : [a])) };
+/**
+ * `actions` with the merge queue button after the merge button. The button
+ * itself archives the chat after the merge when `archiveAfter` is true.
+ * Its menu always offers both ways, in the same order.
+ */
+export function withMergeQueue(actions: NextStepActions, archiveAfter: boolean): NextStepActions {
+  const add: NextStepQueue = { ...(archiveAfter ? ADD_AND_ARCHIVE : ADD_ONLY), choices: [ADD_ONLY, ADD_AND_ARCHIVE] };
+  return { ...actions, actions: actions.actions.flatMap((a) => (a.id === "merge" ? [a, add] : [a])) };
 }
 
 /** `actions` for a queued session: the queue does the merge, so its button goes. */
