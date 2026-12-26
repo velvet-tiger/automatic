@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import catalogue from "../../src-tauri/assets/discover/featured-mcp-servers.json";
 import {
   buildDiscoverMcpConfig,
   discoverUrlTokens,
@@ -27,6 +28,37 @@ describe("resolveLocalCommand", () => {
     expect(resolveLocalCommand({ command: "npx -y pkg" })).toEqual({
       command: "npx",
       args: ["-y", "pkg"],
+    });
+  });
+});
+
+describe("bundled catalogue local commands", () => {
+  type CatalogueLocal = NonNullable<DiscoverMcpSource["local"]> & { version: string | null };
+
+  function localFor(slug: string) {
+    const entry = (catalogue as Array<{ slug: string; local: CatalogueLocal | null }>).find(
+      (e) => e.slug === slug,
+    );
+    expect(entry, `catalogue is missing ${slug}`).toBeDefined();
+    expect(entry!.local, `${slug} has no local block`).not.toBeNull();
+    return entry!.local!;
+  }
+
+  it("pins mcp-server-git past GHSA-wmqp-mjqx-wrvr with Python >=3.11", () => {
+    const local = localFor("modelcontextprotocol-git");
+    expect(local).toMatchObject({ version: "2026.12.25" });
+    expect(resolveLocalCommand(local)).toEqual({
+      command: "uvx",
+      args: ["--python", ">=3.11", "mcp-server-git>=2026.12.25"],
+    });
+  });
+
+  it("records filesystem 2.6.0 without hard-pinning the npx package", () => {
+    const local = localFor("modelcontextprotocol-filesystem");
+    expect(local).toMatchObject({ version: "2.6.0" });
+    expect(resolveLocalCommand(local)).toEqual({
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-filesystem"],
     });
   });
 });
