@@ -139,6 +139,51 @@ pub struct RecognizerError<'a> {
     pub description: &'a str,
 }
 
+/// Where a passage sits in the audio, in seconds from the start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Span {
+    pub start: f64,
+    pub duration: f64,
+}
+
+/// Everything heard in one dictation.
+///
+/// On-device recognition splits speech into passages at each pause. It
+/// marks the last result of a passage with the passage's [`Span`], then
+/// starts the next result from an empty text, all within one task. This
+/// keeps the finished passages, so a pause does not lose them.
+#[derive(Debug, Default)]
+pub struct Transcript {
+    finished: Vec<(Span, String)>,
+}
+
+impl Transcript {
+    /// Takes the text of one result, and its span when it finishes a
+    /// passage. Returns everything heard so far.
+    pub fn hear(&mut self, text: &str, finished: Option<Span>) -> String {
+        let text = text.trim();
+        let mut unfinished = None;
+        if !text.is_empty() {
+            match finished {
+                Some(span) => {
+                    // The final result covers audio already heard: the last
+                    // passage again, or all of it when a server recognizes it.
+                    self.finished
+                        .retain(|(earlier, _)| earlier.start + earlier.duration <= span.start);
+                    self.finished.push((span, text.to_string()));
+                }
+                None => unfinished = Some(text),
+            }
+        }
+        self.finished
+            .iter()
+            .map(|(_, passage)| passage.as_str())
+            .chain(unfinished)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
 /// What one recognizer callback means: the events to send, in order, and
 /// whether the dictation ends. A final result or an error ends it.
 pub fn callback_outcome(
@@ -373,7 +418,7 @@ mod macos {
     use std::panic::AssertUnwindSafe;
     use std::ptr::NonNull;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{mpsc, Arc};
+    use std::sync::{mpsc, Arc, Mutex};
     use std::time::Duration;
 
     use block2::RcBlock;
@@ -390,8 +435,8 @@ mod macos {
 
     use super::{
         access_problem, callback_outcome, microphone_access, speech_access, stop_requested,
-        wait_for_answer, Access, DictationEvent, Emit, Permission, RecognizerError, Wait,
-        MAX_DICTATION, STOPPED_BEFORE_START, TIME_LIMIT_REACHED,
+        wait_for_answer, Access, DictationEvent, Emit, Permission, RecognizerError, Span,
+        Transcript, Wait, MAX_DICTATION, STOPPED_BEFORE_START, TIME_LIMIT_REACHED,
     };
 
     /// Longest wait for the user to answer a permission prompt.
@@ -486,6 +531,7 @@ mod macos {
 
             let task = {
                 let closed = closed.clone();
+                let transcript = Mutex::new(Transcript::default());
                 let handler = RcBlock::new(
                     move |result: *mut SFSpeechRecognitionResult, error: *mut NSError| {
                         if closed.load(Ordering::SeqCst) {
@@ -494,7 +540,7 @@ mod macos {
                         // SAFETY: macOS passes each pointer either null or valid
                         // for the length of this call.
                         let (result, error) = unsafe { (result.as_ref(), error.as_ref()) };
-                        on_result(id, &emit, &signal, result, error);
+                        on_result(id, &emit, &signal, &transcript, result, error);
                     },
                 );
                 // SAFETY: the request and handler are valid; the task retains both.
@@ -640,15 +686,20 @@ mod macos {
         id: u64,
         emit: &Emit,
         signal: &mpsc::Sender<()>,
+        transcript: &Mutex<Transcript>,
         result: Option<&SFSpeechRecognitionResult>,
         error: Option<&NSError>,
     ) {
         // SAFETY: property reads on a result valid for this call.
         let heard = result.map(|result| unsafe {
-            (
-                result.bestTranscription().formattedString().to_string(),
-                result.isFinal(),
-            )
+            let text = result.bestTranscription().formattedString().to_string();
+            // Only the last result of a passage has metadata.
+            let finished = result.speechRecognitionMetadata().map(|metadata| Span {
+                start: metadata.speechStartTimestamp(),
+                duration: metadata.speechDuration(),
+            });
+            let mut transcript = transcript.lock().unwrap_or_else(|e| e.into_inner());
+            (transcript.hear(&text, finished), result.isFinal())
         });
         let error = error.map(|error| {
             (
@@ -816,6 +867,65 @@ mod tests {
             callback_outcome(4, Some(("hel".into(), false)), Some(error("X", 1, "lost")));
         assert!(ends);
         assert_eq!(events.len(), 2);
+    }
+
+    fn span(start: f64, duration: f64) -> Option<Span> {
+        Some(Span { start, duration })
+    }
+
+    /// The results macOS 27 sent for on-device speech with a pause in it.
+    #[test]
+    fn a_pause_keeps_the_words_before_it() {
+        let mut transcript = Transcript::default();
+        assert_eq!(transcript.hear("Fix the", None), "Fix the");
+        assert_eq!(transcript.hear("Fix the bug", None), "Fix the bug");
+        assert_eq!(
+            transcript.hear("Fix the bug", span(0.0, 1.5)),
+            "Fix the bug"
+        );
+        assert_eq!(transcript.hear("Then", None), "Fix the bug Then");
+        assert_eq!(transcript.hear("Then add", None), "Fix the bug Then add");
+        assert_eq!(
+            transcript.hear("Then add a test", span(5.04, 1.05)),
+            "Fix the bug Then add a test"
+        );
+        assert_eq!(
+            transcript.hear("Thanks", None),
+            "Fix the bug Then add a test Thanks"
+        );
+    }
+
+    /// The final result repeats the last passage when nothing follows it.
+    #[test]
+    fn a_repeated_passage_is_not_added_twice() {
+        let mut transcript = Transcript::default();
+        transcript.hear("Fix the bug", span(0.0, 1.5));
+        transcript.hear("Then add a test", span(5.04, 1.05));
+        assert_eq!(
+            transcript.hear("Then add a test.", span(5.04, 1.05)),
+            "Fix the bug Then add a test."
+        );
+    }
+
+    /// Server recognition sends one text for the whole dictation.
+    #[test]
+    fn a_result_for_the_whole_audio_replaces_its_passages() {
+        let mut transcript = Transcript::default();
+        transcript.hear("Fix the bug", span(0.0, 1.5));
+        transcript.hear("Then add a test", span(5.04, 1.05));
+        assert_eq!(
+            transcript.hear("Fix the bug then add a test", span(0.0, 6.09)),
+            "Fix the bug then add a test"
+        );
+    }
+
+    #[test]
+    fn an_empty_result_keeps_the_finished_passages() {
+        let mut transcript = Transcript::default();
+        assert_eq!(transcript.hear("", None), "");
+        transcript.hear("Fix the bug", span(0.0, 1.5));
+        assert_eq!(transcript.hear("", None), "Fix the bug");
+        assert_eq!(transcript.hear(" ", span(0.0, 9.0)), "Fix the bug");
     }
 
     #[test]
