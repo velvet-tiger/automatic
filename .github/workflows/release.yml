@@ -19,7 +19,7 @@ jobs:
   # job cannot reach it through one.
   licenses:
     timeout-minutes: 15
-    runs-on: ubuntu-22.04
+    runs-on: avrea-ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -397,7 +397,7 @@ jobs:
   # by each build job, generates a valid latest.json, and uploads it to the draft release.
   publish:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: avrea-ubuntu-latest-2-vcpu
     if: startsWith(github.ref, 'refs/tags/')
     # Uploads latest.json and publishes the draft release with GITHUB_TOKEN.
     permissions:
