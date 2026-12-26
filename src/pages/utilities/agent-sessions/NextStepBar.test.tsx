@@ -13,7 +13,7 @@ import { useNextStep } from "./NextStepBar";
 import { DIRECTORY, mockRail } from "./rail/railFixtures";
 import { EMPTY_SESSION, type SessionSummary, type SessionView } from "../../../lib/agentSessions";
 import { parseNextStep } from "./nextStep";
-import { forgetNextStep, keepNextStep, startNextStepRead } from "./nextStepCache";
+import { forgetNextStep, keepNextStep, noteMerged, startNextStepRead } from "./nextStepCache";
 
 const session: SessionSummary = {
   id: "s1",
@@ -297,6 +297,23 @@ describe("Next Step bar", () => {
     expect(await screen.findByText("9 commits not in main")).toBeInTheDocument();
     answer(unmerged);
     expect(await screen.findByText("1 commit not in main")).toBeInTheDocument();
+  });
+
+  it("turns green as soon as a merge is recorded, while every git read is still running", async () => {
+    keepNextStep("s1", parseNextStep(unmerged), startNextStepRead());
+    let answer: (reply: unknown) => void = () => {};
+    mockInvoke({
+      agent_session_models: [],
+      agent_session_next_step: () => new Promise((resolve) => (answer = resolve)),
+    });
+    renderPanel(ended);
+    expect(await screen.findByText("1 commit not in main")).toBeInTheDocument();
+    act(() => noteMerged("s1", "fix/scroll", "main"));
+    expect(screen.getByText("Merged into main")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Merge to main/ })).not.toBeInTheDocument();
+    // The read that started before the merge ends late.
+    await act(async () => answer(unmerged));
+    expect(screen.getByText("Merged into main")).toBeInTheDocument();
   });
 
   it("waits for open background tasks instead of showing the bar", async () => {

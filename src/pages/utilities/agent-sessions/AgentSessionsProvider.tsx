@@ -32,7 +32,7 @@ import {
   type SessionSummary,
 } from "../../../lib/agentSessions";
 import { forgetFeatureChoice } from "../../../lib/contextRail";
-import { forgetNextStep, peekNextStep } from "./nextStepCache";
+import { forgetNextStep, noteMerged, peekNextStep } from "./nextStepCache";
 import {
   listOrchestrators,
   setFocusedSession,
@@ -364,6 +364,11 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       // so the step kept from the last one is dropped.
       if (payload.event.type === "turnStarted") forgetNextStep(payload.sessionId);
       if (payload.event.type === "turnEnded") void peekNextStep(payload.sessionId);
+      // A merge with no commit left the branch's newer commits unmerged.
+      const { event } = payload;
+      if (event.type === "gitActed" && event.action === "merge" && event.commit !== null && event.branch !== null && event.into) {
+        noteMerged(payload.sessionId, event.branch, event.into);
+      }
       if (LIST_CHANGING_EVENTS.has(payload.event.type)) {
         void refreshSessions();
         // A worker's or a run's state shows in the pinned orchestrators.

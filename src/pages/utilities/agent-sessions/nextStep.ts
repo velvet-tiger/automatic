@@ -194,6 +194,19 @@ export function parseNextStep(value: unknown): NextStep {
   };
 }
 
+/**
+ * `step` once `branch` is merged into `into`, without reading git: the
+ * branch has nothing left to merge. Uncommitted files are still to commit.
+ * The same object when the merge is not of `step`'s branch into its main
+ * branch, or `step` had nothing to merge. Mirrors `classify` in the backend.
+ */
+export function stepAfterMerge(step: NextStep, branch: string, into: string): NextStep {
+  if (step.branch !== branch || step.mainBranch !== into) return step;
+  if (step.state === "uncommitted") return { ...step, aheadOfMain: 0 };
+  if (step.state !== "unmerged") return step;
+  return { ...step, state: step.inWorktree ? "merged" : "clean", aheadOfMain: 0 };
+}
+
 /** `folder` relative to `sessionFolder` when it is inside it, for display. */
 export function displayFolder(folder: string, sessionFolder: string): string {
   const base = sessionFolder.replace(/\/+$/, "");

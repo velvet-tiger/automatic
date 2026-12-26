@@ -10,7 +10,7 @@
  * started, so a slow read cannot bring back an old state.
  */
 import { invoke } from "@tauri-apps/api/core";
-import { parseNextStep, type NextStep } from "./nextStep";
+import { parseNextStep, stepAfterMerge, type NextStep } from "./nextStep";
 
 /** The kept step for each session, with the number of the read that found it. */
 const kept = new Map<string, { step: NextStep; read: number }>();
@@ -58,6 +58,18 @@ export function keepNextStep(sessionId: string, step: NextStep, read: number): v
   }
   kept.set(sessionId, { step, read });
   announce();
+}
+
+/**
+ * Bring session `sessionId`'s kept step up to date with a merge of `branch`
+ * into `into` that git has finished. A git read takes time, and until it
+ * ends the bar would still offer the merge. Reads already running may have
+ * seen the branch before the merge, so they cannot keep their step.
+ */
+export function noteMerged(sessionId: string, branch: string, into: string): void {
+  const current = kept.get(sessionId);
+  if (current) keepNextStep(sessionId, stepAfterMerge(current.step, branch, into), startNextStepRead());
+  else forgetNextStep(sessionId);
 }
 
 /**
