@@ -3,19 +3,32 @@ import type { ButtonHTMLAttributes, ReactNode } from "react";
 /** Small building blocks shared by the rail's panels, in the app's design tokens. */
 
 /** One row of a panel: a title, an optional detail line, and actions on the right. */
-export function Item({ title, detail, mono = false, children }: {
+export function Item({ title, detail, mono = false, onOpen, openLabel, children }: {
   title: ReactNode;
   detail?: ReactNode;
   mono?: boolean;
+  /** Opens what the row names. When set, the title and detail are a button. */
+  onOpen?: () => void;
+  /** That button's name for screen readers. */
+  openLabel?: string;
   /** Actions and badges on the right. */
   children?: ReactNode;
 }) {
+  const text = (
+    <>
+      <div className={`truncate text-text-base ${mono ? "font-mono text-[11px]" : ""}`}>{title}</div>
+      {detail && <div className="truncate text-[11px] text-text-muted mt-0.5">{detail}</div>}
+    </>
+  );
   return (
     <li className="flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-bg-input">
-      <div className="flex-1 min-w-0">
-        <div className={`truncate text-text-base ${mono ? "font-mono text-[11px]" : ""}`}>{title}</div>
-        {detail && <div className="truncate text-[11px] text-text-muted mt-0.5">{detail}</div>}
-      </div>
+      {onOpen ? (
+        <button type="button" onClick={onOpen} aria-label={openLabel} className="flex-1 min-w-0 text-left">
+          {text}
+        </button>
+      ) : (
+        <div className="flex-1 min-w-0">{text}</div>
+      )}
       {children}
     </li>
   );

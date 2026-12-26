@@ -117,6 +117,8 @@ export interface RailValue {
   notify: (text: string) => void;
   notice: string | null;
   openProject: (tab?: ProjectEditorTab) => void;
+  /** Show a dev server in the project's Servers area. Undefined leaves the server names plain. */
+  openServer?: (serverId: string) => void;
   /** Open the project's skills, to run one. */
   openSkills: () => void;
   pinned: RailChipId[];
@@ -157,6 +159,8 @@ export interface RailProviderProps {
   insert: (text: string) => void;
   attach: (paths: string[]) => void;
   openProject: (tab?: ProjectEditorTab) => void;
+  /** Show a dev server in the project's Servers area. Undefined leaves the server names plain. */
+  openServer?: (serverId: string) => void;
   openSkills: () => void;
   /** A panel was pinned. The session opens its sidebar to show it. */
   onPinned: () => void;
@@ -299,6 +303,7 @@ export function RailProvider(props: RailProviderProps) {
           notify,
           notice,
           openProject: props.openProject,
+          openServer: props.openServer,
           openSkills: props.openSkills,
           pinned,
           pin: (id) => {

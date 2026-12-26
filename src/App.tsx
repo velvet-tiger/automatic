@@ -373,6 +373,8 @@ function App() {
   /** local_key (or, for an orphan row, the name) of the project to open. */
   const [pendingProjectKey, setPendingProjectKey] = useState<string | null>(null);
   const [pendingProjectTab, setPendingProjectTab] = useState<string | null>(null);
+  /** The dev server to show once its project's Servers area opens. */
+  const [pendingServerId, setPendingServerId] = useState<string | null>(null);
   const [pendingTemplate, setPendingTemplate] = useState<string | null>(null);
   const [pendingSkill, setPendingSkill] = useState<string | null>(null);
   const [pendingCreateWithTemplate, setPendingCreateWithTemplate] = useState<string | null>(null);
@@ -553,6 +555,7 @@ function App() {
     if (area !== null) requestArea(projectKey, area);
     setPendingProjectKey(projectKey);
     setPendingProjectTab(tab);
+    setPendingServerId(null);
     setActiveTabWithSection("projects");
   };
 
@@ -564,6 +567,12 @@ function App() {
   /** Open a project on `area`, at an editor `tab` for Settings. */
   const openProjectArea = (projectKey: string, area: ProjectArea, tab?: ProjectEditorTab) => {
     openProject(projectKey, area, tab ?? null);
+  };
+
+  /** Open a project on its Servers area, with one dev server shown. */
+  const openProjectServer = (projectKey: string, serverId: string) => {
+    openProject(projectKey, "servers", null);
+    setPendingServerId(serverId);
   };
 
   /**
@@ -1056,6 +1065,8 @@ function App() {
                 onInitialProjectConsumed={() => setPendingProjectKey(null)}
                 initialProjectTab={pendingProjectTab}
                 onInitialProjectTabConsumed={() => setPendingProjectTab(null)}
+                initialServerId={pendingServerId}
+                onInitialServerConsumed={() => setPendingServerId(null)}
                 onNavigateToSkill={navigateToSkill}
                 onNavigateToMcpServer={navigateToMcpServer}
                 onNavigateToSkillStore={navigateToSkillStore}
@@ -1069,6 +1080,7 @@ function App() {
                 onNavigateToContexts={() => setActiveTabWithSection("contexts")}
                 projectArea={projectArea}
                 onOpenProjectArea={openProjectArea}
+                onOpenProjectServer={openProjectServer}
                 onShowScopeSessions={() => setActiveTabWithSection(ALL_SESSIONS_TAB)}
                 onShowScopeMap={showScopeMap}
                 onShowScopePulls={githubPrsEnabled ? () => setActiveTabWithSection(ALL_PULLS_TAB) : undefined}
@@ -1173,6 +1185,7 @@ function App() {
                 onOpenSettings={(projectKey, tab) => openProjectArea(projectKey, "settings", tab)}
                 onShowInProject={(projectKey) => openProjectArea(projectKey, "sessions")}
                 onOpenGit={gitAreaEnabled ? (projectKey) => openProjectArea(projectKey, "git") : undefined}
+                onOpenServer={devServersEnabled ? openProjectServer : undefined}
               />
             </div>
           )}

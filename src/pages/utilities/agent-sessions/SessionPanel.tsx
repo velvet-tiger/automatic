@@ -164,6 +164,7 @@ export default function SessionPanel({
   engineLinks,
   onRunCommand,
   onOpenGitArea,
+  onOpenServer,
   onOpenInNewSession,
   openSessions = 1,
 }: {
@@ -183,6 +184,8 @@ export default function SessionPanel({
   onOpenProject: (tab?: ProjectEditorTab) => void;
   /** Open the session's project in its Git area. Undefined hides the links to it. */
   onOpenGitArea?: () => void;
+  /** Show a dev server in the project's Servers area. Undefined hides the links to it. */
+  onOpenServer?: (serverId: string) => void;
   /** Open this session in its project's own Sessions area. Undefined hides
    * the button, as in a project's own area or for an unknown project. */
   onShowInProject?: () => void;
@@ -1012,6 +1015,7 @@ export default function SessionPanel({
       insert={insert}
       attach={attach}
       openProject={onOpenProject}
+      openServer={onOpenServer}
       openSkills={() => setSkillsOpen(true)}
       onPinned={openSidebar}
     >

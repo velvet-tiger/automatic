@@ -35,7 +35,7 @@ function scopeTitle(scope: SessionScope): string {
  * plugin is on). A session saved under a project name passes that
  * project's key.
  */
-export default function AllSessions({ scope, onOpenScopeSettings, onShowScopeProjects, onShowScopeMap, onShowScopePulls, onOpenSettings, onShowInProject, onOpenGit }: {
+export default function AllSessions({ scope, onOpenScopeSettings, onShowScopeProjects, onShowScopeMap, onShowScopePulls, onOpenSettings, onShowInProject, onOpenGit, onOpenServer }: {
   scope: SessionScope;
   onOpenScopeSettings: () => void;
   onShowScopeProjects: () => void;
@@ -44,6 +44,8 @@ export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePro
   onOpenSettings: (projectKey: string, tab?: ProjectEditorTab) => void;
   onShowInProject: (projectKey: string) => void;
   onOpenGit?: (projectKey: string) => void;
+  /** Shows a dev server in its project's Servers area. */
+  onOpenServer?: (projectKey: string, serverId: string) => void;
 }) {
   const { projects, sessions, scopeFilter, projectName } = useAgentSessions();
 
@@ -83,6 +85,7 @@ export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePro
               onOpenSettings={(project, tab) => onOpenSettings(sessionProjectKey(project, projects), tab)}
               onShowInProject={(project) => onShowInProject(sessionProjectKey(project, projects))}
               onOpenGit={onOpenGit ? (project) => onOpenGit(sessionProjectKey(project, projects)) : undefined}
+              onOpenServer={onOpenServer ? (project, serverId) => onOpenServer(sessionProjectKey(project, projects), serverId) : undefined}
             />
           </div>
         </SessionListLayout>
