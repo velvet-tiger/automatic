@@ -210,4 +210,27 @@ mod tests {
             assert!(e.get("companion_skill").is_none(), "companion_skill on {}", e["slug"]);
         }
     }
+
+    #[test]
+    fn bundled_catalogue_pins_mcp_server_git_past_ghsa_wmqp() {
+        // mcp-server-git <= 2026.12.18 leaks git remote URL credentials on
+        // promisor lazy-fetch errors (GHSA-wmqp-mjqx-wrvr). 2026.12.25 needs
+        // Python >=3.11; without that pin, uvx on 3.10 resolves to a
+        // vulnerable release.
+        let raw: Vec<serde_json::Value> = serde_json::from_str(BUNDLED_CATALOGUE).unwrap();
+        let git = entry(&raw, "modelcontextprotocol-git");
+        assert_eq!(git["local"]["version"], "2026.12.25");
+        assert_eq!(git["local"]["command"], "uvx");
+        assert_eq!(
+            git["local"]["args"],
+            serde_json::json!(["--python", ">=3.11", "mcp-server-git>=2026.12.25"])
+        );
+
+        let filesystem = entry(&raw, "modelcontextprotocol-filesystem");
+        assert_eq!(filesystem["local"]["version"], "2.6.0");
+        assert_eq!(
+            filesystem["local"]["command"],
+            "npx -y @modelcontextprotocol/server-filesystem"
+        );
+    }
 }
