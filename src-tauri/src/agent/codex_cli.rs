@@ -892,6 +892,57 @@ fn parse_mcp_server_header(trimmed: &str) -> Option<String> {
     }
 }
 
+/// A Codex config with one server taken out of it.
+pub(crate) struct WithoutServer {
+    /// The rest of the file, byte for byte.
+    pub rest: String,
+    /// Where in `rest` the server's first table was.
+    pub at: usize,
+    /// The text of the server's tables.
+    pub section: String,
+}
+
+/// Take the `[mcp_servers.<name>]` table and its sub-tables out of `existing`,
+/// or `None` when no table header names the server. Comments that follow the
+/// server's last key stay in the file, because they usually belong to the
+/// table after it.
+///
+/// It works line by line, so a multi-line string that holds a line like a
+/// table header can mislead it. The caller must parse the result and compare.
+pub(crate) fn without_mcp_server(existing: &str, name: &str) -> Option<WithoutServer> {
+    let mut rest = String::new();
+    let mut section = String::new();
+    let mut at = None;
+    let mut in_section = false;
+    // Blank and comment lines whose owner is not known yet.
+    let mut pending: Vec<&str> = Vec::new();
+    let keep_comments = |pending: &mut Vec<&str>, rest: &mut String| {
+        rest.extend(pending.drain(..).skip_while(|line| line.trim().is_empty()));
+    };
+    for line in existing.split_inclusive('\n') {
+        if let Some(header) = toml_header_text(line) {
+            let is_ours = parse_mcp_server_header(header).as_deref() == Some(name);
+            if in_section && !is_ours {
+                keep_comments(&mut pending, &mut rest);
+            }
+            in_section = is_ours;
+            if is_ours && at.is_none() {
+                at = Some(rest.len());
+            }
+        }
+        if !in_section {
+            rest.push_str(line);
+        } else if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            pending.push(line);
+        } else {
+            section.extend(pending.drain(..));
+            section.push_str(line);
+        }
+    }
+    keep_comments(&mut pending, &mut rest);
+    at.map(|at| WithoutServer { rest, at, section })
+}
+
 /// Section-aware TOML splice for the user-level Codex config file.
 ///
 /// The unqualified [`merge_toml_mcp_section`] used by the project writer

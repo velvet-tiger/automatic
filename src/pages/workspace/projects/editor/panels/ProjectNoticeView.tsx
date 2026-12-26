@@ -9,6 +9,7 @@ import type {
   Project,
   ProjectNotice,
   ProjectProblem,
+  ValuesRemoval,
 } from "../../types";
 import {
   NOTICE_DANGER_BUTTON,
@@ -17,27 +18,13 @@ import {
   NoticeChip,
   NoticeRow,
 } from "./NoticeRow";
+import { renderInlineCode } from "./inlineCode";
+import { PlainTextValuesNotice, ValuesRemovalNotice } from "./PlainTextValuesNotice";
 import { PendingProfilesNotice } from "./PendingProfilesNotice";
 import { PendingContextsNotice } from "./PendingContextsNotice";
 import { PendingProjectMcpServersNotice } from "./PendingProjectMcpServersNotice";
 import { PendingRegistrationNotice } from "./PendingRegistrationNotice";
 import { WritableFoldersTargetNotice } from "./WritableFoldersTargetNotice";
-
-/**
- * Render backend problem text, where `backtick-wrapped` spans are commands or
- * paths, with those spans as inline code.
- */
-export function renderInlineCode(text: string): ReactNode[] {
-  return text.split(/(`[^`]+`)/).map((part, i) =>
-    part.length > 2 && part.startsWith("`") && part.endsWith("`") ? (
-      <code key={i} className="font-mono text-[10px] bg-bg-sidebar border border-border-strong/50 rounded px-1 py-px select-all">
-        {part.slice(1, -1)}
-      </code>
-    ) : (
-      part
-    ),
-  );
-}
 
 /** The prompt that tells an agent where Silent mode keeps the config. */
 export function silentModePrompt(directory: string): string {
@@ -75,6 +62,9 @@ export interface ProjectNoticeActions {
   reloadProject: (projectKey: string) => Promise<void>;
   /** Run the problems check again for the open project. */
   refreshProblems: () => Promise<void>;
+  /** Plain-text MCP values were removed: show the result and check again. */
+  onValuesRemoved: (projectKey: string, removal: ValuesRemoval) => Promise<void>;
+  onDismissValuesRemoval: () => void;
 }
 
 interface ProjectNoticeViewProps extends ProjectNoticeActions {
@@ -114,7 +104,20 @@ export function ProjectNoticeView({ notice, ...actions }: ProjectNoticeViewProps
         </NoticeRow>
       );
     case "problem":
+      if (source.problem.kind === "mcp_values_in_plain_text") {
+        return (
+          <PlainTextValuesNotice
+            problem={source.problem}
+            selectedKey={actions.selectedKey}
+            readOnly={actions.readOnly}
+            syncing={actions.syncing}
+            onRemoved={actions.onValuesRemoved}
+          />
+        );
+      }
       return <ProblemRow problem={source.problem} />;
+    case "values_removal":
+      return <ValuesRemovalNotice removal={source.removal} onDismiss={actions.onDismissValuesRemoval} />;
     case "drift":
       return <DriftRow report={source.report} actions={actions} />;
     case "pending_registration":

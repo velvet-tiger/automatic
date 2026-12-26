@@ -80,6 +80,11 @@ impl Agent for OpenCode {
         vec![dir.join("opencode.json")]
     }
 
+    /// Discovery also reads `.opencode.json`, which sync never writes.
+    fn project_mcp_files(&self, dir: &Path) -> Vec<PathBuf> {
+        vec![dir.join("opencode.json"), dir.join(".opencode.json")]
+    }
+
     /// Merge into `opencode.json` rather than rebuilding it.  The file is the
     /// user's own project config — `model`, `permission`, `instructions` and
     /// `agent` all live alongside `mcp` — so only `$schema` and `mcp` are ours

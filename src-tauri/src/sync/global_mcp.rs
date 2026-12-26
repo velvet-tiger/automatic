@@ -21,7 +21,7 @@ use crate::core::global_mcp::{
     global_mcp_state_key, load_global_mcp_state, save_global_mcp_state, AgentGlobalMcp,
     PlanGlobalMcp,
 };
-use super::plain_text_values::values_in_global_file;
+use super::plain_text_values::values_in_file;
 use super::plan_homes;
 
 // ── Public shapes ────────────────────────────────────────────────────────────
@@ -265,7 +265,7 @@ fn plan_drift(agent: &dyn agent::Agent, agent_id: &str, desired: &Map<String, Va
             if !remove.is_empty() {
                 problems.push(format!("MCP servers no longer selected: {}", remove.join(", ")));
             }
-            let values = values_in_global_file(&path, &managed);
+            let values = values_in_file(&path, &managed);
             if !values.is_empty() {
                 problems.push(format!("{} holds values in plain text for: {}", shown, values.join(", ")));
             }
@@ -537,7 +537,7 @@ pub fn global_mcp_status(agent_id: &str) -> Result<GlobalMcpStatus, String> {
     let plans = plan_drift(agent, agent_id, &desired, state.record(agent_id));
     let preview = preview_prepared(agent, agent_id, desired, rejected)?;
     let managed = state.record(agent_id).map(|a| a.managed_for(agent)).unwrap_or_default();
-    let plain_text_values = values_in_global_file(&target.path, &managed);
+    let plain_text_values = values_in_file(&target.path, &managed);
     let in_sync = preview.would_write.is_empty()
         && preview.would_remove.is_empty()
         && preview.would_skip.is_empty()

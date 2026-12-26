@@ -4008,6 +4008,24 @@ fn modified_tracked_files(
     Ok(ls_files(git, &args)?.into_iter().collect())
 }
 
+/// Which of `files` in `folder` git tracks and sees as changed, so the change
+/// still has to be committed. A folder outside any repository has none. Fails
+/// when git cannot say.
+pub(super) fn files_to_commit(folder: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    if !folder.ancestors().any(|dir| dir.join(".git").exists()) {
+        return Ok(Vec::new());
+    }
+    let git = WorktreeGit::open(folder, git_guard::git_install())?;
+    let modified = modified_tracked_files(&git, &literal_pathspecs(folder, files))?;
+    Ok(files
+        .iter()
+        .filter(|file| {
+            core::git_activity::relative_slash_path(folder, file).is_some_and(|path| modified.contains(&path))
+        })
+        .cloned()
+        .collect())
+}
+
 /// How one tracked path looked before the sync.
 #[derive(Debug, PartialEq, Eq)]
 enum TrackedState {
@@ -4586,7 +4604,7 @@ mod tests {
         assert_eq!(read(&f.worktree.join(".mcp.json")), old);
         let report = super::super::check_project_problems(&project).expect("problems");
         let problem = report.problems.iter().find(|p| p.resources == ["wt-db"]).expect("the worktree is reported");
-        assert!(problem.solution[0].contains(f.worktree.join(".mcp.json").to_str().unwrap()), "{problem:?}");
+        assert_eq!(problem.files[0].path, f.worktree.join(".mcp.json").to_str().unwrap(), "{problem:?}");
 
         fs::remove_dir(f.worktree.join(".gitignore")).unwrap();
         fs::write(f.worktree.join(".gitignore"), ignore).unwrap();
@@ -4596,7 +4614,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_text_value_the_branch_tracks_stays_and_is_reported() {
+    fn a_plain_text_value_the_branch_tracks_stays_until_the_user_removes_it() {
         let _home = core::temp_test_home();
         let f = fixture("wt-tracked-values");
         let config = r#"{"command":"npx","env":{"DB_KEY":"PLAIN-KEY"}}"#;
@@ -4615,9 +4633,54 @@ mod tests {
         assert_eq!(status(&f.worktree), "");
         let report = super::super::check_project_problems(&project).expect("problems");
         let problem = report.problems.iter().find(|p| p.resources == ["wt-tracked-db"]).expect("reported");
-        assert!(problem.solution[0].contains(f.worktree.join(".mcp.json").to_str().unwrap()), "{problem:?}");
-        assert!(problem.solution.iter().any(|step| step.contains("git tracks it")), "{problem:?}");
+        assert_eq!(problem.files[0].path, f.worktree.join(".mcp.json").to_str().unwrap(), "{problem:?}");
+        assert!(problem.files[0].in_worktree);
         assert!(!format!("{problem:?}").contains("PLAIN-KEY"));
+
+        // The user asked for it, so the branch's own file is changed too.
+        let key = core::project_ident(&project).to_string();
+        let shown = f.worktree.join(".mcp.json").display().to_string();
+        let removal = super::super::remove_plain_text_values(&key).expect("removal");
+        assert_eq!(removal.cleaned, [shown.clone()], "{removal:?}");
+        assert_eq!(removal.to_commit, [shown], "{removal:?}");
+        assert!(removal.failed.is_empty() && removal.problems.is_empty(), "{removal:?}");
+        let edited = read(&f.worktree.join(".mcp.json"));
+        assert!(edited.contains("mcp-run") && !edited.contains("PLAIN-KEY"), "{edited}");
+        assert_eq!(status(&f.worktree).trim(), "M .mcp.json");
+        assert_eq!(super::super::remove_plain_text_values(&key), Ok(Default::default()));
+        assert_eq!(read(&f.worktree.join(".mcp.json")), edited);
+    }
+
+    #[test]
+    fn a_worktree_that_cannot_be_synced_does_not_stop_the_removal() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-removal");
+        let config = r#"{"command":"npx","env":{"DB_KEY":"PLAIN-KEY"}}"#;
+        core::save_mcp_server_config("wt-removal-db", config).unwrap();
+        let mut project = load_project("wt-removal");
+        project.mcp_servers = vec!["wt-removal-db".into()];
+        let key = core::project_ident(&project).to_string();
+        core::save_project(&key, &serde_json::to_string(&project).unwrap()).unwrap();
+        let old = format!(r#"{{"mcpServers":{{"wt-removal-db":{config}}}}}"#);
+        let unused = format!(r#"{{"model":"m","mcp":{{"wt-removal-db":{}}}}}"#, config.replace("env", "environment"));
+        for folder in [&f.main, &f.worktree] {
+            fs::write(folder.join(".mcp.json"), &old).unwrap();
+            fs::write(folder.join("opencode.json"), &unused).unwrap();
+        }
+        // A folder where git expects a tracked file stops the worktree's sync.
+        fs::remove_file(f.worktree.join(".gitignore")).unwrap();
+        fs::create_dir(f.worktree.join(".gitignore")).unwrap();
+
+        let removal = super::super::remove_plain_text_values(&key).expect("removal");
+        assert_eq!(removal.cleaned.len(), 4, "{removal:?}");
+        assert!(removal.failed.is_empty(), "{removal:?}");
+        assert_eq!(removal.problems.len(), 1, "{removal:?}");
+        assert!(removal.problems[0].contains(f.worktree.to_str().unwrap()), "{removal:?}");
+        for folder in [&f.main, &f.worktree] {
+            assert_eq!(read(&folder.join("opencode.json")), r#"{"model":"m","mcp":{}}"#);
+            let synced = read(&folder.join(".mcp.json"));
+            assert!(synced.contains("mcp-run") && !synced.contains("PLAIN-KEY"), "{synced}");
+        }
     }
 
     #[test]

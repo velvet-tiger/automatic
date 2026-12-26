@@ -55,6 +55,27 @@ describe("collectProjectNotices", () => {
     expect(collectProjectNotices(inputs())).toEqual([]);
   });
 
+  it("keeps the plain-text problem's id when its file count changes", () => {
+    const withTitle = (title: string) =>
+      ids(
+        inputs({
+          problemsReport: { has_problems: true, problems: [{ ...problem, kind: "mcp_values_in_plain_text", title }] },
+        }),
+      );
+    expect(withTitle("MCP keys may be exposed in 8 files")).toEqual(withTitle("MCP keys may be exposed in 1 file"));
+  });
+
+  it("shows what a removal did for its own project only, as a warning when something is left to do", () => {
+    const removal = { cleaned: ["opencode.json"], to_commit: [], failed: [], problems: [] };
+    const shown = (projectKey: string, toCommit: string[]) =>
+      collectProjectNotices(inputs({ valuesRemoval: { projectKey, removal: { ...removal, to_commit: toCommit } } })).map(
+        (n) => [n.id, n.severity],
+      );
+    expect(shown("app", [])).toEqual([["values_removal", "notice"]]);
+    expect(shown("app", ["opencode.json"])).toEqual([["values_removal", "warning"]]);
+    expect(shown("other", [])).toEqual([]);
+  });
+
   it("shows nothing while a project is being created", () => {
     expect(ids(inputs({ isCreating: true, project: project({ directory_missing: true, mode: "silent" }) }))).toEqual([]);
   });

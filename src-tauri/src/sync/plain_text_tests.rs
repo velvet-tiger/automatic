@@ -17,7 +17,7 @@ use crate::core::{self, Project};
 
 const ENV_VALUE: &str = "SENTINEL-env-value";
 const HEADER_VALUE: &str = "SENTINEL-header-value";
-const SENTINEL: &str = "SENTINEL";
+pub(super) const SENTINEL: &str = "SENTINEL";
 
 /// Servers that must become stubs, and the verb of each stub.
 const STUBS: [(&str, &str); 7] = [
@@ -32,7 +32,7 @@ const STUBS: [(&str, &str); 7] = [
 /// Servers with nothing to hide, which are written as they are.
 const OPEN: [&str; 2] = ["pt-open", "pt-reference"];
 
-fn save_library() {
+pub(super) fn save_library() {
     for (name, config) in [
         ("pt-local", json!({"type": "stdio", "command": "npx", "args": ["-y", "db-mcp"], "cwd": "/srv/db", "timeout": 90, "env": {"DB_KEY": ENV_VALUE, "REGION": ""}})),
         ("pt-mixed", json!({"command": "npx", "args": ["pg-mcp"], "env": {"DATABASE_URL": format!("postgres://u:{ENV_VALUE}@${{PG_HOST}}/db")}})),
@@ -48,11 +48,11 @@ fn save_library() {
     }
 }
 
-fn all_names() -> Vec<String> {
+pub(super) fn all_names() -> Vec<String> {
     STUBS.iter().map(|(name, _)| *name).chain(OPEN).map(str::to_string).collect()
 }
 
-fn project_for(agent: &str, dir: &Path, name: &str) -> Project {
+pub(super) fn project_for(agent: &str, dir: &Path, name: &str) -> Project {
     Project {
         name: name.into(),
         directory: dir.display().to_string(),
@@ -63,14 +63,14 @@ fn project_for(agent: &str, dir: &Path, name: &str) -> Project {
 }
 
 /// Register `project` and read it back with its `local_key`.
-fn register(project: &Project) -> Project {
+pub(super) fn register(project: &Project) -> Project {
     let mut project = project.clone();
     core::prepare_new_project_keys(&mut project).expect("keys");
     core::save_project(&project.name, &serde_json::to_string(&project).unwrap()).expect("register");
     read_back(&project.name)
 }
 
-fn read_back(ident: &str) -> Project {
+pub(super) fn read_back(ident: &str) -> Project {
     serde_json::from_str(&core::read_project(ident).expect("read project")).expect("parse project")
 }
 
@@ -93,7 +93,7 @@ fn files_below(dir: &Path, skip: Option<&Path>) -> Vec<PathBuf> {
     files
 }
 
-fn files_with(dir: &Path, skip: Option<&Path>, text: &str) -> Vec<PathBuf> {
+pub(super) fn files_with(dir: &Path, skip: Option<&Path>, text: &str) -> Vec<PathBuf> {
     files_below(dir, skip)
         .into_iter()
         .filter(|path| String::from_utf8_lossy(&fs::read(path).expect("read")).contains(text))
@@ -101,12 +101,12 @@ fn files_with(dir: &Path, skip: Option<&Path>, text: &str) -> Vec<PathBuf> {
 }
 
 /// What an older version wrote for `agent`: the library values as they are.
-fn write_old_config(agent: &dyn Agent, dir: &Path) -> String {
+pub(super) fn write_old_config(agent: &dyn Agent, dir: &Path) -> String {
     let servers = super::helpers::load_mcp_server_configs(&all_names()).expect("load");
     agent.write_mcp_config(dir, &agent::prepare_mcp_servers(agent, &servers, dir)).expect("old config")
 }
 
-fn plain_text_problem(project: &Project) -> Option<ProjectProblem> {
+pub(super) fn plain_text_problem(project: &Project) -> Option<ProjectProblem> {
     check_project_problems(project)
         .expect("problems")
         .problems
@@ -132,7 +132,7 @@ fn no_project_file_of_any_agent_holds_a_value() {
         assert_eq!(files_with(dir.path(), None, SENTINEL), Vec::<PathBuf>::new(), "{}", agent.id());
 
         let on_disk = agent.project_mcp_servers_on_disk(dir.path());
-        assert_eq!(plain_text_values(&project), vec![], "{}", agent.id());
+        assert!(plain_text_values(&project).is_empty(), "{}", agent.id());
         for (name, entry) in &on_disk {
             assert!(!core::mcp_literals::holds_value_in_agent_file(entry), "{}: {name}: {entry}", agent.id());
         }
@@ -238,9 +238,9 @@ fn an_old_file_of_a_removed_agent_is_reported() {
 
     let problem = plain_text_problem(&project).expect("reported");
     assert_eq!(problem.agents, ["Cursor"]);
-    assert!(problem.solution[0].contains(".cursor/mcp.json"), "{problem:?}");
-    assert!(problem.solution.iter().any(|step| step.contains("does not use Cursor")), "{problem:?}");
-    assert!(!problem.solution.iter().any(|step| step.starts_with("Sync the project")), "{problem:?}");
+    assert_eq!(problem.files.len(), 1, "{problem:?}");
+    assert_eq!(problem.files[0].path, ".cursor/mcp.json");
+    assert!(problem.solution[0].contains("Remove values"), "{problem:?}");
     assert!(!format!("{problem:?}").contains(SENTINEL));
 
     // A server that is not in the library is the user's own.
@@ -420,7 +420,7 @@ fn an_old_file_drifts_and_is_a_problem_until_it_is_synced() {
         assert!(problem.resources.contains(&"pt-local".to_string()), "{}: {text}", agent.id());
         assert!(!problem.resources.contains(&"pt-open".to_string()), "{}: {text}", agent.id());
         let file = Path::new(&path).strip_prefix(dir.path()).unwrap().display().to_string();
-        assert!(problem.solution[0].contains(&file), "{}: {file} not in {text}", agent.id());
+        assert_eq!(problem.files[0].path, file, "{}: {text}", agent.id());
 
         // Drift compares the files at the project root only.
         if Path::new(&file).components().count() == 1 {
