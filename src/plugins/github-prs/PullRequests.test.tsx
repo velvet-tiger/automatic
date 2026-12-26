@@ -933,6 +933,57 @@ describe("a project's page", () => {
     await act(async () => {});
   });
 
+  it("keeps the user's chips when a group changes or another one opens", async () => {
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: inbox(summary(1, "Waiting on me")) });
+    const keys = (...list: string[]): PullScope => ({ kind: "keys", keys: new Set(list) });
+    const { rerender } = render(page(keys(TAG.key)));
+    await screen.findByText("Waiting on me");
+    fireEvent.click(screen.getByRole("button", { name: "Mentioned" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mine" }));
+    for (const scope of [keys(TAG.key, "k-added"), keys("k-other"), undefined]) {
+      rerender(page(scope));
+      expect(pressed("Mentioned")).toBe("true");
+      expect(pressed("Mine")).toBe("false");
+    }
+  });
+
+  it("says so when the project holds no GitHub repository", async () => {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(),
+      github_project_pulls: { ...projectPulls(), repositoryCount: 0 },
+    });
+    renderPage(WEB);
+    expect(await screen.findByText("No GitHub repository was found in this project's folder.")).toBeInTheDocument();
+    expect(screen.queryByText(/^No (open )?pull requests/)).not.toBeInTheDocument();
+  });
+
+  it("names a folder it could not read, and does not say there is no repository", async () => {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(),
+      github_project_pulls: { ...projectPulls(), repositoryCount: 0, unreadableFolders: ["a", "b", "c", "d", "e", "f", "g"] },
+    });
+    renderPage(WEB);
+    expect(await screen.findByText("Could not read the pull requests in a, b, c, d, e and 2 more.")).toBeInTheDocument();
+    await waitFor(() => expect(inboxState().loading).toBe(false));
+    expect(screen.queryByText(/^No /)).not.toBeInTheDocument();
+  });
+
+  it("says when not every repository was read, and does not say there are none", async () => {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(),
+      github_project_pulls: { ...projectPulls(), repositoryCount: 60, skippedCount: 10 },
+    });
+    renderPage(WEB);
+    expect(await screen.findByText(/Not every repository was read/)).toHaveTextContent(
+      "This project has 60 GitHub repositories, and Automatic reads 50 of them.",
+    );
+    await waitFor(() => expect(inboxState().loading).toBe(false));
+    expect(screen.queryByText(/^No /)).not.toBeInTheDocument();
+  });
+
   it("never asks for a project's list outside a project", async () => {
     mockInvoke({ github_status: SIGNED_IN, github_inbox: inbox(summary(1, "Waiting on me")) });
     const { rerender } = render(page(undefined));

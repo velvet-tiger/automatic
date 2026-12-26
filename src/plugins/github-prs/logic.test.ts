@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ALL_PULLS, authorSessionFor, canFixWithAgent, defaultReasons, filterPulls, fixConflictsInstruction, fixPrompt, fixTitle, isPullWorkBranch, isSafeBranchName, ownerGroups, pickFromValue, pickValue, pullAttention, pullBaseRef, pullStateParts, pullsForBranch, pullsInScope, reviewProject, scopeId, mergeProjectPulls, mergeQuestion, parsePullUrl, reviewPrompt, fitsExternalRef, reviewRef, reviewSessionsFor, reviewTitle, shortAge, toggleReason } from "./logic";
 import type { SessionSummary } from "../../lib/agentSessions";
+import { projectPulls } from "./fixtures";
 import type { ProjectPulls, PullSummary } from "./types";
 
 const pull = (over: Partial<PullSummary>): PullSummary => ({
@@ -136,8 +137,9 @@ describe("mergeProjectPulls", () => {
     loadedAt,
   });
   const project = (loadedAt: number, pulls: PullSummary[], over: Partial<ProjectPulls> = {}) => ({
-    list: { login: "ana", pulls, truncated: false, unreadable: [], ...over },
+    list: { ...projectPulls(), pulls, ...over },
     loadedAt,
+    requestedAt: loadedAt,
   });
   const mine = pull({ number: 1, updatedAt: at(1), reasons: ["authored"], projects: [web] });
   const numbers = (list: PullSummary[]) => list.map((p) => p.number);
@@ -189,6 +191,22 @@ describe("mergeProjectPulls", () => {
     expect(numbers(mergeProjectPulls("k-web", inbox(T(5), mine), project(T(6), [], { truncated: true })))).toEqual([1]);
     expect(numbers(mergeProjectPulls("k-web", inbox(T(5), mine), project(T(6), [], { unreadable: ["ACME/web"] })))).toEqual([1]);
     expect(mergeProjectPulls("k-web", inbox(T(5), mine), project(T(6), [], { unreadable: ["acme/other"] }))).toEqual([]);
+  });
+
+  it("keeps an inbox row while some repository of the project is unknown or left out", () => {
+    const merge = (over: Partial<ProjectPulls>) => numbers(mergeProjectPulls("k-web", inbox(T(5), mine), project(T(6), [], over)));
+    expect(merge({ unreadableFolders: ["web"] })).toEqual([1]);
+    expect(merge({ skippedCount: 1 })).toEqual([1]);
+  });
+
+  it("keeps a pull request opened while the project's list loaded", () => {
+    const opened = { ...mine, updatedAt: at(6) };
+    const slow = { ...project(T(7), []), requestedAt: T(5) };
+    expect(numbers(mergeProjectPulls("k-web", inbox(T(8), opened), slow))).toEqual([1]);
+    // The inbox loaded during the project's request, so it may know more.
+    expect(numbers(mergeProjectPulls("k-web", inbox(T(6), opened), slow))).toEqual([1]);
+    // One that had not changed since before the request is closed.
+    expect(mergeProjectPulls("k-web", inbox(T(8), mine), slow)).toEqual([]);
   });
 });
 

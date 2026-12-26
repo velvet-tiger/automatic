@@ -149,6 +149,25 @@ export interface Loaded<T> {
   loadedAt: number;
 }
 
+/** A project's list, with when its request started. GitHub was read no earlier. */
+export interface LoadedProject extends Loaded<ProjectPulls> {
+  requestedAt: number;
+}
+
+/**
+ * Whether `list` holds every open pull request of `repo`, so one it lacks
+ * is not open. A folder whose repository is unknown, or a repository left
+ * out, could be any, so then no repository counts as read in full.
+ */
+export function listsAllOf(list: ProjectPulls, repo: string): boolean {
+  return (
+    !list.truncated &&
+    list.skippedCount === 0 &&
+    list.unreadableFolders.length === 0 &&
+    !list.unreadable.some((name) => sameRepo(name, repo))
+  );
+}
+
 /**
  * The pull requests of a project's page: every row of the project's own
  * list, plus the inbox's rows tagged with the project `key` that the list
@@ -162,18 +181,19 @@ export interface Loaded<T> {
  *
  * An inbox row missing from the project's list is most likely closed, and
  * GitHub's search has not caught up. It is left out when the list read all
- * of its repository, and either loaded after the inbox or loaded after the
- * row last changed. The second holds when both lists load together and the
- * inbox answers last. A newer row is a new or reopened pull request.
+ * of its repository, and its request started after the inbox loaded or
+ * after the row last changed. The second holds when both lists load
+ * together. The start counts, not the end, since a pull request may open
+ * while the list loads. A newer row is a new or reopened pull request.
  */
 export function mergeProjectPulls(
   key: string,
   inbox: Loaded<Inbox> | null,
-  project: Loaded<ProjectPulls> | null,
+  project: LoadedProject | null,
 ): PullSummary[] {
   const tagged = inbox === null ? [] : pullsInScope(inbox.list.pulls, { kind: "project", key });
   if (project === null) return tagged;
-  const { pulls, truncated, unreadable } = project.list;
+  const { pulls } = project.list;
   const rows = pulls.map((row) => {
     const known = inbox?.list.pulls.find((pull) => samePull(pull, row));
     if (inbox === null || known === undefined) return row;
@@ -182,9 +202,8 @@ export function mergeProjectPulls(
     return { ...(inboxFresher ? known : row), reasons: known.reasons, projects: row.projects };
   });
   const closed = (row: PullSummary) =>
-    !truncated &&
-    !unreadable.some((repo) => sameRepo(repo, row.repo)) &&
-    ((inbox !== null && project.loadedAt >= inbox.loadedAt) || Date.parse(row.updatedAt) <= project.loadedAt);
+    listsAllOf(project.list, row.repo) &&
+    ((inbox !== null && project.requestedAt >= inbox.loadedAt) || Date.parse(row.updatedAt) <= project.requestedAt);
   const extra = tagged.filter((row) => !pulls.some((pull) => samePull(pull, row)) && !closed(row));
   return [...rows, ...extra].sort(
     (a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.repo.localeCompare(b.repo) || a.number - b.number,

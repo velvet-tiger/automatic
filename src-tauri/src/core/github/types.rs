@@ -178,9 +178,17 @@ pub struct ProjectPulls {
     /// A repository had more open pull requests than one page holds, so
     /// some are missing.
     pub truncated: bool,
-    /// The repositories whose pull requests are missing, as `owner/name`. A
-    /// repository whose `origin` could not be read is named by its folder.
+    /// The repositories GitHub could not read for the user, as `owner/name`.
     pub unreadable: Vec<String>,
+    /// The folder names of repositories whose `origin` could not be read, so
+    /// which repository each one is stays unknown.
+    pub unreadable_folders: Vec<String>,
+    /// How many github.com repositories the project holds. With none, an
+    /// empty list says nothing about pull requests.
+    pub repository_count: usize,
+    /// How many of those were left out, as the project holds more than one
+    /// load reads.
+    pub skipped_count: usize,
 }
 
 /// A merge method. Only the ones the repository allows are offered.

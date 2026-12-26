@@ -55,7 +55,15 @@ export function inbox(...pulls: PullSummary[]): Inbox {
 
 /** A project's own list. Its rows carry no reasons, as GitHub's do. */
 export function projectPulls(...pulls: PullSummary[]): ProjectPulls {
-  return { login: "ana", pulls: pulls.map((pull) => ({ ...pull, reasons: [] })), truncated: false, unreadable: [] };
+  return {
+    login: "ana",
+    pulls: pulls.map((pull) => ({ ...pull, reasons: [] })),
+    truncated: false,
+    unreadable: [],
+    unreadableFolders: [],
+    repositoryCount: 1,
+    skippedCount: 0,
+  };
 }
 
 export function detail(number: number, title: string): PullDetail {

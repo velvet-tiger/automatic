@@ -22,6 +22,11 @@ const GIT_PURPOSE: &str = "match its pull requests to projects";
 /// A local `git config` read. Slower than this counts as unreadable.
 const GIT_READ_LIMIT: Duration = Duration::from_secs(10);
 
+/// The most repositories one load of a project's pull requests reads. A
+/// folder can hold any number of them, and each costs part of the user's
+/// hourly GitHub limit.
+pub(crate) const MAX_PROJECT_REPOS: usize = 50;
+
 /// One repository of one project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProjectRepo {
@@ -131,13 +136,18 @@ pub(crate) fn project_repositories() -> Vec<ProjectRepo> {
 
 /// The github.com repositories of the project whose tag key is `key`,
 /// without running git for the others. Blocks. An unknown key, a folder
-/// that is missing and a missing git are errors, so that none of them looks
-/// like a project without repositories.
+/// that cannot be listed and a missing git are errors, so that none of them
+/// looks like a project without repositories.
 pub(crate) fn repositories_of(key: &str) -> Result<ProjectRepos, String> {
-    let summaries = crate::core::get_project_summaries()?;
-    let summary = find_project(&summaries, key)?;
-    if !summary.directory.is_empty() && !Path::new(&summary.directory).is_dir() {
-        return Err(format!("The folder of {} was not found: {}", summary.name, summary.directory));
+    repositories_in(&crate::core::get_project_summaries()?, key)
+}
+
+/// [`repositories_of`], among `summaries`.
+fn repositories_in(summaries: &[ProjectSummary], key: &str) -> Result<ProjectRepos, String> {
+    let summary = find_project(summaries, key)?;
+    if !summary.directory.is_empty() {
+        std::fs::read_dir(&summary.directory)
+            .map_err(|e| format!("Cannot read the folder of {} ({}): {}", summary.name, summary.directory, e))?;
     }
     let install = git_guard::git_install().ok_or("Git was not found, so the project's repositories cannot be read")?;
     Ok(read_project(install, summary))
@@ -299,6 +309,30 @@ mod tests {
         git(tmp.path(), &["init", "-q"]);
         git(tmp.path(), &["remote", "add", "origin", "https://gitlab.com/acme/api.git"]);
         assert_eq!(read_project(install, &summary), ProjectRepos::default());
+    }
+
+    #[test]
+    fn a_project_folder_that_cannot_be_listed_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        for path in [tmp.path().join("missing"), file] {
+            let summaries = [project("k", "Gone", path.to_str().unwrap())];
+            let error = repositories_in(&summaries, "k").unwrap_err();
+            assert!(error.starts_with("Cannot read the folder of Gone"), "{error}");
+        }
+        assert_eq!(repositories_in(&[], "k").unwrap_err(), "The project was not found");
+    }
+
+    #[test]
+    fn a_linked_worktree_holds_no_known_repository() {
+        if git_guard::git_install().is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(".git"), "gitdir: /elsewhere\n").unwrap();
+        let summaries = [project("k", "Worktree", tmp.path().to_str().unwrap())];
+        assert_eq!(repositories_in(&summaries, "k").unwrap(), ProjectRepos::default());
     }
 
     #[test]

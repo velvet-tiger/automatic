@@ -14,7 +14,7 @@
 
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { withoutClosed } from "./closedPulls";
-import { editPull, sameRepo, samePull } from "./logic";
+import { editPull, listsAllOf, samePull } from "./logic";
 import { loadProjectPulls, type ProjectPulls, type PullSummary } from "./types";
 
 /** How many projects' lists are kept. The ones refreshed longest ago go first. */
@@ -30,6 +30,8 @@ export const PROJECT_FRESH_MS = 60 * 1000;
 export interface ProjectPullsState {
   /** The last list that loaded, or null when none has. */
   list: ProjectPulls | null;
+  /** When the request for the list started, in ms since the epoch. */
+  requestedAt: number | null;
   /** When the list loaded, in ms since the epoch. */
   refreshedAt: number | null;
   /** When the last refresh attempt ended, whether it worked or not, in ms since the epoch. */
@@ -40,7 +42,14 @@ export interface ProjectPullsState {
   error: string | null;
 }
 
-const EMPTY: ProjectPullsState = { list: null, refreshedAt: null, attemptedAt: null, loading: false, error: null };
+const EMPTY: ProjectPullsState = {
+  list: null,
+  requestedAt: null,
+  refreshedAt: null,
+  attemptedAt: null,
+  loading: false,
+  error: null,
+};
 
 /** Each project's state by its key, the one refreshed longest ago first. */
 const states = new Map<string, ProjectPullsState>();
@@ -86,18 +95,19 @@ export function refreshProjectPulls(key: string): Promise<void> {
   const running = inFlight.get(key);
   if (running) return running;
   const started = generation;
+  const requestedAt = Date.now();
   setState(key, { loading: true, error: null });
   const request = loadProjectPulls(key).then(
     (loaded) => {
       if (started !== generation) return;
       adoptAccount(loaded.login);
-      const complete = (repo: string) => !loaded.truncated && !loaded.unreadable.some((name) => sameRepo(name, repo));
-      const pulls = withoutClosed(loaded.login, `project:${key}`, loaded.pulls, complete);
+      const pulls = withoutClosed(loaded.login, `project:${key}`, loaded.pulls, (repo) => listsAllOf(loaded, repo));
       const refreshedAt = Date.now();
       inFlight.delete(key);
       // Set again at the end of the map, as the last one refreshed.
       states.delete(key);
-      setState(key, { list: { ...loaded, pulls }, refreshedAt, attemptedAt: refreshedAt, loading: false, error: null });
+      const list = { ...loaded, pulls };
+      setState(key, { list, requestedAt, refreshedAt, attemptedAt: refreshedAt, loading: false, error: null });
       trim();
     },
   ).catch((e: unknown) => {

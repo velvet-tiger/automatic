@@ -103,11 +103,14 @@ export interface ProjectPulls {
   pulls: PullSummary[];
   /** A repository has more open pull requests than were read. */
   truncated: boolean;
-  /**
-   * The repositories whose pull requests are missing, as `owner/name`, or
-   * the folder name of one whose `origin` could not be read.
-   */
+  /** The repositories GitHub could not read for the user, as `owner/name`. */
   unreadable: string[];
+  /** Folder names of repositories whose `origin` could not be read, so which repository each is stays unknown. */
+  unreadableFolders: string[];
+  /** How many github.com repositories the project holds. */
+  repositoryCount: number;
+  /** How many of those were left out, as the project holds more than one load reads. */
+  skippedCount: number;
 }
 
 export interface CheckItem {

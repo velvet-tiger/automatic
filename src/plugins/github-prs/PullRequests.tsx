@@ -101,13 +101,16 @@ export default function PullRequests({
   const sessions = useSessionList(agentsEnabled).sessions ?? NO_SESSIONS;
 
   // The open pull request belongs to the scope it was picked in, so a new
-  // scope (another project or group) closes it, and starts with its own chips.
+  // scope (another project or group) closes it. The chips are the user's
+  // choice, so they carry over between groups. A project's page starts with
+  // its own, so they reset on the way into or out of one.
   const currentScopeId = scopeId(scope);
-  const [shownScopeId, setShownScopeId] = useState(currentScopeId);
-  if (shownScopeId !== currentScopeId) {
-    setShownScopeId(currentScopeId);
+  const inProject = scope?.kind === "project";
+  const [shownScope, setShownScope] = useState({ id: currentScopeId, inProject });
+  if (shownScope.id !== currentScopeId) {
+    setShownScope({ id: currentScopeId, inProject });
     setSelected(null);
-    setFilter((f) => ({ ...f, reasons: defaultReasons(scope) }));
+    if (inProject || shownScope.inProject) setFilter((f) => ({ ...f, reasons: defaultReasons(scope) }));
   }
 
   // The detail pane shows the pull request even when the list or scope
@@ -230,9 +233,13 @@ export default function PullRequests({
     return mergeProjectPulls(
       projectKey,
       inbox && { list: inbox, loadedAt: stored.refreshedAt ?? 0 },
-      projectList && { list: projectList, loadedAt: project.refreshedAt ?? 0 },
+      projectList && {
+        list: projectList,
+        loadedAt: project.refreshedAt ?? 0,
+        requestedAt: project.requestedAt ?? 0,
+      },
     );
-  }, [inbox, scope, projectKey, projectList, stored.refreshedAt, project.refreshedAt]);
+  }, [inbox, scope, projectKey, projectList, stored.refreshedAt, project.refreshedAt, project.requestedAt]);
 
   const projectOptions = useMemo(
     () => pickerOptions(ownerGroups(inbox?.projects ?? [], inScope, scope)),
@@ -256,7 +263,8 @@ export default function PullRequests({
   const selectedSummary = selected ? listed.find((p) => samePull(p, selected)) : undefined;
   const selectedFingerprint = selectedSummary ? pullFingerprint(selectedSummary) : null;
 
-  const unreadable = projectList?.unreadable ?? [];
+  const unreadable = projectList ? [...projectList.unreadable, ...projectList.unreadableFolders] : [];
+  const skipped = projectList?.skippedCount ?? 0;
   // A cut-off inbox leaves gaps on a project's page only in what the chips know.
   const truncated =
     projectList === null
@@ -272,7 +280,10 @@ export default function PullRequests({
       ? inbox && { kind: "text" as const, text: "No pull requests match." }
       : projectEmptyNote({
           loading,
-          complete: inbox !== null && projectList !== null && errors.length === 0 && unreadable.length === 0,
+          failed: errors.length > 0,
+          // With an unreadable folder, a repository may be there after all.
+          noRepository: projectList !== null && projectList.repositoryCount === 0 && unreadable.length === 0,
+          complete: inbox !== null && projectList !== null && unreadable.length === 0 && skipped === 0,
           truncated,
           hidden: inScope.length > 0,
         });
@@ -387,7 +398,16 @@ export default function PullRequests({
         {unreadable.length > 0 && (
           <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-warning border-b border-border-strong/40">
             <AlertCircle size={13} className="mt-0.5 shrink-0" />
-            <span className="min-w-0 break-words">Could not read the pull requests in {unreadable.join(", ")}.</span>
+            <span className="min-w-0 break-words">Could not read the pull requests in {nameSome(unreadable)}.</span>
+          </div>
+        )}
+        {projectList !== null && skipped > 0 && (
+          <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-warning border-b border-border-strong/40">
+            <AlertCircle size={13} className="mt-0.5 shrink-0" />
+            <span className="min-w-0 break-words">
+              Not every repository was read. This project has {projectList.repositoryCount} GitHub repositories, and
+              Automatic reads {projectList.repositoryCount - skipped} of them.
+            </span>
           </div>
         )}
         {truncated && (
@@ -453,6 +473,15 @@ export default function PullRequests({
   );
 }
 
+/** How many names a line lists before it counts the rest. */
+const NAMES_SHOWN = 5;
+
+/** `names` as a list, such as "a, b and 3 more". */
+function nameSome(names: readonly string[]): string {
+  const rest = names.length - NAMES_SHOWN;
+  return rest > 0 ? `${names.slice(0, NAMES_SHOWN).join(", ")} and ${rest} more` : names.join(", ");
+}
+
 /** The later of two times, either of which may be missing. */
 function latestOf(a: number | null, b: number | null): number | null {
   return a === null || b === null ? (a ?? b) : Math.max(a, b);
@@ -465,25 +494,33 @@ function earliestOf(a: number | null, b: number | null): number | null {
 
 /**
  * What a project's page says when no row shows. It says there are none only
- * when both lists loaded in full. `complete` means both are held, with no
- * error and no unreadable repository. `hidden` means the chips hide rows.
- * Null when an error or unreadable repository already explains the gap.
+ * when both lists loaded in full. `failed` means a refresh failed.
+ * `noRepository` means the project's folder holds no known github.com
+ * repository, so nothing was read. `complete` means both lists are held and
+ * every repository was read. `hidden` means the chips hide rows. Null when
+ * another line on the page already explains the gap.
  */
 function projectEmptyNote({
   loading,
+  failed,
+  noRepository,
   complete,
   truncated,
   hidden,
 }: {
   loading: boolean;
+  failed: boolean;
+  noRepository: boolean;
   complete: boolean;
   truncated: boolean;
   hidden: boolean;
 }): { kind: "loading" } | { kind: "text"; text: string } | null {
   if (loading) return { kind: "loading" };
   if (hidden) {
-    return { kind: "text", text: complete ? "No pull requests match." : "The filters hide the pull requests that loaded." };
+    return { kind: "text", text: complete && !failed ? "No pull requests match." : "The filters hide the pull requests that loaded." };
   }
+  if (failed) return null;
+  if (noRepository) return { kind: "text", text: "No GitHub repository was found in this project's folder." };
   return complete && !truncated ? { kind: "text", text: "No open pull requests in this project." } : null;
 }
 

@@ -391,11 +391,13 @@ pub(crate) struct PullConnection {
 /// when two names lead to its repository. `tags` gives the projects of a
 /// repository (`owner/name`). They are looked up by the name asked for as
 /// well, since GitHub answers for a renamed repository under its new name.
+/// Counts the repositories asked for. The caller adds what was never asked.
 pub(crate) fn map_project_pulls(
     answers: Vec<(Vec<RepoSlug>, ProjectPullsData)>,
     tags: impl Fn(&str) -> Vec<ProjectTag>,
 ) -> Result<ProjectPulls, String> {
     let login = answers.first().map(|(_, data)| data.viewer.login.clone()).ok_or("GitHub sent no answer")?;
+    let repository_count = answers.iter().map(|(slugs, _)| slugs.len()).sum();
     let mut truncated = false;
     let mut unreadable = Vec::new();
     let mut by_id: HashMap<String, PullSummary> = HashMap::new();
@@ -423,7 +425,15 @@ pub(crate) fn map_project_pulls(
     }
     let mut pulls: Vec<PullSummary> = by_id.into_values().collect();
     newest_first(&mut pulls);
-    Ok(ProjectPulls { login, pulls, truncated, unreadable })
+    Ok(ProjectPulls {
+        login,
+        pulls,
+        truncated,
+        unreadable,
+        unreadable_folders: Vec::new(),
+        repository_count,
+        skipped_count: 0,
+    })
 }
 
 // ── Detail ───────────────────────────────────────────────────────────────────
@@ -796,7 +806,9 @@ mod tests {
         assert_eq!(requests[0].query, "query ProjectPulls { viewer { login } }");
         let data = project_data(serde_json::json!({ "viewer": { "login": "ana" } }));
         let list = map_project_pulls(vec![(Vec::new(), data)], |_| Vec::new()).unwrap();
-        assert_eq!(list, ProjectPulls { login: "ana".into(), pulls: vec![], truncated: false, unreadable: vec![] });
+        assert_eq!(list.login, "ana");
+        assert!(list.pulls.is_empty() && list.unreadable.is_empty() && !list.truncated);
+        assert_eq!(list.repository_count, 0);
     }
 
     /// The data of a response, read as the client reads it.
@@ -857,6 +869,7 @@ mod tests {
         let asked = slugs(&["acme/gone", "acme/web", "acme/half", "acme/lost"]);
         let list = map_project_pulls(vec![(asked, data)], |_| Vec::new()).unwrap();
         assert_eq!(list.unreadable, vec!["acme/gone", "acme/half", "acme/lost"]);
+        assert_eq!(list.repository_count, 4);
         assert!(list.pulls.is_empty());
     }
 

@@ -36,6 +36,18 @@ describe("project pull request lists", () => {
     expect(projectPullsState("k-other").list).toBeNull();
   });
 
+  it("records when the request started apart from when it ended", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const answer = deferred<ProjectPulls>();
+    mockInvoke({ github_project_pulls: () => answer.promise });
+    const start = Date.now();
+    const running = refreshProjectPulls(KEY);
+    vi.setSystemTime(start + 9000);
+    answer.resolve(projectPulls());
+    await running;
+    expect(projectPullsState(KEY)).toMatchObject({ requestedAt: start, refreshedAt: start + 9000 });
+  });
+
   it("shares one request per project between callers", async () => {
     const answer = deferred<ProjectPulls>();
     mockInvoke({ github_project_pulls: () => answer.promise });
@@ -172,10 +184,14 @@ describe("a pull request that closes", () => {
     expect(projectTitles()).toEqual([]);
   });
 
-  it("does not take an unreadable repository as proof that the list caught up", async () => {
+  it.each([
+    ["an unreadable repository", { unreadable: ["ACME/web"] }],
+    ["a folder whose repository is unknown", { unreadableFolders: ["web"] }],
+    ["a repository left out", { skippedCount: 1 }],
+  ])("does not take %s as proof that the list caught up", async (_, over) => {
     await load();
     markPullMerged("ana", "acme/web", 1);
-    mockInvoke({ github_project_pulls: { ...projectPulls(), unreadable: ["ACME/web"] } });
+    mockInvoke({ github_project_pulls: { ...projectPulls(), ...over } });
     await refreshProjectPulls(KEY);
     mockInvoke({ github_project_pulls: projectPulls(row()) });
     await refreshProjectPulls(KEY);
