@@ -1,5 +1,16 @@
+import { useState } from "react";
+import { ask } from "@tauri-apps/plugin-dialog";
 import type { ProjectEditorTab } from "../../lib/contextRail";
-import { isSetAside, mostUrgentState, sessionState, sessionsForProjects } from "../../lib/agentSessions";
+import {
+  bulkConfirmText,
+  isSetAside,
+  mostUrgentState,
+  pauseAllTargets,
+  sessionState,
+  sessionsForProjects,
+  stopAllTargets,
+  type BulkTargets,
+} from "../../lib/agentSessions";
 import { UNGROUPED_SCOPE, type SessionScope } from "../../lib/sessionScope";
 import { sessionProjectKey } from "../../lib/workspaceSessions";
 import AgentSessions from "../utilities/AgentSessions";
@@ -21,7 +32,9 @@ function scopeTitle(scope: SessionScope): string {
  * sidebar's group filter: null shows every saved session, including those
  * of projects that were removed or are not registered. A group or Other
  * Projects shows only its projects' sessions; the provider applies that
- * filter. The area switcher sits in the top bar. `onOpenScopeSettings` is
+ * filter. The area switcher sits in the top bar, and Pause All and Stop All
+ * sit at its right end. They act on the sessions this view shows.
+ * `onOpenScopeSettings` is
  * its Settings: the Workspace front page, or a group's settings page.
  * `onShowScopeProjects` is its Projects, shown only for a group: the
  * group's project list. All and Other Projects have no Projects button,
@@ -47,10 +60,30 @@ export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePro
   /** Shows a dev server in its project's Servers area. */
   onOpenServer?: (projectKey: string, serverId: string) => void;
 }) {
-  const { projects, sessions, scopeFilter, projectName } = useAgentSessions();
+  const { projects, sessions, scopeFilter, projectName, orchestrators, pauseAll, stopAll, bulkBusy } = useAgentSessions();
+  const [bulkError, setBulkError] = useState<string | null>(null);
 
   const shown = scopeFilter === null ? sessions : sessionsForProjects(sessions, scopeFilter, projectName);
   const state = mostUrgentState(shown.filter((s) => !isSetAside(s)).map(sessionState));
+  const pauseTargets = pauseAllTargets(shown, orchestrators, scopeFilter);
+  const stopTargets = stopAllTargets(shown, orchestrators, scopeFilter);
+  const pauseCount = pauseTargets.sessionIds.length + pauseTargets.orchestratorIds.length;
+  const stopCount = stopTargets.sessionIds.length + stopTargets.orchestratorIds.length;
+
+  /** Asks first, then runs the bulk action. A dialog that cannot open is an error, not a no. */
+  const runBulk = async (action: "pause" | "stop", targets: BulkTargets) => {
+    setBulkError(null);
+    const text = bulkConfirmText(action, targets);
+    let confirmed: boolean;
+    try {
+      confirmed = await ask(text.message, { title: text.title, kind: "warning", okLabel: text.okLabel, cancelLabel: "Cancel" });
+    } catch (err: unknown) {
+      setBulkError(`Could not show the confirmation: ${String(err)}`);
+      return;
+    }
+    if (!confirmed) return;
+    setBulkError(await (action === "pause" ? pauseAll(targets) : stopAll(targets)));
+  };
 
   const groupScope = scope !== null && scope !== UNGROUPED_SCOPE;
   const areas: SwitcherArea[] = [
@@ -75,6 +108,31 @@ export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePro
             else if (next === "pulls") onShowScopePulls?.();
           }}
         />
+        <div className="ml-auto flex items-center gap-2 min-w-0">
+          {bulkError !== null && (
+            <span role="alert" className="min-w-0 truncate text-[12px] text-danger">
+              {bulkError}
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={pauseCount === 0 || bulkBusy}
+            title={pauseCount === 0 ? "Nothing here can pause now" : "Pause the sessions and orchestrators shown here"}
+            onClick={() => void runBulk("pause", pauseTargets)}
+            className="px-2 py-0.5 rounded-md border border-border-strong/40 text-[12px] text-text-base hover:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            Pause All
+          </button>
+          <button
+            type="button"
+            disabled={stopCount === 0 || bulkBusy}
+            title={stopCount === 0 ? "Nothing here can stop now" : "Stop the sessions and orchestrators shown here"}
+            onClick={() => void runBulk("stop", stopTargets)}
+            className="px-2 py-0.5 rounded-md border border-border-strong/40 text-[12px] text-text-base hover:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            Stop All
+          </button>
+        </div>
       </div>
       <div className="flex-1 min-h-0">
         <SessionListLayout>

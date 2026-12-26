@@ -81,6 +81,9 @@ pub struct SessionSummary {
     background_tasks: usize,
     /// Whether a failed turn waits to be retried.
     retry_pending: bool,
+    /// Whether a turn is in progress. False when it is not running, and
+    /// when only a subagent is still running after its turn.
+    turn_active: bool,
     /// The ids of the subagents running now, sorted. Empty when it is not
     /// running. The Agent Map draws one moon per id.
     running_subagents: Vec<String>,
@@ -98,6 +101,7 @@ impl SessionSummary {
             activity: activity.as_ref().map(|a| a.state),
             background_tasks: activity.as_ref().map_or(0, |a| a.background_tasks),
             retry_pending: activity.as_ref().is_some_and(|a| a.retry_pending),
+            turn_active: activity.as_ref().is_some_and(|a| a.turn_active),
             running_subagents: activity.as_ref().map_or_else(Vec::new, |a| a.running_subagents.clone()),
             activity_since: activity.map(|a| a.since),
             record,
@@ -3549,11 +3553,13 @@ esac
             since: "t1".into(),
             background_tasks: 0,
             retry_pending: true,
+            turn_active: true,
             running_subagents: vec!["a1".into(), "b2".into()],
         };
         let listed = summaries(vec![record("live"), record("ended")], HashMap::from([("live".to_string(), live)]), &HashMap::new());
         let json: Vec<serde_json::Value> = listed.iter().map(|s| serde_json::to_value(s).unwrap()).collect();
         assert_eq!(json[0]["runningSubagents"], serde_json::json!(["a1", "b2"]));
+        assert_eq!((&json[0]["turnActive"], &json[1]["turnActive"]), (&true.into(), &false.into()));
         assert_eq!((&json[0]["retryPending"], &json[1]["retryPending"]), (&true.into(), &false.into()));
         assert_eq!(json[1]["runningSubagents"], serde_json::json!([]), "a session that is not running has none");
     }

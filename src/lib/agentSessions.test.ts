@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { agentSetup } from "../test/agentSetup";
+import { orchestratorFixture, sessionFixture } from "../test/agentMapFixtures";
 import modeFallback from "./modeFallback.fixture.json";
 import {
   LIST_CHANGING_EVENTS,
@@ -127,6 +128,10 @@ import {
   type ArchiveCleanup,
   type AgentId,
   type PermissionMode,
+  bulkConfirmText,
+  canStopTurn,
+  pauseAllTargets,
+  stopAllTargets,
 } from "./agentSessions";
 
 function replay(events: SessionEvent[], start: SessionView = EMPTY_SESSION): SessionView {
@@ -1372,6 +1377,65 @@ describe("paused sessions", () => {
     expect(view.paused).toBe(true);
     expect(applyEvent(view, { type: "turnStarted" }).paused).toBe(true);
     expect(applyEvent(view, { type: "userPrompt", text: "hi" }).paused).toBe(false);
+  });
+});
+
+describe("bulk pause and stop", () => {
+  it("stops a session with a turn in progress or a retry waiting, and no other", () => {
+    expect(canStopTurn(sessionFixture("a", "app", { turnActive: true }))).toBe(true);
+    expect(canStopTurn(sessionFixture("b", "app", { activity: "waiting" }))).toBe(false);
+    expect(canStopTurn(sessionFixture("c", "app", { running: false }))).toBe(false);
+    expect(canStopTurn(sessionFixture("d", "app", { activity: "waiting", retryPending: true }))).toBe(true);
+  });
+
+  it("leaves out a session whose turn has ended while a subagent still runs", () => {
+    expect(canStopTurn(sessionFixture("e", "app", { turnActive: false, runningSubagents: ["s1"] }))).toBe(false);
+  });
+
+  it("pauses only the sessions Pause offers", () => {
+    const shown = [
+      sessionFixture("a", "app"),
+      sessionFixture("b", "app", { paused: true }),
+      sessionFixture("c", "app", { activity: "waiting" }),
+      sessionFixture("d", "app", { onHold: true }),
+    ];
+    expect(pauseAllTargets(shown, [], null)).toEqual({ sessionIds: ["a"], orchestratorIds: [] });
+  });
+
+  it("stops only the sessions with a turn running", () => {
+    const shown = [
+      sessionFixture("a", "app", { turnActive: true }),
+      sessionFixture("b", "app", { activity: "waiting" }),
+      sessionFixture("c", "app", { paused: true, turnActive: true }),
+    ];
+    expect(stopAllTargets(shown, [], null)).toEqual({ sessionIds: ["a", "c"], orchestratorIds: [] });
+  });
+
+  it("pauses the running orchestrators in scope, and leaves their workers to the orchestrator", () => {
+    const orchestrators = [
+      orchestratorFixture("o1", ["app"]),
+      orchestratorFixture("o2", ["docs"]),
+      orchestratorFixture("o3", ["app"], { paused: true }),
+    ];
+    const shown = [sessionFixture("a", "app", { orchestratorId: "o1" }), sessionFixture("b", "app")];
+    expect(pauseAllTargets(shown, orchestrators, new Set(["app"]))).toEqual({ sessionIds: ["b"], orchestratorIds: ["o1"] });
+  });
+
+  it("pauses every running orchestrator when there is no scope", () => {
+    const orchestrators = [orchestratorFixture("o1", ["app"]), orchestratorFixture("o2", ["docs"])];
+    expect(stopAllTargets([], orchestrators, null)).toEqual({ sessionIds: [], orchestratorIds: ["o1", "o2"] });
+  });
+
+  it("says what a bulk action does and how many it reaches", () => {
+    const pause = bulkConfirmText("pause", { sessionIds: ["a", "b"], orchestratorIds: ["o1"] });
+    expect(pause.title).toBe("Pause 2 sessions and 1 orchestrator?");
+    expect(pause.okLabel).toBe("Pause all");
+    expect(pause.message).toContain("Each session finishes its current step, then waits.");
+    expect(pause.message).toContain("Each orchestrator ends its run");
+    const stop = bulkConfirmText("stop", { sessionIds: ["a"], orchestratorIds: [] });
+    expect(stop.title).toBe("Stop 1 session?");
+    expect(stop.okLabel).toBe("Stop all");
+    expect(stop.message).toBe("Each running turn is cut off. The sessions stay open.");
   });
 });
 

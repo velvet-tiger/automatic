@@ -109,6 +109,8 @@ pub struct LiveActivity {
     pub background_tasks: usize,
     /// Whether a failed turn waits to be retried.
     pub retry_pending: bool,
+    /// Whether a turn is in progress, as opposed to only a subagent running on.
+    pub turn_active: bool,
     /// The ids of the subagents running now, sorted.
     pub running_subagents: Vec<String>,
 }
@@ -391,6 +393,7 @@ impl SessionRegistry {
                     since: handle.activity.since().to_string(),
                     background_tasks: handle.activity.background_tasks(),
                     retry_pending: handle.activity.retry_pending(),
+                    turn_active: handle.activity.turn_active(),
                     running_subagents: handle.activity.running_subagents(),
                 };
                 (id.clone(), activity)
