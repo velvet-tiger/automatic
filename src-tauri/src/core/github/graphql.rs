@@ -1,14 +1,15 @@
-//! The GraphQL queries the inbox and the detail pane run, the response
+//! The GraphQL queries the inbox, a project's list and the detail pane run, the response
 //! shapes they read, and the pure mapping from those to [`super::types`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
 use super::types::{
     Actor, CheckItem, CheckOutcome, ChecksState, InboxReason, Label, MergeMethod, Mergeable, ProjectTag,
-    PullDetail, PullState, PullSummary, ReviewDecision, ReviewItem,
+    ProjectPulls, PullDetail, PullState, PullSummary, ReviewDecision, ReviewItem,
 };
+use super::validate::RepoSlug;
 
 /// Results per search. GitHub's search allows at most 100 per page.
 const SEARCH_PAGE: u32 = 50;
@@ -26,7 +27,15 @@ const INBOX_SEARCHES: [(&str, &str); 4] = [
     ("mentioned", "mentions:@me"),
 ];
 
-/// The fields the inbox list shows, for each pull request a search finds.
+/// Open pull requests read from each repository. GitHub allows at most 100.
+const REPO_PAGE: u32 = 50;
+
+/// Repositories read in one request. More are split over several requests,
+/// so a project holding many repositories stays inside GitHub's time limit
+/// for one query.
+const REPOS_PER_REQUEST: usize = 5;
+
+/// The fields the lists show, for each pull request.
 const PULL_FIELDS: &str = "id number title url isDraft createdAt updatedAt reviewDecision mergeable \
 additions deletions headRefName baseRefName isCrossRepository \
 author { login avatarUrl } repository { nameWithOwner } \
@@ -46,6 +55,56 @@ pub(crate) fn inbox_query() -> String {
         })
         .collect();
     format!("query Inbox {{ viewer {{ login }} {} }}", searches.join(" "))
+}
+
+/// One request for the open pull requests of some repositories.
+#[derive(Debug)]
+pub(crate) struct ProjectPullsRequest {
+    pub query: String,
+    /// `owner0`, `name0`, `owner1` and so on.
+    pub variables: BTreeMap<String, String>,
+    /// The repositories asked for, in the order of their aliases.
+    pub slugs: Vec<RepoSlug>,
+}
+
+/// The requests that read the open pull requests of `slugs`, at most
+/// [`REPOS_PER_REQUEST`] repositories each. Without repositories there is
+/// still one request, for the signed-in login alone.
+pub(crate) fn project_pulls_requests(slugs: &[RepoSlug]) -> Vec<ProjectPullsRequest> {
+    if slugs.is_empty() {
+        return vec![project_pulls_request(slugs)];
+    }
+    slugs.chunks(REPOS_PER_REQUEST).map(project_pulls_request).collect()
+}
+
+/// The response alias of the repository at `index` in a request.
+fn repo_alias(index: usize) -> String {
+    format!("repo{index}")
+}
+
+/// One request for `slugs`. Owners and names go in as variables, so no text
+/// from a repository's config reaches the query.
+fn project_pulls_request(slugs: &[RepoSlug]) -> ProjectPullsRequest {
+    let mut declared = Vec::new();
+    let mut variables = BTreeMap::new();
+    let mut repositories = String::new();
+    for (index, slug) in slugs.iter().enumerate() {
+        declared.push(format!("$owner{index}: String!, $name{index}: String!"));
+        variables.insert(format!("owner{index}"), slug.owner().to_string());
+        variables.insert(format!("name{index}"), slug.name().to_string());
+        repositories.push_str(&format!(
+            " {}: repository(owner: $owner{index}, name: $name{index}) {{ \
+             pullRequests(states: OPEN, first: {REPO_PAGE}, orderBy: {{field: UPDATED_AT, direction: DESC}}) \
+             {{ totalCount nodes {{ {PULL_FIELDS} }} }} }}",
+            repo_alias(index)
+        ));
+    }
+    let declared = if declared.is_empty() { String::new() } else { format!("({})", declared.join(", ")) };
+    ProjectPullsRequest {
+        query: format!("query ProjectPulls{declared} {{ viewer {{ login }}{repositories} }}"),
+        variables,
+        slugs: slugs.to_vec(),
+    }
 }
 
 /// The detail query. Owner, name and number go in as variables.
@@ -171,14 +230,14 @@ pub(crate) struct SearchResult {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "__typename")]
 pub(crate) enum SearchNode {
-    PullRequest(Box<SearchPull>),
+    PullRequest(Box<PullNode>),
     #[serde(other)]
     Other,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SearchPull {
+pub(crate) struct PullNode {
     pub id: String,
     pub number: u64,
     pub title: String,
@@ -226,7 +285,7 @@ pub(crate) fn map_inbox(data: InboxData, tags: impl Fn(&str) -> Vec<ProjectTag>)
     let mut truncated = false;
     let mut by_id: HashMap<String, PullSummary> = HashMap::new();
     for (result, reason) in searches {
-        let found: Vec<Box<SearchPull>> = result
+        let found: Vec<Box<PullNode>> = result
             .nodes
             .into_iter()
             .flatten()
@@ -249,29 +308,34 @@ pub(crate) fn map_inbox(data: InboxData, tags: impl Fn(&str) -> Vec<ProjectTag>)
                 }
                 None => {
                     let id = pull.id.clone();
-                    by_id.insert(id, summary_of(pull, reason, &tags));
+                    let projects = tags(&pull.repository.name_with_owner);
+                    by_id.insert(id, summary_of(pull, vec![reason], projects));
                 }
             }
         }
     }
     let mut pulls: Vec<PullSummary> = by_id.into_values().collect();
+    newest_first(&mut pulls);
+    (pulls, truncated)
+}
+
+/// Sort by newest update, then by repository and number, so the order is
+/// the same on every load.
+fn newest_first(pulls: &mut [PullSummary]) {
     pulls.sort_by(|a, b| {
         b.updated_at
             .cmp(&a.updated_at)
             .then_with(|| a.repo.cmp(&b.repo))
             .then_with(|| a.number.cmp(&b.number))
     });
-    (pulls, truncated)
 }
 
-fn summary_of(pull: SearchPull, reason: InboxReason, tags: &impl Fn(&str) -> Vec<ProjectTag>) -> PullSummary {
-    let repo = pull.repository.name_with_owner;
+fn summary_of(pull: PullNode, reasons: Vec<InboxReason>, projects: Vec<ProjectTag>) -> PullSummary {
     PullSummary {
         number: pull.number,
         title: pull.title,
         url: pull.url,
-        projects: tags(&repo),
-        repo,
+        repo: pull.repository.name_with_owner,
         author: pull.author,
         is_draft: pull.is_draft,
         created_at: pull.created_at,
@@ -290,8 +354,76 @@ fn summary_of(pull: SearchPull, reason: InboxReason, tags: &impl Fn(&str) -> Vec
         base_ref: pull.base_ref_name,
         is_cross_repository: pull.is_cross_repository,
         labels: pull.labels.map(|l| l.into_items().collect()).unwrap_or_default(),
-        reasons: vec![reason],
+        reasons,
+        projects,
     }
+}
+
+// ── A project's repositories ─────────────────────────────────────────────────
+
+/// The response to a [`ProjectPullsRequest`].
+#[derive(Debug, Deserialize)]
+pub(crate) struct ProjectPullsData {
+    pub viewer: Viewer,
+    /// Each repository by its alias. Null when GitHub could not read it.
+    /// The error that explains it is dropped with the rest (see
+    /// [`take_data`]), so the null must be reported.
+    #[serde(flatten)]
+    pub repositories: HashMap<String, Option<RepoPulls>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RepoPulls {
+    pub pull_requests: Option<PullConnection>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PullConnection {
+    pub total_count: u64,
+    #[serde(default)]
+    pub nodes: Vec<Option<PullNode>>,
+}
+
+/// One project's open pull requests from the answers to its requests, each
+/// with the repositories it asked for. A pull request is listed once, even
+/// when two names lead to its repository. `tags` gives the projects of a
+/// repository (`owner/name`). They are looked up by the name asked for as
+/// well, since GitHub answers for a renamed repository under its new name.
+pub(crate) fn map_project_pulls(
+    answers: Vec<(Vec<RepoSlug>, ProjectPullsData)>,
+    tags: impl Fn(&str) -> Vec<ProjectTag>,
+) -> Result<ProjectPulls, String> {
+    let login = answers.first().map(|(_, data)| data.viewer.login.clone()).ok_or("GitHub sent no answer")?;
+    let mut truncated = false;
+    let mut unreadable = Vec::new();
+    let mut by_id: HashMap<String, PullSummary> = HashMap::new();
+    for (slugs, mut data) in answers {
+        for (index, slug) in slugs.iter().enumerate() {
+            let read = data.repositories.remove(&repo_alias(index)).flatten().and_then(|repo| repo.pull_requests);
+            let Some(connection) = read else {
+                unreadable.push(slug.full());
+                continue;
+            };
+            let found: Vec<PullNode> = connection.nodes.into_iter().flatten().collect();
+            truncated |= connection.total_count > found.len() as u64;
+            for pull in found {
+                let mut projects = tags(&slug.full());
+                projects.extend(tags(&pull.repository.name_with_owner));
+                let id = pull.id.clone();
+                let listed = by_id.entry(id).or_insert_with(|| summary_of(pull, Vec::new(), Vec::new()));
+                for tag in projects {
+                    if !listed.projects.contains(&tag) {
+                        listed.projects.push(tag);
+                    }
+                }
+            }
+        }
+    }
+    let mut pulls: Vec<PullSummary> = by_id.into_values().collect();
+    newest_first(&mut pulls);
+    Ok(ProjectPulls { login, pulls, truncated, unreadable })
 }
 
 // ── Detail ───────────────────────────────────────────────────────────────────
@@ -614,6 +746,144 @@ mod tests {
         assert_eq!(web.projects, vec![tag("web")]);
         assert!(!web.is_cross_repository);
         assert_eq!(web.author.as_ref().map(|a| a.login.as_str()), Some("ana"));
+    }
+
+    fn slugs(names: &[&str]) -> Vec<RepoSlug> {
+        names.iter().map(|name| RepoSlug::parse_full(name).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_project_query_reads_open_pull_requests_with_names_as_variables() {
+        let requests = project_pulls_requests(&slugs(&["acme/web", "beta/api"]));
+        assert_eq!(requests.len(), 1);
+        let ProjectPullsRequest { query, variables, slugs } = &requests[0];
+        assert!(query.starts_with(
+            "query ProjectPulls($owner0: String!, $name0: String!, $owner1: String!, $name1: String!) { viewer { login }"
+        ));
+        assert!(query.contains("repo1: repository(owner: $owner1, name: $name1)"));
+        assert_eq!(
+            query
+                .matches("pullRequests(states: OPEN, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) { totalCount nodes {")
+                .count(),
+            2
+        );
+        assert!(!query.contains("search("));
+        assert_eq!(query.matches('{').count(), query.matches('}').count());
+        for name in ["acme", "web", "beta", "api"] {
+            assert!(!query.contains(name), "{name} is in the query text");
+        }
+        assert_eq!(
+            serde_json::to_value(variables).unwrap(),
+            serde_json::json!({ "owner0": "acme", "name0": "web", "owner1": "beta", "name1": "api" })
+        );
+        assert_eq!(slugs.len(), 2);
+    }
+
+    #[test]
+    fn a_project_with_many_repositories_is_read_in_several_requests() {
+        let names: Vec<String> = (0..12).map(|n| format!("acme/r{n}")).collect();
+        let all = slugs(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let requests = project_pulls_requests(&all);
+        assert_eq!(requests.iter().map(|r| r.slugs.len()).collect::<Vec<_>>(), vec![5, 5, 2]);
+        assert_eq!(requests.iter().flat_map(|r| r.slugs.clone()).collect::<Vec<_>>(), all);
+        assert_eq!(requests[2].variables["name1"], "r11");
+    }
+
+    #[test]
+    fn a_project_without_repositories_asks_for_the_login_only() {
+        let requests = project_pulls_requests(&[]);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].query, "query ProjectPulls { viewer { login } }");
+        let data = project_data(serde_json::json!({ "viewer": { "login": "ana" } }));
+        let list = map_project_pulls(vec![(Vec::new(), data)], |_| Vec::new()).unwrap();
+        assert_eq!(list, ProjectPulls { login: "ana".into(), pulls: vec![], truncated: false, unreadable: vec![] });
+    }
+
+    /// The data of a response, read as the client reads it.
+    fn project_data(data: serde_json::Value) -> ProjectPullsData {
+        let response = serde_json::from_value(serde_json::json!({
+            "data": data, "errors": [{ "type": "NOT_FOUND", "message": "Could not resolve to a Repository" }]
+        }))
+        .expect("parse");
+        take_data(response).expect("data")
+    }
+
+    fn pull_node(id: &str, number: u64, repo: &str, updated: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "number": number, "title": "Change", "url": format!("https://github.com/{repo}/pull/{number}"),
+            "isDraft": true, "createdAt": "2026-12-01T00:00:00Z", "updatedAt": updated,
+            "reviewDecision": null, "mergeable": "MERGEABLE", "additions": 1, "deletions": 0,
+            "headRefName": "fix", "baseRefName": "main", "isCrossRepository": true,
+            "author": { "login": "outsider", "avatarUrl": null }, "repository": { "nameWithOwner": repo },
+            "labels": { "nodes": [] },
+            "commits": { "nodes": [ { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } } ] }
+        })
+    }
+
+    fn repo_node(total: u64, nodes: Vec<serde_json::Value>) -> serde_json::Value {
+        serde_json::json!({ "pullRequests": { "totalCount": total, "nodes": nodes } })
+    }
+
+    #[test]
+    fn project_pulls_are_listed_newest_first_with_no_reasons() {
+        let (old, new) = ("2026-12-10T00:00:00Z", "2026-12-20T00:00:00Z");
+        let first = project_data(serde_json::json!({
+            "viewer": { "login": "ana" },
+            "repo0": repo_node(2, vec![pull_node("PR_2", 2, "acme/web", old), pull_node("PR_1", 1, "acme/web", old)]),
+        }));
+        let second = project_data(serde_json::json!({
+            "viewer": { "login": "ana" }, "repo0": repo_node(1, vec![pull_node("PR_3", 3, "acme/api", new)]),
+        }));
+        let answers = vec![(slugs(&["acme/web"]), first), (slugs(&["acme/api"]), second)];
+        let list = map_project_pulls(answers, |repo| vec![tag(repo)]).unwrap();
+        assert_eq!(list.login, "ana");
+        assert_eq!(list.pulls.iter().map(|p| p.number).collect::<Vec<_>>(), vec![3, 1, 2]);
+        assert!(!list.truncated);
+        assert!(list.unreadable.is_empty());
+        let pull = &list.pulls[0];
+        assert!(pull.reasons.is_empty());
+        assert!(pull.is_draft);
+        assert_eq!(pull.checks, Some(ChecksState::Success));
+        assert_eq!(pull.projects, vec![tag("acme/api")]);
+        assert_eq!(pull.author.as_ref().map(|a| a.login.as_str()), Some("outsider"));
+    }
+
+    #[test]
+    fn a_repository_github_cannot_read_is_reported_not_shown_as_empty() {
+        let data = project_data(serde_json::json!({
+            "viewer": { "login": "ana" }, "repo0": null, "repo1": repo_node(0, vec![]), "repo2": { "pullRequests": null },
+        }));
+        // `repo3` is missing from the answer altogether.
+        let asked = slugs(&["acme/gone", "acme/web", "acme/half", "acme/lost"]);
+        let list = map_project_pulls(vec![(asked, data)], |_| Vec::new()).unwrap();
+        assert_eq!(list.unreadable, vec!["acme/gone", "acme/half", "acme/lost"]);
+        assert!(list.pulls.is_empty());
+    }
+
+    #[test]
+    fn more_open_pull_requests_than_a_page_holds_is_truncated() {
+        let updated = "2026-12-10T00:00:00Z";
+        let data = project_data(serde_json::json!({
+            "viewer": { "login": "ana" }, "repo0": repo_node(51, vec![pull_node("PR_1", 1, "acme/web", updated)]),
+        }));
+        assert!(map_project_pulls(vec![(slugs(&["acme/web"]), data)], |_| Vec::new()).unwrap().truncated);
+    }
+
+    #[test]
+    fn a_renamed_repository_keeps_its_project_and_lists_each_pull_once() {
+        let updated = "2026-12-10T00:00:00Z";
+        // The project holds a clone under the old name, another one under the new.
+        let node = || repo_node(1, vec![pull_node("PR_1", 1, "acme/new", updated)]);
+        let data = project_data(serde_json::json!({ "viewer": { "login": "ana" }, "repo0": node(), "repo1": node() }));
+        let tags = |repo: &str| match repo {
+            "acme/old" => vec![tag("web")],
+            "acme/new" => vec![tag("other")],
+            _ => vec![],
+        };
+        let list = map_project_pulls(vec![(slugs(&["acme/old", "acme/new"]), data)], tags).unwrap();
+        assert_eq!(list.pulls.len(), 1);
+        assert_eq!(list.pulls[0].repo, "acme/new");
+        assert_eq!(list.pulls[0].projects, vec![tag("web"), tag("other")]);
     }
 
     #[test]

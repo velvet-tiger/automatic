@@ -687,6 +687,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             github_save_token,
             github_clear_token,
             github_inbox,
+            github_project_pulls,
             github_pull_detail,
             github_pull_files,
             github_submit_review,

@@ -181,6 +181,42 @@ pub async fn inbox() -> Result<Inbox, String> {
     Ok(Inbox { login, pulls, truncated, projects: projects::distinct_tags(&repos) })
 }
 
+/// Every open pull request in the github.com repositories of the project
+/// with key `project` (see [`ProjectTag::key`]), tagged as in the inbox. It
+/// reads the repositories themselves, not GitHub's search, so it also finds
+/// pull requests that do not involve the user, and does not lag.
+pub async fn project_pulls(project: String) -> Result<ProjectPulls, String> {
+    let own = blocking(move || projects::repositories_of(&project)).await??;
+    // Started now, so git runs for the other projects while GitHub answers.
+    let everyone = tokio::task::spawn_blocking(projects::project_repositories);
+    let slugs = projects::distinct_slugs(&own.repos);
+    let answers = with_api(|api| {
+        let slugs = slugs.clone();
+        async move {
+            let mut answers = Vec::new();
+            // One at a time, as GitHub asks of clients. All with one token,
+            // so one account answers for the whole list.
+            for request in graphql::project_pulls_requests(&slugs) {
+                let data: graphql::ProjectPullsData = api.graphql(&request.query, &request.variables).await?;
+                answers.push((request.slugs, data));
+            }
+            Ok(answers)
+        }
+    })
+    .await?;
+    let mut repos = everyone.await.map_err(|e| format!("Matching projects failed: {}", e))?;
+    // The full list skips what it cannot read, so the project's own
+    // repositories are made sure of.
+    for repo in own.repos {
+        if !repos.contains(&repo) {
+            repos.push(repo);
+        }
+    }
+    let mut list = graphql::map_project_pulls(answers, |repo| projects::tags_for(&repos, repo))?;
+    list.unreadable.extend(own.unreadable);
+    Ok(list)
+}
+
 /// One pull request's detail.
 pub async fn pull_detail(owner: String, repo: String, number: u64) -> Result<PullDetail, String> {
     let slug = RepoSlug::new(&owner, &repo)?;

@@ -5,15 +5,16 @@ import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../
 import { AgentSessionsProvider } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
 import PullRequests from "./PullRequests";
 import { startsOpen } from "./PullDetailPane";
-import { deferred, detail, inbox, OFFLINE, REJECTED, SIGNED_IN, SIGNED_OUT, summary, TAG } from "./fixtures";
+import { deferred, detail, inbox, OFFLINE, projectPulls, REJECTED, SIGNED_IN, SIGNED_OUT, summary, TAG } from "./fixtures";
 import { INBOX_STORAGE_KEY, INBOX_STORAGE_VERSION, inboxState, refreshInbox, resetInboxStoreForTests } from "./inboxStore";
 import { pullPage, resetPullPageStoreForTests } from "./pullPageStore";
+import { projectPullsState, refreshProjectPulls } from "./projectPullsStore";
 import { resetReviewStoreForTests, reviewRunCountForTests } from "./reviewStore";
 import { InboxPoller } from "./useInboxPoller";
 import { requestOpenPull, resetOpenPullForTests } from "./openPull";
 import { loadPullRequestRefreshRates, resetPullRequestRefreshRatesForTests } from "../../lib/pullRequestRefreshSetting";
 import type { PullScope } from "./logic";
-import type { Inbox, MergeOutcome } from "./types";
+import type { Inbox, MergeOutcome, ProjectPulls } from "./types";
 import { agentSetup } from "../../test/agentSetup";
 import { untrustedFolder } from "../../test/folderTrust";
 
@@ -606,7 +607,11 @@ describe("scoped lists", () => {
   });
 
   it("shows only one project's pull requests, with no project picker", async () => {
-    mockInvoke({ github_status: SIGNED_IN, github_inbox: scopedInbox() });
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: scopedInbox(),
+      github_project_pulls: projectPulls({ ...summary(2, "API change"), projects: [api] }),
+    });
     renderPage({ kind: "project", key: "k-api" });
     expect(await screen.findByText("API change")).toBeInTheDocument();
     expect(screen.queryByText("Web change")).not.toBeInTheDocument();
@@ -876,6 +881,241 @@ describe("scoped lists", () => {
     rerender(page({ kind: "keys", keys: new Set() }, { kind: "error", message: "Could not read the projects" }));
     expect(screen.getByText("Could not read the projects")).toBeInTheDocument();
     expect(screen.queryByText("No pull requests match.")).not.toBeInTheDocument();
+  });
+});
+
+describe("a project's page", () => {
+  const WEB: PullScope = { kind: "project", key: TAG.key };
+  const api = { ...TAG, key: "k-api", name: "API" };
+  const outside = { ...summary(20, "Outside change"), isCrossRepository: true };
+  const pressed = (name: string) => screen.getByRole("button", { name }).getAttribute("aria-pressed");
+  const projectCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "github_project_pulls").length;
+
+  it("lists a pull request that does not involve the user, which a group's page does not", async () => {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(summary(1, "Waiting on me")),
+      github_project_pulls: projectPulls(outside, summary(1, "Waiting on me")),
+    });
+    const { rerender } = render(page(WEB));
+    expect(await screen.findByText("Outside change")).toBeInTheDocument();
+    expect(screen.getAllByText("Waiting on me")).toHaveLength(1);
+    rerender(page({ kind: "keys", keys: new Set([TAG.key]) }));
+    expect(screen.getByText("Waiting on me")).toBeInTheDocument();
+    expect(screen.queryByText("Outside change")).not.toBeInTheDocument();
+  });
+
+  it("starts with the chips off, filters by them, and resets them with the scope", async () => {
+    const mentioned = { ...summary(2, "Mentions me"), reasons: ["mentioned" as const] };
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(summary(1, "Waiting on me"), mentioned),
+      github_project_pulls: projectPulls(summary(1, "Waiting on me"), mentioned, outside),
+    });
+    const { rerender } = render(page(WEB));
+    await screen.findByText("Outside change");
+    for (const chip of ["Review requested", "Mine", "Assigned", "Mentioned"]) expect(pressed(chip)).toBe("false");
+    expect(screen.getByText("Mentions me")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Mentioned" }));
+    expect(screen.getByText("Mentions me")).toBeInTheDocument();
+    expect(screen.queryByText("Outside change")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Mentioned" }));
+    fireEvent.click(screen.getByRole("button", { name: "Assigned" }));
+    expect(screen.getByText("No pull requests match.")).toBeInTheDocument();
+
+    rerender(page(undefined));
+    expect(pressed("Review requested")).toBe("true");
+    expect(pressed("Mine")).toBe("true");
+    expect(pressed("Assigned")).toBe("false");
+    rerender(page(WEB));
+    expect(pressed("Review requested")).toBe("false");
+    await act(async () => {});
+  });
+
+  it("never asks for a project's list outside a project", async () => {
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: inbox(summary(1, "Waiting on me")) });
+    const { rerender } = render(page(undefined));
+    await screen.findByText("Waiting on me");
+    rerender(page({ kind: "keys", keys: new Set([TAG.key]) }));
+    await act(async () => {});
+    expect(projectCalls()).toBe(0);
+  });
+
+  it("says there are none only once every list loaded", async () => {
+    const list = deferred<ProjectPulls>();
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: inbox(), github_project_pulls: () => list.promise });
+    renderPage(WEB);
+    expect(await screen.findByText("Loading pull requests…")).toBeInTheDocument();
+    await waitFor(() => expect(inboxState().inbox).not.toBeNull());
+    expect(screen.queryByText(/^No (open )?pull requests/)).not.toBeInTheDocument();
+    await act(async () => list.resolve(projectPulls()));
+    expect(screen.getByText("No open pull requests in this project.")).toBeInTheDocument();
+    expect(screen.queryByText("Loading pull requests…")).not.toBeInTheDocument();
+  });
+
+  it("shows the error, and does not say there are none, when the project's list fails", async () => {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(),
+      github_project_pulls: () => Promise.reject("GitHub is down"),
+    });
+    renderPage(WEB);
+    expect(await screen.findByText("GitHub is down")).toBeInTheDocument();
+    await act(async () => {});
+    expect(screen.queryByText(/^No (open )?pull requests/)).not.toBeInTheDocument();
+    expect(projectCalls()).toBe(1);
+  });
+
+  it("shows an error both lists share once", async () => {
+    const down = () => Promise.reject("GitHub is down");
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: down, github_project_pulls: down });
+    renderPage(WEB);
+    await waitFor(() => expect(inboxState().error).not.toBeNull());
+    expect(await screen.findAllByText("GitHub is down")).toHaveLength(1);
+  });
+
+  it("names the repositories it could not read, and does not say there are none", async () => {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(),
+      github_project_pulls: { ...projectPulls(), unreadable: ["acme/gone", "acme/secret"] },
+    });
+    renderPage(WEB);
+    expect(await screen.findByText("Could not read the pull requests in acme/gone, acme/secret.")).toBeInTheDocument();
+    await waitFor(() => expect(inboxState().loading).toBe(false));
+    expect(screen.queryByText(/^No (open )?pull requests/)).not.toBeInTheDocument();
+  });
+
+  it("says when the project has more pull requests than were read", async () => {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(),
+      github_project_pulls: { ...projectPulls(outside), truncated: true },
+    });
+    renderPage(WEB);
+    expect(await screen.findByText("Only the most recent pull requests are shown.")).toBeInTheDocument();
+  });
+
+  it("refreshes both lists, and shows the age of the older one", async () => {
+    storeInbox(inbox(summary(1, "Waiting on me")), 4);
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(summary(1, "Waiting on me")),
+      github_project_pulls: projectPulls(summary(1, "Waiting on me"), outside),
+    });
+    renderPage(WEB);
+    await screen.findByText("Outside change");
+    expect(screen.getByText("Updated 4m ago")).toBeInTheDocument();
+    expect(inboxCalls()).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("Updated just now")).toBeInTheDocument();
+    expect(inboxCalls()).toBe(1);
+    expect(projectCalls()).toBe(2);
+  });
+
+  it("never shows one project's list, or its late answer, in another", async () => {
+    const late = deferred<ProjectPulls>();
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(),
+      github_project_pulls: (args: InvokeArgs) =>
+        args?.project === TAG.key ? late.promise : projectPulls({ ...summary(5, "API change"), projects: [api] }),
+    });
+    const { rerender } = render(page(WEB));
+    await waitFor(() => expect(projectCalls()).toBe(1));
+    rerender(page({ kind: "project", key: api.key }));
+    expect(await screen.findByText("API change")).toBeInTheDocument();
+    await act(async () => late.resolve(projectPulls(outside)));
+    expect(screen.queryByText("Outside change")).not.toBeInTheDocument();
+    rerender(page(WEB));
+    expect(screen.getByText("Outside change")).toBeInTheDocument();
+    expect(screen.queryByText("API change")).not.toBeInTheDocument();
+    await act(async () => {});
+  });
+
+  it("hides a list fetched as another account, and settles on the new one", async () => {
+    let statusReads = 0;
+    storeInbox(inbox(), 1);
+    mockInvoke({
+      github_status: () => ({ ...SIGNED_IN, login: ++statusReads === 1 ? "ana" : "bea" }),
+      github_inbox: { ...inbox(), login: "bea" },
+      github_project_pulls: { ...projectPulls(outside), login: "bea" },
+    });
+    renderPage(WEB);
+    expect(await screen.findByText("Outside change")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("bea")).toBeInTheDocument());
+    for (let i = 0; i < 5; i++) await act(async () => {});
+    expect(statusReads).toBeLessThanOrEqual(3);
+    expect(projectCalls()).toBeLessThanOrEqual(3);
+  });
+
+  it("forgets the project's list when the user disconnects", async () => {
+    mockInvoke({
+      github_status: { ...SIGNED_IN, source: "token" },
+      github_clear_token: SIGNED_OUT,
+      github_inbox: inbox(),
+      github_project_pulls: projectPulls(outside),
+    });
+    renderPage(WEB);
+    await screen.findByText("Outside change");
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+    await screen.findByText("Or use a personal access token");
+    expect(projectPullsState(TAG.key).list).toBeNull();
+  });
+
+  it("loads the open pull request again when its row in the project's list changes", async () => {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(),
+      github_project_pulls: projectPulls(outside),
+      github_pull_detail: detail(20, "Outside change"),
+      github_pull_files: { files: [], truncated: false },
+    });
+    renderPage(WEB);
+    fireEvent.click(await screen.findByText("Outside change"));
+    await screen.findByRole("heading", { name: "Outside change" });
+    const before = detailCalls();
+    const updatedAt = "2026-12-22T00:00:00Z";
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(),
+      github_project_pulls: projectPulls({ ...outside, updatedAt }),
+      github_pull_detail: { ...detail(20, "Outside change"), updatedAt, body: "New description" },
+      github_pull_files: { files: [], truncated: false },
+    });
+    await act(async () => refreshProjectPulls(TAG.key));
+    expect(await screen.findByText("New description")).toBeInTheDocument();
+    expect(detailCalls()).toBe(before + 1);
+  });
+
+  it("drops a pull request merged here at once, though a refresh still lists it", async () => {
+    const MERGED_AT = "2026-12-21T01:00:00Z";
+    let merged = false;
+    const row = () => (merged ? { ...outside, updatedAt: MERGED_AT } : outside);
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(),
+      github_project_pulls: () => projectPulls(row(), summary(2, "Second change")),
+      github_pull_detail: () =>
+        merged ? { ...detail(20, "Outside change"), state: "MERGED", updatedAt: MERGED_AT } : detail(20, "Outside change"),
+      github_pull_files: { files: [], truncated: false },
+      github_merge_pull: () => {
+        merged = true;
+        return { merged: true, message: "" };
+      },
+    });
+    renderPage(WEB);
+    fireEvent.click(await screen.findByText("Outside change"));
+    fireEvent.click(await screen.findByRole("button", { name: "Merge" }));
+    const refreshes = projectCalls();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm merge" }));
+    await screen.findByText("Merged.");
+    await waitFor(() => expect(projectCalls()).toBeGreaterThan(refreshes));
+    await act(async () => refreshProjectPulls(TAG.key));
+    // Only the pane's heading still names it.
+    expect(screen.getAllByText("Outside change")).toHaveLength(1);
+    expect(screen.getByText("Second change")).toBeInTheDocument();
   });
 });
 

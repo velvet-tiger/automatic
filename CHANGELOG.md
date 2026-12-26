@@ -6,6 +6,7 @@ All notable changes to Automatic are documented here.
 
 ### Changed
 
+- A project's Pull Requests tab lists every open pull request in its GitHub repositories, also ones that do not involve you. The Review requested, Mine, Assigned and Mentioned filters start off there.
 - The merge queue button remembers your last choice in each project: Add to merge queue, or Add to queue and archive.
 
 ## [1.55.0] - 2026-12-26

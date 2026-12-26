@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { ALL_PULLS, authorSessionFor, canFixWithAgent, filterPulls, fixConflictsInstruction, fixPrompt, fixTitle, isPullWorkBranch, isSafeBranchName, ownerGroups, pickFromValue, pickValue, pullAttention, pullBaseRef, pullStateParts, pullsForBranch, pullsInScope, reviewProject, scopeId, mergeQuestion, parsePullUrl, reviewPrompt, fitsExternalRef, reviewRef, reviewSessionsFor, reviewTitle, shortAge, toggleReason } from "./logic";
+import { ALL_PULLS, authorSessionFor, canFixWithAgent, defaultReasons, filterPulls, fixConflictsInstruction, fixPrompt, fixTitle, isPullWorkBranch, isSafeBranchName, ownerGroups, pickFromValue, pickValue, pullAttention, pullBaseRef, pullStateParts, pullsForBranch, pullsInScope, reviewProject, scopeId, mergeProjectPulls, mergeQuestion, parsePullUrl, reviewPrompt, fitsExternalRef, reviewRef, reviewSessionsFor, reviewTitle, shortAge, toggleReason } from "./logic";
 import type { SessionSummary } from "../../lib/agentSessions";
-import type { PullSummary } from "./types";
+import type { ProjectPulls, PullSummary } from "./types";
 
 const pull = (over: Partial<PullSummary>): PullSummary => ({
   number: 1,
@@ -117,6 +117,78 @@ describe("pull request scope", () => {
       ["acme", 1],
       ["beta", 0],
     ]);
+  });
+});
+
+describe("defaultReasons", () => {
+  it("starts with the chips off in a project, and on elsewhere", () => {
+    expect(defaultReasons({ kind: "project", key: "k-web" })).toEqual([]);
+    expect(defaultReasons(undefined)).toEqual(["reviewRequested", "authored"]);
+    expect(defaultReasons({ kind: "keys", keys: new Set(["k-web"]) })).toEqual(["reviewRequested", "authored"]);
+  });
+});
+
+describe("mergeProjectPulls", () => {
+  const T = (minute: number) => Date.UTC(2026, 11, 20, 10, minute);
+  const at = (minute: number) => new Date(T(minute)).toISOString().replace(".000Z", "Z");
+  const inbox = (loadedAt: number, ...pulls: PullSummary[]) => ({
+    list: { login: "ana", pulls, truncated: false, projects: [web] },
+    loadedAt,
+  });
+  const project = (loadedAt: number, pulls: PullSummary[], over: Partial<ProjectPulls> = {}) => ({
+    list: { login: "ana", pulls, truncated: false, unreadable: [], ...over },
+    loadedAt,
+  });
+  const mine = pull({ number: 1, updatedAt: at(1), reasons: ["authored"], projects: [web] });
+  const numbers = (list: PullSummary[]) => list.map((p) => p.number);
+
+  it("shows the inbox's rows of the project until its own list loads", () => {
+    const elsewhere = pull({ number: 2, reasons: ["authored"] });
+    expect(numbers(mergeProjectPulls("k-web", inbox(T(5), mine, elsewhere), null))).toEqual([1]);
+    expect(mergeProjectPulls("k-web", null, null)).toEqual([]);
+  });
+
+  it("lists each pull request once, newest first, with the inbox's reasons", () => {
+    const outside = pull({ number: 2, updatedAt: at(3), projects: [web] });
+    const same = pull({ number: 1, repo: "Acme/Web", updatedAt: at(1), projects: [web] });
+    const merged = mergeProjectPulls("k-web", inbox(T(5), mine), project(T(5), [same, outside]));
+    expect(numbers(merged)).toEqual([2, 1]);
+    expect(merged[0]!.reasons).toEqual([]);
+    expect(merged[1]!.reasons).toEqual(["authored"]);
+  });
+
+  it("takes the fields of the later update, or of the later load when the updates match", () => {
+    const pick = (inboxMinute: number, projectMinute: number, inboxLoaded: number, projectLoaded: number) =>
+      mergeProjectPulls(
+        "k-web",
+        inbox(T(inboxLoaded), { ...mine, title: "inbox", updatedAt: at(inboxMinute) }),
+        project(T(projectLoaded), [{ ...mine, title: "project", reasons: [], updatedAt: at(projectMinute) }]),
+      )[0]!;
+    expect(pick(2, 1, 5, 6)).toMatchObject({ title: "inbox", reasons: ["authored"] });
+    expect(pick(1, 2, 6, 5)).toMatchObject({ title: "project", reasons: ["authored"] });
+    expect(pick(1, 1, 6, 5).title).toBe("inbox");
+    expect(pick(1, 1, 5, 6).title).toBe("project");
+  });
+
+  it("finds the reasons of a renamed repository, which the inbox does not tag", () => {
+    const untagged = { ...mine, repo: "acme/new", projects: [] };
+    const merged = mergeProjectPulls("k-web", inbox(T(6), untagged), project(T(5), [{ ...untagged, reasons: [], projects: [web] }]));
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({ reasons: ["authored"], projects: [web] });
+  });
+
+  it("leaves out an inbox row the project's list lacks, as it is closed", () => {
+    expect(mergeProjectPulls("k-web", inbox(T(5), mine), project(T(6), []))).toEqual([]);
+    // Loaded together, with the inbox last: the row has not changed since.
+    expect(mergeProjectPulls("k-web", inbox(T(7), mine), project(T(6), []))).toEqual([]);
+  });
+
+  it("keeps an inbox row the project's list may not know", () => {
+    const later = { ...mine, updatedAt: at(8) };
+    expect(numbers(mergeProjectPulls("k-web", inbox(T(9), later), project(T(6), [])))).toEqual([1]);
+    expect(numbers(mergeProjectPulls("k-web", inbox(T(5), mine), project(T(6), [], { truncated: true })))).toEqual([1]);
+    expect(numbers(mergeProjectPulls("k-web", inbox(T(5), mine), project(T(6), [], { unreadable: ["ACME/web"] })))).toEqual([1]);
+    expect(mergeProjectPulls("k-web", inbox(T(5), mine), project(T(6), [], { unreadable: ["acme/other"] }))).toEqual([]);
   });
 });
 
