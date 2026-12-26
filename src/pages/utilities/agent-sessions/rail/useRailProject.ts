@@ -117,9 +117,9 @@ export function useRailProject(projectKey: string, enabled: boolean): RailProjec
     void reloadProject();
   }, [reloadProject]);
 
-  // Only a project with a folder and agents can drift. The editor applies
-  // the same rule before it checks.
-  const checkable = enabled && Boolean(project?.directory) && (project?.agents.length ?? 0) > 0;
+  // A project without agents cannot drift, but it can still name skills the
+  // library no longer has. `collectProjectNotices` leaves out what does not apply.
+  const checkable = enabled && Boolean(project?.directory);
   useEffect(() => {
     if (!checkable) return;
     void recheck();

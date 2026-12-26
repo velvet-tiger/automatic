@@ -11,9 +11,9 @@
 // The command *names* stay stable across the v1→v2 transition so the frontend
 // doesn't have to branch; only the return shapes have changed.
 
-use crate::core::cloud_sync::{DeletedAsset, SyncPreview, SyncSummary};
+use crate::core::cloud_sync::{asset_exists, DeletedAsset, SyncPreview, SyncSummary};
 
-use super::project_sweeps::run_sweep_and_wait;
+use super::project_sweeps::{hold_library_writes, run_sweep_and_wait};
 use super::remote_sources::prune_removed_resource;
 
 const FLAG: &str = "cloud_sync";
@@ -61,12 +61,29 @@ pub async fn cloud_sync_library() -> Result<SyncSummary, String> {
 
 /// Run the reference clean-up of a normal delete for each asset a sync
 /// deleted. Blocks until the sweep queue has run it.
+///
+/// Nothing stops the user from saving or restoring an asset between the
+/// delete and its turn in the queue. One that is back keeps its references.
 fn prune_deleted_assets(deleted: Vec<DeletedAsset>) -> Result<(), String> {
     if deleted.is_empty() {
         return Ok(());
     }
     run_sweep_and_wait("items deleted by a cloud sync".to_string(), move |progress| {
         for asset in &deleted {
+            // Held from the check to the end of the prune, so the asset
+            // cannot come back in between.
+            let _writes = hold_library_writes();
+            match asset_exists(asset) {
+                Ok(false) => {}
+                Ok(true) => continue,
+                Err(e) => {
+                    progress.report_failure(
+                        &asset.name,
+                        format!("Could not check whether '{}' is still deleted: {e}", asset.name),
+                    );
+                    continue;
+                }
+            }
             prune_removed_resource(resource_type(&asset.kind), &asset.name, progress);
         }
         Ok(())
@@ -94,6 +111,12 @@ mod tests {
     /// Apply a response that deletes `assets`, as a sync does after the
     /// upload, then prune. Returns what was deleted.
     fn sync_deletes(assets: &[(&str, &str)]) -> Vec<DeletedAsset> {
+        let deleted = apply_remote_deletes(assets);
+        prune_deleted_assets(deleted.clone()).expect("prune");
+        deleted
+    }
+
+    fn apply_remote_deletes(assets: &[(&str, &str)]) -> Vec<DeletedAsset> {
         let response = ServerSyncResponse {
             remote_tombstones: assets
                 .iter()
@@ -107,9 +130,53 @@ mod tests {
             ..Default::default()
         };
         let mut state = CloudSyncState::new_for_this_install();
-        let deleted = apply_sync_response(&mut state, &[], &response);
-        prune_deleted_assets(deleted.clone()).expect("prune");
-        deleted
+        apply_sync_response(&mut state, &[], &response)
+    }
+
+    #[test]
+    fn an_asset_that_is_back_before_the_prune_keeps_its_references() {
+        with_temp_home(|_| {
+            let save_all = || {
+                core::save_skill("cloud-back-skill", "# Skill\n").expect("skill");
+                core::save_rule("cloud-back-rule", "Rule", "Body\n").expect("rule");
+                core::save_subagent("cloud-back-agent", "Agent", "---\nname: a\n---\nBody\n")
+                    .expect("agent");
+                core::save_user_command("cloud-back-command", "# Command\n").expect("command");
+                core::save_mcp_server_config(
+                    "cloud-back-server",
+                    r#"{"type":"stdio","command":"echo"}"#,
+                )
+                .expect("server");
+            };
+            save_all();
+            let one = |name: &str| vec![name.to_string()];
+            let (_keep, _) = make_project("app", |p| {
+                p.skills = one("cloud-back-skill");
+                p.mcp_servers = one("cloud-back-server");
+                p.user_agents = one("cloud-back-agent");
+                p.user_commands = one("cloud-back-command");
+                p.file_rules.insert("_unified".to_string(), one("cloud-back-rule"));
+            });
+            let before = read_back("app");
+
+            let deleted = apply_remote_deletes(&[
+                ("skill", "cloud-back-skill"),
+                ("rule", "cloud-back-rule"),
+                ("sub_agent", "cloud-back-agent"),
+                ("command", "cloud-back-command"),
+                ("mcp_server", "cloud-back-server"),
+            ]);
+            assert_eq!(deleted.len(), 5, "{deleted:?}");
+            save_all();
+            prune_deleted_assets(deleted).expect("prune");
+
+            let after = read_back("app");
+            assert_eq!(after.skills, before.skills);
+            assert_eq!(after.mcp_servers, before.mcp_servers);
+            assert_eq!(after.user_agents, before.user_agents);
+            assert_eq!(after.user_commands, before.user_commands);
+            assert_eq!(after.file_rules, before.file_rules);
+        });
     }
 
     #[test]

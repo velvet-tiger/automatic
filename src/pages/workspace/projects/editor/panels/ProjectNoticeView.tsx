@@ -9,6 +9,7 @@ import type {
   Project,
   ProjectNotice,
   ProjectProblem,
+  SkillRepair,
   ValuesRemoval,
 } from "../../types";
 import {
@@ -66,8 +67,8 @@ export interface ProjectNoticeActions {
   /** Plain-text MCP values were removed: show the result and check again. */
   onValuesRemoved: (projectKey: string, removal: ValuesRemoval) => Promise<void>;
   onDismissValuesRemoval: () => void;
-  /** A missing skill was restored or removed: read the project and its checks again. */
-  onSkillRepaired: (projectKey: string) => Promise<void>;
+  /** The repair of a missing skill ended: read the project and its checks again, and show its error. */
+  onSkillRepaired: (projectKey: string, repair: SkillRepair) => Promise<void>;
 }
 
 interface ProjectNoticeViewProps extends ProjectNoticeActions {

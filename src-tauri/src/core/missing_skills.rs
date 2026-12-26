@@ -2,8 +2,9 @@
 //!
 //! Sync skips such a skill, so the project's agents may never get it. The
 //! name is never taken out automatically: the next sync would then delete
-//! the project's own copy, which may be the last one. [`restore_missing_skill`]
-//! puts that copy back in the library when the user asks.
+//! the project's own copy, which may be the last one. [`stage_missing_skill`]
+//! and [`StagedSkill::publish`] put that copy back in the library when the
+//! user asks.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -45,6 +46,75 @@ pub fn profiles_providing_skill(project: &Project, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// The attached integrations that provide the skill `name` to `project`, by
+/// display name, or by id when this machine has no definition for one.
+pub fn integrations_providing_skill(project: &Project, name: &str) -> Vec<String> {
+    project
+        .integration_contributions
+        .iter()
+        .filter(|(_, provided)| provided.skills.iter().any(|skill| skill == name))
+        .map(|(id, _)| match super::integrations::active_definition(id) {
+            Ok(Some(definition)) => definition.name,
+            _ => id.clone(),
+        })
+        .collect()
+}
+
+/// The shared `.agents/skills` folder a sync of `project` writes to.
+fn shared_skills_dir(project: &Project) -> PathBuf {
+    crate::sync::project_write_dir(Path::new(&project.directory), &project.mode)
+        .join(".agents")
+        .join("skills")
+}
+
+/// The skill folders a sync of `project` cleans up and writes to, apart from
+/// the shared one: those of each configured agent.
+fn agent_skills_dirs(project: &Project) -> Vec<PathBuf> {
+    let write_dir = crate::sync::project_write_dir(Path::new(&project.directory), &project.mode);
+    let shared = shared_skills_dir(project);
+    project
+        .agents
+        .iter()
+        .filter_map(|id| crate::agent::from_id(id))
+        .flat_map(|agent| agent.skill_dirs(&write_dir))
+        .filter(|dir| *dir != shared)
+        .collect()
+}
+
+/// Whether taking `name` out of `project` lets a sync delete a folder that
+/// holds the skill: in the shared folder or in a configured agent's own. The
+/// folder need not be one that can be restored. A symlink does not count, as
+/// the sync deletes only the link. Reads only.
+pub fn removal_deletes_skill_folder(project: &Project, name: &str) -> bool {
+    if project.directory.is_empty() || !super::is_valid_name(name) {
+        return false;
+    }
+    let mut dirs = agent_skills_dirs(project);
+    dirs.push(shared_skills_dir(project));
+    dirs.iter()
+        .any(|dir| fs::symlink_metadata(dir.join(name)).is_ok_and(|meta| meta.is_dir()))
+}
+
+/// Why the library cannot take a restored skill `name`, as one sentence, or
+/// `None` when the name is free. Reads only.
+pub fn skill_restore_blocker(name: &str) -> Result<Option<String>, String> {
+    let Some(conflict) = skill_import_conflict(name)? else {
+        return Ok(None);
+    };
+    let folder = super::paths::get_library_skills_dir()?.join(&conflict.existing_name);
+    // The skill is missing, so a library folder with its name holds no skill
+    // that can be read. "Replaces your own skill" would mislead.
+    Ok(Some(if fs::symlink_metadata(&folder).is_ok() {
+        format!(
+            "The library already has a folder named '{}' that is in the way: {}. Move or rename it first.",
+            conflict.existing_name,
+            folder.display()
+        )
+    } else {
+        format!("{}.", conflict.reason)
+    }))
+}
+
 /// The folder in `project` that holds its copy of the skill `name`:
 /// `.agents/skills/<name>`, under the Silent mode folder in Silent mode.
 ///
@@ -57,10 +127,7 @@ pub fn project_skill_copy(project: &Project, name: &str) -> Result<PathBuf, Stri
         return Err("the project has no folder".to_string());
     }
     let root = PathBuf::from(&project.directory);
-    let folder = crate::sync::project_write_dir(&root, &project.mode)
-        .join(".agents")
-        .join("skills")
-        .join(name);
+    let folder = shared_skills_dir(project).join(name);
     let below_root = folder
         .strip_prefix(&root)
         .map_err(|e| format!("{} is not in the project: {}", folder.display(), e))?;
@@ -85,25 +152,31 @@ pub fn project_skill_copy(project: &Project, name: &str) -> Result<PathBuf, Stri
     }
 }
 
+/// A scanned copy of a missing skill in a hidden staging folder of the
+/// library. Dropping it removes the staging folder.
+pub struct StagedSkill {
+    name: String,
+    copy: PathBuf,
+    tree_sha: String,
+    scan: AssetSecurityScanRecord,
+    _staging: tempfile::TempDir,
+}
+
 /// Copy `project`'s own copy of the missing skill `name`, companion files
-/// included, into the library.
+/// included, to a staging folder beside its place in the library, and scan it.
 ///
 /// Refused unless the project names the skill and the skill is missing. The
 /// project folder may be a cloned repository, so symlinks and special files
-/// are refused, and the copy is scanned in a hidden staging folder before it
-/// gets the skill's name. An existing library entry is never replaced, nor
-/// is one whose name differs only in letter case or Unicode form.
-///
-/// Side effects: the library skill folder, its scan record, its source
-/// provenance (cleared, as for any user write) and the recently-added list.
-/// Nothing is left behind on failure. Does not sync any project.
-pub fn restore_missing_skill(project: &Project, name: &str) -> Result<(), String> {
+/// are refused. Refused too when a library entry has the name, or one that
+/// differs only in letter case or Unicode form. The library does not list the
+/// skill until [`StagedSkill::publish`].
+pub fn stage_missing_skill(project: &Project, name: &str) -> Result<StagedSkill, String> {
     ensure_skill_name(name)?;
     ensure_missing(project, name)?;
-    let refused = |reason: String| format!("Skill '{}' was not restored: {}", name, reason);
+    let refused = |reason: String| not_restored(name, reason);
 
-    if let Some(conflict) = skill_import_conflict(name)? {
-        return Err(refused(conflict.reason));
+    if let Some(blocker) = skill_restore_blocker(name)? {
+        return Err(refused(blocker));
     }
     let source = project_skill_copy(project, name).map_err(refused)?;
     ensure_within_limits(&source).map_err(refused)?;
@@ -113,23 +186,102 @@ pub fn restore_missing_skill(project: &Project, name: &str) -> Result<(), String
         .map_err(|e| refused(format!("the skills library could not be created: {}", e)))?;
     // Beside the destination, so the rename stays on one file system. The
     // skill scan skips dot-folders, so a half-made copy is never listed.
-    let staged = tempfile::Builder::new()
+    let staging = tempfile::Builder::new()
         .prefix(&format!(".{}.restoring-", name))
         .tempdir_in(&skills_dir)
         .map_err(|e| refused(format!("a staging folder could not be created: {}", e)))?;
-    let copy = staged.path().join("skill");
+    let copy = staging.path().join("skill");
 
     copy_dir_recursive(&source, &copy).map_err(refused)?;
     ensure_copied_unchanged(project, name, &source, &copy).map_err(refused)?;
     let scan = scan_staged_skill(&copy, name).map_err(refused)?;
-    as_user_write("skill", name, || publish_new_folder(&copy, &skills_dir.join(name)))
-        .map_err(refused)?;
+    let tree_sha = skill_tree_sha(&copy).map_err(refused)?;
+    Ok(StagedSkill { name: name.to_string(), copy, tree_sha, scan, _staging: staging })
+}
 
-    if let Err(e) = super::skills::record_skill_scan_state(name, &scan) {
-        eprintln!("[automatic] could not record the scan of skill '{}': {}", name, e);
+impl StagedSkill {
+    /// Whether a sync of `project` after the restore would replace content
+    /// that differs from this copy, in the shared folder or in an agent's
+    /// own. A folder that cannot be compared counts as different. A custom
+    /// skill of the project keeps its own text, so it is not replaced.
+    pub fn replaces_other_content(&self, project: &Project) -> bool {
+        let custom = project.custom_skills.as_deref().unwrap_or(&[]);
+        if project.directory.is_empty() || custom.iter().any(|skill| skill.name == self.name) {
+            return false;
+        }
+        self.differs_from(&shared_skills_dir(project).join(&self.name), false)
+            || agent_skills_dirs(project)
+                .iter()
+                .any(|dir| self.differs_from(&dir.join(&self.name), true))
     }
-    super::recently_added::record_recently_added("skills", name);
-    Ok(())
+
+    /// `may_be_partial` accepts a folder that holds the same SKILL.md and
+    /// nothing else, which is what a sync in copy mode writes for an agent.
+    fn differs_from(&self, folder: &Path, may_be_partial: bool) -> bool {
+        // Follows a link, as the agent does: a sync replaces the link.
+        if !folder.is_dir() {
+            return false;
+        }
+        if skill_tree_sha(folder).is_ok_and(|sha| sha == self.tree_sha) {
+            return false;
+        }
+        let Ok(files) = files_on_disk(folder, false) else {
+            return true;
+        };
+        let names: Vec<&String> = files.keys().filter(|file| *file != ".DS_Store").collect();
+        if names.is_empty() {
+            return false;
+        }
+        let same_text = || {
+            let text = |dir: &Path| fs::read(dir.join("SKILL.md"));
+            matches!((text(folder), text(&self.copy)), (Ok(theirs), Ok(ours)) if theirs == ours)
+        };
+        !(may_be_partial && names == ["SKILL.md"] && same_text())
+    }
+
+    /// Give the staged copy the skill's name in the library. An existing
+    /// entry is never replaced.
+    ///
+    /// Side effects: the library skill folder, its scan record, its source
+    /// provenance (cleared, as for any user write), its GitHub source and
+    /// collection records (dropped unless this is the content that was
+    /// installed) and the recently-added list. Does not sync any project.
+    pub fn publish(self) -> Result<(), String> {
+        let name = &self.name;
+        let refused = |reason: String| not_restored(name, reason);
+        let dest = super::paths::get_library_skills_dir()?.join(name);
+        // First, so a failure here cannot leave the project's content listed
+        // as coming from the repository that was recorded for the old copy.
+        self.drop_stale_records().map_err(refused)?;
+        as_user_write("skill", name, || publish_new_folder(&self.copy, &dest)).map_err(refused)?;
+
+        if let Err(e) = super::skills::record_skill_scan_state(name, &self.scan) {
+            eprintln!("[automatic] could not record the scan of skill '{}': {}", name, e);
+        }
+        super::recently_added::record_recently_added("skills", name);
+        Ok(())
+    }
+
+    /// Drop the records the lost library copy left behind, as its delete
+    /// would have. They stay when this copy is what the source installed.
+    fn drop_stale_records(&self) -> Result<(), String> {
+        let sources = super::read_skill_sources()?;
+        let source = sources.get(&self.name);
+        if source.and_then(|s| s.installed_tree_sha.as_ref()) == Some(&self.tree_sha) {
+            return Ok(());
+        }
+        if source.is_some() {
+            super::remove_skill_source(&self.name)?;
+        }
+        if super::skills::read_skill_collections()?.contains_key(&self.name) {
+            super::skills::remove_skill_collection(&self.name)?;
+        }
+        Ok(())
+    }
+}
+
+fn not_restored(name: &str, reason: String) -> String {
+    format!("Skill '{}' was not restored: {}", name, reason)
 }
 
 /// Refuse a skill `project` does not name, or one that is not missing.
@@ -223,6 +375,10 @@ mod tests {
     use super::super::paths::{get_library_skills_dir, with_test_home};
     use super::super::types::{CustomSkill, ProfileContribution};
     use super::*;
+
+    fn restore_missing_skill(project: &Project, name: &str) -> Result<(), String> {
+        stage_missing_skill(project, name)?.publish()
+    }
 
     const SKILL_MD: &str = "---\nname: lost\ndescription: A lost skill\n---\n# Lost\n";
 
@@ -319,7 +475,8 @@ mod tests {
                 let taken = get_library_skills_dir().unwrap().join(existing);
                 fs::create_dir_all(&taken).expect("mkdir");
                 fs::write(taken.join("notes.txt"), "keep").expect("write");
-                restore_missing_skill(&project, "lost").expect_err("must refuse");
+                let error = restore_missing_skill(&project, "lost").unwrap_err();
+                assert!(error.contains(&format!("folder named '{existing}' that is in the way")), "{error}");
                 assert_eq!(library_entries(), [existing]);
                 assert_eq!(fs::read_to_string(taken.join("notes.txt")).unwrap(), "keep");
                 fs::remove_dir_all(&taken).expect("clean up");
@@ -418,5 +575,106 @@ mod tests {
             project.profile_contributions.insert(profile.to_string(), provided);
         }
         assert_eq!(profiles_providing_skill(&project, "lost"), ["team"]);
+    }
+
+    #[test]
+    fn names_the_integrations_that_provide_a_skill() {
+        let mut project = Project::default();
+        let provided =
+            ProfileContribution { skills: vec!["lost".to_string()], ..Default::default() };
+        project.integration_contributions.insert("tracker".to_string(), provided);
+        with_temp_home(|_| {
+            assert_eq!(integrations_providing_skill(&project, "lost"), ["tracker"]);
+            assert!(integrations_providing_skill(&project, "else").is_empty());
+        });
+    }
+
+    #[test]
+    fn removal_deletes_real_folders_in_the_shared_and_agent_folders() {
+        with_temp_home(|home| {
+            let (mut project, copy) = project_with_copy(home);
+            project.agents = vec!["claude".to_string()];
+            assert!(removal_deletes_skill_folder(&project, "lost"));
+            // Without its SKILL.md it cannot be restored, but it still goes.
+            fs::remove_file(copy.join("SKILL.md")).expect("remove");
+            assert!(removal_deletes_skill_folder(&project, "lost"));
+            fs::remove_dir_all(&copy).expect("remove");
+            assert!(!removal_deletes_skill_folder(&project, "lost"));
+
+            let claude = Path::new(&project.directory).join(".claude/skills/lost");
+            fs::create_dir_all(&claude).expect("mkdir");
+            assert!(removal_deletes_skill_folder(&project, "lost"));
+            assert!(!removal_deletes_skill_folder(&project, "../skills/lost"));
+            project.agents.clear();
+            assert!(!removal_deletes_skill_folder(&project, "lost"), "no agent's folder is cleaned");
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_deletes_only_the_link_of_a_linked_skill() {
+        with_temp_home(|home| {
+            let (project, copy) = project_with_copy(home);
+            let elsewhere = home.join("elsewhere");
+            fs::rename(&copy, &elsewhere).expect("move");
+            std::os::unix::fs::symlink(&elsewhere, &copy).expect("link");
+            assert!(!removal_deletes_skill_folder(&project, "lost"));
+        });
+    }
+
+    #[test]
+    fn a_staged_skill_knows_which_projects_hold_other_content() {
+        with_temp_home(|home| {
+            let (project, _) = project_with_copy(home);
+            let (mut other, copy) = project_with_copy(&home.join("other"));
+            other.agents = vec!["claude".to_string()];
+            let staged = stage_missing_skill(&project, "lost").expect("stage");
+            assert!(!staged.replaces_other_content(&other), "the same content");
+
+            // Copy mode writes only SKILL.md for an agent.
+            let claude = Path::new(&other.directory).join(".claude/skills/lost");
+            fs::create_dir_all(&claude).expect("mkdir");
+            fs::write(claude.join("SKILL.md"), SKILL_MD).expect("write");
+            assert!(!staged.replaces_other_content(&other));
+            fs::write(claude.join("SKILL.md"), "# Mine\n").expect("write");
+            assert!(staged.replaces_other_content(&other), "an agent's own folder");
+            fs::remove_dir_all(&claude).expect("remove");
+
+            fs::write(copy.join("notes.md"), "mine").expect("write");
+            assert!(staged.replaces_other_content(&other), "another file");
+            other.custom_skills =
+                Some(vec![CustomSkill { name: "lost".to_string(), content: String::new() }]);
+            assert!(!staged.replaces_other_content(&other), "a custom skill is kept");
+        });
+    }
+
+    #[test]
+    fn restore_drops_stale_source_records_unless_the_content_is_what_was_installed() {
+        use super::super::skills::{read_skill_collections, set_skill_collection};
+        with_temp_home(|home| {
+            let (project, copy) = project_with_copy(home);
+            let library = get_library_skills_dir().unwrap().join("lost");
+            let record = |tree_sha: Option<String>| {
+                let mut source = serde_json::json!({ "source": "acme/skills", "id": "acme/skills/lost" });
+                if let Some(sha) = tree_sha {
+                    source["installed_tree_sha"] = sha.into();
+                }
+                let path = super::super::paths::get_automatic_dir().unwrap().join("skills.json");
+                fs::create_dir_all(path.parent().unwrap()).expect("mkdir");
+                fs::write(path, serde_json::json!({ "lost": source }).to_string()).expect("write");
+                set_skill_collection("lost", "Acme").expect("collection");
+            };
+            for (tree_sha, kept) in [
+                (None, false),
+                (Some("0".repeat(64)), false),
+                (Some(skill_tree_sha(&copy).unwrap()), true),
+            ] {
+                record(tree_sha);
+                restore_missing_skill(&project, "lost").expect("restore");
+                assert_eq!(super::super::read_skill_sources().unwrap().contains_key("lost"), kept);
+                assert_eq!(read_skill_collections().unwrap().contains_key("lost"), kept);
+                fs::remove_dir_all(&library).expect("lose it again");
+            }
+        });
     }
 }

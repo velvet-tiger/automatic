@@ -9,7 +9,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-li
 import { clearGitActivityCache } from "../../../workspace/projects/editor/useProjectGitActivity";
 import { PinnedPanels } from "./RailPanel";
 import { RailProvider, useRail } from "./RailContext";
-import { mockRail, PROJECT_KEY, railRoutes, SESSION_ID } from "./railFixtures";
+import { mockRail, project, PROJECT_KEY, railRoutes, SESSION_ID } from "./railFixtures";
 import { SERVER_POLL_MS, useDevServerStatuses } from "./useRailSources";
 import { useRailProject } from "./useRailProject";
 
@@ -198,5 +198,17 @@ describe("useRailProject", () => {
       finishFirst(drifted);
     });
     expect(result.current.notices.filter((notice) => notice.source.kind === "drift")).toEqual([]);
+  });
+
+  it("reports a missing skill for a project without agents", async () => {
+    const problem = { kind: "missing_skills", title: "A skill is not in your library", description: "", agents: [], resources: ["lost"] };
+    mockInvoke(
+      railRoutes({
+        read_project: JSON.stringify(project({ agents: [] })),
+        check_project_problems: JSON.stringify({ has_problems: true, problems: [problem] }),
+      }),
+    );
+    const { result } = renderHook(() => useRailProject(PROJECT_KEY, true));
+    await waitFor(() => expect(result.current.notices.map((notice) => notice.id)).toEqual(["problem:missing_skills#0"]));
   });
 });

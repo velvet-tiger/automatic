@@ -81,9 +81,9 @@ export function collectProjectNotices(inputs: ProjectNoticeInputs): ProjectNotic
   }
 
   // A failed check is shown even with unsaved edits: the user must be able
-  // to see that the checks are not running.
-  if (checked) {
-    for (const failure of checkFailureNotices(driftCheckError, problemsCheckError)) {
+  // to see that the checks are not running. Drift needs agents to check.
+  if (project.directory) {
+    for (const failure of checkFailureNotices(checked ? driftCheckError : null, problemsCheckError)) {
       notices.push({
         id: `check_failure:${failure.title}`,
         severity: "problem",
@@ -94,9 +94,11 @@ export function collectProjectNotices(inputs: ProjectNoticeInputs): ProjectNotic
   }
 
   const report = problemsReport;
-  if (checked && !dirty && report?.has_problems) {
+  if (project.directory && !dirty && report?.has_problems) {
     const seen = new Map<string, number>();
-    report.problems.forEach((problem) => {
+    // The other problems are about the files agents read.
+    const shown = checked ? report.problems : report.problems.filter((problem) => problem.kind === "missing_skills");
+    shown.forEach((problem) => {
       const key = problemKey(problem);
       const repeat = seen.get(key) ?? 0;
       seen.set(key, repeat + 1);

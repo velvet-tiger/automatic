@@ -374,10 +374,41 @@ export interface ProjectProblem {
 /** A skill the project names that the library no longer has. */
 export interface MissingSkill {
   name: string;
-  /** The project folder holds a copy that can be restored. */
+  /** The project folder holds a copy that can be read. */
   has_copy: boolean;
+  /** Why that copy cannot be restored: something in the library has the name. */
+  restore_blocked?: string;
+  /** Removing it lets a sync delete a folder that holds it. Can be true without `has_copy`. */
+  removal_deletes: boolean;
   /** The attached profiles that provide it. It cannot be removed while one does. */
   profiles: string[];
+  /** The attached integrations that provide it, with the same effect. */
+  integrations: string[];
+}
+
+/** A project whose own content for a skill a restore would replace. */
+export interface AffectedProject {
+  /** Its unique identifier. Names can repeat. */
+  key: string;
+  name: string;
+}
+
+/** Reply of `restore_missing_skill`. With `needs_confirmation`, nothing changed yet. */
+export type SkillRestore =
+  | { status: "restored"; sync_error: string | null }
+  | { status: "needs_confirmation"; projects: AffectedProject[] };
+
+/** Reply of `remove_missing_skill`: the name is out, whatever `sync_error` says. */
+export interface SkillRemoval {
+  sync_error: string | null;
+}
+
+/** How the repair of a missing skill ended. */
+export interface SkillRepair {
+  /** The skill that is out of the project's stored list, or null. */
+  removed: string | null;
+  /** What to tell the user, or null when all went well. The change may still be saved. */
+  error: string | null;
 }
 
 /** One agent config file that holds MCP server values in plain text. */

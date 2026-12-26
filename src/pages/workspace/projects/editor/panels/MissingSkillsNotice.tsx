@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { MissingSkill, ProjectProblem } from "../../types";
+import type { AffectedProject, MissingSkill, ProjectProblem, SkillRemoval, SkillRepair, SkillRestore } from "../../types";
 import { renderInlineCode } from "./inlineCode";
 import { NOTICE_DANGER_BUTTON, NOTICE_PRIMARY_BUTTON, NOTICE_SECONDARY_BUTTON, NoticeRow } from "./NoticeRow";
 
@@ -11,33 +11,65 @@ interface MissingSkillsNoticeProps {
   /** Read-only or archived. Restoring only reads the folder, so it stays on offer. */
   readOnly: boolean;
   syncing: boolean;
-  onRepaired: (projectKey: string) => Promise<void>;
+  /**
+   * A repair ended, well or not. Shows its error, as this notice may be gone
+   * after the refresh.
+   */
+  onRepaired: (projectKey: string, repair: SkillRepair) => Promise<void>;
 }
+
+/** A repair that waits for the user's answer. */
+type Question =
+  | { kind: "remove"; skillName: string }
+  /** The projects whose own content the restore would replace. */
+  | { kind: "restore"; skillName: string; projects: AffectedProject[] };
 
 /** The project names skills the library no longer has. Offers a repair for each. */
 export function MissingSkillsNotice({ problem, selectedKey, readOnly, syncing, onRepaired }: MissingSkillsNoticeProps) {
   /** The skill being repaired, or null. */
   const [busy, setBusy] = useState<string | null>(null);
-  /** The skill whose removal waits for the user's answer, or null. */
-  const [confirming, setConfirming] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [question, setQuestion] = useState<Question | null>(null);
 
-  const repair = async (skillName: string, verb: "restore" | "remove") => {
+  /** Run one repair. `work` returns how it ended, or null to wait for an answer. */
+  const repair = async (skillName: string, verb: "restore" | "remove", work: () => Promise<SkillRepair | null>) => {
     setBusy(skillName);
-    setConfirming(null);
-    setError(null);
+    setQuestion(null);
     try {
-      await invoke(verb === "restore" ? "restore_missing_skill" : "remove_missing_skill", {
-        name: selectedKey,
-        skillName,
-      });
-      await onRepaired(selectedKey);
-    } catch (err) {
-      setError(`Could not ${verb} "${skillName}": ${err}`);
+      const ended = await work().catch((err: unknown) => ({
+        removed: null,
+        error: `Could not ${verb} "${skillName}": ${err}`,
+      }));
+      if (ended) await onRepaired(selectedKey, ended);
     } finally {
       setBusy(null);
     }
   };
+
+  const restore = (skillName: string, acknowledged: AffectedProject[]) =>
+    repair(skillName, "restore", async () => {
+      const reply = await invoke<SkillRestore>("restore_missing_skill", {
+        name: selectedKey,
+        skillName,
+        acknowledged: acknowledged.map((project) => project.key),
+      });
+      if (reply.status === "needs_confirmation") {
+        setQuestion({ kind: "restore", skillName, projects: reply.projects });
+        return null;
+      }
+      return { removed: null, error: syncFailure(`"${skillName}" is back in your library`, reply.sync_error) };
+    });
+
+  const remove = (skillName: string) =>
+    repair(skillName, "remove", async () => {
+      const reply = await invoke<SkillRemoval>("remove_missing_skill", { name: selectedKey, skillName });
+      return {
+        removed: skillName,
+        error: syncFailure(`"${skillName}" was removed from the project`, reply.sync_error),
+      };
+    });
+
+  const answer = (asked: Question) =>
+    void (asked.kind === "remove" ? remove(asked.skillName) : restore(asked.skillName, asked.projects));
 
   return (
     <NoticeRow severity="problem" title={problem.title}>
@@ -50,21 +82,21 @@ export function MissingSkillsNotice({ problem, selectedKey, readOnly, syncing, o
             readOnly={readOnly}
             disabled={busy !== null || syncing}
             busy={busy === skill.name}
-            confirming={confirming === skill.name}
-            onRestore={() => void repair(skill.name, "restore")}
-            onAskRemove={() => setConfirming(skill.name)}
-            onCancelRemove={() => setConfirming(null)}
-            onRemove={() => void repair(skill.name, "remove")}
+            question={question?.skillName === skill.name ? question : null}
+            onRestore={() => void restore(skill.name, [])}
+            onAskRemove={() => setQuestion({ kind: "remove", skillName: skill.name })}
+            onCancel={() => setQuestion(null)}
+            onConfirm={answer}
           />
         ))}
       </ul>
-      {error && (
-        <p role="alert" className="mt-1 text-danger">
-          {error}
-        </p>
-      )}
     </NoticeRow>
   );
+}
+
+/** The message for a change that is saved but not synced, or null after a good sync. */
+function syncFailure(done: string, syncError: string | null): string | null {
+  return syncError === null ? null : `${done}, but the project could not be synced: ${syncError}`;
 }
 
 interface MissingSkillRowProps {
@@ -73,36 +105,40 @@ interface MissingSkillRowProps {
   disabled: boolean;
   /** This skill is being repaired. */
   busy: boolean;
-  confirming: boolean;
+  /** What waits for an answer about this skill, or null. */
+  question: Question | null;
   onRestore: () => void;
   onAskRemove: () => void;
-  onCancelRemove: () => void;
-  onRemove: () => void;
+  onCancel: () => void;
+  onConfirm: (question: Question) => void;
 }
 
 function MissingSkillRow({
-  skill, readOnly, disabled, busy, confirming, onRestore, onAskRemove, onCancelRemove, onRemove,
+  skill, readOnly, disabled, busy, question, onRestore, onAskRemove, onCancel, onConfirm,
 }: MissingSkillRowProps) {
-  const canRemove = !readOnly && skill.profiles.length === 0;
+  const canRemove = !readOnly && skill.profiles.length === 0 && skill.integrations.length === 0;
+  const verb = question?.kind === "restore" ? "Restore" : "Remove";
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <div className="flex-1 min-w-0 basis-64">
         <span className="font-mono text-text-base break-all">{skill.name}</span>
         <div>{skillNote(skill, readOnly)}</div>
       </div>
-      {confirming ? (
-        <div role="group" aria-label={`Remove ${skill.name}?`} className="flex flex-wrap items-center gap-2 basis-full">
-          <span className="flex-1 min-w-0 basis-64 text-text-base">{removalWarning(skill)}</span>
-          <button type="button" onClick={onRemove} disabled={disabled} className={NOTICE_DANGER_BUTTON}>
-            Remove
+      {question ? (
+        <div role="group" aria-label={`${verb} ${skill.name}?`} className="flex flex-wrap items-center gap-2 basis-full">
+          <span className="flex-1 min-w-0 basis-64 text-text-base">
+            {question.kind === "restore" ? restoreWarning(question) : removalWarning(skill)}
+          </span>
+          <button type="button" onClick={() => onConfirm(question)} disabled={disabled} className={NOTICE_DANGER_BUTTON}>
+            {verb}
           </button>
-          <button type="button" onClick={onCancelRemove} className={NOTICE_SECONDARY_BUTTON}>
+          <button type="button" onClick={onCancel} className={NOTICE_SECONDARY_BUTTON}>
             Cancel
           </button>
         </div>
       ) : (
         <div className="flex items-center gap-2 shrink-0">
-          {skill.has_copy && (
+          {canRestore(skill) && (
             <button
               type="button"
               onClick={onRestore}
@@ -130,21 +166,46 @@ function MissingSkillRow({
   );
 }
 
+function canRestore({ has_copy, restore_blocked }: MissingSkill): boolean {
+  return has_copy && !restore_blocked;
+}
+
 /** Where the skill can come back from, and who decides whether it stays. */
-function skillNote({ has_copy, profiles }: MissingSkill, readOnly: boolean): string {
-  const copy = has_copy
-    ? "This project has a copy. Restore puts it back in your library."
-    : "This project has no copy to restore.";
-  if (profiles.length > 0) {
-    const names = profiles.map((name) => `"${name}"`).join(", ");
-    return `${copy} It comes from the profile ${names}. To remove it, edit that profile.`;
-  }
+function skillNote(skill: MissingSkill, readOnly: boolean): string {
+  const copy = copyNote(skill);
+  const providers = [
+    ...(skill.profiles.length > 0 ? [`It comes from the profile ${quoted(skill.profiles)}. To remove it, edit that profile.`] : []),
+    ...(skill.integrations.length > 0
+      ? [`It comes from the integration ${quoted(skill.integrations)}. To remove it, detach that integration.`]
+      : []),
+  ];
+  if (providers.length > 0) return [copy, ...providers].join(" ");
   return readOnly ? `${copy} Automatic cannot remove it while the project is read-only or archived.` : copy;
 }
 
+function copyNote({ has_copy, restore_blocked }: MissingSkill): string {
+  if (!has_copy) return "This project has no copy that can be restored.";
+  return restore_blocked
+    ? `This project has a copy, but it cannot be restored. ${restore_blocked}`
+    : "This project has a copy. Restore puts it back in your library.";
+}
+
+function quoted(names: string[]): string {
+  return names.map((name) => `"${name}"`).join(", ");
+}
+
 /** What the user confirms before a removal. */
-function removalWarning({ name, has_copy }: MissingSkill): string {
-  return has_copy
-    ? `Remove "${name}" from this project? This also deletes the project's copy, which may be the last one. Restore it first if you want to keep it.`
-    : `Remove "${name}" from this project's skills?`;
+function removalWarning(skill: MissingSkill): string {
+  const ask = `Remove "${skill.name}" from this project?`;
+  if (!skill.removal_deletes) return ask;
+  const keep = canRestore(skill) ? "Restore it first" : "Copy it somewhere else first";
+  return `${ask} Automatic then deletes the project's folder for it, which may hold the last copy. ${keep} if you want to keep it.`;
+}
+
+/** What the user confirms before a restore that reaches other projects. */
+function restoreWarning({ skillName, projects }: { skillName: string; projects: AffectedProject[] }): string {
+  const names = quoted(projects.map((project) => project.name));
+  return projects.length === 1
+    ? `The project ${names} has a different copy of "${skillName}". Restoring replaces it with this project's copy. Restore anyway?`
+    : `The projects ${names} have different copies of "${skillName}". Restoring replaces them with this project's copy. Restore anyway?`;
 }

@@ -62,6 +62,7 @@ import type {
   DriftReport,
   ProjectDriftState,
   ProjectProblemsReport,
+  SkillRepair,
   ValuesRemoval,
   ProjectFileInfo,
   ProjectTemplate,
@@ -1327,10 +1328,14 @@ export function ProjectEditor({
     setDriftCheckError(null);
     setProblemsCheckError(null);
     const name = selectedKey;
-    if (!name || !project || !project.directory || project.agents.length === 0 || isCreating) {
+    if (!name || !project || !project.directory || isCreating) {
       setDriftReport(null);
       return;
     }
+    // Without agents there are no files to drift, but the project can still
+    // name skills the library no longer has.
+    const canDrift = project.agents.length > 0;
+    if (!canDrift) setDriftReport(null);
 
     // Owned by this run of the effect. A check still running for the project
     // the user just left must not hold back the first check of the new one.
@@ -1344,12 +1349,13 @@ export function ProjectEditor({
       try {
         // Settled separately so a failing drift check cannot leave a stale
         // problems banner on screen, and the reverse.
-        const [driftResult, problemsResult] = await Promise.allSettled([
-          invoke<string>("check_project_drift", { name }),
-          invoke<string>("check_project_problems", { name }),
+        const [[driftResult], [problemsResult]] = await Promise.all([
+          Promise.allSettled(canDrift ? [invoke<string>("check_project_drift", { name })] : []),
+          Promise.allSettled([invoke<string>("check_project_problems", { name })]),
         ]);
         if (cancelled) return;
         applyProblemsResult(name, problemsResult);
+        if (!driftResult) return;
         const report = applyDriftResult(name, driftResult);
         // The conflict dialogs belong to the open project only.
         if (report === null || selectedKeyRef.current !== name) return;
@@ -3613,17 +3619,24 @@ export function ProjectEditor({
     await Promise.all([refreshProblemsReport(projectKey), recheckDrift(projectKey)]);
   };
 
-  // The repair is done and may have synced the project, so a failed refresh
-  // must not read as a failed repair.
-  const handleSkillRepaired = async (projectKey: string) => {
+  // Refreshed after a failure too: the change may be saved, or the project may
+  // have changed since the check. A failed refresh must not read as a failed
+  // repair.
+  const handleSkillRepaired = async (projectKey: string, { removed, error: repairError }: SkillRepair) => {
     notifyProjectUpdated();
     if (selectedKeyRef.current !== projectKey) return;
+    setError(repairError);
+    // The refresh keeps unsaved edits, and the held skill list with them. The
+    // next save would put the name back.
+    if (removed !== null) {
+      setProject((held) => (held ? { ...held, skills: held.skills.filter((skill) => skill !== removed) } : held));
+    }
     await Promise.all([
       refreshCheckoutDecisions(projectKey).catch((err: unknown) =>
         console.warn(`Could not refresh '${projectKey}' after a skill repair:`, err),
       ),
       refreshProblemsReport(projectKey),
-      recheckDrift(projectKey),
+      project && project.agents.length > 0 ? recheckDrift(projectKey) : null,
     ]);
   };
 

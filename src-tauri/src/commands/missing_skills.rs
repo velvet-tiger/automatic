@@ -1,26 +1,70 @@
 //! Repairs for a skill a project names that the library no longer has. The
 //! problems check reports them, see `sync::check_project_problems`.
 
+use serde::Serialize;
+
 use crate::activity::{self, ActivityEvent};
 use crate::core;
 
 use super::project_sweeps::{ensure_not_being_deleted, hold_library_writes};
-use super::projects::{ensure_writable, sync_configured_project};
+use super::projects::{
+    ensure_writable, is_sync_target, sync_configured_project, with_each_project_mut,
+};
 use super::skills::queue_skill_sweep;
+
+/// What [`restore_missing_skill`] did.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SkillRestore {
+    /// The skill is back in the library. `sync_error` says why this project
+    /// could not be synced afterwards, if it could not.
+    Restored { sync_error: Option<String> },
+    /// Nothing changed. These projects hold different content for the skill,
+    /// which the restore would replace. Call again with their keys to go on.
+    NeedsConfirmation { projects: Vec<AffectedProject> },
+}
+
+/// A project whose own content for a skill a restore would replace.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct AffectedProject {
+    /// Its unique identifier. Names can repeat.
+    pub key: String,
+    pub name: String,
+}
+
+/// What [`remove_missing_skill`] did: the name is out of the project's list.
+/// `sync_error` says why the project could not be synced, if it could not.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct SkillRemoval {
+    pub sync_error: Option<String>,
+}
 
 /// Put a missing skill back in the library from the project's own copy, and
 /// sync the projects that name it. `name` is the project's identifier.
 ///
+/// That sync replaces the copies other projects hold. When one differs and
+/// its key is not in `acknowledged`, nothing changes and the reply names
+/// every such project, see [`SkillRestore::NeedsConfirmation`].
+///
 /// Allowed for a read-only or archived project, whose folder is only read.
-/// See [`core::restore_missing_skill`] for what is refused. An error after
-/// the restore says that the skill is back.
+/// See [`core::stage_missing_skill`] for what is refused. An error means that
+/// nothing was restored.
 #[tauri::command(async)]
-pub fn restore_missing_skill(name: &str, skill_name: &str) -> Result<(), String> {
+pub fn restore_missing_skill(
+    name: &str,
+    skill_name: &str,
+    acknowledged: Vec<String>,
+) -> Result<SkillRestore, String> {
     ensure_not_being_deleted(&format!("skill:{skill_name}"), skill_name)?;
     let writes = hold_library_writes();
     let ident = core::canonical_project_ident(name)?;
     let mut project = read_project(&ident)?;
-    core::restore_missing_skill(&project, skill_name)?;
+    let staged = core::stage_missing_skill(&project, skill_name)?;
+    let projects = projects_with_other_content(&ident, skill_name, &staged);
+    if projects.iter().any(|other| !acknowledged.contains(&other.key)) {
+        return Ok(SkillRestore::NeedsConfirmation { projects });
+    }
+    staged.publish()?;
     activity::log(
         &ident,
         ActivityEvent::SkillAdded,
@@ -35,17 +79,36 @@ pub fn restore_missing_skill(name: &str, skill_name: &str) -> Result<(), String>
     drop(writes);
     // Other projects may name the skill too.
     queue_skill_sweep(skill_name);
-    synced.map_err(|e| {
-        format!("Skill '{skill_name}' is back in the library, but the project could not be synced: {e}")
-    })
+    Ok(SkillRestore::Restored { sync_error: synced.err() })
+}
+
+/// The projects other than `ident` that name the skill, that the sweep after
+/// a restore writes to, and whose content for it differs from `staged`.
+fn projects_with_other_content(
+    ident: &str,
+    skill_name: &str,
+    staged: &core::StagedSkill,
+) -> Vec<AffectedProject> {
+    let mut affected = Vec::new();
+    with_each_project_mut(|key, project| {
+        if key != ident
+            && is_sync_target(project)
+            && project.skills.iter().any(|skill| skill == skill_name)
+            && staged.replaces_other_content(project)
+        {
+            affected.push(AffectedProject { key: key.to_string(), name: project.name.clone() });
+        }
+    });
+    affected
 }
 
 /// Take a missing skill out of the project's list, and sync the project.
 /// The sync deletes the project's own copy. An archived project is saved but
 /// not synced. Refused when the project is read-only, when the skill is not
-/// missing, or when a profile or integration would put the name back.
+/// missing, or when a profile or integration would put the name back. An
+/// error means that the project's list did not change.
 #[tauri::command(async)]
-pub fn remove_missing_skill(name: &str, skill_name: &str) -> Result<(), String> {
+pub fn remove_missing_skill(name: &str, skill_name: &str) -> Result<SkillRemoval, String> {
     let _writes = hold_library_writes();
     ensure_writable(name)?;
     let ident = core::canonical_project_ident(name)?;
@@ -63,9 +126,7 @@ pub fn remove_missing_skill(name: &str, skill_name: &str) -> Result<(), String> 
         "Missing skill removed from project",
         skill_name,
     );
-    sync_configured_project(&mut project).map_err(|e| {
-        format!("Skill '{skill_name}' was removed from the project, but the project could not be synced: {e}")
-    })
+    Ok(SkillRemoval { sync_error: sync_configured_project(&mut project).err() })
 }
 
 fn read_project(ident: &str) -> Result<core::Project, String> {
@@ -86,12 +147,7 @@ fn ensure_not_provided(project: &core::Project, skill_name: &str) -> Result<(), 
             quoted(profiles)
         ));
     }
-    let integrations: Vec<String> = project
-        .integration_contributions
-        .iter()
-        .filter(|(_, provided)| provided.skills.iter().any(|skill| skill == skill_name))
-        .map(|(id, _)| id.clone())
-        .collect();
+    let integrations = core::integrations_providing_skill(project, skill_name);
     if !integrations.is_empty() {
         return Err(format!(
             "Skill '{skill_name}' comes from the integration {}. Detach the integration instead.",
@@ -108,6 +164,22 @@ mod tests {
     use crate::sync::{check_project_problems, ProjectProblemKind};
     use std::fs;
     use std::path::Path;
+
+    /// Restore as the first click does, with nothing acknowledged.
+    fn restore(name: &str) -> Result<SkillRestore, String> {
+        restore_missing_skill(name, "lost", Vec::new())
+    }
+
+    const RESTORED: SkillRestore = SkillRestore::Restored { sync_error: None };
+
+    fn missing_in_report(name: &str) -> Vec<crate::sync::MissingSkill> {
+        check_project_problems(&read_back(name))
+            .expect("check")
+            .problems
+            .into_iter()
+            .flat_map(|problem| problem.missing_skills)
+            .collect()
+    }
 
     fn write_copy(dir: &Path) {
         let copy = dir.join(".agents/skills/lost");
@@ -174,7 +246,7 @@ mod tests {
         with_temp_home(|_| {
             let (_keep, dir) = make_project("app", |p| p.skills = vec!["lost".to_string()]);
             write_copy(&dir);
-            restore_missing_skill("app", "lost").expect("restore");
+            assert_eq!(restore("app"), Ok(RESTORED));
 
             assert_eq!(core::read_skill_raw("lost").unwrap(), "# Lost\n");
             assert!(dir.join(".agents/skills/lost/references/a.md").is_file());
@@ -190,7 +262,7 @@ mod tests {
             let (_keep, dir) = make_project("app", |p| p.skills = vec!["lost".to_string()]);
             write_copy(&dir);
             core::set_project_read_only("app", true).expect("read only");
-            restore_missing_skill("app", "lost").expect("restore");
+            assert_eq!(restore("app"), Ok(RESTORED));
             assert_eq!(core::read_skill_raw("lost").unwrap(), "# Lost\n");
             assert!(!dir.join(".claude").exists(), "a read-only project is not synced");
         });
@@ -231,6 +303,146 @@ mod tests {
             core::set_project_read_only("locked", true).expect("read only");
             remove_missing_skill("locked", "lost").expect_err("read-only");
             assert_eq!(read_back("locked").skills, ["lost"]);
+        });
+    }
+
+    #[test]
+    fn a_skill_an_integration_provides_is_reported_and_not_removed() {
+        with_temp_home(|_| {
+            let (_keep, _) = make_project("app", |p| {
+                p.skills = vec!["lost".to_string()];
+                let provided = core::ProfileContribution {
+                    skills: vec!["lost".to_string()],
+                    ..Default::default()
+                };
+                p.integration_contributions.insert("tracker".to_string(), provided);
+            });
+            assert_eq!(missing_in_report("app")[0].integrations, ["tracker"]);
+            let error = remove_missing_skill("app", "lost").unwrap_err();
+            assert!(error.contains("integration 'tracker'"), "{error}");
+            assert_eq!(read_back("app").skills, ["lost"]);
+        });
+    }
+
+    #[test]
+    fn the_report_says_when_a_removal_deletes_a_copy_that_cannot_be_restored() {
+        with_temp_home(|_| {
+            let (_keep, dir) = make_project("app", |p| p.skills = vec!["lost".to_string()]);
+            let only_copy = dir.join(".claude/skills/lost");
+            fs::create_dir_all(&only_copy).expect("mkdir");
+            fs::write(only_copy.join("SKILL.md"), "# Lost\n").expect("write");
+            let missing = missing_in_report("app");
+            assert!(!missing[0].has_copy);
+            assert!(missing[0].removal_deletes);
+
+            assert_eq!(remove_missing_skill("app", "lost"), Ok(SkillRemoval { sync_error: None }));
+            assert!(!only_copy.exists(), "the sync deletes what the report warns about");
+        });
+    }
+
+    #[test]
+    fn the_report_says_when_a_library_folder_is_in_the_way() {
+        with_temp_home(|_| {
+            let (_keep, dir) = make_project("app", |p| p.skills = vec!["lost".to_string()]);
+            write_copy(&dir);
+            assert_eq!(missing_in_report("app")[0].restore_blocked, None);
+            let taken = core::get_library_skills_dir().expect("dir").join("lost");
+            fs::create_dir_all(&taken).expect("mkdir");
+            let missing = missing_in_report("app");
+            let blocked = missing[0].restore_blocked.as_deref().expect("blocked");
+            assert!(blocked.contains("is in the way"), "{blocked}");
+            let error = restore("app").unwrap_err();
+            assert!(error.contains(blocked), "{error}");
+        });
+    }
+
+    #[test]
+    fn missing_skills_are_reported_for_a_project_with_no_agents() {
+        with_temp_home(|_| {
+            let (_keep, _) = make_project("app", |p| {
+                p.skills = vec!["lost".to_string()];
+                p.agents.clear();
+            });
+            assert_eq!(missing_in_report("app").len(), 1);
+        });
+    }
+
+    #[test]
+    fn restore_asks_before_it_replaces_other_content_in_other_projects() {
+        with_temp_home(|_| {
+            let project = |name: &str, text: Option<&str>| {
+                let (keep, dir) = make_project(name, |p| p.skills = vec!["lost".to_string()]);
+                write_copy(&dir);
+                if let Some(text) = text {
+                    fs::write(dir.join(".agents/skills/lost/SKILL.md"), text).expect("write");
+                }
+                (keep, dir, read_back(name).local_key)
+            };
+            let (_a, ..) = project("app", None);
+            let (_b, ..) = project("same", None);
+            let (_c, first, first_key) = project("first", Some("# First\n"));
+            let (_d, second, second_key) = project("second", None);
+            let (_e, locked, _) = project("locked", Some("# Locked\n"));
+            core::set_project_read_only("locked", true).expect("read only");
+            let (_f, archived, _) = project("archived", Some("# Archived\n"));
+            core::set_project_archived("archived", true).expect("archive");
+            let text = |dir: &Path| {
+                fs::read_to_string(dir.join(".agents/skills/lost/SKILL.md")).expect("read")
+            };
+            let affected = |key: &str, name: &str| AffectedProject {
+                key: key.to_string(),
+                name: name.to_string(),
+            };
+
+            assert_eq!(
+                restore("app"),
+                Ok(SkillRestore::NeedsConfirmation { projects: vec![affected(&first_key, "first")] })
+            );
+            assert_eq!(core::read_skill_raw("lost").unwrap(), "", "nothing changed");
+            assert_eq!(text(&first), "# First\n");
+            let library = core::get_library_skills_dir().expect("dir");
+            assert_eq!(fs::read_dir(library).expect("read").count(), 0, "no staging folder is left");
+
+            // Another project differs by the time the user confirms.
+            fs::write(second.join(".agents/skills/lost/SKILL.md"), "# Second\n").expect("write");
+            let again = restore_missing_skill("app", "lost", vec![first_key.clone()]).unwrap();
+            let SkillRestore::NeedsConfirmation { projects } = again else {
+                panic!("must ask again: {again:?}");
+            };
+            assert_eq!(projects.len(), 2);
+            assert!(projects.contains(&affected(&second_key, "second")));
+            assert_eq!(text(&second), "# Second\n");
+
+            assert_eq!(
+                restore_missing_skill("app", "lost", vec![first_key, second_key]),
+                Ok(RESTORED)
+            );
+            assert_eq!((text(&first), text(&second)), ("# Lost\n".into(), "# Lost\n".into()));
+            assert_eq!(text(&locked), "# Locked\n");
+            assert_eq!(text(&archived), "# Archived\n");
+        });
+    }
+
+    #[test]
+    fn a_failed_sync_is_told_apart_from_a_failed_repair() {
+        with_temp_home(|_| {
+            let (_keep, dir) = make_project("app", |p| {
+                p.skills = vec!["lost".to_string(), "gone".to_string()];
+            });
+            write_copy(&dir);
+            // A file where the sync needs a folder.
+            fs::write(dir.join(".claude"), "in the way").expect("write");
+
+            let SkillRestore::Restored { sync_error } = restore("app").expect("restored") else {
+                panic!("nothing to confirm");
+            };
+            assert!(sync_error.is_some());
+            assert_eq!(core::read_skill_raw("lost").unwrap(), "# Lost\n");
+
+            let removal = remove_missing_skill("app", "gone").expect("removed");
+            assert!(removal.sync_error.is_some());
+            assert_eq!(read_back("app").skills, ["lost"]);
+            remove_missing_skill("app", "gone").expect_err("nothing left to remove");
         });
     }
 }

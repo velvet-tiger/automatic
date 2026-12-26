@@ -624,7 +624,36 @@ fn apply_file_ops_plan(plan: &FileOpsPlan) -> FileOpsOutcome {
 /// delete refuses them, and a bundled skill is installed again on the next
 /// launch, so its references must stay.
 fn prunable_assets(kind: &str, machine_name: &str) -> Result<Vec<DeletedAsset>, String> {
-    use super::deletion_guards::{protection_of, LibraryAssetKind};
+    use super::deletion_guards::protection_of;
+    let Some((guard, names)) = library_assets_of(kind)? else {
+        return Ok(Vec::new());
+    };
+    Ok(names
+        .into_iter()
+        .filter(|name| name.eq_ignore_ascii_case(machine_name))
+        .filter(|name| matches!(protection_of(guard, name), Ok(None)))
+        .map(|name| DeletedAsset { kind: kind.to_string(), name })
+        .collect())
+}
+
+/// Whether an asset a sync deleted is back in the library, because the user
+/// saved, installed or restored it since. The match ignores letter case, as
+/// the file system may. Reads only.
+pub(crate) fn asset_exists(asset: &DeletedAsset) -> Result<bool, String> {
+    // The skill list leaves out some skills that can still be read.
+    if asset.kind == "skill" && !super::skills::read_skill(&asset.name)?.is_empty() {
+        return Ok(true);
+    }
+    Ok(library_assets_of(&asset.kind)?
+        .is_some_and(|(_, names)| names.iter().any(|name| name.eq_ignore_ascii_case(&asset.name))))
+}
+
+/// The names of this device's assets of one kind, with the kind its delete
+/// guard uses. `None` for a kind that no project or profile can name.
+fn library_assets_of(
+    kind: &str,
+) -> Result<Option<(super::deletion_guards::LibraryAssetKind, Vec<String>)>, String> {
+    use super::deletion_guards::LibraryAssetKind;
     let (guard, names) = match kind {
         "skill" => (LibraryAssetKind::Skill, super::skills::list_skill_names()),
         "rule" => (
@@ -645,15 +674,9 @@ fn prunable_assets(kind: &str, machine_name: &str) -> Result<Vec<DeletedAsset>, 
             super::mcp_servers::list_mcp_server_configs(),
         ),
         // Nothing names an asset of another kind.
-        _ => return Ok(Vec::new()),
+        _ => return Ok(None),
     };
-    let names: Vec<String> = names?;
-    Ok(names
-        .into_iter()
-        .filter(|name| name.eq_ignore_ascii_case(machine_name))
-        .filter(|name| matches!(protection_of(guard, name), Ok(None)))
-        .map(|name| DeletedAsset { kind: kind.to_string(), name })
-        .collect())
+    Ok(Some((guard, names?)))
 }
 
 /// Dispatch a write to the right per-kind writer. The `payload` shape matches

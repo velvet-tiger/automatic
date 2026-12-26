@@ -1938,7 +1938,7 @@ fn sweep_project_changes<M, A>(
 
 /// Whether a project has somewhere to sync to. An archived project has
 /// none: every library sweep and follow-up sync skips it.
-fn is_sync_target(project: &core::Project) -> bool {
+pub(crate) fn is_sync_target(project: &core::Project) -> bool {
     !project.directory.is_empty()
         && !project.agents.is_empty()
         && !project.is_read_only_here()

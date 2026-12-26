@@ -2,7 +2,7 @@
  * The Skills list in a session: which skills a project has, and the
  * message that runs one with each agent.
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import {
   librarySkillList,
@@ -114,6 +114,22 @@ describe("loadSessionSkills", () => {
     });
     const { project } = await loadSessionSkills("app");
     expect(project.filter((s) => s.missing).map((s) => s.name)).toEqual(["gone"]);
+  });
+
+  it("still lists every skill when one cannot be read", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockInvoke({
+      read_project: JSON.stringify({ skills: ["listed", "unlisted", "broken"] }),
+      get_skills: [{ name: "listed", description: null }],
+      read_skill: (args: unknown) =>
+        (args as { name: string }).name === "broken" ? Promise.reject("permission denied") : "# Unlisted",
+    });
+    const { project } = await loadSessionSkills("app");
+    expect(project.map((s) => [s.name, s.missing])).toEqual([
+      ["broken", true],
+      ["listed", false],
+      ["unlisted", false],
+    ]);
   });
 });
 

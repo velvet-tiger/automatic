@@ -256,6 +256,14 @@ describe("missing skills", () => {
       ids(inputs({ problemsReport: { has_problems: true, problems: [missing(title)] } }));
     expect(id("A skill is not in your library")).toEqual(id("2 skills are not in your library"));
   });
+
+  it("shows for a project without agents, where the other problems do not apply", () => {
+    const missing: ProjectProblem = { ...problem, kind: "missing_skills" };
+    const report = { has_problems: true, problems: [problem, missing], notes: ["n"] };
+    const noAgents = project({ agents: [] });
+    expect(ids(inputs({ project: noAgents, problemsReport: report }))).toEqual(["problem:missing_skills#0"]);
+    expect(ids(inputs({ project: noAgents, problemsCheckError: "e" }))).toHaveLength(1);
+  });
 });
 
 describe("countNotices", () => {

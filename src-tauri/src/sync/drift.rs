@@ -87,11 +87,22 @@ pub struct ProjectProblem {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct MissingSkill {
     pub name: String,
-    /// Whether the project folder holds a copy that can be restored.
+    /// Whether the project folder holds a copy that can be read.
     pub has_copy: bool,
+    /// Why that copy cannot be restored: something in the library has the
+    /// name.  `None` when nothing is in the way or there is no copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_blocked: Option<String>,
+    /// Whether removing the name lets a sync delete a folder that holds the
+    /// skill in this project.  Can be true with no copy to restore.
+    #[serde(default)]
+    pub removal_deletes: bool,
     /// The attached profiles that provide it.  The name cannot be removed
     /// from the project while one does.
     pub profiles: Vec<String>,
+    /// The attached integrations that provide it, with the same effect.
+    #[serde(default)]
+    pub integrations: Vec<String>,
 }
 
 /// One agent config file that holds MCP server values in plain text.
@@ -151,10 +162,13 @@ pub fn check_project_problems(project: &Project) -> Result<ProjectProblemsReport
     let mut problems: Vec<ProjectProblem> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
 
-    if !project.directory.is_empty() && !project.agents.is_empty() {
+    if !project.directory.is_empty() {
         let dir = PathBuf::from(&project.directory);
+        // The Skills list marks a missing skill whatever agents there are.
         if dir.exists() {
             problems.extend(missing_skills_problem(project));
+        }
+        if dir.exists() && !project.agents.is_empty() {
             problems.extend(user_scope_conflict_problem(project));
             problems.extend(super::plain_text_values::plain_text_values_problem(project));
             problems.extend(junie_commands_as_subagents_problem(project));
@@ -207,10 +221,20 @@ pub fn check_project_problems(project: &Project) -> Result<ProjectProblemsReport
 fn missing_skills_problem(project: &Project) -> Option<ProjectProblem> {
     let missing_skills: Vec<MissingSkill> = crate::core::missing_library_skills(project)
         .into_iter()
-        .map(|name| MissingSkill {
-            has_copy: crate::core::project_skill_copy(project, &name).is_ok(),
-            profiles: crate::core::profiles_providing_skill(project, &name),
-            name,
+        .map(|name| {
+            let has_copy = crate::core::project_skill_copy(project, &name).is_ok();
+            MissingSkill {
+                has_copy,
+                restore_blocked: if has_copy {
+                    crate::core::skill_restore_blocker(&name).unwrap_or_else(Some)
+                } else {
+                    None
+                },
+                removal_deletes: crate::core::removal_deletes_skill_folder(project, &name),
+                profiles: crate::core::profiles_providing_skill(project, &name),
+                integrations: crate::core::integrations_providing_skill(project, &name),
+                name,
+            }
         })
         .collect();
     if missing_skills.is_empty() {
