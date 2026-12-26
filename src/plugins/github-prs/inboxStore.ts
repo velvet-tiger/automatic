@@ -12,6 +12,15 @@
  */
 
 import { useEffect, useSyncExternalStore } from "react";
+import { clearClosed, closedTime, forgetClosed, INBOX_SOURCE, recordClosed, withoutClosed } from "./closedPulls";
+import { editPull, samePull } from "./logic";
+import {
+  adoptAccount,
+  clearProjectPulls,
+  editProjectPull,
+  projectRows,
+  resetProjectPullsStoreForTests,
+} from "./projectPullsStore";
 import { clearPulls, preloadPulls } from "./pullPageStore";
 import { isInbox, isRecord } from "./storedShapes";
 import { loadInbox, type Inbox, type PullDetail, type PullSummary } from "./types";
@@ -70,40 +79,6 @@ let inFlight: Promise<void> | null = null;
 let generation = 0;
 /** How many Pull Requests pages are open. */
 let openViews = 0;
-/**
- * Pull requests known to be merged or closed, by `repo#number`, with when
- * they closed in ms since the epoch. GitHub's search lags a merge by
- * seconds to minutes, so a refresh can still list one as open. A listed
- * pull request is left out while it has no change after that time, so a
- * reopened one shows again. An entry goes once a refresh no longer lists it.
- * Not stored: the stored list is already saved without these rows.
- */
-const closedPulls = new Map<string, number>();
-
-function pullKey(repo: string, number: number): string {
-  return `${repo}#${number}`;
-}
-
-/** `pull` is closed as far as [`closedPulls`] knows, with no change since. */
-function knownClosed(pull: PullSummary): boolean {
-  const closedAt = closedPulls.get(pullKey(pull.repo, pull.number));
-  return closedAt !== undefined && Date.parse(pull.updatedAt) <= closedAt;
-}
-
-/**
- * `inbox` without the pull requests known to be closed. Forgets each
- * closed entry that the list no longer holds, or that changed since.
- */
-function withoutClosed(inbox: Inbox): Inbox {
-  if (closedPulls.size === 0) return inbox;
-  const listed = new Map(inbox.pulls.map((pull) => [pullKey(pull.repo, pull.number), pull]));
-  for (const key of [...closedPulls.keys()]) {
-    const pull = listed.get(key);
-    if (pull === undefined || !knownClosed(pull)) closedPulls.delete(key);
-  }
-  const pulls = inbox.pulls.filter((pull) => !knownClosed(pull));
-  return pulls.length === inbox.pulls.length ? inbox : { ...inbox, pulls };
-}
 
 const subscribers = new Set<() => void>();
 const openListeners = new Set<() => void>();
@@ -198,7 +173,9 @@ export function refreshInbox({ logged = false }: RefreshOptions = {}): Promise<v
   const request = loadInbox()
     .then((loaded) => {
       if (started !== generation) return;
-      const inbox = withoutClosed(loaded);
+      adoptAccount(loaded.login);
+      const pulls = withoutClosed(loaded.login, INBOX_SOURCE, loaded.pulls, () => !loaded.truncated);
+      const inbox = { ...loaded, pulls };
       const refreshedAt = Date.now();
       saveStored({ inbox, refreshedAt });
       update({ inbox, refreshedAt, attemptedAt: refreshedAt, error: null });
@@ -217,40 +194,46 @@ export function refreshInbox({ logged = false }: RefreshOptions = {}): Promise<v
   return request;
 }
 
-/** Store `inbox` as the current list, keeping when it loaded. */
-function replaceList(inbox: Inbox): void {
+/** Change one pull request's row in the inbox and every project's list fetched as `login`. */
+function editRows(login: string, repo: string, number: number, edit: (row: PullSummary) => PullSummary | null): void {
+  editProjectPull(login, repo, number, edit);
+  const current = state.inbox;
+  if (current === null || current.login !== login) return;
+  const pulls = editPull(current.pulls, { repo, number }, edit);
+  if (pulls === current.pulls) return;
+  const inbox = { ...current, pulls };
   if (state.refreshedAt !== null) saveStored({ inbox, refreshedAt: state.refreshedAt });
   update({ inbox });
 }
 
 /**
- * Take the state GitHub just reported for one pull request into the list
- * fetched as `login`, without waiting for the next refresh. A merged or
- * closed one leaves the list, and a refresh that still finds it, while
- * GitHub's search catches up, leaves it out. An open one has its row
- * updated. A detail older than its row, such as a cached one, is ignored.
+ * Take the state GitHub just reported for one pull request into the inbox
+ * and the projects' lists fetched as `login`, without waiting for the next
+ * refresh. A merged or closed one leaves every list, and a refresh that
+ * still finds it, while GitHub's search catches up, leaves it out. An open
+ * one has its rows updated. A detail older than a row, or than the time
+ * the pull request closed, such as a cached one, is ignored.
  */
 export function applyPullDetail(login: string, detail: PullDetail): void {
-  const current = state.inbox;
-  if (current === null || current.login !== login) return;
-  const key = pullKey(detail.repo, detail.number);
-  const row = current.pulls.find((pull) => pull.repo === detail.repo && pull.number === detail.number);
+  const { repo, number } = detail;
+  const rows = projectRows(login, repo, number);
+  if (state.inbox?.login === login) rows.push(...state.inbox.pulls.filter((pull) => samePull(pull, detail)));
   const updatedAt = Date.parse(detail.updatedAt);
-  if (row !== undefined && updatedAt < Date.parse(row.updatedAt)) return;
+  if (rows.some((row) => updatedAt < Date.parse(row.updatedAt))) return;
+  const closedAt = closedTime(login, repo, number);
 
   if (detail.state !== "OPEN") {
-    const closedAt = closedPulls.get(key);
     // A newer detail, such as of a reopened pull request, moved this entry
     // on. A merge made here has no time yet, so any detail sets it.
-    if (row === undefined && closedAt !== undefined && Number.isFinite(closedAt) && closedAt > updatedAt) return;
-    closedPulls.set(key, updatedAt);
-    if (row !== undefined) replaceList({ ...current, pulls: current.pulls.filter((pull) => pull !== row) });
+    if (rows.length === 0 && closedAt !== undefined && Number.isFinite(closedAt) && closedAt > updatedAt) return;
+    recordClosed(login, repo, number, updatedAt);
+    editRows(login, repo, number, () => null);
     return;
   }
 
-  closedPulls.delete(key);
-  if (row === undefined) return;
-  const next: PullSummary = {
+  if (closedAt !== undefined && updatedAt <= closedAt) return;
+  forgetClosed(login, repo, number);
+  editRows(login, repo, number, (row) => ({
     ...row,
     title: detail.title,
     isDraft: detail.isDraft,
@@ -264,22 +247,17 @@ export function applyPullDetail(login: string, detail: PullDetail): void {
     baseRef: detail.baseRef,
     isCrossRepository: detail.isCrossRepository,
     labels: detail.labels,
-  };
-  if (JSON.stringify(next) === JSON.stringify(row)) return;
-  replaceList({ ...current, pulls: current.pulls.map((pull) => (pull === row ? next : pull)) });
+  }));
 }
 
 /**
- * Take a merge GitHub just made of one pull request into the list fetched
- * as `login`: its row leaves the list at once. Its detail, loaded next,
- * records when it closed, which lets a later reopen show it again.
+ * Take a merge GitHub just made of one pull request into the inbox and the
+ * projects' lists fetched as `login`: its rows leave at once. Its detail,
+ * loaded next, records when it closed, which lets a later change show it again.
  */
 export function markPullMerged(login: string, repo: string, number: number): void {
-  const current = state.inbox;
-  if (current === null || current.login !== login) return;
-  closedPulls.set(pullKey(repo, number), Number.POSITIVE_INFINITY);
-  const pulls = current.pulls.filter((pull) => pull.repo !== repo || pull.number !== number);
-  if (pulls.length !== current.pulls.length) replaceList({ ...current, pulls });
+  recordClosed(login, repo, number, Number.POSITIVE_INFINITY);
+  editRows(login, repo, number, () => null);
 }
 
 /**
@@ -291,13 +269,15 @@ export function markInboxAttempt(): void {
 }
 
 /**
- * Forget the stored list and the cached pull request pages, such as when
- * GitHub is signed out or the plugin is turned off. A refresh still running is dropped when it ends.
+ * Forget the stored list, the projects' lists and the cached pull request
+ * pages, such as when GitHub is signed out or the plugin is turned off.
+ * Refreshes still running are dropped when they end.
  */
 export function clearInbox(): void {
   generation += 1;
   inFlight = null;
-  closedPulls.clear();
+  clearClosed();
+  clearProjectPulls();
   saveStored(null);
   clearPulls();
   update({ inbox: null, refreshedAt: null, loading: false, logged: false, error: null });
@@ -340,7 +320,8 @@ export function resetInboxStoreForTests(): void {
   inFlight = null;
   generation += 1;
   openViews = 0;
-  closedPulls.clear();
+  clearClosed();
+  resetProjectPullsStoreForTests();
   hydrate();
   notify();
 }

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { MemoryRecord } from "../../../../components/MemoryBrowser";
 import type { McpConnectionStatus } from "../../../../components/McpConnectionBadge";
 import type { DevServerStatus } from "../../../../plugins/dev-servers/types";
+import { listProjectScripts, type ScriptList } from "../../../../plugins/scripts/types";
 import type { Feature } from "../../../../plugins/build/Features";
 import { checkErrorText } from "../../../workspace/projects/helpers";
 import { gitStateFromReply, type ProjectGitState } from "../../../workspace/projects/editor/useProjectGitActivity";
@@ -99,6 +100,11 @@ export function useProjectFeatures(projectKey: string, enabled: boolean): [Loade
       : null,
     projectKey,
   );
+}
+
+/** The project's scripts, as `folder` defines them, with a reload. Not read while `enabled` is false. */
+export function useProjectScripts(projectKey: string, folder: string | null, enabled: boolean): [Loaded<ScriptList>, () => Promise<void>] {
+  return useLoaded(enabled ? () => listProjectScripts(projectKey, folder) : null, JSON.stringify([projectKey, folder]));
 }
 
 /**

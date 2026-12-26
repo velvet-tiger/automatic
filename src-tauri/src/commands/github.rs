@@ -3,7 +3,7 @@
 //! keychain, git) off the async runtime itself.
 
 use crate::core::github::{
-    self, GitHubStatus, Inbox, MergeMethod, MergeOutcome, PullDetail, PullFiles, ReviewEvent,
+    self, GitHubStatus, Inbox, MergeMethod, MergeOutcome, ProjectPulls, PullDetail, PullFiles, ReviewEvent,
 };
 
 /// Where the GitHub token comes from, and who it signs in as. `recheck`
@@ -29,6 +29,13 @@ pub async fn github_clear_token() -> Result<GitHubStatus, String> {
 #[tauri::command]
 pub async fn github_inbox() -> Result<Inbox, String> {
     github::inbox().await
+}
+
+/// Every open pull request in the github.com repositories of the project
+/// with key `project` (see `ProjectTag::key`).
+#[tauri::command]
+pub async fn github_project_pulls(project: String) -> Result<ProjectPulls, String> {
+    github::project_pulls(project).await
 }
 
 /// One pull request's description, checks, reviews and merge options.

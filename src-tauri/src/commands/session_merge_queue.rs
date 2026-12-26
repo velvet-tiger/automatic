@@ -242,6 +242,28 @@ pub async fn session_merge_queue_remove(
     Ok(())
 }
 
+/// Archive `session` once `project`'s merge queue has merged its branch.
+/// Allowed while its merge runs. Refused when it is not in the queue.
+#[tauri::command]
+pub async fn session_merge_queue_archive_when_done(
+    app: AppHandle,
+    queues: State<'_, SessionMergeQueues>,
+    project: String,
+    session: String,
+) -> Result<(), String> {
+    let queue = queues.queue()?;
+    let (ident, changed) = blocking(move || {
+        let ident = crate::core::canonical_project_ident(&project)?;
+        let changed = queue.archive_when_done(&ident, &session)?;
+        Ok((ident, changed))
+    })
+    .await?;
+    if changed {
+        announce(&app, &ident);
+    }
+    Ok(())
+}
+
 /// `project`'s merge queue, first session first.
 #[tauri::command]
 pub async fn session_merge_queue_list(queues: State<'_, SessionMergeQueues>, project: String) -> Result<Vec<QueuedSession>, String> {

@@ -16,6 +16,8 @@ export interface SessionMergeQueue {
   /** Adds the session. With `archiveAfter`, its chat is archived once its branch is merged. */
   add: (archiveAfter: boolean) => void;
   remove: () => void;
+  /** Archives the chat of the queued session once its branch is merged. */
+  archiveWhenDone: () => void;
 }
 
 /**
@@ -105,6 +107,10 @@ export function useMergeQueue(project: string, sessionId: string, enabled: boole
     () => void change(() => invoke("session_merge_queue_remove", { project, session: sessionId })),
     [change, project, sessionId],
   );
+  const archiveWhenDone = useCallback(
+    () => void change(() => invoke("session_merge_queue_archive_when_done", { project, session: sessionId })),
+    [change, project, sessionId],
+  );
 
-  return { place, known: queue !== null, error: actionError ?? readError, busy, add, remove };
+  return { place, known: queue !== null, error: actionError ?? readError, busy, add, remove, archiveWhenDone };
 }

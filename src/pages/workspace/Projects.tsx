@@ -35,6 +35,9 @@ interface ProjectsProps {
   /** When set, switch to this project tab immediately after selecting the project. */
   initialProjectTab?: string | null;
   onInitialProjectTabConsumed?: () => void;
+  /** The dev server to show in the Servers area, once. */
+  initialServerId?: string | null;
+  onInitialServerConsumed?: () => void;
   onNavigateToSkill?: (skillName: string) => void;
   onNavigateToMcpServer?: (serverName: string) => void;
   onNavigateToSkillStore?: (skillId: string) => void;
@@ -53,6 +56,8 @@ interface ProjectsProps {
    * Session links (cards, the switcher) need it; when unset, nothing about sessions shows.
    */
   onOpenProjectArea?: (projectKey: string, area: ProjectArea, tab?: ProjectEditorTab) => void;
+  /** Shows a dev server in its project's Servers area. */
+  onOpenProjectServer?: (projectKey: string, serverId: string) => void;
   /** Opens the Sessions view of the page's scope (`filterGroup`), from the switcher. */
   onShowScopeSessions?: () => void;
   /** Opens the Agent Map of the page's scope (`filterGroup`), from the switcher. */
@@ -100,6 +105,8 @@ export default function Projects({
   onInitialProjectConsumed,
   initialProjectTab = null,
   onInitialProjectTabConsumed,
+  initialServerId = null,
+  onInitialServerConsumed,
   onNavigateToSkill,
   onNavigateToMcpServer,
   onNavigateToSkillStore,
@@ -113,6 +120,7 @@ export default function Projects({
   onNavigateToContexts,
   projectArea = DEFAULT_PROJECT_AREA,
   onOpenProjectArea,
+  onOpenProjectServer,
   onShowScopeSessions,
   onShowScopeMap,
   onShowScopePulls,
@@ -476,6 +484,9 @@ export default function Projects({
       onOpenArea={(area, tab) => {
         if (openKey !== null) onOpenProjectArea?.(openKey, area, tab);
       }}
+      initialServerId={initialServerId}
+      onInitialServerConsumed={onInitialServerConsumed}
+      onOpenServer={openKey !== null && onOpenProjectServer ? (serverId) => onOpenProjectServer(openKey, serverId) : undefined}
       onOpenSession={(key) => onOpenProjectArea?.(key, "sessions")}
       sessions={agentSessionsEnabled === true ? sessions : null}
       editorProps={editorProps}

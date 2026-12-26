@@ -73,31 +73,33 @@ describe("withLastArea", () => {
 
 describe("shownArea", () => {
   it("shows the chosen area while its feature is on", () => {
-    expect(shownArea("sessions", true, false, false, false)).toBe("sessions");
-    expect(shownArea("settings", true, true, false, false)).toBe("settings");
-    expect(shownArea("servers", false, true, false, false)).toBe("servers");
+    expect(shownArea("sessions", true, false, false, false, false)).toBe("sessions");
+    expect(shownArea("settings", true, true, false, false, false)).toBe("settings");
+    expect(shownArea("servers", false, true, false, false, false)).toBe("servers");
   });
 
   it("shows Settings for Sessions while agents are off", () => {
-    expect(shownArea("sessions", false, true, false, false)).toBe("settings");
+    expect(shownArea("sessions", false, true, false, false, false)).toBe("settings");
   });
 
   it("shows Settings for Sessions while the setting loads", () => {
-    expect(shownArea("sessions", null, true, false, false)).toBe("settings");
+    expect(shownArea("sessions", null, true, false, false, false)).toBe("settings");
   });
 
   it("shows Settings for Servers while the Dev Servers plugin is off", () => {
-    expect(shownArea("servers", true, false, false, false)).toBe("settings");
+    expect(shownArea("servers", true, false, false, false, false)).toBe("settings");
   });
 
   it("shows Pull Requests while the GitHub plugin is on, and Settings while it is off", () => {
-    expect(shownArea("pulls", false, false, true, false)).toBe("pulls");
-    expect(shownArea("pulls", true, true, false, false)).toBe("settings");
+    expect(shownArea("pulls", false, false, true, false, false)).toBe("pulls");
+    expect(shownArea("pulls", true, true, false, false, false)).toBe("settings");
   });
 
   it("shows Git while the Git plugin is on, and Settings while it is off", () => {
-    expect(shownArea("git", false, false, false, true)).toBe("git");
-    expect(shownArea("git", true, true, true, false)).toBe("settings");
+    expect(shownArea("scripts", false, false, false, false, true)).toBe("scripts");
+    expect(shownArea("scripts", true, true, true, true, false)).toBe("settings");
+    expect(shownArea("git", false, false, false, true, false)).toBe("git");
+    expect(shownArea("git", true, true, true, false, false)).toBe("settings");
   });
 });
 

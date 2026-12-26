@@ -245,3 +245,29 @@ describe("ServersPanel quick add", () => {
     expect(callsTo("list_dev_server_scripts")).toHaveLength(0);
   });
 });
+
+describe("ServersPanel initial server", () => {
+  const scrollIntoView = vi.fn();
+  const original = Element.prototype.scrollIntoView;
+  afterEach(() => {
+    Element.prototype.scrollIntoView = original;
+    resetInvokeMock();
+  });
+
+  it("expands and scrolls to the requested server once", async () => {
+    Element.prototype.scrollIntoView = scrollIntoView;
+    mockInvoke({
+      list_dev_server_configs: [CONFIG, { ...CONFIG, id: "s2", name: "Docs" }],
+      list_dev_server_statuses: [],
+      get_dev_server_log: [],
+    });
+    const consumed = vi.fn();
+    render(
+      <ServersPanel projectKey="key-a" projectDirectory="/work/a" initialServerId="s2" onInitialServerConsumed={consumed} />,
+    );
+    expect(await screen.findByRole("button", { name: "Collapse log" })).toBeInTheDocument();
+    expect(callsTo("get_dev_server_log")).toEqual([{ id: "s2" }]);
+    expect(scrollIntoView.mock.contexts[0]).toHaveTextContent("Docs");
+    expect(consumed).toHaveBeenCalled();
+  });
+});

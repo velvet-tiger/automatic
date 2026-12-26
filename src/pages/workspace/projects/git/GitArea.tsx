@@ -1,6 +1,5 @@
 import { useCallback, useState } from "react";
-import { AlertCircle, CheckCircle2, GitBranch, Loader2, SquareTerminal, WrapText, X } from "lucide-react";
-import { useOptionalTerminal } from "../../../../components/terminal/TerminalContext";
+import { AlertCircle, CheckCircle2, GitBranch, Loader2, WrapText, X } from "lucide-react";
 import ChangesTab from "./ChangesTab";
 import HistoryTab from "./HistoryTab";
 import { BranchesTab, StashesTab, TagsTab } from "./RefTabs";
@@ -74,7 +73,7 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
     <GitWriteProvider project={projectKey} canWrite={trust?.trusted === true} dirty={hasChanges(status)} onChanged={bump}>
       <PushFlowProvider>
       <div className="flex-1 min-w-0 h-full flex flex-col bg-bg-base">
-        <RepoHeader status={status} />
+        <RepoHeader projectKey={projectKey} status={status} tick={tick} />
         {read.status === "failed" && <ErrorLine>Could not refresh the repository: {read.error}</ErrorLine>}
         {trustRead.status === "failed" && <ErrorLine>Could not check whether this folder is trusted: {trustRead.error}</ErrorLine>}
         {trust !== null && !trust.trusted && <TrustNotice project={projectKey} trust={trust} onTrusted={bump} />}
@@ -209,9 +208,8 @@ function ActionStatus() {
   );
 }
 
-/** The branch, its upstream with what there is to push and pull, the last fetch, Fetch, Pull, Push and Terminal. */
-function RepoHeader({ status }: { status: GitStatus }) {
-  const terminal = useOptionalTerminal();
+/** The branch, its upstream with what there is to push and pull, the last fetch, Fetch, Pull, Sync and Push. */
+function RepoHeader({ projectKey, status, tick }: { projectKey: string; status: GitStatus; tick: number }) {
   return (
     <div className="flex items-center gap-3 flex-wrap px-4 pt-4">
       <span className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input font-mono text-[12px] text-text-base">
@@ -236,18 +234,7 @@ function RepoHeader({ status }: { status: GitStatus }) {
       )}
       <span className="text-[11px] text-text-muted">{fetchedText(status.lastFetchSecs, Date.now())}</span>
       <span className="flex-1" />
-      <HeaderActions status={status} />
-      {terminal !== null && (
-        <button
-          type="button"
-          onClick={() => terminal.newTab()}
-          title="Open a terminal tab in this folder"
-          className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input text-[12px] text-text-base hover:bg-surface-hover"
-        >
-          <SquareTerminal size={13} aria-hidden="true" />
-          Terminal
-        </button>
-      )}
+      <HeaderActions projectKey={projectKey} status={status} tick={tick} />
     </div>
   );
 }

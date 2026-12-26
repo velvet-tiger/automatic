@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Loader2, MoreHorizontal } from "lucide-react";
 import { chooseDropdownSide } from "../../../../lib/dropdownPlacement";
 import { useGitWrite } from "./useGitWrite";
-import { refNameProblem } from "./writeLogic";
+import { BUSY_REASON, refNameProblem } from "./writeLogic";
 
 export type ActionTone = "default" | "primary" | "danger";
 
@@ -46,7 +46,7 @@ export function ActionButton({
       onClick={onClick}
       disabled={off}
       aria-label={label}
-      title={write.blockedReason ?? title}
+      title={write.blockedReason ?? (write.running !== null && !disabled ? BUSY_REASON : title)}
       className={`shrink-0 inline-flex items-center gap-1 rounded-md ${small ? "h-6 px-2 text-[11px]" : "h-7 px-3 text-[12px]"} ${TONE[tone]} disabled:opacity-40 disabled:cursor-not-allowed ${className}`}
     >
       {children}
@@ -299,7 +299,7 @@ export function RowMenu({
                     type="button"
                     role="menuitem"
                     disabled={off}
-                    title={item.write === true ? (write.blockedReason ?? item.disabledReason) : item.disabledReason}
+                    title={item.write === true ? (write.blockedReason ?? item.disabledReason ?? (write.running !== null ? BUSY_REASON : undefined)) : item.disabledReason}
                     onClick={() => {
                       setOpen(false);
                       item.onSelect();

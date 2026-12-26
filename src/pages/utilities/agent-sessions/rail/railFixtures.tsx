@@ -51,6 +51,7 @@ export function railRoutes(over: Record<string, InvokeRoute> = {}): Record<strin
     get_project_git_activity: null,
     list_features: [],
     list_dev_server_statuses: [],
+    list_project_scripts: { scripts: [], hidden: [], problems: [] },
     session_merge_queue_list: [],
     ...over,
   };
@@ -66,6 +67,7 @@ export interface RailSpies {
   insert: Mock<(text: string) => void>;
   attach: Mock<(paths: string[]) => void>;
   openProject: Mock<(tab?: ProjectEditorTab) => void>;
+  openServer: Mock<(serverId: string) => void>;
   openSkills: Mock<() => void>;
   onPinned: Mock<() => void>;
   compact: Mock<() => void>;
@@ -92,6 +94,7 @@ export function renderInRail(
     insert: vi.fn<(text: string) => void>(),
     attach: vi.fn<(paths: string[]) => void>(),
     openProject: vi.fn<(tab?: ProjectEditorTab) => void>(),
+    openServer: vi.fn<(serverId: string) => void>(),
     openSkills: vi.fn<() => void>(),
     onPinned: vi.fn<() => void>(),
     compact: vi.fn<() => void>(),
@@ -111,6 +114,7 @@ export function renderInRail(
       insert={spies.insert}
       attach={spies.attach}
       openProject={spies.openProject}
+      openServer={spies.openServer}
       openSkills={spies.openSkills}
       onPinned={spies.onPinned}
     >

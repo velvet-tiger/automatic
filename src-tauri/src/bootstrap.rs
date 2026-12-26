@@ -158,13 +158,14 @@ pub fn run_startup_housekeeping() {
                 eprintln!(
                     "[automatic] re-keyed project stores: {} memory file(s), {} feature row(s), \
                      {} activity row(s), {} recommendation row(s), {} group file(s), \
-                     {} dev-server file(s); backup in {}",
+                     {} dev-server file(s), {} scripts file(s); backup in {}",
                     stores.memory_files,
                     stores.feature_rows,
                     stores.activity_rows,
                     stores.recommendation_rows,
                     stores.group_files,
                     stores.dev_server_files,
+                    stores.script_files,
                     stores
                         .backup_dir
                         .as_ref()

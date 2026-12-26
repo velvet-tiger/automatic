@@ -105,12 +105,14 @@ describe("the bar's buttons", () => {
 
   it("puts it after the merge button, and drops both once queued", () => {
     const labels = (actions: { actions: { label: string }[] }) => actions.actions.map((a) => a.label);
-    expect(labels(withMergeQueue(unmergedActions()))).toEqual([
+    expect(labels(withMergeQueue(unmergedActions(), false))).toEqual([
       "Merge to main…",
       "Add to merge queue",
       "Explain changes",
       "Archive chat",
     ]);
-    expect(labels(whileQueued(unmergedActions()))).toEqual(["Explain changes", "Archive chat"]);
+    const place = { position: 1, branch: "session/s1", into: "main", waiting: null, agentCanFix: false, merging: false, archiveAfter: false };
+    expect(labels(whileQueued(unmergedActions(), place))).toEqual(["Explain changes", "Archive when done"]);
+    expect(labels(whileQueued(unmergedActions(), { ...place, archiveAfter: true }))).toEqual(["Explain changes"]);
   });
 });

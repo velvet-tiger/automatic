@@ -24,6 +24,8 @@ const FIELD = "agent_session_defaults";
 let defaults: SessionDefaults | null = null;
 /** The running read, so several screens share one. */
 let loading: Promise<void> | null = null;
+/** The last read failed, so `defaults` stays null until another one succeeds. */
+let failed = false;
 const subscribers = new Set<() => void>();
 
 function notify(): void {
@@ -39,6 +41,7 @@ function subscribe(callback: () => void): () => void {
 export async function loadSessionDefaults(): Promise<void> {
   const settings = await invoke<Record<string, unknown>>("read_settings");
   defaults = parseSessionDefaults(settings[FIELD]);
+  failed = false;
   notify();
 }
 
@@ -57,6 +60,7 @@ async function writeSessionDefaults(current: Record<string, unknown>, next: Sess
   const safe: SessionDefaults = next.permission_mode === "allowAll" ? { ...next, permission_mode: "ask" } : next;
   await invoke("write_settings", { settings: { ...current, [FIELD]: safe } });
   defaults = safe;
+  failed = false;
   notify();
 }
 
@@ -76,6 +80,15 @@ export function clearAgentDefaultChoice(agent: AgentId): Promise<void> {
 }
 
 /**
+ * Save the work type the New session screen starts with, by id, leaving
+ * every other default as it is. Throws as {@link saveAgentDefaultChoice}.
+ */
+export async function saveDefaultWorkType(id: string): Promise<void> {
+  const current = await invoke<Record<string, unknown>>("read_settings");
+  await writeSessionDefaults(current, { ...parseSessionDefaults(current[FIELD]), work_type: id });
+}
+
+/**
  * The saved defaults, or null until they are read. The first caller starts
  * the read. A read that fails is logged and leaves null, so new chats use
  * the built-in fallbacks.
@@ -86,12 +99,22 @@ export function useSessionDefaults(): SessionDefaults | null {
     loading = loadSessionDefaults()
       .catch((e: unknown) => {
         console.warn("[sessionDefaults] could not read the new session defaults:", e);
+        failed = true;
+        notify();
       })
       .finally(() => {
         loading = null;
       });
   }, []);
   return useSyncExternalStore(subscribe, () => defaults, () => null);
+}
+
+/**
+ * True once the read that {@link useSessionDefaults} starts has ended, also
+ * when it failed and the fallbacks apply.
+ */
+export function useSessionDefaultsSettled(): boolean {
+  return useSyncExternalStore(subscribe, () => defaults !== null || failed, () => false);
 }
 
 /**
@@ -109,5 +132,6 @@ export function useSessionStartLayers(): StartLayer[] {
 export function resetSessionDefaultsForTests(): void {
   defaults = null;
   loading = null;
+  failed = false;
   notify();
 }

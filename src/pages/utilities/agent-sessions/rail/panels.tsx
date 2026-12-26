@@ -9,6 +9,7 @@ import { LoadoutPanel } from "./LoadoutPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { NotesPanel } from "./NotesPanel";
 import { PullPanel } from "./PullPanel";
+import { ScriptsPanel } from "./ScriptsPanel";
 import { ServersPanel } from "./ServersPanel";
 import { SyncPanel } from "./SyncPanel";
 import { UsagePanel } from "./UsagePanel";
@@ -68,6 +69,11 @@ export const PANELS: Record<RailChipId, PanelSpec> = {
     title: "Dev servers",
     Body: ServersPanel,
     footer: (rail) => (rail.servers.status === "loaded" ? `${rail.servers.value.length} configured` : "Dev servers"),
+  },
+  scripts: {
+    title: "Scripts",
+    Body: ScriptsPanel,
+    footer: (rail) => (rail.worktree ? "Run in this session's worktree" : "Run in the project folder"),
   },
   git: {
     title: "Git",

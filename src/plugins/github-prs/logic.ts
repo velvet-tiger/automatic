@@ -5,7 +5,16 @@
  */
 import { isArchivedSession, type SessionSummary } from "../../lib/agentSessions";
 import type { ReviewStep } from "./reviewStore";
-import type { InboxReason, MergeMethod, ProjectTag, PullDetail, PullPurpose, PullSummary } from "./types";
+import type {
+  Inbox,
+  InboxReason,
+  MergeMethod,
+  ProjectPulls,
+  ProjectTag,
+  PullDetail,
+  PullPurpose,
+  PullSummary,
+} from "./types";
 
 /** Reason chips, in display order. */
 export const REASONS: { value: InboxReason; label: string }[] = [
@@ -15,8 +24,16 @@ export const REASONS: { value: InboxReason; label: string }[] = [
   { value: "mentioned", label: "Mentioned" },
 ];
 
-/** Chips that are on when the page opens: the pull requests that wait on the user, and their own. */
+/** Chips that are on when a page of the inbox opens: the pull requests that wait on the user, and their own. */
 export const DEFAULT_REASONS: readonly InboxReason[] = ["reviewRequested", "authored"];
+
+/**
+ * The chips that are on when a page opens with `scope`. A project's page
+ * lists every open pull request, so its chips start off.
+ */
+export function defaultReasons(scope: PullScope | undefined): InboxReason[] {
+  return scope?.kind === "project" ? [] : [...DEFAULT_REASONS];
+}
 
 /**
  * What the project picker narrows the list to: every pull request, the
@@ -52,6 +69,38 @@ export interface InboxFilter {
 /** The owner of a repository given as `owner/name`. */
 export function repoOwner(repo: string): string {
   return repo.split("/")[0] ?? "";
+}
+
+/** Whether two `owner/name` texts name the same repository. GitHub ignores case. */
+export function sameRepo(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+type PullId = Pick<PullSummary, "repo" | "number">;
+
+/** Whether `a` and `b` are the same pull request. */
+export function samePull(a: PullId, b: PullId): boolean {
+  return a.number === b.number && sameRepo(a.repo, b.repo);
+}
+
+/**
+ * `pulls` with the row of pull request `id` changed by `edit`, or removed
+ * when it returns null. The same array when nothing changed.
+ */
+export function editPull(
+  pulls: PullSummary[],
+  id: PullId,
+  edit: (row: PullSummary) => PullSummary | null,
+): PullSummary[] {
+  let changed = false;
+  const next = pulls.flatMap((row) => {
+    if (!samePull(row, id)) return [row];
+    const edited = edit(row);
+    if (edited !== null && JSON.stringify(edited) === JSON.stringify(row)) return [row];
+    changed = true;
+    return edited === null ? [] : [edited];
+  });
+  return changed ? next : pulls;
 }
 
 /** GitHub owner names ignore case. */
@@ -92,6 +141,73 @@ export function projectInScope(key: string, scope: PullScope | undefined): boole
 export function pullsInScope(pulls: readonly PullSummary[], scope: PullScope | undefined): PullSummary[] {
   if (scope === undefined) return [...pulls];
   return pulls.filter((pull) => pull.projects.some((p) => projectInScope(p.key, scope)));
+}
+
+/** A list and when it loaded, in ms since the epoch. */
+export interface Loaded<T> {
+  list: T;
+  loadedAt: number;
+}
+
+/** A project's list, with when its request started. GitHub was read no earlier. */
+export interface LoadedProject extends Loaded<ProjectPulls> {
+  requestedAt: number;
+}
+
+/**
+ * Whether `list` holds every open pull request of `repo`, so one it lacks
+ * is not open. A folder whose repository is unknown, or a repository left
+ * out, could be any, so then no repository counts as read in full.
+ */
+export function listsAllOf(list: ProjectPulls, repo: string): boolean {
+  return (
+    !list.truncated &&
+    list.skippedCount === 0 &&
+    list.unreadableFolders.length === 0 &&
+    !list.unreadable.some((name) => sameRepo(name, repo))
+  );
+}
+
+/**
+ * The pull requests of a project's page: every row of the project's own
+ * list, plus the inbox's rows tagged with the project `key` that the list
+ * may lack. Each pull request shows once, newest update first.
+ *
+ * Reasons come from the inbox, as only it knows them. It is matched on the
+ * pull request alone, since the inbox does not tag a renamed repository.
+ * The project tags come from the project's list, which does. The other
+ * fields come from the row with the later update, or, when both have the
+ * same, from the list that loaded last.
+ *
+ * An inbox row missing from the project's list is most likely closed, and
+ * GitHub's search has not caught up. It is left out when the list read all
+ * of its repository, and its request started after the inbox loaded or
+ * after the row last changed. The second holds when both lists load
+ * together. The start counts, not the end, since a pull request may open
+ * while the list loads. A newer row is a new or reopened pull request.
+ */
+export function mergeProjectPulls(
+  key: string,
+  inbox: Loaded<Inbox> | null,
+  project: LoadedProject | null,
+): PullSummary[] {
+  const tagged = inbox === null ? [] : pullsInScope(inbox.list.pulls, { kind: "project", key });
+  if (project === null) return tagged;
+  const { pulls } = project.list;
+  const rows = pulls.map((row) => {
+    const known = inbox?.list.pulls.find((pull) => samePull(pull, row));
+    if (inbox === null || known === undefined) return row;
+    const age = Date.parse(known.updatedAt) - Date.parse(row.updatedAt);
+    const inboxFresher = age > 0 || (age === 0 && inbox.loadedAt > project.loadedAt);
+    return { ...(inboxFresher ? known : row), reasons: known.reasons, projects: row.projects };
+  });
+  const closed = (row: PullSummary) =>
+    listsAllOf(project.list, row.repo) &&
+    ((inbox !== null && project.requestedAt >= inbox.loadedAt) || Date.parse(row.updatedAt) <= project.requestedAt);
+  const extra = tagged.filter((row) => !pulls.some((pull) => samePull(pull, row)) && !closed(row));
+  return [...rows, ...extra].sort(
+    (a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.repo.localeCompare(b.repo) || a.number - b.number,
+  );
 }
 
 /** One GitHub owner in the project picker, and its projects. */

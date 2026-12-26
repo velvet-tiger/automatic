@@ -57,8 +57,8 @@ pub fn command_shell(command: &str) -> ShellCommand {
     }
 }
 
-/// The longest command a chat may run. Longer text could push its tail
-/// out of view in the confirm strip.
+/// The longest command a chat or a saved script may run. Longer text could
+/// push its tail out of view in the confirm strip.
 pub const MAX_CHAT_COMMAND: usize = 500;
 
 /// `command`, trimmed, when a chat may run it, or why not. It must not be
@@ -76,7 +76,7 @@ pub fn checked_command(command: &str) -> Result<&str, String> {
     let length = command.chars().count();
     if length > MAX_CHAT_COMMAND {
         return Err(format!(
-            "The command is {} characters long. A command from chat can be at most {} characters.",
+            "The command is {} characters long. A command can be at most {} characters.",
             length, MAX_CHAT_COMMAND
         ));
     }
@@ -86,7 +86,7 @@ pub fn checked_command(command: &str) -> Result<&str, String> {
         .find(|(_, c)| !(*c == '\t' || (' '..='~').contains(c)))
     {
         return Err(format!(
-            "The command has a character that is not plain printable ASCII (U+{:04X}) at position {}. A command from chat may use only printable ASCII characters and tabs.",
+            "The command has a character that is not plain printable ASCII (U+{:04X}) at position {}. A command may use only printable ASCII characters and tabs.",
             c as u32,
             index + 1
         ));

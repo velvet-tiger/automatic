@@ -3,6 +3,7 @@ import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import WorkTypes from "./WorkTypes";
+import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
 import { GENERAL_WORK_TYPE, type WorkType } from "../../lib/workTypes";
 
 const SMALL: WorkType = { ...GENERAL_WORK_TYPE, id: "small-task", name: "Small task", instructions: "Be quick.", effort: "low" };
@@ -32,7 +33,67 @@ const saves = () =>
   invokeMock.mock.calls.filter(([cmd]) => cmd === "agent_session_save_work_type").map(([, args]) => (args as { workType: WorkType }).workType);
 
 describe("Settings > Work types", () => {
-  beforeEach(() => resetInvokeMock());
+  beforeEach(() => {
+    resetInvokeMock();
+    resetSessionDefaultsForTests();
+  });
+
+  /** Adds a settings.json to the backend, and returns what it holds now. */
+  const mockSettings = (settings: Record<string, unknown>) => {
+    const answer = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string, args: InvokeArgs) => {
+      if (cmd === "read_settings") return Promise.resolve(settings);
+      if (cmd !== "write_settings") return answer(cmd, args);
+      settings = (args as { settings: Record<string, unknown> }).settings;
+      return Promise.resolve();
+    });
+    return () => settings;
+  };
+
+  it("sets the default type and keeps the other settings", async () => {
+    mockBackend();
+    const stored = mockSettings({ sync_mode: "copy", agent_session_defaults: { agent: "codex", worktree: true } });
+    render(<WorkTypes />);
+    // General is the default until the user sets another.
+    expect(await screen.findByRole("button", { name: "General Default" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Set as default" })).toBeNull();
+    expect(screen.getByText(/New session screen starts with this work type/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Small task" }));
+    expect(screen.queryByText(/New session screen starts with this work type/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Set as default" }));
+    expect(await screen.findByRole("button", { name: "Small task Default" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "General" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Set as default" })).toBeNull();
+    expect(stored()).toMatchObject({
+      sync_mode: "copy",
+      agent_session_defaults: { agent: "codex", worktree: true, work_type: "small-task" },
+    });
+  });
+
+  it("shows General as the default once the default type is deleted", async () => {
+    mockBackend([{ ...SMALL, id: "mine", name: "Mine", builtIn: false }]);
+    mockSettings({ agent_session_defaults: { work_type: "mine" } });
+    render(<WorkTypes />);
+    fireEvent.click(await screen.findByRole("button", { name: "Mine Default" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(await screen.findByRole("button", { name: "General Default" })).toBeTruthy();
+  });
+
+  it("says so when the default cannot be saved", async () => {
+    mockBackend();
+    mockSettings({});
+    const answer = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string, args: InvokeArgs) =>
+      cmd === "write_settings" ? Promise.reject("disk full") : answer(cmd, args),
+    );
+    render(<WorkTypes />);
+    fireEvent.click(await screen.findByRole("button", { name: "Small task" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Set as default" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Set as default" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not set the default work type: disk full");
+    expect(screen.getByRole("button", { name: "General Default" })).toBeTruthy();
+  });
 
   it("edits a built-in type in place and restores the original", async () => {
     mockBackend();

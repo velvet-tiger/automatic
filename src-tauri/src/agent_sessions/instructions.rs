@@ -92,6 +92,13 @@ that run the step in the session folder. Each card has all three buttons, so wri
 block per reply, for the first step, and name any later steps in your text. Give other git \
 commands, or a push of another branch, as ```bash blocks.";
 
+/// For a session whose project has the Scripts plugin on. It follows
+/// [`WINDOW_TAIL`], whose bash block rule it builds on.
+const WINDOW_SCRIPTS: &str = "\
+- The Scripts plugin is on. When the user asks what they can run, or needs a build, test or similar \
+command, call `automatic_list_scripts` and offer those, each as a ```bash block. If a script's `folder` \
+is not the session folder, start its command with a `cd` there.";
+
 /// For a session with the `start_session` tool. Essentials are repeated in
 /// the tool's own description, because Claude keeps its first launch's
 /// instructions when a session resumes.
@@ -163,6 +170,8 @@ pub struct SessionFacts {
     pub archive_removes_worktree: bool,
     /// The Git plugin was on for the session's project when it launched.
     pub git_plugin: bool,
+    /// The Scripts plugin was on when the session launched.
+    pub scripts_plugin: bool,
     /// The session has the `start_session` tool.
     pub can_request_sessions: bool,
 }
@@ -198,6 +207,9 @@ pub fn window_behaviour(facts: &SessionFacts) -> String {
     parts.push(WINDOW_TAIL);
     if facts.git_plugin {
         parts.push(WINDOW_GIT);
+    }
+    if facts.scripts_plugin {
+        parts.push(WINDOW_SCRIPTS);
     }
     let window = parts.join("\n");
     if facts.can_request_sessions {
@@ -364,6 +376,7 @@ mod tests {
             work_type: None,
             archive_removes_worktree: true,
             git_plugin: true,
+            scripts_plugin: true,
             can_request_sessions: true,
         }
     }
@@ -394,6 +407,14 @@ mod tests {
         assert!(text.contains(&format!("{WINDOW_TAIL}\n{WINDOW_GIT}")), "the git line refines the bash rule, so it comes after it");
         facts.git_plugin = false;
         assert!(!session_instructions(&facts).contains("automatic-git"), "no plugin, no card");
+    }
+
+    #[test]
+    fn the_scripts_line_follows_the_plugin() {
+        let mut facts = all_facts(0);
+        assert!(session_instructions(&facts).contains("`automatic_list_scripts`"));
+        facts.scripts_plugin = false;
+        assert!(!session_instructions(&facts).contains("automatic_list_scripts"), "the tool refuses while the plugin is off");
     }
 
     /// The card reads these exact words (`GIT_TASKS` in `sessionGitLogic.ts`).
@@ -429,7 +450,7 @@ mod tests {
     fn every_fact_is_rendered_after_the_fixed_text() {
         let text = session_instructions(&all_facts(2));
         assert!(text.starts_with(SESSION_INSTRUCTIONS));
-        assert!(text.ends_with(&format!("{WINDOW_TAIL}\n{WINDOW_GIT}\n\n{WINDOW_START_SESSION}")));
+        assert!(text.ends_with(&format!("{WINDOW_TAIL}\n{WINDOW_GIT}\n{WINDOW_SCRIPTS}\n\n{WINDOW_START_SESSION}")));
         for part in [
             "The project is \"Web shop\". Automatic manages it.",
             "when you leave out the `project` argument.",
@@ -499,6 +520,7 @@ mod tests {
             work_type: None,
             archive_removes_worktree: false,
             git_plugin: false,
+            scripts_plugin: false,
             can_request_sessions: false,
         };
         let text = session_instructions(&facts);
@@ -551,11 +573,11 @@ mod tests {
     fn the_text_with_every_fact_stays_short() {
         // The text rides in the system prompt on every turn. The budget
         // allows the fixed text, all facts, 20 short paths, the terminal
-        // lines, the Git plugin line and the section on starting other
+        // lines, the Git and Scripts plugin lines and the section on starting other
         // sessions; growing it should be a choice,
         // not a side effect.
         let text = session_instructions(&all_facts(MAX_LISTED_FILES));
-        assert!(text.chars().count() < 5_400, "{} characters", text.chars().count());
+        assert!(text.chars().count() < 5_650, "{} characters", text.chars().count());
     }
 
     #[test]
@@ -575,6 +597,7 @@ mod tests {
             work_type: None,
             archive_removes_worktree: true,
             git_plugin: true,
+            scripts_plugin: true,
             can_request_sessions: true,
         };
         let text = session_instructions(&facts);

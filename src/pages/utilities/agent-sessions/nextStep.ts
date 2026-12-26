@@ -88,7 +88,9 @@ export type NextStepAction =
   | NextStepGit
   | NextStepQueue
   /** Archives the chat. */
-  | { id: string; label: string; kind: "archive" };
+  | { id: string; label: string; kind: "archive" }
+  /** Archives the chat once the merge queue has merged its branch. */
+  | { id: string; label: string; kind: "archiveWhenDone" };
 
 export interface NextStepActions {
   /** The buttons, most likely first. */

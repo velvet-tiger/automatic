@@ -7,6 +7,10 @@ import {
   previewLines,
   pushBlockText,
   strandText,
+  syncBlocked,
+  syncedNotice,
+  syncNext,
+  syncStoppedNotice,
   sidesNote,
   commitLabel,
   discardPreview,
@@ -41,6 +45,49 @@ describe("trustSummary", () => {
       "This repository sets core.sshCommand. 2 other settings are in the list too.",
     );
     expect(trustSummary([setting("pull.ff", null, false)])).toBe("This repository sets pull.ff.");
+  });
+});
+
+describe("Sync", () => {
+  const status = { branch: "main", upstream: "origin/main", upstreamGone: false, upstreamSameName: true, pushRemote: "origin", pushBlock: null };
+  const origin = { name: "origin", fetchUrl: "https://github.com/o/r.git", pushUrl: null };
+  const remotes = [origin, { ...origin, name: "fork" }];
+
+  it("is on only when Pull and Push are on and use the same remote branch", () => {
+    expect(syncBlocked(status, remotes)).toBeNull();
+    expect(syncBlocked({ ...status, branch: "team/a", upstream: "origin/team/a" }, remotes)).toBeNull();
+    expect(syncBlocked({ ...status, branch: null }, remotes)).toBe("HEAD is not on a branch");
+    expect(syncBlocked({ ...status, upstream: null }, remotes)).toBe("This branch has no upstream. Push it first to set one.");
+    expect(syncBlocked({ ...status, upstreamGone: true }, remotes)).toMatch(/gone/);
+    expect(syncBlocked({ ...status, pushBlock: { kind: "localFolder" } }, remotes)).toMatch(/folder on this computer/);
+    const elsewhere = "This branch pulls from origin/main but pushes to a different branch. Use Pull and Push instead.";
+    expect(syncBlocked({ ...status, branch: "feature", upstreamSameName: false }, remotes)).toBe(elsewhere);
+    expect(syncBlocked({ ...status, pushRemote: "fork" }, remotes)).toBe(elsewhere);
+  });
+
+  it("is off for a push address of another repository, but not for another address of the same one", () => {
+    const withPush = (pushUrl: string) => syncBlocked(status, [{ ...origin, pushUrl }]);
+    expect(withPush("git@github.com:o/r.git")).toBeNull();
+    expect(withPush("ssh://git@GitHub.com/o/r")).toBeNull();
+    expect(withPush("git@github.com:me/r.git")).toMatch(/^origin has a separate push address/);
+    expect(withPush("git@example.com:o/r.git")).toMatch(/separate push address/);
+    expect(syncBlocked(status, null)).toMatch(/not read/);
+    expect(syncBlocked(status, [])).toMatch(/no address for origin/);
+  });
+
+  it("pushes only after a pull that finished and left something to push", () => {
+    expect(syncNext({ kind: "upToDate" })).toBe("push");
+    expect(syncNext({ kind: "merged", from: "a", to: "b" })).toBe("push");
+    expect(syncNext({ kind: "updated", from: "a", to: "b", commits: 1 })).toBe("done");
+    expect(syncNext({ kind: "stopped", operation: "merge", conflicts: ["a"] })).toBe("stop");
+    expect(syncNext({ kind: "diverged", upstream: "origin/main", ahead: 1, behind: 1 })).toBe("stop");
+  });
+
+  it("says what it did", () => {
+    expect(syncedNotice({ kind: "upToDate" }, "origin/main")).toBe("Synced with origin/main. There was nothing to pull, and it now has every commit on this branch.");
+    expect(syncStoppedNotice({ kind: "stopped", operation: "merge", conflicts: ["a"] })).toBe(
+      "The merge stopped on 1 conflict. Resolve them in the Changes tab, then continue. Nothing was pushed. Sync again when the merge is done.",
+    );
   });
 });
 

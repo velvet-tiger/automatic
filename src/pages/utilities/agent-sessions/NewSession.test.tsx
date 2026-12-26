@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../../test/tauriMock";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import NewSession from "./NewSession";
 import { resetSessionDefaultsForTests } from "../../../lib/sessionDefaultsSetting";
 import type { AgentId, AgentSetup, ModelOption, SessionDefaults } from "../../../lib/agentSessions";
@@ -433,6 +433,7 @@ describe("NewSession unsent message", () => {
     let started: string | null = null;
     render(screenFor("key-app", (id) => (started = id)));
     fireEvent.change(messageBox(), { target: { value: "fix the build" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(started).toBe("session-1"));
     await waitFor(() => expect(localStorage.getItem("automatic.agentSessions.draft.key-app")).toBeNull());
@@ -458,6 +459,7 @@ describe("NewSession unsent message", () => {
       }),
     );
     fireEvent.change(messageBox(), { target: { value: "fix the build" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(started).toBe("session-1"));
     expect(localStorage.getItem("automatic.agentSessions.draft.key-app")).toBeNull();
@@ -710,6 +712,7 @@ describe("NewSession start-up steps", () => {
     });
     render(screenFor("key-app"));
     fireEvent.change(messageBox(), { target: { value: "fix the build" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() => expect(status()).toHaveTextContent("Starting agent"));
@@ -753,6 +756,7 @@ describe("NewSession start-up steps", () => {
     });
     render(screenFor("key-app"));
     fireEvent.change(messageBox(), { target: { value: "fix the build" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() => expect(status()).toHaveTextContent("Starting agent"));
@@ -817,6 +821,7 @@ describe("NewSession start-up steps", () => {
     });
     render(screenFor("key-app"));
     fireEvent.change(messageBox(), { target: { value: "fix the build" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() => expect(status()).toHaveTextContent("Checking folder trust"));
@@ -843,9 +848,10 @@ describe("NewSession work types", () => {
     repositories = { projectIsRepository: true, repositories: [] as string[] },
     general: WorkType = GENERAL_WORK_TYPE,
     shows = "Claude Opus Low",
+    defaultType?: string,
   ) => {
     mockInvoke({
-      read_settings: { agent_session_defaults: { ...DEFAULTS, agent: "claude", claude: { model: "opus", effort: "low" }, worktree: false } },
+      read_settings: { agent_session_defaults: { ...DEFAULTS, agent: "claude", claude: { model: "opus", effort: "low" }, worktree: false, work_type: defaultType } },
       agent_session_models: (args: InvokeArgs) => {
         const { agent } = args as { agent: AgentId };
         return agent === "claude" ? [...MODELS.claude, SONNET] : MODELS[agent];
@@ -880,6 +886,63 @@ describe("NewSession work types", () => {
     await deleteWorkType(FEATURE.id);
     await waitFor(() => expect(typeButton()).toHaveTextContent("Work type: Usual"));
     expect(modelButton()).toHaveAccessibleDescription("Claude Opus High");
+  });
+
+  it("starts with the default type and its choices, and lets another pick win", async () => {
+    await renderWithTypes(undefined, undefined, "Claude Opus High", "new-feature");
+    expect(typeButton()).toHaveTextContent("Work type: New feature");
+    expect(whereButton()).toHaveTextContent("New worktree");
+
+    pick("Work type", /General/);
+    expect(typeButton()).toHaveTextContent("Work type: General");
+    expect(modelButton()).toHaveAccessibleDescription("Claude Opus Low");
+    expect(whereButton()).toHaveTextContent("Project folder");
+  });
+
+  it("starts with General when the default type was deleted", async () => {
+    await renderWithTypes(undefined, undefined, undefined, "deleted-type");
+    expect(typeButton()).toHaveTextContent("Work type: General");
+  });
+
+  it.each(["read_settings", "agent_session_work_types"])("does not send before %s has given the default type", async (slow) => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    mockInvoke({
+      read_settings: { agent_session_defaults: { ...DEFAULTS, agent: "claude", worktree: false, work_type: "quick" } },
+      agent_session_models: MODELS.claude,
+      agent_session_default_choice: { model: null, effort: null },
+      agent_session_work_types: { types: [GENERAL_WORK_TYPE, { ...FEATURE, id: "quick", name: "Quick", worktree: null }], problem: null },
+      agent_session_folder_trust: { trusted: true },
+      agent_session_start: "session-1",
+    });
+    const answer = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args: InvokeArgs) => {
+      if (cmd === slow) await gate;
+      return answer(cmd, args);
+    });
+    renderScreen();
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Add a page" } });
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+
+    release();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("agent_session_start", expect.objectContaining({ workType: "quick", effort: "high" })),
+    );
+  });
+
+  it.each(["read_settings", "agent_session_work_types"])("can still send when %s fails", async (broken) => {
+    await renderWithTypes(undefined, undefined, "Claude Opus High", "new-feature");
+    cleanup();
+    resetSessionDefaultsForTests();
+    const answer = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string, args: InvokeArgs) => (cmd === broken ? Promise.reject("broken") : answer(cmd, args)));
+    renderScreen();
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Add a page" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+    expect(typeButton()).toHaveTextContent("Work type: General");
   });
 
   it("fills in the type's effort and folder, and General brings the user's own back", async () => {

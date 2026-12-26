@@ -17,10 +17,14 @@ import type {
   PushBlock,
   PushOutcome,
   RemoteBranch,
+  RemoteInfo,
 } from "./gitTypes";
 
 /** The reason every git action control gives while the folder is not trusted. */
 export const UNTRUSTED_REASON = "Trust this folder to use git actions";
+
+/** Why a git action cannot start while another runs. */
+export const BUSY_REASON = "Another git action is running. Wait for it to finish.";
 
 /** git prints setting names in lower case. These show as the docs write them. */
 const KEY_PARTS: Record<string, string> = {
@@ -210,6 +214,73 @@ export function pullNotice(outcome: PullOutcome): string {
 /** Whether a pull or an operation's outcome changed nothing the user wanted, so it shows as a warning. */
 export function pullWarns(outcome: PullOutcome): boolean {
   return outcome.kind === "diverged" || outcome.kind === "stopped" || outcome.kind === "wouldStrand";
+}
+
+// ── Sync ──────────────────────────────────────────────────────────────────────
+
+/** A remote address as host and path, so the HTTPS and SSH addresses of one repository match. */
+function repositoryOf(url: string): string {
+  const parts = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/@]*@)?([^/]*)\/(.*)$/i.exec(url) ?? /^(?:[^/@:]*@)?([^/:]+):(.*)$/.exec(url);
+  if (parts === null) return url;
+  const path = parts[2].replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
+  return `${parts[1].toLowerCase()}/${path}`;
+}
+
+/**
+ * Why Sync is off, or null when it can run. Besides what turns Pull or Push
+ * off, Sync needs both to use the same branch of the same repository:
+ * otherwise it would merge one branch in and push the result to another.
+ * `remotes` is null until they are read.
+ */
+export function syncBlocked(
+  status: Pick<GitStatus, "branch" | "upstream" | "upstreamGone" | "upstreamSameName" | "pushRemote" | "pushBlock">,
+  remotes: readonly Pick<RemoteInfo, "name" | "fetchUrl" | "pushUrl">[] | null,
+): string | null {
+  const blocked = pullBlocked(status) ?? pushBlockText(status.pushBlock);
+  if (blocked !== null) return blocked;
+  if (!status.upstreamSameName || `${status.pushRemote}/${status.branch}` !== status.upstream) {
+    return `This branch pulls from ${status.upstream} but pushes to a different branch. Use Pull and Push instead.`;
+  }
+  if (remotes === null) return "Automatic has not read this repository's remotes yet";
+  const remote = remotes.find((r) => r.name === status.pushRemote);
+  if (remote === undefined) return `Automatic found no address for ${status.pushRemote}. Use Pull and Push instead.`;
+  // A null push address means it pushes where it fetches.
+  if (remote.pushUrl !== null && (remote.fetchUrl === null || repositoryOf(remote.pushUrl) !== repositoryOf(remote.fetchUrl))) {
+    return `${remote.name} has a separate push address, and Automatic cannot tell that it is the same repository. Use Pull and Push instead.`;
+  }
+  return null;
+}
+
+/** Why Sync must not start: the checkout is not on the branch and upstream the user saw. Null when it still is. */
+export function syncChanged(now: Pick<GitStatus, "branch" | "upstream"> | null, seen: { branch: string; upstream: string }): string | null {
+  if (now !== null && now.branch === seen.branch && now.upstream === seen.upstream) return null;
+  return "The branch or its upstream changed since Automatic last read them, so nothing was synced. Check them, then press Sync again.";
+}
+
+/**
+ * What Sync does after its pull: push, stop because the branch was only
+ * behind and has nothing to push, or stop because the pull did not finish.
+ */
+export function syncNext(pulled: PullOutcome): "push" | "done" | "stop" {
+  if (pullWarns(pulled)) return "stop";
+  return pulled.kind === "updated" ? "done" : "push";
+}
+
+/** The line a finished Sync with `upstream` leaves. `pulled` is a pull that finished, so never one {@link syncNext} stops at. */
+export function syncedNotice(pulled: PullOutcome, upstream: string): string {
+  if (pulled.kind === "upToDate") return `Synced with ${upstream}. There was nothing to pull, and it now has every commit on this branch.`;
+  if (pulled.kind === "updated") return `Synced with ${upstream}. ${pullNotice(pulled)} This branch had no commits of its own to push.`;
+  return `Synced with ${upstream}. Its commits were merged into this branch, and the result was pushed.`;
+}
+
+/** The line a Sync leaves when its pull did not finish, so it pushed nothing. */
+export function syncStoppedNotice(pulled: PullOutcome): string {
+  return `${pullNotice(pulled)} Nothing was pushed.${pulled.kind === "stopped" ? " Sync again when the merge is done." : ""}`;
+}
+
+/** What Sync's pull did, for a message about a push that did not follow it. */
+export function syncPulledText(pulled: PullOutcome): string {
+  return pulled.kind === "upToDate" ? "There was nothing to pull." : pullNotice(pulled);
 }
 
 /**

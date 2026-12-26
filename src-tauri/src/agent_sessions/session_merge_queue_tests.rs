@@ -20,6 +20,8 @@ struct TestWork {
     events: Mutex<Vec<(String, SessionEvent)>>,
     sent: Mutex<Vec<(String, Vec<String>)>>,
     archived: Mutex<Vec<String>>,
+    /// The queue in which the user presses "Archive when done" during each merge.
+    archive_mid_merge: Mutex<Option<Arc<SessionMergeQueue>>>,
 }
 
 impl TestWork {
@@ -54,7 +56,12 @@ impl QueueWork for TestWork {
         if self.busy.load(Ordering::SeqCst) {
             return QueueStep::Wait(MergeWait::GitBusy);
         }
-        self.repo.merge_when(&item.session_id, &item.work, claim)
+        let step = self.repo.merge_when(&item.session_id, &item.work, claim);
+        if let Some(queue) = &*self.archive_mid_merge.lock().unwrap() {
+            assert!(queue.remove(PROJECT, &item.session_id).is_err(), "the merge is claimed");
+            assert!(queue.archive_when_done(PROJECT, &item.session_id).unwrap());
+        }
+        step
     }
 
     async fn record(&self, session_id: &str, event: SessionEvent) {
@@ -106,6 +113,7 @@ fn setup(sessions: &[(&str, &str, &str)]) -> (tempfile::TempDir, Arc<SessionMerg
         events: Mutex::default(),
         sent: Mutex::default(),
         archived: Mutex::default(),
+        archive_mid_merge: Mutex::default(),
     };
     (dir, queue, Arc::new(work))
 }
@@ -235,6 +243,28 @@ async fn only_a_merged_session_queued_to_be_archived_is_archived() {
 }
 
 #[tokio::test]
+async fn a_session_is_archived_when_the_user_asks_while_it_merges() {
+    let (_dir, queue, work) = setup(&[("one", "b.txt", "b\n")]);
+    *work.archive_mid_merge.lock().unwrap() = Some(Arc::clone(&queue));
+    assert!(drain_pass(&queue, PROJECT, &work).await.unwrap());
+    assert_eq!(work.log(), ["one: merged"]);
+    assert_eq!(*work.archived.lock().unwrap(), ["one"]);
+}
+
+#[test]
+fn archive_when_done_keeps_the_place_and_needs_a_queued_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = queue_in(&dir);
+    queue.add(PROJECT, plain("one", "h1")).unwrap();
+    queue.add(PROJECT, plain("two", "h2")).unwrap();
+    assert!(queue.archive_when_done(PROJECT, "one").unwrap());
+    assert!(!queue.archive_when_done(PROJECT, "one").unwrap(), "asking again changes nothing");
+    let choices: Vec<_> = queue.items(PROJECT).unwrap().into_iter().map(|i| (i.session_id, i.archive_after)).collect();
+    assert_eq!(choices, [("one".to_string(), true), ("two".to_string(), false)]);
+    assert!(queue.archive_when_done(PROJECT, "gone").unwrap_err().contains("no longer in the merge queue"));
+}
+
+#[tokio::test]
 async fn a_merge_cut_off_by_a_restart_archives_only_when_the_branch_has_nothing_newer() {
     let (_dir, queue, work) = setup(&[("one", "b.txt", "b\n"), ("two", "c.txt", "c\n")]);
     archive_all_after(&queue);
@@ -304,7 +334,7 @@ fn a_session_queued_again_while_it_merges_stays_for_its_new_commits() {
     queue.add(PROJECT, plain("one", "h1")).unwrap();
     assert!(queue.claim(PROJECT, &plain("one", "h1")).unwrap());
     queue.add(PROJECT, plain("one", "h2")).unwrap();
-    assert!(!queue.settle(PROJECT, &plain("one", "h1"), Vec::new()).unwrap());
+    assert!(queue.settle(PROJECT, &plain("one", "h1"), Vec::new()).unwrap().is_none());
     assert_eq!(queue.items(PROJECT).unwrap()[0].work.head, "h2");
     assert_eq!(queue.snapshot(PROJECT).unwrap().merging, None);
 }
@@ -487,7 +517,7 @@ async fn a_conflict_not_sent_before_a_restart_is_sent_once() {
     let (dir, queue, work) = setup(&[("one", "b.txt", "b\n")]);
     let first = queue.items(PROJECT).unwrap().remove(0);
     // The app stopped after the item left the queue and before the send.
-    assert!(queue.settle(PROJECT, &first, vec!["b.txt".into()]).unwrap());
+    assert!(queue.settle(PROJECT, &first, vec!["b.txt".into()]).unwrap().is_some());
     drop(queue);
 
     let queue = queue_in(&dir);
