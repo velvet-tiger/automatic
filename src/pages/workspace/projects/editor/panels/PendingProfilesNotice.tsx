@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Project, ProjectProfile, ProfileResourceKind } from "../../types";
-import { PROFILE_RESOURCE_KINDS } from "../../types";
+import { PROFILE_PLUGIN_HOSTS, PROFILE_RESOURCE_KINDS } from "../../types";
 import { KIND_LABELS } from "./ProfilesPanel";
 import { NOTICE_PRIMARY_BUTTON, NOTICE_SECONDARY_BUTTON, NoticeRow } from "./NoticeRow";
 
@@ -20,6 +20,11 @@ function projectEntries(project: Project, kind: ProfileResourceKind): string[] {
 /** One "2 skills: a, b" part per kind, for what the project does not have yet. */
 export function describeAdditions(project: Project, profile: ProjectProfile): string[] {
   const parts: string[] = [];
+  for (const host of PROFILE_PLUGIN_HOSTS) {
+    for (const [id, enabled] of Object.entries(profile[`${host.id}_plugins`] ?? {})) {
+      parts.push(`${host.one} ${id}: ${enabled ? "on" : "off"}`);
+    }
+  }
   for (const kind of PROFILE_RESOURCE_KINDS) {
     const existing = projectEntries(project, kind);
     const same = (a: string, b: string) =>

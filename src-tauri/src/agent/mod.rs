@@ -66,6 +66,7 @@ pub use opencode::{
     OpenCode,
 };
 pub use pi::Pi;
+pub(crate) use pi::pi_agent_dir;
 pub use thinkrail::ThinkRail;
 pub use removal::{
     apply_removal_plan, plan_agent_removal, RemovalAction, RemovalEntry, RemovalMode, RemovalPlan,

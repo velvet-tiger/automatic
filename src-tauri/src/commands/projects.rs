@@ -1915,6 +1915,22 @@ pub(crate) fn sync_configured_project(project: &mut core::Project) -> Result<(),
     sync::sync_project_without_autodetect(project).map(|_| ())
 }
 
+pub(crate) fn sync_after_profile_change(project: &mut core::Project) -> Result<(), String> {
+    // Detaching a profile can remove the last agent along with its switches.
+    if !project.agents.iter().any(|id| id == "codex")
+        && !project.directory.is_empty()
+        && !project.is_read_only_here()
+        && !project.local_archived
+    {
+        let dir = sync::checked_project_write_dir(project, false)?;
+        core::sync_codex_plugins(project, &dir)?;
+        if project.agents.is_empty() {
+            core::sync_agent_plugins(project, &dir)?;
+        }
+    }
+    sync_configured_project(project)
+}
+
 /// [`sync_configured_project`] for callers that report nothing.
 pub(crate) fn sync_project_if_configured(project_name: &str, project: &mut core::Project) {
     if let Err(e) = sync_configured_project(project) {
@@ -2027,7 +2043,7 @@ pub(crate) fn reconcile_projects_referencing_profile(
                 || project.profile_contributions.contains_key(profile_name);
             referenced && core::reconcile_project_profiles(project).changed
         },
-        |_, project| sync_configured_project(project),
+        |_, project| sync_after_profile_change(project),
     );
 }
 
@@ -2098,7 +2114,7 @@ pub(crate) fn reconcile_group_profiles_for_projects(
             let report = core::reconcile_project_profiles(project);
             groups_changed || report.changed
         },
-        |_, project| sync_configured_project(project),
+        |_, project| sync_after_profile_change(project),
     );
     // After the reconcile, which needs a join to release what the group
     // provided.
@@ -2135,7 +2151,7 @@ pub(crate) fn detach_profile_from_projects(profile_name: &str, progress: &SweepP
             core::reconcile_project_profiles(project);
             true
         },
-        |_, project| sync_configured_project(project),
+        |_, project| sync_after_profile_change(project),
     );
     core::prune_profile_from_groups(profile_name);
     for (project, error) in core::forget_profile_everywhere(profile_name) {
@@ -3175,6 +3191,112 @@ pub(crate) mod propagation_tests {
         core::save_project(&key, &json).expect("save project");
         let dir = project_dir.path().to_path_buf();
         (project_dir, dir)
+    }
+
+    #[test]
+    fn codex_plugins_detach_restores_config_even_when_last_agent_leaves() {
+        with_temp_home(|_| {
+            let raw = r#"{"name":"play","agents":["codex"],"codex_plugins":{"game@local":true}}"#;
+            core::save_project_profile("play", raw).unwrap();
+            let (_keep, dir) = make_project("example", |p| p.agents.clear());
+            let path = dir.join(".codex/config.toml");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "[plugins.'game@local']\nenabled = false # personal\n").unwrap();
+            crate::commands::attach_profile_to_project("example", "play").unwrap();
+            assert!(std::fs::read_to_string(&path).unwrap().contains("enabled = true # personal"));
+            crate::commands::detach_profile_from_project("example", "play").unwrap();
+            let final_text = std::fs::read_to_string(&path).unwrap();
+            assert!(final_text.contains("enabled = false # personal"));
+            assert!(!final_text.contains("automatic:codex-plugin"));
+            assert!(read_back("example").agents.is_empty());
+        });
+    }
+
+    #[test]
+    fn claude_plugins_follow_confirmed_profiles_and_restore_local_settings() {
+        with_temp_home(|home| {
+            let global = home.join(".claude/settings.json");
+            std::fs::create_dir_all(global.parent().unwrap()).unwrap();
+            let original = r#"{"enabledPlugins":{"game@local":false}}"#;
+            std::fs::write(&global, original).unwrap();
+            let (_keep, dir) = make_project("game", |p| p.agents.clear());
+            let (_other, other) = make_project("other", |_| {});
+            let local = dir.join(".claude/settings.local.json");
+            std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+            let prior = serde_json::json!({
+                "permissions":{"allow":["Read"]},
+                "enabledPlugins":{"game@local":false,"personal@local":true}
+            });
+            std::fs::write(&local, prior.to_string()).unwrap();
+            let read = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&local).unwrap()).unwrap();
+            let save = |name: &str, enabled: bool| {
+                let profile = serde_json::json!({
+                    "name":name,"agents":["claude"],
+                    "claude_plugins":{"game@local":enabled,"docs@local":false},
+                    "codex_plugins":{"game@local":false}
+                });
+                core::save_project_profile(name, &profile.to_string()).unwrap();
+                reconcile_projects_referencing_profile(name, &SweepProgress::silent());
+            };
+            save("base", false);
+            save("play", true);
+            crate::commands::attach_profile_to_project("game", "play").unwrap();
+            crate::commands::attach_profile_to_project("game", "base").unwrap();
+            assert_eq!(read()["enabledPlugins"]["game@local"], true);
+            assert_eq!(read()["enabledPlugins"]["docs@local"], false);
+            save("play", false);
+            assert_eq!(read()["enabledPlugins"]["game@local"], false);
+            save("play", true);
+            crate::commands::detach_profile_from_project("game", "play").unwrap();
+            assert_eq!(read()["enabledPlugins"]["game@local"], false);
+            crate::commands::detach_profile_from_project("game", "base").unwrap();
+            assert_eq!(read(), prior);
+            assert!(!dir.join(".codex/config.toml").exists());
+            assert!(!other.join(".claude/settings.local.json").exists());
+            assert_eq!(std::fs::read_to_string(global).unwrap(), original);
+        });
+    }
+
+    #[test]
+    fn codex_plugins_follow_shared_profiles_without_changing_other_projects() {
+        with_temp_home(|home| {
+            let global = home.join(".codex/config.toml");
+            std::fs::create_dir_all(global.parent().unwrap()).unwrap();
+            let original = "[plugins.'game@local']\nenabled = false\n";
+            std::fs::write(&global, original).unwrap();
+            let save = |name: &str, enabled: bool| {
+                let profile = serde_json::json!({
+                    "name": name, "codex_plugins": {"game@local": enabled}
+                });
+                core::save_project_profile(name, &profile.to_string()).unwrap();
+                reconcile_projects_referencing_profile(name, &SweepProgress::silent());
+            };
+            let project = |name, profiles: Vec<&str>| make_project(name, |p| {
+                p.agents = vec!["codex".into()];
+                p.profiles = profiles.into_iter().map(String::from).collect();
+            });
+            let (_a, a) = project("game", vec!["play", "base"]);
+            let (_b, b) = project("demo", vec!["play"]);
+            let (_c, c) = project("other", vec![]);
+            let switch = |dir: &std::path::Path| {
+                let text = std::fs::read_to_string(dir.join(".codex/config.toml")).unwrap();
+                let doc: toml::Table = toml::from_str(&text).unwrap();
+                doc.get("plugins")?.get("game@local")?.get("enabled")?.as_bool()
+            };
+            save("base", false);
+            save("play", true);
+            assert_eq!(switch(&a), Some(true));
+            assert_eq!(switch(&b), Some(true));
+            save("play", false);
+            assert_eq!(switch(&a), Some(false));
+            assert_eq!(switch(&b), Some(false));
+            save("play", true);
+            detach_profile_from_projects("play", &SweepProgress::silent());
+            assert_eq!(switch(&a), Some(false));
+            assert_eq!(switch(&b), None);
+            assert!(!c.join(".codex/config.toml").exists());
+            assert_eq!(std::fs::read_to_string(global).unwrap(), original);
+        });
     }
 
     /// Only projects that reference the named rule should be re-synced.

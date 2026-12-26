@@ -39,6 +39,7 @@ import {
   type ProjectLabel,
 } from "../../lib/projectIdentity";
 import { ProjectNameLabel } from "../../components/ProjectNameLabel";
+import { PROFILE_PLUGIN_HOSTS } from "./projects/types";
 import type { ProjectSummary } from "./projects/types";
 import { normaliseProfile } from "./projects/helpers";
 import type { Context } from "./contexts/types";
@@ -116,7 +117,72 @@ function summarise(p: ProjectProfile | undefined): string {
   push(p.hooks.length, "hook", "hooks");
   push(p.contexts.length, "context", "contexts");
   push(p.agents.length, "agent", "agents");
+  for (const host of PROFILE_PLUGIN_HOSTS) {
+    push(Object.keys(p[`${host.id}_plugins`] ?? {}).length, host.one, host.many);
+  }
   return parts.join(" · ");
+}
+
+const pluginHelp = {
+  opencode: "OpenCode 2 only. Turning off opencode.agent removes the default agent group, including Build. Keep at least one agent available.",
+  codex: "Applies to projects using Codex. Inherit leaves the project setting alone. If profiles disagree, On wins. Start a new Codex session after syncing.",
+  claude: "Applies to Claude Code projects on this computer. Inherit keeps the original setting. On wins across profiles. Install plugins separately and start a new session after syncing.",
+  droid: "Droid uses project-local settings. Enabling a plugin may install it from a configured marketplace.",
+  gemini: "Gemini CLI stores workspace rules in your user extension directory. Start it in the project root. Silent mode skips these rules.",
+  pi: "Pi and ThinkRail share built-in extension switches in .pi/settings.json. Trust the project to apply them. Turning off MCP also disables project MCP servers.",
+};
+
+function ProfilePlugins({ host, choices, onChange }: {
+  host: (typeof PROFILE_PLUGIN_HOSTS)[number];
+  choices: Record<string, boolean>;
+  onChange: (choices: Record<string, boolean>) => void;
+}) {
+  const [defaults, setDefaults] = useState<Record<string, boolean | null>>({});
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    invoke<Record<string, boolean | null>>(`list_${host.id}_plugins`)
+      .then((plugins) => setDefaults(plugins ?? {}))
+      .catch((err) => setError(String(err)));
+  }, [host]);
+  const ids = Object.keys({ ...defaults, ...choices }).sort();
+
+  return (
+    <details className="text-[13px] text-text-base">
+      <summary className="cursor-pointer text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+        {host.many} · {Object.keys(choices).length} overrides
+      </summary>
+      <p className="my-2 text-xs text-text-muted">
+        {pluginHelp[host.id]}
+      </p>
+      {error && <p role="alert">{error}</p>}
+      {!error && !ids.length && <p>{host.id === "codex" ? "No plugins found in your Codex config.toml." : "No plugins or extensions found."}</p>}
+      {ids.map((id) => (
+        <label key={id} className="flex items-center justify-between gap-3 py-1.5">
+          <span className="min-w-0 break-all">{id}</span>
+          <select
+            aria-label={host.id === "codex" ? id : `${host.name}: ${id}`}
+            className="rounded-md border border-border-strong bg-bg-input px-2 py-1 text-xs"
+            value={choices[id] === undefined ? "inherit" : choices[id] ? "on" : "off"}
+            onChange={(e) => {
+              const next = { ...choices };
+              if (e.target.value === "inherit") delete next[id];
+              else next[id] = e.target.value === "on";
+              onChange(next);
+            }}
+          >
+            <option value="inherit">
+              Inherit
+              {defaults[id] === undefined ? " (unlisted)"
+                : defaults[id] === null ? (host.id === "opencode" || host.id === "gemini" ? "" : " (no global setting)")
+                : defaults[id] ? " (global on)" : " (global off)"}
+            </option>
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+      ))}
+    </details>
+  );
 }
 
 export default function Profiles({
@@ -889,6 +955,21 @@ export default function Profiles({
                     onAdd={(id) => addItem("agents", id)}
                     onRemove={(idx) => removeItem("agents", idx)}
                   />
+
+                  {PROFILE_PLUGIN_HOSTS.map((host) => (
+                    <ProfilePlugins
+                      key={host.id}
+                      host={host}
+                      choices={profile[`${host.id}_plugins`] ?? {}}
+                      onChange={(choices) => updateField(`${host.id}_plugins`, choices)}
+                    />
+                  ))}
+
+                  <details className="text-xs text-text-muted">
+                    <summary className="cursor-pointer">Other agents and plugin limits</summary>
+                    <p className="mt-2">No verified project plugin switches for these agents. Manage their plugins in the original app.</p>
+                    <p className="mt-1">Antigravity, Cline, Cursor, GitHub Copilot, Goose, Junie, Kilo Code, Kimi Code, Kiro, Warp, Z Code, Zed.</p>
+                  </details>
 
                   <SubAgentSelector
                     agentIds={profile.user_agents}
