@@ -181,6 +181,64 @@ pub async fn inbox() -> Result<Inbox, String> {
     Ok(Inbox { login, pulls, truncated, projects: projects::distinct_tags(&repos) })
 }
 
+/// Every open pull request in the github.com repositories of the project
+/// with key `project` (see [`ProjectTag::key`]), tagged as in the inbox. It
+/// reads the repositories themselves, not GitHub's search, so it also finds
+/// pull requests that do not involve the user, and does not lag. It reads
+/// at most [`projects::MAX_PROJECT_REPOS`] repositories.
+pub async fn project_pulls(project: String) -> Result<ProjectPulls, String> {
+    let own = blocking(move || projects::repositories_of(&project)).await??;
+    // Started now, so git runs for the other projects while GitHub answers.
+    let everyone = tokio::task::spawn_blocking(projects::project_repositories);
+    let slugs = asked_repositories(&own);
+    let answers = with_api(|api| {
+        let slugs = slugs.clone();
+        async move {
+            let mut answers = Vec::new();
+            // One at a time, as GitHub asks of clients. All with one token,
+            // so one account answers for the whole list.
+            for request in graphql::project_pulls_requests(&slugs) {
+                let data: graphql::ProjectPullsData = api.graphql(&request.query, &request.variables).await?;
+                answers.push((request.slugs, data));
+            }
+            Ok(answers)
+        }
+    })
+    .await?;
+    let everyone = everyone.await.map_err(|e| format!("Matching projects failed: {}", e))?;
+    assemble_project_pulls(answers, everyone, own)
+}
+
+/// The repositories of a project that one load asks GitHub about.
+fn asked_repositories(own: &projects::ProjectRepos) -> Vec<RepoSlug> {
+    let mut slugs = projects::distinct_slugs(&own.repos);
+    slugs.truncate(projects::MAX_PROJECT_REPOS);
+    slugs
+}
+
+/// A project's list from GitHub's `answers` about [`asked_repositories`],
+/// tagged with the projects in `repos`. Adds what was never asked: `own`'s
+/// unreadable folders, and the repositories past the limit. Pure.
+fn assemble_project_pulls(
+    answers: Vec<(Vec<RepoSlug>, graphql::ProjectPullsData)>,
+    mut repos: Vec<projects::ProjectRepo>,
+    own: projects::ProjectRepos,
+) -> Result<ProjectPulls, String> {
+    let repository_count = projects::distinct_slugs(&own.repos).len();
+    // The full list skips what it cannot read, so the project's own
+    // repositories are made sure of.
+    for repo in own.repos {
+        if !repos.contains(&repo) {
+            repos.push(repo);
+        }
+    }
+    let mut list = graphql::map_project_pulls(answers, |repo| projects::tags_for(&repos, repo))?;
+    list.skipped_count = repository_count.saturating_sub(list.repository_count);
+    list.repository_count = repository_count;
+    list.unreadable_folders = own.unreadable;
+    Ok(list)
+}
+
 /// One pull request's detail.
 pub async fn pull_detail(owner: String, repo: String, number: u64) -> Result<PullDetail, String> {
     let slug = RepoSlug::new(&owner, &repo)?;
@@ -342,6 +400,80 @@ pub(crate) fn env_https_proxy() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project holding `count` repositories, `acme/r0` and on.
+    fn project_with(count: usize) -> projects::ProjectRepos {
+        let repos = (0..count)
+            .map(|n| projects::ProjectRepo {
+                tag: ProjectTag {
+                    key: "k".into(),
+                    name: "K".into(),
+                    repository: Some(format!("r{n}")),
+                    read_only: false,
+                    owner: "acme".into(),
+                },
+                slug: RepoSlug::parse_full(&format!("acme/r{n}")).unwrap(),
+            })
+            .collect();
+        projects::ProjectRepos { repos, unreadable: Vec::new() }
+    }
+
+    /// GitHub's answers for the repositories one load asks about: none has
+    /// an open pull request.
+    fn empty_answers(own: &projects::ProjectRepos) -> Vec<(Vec<RepoSlug>, graphql::ProjectPullsData)> {
+        graphql::project_pulls_requests(&asked_repositories(own))
+            .into_iter()
+            .map(|request| {
+                let mut data = serde_json::json!({ "viewer": { "login": "ana" } });
+                for index in 0..request.slugs.len() {
+                    data[format!("repo{index}")] = serde_json::json!({ "pullRequests": { "totalCount": 0, "nodes": [] } });
+                }
+                (request.slugs, serde_json::from_value(data).unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_load_asks_about_a_limited_number_of_repositories_and_counts_the_rest() {
+        let own = project_with(5_000);
+        assert_eq!(asked_repositories(&own).len(), 50);
+        let answers = empty_answers(&own);
+        assert_eq!(answers.len(), 10);
+        let list = assemble_project_pulls(answers, Vec::new(), own).unwrap();
+        assert_eq!((list.repository_count, list.skipped_count), (5_000, 4_950));
+
+        let own = project_with(50);
+        let list = assemble_project_pulls(empty_answers(&own), Vec::new(), own).unwrap();
+        assert_eq!((list.repository_count, list.skipped_count), (50, 0));
+    }
+
+    #[test]
+    fn folders_whose_origin_cannot_be_read_reach_the_list() {
+        let own = projects::ProjectRepos { unreadable: vec!["web".into()], ..project_with(1) };
+        let list = assemble_project_pulls(empty_answers(&own), Vec::new(), own).unwrap();
+        assert_eq!(list.unreadable_folders, vec!["web"]);
+        assert!(list.unreadable.is_empty());
+        assert_eq!(list.repository_count, 1);
+    }
+
+    #[test]
+    fn a_projects_own_tags_are_kept_when_the_full_list_lacks_them() {
+        let own = project_with(1);
+        let mut answers = empty_answers(&own);
+        answers[0].1 = serde_json::from_value(serde_json::json!({
+            "viewer": { "login": "ana" },
+            "repo0": { "pullRequests": { "totalCount": 1, "nodes": [{
+                "id": "PR_1", "number": 1, "title": "Change", "url": "https://github.com/acme/r0/pull/1",
+                "isDraft": false, "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z",
+                "reviewDecision": null, "mergeable": "MERGEABLE", "additions": 1, "deletions": 0,
+                "headRefName": "fix", "baseRefName": "main", "isCrossRepository": false, "author": null,
+                "repository": { "nameWithOwner": "acme/r0" }
+            }] } }
+        }))
+        .unwrap();
+        let list = assemble_project_pulls(answers, Vec::new(), own).unwrap();
+        assert_eq!(list.pulls[0].projects.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), vec!["k"]);
+    }
 
     fn conflicting_pull() -> PullDetail {
         PullDetail {

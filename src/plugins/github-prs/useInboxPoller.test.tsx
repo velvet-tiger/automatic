@@ -2,7 +2,7 @@ import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render } from "@testing-library/react";
 import { loadPullRequestRefreshRates, resetPullRequestRefreshRatesForTests } from "../../lib/pullRequestRefreshSetting";
-import { detail, inbox, OFFLINE, REJECTED, SIGNED_IN, SIGNED_OUT, summary } from "./fixtures";
+import { detail, inbox, OFFLINE, projectPulls, REJECTED, SIGNED_IN, SIGNED_OUT, summary } from "./fixtures";
 import {
   clearInbox,
   INBOX_STORAGE_KEY,
@@ -12,6 +12,7 @@ import {
   usePullRequestsViewOpen,
 } from "./inboxStore";
 import { PULL_STORAGE_KEY, pullPage, resetPullPageStoreForTests } from "./pullPageStore";
+import { refreshProjectPulls, useProjectPulls } from "./projectPullsStore";
 import { InboxPoller, refreshDue } from "./useInboxPoller";
 
 const MINUTE = 60 * 1000;
@@ -220,5 +221,69 @@ describe("InboxPoller", () => {
     await readRates({ pull_requests_refresh_closed_minutes: 15 });
     await advance(1 * MINUTE);
     expect(inboxCalls()).toBe(1);
+  });
+});
+
+describe("InboxPoller and the projects' lists", () => {
+  const projectCalls = () =>
+    invokeMock.mock.calls.filter(([cmd]) => cmd === "github_project_pulls").map(([, args]) => (args as { project: string }).project);
+
+  function OpenProject({ project }: { project: string }) {
+    usePullRequestsViewOpen();
+    useProjectPulls(project);
+    return null;
+  }
+
+  async function setUp(status = SIGNED_IN) {
+    const settings = { pull_requests_refresh_open_minutes: 5, pull_requests_refresh_closed_minutes: 30 };
+    mockInvoke({
+      read_settings: settings,
+      github_status: status,
+      github_inbox: inbox(),
+      github_project_pulls: projectPulls(summary(1, "Outside change")),
+    });
+    await loadPullRequestRefreshRates();
+    storeInbox(0);
+    // Both were opened before, so both hold a list.
+    await refreshProjectPulls("k-web");
+    await refreshProjectPulls("k-api");
+    invokeMock.mockClear();
+  }
+
+  it("refreshes the open project at the open rate, and no other", async () => {
+    await setUp();
+    render(<InboxPoller />);
+    const view = render(<OpenProject project="k-web" />);
+    await advance(4 * MINUTE);
+    expect(projectCalls()).toEqual([]);
+    await advance(1 * MINUTE);
+    expect(projectCalls()).toEqual(["k-web"]);
+    expect(inboxCalls()).toBe(1);
+
+    // Closed: the inbox goes on at its closed rate, and no project loads.
+    view.unmount();
+    await advance(60 * MINUTE);
+    expect(projectCalls()).toEqual(["k-web"]);
+    expect(inboxCalls()).toBeGreaterThan(1);
+  });
+
+  it("follows the project the page switches to", async () => {
+    await setUp();
+    render(<InboxPoller />);
+    const view = render(<OpenProject project="k-web" />);
+    view.rerender(<OpenProject project="k-api" />);
+    await advance(5 * MINUTE);
+    expect(projectCalls()).toEqual(["k-api"]);
+  });
+
+  it("waits a whole rate when the sign-in cannot be checked", async () => {
+    await setUp(OFFLINE);
+    render(<InboxPoller />);
+    render(<OpenProject project="k-web" />);
+    await advance(5 * MINUTE);
+    const checks = statusCalls();
+    await advance(4 * MINUTE);
+    expect(statusCalls()).toBe(checks);
+    expect(projectCalls()).toEqual([]);
   });
 });

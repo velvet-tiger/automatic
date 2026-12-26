@@ -166,6 +166,31 @@ pub struct Inbox {
     pub projects: Vec<ProjectTag>,
 }
 
+/// Every open pull request in one project's github.com repositories.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectPulls {
+    /// The GitHub login of the account the list was fetched as.
+    pub login: String,
+    /// Newest update first. Their `reasons` are empty, as nothing here says
+    /// how the user is involved.
+    pub pulls: Vec<PullSummary>,
+    /// A repository had more open pull requests than one page holds, so
+    /// some are missing.
+    pub truncated: bool,
+    /// The repositories GitHub could not read for the user, as `owner/name`.
+    pub unreadable: Vec<String>,
+    /// The folder names of repositories whose `origin` could not be read, so
+    /// which repository each one is stays unknown.
+    pub unreadable_folders: Vec<String>,
+    /// How many github.com repositories the project holds. With none, an
+    /// empty list says nothing about pull requests.
+    pub repository_count: usize,
+    /// How many of those were left out, as the project holds more than one
+    /// load reads.
+    pub skipped_count: usize,
+}
+
 /// A merge method. Only the ones the repository allows are offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

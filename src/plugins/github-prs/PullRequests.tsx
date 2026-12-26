@@ -7,14 +7,16 @@ import SessionDot from "../../pages/utilities/agent-sessions/SessionDot";
 import { useSessionList } from "../../pages/utilities/agent-sessions/useSessionList";
 import {
   ALL_PULLS,
-  DEFAULT_REASONS,
+  defaultReasons,
   filterPulls,
+  mergeProjectPulls,
   ownerGroups,
   pickFromValue,
   pickValue,
   pullsInScope,
   REASONS,
   reviewSessionsFor,
+  samePull,
   authorSessionFor,
   scopeId,
   shortAge,
@@ -25,6 +27,7 @@ import {
 } from "./logic";
 import { clearInbox, refreshInbox, useInboxState, usePullRequestsViewOpen } from "./inboxStore";
 import { usePullRequestedToOpen } from "./openPull";
+import { openProjectPulls, refreshProjectPulls, useProjectPulls } from "./projectPullsStore";
 import PullDetailPane from "./PullDetailPane";
 import { pullFingerprint } from "./pullPageStore";
 import {
@@ -66,11 +69,16 @@ const DECISION_LABEL: Record<ReviewDecision, string | null> = {
  * chat. These may be outside the list or the scope. Only the Workspace's
  * Pull Requests area sets it, so one page takes each request.
  *
- * The list comes from the shared inbox store. Opening the page shows the
+ * A project scope lists every open pull request in the project's
+ * repositories instead, whoever it involves, from the project's own list
+ * (see `projectPullsStore`) merged with the inbox. Its reason chips start
+ * off, and only narrow the list.
+ *
+ * The inbox comes from the shared inbox store. Opening the page shows the
  * last stored list at once, as the account that fetched it, while the
- * sign-in is checked behind it. It loads a list only when none is stored.
- * The background refresh keeps it fresh, at the rate set in Settings >
- * Workspace.
+ * sign-in is checked behind it. It loads the inbox only when none is stored.
+ * A project's own list loads as its page opens. The background refresh
+ * keeps both fresh, at the rate set in Settings > Workspace.
  */
 export default function PullRequests({
   onOpenSession,
@@ -86,19 +94,23 @@ export default function PullRequests({
   const [status, setStatus] = useState<GitHubStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const stored = useInboxState();
-  const [filter, setFilter] = useState<InboxFilter>({ reasons: [...DEFAULT_REASONS], pick: ALL_PULLS });
+  const [filter, setFilter] = useState<InboxFilter>(() => ({ reasons: defaultReasons(scope), pick: ALL_PULLS }));
   const [selected, setSelected] = useState<{ repo: string; number: number } | null>(null);
   const agentsEnabled = useAgentSessionsEnabled() === true;
   // The PR page is outside the Sessions area, so it reads the list itself.
   const sessions = useSessionList(agentsEnabled).sessions ?? NO_SESSIONS;
 
   // The open pull request belongs to the scope it was picked in, so a new
-  // scope (another project or group) closes it.
+  // scope (another project or group) closes it. The chips are the user's
+  // choice, so they carry over between groups. A project's page starts with
+  // its own, so they reset on the way into or out of one.
   const currentScopeId = scopeId(scope);
-  const [shownScopeId, setShownScopeId] = useState(currentScopeId);
-  if (shownScopeId !== currentScopeId) {
-    setShownScopeId(currentScopeId);
+  const inProject = scope?.kind === "project";
+  const [shownScope, setShownScope] = useState({ id: currentScopeId, inProject });
+  if (shownScope.id !== currentScopeId) {
+    setShownScope({ id: currentScopeId, inProject });
     setSelected(null);
+    if (inProject || shownScope.inProject) setFilter((f) => ({ ...f, reasons: defaultReasons(scope) }));
   }
 
   // The detail pane shows the pull request even when the list or scope
@@ -121,14 +133,26 @@ export default function PullRequests({
   const signedIn = login !== null;
   // A list fetched as another account is not shown.
   const inbox = signedIn && stored.inbox?.login === login ? stored.inbox : null;
-  const { loading, error } = stored;
+
+  const projectKey = scope?.kind === "project" ? scope.key : null;
+  const project = useProjectPulls(projectKey);
+  const projectList = signedIn && project.list?.login === login ? project.list : null;
+  const loading = stored.loading || project.loading;
+  // Both lists often fail for one reason, such as no network.
+  const errors = [...new Set([stored.error, project.error].filter((e) => e !== null))];
 
   usePullRequestsViewOpen();
 
   // Refreshes from this page are the user's, so they show in the Task Log.
-  const refresh = useCallback(() => {
+  const loadInbox = useCallback(() => {
     void refreshInbox({ logged: true });
   }, []);
+
+  /** Load every list the page shows. */
+  const refresh = useCallback(() => {
+    loadInbox();
+    if (projectKey !== null) void refreshProjectPulls(projectKey);
+  }, [loadInbox, projectKey]);
 
   /**
    * Show a new sign-in state. When the sign-in is gone, forget the stored
@@ -152,45 +176,70 @@ export default function PullRequests({
     void readStatus();
   }, [readStatus]);
 
-  // Load the list only when none is stored. Otherwise the stored one
-  // shows, and the background refresh keeps it fresh. A stored list from
-  // another account means the sign-in changed: read it again and load a
-  // list, once for each pair of accounts, so a sign-in that cannot be
-  // read again does not loop. The pair resets once the accounts agree.
+  useEffect(() => {
+    if (signedIn && projectKey !== null) openProjectPulls(projectKey);
+  }, [signedIn, projectKey]);
+
+  // The project's list was dropped while its page shows, such as after an
+  // account change. A failed load has an error, so this cannot loop.
+  const projectDropped = project.list === null && !project.loading && project.error === null;
+  useEffect(() => {
+    if (signedIn && projectKey !== null && projectDropped) void refreshProjectPulls(projectKey);
+  }, [signedIn, projectKey, projectDropped]);
+
+  // Load the inbox only when none is stored. Otherwise the stored one
+  // shows, and the background refresh keeps it fresh.
+  const inboxMissing = stored.inbox === null;
+  useEffect(() => {
+    if (signedIn && inboxMissing) loadInbox();
+  }, [signedIn, inboxMissing, loadInbox]);
+
+  // A list from another account, the project's included, means the sign-in
+  // changed: read it again and load the lists, once for each pair of
+  // accounts, so a sign-in that cannot be read again does not loop. The
+  // pair resets once the accounts agree.
   const mismatchHandled = useRef<string | null>(null);
   useEffect(() => {
     if (!signedIn) return;
-    const current = stored.inbox;
-    if (current === null) {
-      refresh();
+    const other = [stored.inbox?.login, project.list?.login].find((l) => l !== undefined && l !== login);
+    if (other === undefined) {
+      if (stored.inbox !== null) mismatchHandled.current = null;
       return;
     }
-    if (current.login === login) {
-      mismatchHandled.current = null;
-      return;
-    }
-    const pair = `${current.login}\n${login}`;
+    const pair = `${other}\n${login}`;
     if (mismatchHandled.current === pair) return;
     mismatchHandled.current = pair;
     void readStatus();
     refresh();
-  }, [signedIn, login, stored.inbox, refresh, readStatus]);
+  }, [signedIn, login, stored.inbox, project.list, refresh, readStatus]);
 
   // A list that loaded after an unconfirmed sign-in check shows that
   // GitHub answers again, so read the sign-in again to clear the warning.
-  // Only a successful refresh moves `refreshedAt`, so this cannot loop.
-  const confirmedAt = useRef(stored.refreshedAt);
+  // Only a successful refresh moves `loadedAt`, so this cannot loop.
+  const loadedAt = latestOf(stored.refreshedAt, project.refreshedAt);
+  const confirmedAt = useRef(loadedAt);
   useEffect(() => {
-    if (stored.refreshedAt === confirmedAt.current) return;
-    confirmedAt.current = stored.refreshedAt;
+    if (loadedAt === confirmedAt.current) return;
+    confirmedAt.current = loadedAt;
     if (unconfirmed) void readStatus();
-  }, [stored.refreshedAt, unconfirmed, readStatus]);
+  }, [loadedAt, unconfirmed, readStatus]);
 
   // The stored list's account differs from the sign-in, or the sign-in
   // check failed: Refresh reads the sign-in again as well.
   const statusStale = unconfirmed || statusError !== null || (stored.inbox !== null && stored.inbox.login !== login);
 
-  const inScope = useMemo(() => (inbox ? pullsInScope(inbox.pulls, scope) : []), [inbox, scope]);
+  const inScope = useMemo(() => {
+    if (projectKey === null) return inbox ? pullsInScope(inbox.pulls, scope) : [];
+    return mergeProjectPulls(
+      projectKey,
+      inbox && { list: inbox, loadedAt: stored.refreshedAt ?? 0 },
+      projectList && {
+        list: projectList,
+        loadedAt: project.refreshedAt ?? 0,
+        requestedAt: project.requestedAt ?? 0,
+      },
+    );
+  }, [inbox, scope, projectKey, projectList, stored.refreshedAt, project.refreshedAt, project.requestedAt]);
 
   const projectOptions = useMemo(
     () => pickerOptions(ownerGroups(inbox?.projects ?? [], inScope, scope)),
@@ -209,9 +258,38 @@ export default function PullRequests({
   );
 
   // The open pull request's list entry, so its page loads again when the entry changes.
-  const selectedSummary =
-    selected && inbox ? inbox.pulls.find((p) => p.repo === selected.repo && p.number === selected.number) : undefined;
+  // On a project's page that is the merged row, which the pane's data follows.
+  const listed = projectKey === null ? (inbox?.pulls ?? []) : inScope;
+  const selectedSummary = selected ? listed.find((p) => samePull(p, selected)) : undefined;
   const selectedFingerprint = selectedSummary ? pullFingerprint(selectedSummary) : null;
+
+  const unreadable = projectList ? [...projectList.unreadable, ...projectList.unreadableFolders] : [];
+  const skipped = projectList?.skippedCount ?? 0;
+  // A cut-off inbox leaves gaps on a project's page only in what the chips know.
+  const truncated =
+    projectList === null
+      ? inbox?.truncated === true
+      : projectList.truncated || (inbox?.truncated === true && filter.reasons.length > 0);
+  // The page is as old as the oldest list it shows.
+  const refreshedAt =
+    projectKey === null
+      ? inbox && stored.refreshedAt
+      : projectList && (inbox ? earliestOf(stored.refreshedAt, project.refreshedAt) : project.refreshedAt);
+  const emptyNote =
+    projectKey === null
+      ? inbox && { kind: "text" as const, text: "No pull requests match." }
+      : projectEmptyNote({
+          loading,
+          failed: errors.length > 0,
+          // With an unreadable folder, a repository may be there after all.
+          noRepository: projectList !== null && projectList.repositoryCount === 0 && unreadable.length === 0,
+          complete: inbox !== null && projectList !== null && unreadable.length === 0 && skipped === 0,
+          truncated,
+          hidden: inScope.length > 0,
+        });
+  const loadingList =
+    (projectKey === null ? inbox === null && loading : projectList === null && project.loading) ||
+    (shown.length === 0 && emptyNote?.kind === "loading");
 
   if (login === null) {
     // Without a stored list there is nothing to show until the check answers.
@@ -239,7 +317,7 @@ export default function PullRequests({
           <div className="flex items-center gap-2">
             <GitPullRequest size={15} className="text-text-muted" />
             <h1 className="text-[14px] font-semibold text-text-base flex-1">Pull Requests</h1>
-            <UpdatedAge refreshedAt={inbox !== null ? stored.refreshedAt : null} />
+            <UpdatedAge refreshedAt={refreshedAt} />
             <button
               onClick={() => {
                 if (statusStale) void readStatus();
@@ -308,13 +386,31 @@ export default function PullRequests({
             <span className="break-words">Could not check your GitHub sign-in. {statusError}</span>
           </div>
         )}
-        {error && (
-          <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-danger border-b border-border-strong/40">
+        {errors.map((error) => (
+          <div
+            key={error}
+            className="flex items-start gap-2 px-4 py-2 text-[12px] text-danger border-b border-border-strong/40"
+          >
             <AlertCircle size={13} className="mt-0.5 shrink-0" />
             <span className="break-words">{error}</span>
           </div>
+        ))}
+        {unreadable.length > 0 && (
+          <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-warning border-b border-border-strong/40">
+            <AlertCircle size={13} className="mt-0.5 shrink-0" />
+            <span className="min-w-0 break-words">Could not read the pull requests in {nameSome(unreadable)}.</span>
+          </div>
         )}
-        {inbox?.truncated && (
+        {projectList !== null && skipped > 0 && (
+          <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-warning border-b border-border-strong/40">
+            <AlertCircle size={13} className="mt-0.5 shrink-0" />
+            <span className="min-w-0 break-words">
+              Not every repository was read. This project has {projectList.repositoryCount} GitHub repositories, and
+              Automatic reads {projectList.repositoryCount - skipped} of them.
+            </span>
+          </div>
+        )}
+        {truncated && (
           <p className="px-4 py-2 text-[11px] text-text-muted border-b border-border-strong/40">
             Only the most recent pull requests are shown.
           </p>
@@ -333,14 +429,14 @@ export default function PullRequests({
               <span className="break-words">{scopeNotice.message}</span>
             </li>
           )}
-          {scopeNotice === undefined && inbox === null && loading && (
+          {scopeNotice === undefined && loadingList && (
             <li className="flex items-center justify-center py-10 text-[12px] text-text-muted">
               <Loader2 size={14} className="animate-spin mr-2" />
               Loading pull requests…
             </li>
           )}
-          {scopeNotice === undefined && inbox !== null && shown.length === 0 && (
-            <li className="py-10 text-center text-[12px] text-text-muted">No pull requests match.</li>
+          {scopeNotice === undefined && shown.length === 0 && emptyNote?.kind === "text" && (
+            <li className="py-10 text-center text-[12px] text-text-muted">{emptyNote.text}</li>
           )}
           {scopeNotice === undefined && shown.map((pull) => (
             <PullRow
@@ -375,6 +471,57 @@ export default function PullRequests({
       )}
     </div>
   );
+}
+
+/** How many names a line lists before it counts the rest. */
+const NAMES_SHOWN = 5;
+
+/** `names` as a list, such as "a, b and 3 more". */
+function nameSome(names: readonly string[]): string {
+  const rest = names.length - NAMES_SHOWN;
+  return rest > 0 ? `${names.slice(0, NAMES_SHOWN).join(", ")} and ${rest} more` : names.join(", ");
+}
+
+/** The later of two times, either of which may be missing. */
+function latestOf(a: number | null, b: number | null): number | null {
+  return a === null || b === null ? (a ?? b) : Math.max(a, b);
+}
+
+/** The earlier of two times, either of which may be missing. */
+function earliestOf(a: number | null, b: number | null): number | null {
+  return a === null || b === null ? (a ?? b) : Math.min(a, b);
+}
+
+/**
+ * What a project's page says when no row shows. It says there are none only
+ * when both lists loaded in full. `failed` means a refresh failed.
+ * `noRepository` means the project's folder holds no known github.com
+ * repository, so nothing was read. `complete` means both lists are held and
+ * every repository was read. `hidden` means the chips hide rows. Null when
+ * another line on the page already explains the gap.
+ */
+function projectEmptyNote({
+  loading,
+  failed,
+  noRepository,
+  complete,
+  truncated,
+  hidden,
+}: {
+  loading: boolean;
+  failed: boolean;
+  noRepository: boolean;
+  complete: boolean;
+  truncated: boolean;
+  hidden: boolean;
+}): { kind: "loading" } | { kind: "text"; text: string } | null {
+  if (loading) return { kind: "loading" };
+  if (hidden) {
+    return { kind: "text", text: complete && !failed ? "No pull requests match." : "The filters hide the pull requests that loaded." };
+  }
+  if (failed) return null;
+  if (noRepository) return { kind: "text", text: "No GitHub repository was found in this project's folder." };
+  return complete && !truncated ? { kind: "text", text: "No open pull requests in this project." } : null;
 }
 
 /**

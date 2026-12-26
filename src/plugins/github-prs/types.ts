@@ -95,6 +95,24 @@ export interface Inbox {
   projects: ProjectTag[];
 }
 
+/** Every open pull request in one project's github.com repositories. */
+export interface ProjectPulls {
+  /** The GitHub login of the account the list was fetched as. */
+  login: string;
+  /** Newest update first, with empty `reasons`. */
+  pulls: PullSummary[];
+  /** A repository has more open pull requests than were read. */
+  truncated: boolean;
+  /** The repositories GitHub could not read for the user, as `owner/name`. */
+  unreadable: string[];
+  /** Folder names of repositories whose `origin` could not be read, so which repository each is stays unknown. */
+  unreadableFolders: string[];
+  /** How many github.com repositories the project holds. */
+  repositoryCount: number;
+  /** How many of those were left out, as the project holds more than one load reads. */
+  skippedCount: number;
+}
+
 export interface CheckItem {
   name: string;
   outcome: CheckOutcome;
@@ -176,6 +194,8 @@ export const getStatus = (recheck = false) => invoke<GitHubStatus>("github_statu
 export const saveToken = (token: string) => invoke<GitHubStatus>("github_save_token", { token });
 export const clearToken = () => invoke<GitHubStatus>("github_clear_token");
 export const loadInbox = () => invoke<Inbox>("github_inbox");
+/** `project` is the project's key, as in [`ProjectTag`]. */
+export const loadProjectPulls = (project: string) => invoke<ProjectPulls>("github_project_pulls", { project });
 
 export const loadDetail = (repo: string, number: number) =>
   invoke<PullDetail>("github_pull_detail", { ...splitRepo(repo), number });
