@@ -4,6 +4,23 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+## [1.55.0] - 2026-12-26
+
+### Added
+
+- Work types tell an agent how to plan, use sub-agents, check its work and report. Pick one when you start a session, also from the Skills list. Built-in types include Small task, New feature, Bug fix and Security issue. Edit them, restore the originals or add your own in Settings > Work types.
+- A merge queue for each project merges session branches one at a time in the background. Add a session from the Next Step bar, and choose to archive the chat after its merge. A conflict goes back to its session, and a blocked queue offers Fix with agent.
+- Pause a session and restart it later. The agent finishes its step and waits.
+- An agent can ask you to start another session for separate work. A card shows the whole brief, and the session starts only when you approve it.
+- New sessions get a short name from their first message. This uses one background call to a small model, Claude Haiku by default. Change the model or turn it off in Settings > Coding agents.
+- Automatic checks agent CLIs for updates and keeps them up to date. Turn this off in Settings > Coding agents.
+- Integrations group an outside service's MCP servers, sign-in and skills, and attach to projects (VEL-775). The Library and Discover have pages for them. Integrations arrive through library updates, and this version includes none.
+- UI 2.0 is a quieter look for sessions, the Library, Discover, Tools and Settings. It is off by default. Turn it on in Settings > Appearance.
+- The Git area's History tab has a branch panel, where you can switch, merge, rebase, push, rename and delete branches. Long commit messages scroll sideways, or wrap with Wrap text.
+- Cursor sessions get Automatic's own MCP server. Its tools still ask before they run.
+- Orchestrators show one Waiting on you item at a time, and can explain each answer.
+- The chat shows when a conversation is being compacted, and message bars have a Dismiss button.
+
 ### Security
 
 - Sync no longer writes MCP server keys into agent config files. A server with an environment value or a header value of its own is written as an entry that only names it, and Automatic adds the values when the agent starts the server. This covers project files, global configs, extra plans and worktrees. Values that only refer to an environment variable are written as before.
@@ -17,10 +34,33 @@ All notable changes to Automatic are documented here.
 
 ### Changed
 
+- Trusting a folder for sessions also covers its git repository, with one review.
+- Archiving a session removes a clean worktree on any local branch, and one whose nested repositories hold no work. Resuming the session makes the worktree again.
+- Only one copy of Automatic runs at a time. Opening a second one shows the first.
+- The Projects overview no longer lists running sessions.
+- The bundled library is 0.3.2.
 - Remote MCP servers with a header value, and servers you signed in to, run through Automatic's proxy with no limit on how long a tool call may take. The proxy supports legacy SSE servers. It does not follow a redirect to another address, so keys stay with the saved URL. It passes on messages a server sends outside a call, starts a new session when the server has forgotten the old one, reconnects a legacy SSE stream that closes, and asks for the rest of a call's answer when its stream ends early. When several agents use a server with an expired sign-in, only one of them refreshes it.
 - A server that uses `${workspaceFolder}` gets the project folder in its entry, for each agent whose config can name it. Claude Code, Cursor, Droid, Junie, Kiro, Z Code and Zed cannot, so they must run in the project folder. So must every agent for a server that is limited to one project. The problems list says so.
 - An agent can no longer sign in by itself to a remote server that has a header value of its own. Sign in to the server in Automatic.
 - An entry copied from an agent config file that Automatic wrote cannot be saved as an MCP server.
+
+### Removed
+
+- Discover collections, their search command and their AI tool (VEL-775). Remote sources ignore collections, and the first start after the update cleans up stored ones.
+
+### Fixed
+
+- A burst of session changes no longer fails with "Too many open files".
+- A project is never shown or saved under another project's name, and a save no longer replaces a project file that cannot be read (VEL-775).
+- Erasing app data deletes every MCP sign-in (VEL-775).
+- A command line that the CLI should handle no longer opens the app.
+- Git trust stays in place when a worktree turns a submodule on or off, and git checks run no programs set in submodules.
+- Pull request text renders as it does on GitHub, with limits on its size and depth.
+- Worktree removal finishes when Finder's `.DS_Store` files stop git part way.
+- A chat stays live when its transcript numbering drifts, and a session that waits on background tasks shows as working.
+- An orchestrator run stays open past its limits while its workers are open. Orchestrators ignore sessions they did not start when that setting is off.
+- The History list holds its place while it scrolls, and a stash conflict keeps git's own error.
+- Setting cards no longer cut off their dropdown lists, and branch name fields do not capitalise the first letter.
 
 ## [1.54.0] - 2026-12-22
 
