@@ -342,6 +342,8 @@ export function noticeSummary(notice: ProjectNotice): { title: string; detail: s
       return { title: source.title, detail: source.error };
     case "problem":
       return { title: source.problem.title, detail: source.problem.description };
+    case "values_removal":
+      return { title: "MCP values removed", detail: "Open the project to see which files changed." };
     case "drift": {
       const paths = driftedPaths(source.report);
       return {

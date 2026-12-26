@@ -364,6 +364,29 @@ export interface ProjectProblem {
   reference_url?: string;
   agents: string[];
   resources: string[];
+  /** The files that hold values, for `mcp_values_in_plain_text`. */
+  files?: PlainTextFile[];
+}
+
+/** One agent config file that holds MCP server values in plain text. */
+export interface PlainTextFile {
+  /** Relative to the project folder, or absolute when outside it. */
+  path: string;
+  servers: string[];
+  in_worktree: boolean;
+}
+
+/** What `remove_plain_text_mcp_values` did. */
+export interface ValuesRemoval {
+  cleaned: string[];
+  /** The changed files git tracks, whose change is not committed. Can include a failed file. */
+  to_commit: string[];
+  /** Folders git could not be asked about, whose changed files may need a commit. */
+  commit_unknown: string[];
+  /** Files that still hold a value, and why. */
+  failed: { path: string; reason: string }[];
+  /** Anything else that went wrong, one sentence each. */
+  problems: string[];
 }
 
 export interface ProjectProblemsReport {
@@ -643,6 +666,7 @@ export type ProjectNoticeSource =
   | { kind: "missing_directory"; directory: string }
   | { kind: "check_failure"; title: string; error: string }
   | { kind: "problem"; problem: ProjectProblem }
+  | { kind: "values_removal"; removal: ValuesRemoval }
   | { kind: "drift"; report: DriftReport }
   | { kind: "pending_registration" }
   | { kind: "pending_profiles"; names: string[] }

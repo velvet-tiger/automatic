@@ -71,6 +71,21 @@ pub struct ProjectProblem {
     pub agents: Vec<String>,
     /// Specific resources involved (e.g. MCP server names).
     pub resources: Vec<String>,
+    /// The files that hold values, for
+    /// [`ProjectProblemKind::McpValuesInPlainText`]. Empty for other kinds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<PlainTextFile>,
+}
+
+/// One agent config file that holds MCP server values in plain text.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct PlainTextFile {
+    /// Relative to the project folder, or absolute when it is outside it.
+    pub path: String,
+    /// The servers whose values it holds, by name.
+    pub servers: Vec<String>,
+    /// Whether it is in a git worktree of the project.
+    pub in_worktree: bool,
 }
 
 /// Full problems report for a project.
@@ -235,6 +250,7 @@ fn writable_folders_problem(
         description.push_str(&user_settings_reason(reason));
     }
     Some(ProjectProblem {
+        files: Vec::new(),
         kind: ProjectProblemKind::WritableFoldersBlocked,
         title: "Claude Code cannot edit related folders".to_string(),
         description,
@@ -527,6 +543,7 @@ fn junie_commands_as_subagents_problem(project: &Project) -> Option<ProjectProbl
     }
     let label = junie.label();
     Some(ProjectProblem {
+        files: Vec::new(),
         kind: ProjectProblemKind::JunieCommandsAsSubagents,
         title: "Junie loads commands as sub-agents".to_string(),
         description: format!(
@@ -550,6 +567,7 @@ fn agent_sync_limits_problem(warnings: Vec<String>) -> Option<ProjectProblem> {
         return None;
     }
     Some(ProjectProblem {
+        files: Vec::new(),
         kind: ProjectProblemKind::AgentSyncLimits,
         title: "Sub-agents not written".to_string(),
         description: "The agent cannot restrict these sub-agents as written, so Automatic did not write them. Change the definition, or remove the agent from the project.".to_string(),
@@ -581,6 +599,7 @@ fn mcp_config_problems(notes: &McpConfigSyncNotes) -> Vec<ProjectProblem> {
                 .to_string(),
         );
         problems.push(ProjectProblem {
+            files: Vec::new(),
             kind: ProjectProblemKind::McpServerConfigInvalid,
             title: "MCP servers not synced".to_string(),
             description: "These servers cannot start with their current settings, so Automatic leaves them out of every agent config file.".to_string(),
@@ -601,6 +620,7 @@ fn mcp_config_problems(notes: &McpConfigSyncNotes) -> Vec<ProjectProblem> {
                 .to_string(),
         );
         problems.push(ProjectProblem {
+            files: Vec::new(),
             kind: ProjectProblemKind::McpServerConfigInvalid,
             title: "MCP servers from another project".to_string(),
             description: "This project lists servers that belong to another project, so Automatic leaves them out of every agent config file.".to_string(),
@@ -612,6 +632,7 @@ fn mcp_config_problems(notes: &McpConfigSyncNotes) -> Vec<ProjectProblem> {
     }
     if !notes.needs_integration.is_empty() {
         problems.push(ProjectProblem {
+            files: Vec::new(),
             kind: ProjectProblemKind::McpServerConfigInvalid,
             title: "MCP servers that need an integration".to_string(),
             description: "These servers hold an account of an integration, and this project does not use that account on this machine. Automatic leaves them out of every agent config file.".to_string(),
@@ -626,6 +647,7 @@ fn mcp_config_problems(notes: &McpConfigSyncNotes) -> Vec<ProjectProblem> {
     }
     if !notes.warnings.is_empty() {
         problems.push(ProjectProblem {
+            files: Vec::new(),
             kind: ProjectProblemKind::McpServerConfigInvalid,
             title: "MCP server configuration warnings".to_string(),
             description: "These servers are synced, but their settings are likely to cause trouble.".to_string(),
@@ -728,6 +750,7 @@ fn user_scope_conflict_problem(project: &Project) -> Option<ProjectProblem> {
     ));
 
     Some(ProjectProblem {
+        files: Vec::new(),
         kind: ProjectProblemKind::McpUserScopeConflict,
         title: format!(
             "MCP {} also configured at user scope",
@@ -849,6 +872,7 @@ fn silent_stale_root_mcp_problem(project: &Project, dir: &std::path::Path) -> Op
     ));
 
     Some(ProjectProblem {
+        files: Vec::new(),
         kind: ProjectProblemKind::SilentModeStaleRootMcp,
         title: format!(
             "Unmanaged MCP {} in the project folder",

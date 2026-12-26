@@ -51,6 +51,7 @@ use crate::core::Project;
 pub use antigravity::Antigravity;
 pub use claude_code::ClaudeCode;
 pub use cline::Cline;
+pub(crate) use codex_cli::without_mcp_server;
 pub use codex_cli::CodexCli;
 pub use cursor::Cursor;
 pub use droid::Droid;
@@ -473,6 +474,19 @@ pub trait Agent: Send + Sync {
     /// real content here.
     fn project_mcp_servers_on_disk(&self, dir: &Path) -> Map<String, Value> {
         self.discover_mcp_servers(dir)
+    }
+
+    /// The files in the project folder `dir` that
+    /// [`Agent::project_mcp_servers_on_disk`] reads servers from. Files that
+    /// hold something else may be listed too, and none has to exist.
+    fn project_mcp_files(&self, dir: &Path) -> Vec<PathBuf> {
+        let mut files = self.mcp_merge_inputs(dir);
+        for path in self.owned_config_paths(dir) {
+            if !files.contains(&path) {
+                files.push(path);
+            }
+        }
+        files
     }
 
     /// Return the raw set of entry *names* present in this agent's global

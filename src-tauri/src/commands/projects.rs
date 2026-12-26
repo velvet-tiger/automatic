@@ -1254,6 +1254,25 @@ pub fn check_project_problems(name: &str) -> Result<String, String> {
     serde_json::to_string(&report).map_err(|e| e.to_string())
 }
 
+/// Remove the MCP server values the problems check found in plain text from
+/// the agent config files of a project and its worktrees. Refused for a
+/// read-only or archived project.
+#[tauri::command(async)]
+pub fn remove_plain_text_mcp_values(name: &str) -> Result<sync::ValuesRemoval, String> {
+    let name = &crate::core::canonical_project_ident(name)?;
+    let removal = sync::remove_plain_text_values(name)?;
+    if !removal.cleaned.is_empty() {
+        let count = removal.cleaned.len();
+        activity::log(
+            name,
+            ActivityEvent::ProjectSynced,
+            "Removed MCP values from agent files",
+            &format!("{count} file{}", if count == 1 { "" } else { "s" }),
+        );
+    }
+    Ok(removal)
+}
+
 /// Adopt a stale skill by adding it to the project's skill list and re-syncing.
 ///
 /// `skill_name` is the bare skill name (e.g. `"my-skill"`).  The skill must

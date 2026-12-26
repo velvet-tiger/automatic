@@ -6,6 +6,7 @@ import type {
   ProjectNoticeSeverity,
   ProjectProblem,
   ProjectProblemsReport,
+  ValuesRemoval,
 } from "./types";
 
 /** Everything the project editor knows that can raise a notice. */
@@ -28,6 +29,8 @@ export interface ProjectNoticeInputs {
    * `selectedKey`.
    */
   checksKey: string | null;
+  /** What removing plain-text MCP values did, by project key, until dismissed. */
+  valuesRemovals?: Record<string, ValuesRemoval>;
 }
 
 export const NOTICE_SEVERITIES: readonly ProjectNoticeSeverity[] = ["problem", "warning", "notice"];
@@ -41,9 +44,11 @@ function waitingFor(pending: string[] | undefined, ignored: string[] | undefined
  * A problem's identity across checks. It must not depend on the problem's
  * position, or fixing one problem would make the next look new and reopen a
  * hidden list. Some titles change with the number of servers ("MCP server"
- * or "MCP servers"), so the plural is folded away.
+ * or "MCP servers"), so the plural is folded away. The plain-text title
+ * counts files, and a project has at most one such problem.
  */
 function problemKey(problem: ProjectProblem): string {
+  if (problem.kind === "mcp_values_in_plain_text") return `problem:${problem.kind}`;
   return `problem:${problem.kind}:${problem.title.toLowerCase().replace(/\bservers\b/g, "server")}`;
 }
 
@@ -100,6 +105,19 @@ export function collectProjectNotices(inputs: ProjectNoticeInputs): ProjectNotic
         count: 1,
         source: { kind: "problem", problem },
       });
+    });
+  }
+
+  // Kept apart from the problem, which is gone once every file is clean. The
+  // user still has to hear which files need a commit.
+  const removal = selectedKey ? inputs.valuesRemovals?.[selectedKey] : undefined;
+  if (removal) {
+    const needsAction = removalNeedsAction(removal);
+    notices.push({
+      id: "values_removal",
+      severity: needsAction ? "warning" : "notice",
+      count: 1,
+      source: { kind: "values_removal", removal },
     });
   }
 
@@ -168,6 +186,28 @@ export function collectProjectNotices(inputs: ProjectNoticeInputs): ProjectNotic
 
   // Stable sort: within one severity the order above is kept.
   return notices.sort((a, b) => NOTICE_SEVERITIES.indexOf(a.severity) - NOTICE_SEVERITIES.indexOf(b.severity));
+}
+
+/**
+ * The result to show after a removal, when the user has not dismissed the
+ * `earlier` one. The files that wait for a commit are carried over: the
+ * second removal does not touch them again, so its own result leaves them out.
+ */
+export function mergeValuesRemoval(earlier: ValuesRemoval | undefined, latest: ValuesRemoval): ValuesRemoval {
+  if (!earlier) return latest;
+  const failed = new Set(latest.failed.map((file) => file.path));
+  const join = (before: string[], now: string[]) => [...new Set([...before, ...now])];
+  return {
+    ...latest,
+    cleaned: join(earlier.cleaned, latest.cleaned).filter((path) => !failed.has(path)),
+    to_commit: join(earlier.to_commit, latest.to_commit),
+    commit_unknown: join(earlier.commit_unknown, latest.commit_unknown),
+  };
+}
+
+/** Whether a removal left something for the user to do. */
+export function removalNeedsAction({ to_commit, commit_unknown, failed, problems }: ValuesRemoval): boolean {
+  return to_commit.length + commit_unknown.length + failed.length + problems.length > 0;
 }
 
 /** How many rows of each severity the list shows. */

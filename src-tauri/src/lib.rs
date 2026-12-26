@@ -499,6 +499,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             remove_agent_from_project,
             check_project_drift,
             check_project_problems,
+            remove_plain_text_mcp_values,
             adopt_stale_skill,
             remove_stale_skill,
             adopt_custom_asset,

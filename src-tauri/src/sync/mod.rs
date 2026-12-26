@@ -3,13 +3,18 @@ mod autodetect;
 mod cleanup;
 pub mod drift;
 mod engine;
+mod entry_match;
 pub mod global_mcp;
 pub(crate) mod plan_homes;
 mod helpers;
 mod instruction_preview;
+mod mcp_entry_edit;
 mod plain_text_cleanup;
+mod plain_text_removal;
 #[cfg(test)]
 mod plain_text_tests;
+#[cfg(test)]
+mod plain_text_removal_tests;
 mod plain_text_values;
 mod rebuild;
 mod rule_status;
@@ -21,10 +26,11 @@ pub use cleanup::{get_agent_cleanup_preview, remove_agent_from_project};
 pub use drift::{
     check_project_drift, check_project_problems, collect_instruction_conflicts_pub,
     mcp_config_sync_notes, project_sync_warnings, AgentDrift, ProjectSyncWarnings,
-    DriftReport, DriftedFile, InstructionFileConflict, ProjectProblem, ProjectProblemKind,
+    DriftReport, DriftedFile, InstructionFileConflict, PlainTextFile, ProjectProblem, ProjectProblemKind,
     ProjectProblemsReport, WritableFoldersTargetNotice,
 };
 pub use plain_text_cleanup::replace_plain_text_values;
+pub use plain_text_removal::{remove_plain_text_values, FailedFile, ValuesRemoval};
 pub use helpers::{CustomAssetConflict, CustomAssetKind, McpConfigSyncNotes, McpServerNote};
 pub(crate) use helpers::{automatic_project_env_value, automatic_server_entry};
 pub(crate) use helpers::{
