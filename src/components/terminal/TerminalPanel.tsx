@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { AlertCircle, ChevronDown, ChevronUp, MessageSquareShare, Play, Plus, SquareTerminal, X } from "lucide-react";
+import { ChevronDown, ChevronUp, MessageSquareShare, Play, Plus, SquareTerminal, X } from "lucide-react";
 import { describeExit, isTerminalShortcut, terminalChatMessage } from "../../lib/terminal";
-import { useTerminal, type PendingConfirm, type TerminalTab } from "./TerminalContext";
-import TerminalView from "./TerminalView";
+import { hasEnded, useTerminal, type PendingConfirm, type TerminalTab } from "./TerminalContext";
+import TerminalTabBody from "./TerminalTabBody";
 
 /** How far one arrow key press moves the panel's top edge, in pixels. */
 const KEYBOARD_STEP = 24;
@@ -184,7 +184,7 @@ function ConfirmStrip({ confirm, onAnswer }: { confirm: PendingConfirm; onAnswer
 }
 
 function TabButton({ tab, active, onSelect, onClose }: { tab: TerminalTab; active: boolean; onSelect: () => void; onClose: () => void }) {
-  const ended = tab.exit !== null || tab.error !== null;
+  const ended = hasEnded(tab);
   const what = tab.command === null ? "Shell" : "Command";
   const hover = [tab.command ?? null, tab.cwd ?? "Home folder", tab.exit ? describeExit(tab.exit, what) : null]
     .filter((part): part is string => part !== null)
@@ -262,7 +262,7 @@ function SendToChatButton({ tab }: { tab: TerminalTab | null }) {
  * to its tab bar so those tabs stay in view; it disappears only with no tabs.
  */
 export default function TerminalPanel() {
-  const { isOpen, height, tabs, activeKey, focusRequest, confirm, answerConfirm, show, hide, setHeight, saveHeight, newTab, closeTab, focusTab } =
+  const { isOpen, height, tabs, activeKey, confirm, answerConfirm, show, hide, setHeight, saveHeight, newTab, closeTab, focusTab } =
     useTerminal();
   const [dragging, setDragging] = useState(false);
   const collapsed = !isOpen && tabs.length > 0;
@@ -321,25 +321,9 @@ export default function TerminalPanel() {
         </button>
       </div>
       <div className="relative flex-1 min-h-0">
-        {tabs.map((tab) => {
-          const visible = isOpen && tab.key === activeKey;
-          if (tab.error !== null) {
-            return visible ? (
-              <div key={tab.key} className="absolute inset-0 flex items-start gap-2 p-4 text-[12px] text-danger">
-                <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                <span className="break-words">{tab.error}</span>
-              </div>
-            ) : null;
-          }
-          if (tab.terminalId === null) {
-            return visible ? (
-              <p key={tab.key} className="absolute inset-0 p-4 text-[12px] text-text-muted">{tab.command === null ? "Starting the shell…" : "Starting the command…"}</p>
-            ) : null;
-          }
-          return (
-            <TerminalView key={tab.key} terminalId={tab.terminalId} visible={visible} focusNonce={focusRequest?.key === tab.key ? focusRequest.nonce : null} exit={tab.exit} command={tab.command} />
-          );
-        })}
+        {tabs.map((tab) => (
+          <TerminalTabBody key={tab.key} tab={tab} visible={isOpen && tab.key === activeKey} />
+        ))}
       </div>
     </section>
   );

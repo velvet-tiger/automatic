@@ -165,7 +165,7 @@ describe("Settings > Coding agents", () => {
     expect(calls("agent_session_list_agents")).toHaveLength(1);
 
     terminal.tabs = [
-      { key: "t1", title: "x", cwd: "/Users/you", command: `'${CLAUDE}' auth login`, terminalId: "1", exit: { exitCode: 0, signal: null }, error: null },
+      { key: "t1", place: "bottom", title: "x", cwd: "/Users/you", command: `'${CLAUDE}' auth login`, terminalId: "1", exit: { exitCode: 0, signal: null }, error: null },
     ];
     // The command may have signed in another account, so no usage read before it may show.
     const plan = { agent: "claude", plan: null } as const;
@@ -186,7 +186,7 @@ describe("Settings > Coding agents", () => {
 
     // The tab starts, and the user closes it with the command still running.
     terminal.tabs = [
-      { key: "t1", title: "x", cwd: "/Users/you", command: `'${CLAUDE}' auth login`, terminalId: "1", exit: null, error: null },
+      { key: "t1", place: "bottom", title: "x", cwd: "/Users/you", command: `'${CLAUDE}' auth login`, terminalId: "1", exit: null, error: null },
     ];
     rerender(<SettingsCodingAgents />);
     expect(calls("agent_session_list_agents")).toHaveLength(1);

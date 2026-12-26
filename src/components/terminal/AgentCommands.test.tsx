@@ -15,7 +15,7 @@ vi.mock("./TerminalContext", () => ({ useTerminal: () => terminal }));
 const LOGIN = "'/bin/codex' login";
 const CODEX = { agent: "codex", plan: null } as const;
 const CLAUDE = { agent: "claude", plan: null } as const;
-const tab: TerminalTab = { key: "1", title: "", cwd: null, command: LOGIN, terminalId: "t", exit: null, error: null };
+const tab: TerminalTab = { key: "1", place: "bottom", title: "", cwd: null, command: LOGIN, terminalId: "t", exit: null, error: null };
 const ended: TerminalTab = { ...tab, exit: { exitCode: 0, signal: null } };
 
 const onEnded = vi.fn();

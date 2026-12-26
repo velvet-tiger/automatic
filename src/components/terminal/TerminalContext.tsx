@@ -13,10 +13,14 @@ import {
   type TerminalExit,
 } from "../../lib/terminal";
 
-/** One tab of the terminal panel. */
+/** Where a terminal shows: a tab of the bottom panel, or the right panel's own terminal. */
+export type TerminalPlace = "bottom" | "side";
+
+/** One terminal: a tab of the bottom panel, or the right panel's terminal. */
 export interface TerminalTab {
   /** Stable for the tab's life, including while its terminal starts. */
   key: string;
+  place: TerminalPlace;
   title: string;
   /** The folder the terminal started in. Null for the home folder. */
   cwd: string | null;
@@ -69,7 +73,10 @@ export interface TerminalState {
   isOpen: boolean;
   /** The panel height in pixels. */
   height: number;
+  /** The bottom panel's tabs. The right panel's terminal is not one of them. */
   tabs: TerminalTab[];
+  /** The right panel's terminal, or null when it has none. */
+  sideTerminal: TerminalTab | null;
   activeKey: string | null;
   /**
    * The tab that should take keyboard focus, from an explicit terminal
@@ -92,6 +99,13 @@ export interface TerminalState {
   /** Close a tab and end its shell or command. */
   closeTab: (key: string) => void;
   focusTab: (key: string) => void;
+  /**
+   * Focus the right panel's terminal. Starts a shell in the home folder,
+   * whatever project or session is open, when there is none or it ended.
+   */
+  openSideTerminal: () => void;
+  /** Close the right panel's terminal and end its shell. */
+  closeSideTerminal: () => void;
   /**
    * Run `command` at once in a new command tab in `folder`, and show it.
    * For `!command`, which the user typed. Resolves to why it could not
@@ -144,6 +158,20 @@ const MAX_TITLE = 32;
 /** Why an unsettled request ended: the panel went away. */
 const PANEL_GONE = "The terminal panel closed before the command started.";
 
+/** Whether the terminal's shell or command ended, or never started. */
+export function hasEnded(tab: TerminalTab): boolean {
+  return tab.exit !== null || tab.error !== null;
+}
+
+/** The bottom panel's tabs among every open terminal. */
+function bottomTabs(all: readonly TerminalTab[]): TerminalTab[] {
+  return all.filter((tab) => tab.place === "bottom");
+}
+
+function findSideTerminal(all: readonly TerminalTab[]): TerminalTab | null {
+  return all.find((tab) => tab.place === "side") ?? null;
+}
+
 function folderName(folder: string | null): string {
   if (folder === null) return "Home";
   const parts = folder.split(/[\\/]/).filter(Boolean);
@@ -170,6 +198,9 @@ function loadHeight(): number {
  * so the panel and the agent session chat reach the same place. Hiding the
  * panel keeps every terminal running. Closing a tab ends its terminal.
  *
+ * It also holds the right panel's one terminal, a plain shell in the home
+ * folder. That terminal never shows in the bottom panel or changes it.
+ *
  * Chat never types into an interactive shell. A chat command runs in a
  * command tab of its own, as the only thing that tab's shell does.
  *
@@ -185,7 +216,10 @@ export function TerminalProvider({
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [height, setHeightState] = useState(loadHeight);
-  const [tabs, setTabs] = useState<TerminalTab[]>([]);
+  // Every open terminal, in both places. They share the output and exit handling.
+  const [allTabs, setAllTabs] = useState<TerminalTab[]>([]);
+  const tabs = useMemo(() => bottomTabs(allTabs), [allTabs]);
+  const sideTerminal = useMemo(() => findSideTerminal(allTabs), [allTabs]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const activeKeyRef = useRef(activeKey);
   activeKeyRef.current = activeKey;
@@ -220,7 +254,7 @@ export function TerminalProvider({
 
   const updateTabs = useCallback((change: (prev: TerminalTab[]) => TerminalTab[]) => {
     tabsRef.current = change(tabsRef.current);
-    setTabs(tabsRef.current);
+    setAllTabs(tabsRef.current);
   }, []);
 
   const patchTab = useCallback(
@@ -333,7 +367,7 @@ export function TerminalProvider({
     (cwd: string | null, title: string, command: string | null, focus: boolean, error: string | null = null): Promise<string | null> => {
       nextKey.current += 1;
       const key = `tab-${nextKey.current}`;
-      updateTabs((prev) => [...prev, { key, title, cwd, command, terminalId: null, exit: null, error }]);
+      updateTabs((prev) => [...prev, { key, place: "bottom", title, cwd, command, terminalId: null, exit: null, error }]);
       if (focus) focusTab(key);
       else setActiveKey(key);
       return error === null ? startTerminal(key, cwd, command) : Promise.resolve(error);
@@ -349,10 +383,8 @@ export function TerminalProvider({
     );
   }, [addTab]);
 
-  const closeTab = useCallback((key: string) => {
-    const index = tabsRef.current.findIndex((t) => t.key === key);
-    if (index < 0) return;
-    const tab = tabsRef.current[index];
+  /** Drop `tab` from the list and end its shell or command. */
+  const removeTab = useCallback((tab: TerminalTab) => {
     if (tab.terminalId !== null) {
       const terminalId = tab.terminalId;
       closedIds.current.add(terminalId);
@@ -362,19 +394,46 @@ export function TerminalProvider({
       buffered.current.delete(terminalId);
       closeTerminal(terminalId).catch((e: unknown) => console.warn(`[terminal] could not close ${terminalId}`, e));
     }
-    updateTabs((prev) => prev.filter((t) => t.key !== key));
-    const rest = tabsRef.current;
+    updateTabs((prev) => prev.filter((t) => t.key !== tab.key));
+  }, [updateTabs]);
+
+  const closeTab = useCallback((key: string) => {
+    const before = bottomTabs(tabsRef.current);
+    const index = before.findIndex((t) => t.key === key);
+    if (index < 0) return;
+    removeTab(before[index]);
+    const rest = bottomTabs(tabsRef.current);
     if (rest.length === 0) {
       setActiveKey(null);
       if (confirmRef.current === null) setIsOpen(false);
       return;
     }
     setActiveKey((current) => (current === key ? rest[Math.min(index, rest.length - 1)].key : current));
-  }, [updateTabs]);
+  }, [removeTab]);
+
+  const closeSideTerminal = useCallback(() => {
+    const side = findSideTerminal(tabsRef.current);
+    if (side) removeTab(side);
+  }, [removeTab]);
+
+  const openSideTerminal = useCallback(() => {
+    const side = findSideTerminal(tabsRef.current);
+    if (side && !hasEnded(side)) {
+      requestFocus(side.key);
+      return;
+    }
+    if (side) removeTab(side);
+    nextKey.current += 1;
+    const key = `tab-${nextKey.current}`;
+    updateTabs((prev) => [...prev, { key, place: "side", title: "Terminal", cwd: null, command: null, terminalId: null, exit: null, error: null }]);
+    requestFocus(key);
+    // A failed start is kept on the terminal as its error, which the panel shows.
+    void startTerminal(key, null, null);
+  }, [removeTab, requestFocus, startTerminal, updateTabs]);
 
   const show = useCallback(() => {
     setIsOpen(true);
-    if (tabsRef.current.length === 0) newTab();
+    if (bottomTabs(tabsRef.current).length === 0) newTab();
     else if (activeKeyRef.current !== null) requestFocus(activeKeyRef.current);
   }, [newTab, requestFocus]);
 
@@ -448,7 +507,7 @@ export function TerminalProvider({
       if (!pending || !settle) return;
       if (!run) {
         settle(null);
-        if (tabsRef.current.length === 0) setIsOpen(false);
+        if (bottomTabs(tabsRef.current).length === 0) setIsOpen(false);
         return;
       }
       // Pressing Run in the strip is a terminal action, so the new tab takes the keyboard.
@@ -492,6 +551,7 @@ export function TerminalProvider({
       isOpen,
       height,
       tabs,
+      sideTerminal,
       activeKey,
       focusRequest,
       confirm,
@@ -503,6 +563,8 @@ export function TerminalProvider({
       newTab,
       closeTab,
       focusTab,
+      openSideTerminal,
+      closeSideTerminal,
       runCommand,
       runScript,
       requestRun,
@@ -513,7 +575,7 @@ export function TerminalProvider({
       chatTarget,
       registerChatTarget,
     }),
-    [activeKey, answerConfirm, attachReader, attachSink, chatTarget, closeTab, confirm, focusRequest, focusTab, height, hide, isOpen, newTab, readTerminal, registerChatTarget, requestRun, runCommand, runScript, saveHeight, setHeight, show, tabs, toggle],
+    [activeKey, answerConfirm, attachReader, attachSink, chatTarget, closeSideTerminal, closeTab, confirm, focusRequest, focusTab, height, hide, isOpen, newTab, openSideTerminal, readTerminal, registerChatTarget, requestRun, runCommand, runScript, saveHeight, setHeight, show, sideTerminal, tabs, toggle],
   );
 
   return <TerminalContext.Provider value={value}>{children}</TerminalContext.Provider>;

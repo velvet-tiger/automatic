@@ -281,7 +281,7 @@ describe.each([
 
   it("keeps a sign-in it started running across a visit to another page", async () => {
     const signIn = { id: "signIn" as const, label: "Sign in", command: SIGN_IN };
-    const tab: TerminalTab = { key: "1", title: "", cwd: null, command: SIGN_IN, terminalId: "t", exit: null, error: null };
+    const tab: TerminalTab = { key: "1", place: "bottom", title: "", cwd: null, command: SIGN_IN, terminalId: "t", exit: null, error: null };
     answer([claude({ state: "signedOut", account: null, actions: [signIn] })], { "claude:": usage([limit("Weekly", 58)]) });
     const page = await open();
     fireEvent.click(screen.getByRole("button", { name: "Sign in: Claude Code" }));
@@ -374,7 +374,7 @@ describe.each([
     const page = await open();
     fireEvent.click(screen.getByRole("button", { name: "Sign in: Claude Code" }));
     await settle();
-    terminal.tabs = [{ key: "1", title: "", cwd: null, command: SIGN_IN, terminalId: "t", exit: { exitCode: 0, signal: null }, error: null }];
+    terminal.tabs = [{ key: "1", place: "bottom", title: "", cwd: null, command: SIGN_IN, terminalId: "t", exit: { exitCode: 0, signal: null }, error: null }];
     page.rerender(<Usage />);
     await settle();
     expect(fail).toHaveLength(2);
@@ -437,7 +437,7 @@ describe.each([
     answer([claude()], plans);
     const announced = vi.fn();
     window.addEventListener(AGENT_CLIS_CHANGED_EVENT, announced, { once: true });
-    const tab: TerminalTab = { key: "1", title: "", cwd: null, command: SIGN_IN, terminalId: "t", exit: null, error: null };
+    const tab: TerminalTab = { key: "1", place: "bottom", title: "", cwd: null, command: SIGN_IN, terminalId: "t", exit: null, error: null };
     terminal.tabs = [tab];
     page.rerender(<Usage />);
     terminal.tabs = [];

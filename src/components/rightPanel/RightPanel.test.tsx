@@ -31,21 +31,26 @@ vi.mock("../../pages/utilities/agent-sessions/changes/ChangesSection", () => ({
   ),
 }));
 
+// xterm needs a real layout, so its screen is a stand-in.
+vi.mock("../terminal/TerminalView", () => ({
+  default: ({ terminalId, visible, focusNonce }: { terminalId: string; visible: boolean; focusNonce: number | null }) => (
+    <div data-testid="terminal-view" data-terminal={terminalId} data-visible={String(visible)} data-focus={focusNonce ?? ""} />
+  ),
+}));
+
 function Shortcut() {
   const { toggle } = useRightPanel();
   useRightPanelShortcut(toggle);
   return null;
 }
 
-function TerminalState() {
-  const { isOpen, activeKey, focusRequest } = useTerminal();
+/** The bottom panel's state, and a button for its toggle. */
+function BottomTerminal() {
+  const { isOpen, tabs, toggle } = useTerminal();
   return (
-    <div
-      data-testid="terminal"
-      data-open={String(isOpen)}
-      data-active={activeKey ?? ""}
-      data-focus={focusRequest ? `${focusRequest.key}#${focusRequest.nonce}` : ""}
-    />
+    <div data-testid="terminal" data-open={String(isOpen)} data-tabs={tabs.length}>
+      <button onClick={toggle}>Toggle bottom</button>
+    </div>
   );
 }
 
@@ -68,13 +73,13 @@ function Layout() {
   );
 }
 
-function renderPanel() {
+function renderPanel(defaultFolder: () => Promise<string | null> = async () => null) {
   return render(
-    <TerminalProvider defaultFolder={async () => null}>
+    <TerminalProvider defaultFolder={defaultFolder}>
       <RightPanelProvider>
         <Shortcut />
         <RightPanelToggleButton />
-        <TerminalState />
+        <BottomTerminal />
         <Layout />
       </RightPanelProvider>
     </TerminalProvider>,
@@ -184,16 +189,93 @@ describe("RightPanel", () => {
     expect(screen.getByRole("heading", { name: "Open a surface" })).toBeInTheDocument();
   });
 
-  it("shows the bottom terminal from the Terminal row, and stays on the picker", async () => {
+  /** Open the panel and pick Terminal, then wait for its shell's screen. */
+  async function openSideTerminal() {
+    openPanel();
+    fireEvent.keyDown(screen.getByRole("button", { name: /Terminal/ }), { key: "t" });
+    return screen.findByTestId("terminal-view");
+  }
+  const openCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "terminal_open");
+
+  it("opens a shell in the panel itself, in the home folder even with a project open", async () => {
+    renderPanel(async () => "/work/project");
+    const view = await openSideTerminal();
+    expect(panel()).toContainElement(view);
+    expect(view).toHaveAttribute("data-visible", "true");
+    expect(view).not.toHaveAttribute("data-focus", "");
+    expect(openCalls()).toHaveLength(1);
+    expect(openCalls()[0][1]).toMatchObject({ cwd: null });
+    expect(screen.queryByRole("heading", { name: "Open a surface" })).toBeNull();
+  });
+
+  it("keeps its terminal apart from the bottom panel's tabs", async () => {
+    renderPanel(async () => "/work/project");
+    await openSideTerminal();
+    const bottom = screen.getByTestId("terminal");
+    expect(bottom).toHaveAttribute("data-open", "false");
+    expect(bottom).toHaveAttribute("data-tabs", "0");
+
+    // The bottom panel has no tab of its own yet, so it opens one in the project.
+    fireEvent.click(screen.getByRole("button", { name: "Toggle bottom" }));
+    await vi.waitFor(() => expect(openCalls()).toHaveLength(2));
+    expect(openCalls()[1][1]).toMatchObject({ cwd: "/work/project" });
+    expect(bottom).toHaveAttribute("data-tabs", "1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Close terminal" }));
+    expect(bottom).toHaveAttribute("data-open", "true");
+    expect(bottom).toHaveAttribute("data-tabs", "1");
+  });
+
+  it("keeps the same shell when the panel hides or shows the picker", async () => {
+    renderPanel();
+    const view = await openSideTerminal();
+    const focus = view.getAttribute("data-focus");
+    pressShortcut();
+    expect(view).toHaveAttribute("data-visible", "false");
+    pressShortcut();
+    expect(view).toHaveAttribute("data-visible", "true");
+    expect(view.getAttribute("data-focus")).not.toBe(focus);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open a surface" }));
+    expect(view).toHaveAttribute("data-visible", "false");
+    fireEvent.click(screen.getByRole("button", { name: /Terminal/ }));
+    expect(screen.getByTestId("terminal-view")).toBe(view);
+    expect(view).toHaveAttribute("data-visible", "true");
+    expect(openCalls()).toHaveLength(1);
+  });
+
+  it("ends the shell on close and goes back to the picker", async () => {
+    renderPanel();
+    await openSideTerminal();
+    fireEvent.click(screen.getByRole("button", { name: "Close terminal" }));
+    expect(invokeMock).toHaveBeenCalledWith("terminal_close", { id: "term-1" });
+    expect(screen.queryByTestId("terminal-view")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Open a surface" })).toBeInTheDocument();
+  });
+
+  it("starts a new shell from the picker once the last one ended", async () => {
+    renderPanel();
+    await openSideTerminal();
+    const onExit = vi.mocked(listen).mock.calls.find(([name]) => name === "terminal-exit")?.[1];
+    if (!onExit) throw new Error("nothing listens for terminal exits");
+    act(() => onExit({ event: "terminal-exit", id: 1, payload: { id: "term-1", exitCode: 0, signal: null } }));
+    expect(screen.getByTestId("terminal-view")).toHaveAttribute("data-terminal", "term-1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Open a surface" }));
+    fireEvent.click(screen.getByRole("button", { name: /Terminal/ }));
+    await vi.waitFor(() => expect(screen.getByTestId("terminal-view")).toHaveAttribute("data-terminal", "term-2"));
+  });
+
+  it("shows why the shell could not start, and tries again from the picker", async () => {
+    mockInvoke({ terminal_list: [], terminal_open: () => Promise.reject("no shell found") });
     renderPanel();
     openPanel();
-    expect(screen.getByTestId("terminal")).toHaveAttribute("data-open", "false");
+    fireEvent.click(screen.getByRole("button", { name: /Terminal/ }));
+    expect(await screen.findByText("no shell found")).toBeInTheDocument();
 
-    fireEvent.keyDown(screen.getByRole("button", { name: /Terminal/ }), { key: "t" });
-    expect(screen.getByTestId("terminal")).toHaveAttribute("data-open", "true");
-    expect(screen.getByRole("heading", { name: "Open a surface" })).toBeInTheDocument();
-    // With no tabs yet, showing the terminal opens a shell.
-    await vi.waitFor(() => expect(invokeMock.mock.calls.some(([cmd]) => cmd === "terminal_open")).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "Open a surface" }));
+    fireEvent.click(screen.getByRole("button", { name: /Terminal/ }));
+    await vi.waitFor(() => expect(openCalls()).toHaveLength(2));
   });
 
   it("shows the open session's changes, with its turn state", () => {
@@ -243,22 +325,6 @@ describe("RightPanel", () => {
     openPanel();
     fireEvent.click(screen.getByRole("button", { name: /Changes/ }));
     expect(screen.getByTestId("changes")).toHaveAttribute("data-turn", "false");
-  });
-
-  it("focuses the existing terminal tab from the Terminal row, without opening another shell", async () => {
-    renderPanel();
-    openPanel();
-    const row = () => screen.getByRole("button", { name: /Terminal/ });
-    fireEvent.keyDown(row(), { key: "t" });
-    const terminal = screen.getByTestId("terminal");
-    await vi.waitFor(() => expect(terminal.getAttribute("data-active")).not.toBe(""));
-    const first = terminal.getAttribute("data-focus");
-
-    fireEvent.click(row());
-    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "terminal_open")).toHaveLength(1);
-    const focus = terminal.getAttribute("data-focus") ?? "";
-    expect(focus).not.toBe(first);
-    expect(focus.split("#")[0]).toBe(terminal.getAttribute("data-active"));
   });
 
   it("hides Changes while agents are off", () => {

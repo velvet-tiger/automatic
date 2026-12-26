@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { FileDiff, PanelRight, PanelRightClose, Plus, SquareTerminal, type LucideIcon } from "lucide-react";
+import { FileDiff, PanelRight, PanelRightClose, Plus, SquareTerminal, X, type LucideIcon } from "lucide-react";
 import ColumnResizeHandle from "../ColumnResizeHandle";
-import { useTerminal } from "../terminal/TerminalContext";
+import { hasEnded, useTerminal } from "../terminal/TerminalContext";
+import TerminalTabBody from "../terminal/TerminalTabBody";
 import { useAgentSessions } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
 import ChangesSection from "../../pages/utilities/agent-sessions/changes/ChangesSection";
 import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
@@ -134,6 +135,9 @@ function ChangesSurface() {
  * picker of surfaces, and its left edge sets its width. A closed panel
  * keeps its surface, so it shows again where the user left it.
  *
+ * Its terminal is its own: one shell in the home folder, apart from the
+ * bottom panel's tabs. It runs on until the user closes it.
+ *
  * `besideRef` is the main content to its left. The panel measures the room
  * the two share, so it never squeezes the main content below its minimum.
  * Without it, the window width stands in for that room.
@@ -141,18 +145,22 @@ function ChangesSurface() {
 export default function RightPanel({ besideRef }: { besideRef?: RefObject<HTMLElement | null> }) {
   const { isOpen, shownWidth, surface, hide, setWidth, setAvailableWidth, saveWidth, openSurface, closeSurface } = useRightPanel();
   const asideRef = useRef<HTMLElement>(null);
-  const terminal = useTerminal();
+  const { sideTerminal, openSideTerminal, closeSideTerminal } = useTerminal();
   const [dragging, setDragging] = useState(false);
   const draggingRef = useRef(false);
   const [focusNonce, setFocusNonce] = useState(0);
   // Starts as the saved state, so a panel open at launch does not take focus.
   const wasOpen = useRef(isOpen);
 
-  // Opening the panel on the picker moves focus there, so a letter key works at once.
+  // Opening the panel moves focus to the picker, so a letter key works at
+  // once, or to the running terminal. An ended one keeps its last output.
   useEffect(() => {
-    if (isOpen && !wasOpen.current && surface === null) setFocusNonce((n) => n + 1);
+    if (isOpen && !wasOpen.current) {
+      if (surface === null) setFocusNonce((n) => n + 1);
+      else if (surface === "terminal" && sideTerminal && !hasEnded(sideTerminal)) openSideTerminal();
+    }
     wasOpen.current = isOpen;
-  }, [isOpen, surface]);
+  }, [isOpen, openSideTerminal, sideTerminal, surface]);
 
   useLayoutEffect(() => {
     const aside = asideRef.current;
@@ -179,19 +187,18 @@ export default function RightPanel({ besideRef }: { besideRef?: RefObject<HTMLEl
   }, [besideRef, setAvailableWidth]);
 
   const pick = (picked: RightPanelSurface) => {
-    if (picked.id === "terminal") {
-      // The terminal stays in the bottom panel. A shell can feed only one
-      // view, so a second view here would take the screen from the first.
-      // `show` focuses the active tab, or opens one when there is none.
-      terminal.show();
-      return;
-    }
+    if (picked.id === "terminal") openSideTerminal();
     openSurface(picked.id);
   };
 
   const backToPicker = () => {
     closeSurface();
     setFocusNonce((n) => n + 1);
+  };
+
+  const closeTerminal = () => {
+    closeSideTerminal();
+    backToPicker();
   };
 
   const current = RIGHT_PANEL_SURFACES.find((s) => s.id === surface) ?? null;
@@ -240,6 +247,16 @@ export default function RightPanel({ besideRef }: { besideRef?: RefObject<HTMLEl
               <Plus size={14} />
             </button>
             {current && <span className="truncate text-[12px] text-text-base">{current.label}</span>}
+            {surface === "terminal" && (
+              <button
+                onClick={closeTerminal}
+                className="flex items-center justify-center w-5 h-5 rounded text-text-muted hover:bg-surface-hover hover:text-text-base shrink-0 ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
+                aria-label="Close terminal"
+                title="Close this terminal. Ends its shell."
+              >
+                <X size={12} />
+              </button>
+            )}
             <button
               onClick={hide}
               className="ml-auto flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0 ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
@@ -249,7 +266,9 @@ export default function RightPanel({ besideRef }: { besideRef?: RefObject<HTMLEl
               <PanelRightClose size={14} />
             </button>
           </div>
-          <div className="flex flex-1 min-h-0 flex-col">
+          <div className="relative flex flex-1 min-h-0 flex-col">
+            {/* Mounted behind the other surfaces too, so the shell keeps its screen. */}
+            {sideTerminal && <TerminalTabBody key={sideTerminal.key} tab={sideTerminal} visible={isOpen && surface === "terminal"} />}
             {surface === null && <Picker onPick={pick} focusNonce={focusNonce} />}
             {surface === "changes" && <ChangesSurface />}
           </div>
