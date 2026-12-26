@@ -3,17 +3,23 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { parseGitProgress, type GitProgress } from "./gitTypes";
 import { errorText } from "./useGitRead";
-import { UNTRUSTED_REASON } from "./writeLogic";
+import { BUSY_REASON, UNTRUSTED_REASON } from "./writeLogic";
 
 /** The event fetch, pull and push report their progress on. */
 export const GIT_PROGRESS_EVENT = "git-progress";
 
-/** A git action's outcome. A failure carries git's message, and any hook output. */
-export type WriteResult<T> = { ok: true; value: T } | { ok: false; error: string };
+/**
+ * A git action's outcome. A failure carries git's message, and any hook
+ * output. `cancelAsked` says the user pressed Cancel but the action
+ * finished first, so a flow with a next step must not start it.
+ */
+export type WriteResult<T> = { ok: true; value: T; cancelAsked: boolean } | { ok: false; error: string };
 
 export interface RunOptions {
   /** Show a failure in the area's error line. Off for a control that shows its own, such as the commit box. */
   showError?: boolean;
+  /** Shown above a failure's message, to say what an earlier step of the same flow already did. */
+  errorIntro?: string;
   /**
    * Run even while this provider's folder is not trusted, because the
    * action runs in another folder whose trust the engine checks, as a
@@ -108,6 +114,7 @@ export function GitWriteProvider({
   const setNotice = useCallback((text: string | null, tone: Notice["tone"] = "ok") => setNoticeState(text === null ? null : { text, tone }), []);
   // A ref, so two clicks in one frame cannot both start.
   const busy = useRef(false);
+  const cancelAsked = useRef(false);
 
   // Progress events for this project count only while an action runs.
   useEffect(() => {
@@ -132,8 +139,9 @@ export function GitWriteProvider({
     async <T,>(label: string, command: string, args: Record<string, unknown>, parse: (value: unknown) => T, options: RunOptions = {}): Promise<WriteResult<T>> => {
       const showError = options.showError ?? true;
       if (!canWrite && options.trustCheckedElsewhere !== true) return { ok: false, error: UNTRUSTED_REASON };
-      if (busy.current) return { ok: false, error: "Another git action is running. Wait for it to finish." };
+      if (busy.current) return { ok: false, error: BUSY_REASON };
       busy.current = true;
+      cancelAsked.current = false;
       setRunning(label);
       setProgress(null);
       setError(null);
@@ -141,9 +149,9 @@ export function GitWriteProvider({
       try {
         const target = session === undefined ? { project } : { project, session };
         const value = parse(await invoke<unknown>(command, { ...target, ...args }));
-        return { ok: true, value };
+        return { ok: true, value, cancelAsked: cancelAsked.current };
       } catch (e) {
-        const message = errorText(e);
+        const message = options.errorIntro === undefined ? errorText(e) : `${options.errorIntro}\n\n${errorText(e)}`;
         if (showError) setError(message);
         return { ok: false, error: message };
       } finally {
@@ -159,6 +167,7 @@ export function GitWriteProvider({
   );
 
   const cancel = useCallback(() => {
+    cancelAsked.current = true;
     void invoke("git_cancel", { project }).catch((e: unknown) => setError(errorText(e)));
   }, [project]);
 

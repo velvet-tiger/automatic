@@ -226,6 +226,144 @@ describe("Git area network actions", () => {
   });
 });
 
+describe("Git area Sync", () => {
+  const PUSHED = { kind: "pushed", remote: "origin", target: "main", setUpstream: false };
+  const MERGED = { kind: "merged", from: H1, to: H2 };
+
+  beforeEach(() => {
+    resetInvokeMock();
+    vi.mocked(listen).mockClear();
+    routes();
+  });
+
+  async function clickSync() {
+    render(<GitArea projectKey="key-a" />);
+    await header();
+    // Sync is off until the remotes are read.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Sync" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Sync" }));
+  }
+
+  it("pushes local commits when there is nothing to pull", async () => {
+    routes({ git_pull: { kind: "upToDate" }, git_push: PUSHED });
+    await clickSync();
+    expect(await screen.findByText("Synced with origin/main. There was nothing to pull, and it now has every commit on this branch.")).toBeInTheDocument();
+    expect(calls("git_push")).toHaveLength(1);
+  });
+
+  it("changes nothing when the checkout moved to another branch since it was last read", async () => {
+    let branch = "main";
+    routes({ git_status: () => statusReply({ branch, upstream: `origin/${branch}` }), git_pull: MERGED, git_push: PUSHED });
+    render(<GitArea projectKey="key-a" />);
+    await header();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Sync" })).toBeEnabled());
+    branch = "feature";
+    fireEvent.click(screen.getByRole("button", { name: "Sync" }));
+    expect(await screen.findByText(/so nothing was synced/)).toBeInTheDocument();
+    expect(calls("git_pull")).toHaveLength(0);
+    expect(calls("git_push")).toHaveLength(0);
+  });
+
+  it("is off, with the error, when the remotes cannot be read", async () => {
+    routes({ git_remotes: () => Promise.reject(new Error("bad config line 3")) });
+    render(<GitArea projectKey="key-a" />);
+    await header();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Sync" }).title).toBe("Automatic could not read this repository's remotes: bad config line 3"));
+    expect(screen.getByRole("button", { name: "Sync" })).toBeDisabled();
+  });
+
+  it("is off when the remote pushes to another repository", async () => {
+    routes({ git_remotes: [{ ...ORIGIN, pushUrl: "git@github.com:me/fork.git" }] });
+    render(<GitArea projectKey="key-a" />);
+    await header();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Sync" }).title).toMatch(/^origin has a separate push address/));
+    expect(screen.getByRole("button", { name: "Sync" })).toBeDisabled();
+  });
+
+  it("pulls with a merge, then pushes the branch, and reports both once", async () => {
+    const pull = held(MERGED);
+    routes({ git_pull: pull.route, git_push: PUSHED });
+    await clickSync();
+    expect(await screen.findByText(/Syncing with origin\/main: pulling/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sync" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Sync" })).toHaveAttribute("title", "Another git action is running. Wait for it to finish.");
+    expect(calls("git_pull")).toEqual([{ project: "key-a", mode: "merge", strandOk: false }]);
+    expect(calls("git_push")).toHaveLength(0);
+    await act(async () => pull.release());
+    expect(await screen.findByText("Synced with origin/main. Its commits were merged into this branch, and the result was pushed.")).toBeInTheDocument();
+    expect(calls("git_push")).toEqual([{ project: "key-a", branch: "main", remote: null, track: false, expected: null }]);
+  });
+
+  it("skips the push when the branch was only behind", async () => {
+    routes({ git_pull: { kind: "updated", from: H1, to: H2, commits: 3 }, git_push: PUSHED });
+    await clickSync();
+    expect(await screen.findByText("Synced with origin/main. Pulled 3 commits. This branch had no commits of its own to push.")).toBeInTheDocument();
+    expect(calls("git_push")).toHaveLength(0);
+  });
+
+  it("pushes nothing when the merge stops on conflicts", async () => {
+    routes({ git_pull: { kind: "stopped", operation: "merge", conflicts: ["a.txt"] }, git_push: PUSHED });
+    await clickSync();
+    expect(await screen.findByText(/Nothing was pushed\. Sync again when the merge is done\./)).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveClass("border-warning/40");
+    expect(calls("git_push")).toHaveLength(0);
+  });
+
+  it("pushes nothing when the pull fails", async () => {
+    routes({ git_pull: () => Promise.reject(new Error("Commit or stash your changes first.")), git_push: PUSHED });
+    await clickSync();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Commit or stash your changes first.");
+    expect(calls("git_push")).toHaveLength(0);
+  });
+
+  it("pushes nothing when Cancel is pressed but the pull finishes first", async () => {
+    const pull = held(MERGED);
+    routes({ git_pull: pull.route, git_push: PUSHED });
+    await clickSync();
+    await screen.findByText(/Syncing with origin\/main: pulling/);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => pull.release());
+    expect(await screen.findByText(/Sync was cancelled, so nothing was pushed\./)).toBeInTheDocument();
+    expect(calls("git_push")).toHaveLength(0);
+  });
+
+  it("says the pull worked when the push then fails", async () => {
+    routes({ git_pull: MERGED, git_push: () => Promise.reject(new Error("pre-push hook said no")) });
+    await clickSync();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Pulled and merged the upstream's commits into this branch. The push did not finish:");
+    expect(alert).toHaveTextContent("pre-push hook said no");
+  });
+
+  it("opens the refused-push question when the remote moved after the pull", async () => {
+    routes({
+      git_pull: MERGED,
+      git_push: { kind: "rejected", remote: "origin", target: "main", expected: H3, commits: [{ hash: H3, subject: "fix: theirs", author: "Robin" }], total: 1 },
+    });
+    await clickSync();
+    expect(await screen.findByRole("alertdialog", { name: "Push refused" })).toHaveTextContent("origin/main has 1 commit that this branch does not have.");
+    expect(screen.getByText("Pulled and merged the upstream's commits into this branch.")).toBeInTheDocument();
+  });
+
+  it("is off, with the reason, when the branch pushes somewhere else", async () => {
+    routes({ git_status: statusReply({ pushRemote: "fork" }) });
+    render(<GitArea projectKey="key-a" />);
+    await header();
+    const sync = screen.getByRole("button", { name: "Sync" });
+    expect(sync).toBeDisabled();
+    expect(sync).toHaveAttribute("title", "This branch pulls from origin/main but pushes to a different branch. Use Pull and Push instead.");
+    expect(screen.getByRole("button", { name: "Push 2" })).toBeEnabled();
+  });
+
+  it("is off in an untrusted folder", async () => {
+    routes({ git_trust: trustReply({}) });
+    render(<GitArea projectKey="key-a" />);
+    await screen.findByRole("region", { name: "Folder trust" });
+    expect(screen.getByRole("button", { name: "Sync" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Sync" })).toHaveAttribute("title", "Trust this folder to use git actions");
+  });
+});
+
 describe("Git area remotes and tags", () => {
   beforeEach(() => {
     resetInvokeMock();

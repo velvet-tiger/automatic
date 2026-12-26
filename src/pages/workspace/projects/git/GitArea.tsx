@@ -74,7 +74,7 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
     <GitWriteProvider project={projectKey} canWrite={trust?.trusted === true} dirty={hasChanges(status)} onChanged={bump}>
       <PushFlowProvider>
       <div className="flex-1 min-w-0 h-full flex flex-col bg-bg-base">
-        <RepoHeader status={status} />
+        <RepoHeader projectKey={projectKey} status={status} tick={tick} />
         {read.status === "failed" && <ErrorLine>Could not refresh the repository: {read.error}</ErrorLine>}
         {trustRead.status === "failed" && <ErrorLine>Could not check whether this folder is trusted: {trustRead.error}</ErrorLine>}
         {trust !== null && !trust.trusted && <TrustNotice project={projectKey} trust={trust} onTrusted={bump} />}
@@ -209,8 +209,8 @@ function ActionStatus() {
   );
 }
 
-/** The branch, its upstream with what there is to push and pull, the last fetch, Fetch, Pull, Push and Terminal. */
-function RepoHeader({ status }: { status: GitStatus }) {
+/** The branch, its upstream with what there is to push and pull, the last fetch, Fetch, Pull, Sync, Push and Terminal. */
+function RepoHeader({ projectKey, status, tick }: { projectKey: string; status: GitStatus; tick: number }) {
   const terminal = useOptionalTerminal();
   return (
     <div className="flex items-center gap-3 flex-wrap px-4 pt-4">
@@ -236,7 +236,7 @@ function RepoHeader({ status }: { status: GitStatus }) {
       )}
       <span className="text-[11px] text-text-muted">{fetchedText(status.lastFetchSecs, Date.now())}</span>
       <span className="flex-1" />
-      <HeaderActions status={status} />
+      <HeaderActions projectKey={projectKey} status={status} tick={tick} />
       {terminal !== null && (
         <button
           type="button"

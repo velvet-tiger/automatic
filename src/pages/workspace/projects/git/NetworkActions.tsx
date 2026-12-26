@@ -1,12 +1,12 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { FooterSelect } from "../../../../components/FooterSelect";
-import { parseNothing, parsePullOutcome, parsePushOutcome, parseRemotes, type GitStatus, type PullMode, type PullOutcome, type PushOutcome } from "./gitTypes";
+import { parseGitStatus, parseNothing, parsePullOutcome, parsePushOutcome, parseRemotes, type GitStatus, type PullMode, type PullOutcome, type PushOutcome, type RemoteInfo } from "./gitTypes";
 import { shortHash } from "./logic";
 import { readValue, useGitRead } from "./useGitRead";
 import { useGitWrite, type GitWrite } from "./useGitWrite";
 import { ActionButton, RowMenu } from "./writeParts";
-import { commitsText, pullBlocked, pullNotice, pullWarns, pushBlockText, pushedNotice, pushingText, pushLabel, strandText } from "./writeLogic";
+import { commitsText, pullBlocked, pullNotice, pullWarns, pushBlockText, pushedNotice, pushingText, pushLabel, strandText, syncBlocked, syncChanged, syncedNotice, syncNext, syncPulledText, syncStoppedNotice } from "./writeLogic";
 import { CommitText } from "./CommitText";
 
 /** A push the user asked for: which branch, where, and whether it then tracks the remote branch. */
@@ -47,6 +47,12 @@ export function usePushFlow(): PushFlow {
   return useContext(PushFlowContext);
 }
 
+/** The question a push that did not go through asks: which remote, or whether to replace what is there. */
+function questionFor(ask: PushAsk, outcome: Exclude<PushOutcome, { kind: "pushed" }>): PushStep {
+  if (outcome.kind === "chooseRemote") return { kind: "choose", ask, remotes: outcome.remotes, remote: outcome.remotes[0] ?? "" };
+  return { kind: "rejected", ask: { ...ask, remote: outcome.remote }, outcome, confirming: false };
+}
+
 /** Holds the push in progress for the area's header, Branches tab and panel. */
 export function PushFlowProvider({ children }: { children: ReactNode }) {
   const write = useGitWrite();
@@ -60,8 +66,7 @@ export function PushFlowProvider({ children }: { children: ReactNode }) {
         if (!result.ok) return;
         const outcome = result.value;
         if (outcome.kind === "pushed") setNotice(pushedNotice(outcome, ask.branch));
-        else if (outcome.kind === "chooseRemote") setStep({ kind: "choose", ask, remotes: outcome.remotes, remote: outcome.remotes[0] ?? "" });
-        else setStep({ kind: "rejected", ask: { ...ask, remote: outcome.remote }, outcome, confirming: false });
+        else setStep(questionFor(ask, outcome));
       });
     },
     [run, setNotice],
@@ -214,8 +219,43 @@ function runPull(write: GitWrite, mode: PullMode, branch: string, from: string, 
   });
 }
 
-/** The header's Fetch, Pull and Push buttons. They are off while the folder is not trusted and while any git action runs. */
-export function HeaderActions({ status }: { status: GitStatus }) {
+/**
+ * Pull the project's own checkout with a merge, then push its branch to
+ * the same remote branch. `seen` is the status the user pressed Sync on:
+ * the repository is read again first, because the pull acts on whatever
+ * branch is checked out now. Pushes nothing when the pull did not finish.
+ * Goes on after the user leaves the Git area, as every git action does.
+ */
+async function runSync(write: GitWrite, seen: { branch: string; upstream: string }, remotes: RemoteInfo[] | null, setStep: (step: PushStep) => void): Promise<void> {
+  const { branch, upstream } = seen;
+  const { run, setNotice } = write;
+  setStep(null);
+  const check = await run(`Syncing with ${upstream}: checking the branch`, "git_status", {}, parseGitStatus);
+  if (!check.ok) return;
+  const problem = syncChanged(check.value, seen) ?? (check.value === null ? null : syncBlocked(check.value, remotes));
+  if (problem !== null) return setNotice(problem, "warn");
+  if (check.cancelAsked) return setNotice("Sync was cancelled. Nothing was changed.", "warn");
+
+  const pull = await run(`Syncing with ${upstream}: pulling`, "git_pull", { mode: "merge", strandOk: false }, parsePullOutcome);
+  if (!pull.ok) return;
+  const pulled = pull.value;
+  const next = syncNext(pulled);
+  if (next === "stop") return setNotice(syncStoppedNotice(pulled), "warn");
+  if (next === "done") return setNotice(syncedNotice(pulled, upstream));
+  if (pull.cancelAsked) return setNotice(`${syncPulledText(pulled)} Sync was cancelled, so nothing was pushed.`, "warn");
+
+  const ask: PushAsk = { branch, remote: null, track: false, label: `Syncing with ${upstream}: pushing` };
+  const errorIntro = `${syncPulledText(pulled)} The push did not finish:`;
+  const pushed = await run(ask.label, "git_push", { branch, remote: null, track: false, expected: null }, parsePushOutcome, { errorIntro });
+  if (!pushed.ok) return;
+  if (pushed.value.kind === "pushed") return setNotice(syncedNotice(pulled, upstream));
+  // The question says why the push stopped. The merge still happened, so say that too.
+  if (pulled.kind === "merged") setNotice(pullNotice(pulled));
+  setStep(questionFor(ask, pushed.value));
+}
+
+/** The header's Fetch, Pull, Sync and Push buttons. They are off while the folder is not trusted and while any git action runs. */
+export function HeaderActions({ projectKey, status, tick }: { projectKey: string; status: GitStatus; tick: number }) {
   const write = useGitWrite();
   const flow = usePushFlow();
   const blocked = pullBlocked(status);
@@ -224,6 +264,13 @@ export function HeaderActions({ status }: { status: GitStatus }) {
   const from = status.upstream ?? "the upstream";
   const pullWith = (mode: PullMode) => runPull(write, mode, status.branch ?? "the current branch", from, false, flow.setStep);
   const pull = () => pullWith("fastForward");
+  const remotesRead = useGitRead("git_remotes", { project: projectKey }, parseRemotes, projectKey, tick);
+  const remotes = readValue(remotesRead);
+  const unread = remotesRead.status === "failed" && remotes === null ? `Automatic could not read this repository's remotes: ${remotesRead.error}` : null;
+  const syncOff = unread ?? syncBlocked(status, remotes);
+  const sync = () => {
+    if (status.branch !== null && status.upstream !== null) void runSync(write, { branch: status.branch, upstream: status.upstream }, remotes, flow.setStep);
+  };
   const push = () => flow.push({ branch: status.branch, remote: null, track: false, label: pushingText(status) });
   return (
     <>
@@ -245,6 +292,9 @@ export function HeaderActions({ status }: { status: GitStatus }) {
           ]}
         />
       </span>
+      <ActionButton small={false} onClick={sync} disabled={syncOff !== null} title={syncOff ?? "Pulls with a merge, then pushes"}>
+        Sync
+      </ActionButton>
       <ActionButton small={false} tone="primary" onClick={push} disabled={pushBlocked !== null} title={pushBlocked ?? undefined}>
         {pushLabel(status)}
       </ActionButton>
