@@ -205,6 +205,7 @@ fn bundled_plugins() -> Vec<PluginManifest> {
         crate::plugins::git::manifest(),
         crate::plugins::github_prs::manifest(),
         crate::plugins::maildev::manifest(),
+        crate::plugins::scripts::manifest(),
     ]
 }
 

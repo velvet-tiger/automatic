@@ -14,6 +14,7 @@ import { LoadoutPanel } from "./LoadoutPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { NotesPanel } from "./NotesPanel";
 import { PullPanel } from "./PullPanel";
+import { ScriptsPanel } from "./ScriptsPanel";
 import { ServersPanel } from "./ServersPanel";
 import { SyncPanel } from "./SyncPanel";
 import { UsagePanel } from "./UsagePanel";
@@ -21,12 +22,59 @@ import { mockRail, PROJECT_KEY, project, PULLS_PLUGINS, renderInRail, SESSION_ID
 import { resetInboxStoreForTests } from "../../../../plugins/github-prs/inboxStore";
 import { resetOpenPullForTests, takePendingPull } from "../../../../plugins/github-prs/openPull";
 
+const terminal = vi.hoisted(() => ({
+  current: null as { runScript: (command: { folder: string; command: string }) => Promise<string | null> } | null,
+}));
+vi.mock("../../../../components/terminal/TerminalContext", () => ({ useOptionalTerminal: () => terminal.current }));
+
 const calls = (command: string) => invokeMock.mock.calls.filter(([cmd]) => cmd === command);
 
 beforeEach(() => {
   resetInvokeMock();
   localStorage.clear();
   clearGitActivityCache();
+  terminal.current = null;
+});
+
+describe("ScriptsPanel", () => {
+  const plugins = [{ id: "scripts", enabled: true }];
+  const scripts = (folder: string) => ({
+    scripts: [{ origin: "found", id: null, name: "check", command: "make check", detail: null, file: "Makefile", subdirectory: "", folder }],
+    hidden: [],
+    problems: ["Invalid package.json: expected a comma"],
+  });
+
+  it("reads and runs a worktree session's scripts in its worktree", async () => {
+    const runScript = vi.fn().mockResolvedValue(null);
+    terminal.current = { runScript };
+    await mockRail({ list_app_plugins: plugins, list_project_scripts: scripts(WORKTREE.folder) });
+    renderInRail(<ScriptsPanel />, WORKTREE);
+    fireEvent.click(await screen.findByRole("button", { name: "Run check" }));
+    expect(calls("list_project_scripts")).toEqual([["list_project_scripts", { project: PROJECT_KEY, folder: WORKTREE.folder }]]);
+    expect(runScript).toHaveBeenCalledWith({ folder: WORKTREE.folder, command: "make check" });
+    expect(screen.getByText("Invalid package.json: expected a comma")).toBeInTheDocument();
+  });
+
+  it("puts a request to run the script in the message box", async () => {
+    await mockRail({ list_app_plugins: plugins, list_project_scripts: scripts("/work/app") });
+    const spies = renderInRail(<ScriptsPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add check to message" }));
+    expect(spies.insert).toHaveBeenCalledWith("Run `make check` and tell me the result.");
+    expect(calls("list_project_scripts")).toEqual([["list_project_scripts", { project: PROJECT_KEY, folder: null }]]);
+    expect(screen.queryByRole("button", { name: "Run check" })).toBeNull();
+  });
+
+  it("says why a script did not start", async () => {
+    terminal.current = { runScript: vi.fn().mockResolvedValue("the folder is gone.") };
+    await mockRail({ list_app_plugins: plugins, list_project_scripts: scripts("/work/app") });
+    const onDone = vi.fn();
+    renderInRail(<ScriptsPanel onDone={onDone} />);
+    const run = await screen.findByRole("button", { name: "Run check" });
+    fireEvent.click(run);
+    fireEvent.click(run);
+    expect(await screen.findByText("Could not run check: the folder is gone.")).toBeInTheDocument();
+    expect(onDone, "a double click must not close the panel over the reason").not.toHaveBeenCalled();
+  });
 });
 
 describe("SyncPanel", () => {

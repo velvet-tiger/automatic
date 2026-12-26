@@ -12,7 +12,7 @@
 //! | `features.db` `features`, `feature_updates` | name | `id` |
 //! | `activity.db` `activity`, `recommendations`, `recommendation_meta` | name | `local_key` |
 //! | `groups/*.json` members | name | `id` |
-//! | `dev-servers/<name>.json` | name | `<local_key>.json` |
+//! | `dev-servers/<name>.json`, `scripts/<name>.json` | name | `<local_key>.json` |
 //!
 //! Only data for a registered project that has both keys moves. A stored
 //! value maps to a project when it equals the project's name ignoring case,
@@ -60,6 +60,8 @@ pub struct StoreMigrationReport {
     pub group_files: usize,
     /// Dev-server files renamed to their project's `local_key`.
     pub dev_server_files: usize,
+    /// Scripts files renamed to their project's `local_key`.
+    pub script_files: usize,
     /// Everything that was skipped or failed, one line each.
     pub problems: Vec<String>,
 }
@@ -73,6 +75,7 @@ impl StoreMigrationReport {
             + self.recommendation_rows
             + self.group_files
             + self.dev_server_files
+            + self.script_files
             > 0
     }
 }
@@ -158,7 +161,8 @@ pub(crate) fn migrate_project_stores_in(
     migrate_features_db(&automatic_dir.join("features.db"), &targets, &mut backup, &mut report);
     migrate_activity_db(&automatic_dir.join("activity.db"), &targets, &mut backup, &mut report);
     migrate_groups(&automatic_dir.join("groups"), &targets, &mut backup, &mut report);
-    migrate_dev_servers(&automatic_dir.join("dev-servers"), &targets, &mut backup, &mut report);
+    report.dev_server_files = migrate_checkout_files(automatic_dir, "dev-servers", &targets, &mut backup, &mut report);
+    report.script_files = migrate_checkout_files(automatic_dir, "scripts", &targets, &mut backup, &mut report);
 
     report.backup_dir = backup.created;
     report
@@ -623,14 +627,23 @@ fn migrate_groups(dir: &Path, targets: &Targets, backup: &mut Backup, report: &m
     }
 }
 
-// ── Dev servers ─────────────────────────────────────────────────────────────
+// ── Dev servers and scripts ─────────────────────────────────────────────────
 
-fn migrate_dev_servers(dir: &Path, targets: &Targets, backup: &mut Backup, report: &mut StoreMigrationReport) {
+/// Rename each `<name>.json` in the folder `store` to its project's
+/// `local_key`, and return how many moved.
+fn migrate_checkout_files(
+    automatic_dir: &Path,
+    store: &str,
+    targets: &Targets,
+    backup: &mut Backup,
+    report: &mut StoreMigrationReport,
+) -> usize {
+    let dir = &automatic_dir.join(store);
     let stems = match json_stems(dir) {
         Ok(stems) => stems,
         Err(e) => {
-            report.problems.push(format!("dev-servers: {}", e));
-            return;
+            report.problems.push(format!("{store}: {e}"));
+            return 0;
         }
     };
     let pending: Vec<(String, Target)> = stems
@@ -642,37 +655,39 @@ fn migrate_dev_servers(dir: &Path, targets: &Targets, backup: &mut Backup, repor
         })
         .collect();
     if pending.is_empty() {
-        return;
+        return 0;
     }
-    if let Err(e) = backup.copy_dir(dir, "dev-servers") {
+    if let Err(e) = backup.copy_dir(dir, store) {
         report
             .problems
-            .push(format!("dev-servers: not migrated because the backup failed: {}", e));
-        return;
+            .push(format!("{store}: not migrated because the backup failed: {e}"));
+        return 0;
     }
-    // A config file holds only server settings, never the project name, so
-    // moving the file is the whole migration.
+    // The files never hold the project name, so moving one is the whole
+    // migration.
+    let mut moved = 0;
     for (stem, target) in pending {
         let source = dir.join(format!("{}.json", stem));
         let destination = dir.join(format!("{}.json", target.local_key));
         if destination.exists() {
             report.problems.push(format!(
-                "dev-servers: {} was not moved because {} already exists; both were left unchanged",
+                "{store}: {} was not moved because {} already exists; both were left unchanged",
                 source.display(),
                 destination.display()
             ));
             continue;
         }
         match fs::rename(&source, &destination) {
-            Ok(()) => report.dev_server_files += 1,
+            Ok(()) => moved += 1,
             Err(e) => report.problems.push(format!(
-                "dev-servers: could not move {} to {}: {}",
+                "{store}: could not move {} to {}: {}",
                 source.display(),
                 destination.display(),
                 e
             )),
         }
     }
+    moved
 }
 
 #[cfg(test)]
@@ -987,6 +1002,22 @@ mod tests {
         assert!(dir.join("api.json").exists(), "both files are left when the target exists");
         assert_eq!(read_json(&dir.join(format!("{}.json", OTHER_KEY)))[0]["id"], "a2");
         assert!(dir.join("ghost.json").exists());
+    }
+
+    #[test]
+    fn script_files_move_to_the_local_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("scripts");
+        write_json(&dir.join("site.json"), &json!({"saved": [], "hidden": ["make x"]}));
+        write_json(&dir.join("ghost.json"), &json!({}));
+
+        let report = run(tmp.path());
+        assert_eq!((report.script_files, report.dev_server_files), (1, 0));
+        assert_eq!(read_json(&dir.join(format!("{}.json", KEY)))["hidden"], json!(["make x"]));
+        assert!(!dir.join("site.json").exists());
+        assert!(dir.join("ghost.json").exists(), "a file no project claims stays");
+        assert!(report.backup_dir.unwrap().join("scripts/site.json").is_file());
+        assert_eq!(run(tmp.path()).script_files, 0, "idempotent");
     }
 
     // ── backups ─────────────────────────────────────────────────────────

@@ -10,6 +10,7 @@ import {
   NotebookPen,
   RotateCw,
   Settings2,
+  SquareTerminal,
 } from "lucide-react";
 import {
   attachedContexts,
@@ -30,7 +31,7 @@ import { Dot } from "./ui";
  * after a sync the running session has not picked up yet. The
  * feature chip needs the Build plugin. The dev servers chip needs the
  * plugin and at least one configured server, and stays while a read of
- * them fails, so the failure shows. The pull request chip needs the
+ * them fails, so the failure shows. The scripts chip needs its plugin. The pull request chip needs the
  * Pull Requests plugin and a session worktree, since a pull request is
  * matched by the worktree's branch. An agent review or fix worktree has
  * none: it works on a pull request, and the Pull Requests page links it.
@@ -48,6 +49,8 @@ export function availableChips(rail: RailValue): RailChipId[] {
           rail.serversOn &&
           (rail.servers.status === "failed" || (rail.servers.status === "loaded" && rail.servers.value.length > 0))
         );
+      case "scripts":
+        return rail.scriptsOn;
       case "pulls":
         return rail.pullsOn && rail.worktree !== null && !isPullWorkBranch(rail.worktree.branch);
       case "changes":
@@ -78,6 +81,7 @@ export function chipTone(id: RailChipId, rail: RailValue): "plain" | "warn" | "b
     return rail.pulls.list.length > 0 ? "strong" : "plain";
   }
   if (id === "servers" && rail.servers.status !== "loading" && rail.servers.error !== null) return "bad";
+  if (id === "scripts" && rail.scripts.status !== "loading" && rail.scripts.error !== null) return "bad";
   return "plain";
 }
 
@@ -184,6 +188,16 @@ export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; ra
           <Dot tone={dot === "failed" ? "bad" : dot === "running" ? "good" : "idle"} />
           <Label show={showLabel}>Dev servers</Label>
           {list.length > 0 && <Count>{running === list.length ? list.length : `${running}/${list.length}`}</Count>}
+        </>
+      );
+    }
+    case "scripts": {
+      const n = rail.scripts.status === "loaded" ? rail.scripts.value.scripts.length : 0;
+      return (
+        <>
+          <SquareTerminal size={12} aria-hidden="true" />
+          <Label show={showLabel}>Scripts</Label>
+          {n > 0 && <Count>{n}</Count>}
         </>
       );
     }

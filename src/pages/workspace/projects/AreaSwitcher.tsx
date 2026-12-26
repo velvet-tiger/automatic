@@ -16,6 +16,7 @@ const LABELS: Readonly<Record<SwitcherArea, string>> = {
   projects: "Projects",
   settings: "Settings",
   servers: "Servers",
+  scripts: "Scripts",
   pulls: "Pull Requests",
   git: "Git",
 };

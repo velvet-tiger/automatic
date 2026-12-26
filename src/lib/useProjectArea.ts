@@ -21,7 +21,7 @@ export interface ProjectAreaControl {
  * Tracks the open project and its area. A project opens on a requested
  * area, else on the area last used for it (Settings for a new project).
  * The area is saved per project while agents, the Dev Servers plugin, the
- * GitHub plugin or the Git plugin are on, since only then can the user pick
+ * GitHub plugin, the Git plugin or the Scripts plugin are on, since only then can the user pick
  * an area. Turning a feature off does
  * not change the area: `shownArea` shows Settings meanwhile, and the area
  * comes back when the feature is turned on again.
@@ -31,6 +31,7 @@ export interface ProjectAreaControl {
  * @param serversEnabled whether the Dev Servers plugin is on
  * @param pullsEnabled whether the GitHub plugin is on
  * @param gitEnabled whether the Git plugin is on
+ * @param scriptsEnabled whether the Scripts plugin is on
  */
 export function useProjectArea(
   projectPageShown: boolean,
@@ -38,6 +39,7 @@ export function useProjectArea(
   serversEnabled: boolean,
   pullsEnabled: boolean,
   gitEnabled: boolean,
+  scriptsEnabled: boolean,
 ): ProjectAreaControl {
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [area, setArea] = useState<ProjectArea>(DEFAULT_PROJECT_AREA);
@@ -65,8 +67,8 @@ export function useProjectArea(
   }, []);
 
   useEffect(() => {
-    if (openKey !== null && (agentsEnabled === true || serversEnabled || pullsEnabled || gitEnabled)) saveLastArea(openKey, area);
-  }, [openKey, area, agentsEnabled, serversEnabled, pullsEnabled, gitEnabled]);
+    if (openKey !== null && (agentsEnabled === true || serversEnabled || pullsEnabled || gitEnabled || scriptsEnabled)) saveLastArea(openKey, area);
+  }, [openKey, area, agentsEnabled, serversEnabled, pullsEnabled, gitEnabled, scriptsEnabled]);
 
   return { openKey, area, projectOpened, requestArea };
 }

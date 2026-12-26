@@ -347,8 +347,8 @@ pub enum ProjectKeyBackfill {
 
 /// Give every registered project an `id` and a `local_key`, name its
 /// registry file by the `local_key`, then move the per-project stores
-/// (memory, features, groups, activity, recommendations, dev servers) from
-/// name keys to project keys. Runs at startup, under one lock.
+/// (memory, features, groups, activity, recommendations, dev servers,
+/// scripts) from name keys to project keys. Runs at startup, under one lock.
 ///
 /// Idempotent: a project that already has both keys is not written, a
 /// file already named by its key is not moved, and store data already keyed
@@ -675,6 +675,9 @@ mod tests {
             let dev_dir = get_automatic_dir().unwrap().join("dev-servers");
             fs::create_dir_all(&dev_dir).unwrap();
             fs::write(dev_dir.join("legacy.json"), "[]").unwrap();
+            let scripts_dir = get_automatic_dir().unwrap().join("scripts");
+            fs::create_dir_all(&scripts_dir).unwrap();
+            fs::write(scripts_dir.join("legacy.json"), "{}").unwrap();
 
             let ProjectKeyBackfill::Completed { stores, failed, .. } = ensure_project_keys().unwrap() else {
                 panic!("lock unexpectedly held");
@@ -686,6 +689,7 @@ mod tests {
             assert!(stores.activity_rows >= 2, "memory and feature activity: {stores:?}");
             assert_eq!(stores.group_files, 1);
             assert_eq!(stores.dev_server_files, 1);
+            assert_eq!(stores.script_files, 1);
             let backup = stores.backup_dir.expect("backed up");
             assert!(backup.join("memory/legacy.json").is_file());
             assert!(backup.join("features.db").is_file());
@@ -696,6 +700,7 @@ mod tests {
             assert_eq!(crate::features::list_features(&keys, None, false).unwrap().len(), 1);
             assert!(crate::activity::get_project_activity(&keys.local_key, 10).unwrap().len() >= 2);
             assert!(dev_dir.join(format!("{}.json", keys.local_key)).is_file());
+            assert!(scripts_dir.join(format!("{}.json", keys.local_key)).is_file());
             let group: ProjectGroup = serde_json::from_str(&read_group("g").unwrap()).unwrap();
             assert_eq!(group.projects, vec![keys.local_key.clone(), "ghost".to_string()], "shown by key");
 
