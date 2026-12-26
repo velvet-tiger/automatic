@@ -335,9 +335,16 @@ fn synced_entry(found: &PlainTextValues, name: &str, selection: &ProjectMcpSelec
         return Ok(None);
     }
     let prepared = crate::agent::prepare_mcp_servers(found.agent, &servers, &found.dir);
+    if !prepared.contains_key(name) {
+        return Ok(None);
+    }
     let scratch = tempfile::tempdir().map_err(|e| format!("Could not make a temporary folder: {e}"))?;
     let written = found.agent.write_mcp_config(scratch.path(), &prepared)?;
     let path = Path::new(&written);
     let text = std::fs::read_to_string(path).map_err(|e| format!("Could not read the new entry: {e}"))?;
-    Ok(rendered_entry(&text, Syntax::of(path), name))
+    // Without this a writer that spells the name in another way would make the
+    // caller remove a server the project uses.
+    rendered_entry(&text, Syntax::of(path), name)
+        .map(Some)
+        .ok_or_else(|| format!("Automatic could not write the new entry for {}", found.agent.label()))
 }

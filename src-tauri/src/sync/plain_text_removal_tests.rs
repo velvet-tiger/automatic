@@ -480,3 +480,29 @@ fn a_value_in_a_launcher_entry_of_a_user_level_file_counts() {
 
     assert_eq!(super::plain_text_values::values_in_global_file(&file, &["db".to_string()]), ["db"]);
 }
+
+/// Codex needs quotes around such a name in a table header.
+#[test]
+fn a_used_codex_server_with_a_dot_or_space_in_its_name_keeps_its_entry() {
+    let _home = core::temp_test_home();
+    for (name, more) in [("my.db", ""), ("my db", ""), ("my.db", "\n[mcp_servers.mine]\ncommand = \"mine\"\n")] {
+        core::save_mcp_server_config(name, r#"{"command":"npx","env":{"K":"SENTINEL"}}"#).expect("save");
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(".codex")).unwrap();
+        let file = dir.path().join(".codex/config.toml");
+        let old = format!("[mcp_servers.\"{name}\"]\ncommand = \"npx\"\n\n[mcp_servers.\"{name}\".env]\nK = \"SENTINEL\"\n{more}");
+        fs::write(&file, old).unwrap();
+        let mut project = project_for("codex", dir.path(), "rm-quoted");
+        project.mcp_servers = vec![name.into()];
+        let project = register(&project);
+
+        let removal = remove_plain_text_values(key(&project)).expect("removal");
+
+        let left = fs::read_to_string(&file).unwrap();
+        assert_eq!(removal.cleaned, [".codex/config.toml"], "{removal:?}");
+        let servers: toml::Table = toml::from_str(&left).expect("valid TOML");
+        assert_eq!(servers["mcp_servers"][name]["args"][0].as_str(), Some("mcp-run"), "{left}");
+        assert!(!left.contains(SENTINEL), "{left}");
+        core::delete_project(key(&project)).expect("unregister");
+    }
+}
