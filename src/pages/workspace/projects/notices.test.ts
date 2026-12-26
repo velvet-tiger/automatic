@@ -52,14 +52,15 @@ function inputs(overrides: Partial<ProjectNoticeInputs> = {}): ProjectNoticeInpu
 const ids = (i: ProjectNoticeInputs) => collectProjectNotices(i).map((n) => n.id);
 
 describe("mergeValuesRemoval", () => {
-  const removal = { cleaned: [], to_commit: [], failed: [], problems: [] };
+  const removal = { cleaned: [], to_commit: [], commit_unknown: [], failed: [], problems: [] };
 
   it("keeps the files of an earlier removal that wait for a commit", () => {
-    const first = { ...removal, cleaned: ["a", "c"], to_commit: ["a", "c"], failed: [{ path: "b", reason: "r" }] };
+    const first = { ...removal, cleaned: ["a", "c"], to_commit: ["a", "c"], commit_unknown: ["/tmp/wt"], failed: [{ path: "b", reason: "r" }] };
     expect(mergeValuesRemoval(undefined, first)).toBe(first);
     expect(mergeValuesRemoval(first, { ...removal, cleaned: ["b"], failed: [{ path: "c", reason: "r" }] })).toEqual({
       cleaned: ["a", "b"],
-      to_commit: ["a"],
+      to_commit: ["a", "c"],
+      commit_unknown: ["/tmp/wt"],
       failed: [{ path: "c", reason: "r" }],
       problems: [],
     });
@@ -82,7 +83,7 @@ describe("collectProjectNotices", () => {
   });
 
   it("shows what a removal did for its own project only, as a warning when something is left to do", () => {
-    const removal = { cleaned: ["opencode.json"], to_commit: [], failed: [], problems: [] };
+    const removal = { cleaned: ["opencode.json"], to_commit: [], commit_unknown: [], failed: [], problems: [] };
     const shown = (projectKey: string, toCommit: string[]) =>
       collectProjectNotices(inputs({ valuesRemovals: { [projectKey]: { ...removal, to_commit: toCommit } } })).map(
         (n) => [n.id, n.severity],

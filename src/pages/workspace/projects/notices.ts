@@ -112,8 +112,7 @@ export function collectProjectNotices(inputs: ProjectNoticeInputs): ProjectNotic
   // user still has to hear which files need a commit.
   const removal = selectedKey ? inputs.valuesRemovals?.[selectedKey] : undefined;
   if (removal) {
-    const { to_commit, failed, problems } = removal;
-    const needsAction = to_commit.length + failed.length + problems.length > 0;
+    const needsAction = removalNeedsAction(removal);
     notices.push({
       id: "values_removal",
       severity: needsAction ? "warning" : "notice",
@@ -197,13 +196,18 @@ export function collectProjectNotices(inputs: ProjectNoticeInputs): ProjectNotic
 export function mergeValuesRemoval(earlier: ValuesRemoval | undefined, latest: ValuesRemoval): ValuesRemoval {
   if (!earlier) return latest;
   const failed = new Set(latest.failed.map((file) => file.path));
-  const join = (before: string[], now: string[]) =>
-    [...new Set([...before, ...now])].filter((path) => !failed.has(path));
+  const join = (before: string[], now: string[]) => [...new Set([...before, ...now])];
   return {
     ...latest,
-    cleaned: join(earlier.cleaned, latest.cleaned),
+    cleaned: join(earlier.cleaned, latest.cleaned).filter((path) => !failed.has(path)),
     to_commit: join(earlier.to_commit, latest.to_commit),
+    commit_unknown: join(earlier.commit_unknown, latest.commit_unknown),
   };
+}
+
+/** Whether a removal left something for the user to do. */
+export function removalNeedsAction({ to_commit, commit_unknown, failed, problems }: ValuesRemoval): boolean {
+  return to_commit.length + commit_unknown.length + failed.length + problems.length > 0;
 }
 
 /** How many rows of each severity the list shows. */

@@ -427,3 +427,56 @@ fn a_write_that_fails_leaves_the_file_whole_and_is_reported() {
     assert_eq!(fs::read_to_string(folder.join("mcp.json")).unwrap(), text);
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 1, "a temporary file was left");
 }
+
+/// Two agents' files can be one file. The first edit cleans both.
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_a_link_to_a_cleaned_file_is_clean_too() {
+    let _home = core::temp_test_home();
+    save_library();
+    let dir = tempfile::tempdir().unwrap();
+    // The hand-added server keeps the sync from running first.
+    fs::write(dir.path().join(".mcp.json"), old_claude_file(r#""mine":{"command":"mine"}"#)).unwrap();
+    fs::create_dir(dir.path().join(".cursor")).unwrap();
+    std::os::unix::fs::symlink("../.mcp.json", dir.path().join(".cursor/mcp.json")).unwrap();
+    let project = register(&project_for("claude", dir.path(), "rm-same-file"));
+
+    let removal = remove_plain_text_values(key(&project)).expect("removal");
+
+    assert!(removal.failed.is_empty(), "{removal:?}");
+    assert_eq!(removal.cleaned, [".cursor/mcp.json", ".mcp.json"], "{removal:?}");
+}
+
+#[test]
+fn a_tracked_file_that_is_only_partly_cleaned_needs_a_commit() {
+    let _home = core::temp_test_home();
+    save_library();
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let done = Command::new("git").arg("-C").arg(dir.path()).args(args).status().expect("git");
+        assert!(done.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    let differs = r#""pt-mixed":{"command":"other","env":{"DATABASE_URL":"SENTINEL"}}"#;
+    fs::write(dir.path().join(".mcp.json"), old_claude_file(differs)).unwrap();
+    git(&["add", "-f", "."]);
+    git(&["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "old"]);
+    let project = register(&project_for("codex", dir.path(), "rm-partly"));
+
+    let removal = remove_plain_text_values(key(&project)).expect("removal");
+
+    assert!(removal.cleaned.is_empty() && removal.failed.len() == 1, "{removal:?}");
+    assert_eq!(removal.to_commit, [".mcp.json"], "{removal:?}");
+}
+
+#[test]
+fn a_value_in_a_launcher_entry_of_a_user_level_file_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mcp.json");
+    let text = r#"{"mcpServers":{"db":{"command":"automatic","args":["mcp-run","db"],"env":{"K":"SENTINEL"}}}}"#;
+    fs::write(&file, text).unwrap();
+    let entry = &serde_json::from_str::<serde_json::Value>(text).unwrap()["mcpServers"]["db"];
+    assert!(agent::is_automatic_stub("db", entry), "the test entry is not a launcher entry");
+
+    assert_eq!(super::plain_text_values::values_in_global_file(&file, &["db".to_string()]), ["db"]);
+}

@@ -32,8 +32,12 @@ use crate::core::{self, Project};
 pub struct ValuesRemoval {
     /// Files that no longer hold a value.
     pub cleaned: Vec<String>,
-    /// The cleaned files git tracks, whose change is not committed.
+    /// The changed files git tracks, whose change is not committed. A file
+    /// that still holds another value can be one of them.
     pub to_commit: Vec<String>,
+    /// Folders git could not be asked about, whose changed files may need a
+    /// commit.
+    pub commit_unknown: Vec<String>,
     /// Files that still hold a value.
     pub failed: Vec<FailedFile>,
     /// Anything else that went wrong, one sentence each.
@@ -55,9 +59,9 @@ const MAX_PASSES: usize = 3;
 /// `ident` and its worktrees. Refused for a read-only or archived project.
 ///
 /// Syncs the project first when it uses the agent of one of the files and the
-/// sync would drop no server the user added. An entry that is left becomes the entry a sync would write when the
-/// project uses that agent and server, and is removed otherwise. Those edits
-/// are never committed. Running it again changes nothing more.
+/// sync would drop no server the user added. An entry that is left becomes the
+/// entry a sync would write when the project uses that agent and server, and is
+/// removed otherwise. Those edits are never committed. Running it again changes nothing more.
 pub fn remove_plain_text_values(ident: &str) -> Result<ValuesRemoval, String> {
     let _writes = core::hold_library_writes();
     let mut project = read_project(ident)?;
@@ -82,15 +86,20 @@ pub fn remove_plain_text_values(ident: &str) -> Result<ValuesRemoval, String> {
     }
 
     let mut reasons: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut edited_files: BTreeSet<PathBuf> = BTreeSet::new();
     for _ in 0..MAX_PASSES {
         let left = plain_text_values(&project);
         remember(&left);
         let mut changed = false;
+        // A file that is no longer listed was cleaned through a link to it.
+        reasons.clear();
         for found in &left {
-            reasons.remove(&found.file);
             let reason = match edit_file(found, &entries) {
                 Ok(edited) => {
-                    changed |= edited.written;
+                    if edited.written {
+                        changed = true;
+                        edited_files.insert(found.file.clone());
+                    }
                     edited.skipped
                 }
                 Err(reason) => Some(reason),
@@ -102,7 +111,7 @@ pub fn remove_plain_text_values(ident: &str) -> Result<ValuesRemoval, String> {
         }
     }
 
-    report_files(&project, listed.into_values().collect(), &reasons, &mut removal);
+    report_files(&project, listed.into_values().collect(), &reasons, &edited_files, &mut removal);
     Ok(removal)
 }
 
@@ -113,33 +122,33 @@ fn read_project(ident: &str) -> Result<Project, String> {
 }
 
 /// Sort the files in `listed` into cleaned and failed by reading each again,
-/// and ask git which of the cleaned ones need a commit.
+/// and ask git which of the cleaned and `edited` ones need a commit.
 fn report_files(
     project: &Project,
     listed: Vec<PlainTextValues>,
     reasons: &BTreeMap<PathBuf, String>,
+    edited: &BTreeSet<PathBuf>,
     removal: &mut ValuesRemoval,
 ) {
-    let mut cleaned: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    let mut changed: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     for entry in listed {
         let path = shown_file(project, &entry.file);
-        match reasons.get(&entry.file).cloned().map_or_else(|| still_held(&entry), |reason| Ok(Some(reason))) {
-            Ok(None) => {
-                removal.cleaned.push(path);
-                cleaned.entry(entry.folder).or_default().push(entry.file);
-            }
+        let left = reasons.get(&entry.file).cloned().map_or_else(|| still_held(&entry), |reason| Ok(Some(reason)));
+        let is_clean = matches!(left, Ok(None));
+        match left {
+            Ok(None) => removal.cleaned.push(path),
             Ok(Some(reason)) | Err(reason) => removal.failed.push(FailedFile { path, reason }),
         }
+        if is_clean || edited.contains(&entry.file) {
+            changed.entry(entry.folder).or_default().push(entry.file);
+        }
     }
-    for (folder, files) in cleaned {
+    for (folder, files) in changed {
         match super::worktrees::files_to_commit(&folder, &files) {
             Ok(tracked) => removal.to_commit.extend(tracked.iter().map(|file| shown_file(project, file))),
             Err(e) => {
                 eprintln!("[automatic] could not ask git about {}: {e}", folder.display());
-                removal.problems.push(format!(
-                    "Automatic could not ask git whether the changed files in {} need a commit. Check them yourself.",
-                    folder.display()
-                ));
+                removal.commit_unknown.push(folder.display().to_string());
             }
         }
     }

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import type { PlainTextFile, ProjectProblem, ValuesRemoval } from "../../types";
+import { removalNeedsAction } from "../../notices";
 import { renderInlineCode } from "./inlineCode";
 import { NOTICE_PRIMARY_BUTTON, NOTICE_SECONDARY_BUTTON, NoticeRow } from "./NoticeRow";
 
@@ -110,11 +111,10 @@ export function removalTitle({ cleaned, failed }: ValuesRemoval): string {
 
 /** What a removal did, shown until the user dismisses it. */
 export function ValuesRemovalNotice({ removal, onDismiss }: { removal: ValuesRemoval; onDismiss: () => void }) {
-  const { to_commit, failed, problems } = removal;
-  const needsAction = to_commit.length + failed.length + problems.length > 0;
+  const { to_commit, commit_unknown, failed, problems } = removal;
   return (
     <NoticeRow
-      severity={needsAction ? "warning" : "notice"}
+      severity={removalNeedsAction(removal) ? "warning" : "notice"}
       title={removalTitle(removal)}
       actions={
         <button onClick={onDismiss} className={NOTICE_SECONDARY_BUTTON}>
@@ -134,6 +134,15 @@ export function ValuesRemovalNotice({ removal, onDismiss }: { removal: ValuesRem
       {to_commit.length > 0 && (
         <FileList label="Git tracks these files. Review and commit the change:">
           {to_commit.map((path) => (
+            <li key={path} className="break-all">
+              {renderInlineCode(`\`${path}\``)}
+            </li>
+          ))}
+        </FileList>
+      )}
+      {commit_unknown.length > 0 && (
+        <FileList label="Automatic could not ask git about these folders. Check whether the changed files need a commit:">
+          {commit_unknown.map((path) => (
             <li key={path} className="break-all">
               {renderInlineCode(`\`${path}\``)}
             </li>

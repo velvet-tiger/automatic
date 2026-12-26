@@ -386,7 +386,7 @@ describe("Projects — characterization", () => {
             }),
           remove_plain_text_mcp_values: () => {
             removed = true;
-            return { cleaned: ["opencode.json"], to_commit: ["opencode.json"], failed: [], problems: [] };
+            return { cleaned: ["opencode.json"], to_commit: ["opencode.json"], commit_unknown: [], failed: [], problems: [] };
           },
         }),
       );
@@ -419,7 +419,7 @@ describe("Projects — characterization", () => {
           remove_plain_text_mcp_values: () => {
             clicks += 1;
             const first = clicks === 1 ? ["opencode.json"] : [];
-            return { cleaned: first, to_commit: first, failed, problems: [] };
+            return { cleaned: first, to_commit: first, commit_unknown: [], failed, problems: [] };
           },
         }),
       );

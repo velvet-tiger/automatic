@@ -157,25 +157,32 @@ pub(super) const SERVER_MAPS: [&[&str]; 6] =
     [&["mcpServers"], &["servers"], &["context_servers"], &["mcp_servers"], &["mcp", "servers"], &["mcp"]];
 
 /// The servers of `managed` whose values the user-level config file at `path`
-/// holds in plain text, sorted. A file that is missing or cannot be parsed
-/// holds none.
+/// holds in plain text, sorted. A value someone added to a launcher entry
+/// counts. A file that is missing or cannot be parsed holds none.
 pub(super) fn values_in_global_file(path: &Path, managed: &[String]) -> Vec<String> {
     let parsed = agent::read_discovery_file(path).and_then(|text| parse_config(&text, Syntax::of(path)));
     match parsed {
-        Some(Parsed { root, strict: true }) => values_in_root(&root, managed),
+        Some(Parsed { root, strict: true }) => {
+            names_with_entry(&root, managed, |_, entry| holds_value_in_agent_file(entry))
+        }
         Some(Parsed { strict: false, .. }) | None => Vec::new(),
     }
 }
 
 /// The servers of `names` with an entry in `root`, a parsed agent config,
-/// that holds a value. Sorted. Automatic's own launcher entries do not count.
+/// that holds a value. Sorted. Automatic's own launcher entries do not count,
+/// because a project's agent files never report them.
 pub(super) fn values_in_root(root: &Value, names: &[String]) -> Vec<String> {
-    let found: BTreeSet<&String> = names
-        .iter()
-        .filter(|name| {
-            entries_of(root, name).any(|entry| holds_value_in_agent_file(entry) && !agent::is_automatic_stub(name, entry))
-        })
-        .collect();
+    names_with_entry(root, names, |name, entry| {
+        holds_value_in_agent_file(entry) && !agent::is_automatic_stub(name, entry)
+    })
+}
+
+/// The servers of `names` with an entry in `root` that `matches` accepts.
+/// Sorted.
+fn names_with_entry(root: &Value, names: &[String], matches: impl Fn(&str, &Value) -> bool) -> Vec<String> {
+    let found: BTreeSet<&String> =
+        names.iter().filter(|name| entries_of(root, name).any(|entry| matches(name, entry))).collect();
     found.into_iter().cloned().collect()
 }
 

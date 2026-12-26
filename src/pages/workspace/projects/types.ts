@@ -379,8 +379,10 @@ export interface PlainTextFile {
 /** What `remove_plain_text_mcp_values` did. */
 export interface ValuesRemoval {
   cleaned: string[];
-  /** The cleaned files git tracks, whose change is not committed. */
+  /** The changed files git tracks, whose change is not committed. Can include a failed file. */
   to_commit: string[];
+  /** Folders git could not be asked about, whose changed files may need a commit. */
+  commit_unknown: string[];
   /** Files that still hold a value, and why. */
   failed: { path: string; reason: string }[];
   /** Anything else that went wrong, one sentence each. */

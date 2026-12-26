@@ -16,7 +16,7 @@ const problem: ProjectProblem = {
     { path: ".claude/worktrees/a/opencode.json", servers: ["db"], in_worktree: true },
   ],
 };
-const clean: ValuesRemoval = { cleaned: ["opencode.json"], to_commit: [], failed: [], problems: [] };
+const clean: ValuesRemoval = { cleaned: ["opencode.json"], to_commit: [], commit_unknown: [], failed: [], problems: [] };
 
 function renderNotice(readOnly = false) {
   const onRemoved = vi.fn().mockResolvedValue(undefined);
@@ -83,6 +83,7 @@ describe("ValuesRemovalNotice", () => {
         removal={{
           cleaned: ["opencode.json"],
           to_commit: ["opencode.json"],
+          commit_unknown: ["/tmp/wt"],
           failed: [{ path: ".zed/settings.json", reason: "It holds comments" }],
           problems: ["The sync did not finish."],
         }}
@@ -91,6 +92,7 @@ describe("ValuesRemovalNotice", () => {
     );
     expect(screen.getByText("opencode.json")).toBeInTheDocument();
     expect(screen.getByText(/Review and commit the change/)).toBeInTheDocument();
+    expect(screen.getByText("/tmp/wt")).toBeInTheDocument();
     expect(screen.getByText(/It holds comments/)).toBeInTheDocument();
     expect(screen.getByText("The sync did not finish.")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Dismiss"));
