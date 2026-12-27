@@ -133,7 +133,7 @@ export function UsageDetails({ usage, limits, now }: { usage: SessionUsage; limi
   );
 }
 
-/** One label, bar and percent. The text takes the severity colour; the bar takes `barClass`. */
+/** One label, bar and percent. Only the percent takes the severity colour; the bar takes `barClass`. */
 function Meter({
   label,
   percent,
@@ -146,13 +146,13 @@ function Meter({
   barClass: string;
 }) {
   return (
-    <span className={`flex items-center gap-1.5 whitespace-nowrap ${severityTextClass(severity)}`}>
+    <span className="flex items-center gap-1.5 whitespace-nowrap">
       {label}
       <span className="w-10 h-1.5 rounded-sm bg-text-muted/25 overflow-hidden">
         {/* Width is the live percent, so it cannot be a fixed utility class. */}
         <span className={`block h-full ${barClass}`} style={{ width: `${percent}%` }} />
       </span>
-      {Math.round(percent)}%
+      <span className={severityTextClass(severity)}>{Math.round(percent)}%</span>
     </span>
   );
 }
