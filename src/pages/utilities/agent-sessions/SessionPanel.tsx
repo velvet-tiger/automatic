@@ -538,7 +538,7 @@ export default function SessionPanel({
     const shown = ownBranch === null && steps.length > 0 ? names.filter((name) => steps.some((s) => s.name === name)) : names;
     return shown.map((name) => {
       const step = steps.find((s) => s.name === name);
-      return { name, beforeSession: step?.beforeSessionFiles ?? [], uncommitted: step?.uncommittedFiles ?? 0 };
+      return { name, beforeSession: step?.beforeSessionFiles ?? lastStep?.leftAlone?.[name] ?? null, uncommitted: step?.uncommittedFiles ?? 0 };
     });
   }, [session.repositories, ownBranch, lastStep]);
   // Kept in a ref so askCommit changes only with the step and canSend,

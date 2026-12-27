@@ -266,6 +266,8 @@ export default function NewSession({
   const [pickedRepositories, setPickedRepositories] = useState<string[]>([]);
   /** The folder of worktrees made for this chat, once made. */
   const [workSet, setWorkSet] = useState<SessionSet | null>(null);
+  /** The branch name a new choice of repositories replaced, to tell the user. */
+  const [replacedBranch, setReplacedBranch] = useState<string | null>(null);
   /** The folders of `workSet` the user must trust first, or null. */
   const [setFolders, setSetFolders] = useState<SetFolderTrust[] | null>(null);
   const [skillsOpen, setSkillsOpen] = useState(false);
@@ -511,6 +513,7 @@ export default function NewSession({
     if (next === "worktree" && branch === "") setBranch(defaultWorktreeBranch());
   };
   const chooseProject = (next: string) => {
+    setReplacedBranch(null);
     const target = drafts[next] ?? savedDraft(next);
     if (next !== chosenProject && isEmpty(target) && !isEmpty(unsent)) {
       // The message was started in the wrong project, so it moves along.
@@ -521,13 +524,17 @@ export default function NewSession({
     forgetWorktree();
   };
   const chooseBranch = (next: string) => {
+    setReplacedBranch(null);
     setBranch(next);
     forgetWorktree();
   };
   const chooseRepositories = (next: string[]) => {
     setPickedRepositories(next);
     // The folder already made holds this branch in the earlier choice.
-    if (workSet) setBranch(defaultWorktreeBranch());
+    if (workSet) {
+      setReplacedBranch(branch);
+      setBranch(defaultWorktreeBranch());
+    }
     forgetWorktree();
   };
   /** Drop the kept worktree, and the steps that made it. */
@@ -535,6 +542,7 @@ export default function NewSession({
     setWorktree(null);
     setCheckedOut(null);
     setWorkSet(null);
+    setSetFolders(null);
     setProgress(null);
   };
 
@@ -1003,6 +1011,11 @@ export default function NewSession({
             />
           )}
 
+          {inWorktree && replacedBranch !== null && (
+            <p role="status" className="text-[12px] text-text-muted">
+              The branch name changed. {replacedBranch} is already used by the worktrees made for your earlier choice of repositories.
+            </p>
+          )}
           {setFolders && workSet && (
             <SetTrustReview
               folders={setFolders}

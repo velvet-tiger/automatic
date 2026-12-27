@@ -23,8 +23,8 @@ const CHECKED_PER_REPOSITORY = { trustCheckedElsewhere: true };
  * gets its own commit with the shared message. With `session`, each is that
  * agent session's checkout of the repository. `onOpen` shows one repository
  * alone. `beforeSession` names files that were changed before the session
- * started: they are marked, and Stage all leaves them out. `tick` changes
- * when everything should be read again.
+ * started: they are marked, and Stage all leaves them out. Null means they are
+ * not known yet, which keeps Stage all off. `tick` changes when everything should be read again.
  */
 export function ChangesetView({
   projectKey,
@@ -38,7 +38,7 @@ export function ChangesetView({
   projectKey: string;
   session?: string;
   repositories: readonly string[];
-  beforeSession?: ReadonlyMap<string, readonly string[]>;
+  beforeSession?: ReadonlyMap<string, readonly string[] | null>;
   tick: number;
   onChanged: () => void;
   onOpen?: (repository: string) => void;
@@ -50,7 +50,7 @@ export function ChangesetView({
       <div className="space-y-3">
         {repositories.map((name) => (
           <RepositoryProvider key={name} name={name}>
-            <RepositorySection projectKey={projectKey} session={session} name={name} before={beforeSession?.get(name) ?? NO_FILES} tick={tick} onChanged={onChanged} onOpen={onOpen} onState={report} />
+            <RepositorySection projectKey={projectKey} session={session} name={name} before={beforeSession === undefined ? NO_FILES : (beforeSession.get(name) ?? null)} tick={tick} onChanged={onChanged} onOpen={onOpen} onState={report} />
           </RepositoryProvider>
         ))}
         <WriteError />
@@ -84,7 +84,7 @@ function RepositorySection({
   projectKey: string;
   session?: string;
   name: string;
-  before: readonly string[];
+  before: readonly string[] | null;
   tick: number;
   onChanged: () => void;
   onOpen?: (repository: string) => void;
@@ -113,7 +113,7 @@ function RepositorySection({
         ];
 
   const notStaged = status === null ? [] : [...status.unstaged, ...status.untracked].map((entry) => entry.path);
-  const toStage = notStaged.filter((path) => !before.includes(path));
+  const toStage = notStaged.filter((path) => before?.includes(path) !== true);
 
   return (
     <section aria-label={name} className="rounded-lg border border-border-strong/40 bg-bg-input">
@@ -132,7 +132,7 @@ function RepositorySection({
         )}
         <span className="flex-1" />
         {status !== null && toStage.length > 0 && (
-          <button type="button" disabled={off || status.conflicted.length > 0} onClick={() => stage(before.length === 0 ? null : toStage, true)} aria-label={`Stage all in ${name}`} className={PLAIN}>
+          <button type="button" disabled={off || before === null || status.conflicted.length > 0} title={before === null ? "Still reading which files were changed before this session" : undefined} onClick={() => stage(before?.length === 0 ? null : toStage, true)} aria-label={`Stage all in ${name}`} className={PLAIN}>
             Stage all
           </button>
         )}
@@ -163,7 +163,7 @@ function RepositorySection({
               <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-text-base" title={entry.path}>
                 {entry.path}
               </span>
-              {before.includes(entry.path) && <span className="shrink-0 text-[10px] text-text-muted">from before</span>}
+              {before?.includes(entry.path) && <span className="shrink-0 text-[10px] text-text-muted">from before</span>}
               {conflict && <Pill tone="warn">Conflict</Pill>}
             </li>
           ))}

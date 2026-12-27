@@ -1118,6 +1118,17 @@ describe("NewSession over several repositories", () => {
     await waitFor(() => expect(calls("agent_session_start")).toHaveLength(1));
   });
 
+  it("says so when a new choice of repositories replaces the branch name", async () => {
+    await start({ agent_session_create_set: made(["crm"]) });
+    await screen.findByRole("region", { name: "web" });
+    fireEvent.click(screen.getAllByRole("button", { name: "Cancel" }).slice(-1)[0]!);
+    // The list of repositories is still open.
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "web" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("checkbox", { name: "web" }));
+    expect(await screen.findByText(/fix\/1 is already used by the worktrees/)).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "New branch" })).not.toHaveValue("fix/1");
+  });
+
   it("keeps the folder after a cancelled review, and reads its trust again", async () => {
     await start({ agent_session_create_set: made(["crm"]), agent_session_set_trust: trustOf(["crm", "web"]) });
     await screen.findByRole("region", { name: "web" });

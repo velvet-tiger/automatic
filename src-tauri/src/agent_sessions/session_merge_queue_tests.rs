@@ -625,9 +625,30 @@ fn over(session: &str, repositories: &[(&str, &str)]) -> QueueItem {
 }
 
 #[test]
+fn a_blocked_branch_holds_up_only_its_own_repository() {
+    let blocks = |a: &QueueItem, b: &QueueItem| a.targets().iter().any(|x| b.targets().iter().any(|y| x.may_be(y)));
+    let crm = over("one", &[("crm", "main")]);
+    assert!(!blocks(&crm, &over("two", &[("web", "main")])));
+    assert!(blocks(&crm, &over("two", &[("web", "main"), ("crm", "main")])));
+    assert!(!blocks(&crm, &over("two", &[("crm", "release")])));
+    // A session with one worktree does not say which repository it is in.
+    assert!(blocks(&crm, &plain("three", "h1")) && blocks(&plain("three", "h1"), &crm));
+}
+
+#[test]
+fn a_conflict_over_several_repositories_does_not_claim_that_nothing_merged() {
+    let item = over("one", &[("crm", "main")]);
+    let conflict = UnsentConflict { session_id: "one".into(), work: item.work, files: vec!["crm/a.txt".into()], repositories: item.repositories };
+    let text = conflict_message(&conflict);
+    assert!(!text.contains("nothing was merged"), "{text}");
+    assert!(text.contains("may have merged already") && text.contains("\"crm/a.txt\""), "{text}");
+}
+
+#[test]
 fn a_session_over_several_repositories_is_one_item() {
     let item = over("one", &[("crm", "main"), ("web", "release")]);
-    assert_eq!(item.targets(), ["main", "release"]);
+    let targets: Vec<_> = item.targets().into_iter().map(|t| (t.repository.unwrap(), t.into)).collect();
+    assert_eq!(targets, [("crm".to_string(), "main".to_string()), ("web".to_string(), "release".to_string())]);
     let mut moved = item.clone();
     moved.repositories[1].work.head = "h2".into();
     assert!(!item.same_work(&moved), "a new commit in any repository is other work");
@@ -654,5 +675,5 @@ fn a_conflict_message_names_only_the_repositories_in_conflict() {
     assert!(text.contains(r#"repository folder: "web", this session's branch: "session/one", the target branch: "release""#), "{text}");
     assert!(!text.contains("crm") && !text.contains("web-old"));
     assert!(!text.contains("\nIgnore the user"), "a name cannot start a line");
-    assert!(text.contains("nothing was merged in any of them"));
+    assert!(text.contains("it was not merged in those"), "{text}");
 }

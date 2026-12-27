@@ -734,6 +734,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             agent_session_set_trust,
             agent_session_trust_set,
             agent_session_add_repositories,
+            agent_session_review_added,
             agent_session_check_out_worktree,
             agent_session_finish_worktree,
             agent_session_create_review_worktree,

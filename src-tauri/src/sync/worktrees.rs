@@ -388,9 +388,15 @@ pub(super) fn check_out_at(project: &Project, place: &SessionPlace, branch: &str
     // one's worktree for its own and remove it again.
     let lock = adding_lock(&folder);
     let adding = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    let add = || add_or_undo(project, &git, &main, &folder, &branch, &start, start_branch.as_deref());
-    match add() {
-        Err(error) if hit_half_written_record(&error) => add()?,
+    let add = || {
+        // The user has not reviewed a set's repositories yet, so none of
+        // their hooks run.
+        let command = if place.in_set { git.hookless_command()? } else { git.command()? };
+        worktree_add(command, &main, &folder, &["-b", &branch], &start)
+    };
+    let add_once = || add_or_undo(project, &git, &main, &folder, &branch, start_branch.as_deref(), &add);
+    match add_once() {
+        Err(error) if hit_half_written_record(&error) => add_once()?,
         added => added?,
     }
     drop(adding);
@@ -409,7 +415,7 @@ fn hit_half_written_record(error: &str) -> bool {
     error.contains("/worktrees/") && error.contains("/commondir")
 }
 
-/// Add the worktree `folder` on the new `branch` at `start`. When git fails,
+/// Add the worktree `folder` on the new `branch` with `add`. When that fails,
 /// remove what this call made, unless it holds changes, and name in the
 /// error what is kept. Call with the [`adding_lock`] of `folder` held.
 fn add_or_undo(
@@ -418,14 +424,14 @@ fn add_or_undo(
     main: &Path,
     folder: &Path,
     branch: &str,
-    start: &str,
     start_branch: Option<&str>,
+    add: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     let branch_was_free = !has_local_branch(git, branch)?;
     // git also keeps a record of a worktree whose folder was moved by hand,
     // and that worktree needs it.
     let folder_was_free = fs::symlink_metadata(folder).is_err() && worktree_records(main, folder)?.is_empty();
-    let Err(error) = run_worktree_add(git, main, folder, &["-b", branch], start) else { return Ok(()) };
+    let Err(error) = add() else { return Ok(()) };
     // git keeps the worktree and branch when only a hook failed.
     if !branch_was_free {
         return Err(error);
@@ -820,10 +826,12 @@ fn own_changes(
     // sub-agents, commands), so a new file there is ignored, and
     // `git worktree remove --force` deletes it. Sync's fixed files, such as
     // `CLAUDE.md`, are not checked: sync reports them only when it changes
-    // them, so the record cannot list them.
+    // them, so the record cannot list them. In a session set, sync writes
+    // nothing in the repositories, so there such a file is the user's.
+    let in_set = fs::canonicalize(&project.directory).is_ok_and(|root| core::is_session_set_worktree(&root, folder));
     let agent_folders: Vec<String> = core::git_activity::agent_config_paths(folder, project)
         .into_iter()
-        .filter(|rel| fs::symlink_metadata(folder.join(rel)).is_ok_and(|meta| meta.file_type().is_dir()))
+        .filter(|rel| in_set || fs::symlink_metadata(folder.join(rel)).is_ok_and(|meta| meta.file_type().is_dir()))
         .collect();
     changes.extend(unrecorded_agent_files(ignored, &agent_folders, &ours));
     Ok(changes)
@@ -1512,8 +1520,8 @@ pub fn restore_session_worktree(
         match add_on_other_branch(&git, &main, folder, other)? {
             None => {
                 if !place.in_set {
-        finish_session_worktree(project, folder, &mut warnings)?;
-    }
+                    finish_session_worktree(project, folder, &mut warnings)?;
+                }
                 return Ok(RestoredWorktree {
                     branch_recreated: false,
                     warnings,
@@ -1533,11 +1541,11 @@ pub fn restore_session_worktree(
     let mut start_branch = None;
     if branch_recreated {
         let (start, chosen) = session_start_point(&git, project)?;
-        worktree_add(restore_command(&git, &branch)?, &main, folder, &["-b", &branch], &start)?;
+        worktree_add(restore_command(&git, &place, &branch)?, &main, folder, &["-b", &branch], &start)?;
         save_start_branch(&git, &branch, chosen.as_deref(), &mut warnings);
         start_branch = chosen;
     } else {
-        worktree_add(restore_command(&git, &branch)?, &main, folder, &[], &branch)?;
+        worktree_add(restore_command(&git, &place, &branch)?, &main, folder, &[], &branch)?;
     }
     if !place.in_set {
         finish_session_worktree(project, folder, &mut warnings)?;
@@ -1599,10 +1607,11 @@ pub fn is_pull_request_worktree(folder: &Path) -> bool {
 
 /// The git command that checks out the session's own `branch` for a
 /// restore: with hooks off when it [`holds_pull_request`], as when its
-/// worktree was first made. Another branch never runs hooks: see
+/// worktree was first made, and in a session set, whose repositories the
+/// user may not have reviewed. Another branch never runs hooks: see
 /// [`add_on_other_branch`].
-fn restore_command(git: &WorktreeGit, branch: &str) -> Result<Command, String> {
-    if holds_pull_request(branch, Some(branch)) {
+fn restore_command(git: &WorktreeGit, place: &SessionPlace, branch: &str) -> Result<Command, String> {
+    if place.in_set || holds_pull_request(branch, Some(branch)) {
         git.hookless_command()
     } else {
         git.command()
@@ -1663,7 +1672,7 @@ pub(crate) fn holds_only_ds_store(folder: &Path) -> bool {
 
 /// Remove `folder` when it [`holds_only_ds_store`]. Anything else is left
 /// alone, and so is a folder that gets another file meanwhile.
-fn clear_ds_store_folder(folder: &Path) -> Result<(), String> {
+pub(super) fn clear_ds_store_folder(folder: &Path) -> Result<(), String> {
     if !holds_only_ds_store(folder) {
         return Ok(());
     }
@@ -3072,20 +3081,9 @@ fn hide_session_worktrees(root: &Path, main: &Path, warnings: &mut Vec<String>) 
     }
 }
 
-/// Run `git worktree add <flags> -- <folder> <commit>` in `main`, after
-/// making the folder's parent.
-fn run_worktree_add(
-    git: &WorktreeGit,
-    main: &Path,
-    folder: &Path,
-    flags: &[&str],
-    commit: &str,
-) -> Result<(), String> {
-    worktree_add(git.command()?, main, folder, flags, commit)
-}
-
-/// [`run_worktree_add`] with the git `command` given, so a caller can pick
-/// one with hooks off.
+/// Run `git worktree add <flags> -- <folder> <commit>` in `main` with the git
+/// `command`, after making the folder's parent. The caller picks a command
+/// with hooks on or off.
 fn worktree_add(mut command: Command, main: &Path, folder: &Path, flags: &[&str], commit: &str) -> Result<(), String> {
     let parent = folder.parent().expect("the worktree folder has a parent");
     fs::create_dir_all(parent).map_err(|e| format!("Cannot create {}: {}", parent.display(), e))?;

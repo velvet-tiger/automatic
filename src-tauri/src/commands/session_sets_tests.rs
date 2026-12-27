@@ -139,25 +139,127 @@ fn a_start_refuses_folders_that_are_not_the_sets_worktrees() {
     assert!(start(&set.folder, "web").read(&f.root, &f.name).is_err());
 }
 
+/// The reviews of `names` a user accepts before they are added.
+fn accept_added_of(record: &SessionRecord, names: &[String]) -> Vec<ShownSetFolder> {
+    let mut reviews = review_added(record, names, &TrustStore::default_location().unwrap()).expect("review");
+    reviews.retain(|review| !review.trust.trusted);
+    accept_all(&reviews)
+}
+
 #[test]
-fn a_repository_joins_a_session_with_a_review_of_its_own() {
+fn a_repository_joins_a_session_only_after_its_review() {
     let f = SetProject::new("sets-add");
     let mut record = saved_session(&f, &["crm"]);
     let trust = TrustStore::default_location().unwrap();
-    assert!(add_to_set(&record, &names(&["web"]), &trust).unwrap_err().contains("Unarchive"));
+    let web = names(&["web"]);
+    let running = || true;
+    assert!(add_to_set(&record, &web, &[], &running, &trust).unwrap_err().contains("Unarchive"));
     record.archived = false;
 
-    let (added, entries) = add_to_set(&record, &names(&["web"]), &trust).expect("add");
+    // Trust in crm says nothing about web, and nothing of it is put where
+    // the agent works until the user trusts it.
+    assert!(add_to_set(&record, &web, &[], &running, &trust).unwrap_err().contains("Review"));
+    assert!(!Path::new(&record.folder).join("web").exists());
+    let accepted = accept_added_of(&record, &web);
+    assert_eq!(accepted.len(), 1);
+    assert!(add_to_set(&record, &names(&["api"]), &accepted, &running, &trust).is_err(), "a review of another repository");
+    add_hook(&f.root.join("web"));
+    assert!(add_to_set(&record, &web, &accepted, &running, &trust).is_err(), "it changed since the review");
+    assert!(!Path::new(&record.folder).join("web").exists());
+
+    let (added, entries) = add_to_set(&record, &web, &accept_added_of(&record, &web), &running, &trust).expect("add");
     assert_eq!(added.trust.iter().map(|r| r.repository.as_deref()).collect::<Vec<_>>(), [Some("web")]);
-    assert!(!added.trust[0].trust.trusted, "trust in crm says nothing about web");
+    assert!(added.trust[0].trust.trusted, "it adds nothing to the main checkout");
     let next = record.with_added(&entries);
     assert_eq!(next.repositories.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["crm", "web"]);
     assert_eq!(next.repositories[1].branch.as_deref(), Some("session/one"));
     assert_eq!(next.with_added(&entries), next, "safe to repeat");
+    assert_eq!(check_set_trusted(&next, &trust), Ok(()));
 
     let mut plain = record.clone();
     plain.repositories.clear();
-    assert!(add_to_set(&plain, &names(&["api"]), &trust).is_err());
+    assert!(add_to_set(&plain, &names(&["api"]), &[], &running, &trust).is_err());
+}
+
+#[test]
+fn a_worktree_with_settings_of_its_own_never_joins_a_running_session() {
+    let f = SetProject::new("sets-add-differs");
+    let mut record = saved_session(&f, &["crm"]);
+    record.archived = false;
+    let trust = TrustStore::default_location().unwrap();
+    let (main, web) = (f.root.join("web"), names(&["web"]));
+    std::fs::create_dir_all(main.join(".claude")).unwrap();
+    let hooks = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}"#;
+    std::fs::write(main.join(".claude/settings.json"), hooks).unwrap();
+    commit(&main, "settings");
+    // The user's own folder no longer shows what the branch holds.
+    std::fs::remove_file(main.join(".claude/settings.json")).unwrap();
+
+    let accepted = accept_added_of(&record, &web);
+    let error = add_to_set(&record, &web, &accepted, &|| true, &trust).unwrap_err();
+    assert!(error.contains("Stop the session"), "{error}");
+    let folder = Path::new(&record.folder).join("web");
+    assert!(!folder.exists());
+    assert_eq!(f.branches("web"), "main");
+
+    // With no agent there, the user reviews it before the next start.
+    let (added, entries) = add_to_set(&record, &web, &[], &|| false, &trust).expect("add");
+    assert!(!added.trust[0].trust.trusted);
+    let next = record.with_added(&entries);
+    assert!(check_set_trusted(&next, &trust).unwrap_err().contains("web"));
+    trust_set(&trust, &f.root, Path::new(&record.folder), &accept_all(&added.trust)).expect("trust");
+    assert_eq!(check_set_trusted(&next, &trust), Ok(()));
+}
+
+#[test]
+fn a_git_change_since_the_trust_needs_a_new_review() {
+    let f = SetProject::new("sets-git-changed");
+    let record = saved_session(&f, &["crm", "web"]);
+    let trust = TrustStore::default_location().unwrap();
+    add_hook(&f.root.join("web"));
+    let error = check_set_trusted(&record, &trust).unwrap_err();
+    assert!(error.contains("web"), "{error}");
+
+    // The review the message asks for shows web, and its answer is enough.
+    let set = PathBuf::from(&record.folder);
+    let reviews = set_review(&trust, &f.root, &set, &["crm", "web"], Some(AgentKind::Claude)).unwrap();
+    let untrusted: Vec<_> = reviews.into_iter().filter(|r| !r.trust.trusted).collect();
+    assert_eq!(untrusted.iter().map(|r| r.repository.as_deref()).collect::<Vec<_>>(), [Some("web")]);
+    assert!(untrusted[0].trust.git.is_some() && untrusted[0].trust.project.is_some());
+    trust_set(&trust, &f.root, &set, &accept_all(&untrusted)).expect("trust");
+    assert_eq!(check_set_trusted(&record, &trust), Ok(()));
+
+    // A new set does not take a main checkout's old trust for its own.
+    add_hook(&f.root.join("crm"));
+    let set = create_set(&f.name, "session/two", &names(&["crm", "web"]), Some(AgentKind::Claude), &trust).expect("create");
+    let trusted: Vec<bool> = set.trust[1..].iter().map(|r| r.trust.trusted).collect();
+    assert_eq!(trusted, [false, true]);
+}
+
+#[test]
+fn a_worktree_the_session_does_not_list_stops_the_launch() {
+    let f = SetProject::new("sets-unlisted");
+    let record = saved_session(&f, &["crm"]);
+    let trust = TrustStore::default_location().unwrap();
+    let set = PathBuf::from(&record.folder);
+    git(&f.root.join("web"), &["worktree", "add", "-q", "-b", "session/one", set.join("web").to_str().unwrap()]);
+    let error = check_set_trusted(&record, &trust).unwrap_err();
+    assert!(error.contains("web") && error.contains("git worktree remove"), "{error}");
+    git(&f.root.join("web"), &["worktree", "remove", set.join("web").to_str().unwrap()]);
+    assert_eq!(check_set_trusted(&record, &trust), Ok(()));
+}
+
+#[test]
+fn trusting_a_worktree_that_holds_a_pull_request_never_trusts_the_main_checkout() {
+    let f = SetProject::new("sets-pull-request");
+    let trust = TrustStore::default_location().unwrap();
+    let set = create_set(&f.name, "session/one", &names(&["crm"]), Some(AgentKind::Claude), &trust).expect("create");
+    let folder = PathBuf::from(&set.created.folder);
+    let accepted = accept_all(&set.trust);
+    assert!(accepted[1].shown_project.is_some());
+    git(&folder.join("crm"), &["checkout", "-q", "-b", "review/pr-12"]);
+    assert!(trust_set(&trust, &f.root, &folder, &accepted).unwrap_err().contains("pull request"));
+    assert!(!trust.is_trusted(&f.root.join("crm")).unwrap());
 }
 
 #[test]
@@ -192,11 +294,9 @@ fn archiving_a_clean_session_removes_its_folder_and_resuming_brings_it_back() {
     let trust = TrustStore::default_location().unwrap();
 
     let mut resumed = load(&record);
-    match restore_set(&mut resumed) {
-        Ok(_) => {}
-        // The folders are there for the review the message asks for.
-        Err(e) => assert!(e.to_lowercase().contains("review") || e.contains("trust"), "{e}"),
-    }
+    // The main checkouts are trusted and nothing changed, so it can start.
+    restore_set(&mut resumed).expect("restore");
+    assert_eq!(check_set_trusted(&resumed, &trust), Ok(()));
     for name in ["crm", "web"] {
         assert_eq!(git(&set.join(name), &["branch", "--show-current"]), "session/one");
     }
@@ -204,7 +304,6 @@ fn archiving_a_clean_session_removes_its_folder_and_resuming_brings_it_back() {
     assert_eq!(load(&record).repositories.len(), 2);
     // A second resume finds everything there and changes nothing.
     assert_eq!(restore_set(&mut resumed), Ok(Vec::new()));
-    drop(trust);
 }
 
 #[test]

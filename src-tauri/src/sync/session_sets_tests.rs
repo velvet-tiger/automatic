@@ -290,3 +290,87 @@ fn a_read_only_project_takes_no_set() {
     assert!(f.create(&["crm"], "session/one").is_err());
     assert_eq!(f.branches("crm"), "main");
 }
+
+/// Make `repository` run a hook that leaves `ran` beside the repositories
+/// each time git checks something out in it.
+#[cfg(unix)]
+fn add_checkout_hook(f: &SetProject, repository: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = f.root.join(repository).join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", f.root.join("ran").display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn no_hook_runs_when_a_worktree_is_made_added_or_restored() {
+    let f = SetProject::new("set-hooks");
+    let ran = f.root.join("ran");
+    add_checkout_hook(&f, "crm");
+    add_checkout_hook(&f, "web");
+    git(&f.root.join("crm"), &["checkout", "-q", "-b", "other"]);
+    assert!(ran.exists(), "the hook works");
+    git(&f.root.join("crm"), &["checkout", "-q", "main"]);
+    fs::remove_file(&ran).unwrap();
+
+    let set = f.create(&["crm"], "session/one").expect("create");
+    let folder = PathBuf::from(&set.folder);
+    add_to_session_set(&f.project(), &folder, "session/one", &names(&["web"])).expect("add");
+    remove_worktrees(&f, &set);
+    super::super::restore_session_worktree(&f.project(), &folder.join("crm"), "session/one", None, &|_| Ok(())).expect("restore");
+    assert!(folder.join("crm/a.txt").is_file());
+    assert!(!ran.exists(), "a hook ran before the user trusted the repository");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_another_place_in_the_project_is_refused_too() {
+    let f = SetProject::new("set-inner-link");
+    let inside = f.root.join("inside");
+    fs::create_dir(&inside).unwrap();
+    fs::create_dir_all(f.root.join(".automatic/worktrees")).unwrap();
+    std::os::unix::fs::symlink(&inside, f.root.join(".automatic/worktrees/.sets")).unwrap();
+    assert!(f.create(&["crm"], "session/one").unwrap_err().contains("is a link"));
+    assert_eq!(fs::read_dir(&inside).unwrap().count(), 0);
+    assert_eq!(f.branches("crm"), "main");
+}
+
+#[test]
+fn a_recorded_path_outside_the_set_is_not_read() {
+    let f = SetProject::new("set-record-paths");
+    let set = f.create(&["crm"], "session/one").expect("create");
+    let set = Path::new(&set.folder);
+    let absolute = f.root.join("CLAUDE.md");
+    let text = serde_json::json!({ "files": { "../x": "1", "a/../../x": "1", absolute.to_str().unwrap(): "1", "notes/a.md": "1" } });
+    fs::write(set.join(SET_RECORD), text.to_string()).unwrap();
+    assert_eq!(read_record(set).unwrap().files.into_keys().collect::<Vec<_>>(), ["notes/a.md"]);
+}
+
+#[test]
+fn an_ignored_agent_file_in_a_worktree_of_a_set_is_kept() {
+    let f = SetProject::new("set-ignored");
+    fs::write(f.root.join("crm/.gitignore"), "CLAUDE.md\n").unwrap();
+    commit(&f.root.join("crm"), "ignore");
+    let set = f.create(&["crm"], "session/one").expect("create");
+    let crm = Path::new(&set.folder).join("crm");
+    fs::write(crm.join("CLAUDE.md"), "written by hand\n").unwrap();
+    let removed = remove_session_worktree(&f.project(), &crm, "session/one", Some("main"), &|| false);
+    assert_eq!(removed.worktree, WorktreeRemoval::KeptChanges, "{removed:?}");
+    assert_eq!(fs::read_to_string(crm.join("CLAUDE.md")).unwrap(), "written by hand\n");
+}
+
+#[test]
+fn a_new_set_can_be_taken_back_but_never_its_work() {
+    let f = SetProject::new("set-undo");
+    let set = f.create(&["crm", "web"], "session/one").expect("create");
+    assert_eq!(undo_session_set(&f.project(), &set), Vec::<String>::new());
+    assert!(!Path::new(&set.folder).exists());
+    assert_eq!(f.branches("crm"), "main");
+
+    let set = f.create(&["crm", "web"], "session/one").expect("the name is free again");
+    fs::write(Path::new(&set.folder).join("web/new.txt"), "work\n").unwrap();
+    assert!(!undo_session_set(&f.project(), &set).is_empty());
+    assert!(Path::new(&set.folder).join("web/new.txt").is_file());
+    assert!(!Path::new(&set.folder).join("crm").exists());
+}

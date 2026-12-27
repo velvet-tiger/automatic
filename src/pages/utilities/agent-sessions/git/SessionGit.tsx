@@ -63,8 +63,8 @@ export interface SessionGit {
 /** One repository of a session that works on several, from the Next Step bar's last read. */
 export interface SessionGitRepository {
   name: string;
-  /** Files that were already changed when the session started. */
-  beforeSession: readonly string[];
+  /** Files that were already changed when the session started. Null before the bar has read them. */
+  beforeSession: readonly string[] | null;
   /** Files with changes of the session's that are not committed. */
   uncommitted: number;
 }

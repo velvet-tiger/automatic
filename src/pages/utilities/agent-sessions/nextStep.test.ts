@@ -64,6 +64,12 @@ describe("a session over several repositories", () => {
     expect(() => parseNextStep({ ...mixed, repositories: [{ name: "crm", ...step(), state: "odd" }] })).toThrow(/state/);
   });
 
+  it("reads the files from before the session in repositories it left alone", () => {
+    const clean = step({ state: "clean", inWorktree: false });
+    expect(parseNextStep({ ...clean, leftAlone: { crm: ["notes.md"], web: [] } }).leftAlone).toEqual({ crm: ["notes.md"], web: [] });
+    expect(() => parseNextStep({ ...clean, leftAlone: ["crm"] })).toThrow(/untouched/);
+  });
+
   it("asks the agent to commit only where there are changes, naming folder and branch", () => {
     const { message } = commitRequest(mixed);
     expect(message).toContain('`"crm"`: folder `"/k/.sets/x/crm"`, branch `"session/x"`');

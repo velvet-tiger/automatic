@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { addSessionRepositories, trustSessionSet, untrustedFolders, worktreeRepositories, type SessionRepository, type SetFolderTrust } from "../../../../lib/agentSessions";
+import { addSessionRepositories, reviewAddedRepositories, sessionSetTrust, trustSessionSet, untrustedFolders, worktreeRepositories, type SessionRepository, type SetFolderTrust } from "../../../../lib/agentSessions";
 import { RepositoryPicker } from "../../../workspace/projects/git/RepositoryPicker";
 import { SetTrustReview } from "../TrustReview";
 import ChangesSection from "./ChangesSection";
@@ -41,11 +41,19 @@ export default function SessionChangesSection({
   );
 }
 
-/** Gives the session a worktree of more of the project's repositories, then asks for their trust. */
+/**
+ * What the user reviews. `add`: the project's own folders of the
+ * repositories in `names`, before anything of them reaches the folder the
+ * agent works in. `worktrees`: new worktrees in `folder` whose settings
+ * differ from those, which only a session that is not running can get.
+ */
+type AddReview = { folders: SetFolderTrust[] } & ({ kind: "add"; names: readonly string[] } | { kind: "worktrees"; folder: string });
+
+/** Asks for trust in more of the project's repositories, then gives the session a worktree of each. */
 function AddRepositories({ sessionId, projectKey, current }: { sessionId: string; projectKey: string; current: readonly SessionRepository[] }) {
   const [available, setAvailable] = useState<readonly string[]>([]);
   const [picked, setPicked] = useState<readonly string[]>([]);
-  const [review, setReview] = useState<{ folder: string; folders: SetFolderTrust[] } | null>(null);
+  const [review, setReview] = useState<AddReview | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ failed: boolean; text: string } | null>(null);
   const names = current.map((r) => r.name);
@@ -78,30 +86,54 @@ function AddRepositories({ sessionId, projectKey, current }: { sessionId: string
       setBusy(false);
     }
   };
-  const add = () =>
+  /** Review `names` as they are now, or add them when nothing needs a review. */
+  const start = async (names: readonly string[]) => {
+    const untrusted = untrustedFolders(await reviewAddedRepositories(sessionId, names));
+    if (untrusted.length > 0) setReview({ kind: "add", names, folders: untrusted });
+    else await add(names, []);
+  };
+  const add = async (names: readonly string[], accepted: readonly SetFolderTrust[]) => {
+    const made = await addSessionRepositories(sessionId, names, accepted);
+    setPicked([]);
+    const untrusted = untrustedFolders(made.trust);
+    setReview(untrusted.length > 0 ? { kind: "worktrees", folder: made.folder, folders: untrusted } : null);
+    if (made.warnings.length > 0) setNote({ failed: false, text: made.warnings.join(" ") });
+  };
+  /** Accept `shown`. When that fails, read the folders again, so a changed one can be reviewed as it is now. */
+  const trust = (shown: AddReview) =>
     act(async () => {
-      const made = await addSessionRepositories(sessionId, adding);
-      setPicked([]);
-      const untrusted = untrustedFolders(made.trust);
-      if (untrusted.length > 0) setReview({ folder: made.folder, folders: untrusted });
-      if (made.warnings.length > 0) setNote({ failed: false, text: made.warnings.join(" ") });
+      try {
+        if (shown.kind === "add") return await add(shown.names, shown.folders);
+        await trustSessionSet(projectKey, shown.folder, shown.folders);
+        setReview(null);
+      } catch (e: unknown) {
+        if (shown.kind === "add") {
+          const folders = untrustedFolders(await reviewAddedRepositories(sessionId, shown.names));
+          setReview(folders.length > 0 ? { ...shown, folders } : null);
+        } else {
+          const names = shown.folders.flatMap((f) => (f.repository === null ? [] : [f.repository]));
+          const folders = untrustedFolders(await sessionSetTrust(projectKey, shown.folder, names)).filter((f) => f.repository !== null);
+          setReview(folders.length > 0 ? { ...shown, folders } : null);
+        }
+        throw e;
+      }
     });
-  const trust = (shown: { folder: string; folders: SetFolderTrust[] }) =>
-    act(async () => {
-      await trustSessionSet(projectKey, shown.folder, shown.folders);
-      setReview(null);
-    });
+  const cancel = (shown: AddReview) => {
+    setReview(null);
+    const text = shown.kind === "add" ? "Nothing was added." : "The repositories were added. Automatic asks for this review again when you resume the session.";
+    setNote({ failed: false, text });
+  };
 
   if (!more && review === null && note === null) return null;
   return (
     <div className="space-y-2 px-1.5">
       {more && (
         <div className="flex flex-wrap items-center gap-2">
-          <RepositoryPicker available={available} chosen={available.filter((name) => names.includes(name) || adding.includes(name))} locked={names} onChange={setPicked} disabled={busy} />
+          <RepositoryPicker available={available} chosen={available.filter((name) => names.includes(name) || adding.includes(name))} locked={names} onChange={setPicked} disabled={busy || review !== null} />
           <button
             type="button"
-            onClick={() => void add()}
-            disabled={busy || adding.length === 0}
+            onClick={() => void act(() => start(adding))}
+            disabled={busy || review !== null || adding.length === 0}
             title={adding.length === 0 ? "Pick another repository first" : undefined}
             className="h-7 rounded-md border border-border-strong/50 px-2.5 text-[12px] text-text-base hover:bg-surface-hover disabled:opacity-40"
           >
@@ -115,7 +147,7 @@ function AddRepositories({ sessionId, projectKey, current }: { sessionId: string
         </p>
       )}
       {review !== null && (
-        <SetTrustReview folders={review.folders} busy={busy} action="Trust" onTrust={() => void trust(review)} onCancel={() => setReview(null)} />
+        <SetTrustReview folders={review.folders} busy={busy} action={review.kind === "add" ? "Trust and add" : "Trust"} onTrust={() => void trust(review)} onCancel={() => cancel(review)} />
       )}
     </div>
   );

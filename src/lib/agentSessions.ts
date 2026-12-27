@@ -1913,17 +1913,28 @@ export function trustSessionSet(project: string, folder: string, reviews: readon
   return invoke<void>("agent_session_trust_set", {
     project,
     folder,
-    accepted: reviews.map(({ repository, trust }) => ({
-      repository,
-      shown: shownFolder(trust),
-      shownProject: trust.project ? shownFolder(trust.project) : null,
-    })),
+    accepted: reviews.map(acceptedFolder),
   });
 }
 
-/** Add `repositories` to a session that runs in its own folder of worktrees. Returns them with their trust. */
-export function addSessionRepositories(sessionId: string, repositories: readonly string[]): Promise<SessionSet> {
-  return invoke<SessionSet>("agent_session_add_repositories", { sessionId, repositories });
+/** The trust now of the project's own folders of `repositories`, before they are added to a session. */
+export function reviewAddedRepositories(sessionId: string, repositories: readonly string[]): Promise<SetFolderTrust[]> {
+  return invoke<SetFolderTrust[]>("agent_session_review_added", { sessionId, repositories });
+}
+
+/**
+ * Add `repositories` to a session that runs in its own folder of worktrees.
+ * `accepted` are the reviews of {@link reviewAddedRepositories} the user
+ * trusted. Refused while one of them is not trusted. Returns the new
+ * worktrees with their own trust.
+ */
+export function addSessionRepositories(sessionId: string, repositories: readonly string[], accepted: readonly SetFolderTrust[]): Promise<SessionSet> {
+  return invoke<SessionSet>("agent_session_add_repositories", { sessionId, repositories, accepted: accepted.map(acceptedFolder) });
+}
+
+/** `review` as accepted by the user, for the backend to check. */
+function acceptedFolder({ repository, trust }: SetFolderTrust) {
+  return { repository, shown: shownFolder(trust), shownProject: trust.project ? shownFolder(trust.project) : null };
 }
 
 /** The folders of `reviews` the user must still trust. Pure. */

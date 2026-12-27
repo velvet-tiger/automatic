@@ -145,7 +145,7 @@ describe("the Next Step bar", () => {
     expect(await within(panel).findByText("main has uncommitted changes.")).toBeInTheDocument();
     expect(within(panel).getByRole("button", { name: "Merge" })).toBeDisabled();
     fireEvent.click(within(panel).getByRole("button", { name: "Ask the agent instead" }));
-    expect(onSend.mock.calls[0]![0]).toContain("web: main has uncommitted changes.");
+    expect(onSend.mock.calls[0]![0]).toContain('`"web"`: `"main has uncommitted changes."`');
     expect(calls("git_session_merge_set")).toEqual([]);
   });
 
@@ -230,6 +230,19 @@ describe("the rail's Git panel", () => {
     await waitFor(() => expect(calls("git_commit").map((c) => [c?.session, c?.repository])).toEqual([[SESSION_ID, "crm"], [SESSION_ID, "web"]]));
   });
 
+  it("keeps Stage all off until it knows which files were there before", async () => {
+    await backend();
+    renderInRail(
+      <SessionGitProvider enabled projectKey={PROJECT_KEY} sessionId={SESSION_ID} repositories={[{ name: "crm", beforeSession: null, uncommitted: 0 }]} inSet={false} turnActive={false} onChanged={() => {}}>
+        <GitPanel />
+      </SessionGitProvider>,
+      null,
+      { repositories: IN_FOLDER },
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Commit manually…" }));
+    expect(await screen.findByRole("button", { name: "Stage all in crm" })).toBeDisabled();
+  });
+
   it("offers no merge for a session in the project folder", async () => {
     await backend();
     inRail(IN_FOLDER, false);
@@ -268,27 +281,70 @@ describe("Changes", () => {
     expect(screen.queryByRole("button", { name: "Add to session" })).toBeNull();
   });
 
-  it("adds a repository, then asks to trust it alone", async () => {
-    const sdk = { repository: "sdk", trust: untrustedFolder(`${SET}/sdk`, "sdk-fp") };
-    await backend({
-      agent_session_worktree_repositories: all,
-      agent_session_add_repositories: { folder: SET, branch: "session/x", repositories: [{ name: "sdk", folder: `${SET}/sdk`, startBranch: "main" }], warnings: [], trust: [sdk] },
-      agent_session_trust_set: null,
-    });
-    show(REPOSITORIES);
+  const made = (trust: unknown[]) => ({ folder: SET, branch: "session/x", repositories: [{ name: "sdk", folder: `${SET}/sdk`, startBranch: "main" }], warnings: [], trust });
+  const sdk = (fingerprint: string) => ({ repository: "sdk", trust: untrustedFolder(`${DIRECTORY}/sdk`, fingerprint) });
+  const pickSdk = async () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Repositories:/ }));
-    expect(screen.getByRole("checkbox", { name: "crm" })).toBeDisabled();
     fireEvent.click(screen.getByRole("checkbox", { name: "sdk" }));
     fireEvent.click(screen.getByRole("button", { name: "Add to session" }));
+  };
+
+  it("adds a repository only once the user trusts it", async () => {
+    await backend({ agent_session_worktree_repositories: all, agent_session_review_added: [sdk("one")], agent_session_add_repositories: made([]) });
+    show(REPOSITORIES);
+    await pickSdk();
     expect(await screen.findByRole("region", { name: "sdk" })).toBeInTheDocument();
-    expect(calls("agent_session_add_repositories")).toEqual([{ sessionId: SESSION_ID, repositories: ["sdk"] }]);
-    fireEvent.click(screen.getByRole("button", { name: "Trust" }));
+    expect(calls("agent_session_add_repositories")).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Trust and add" }));
+    await waitFor(() => expect(calls("agent_session_add_repositories")).toHaveLength(1));
+    expect(calls("agent_session_add_repositories")[0]).toMatchObject({
+      sessionId: SESSION_ID,
+      repositories: ["sdk"],
+      accepted: [{ repository: "sdk", shown: { fingerprint: "one" }, shownProject: null }],
+    });
+    await waitFor(() => expect(screen.queryByRole("region", { name: "sdk" })).toBeNull());
+  });
+
+  it("adds nothing when the user cancels the review", async () => {
+    await backend({ agent_session_worktree_repositories: all, agent_session_review_added: [sdk("one")] });
+    show(REPOSITORIES);
+    await pickSdk();
+    await screen.findByRole("region", { name: "sdk" });
+    expect(screen.getByRole("button", { name: "Add to session" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("Nothing was added.")).toBeInTheDocument();
+    expect(calls("agent_session_add_repositories")).toEqual([]);
+  });
+
+  it("reads a folder again when it changed during the review", async () => {
+    let reads = 0;
+    await backend({
+      agent_session_worktree_repositories: all,
+      agent_session_review_added: () => [sdk(reads++ === 0 ? "one" : "two")],
+      agent_session_add_repositories: () => (reads === 1 ? Promise.reject("The settings changed.") : made([])),
+    });
+    show(REPOSITORIES);
+    await pickSdk();
+    fireEvent.click(await screen.findByRole("button", { name: "Trust and add" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The settings changed.");
+    const again = screen.getByRole("button", { name: "Trust and add" });
+    await waitFor(() => expect(again).toBeEnabled());
+    fireEvent.click(again);
+    await waitFor(() => expect(calls("agent_session_add_repositories")).toHaveLength(2));
+    expect(calls("agent_session_add_repositories")[1]).toMatchObject({ accepted: [{ shown: { fingerprint: "two" } }] });
+  });
+
+  it("asks about a new worktree whose settings differ", async () => {
+    await backend({ agent_session_worktree_repositories: all, agent_session_review_added: [], agent_session_add_repositories: made([sdk("worktree")]), agent_session_trust_set: null });
+    show(REPOSITORIES);
+    await pickSdk();
+    fireEvent.click(await screen.findByRole("button", { name: "Trust" }));
     await waitFor(() => expect(calls("agent_session_trust_set")).toHaveLength(1));
     expect(calls("agent_session_trust_set")[0]).toMatchObject({ project: PROJECT_KEY, folder: SET, accepted: [{ repository: "sdk" }] });
   });
 
   it("says why a repository could not be added", async () => {
-    await backend({ agent_session_worktree_repositories: all, agent_session_add_repositories: () => Promise.reject("sdk: the branch session/x exists.") });
+    await backend({ agent_session_worktree_repositories: all, agent_session_review_added: [], agent_session_add_repositories: () => Promise.reject("sdk: the branch session/x exists.") });
     show(REPOSITORIES);
     fireEvent.click(await screen.findByRole("button", { name: /^Repositories:/ }));
     fireEvent.click(screen.getByRole("checkbox", { name: "sdk" }));

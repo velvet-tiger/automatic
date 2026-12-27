@@ -45,10 +45,15 @@ export interface NextStep {
    * The fields above then sum them up. Missing for any other session.
    */
   repositories?: RepositoryStep[];
+  /**
+   * For such a session in the project folder, the `beforeSessionFiles` of
+   * each repository it left alone. Those are not in `repositories`.
+   */
+  leftAlone?: Readonly<Record<string, string[]>>;
 }
 
 /** The next step of one repository of a session. */
-export interface RepositoryStep extends Omit<NextStep, "repositories"> {
+export interface RepositoryStep extends Omit<NextStep, "repositories" | "leftAlone"> {
   name: string;
 }
 
@@ -184,7 +189,8 @@ function pathList(value: unknown): string[] {
 export function parseNextStep(value: unknown): NextStep {
   const step = parseOneStep(value);
   const repositories = isRecord(value) ? value.repositories : undefined;
-  if (repositories === undefined) return step;
+  const leftAlone = parseLeftAlone(value);
+  if (repositories === undefined) return { ...step, ...leftAlone };
   if (!Array.isArray(repositories)) throw new Error("The next step's repositories are not a list.");
   return {
     ...step,
@@ -192,7 +198,16 @@ export function parseNextStep(value: unknown): NextStep {
       if (!isRecord(entry) || typeof entry.name !== "string") throw new Error("A repository in the next step has no name.");
       return { name: entry.name, ...parseOneStep(entry) };
     }),
+    ...leftAlone,
   };
+}
+
+/** The files from before the session in each repository it left alone. */
+function parseLeftAlone(value: unknown): Pick<NextStep, "leftAlone"> {
+  const found = isRecord(value) ? value.leftAlone : undefined;
+  if (found === undefined) return {};
+  if (!isRecord(found)) throw new Error("The next step's untouched repositories are not a list by name.");
+  return { leftAlone: Object.fromEntries(Object.entries(found).map(([name, files]) => [name, pathList(files)])) };
 }
 
 function parseOneStep(value: unknown): NextStep {
@@ -277,7 +292,7 @@ export function quotePath(path: string): string {
 }
 
 /** `paths`, each quoted, cut short after NAMED_FILES. */
-function fileList(paths: string[]): string {
+export function fileList(paths: string[]): string {
   const named = paths.slice(0, NAMED_FILES).map(quotePath).join(", ");
   const more = paths.length - NAMED_FILES;
   return more > 0 ? `${named}, and ${plural(more, "more file")}` : named;

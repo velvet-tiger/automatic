@@ -111,7 +111,7 @@ impl std::fmt::Display for MergeWait {
             Self::OtherBranch { into } => write!(f, "{into} is not checked out in any folder."),
             Self::IntoMoved { into } => write!(f, "{into} changed while the merge was prepared."),
             Self::AgentWorking => f.write_str("The agent is working on a turn."),
-            Self::InRepository(name, wait) => write!(f, "{name}: {wait}"),
+            Self::InRepository(name, wait) => write!(f, "{}: {wait}", crate::sync::shown_path(name)),
         }
     }
 }

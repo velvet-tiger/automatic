@@ -77,7 +77,8 @@ pub use instruction_preview::{
     preview_instruction_files, InstructionFilePreview, InstructionPreview,
 };
 pub use session_sets::{
-    add_to_session_set, create_session_set, remove_session_set_folder, restore_session_set_folder, session_set_of, CreatedSet, CreatedSetRepository, SetFolderRemoval,
+    add_to_session_set, create_session_set, remove_session_set_folder, restore_session_set_folder, session_set_of, undo_added_repositories, undo_session_set,
+    worktrees_in_set, CreatedSet, CreatedSetRepository, SetFolderRemoval,
 };
 pub use worktrees::{
     check_out_session_worktree, copy_session_worktree_config, ensure_session_worktree_place, has_pull_request_folder_name, is_pull_request_branch, is_pull_request_worktree, takes_pull_request_folder_name, create_review_worktree, create_session_worktree, remove_session_worktree, undo_session_worktree, session_worktree_branch, restore_session_worktree, session_repositories, sync_linked_worktree, unsynced_linked_worktree,

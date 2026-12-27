@@ -16,14 +16,14 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::engine::{instruction_targets, sync_to_directory};
 use super::helpers::{project_write_refusal, read_project_text, write_project_file};
-use super::worktrees::{check_out_at, files_at, remove_session_worktree, worktree_folder_name, SessionPlace};
+use super::worktrees::{check_out_at, clear_ds_store_folder, files_at, remove_session_worktree, worktree_folder_name, SessionPlace};
 use crate::core::{self, Project};
 
 /// The file in a set that lists the files Automatic wrote there, each with
@@ -79,6 +79,7 @@ pub fn create_session_set(project: &Project, repositories: &[String], branch: &s
     if fs::symlink_metadata(&set).is_ok() {
         return Err(format!("{} already exists. Choose another branch name.", set.display()));
     }
+    refuse_linked_place(&set)?;
     let (made, mut warnings) = check_out_all(project, repositories, branch).inspect_err(|_| remove_if_empty(&set))?;
     let set = canonical(&set)?;
     warnings.extend(write_config(project, &root, &set, true));
@@ -103,6 +104,45 @@ pub fn add_to_session_set(project: &Project, set: &Path, branch: &str, repositor
     Ok(CreatedSet { folder: set.to_string_lossy().into_owned(), branch: branch.to_string(), repositories, warnings })
 }
 
+/// Take back `created`, a set [`create_session_set`] made that no session
+/// has used, because a later step failed. What holds work is kept. Returns
+/// what is left, as sentences for the user.
+pub fn undo_session_set(project: &Project, created: &CreatedSet) -> Vec<String> {
+    let mut left = undo_added_repositories(project, created);
+    let set = Path::new(&created.folder);
+    if created.repositories.iter().all(|repository| fs::symlink_metadata(&repository.folder).is_err()) {
+        match remove_session_set_folder(project, set) {
+            Ok(SetFolderRemoval::Removed) => {}
+            Ok(SetFolderRemoval::Kept { .. }) => left.push(format!("The folder {} was kept, because it holds other files", set.display())),
+            Err(e) => left.push(format!("The folder {} was not removed: {}", set.display(), e)),
+        }
+    }
+    left
+}
+
+/// Take back the worktrees `created` lists, which [`add_to_session_set`]
+/// added, and leave the rest of the set. As [`undo_session_set`] otherwise.
+pub fn undo_added_repositories(project: &Project, created: &CreatedSet) -> Vec<String> {
+    undo_checkouts(project, &created.repositories, &created.branch)
+}
+
+/// The names of the repositories that have a worktree in the set `set` of the
+/// project folder `project_dir`, whether or not a session lists them.
+pub fn worktrees_in_set(project_dir: &Path, set: &Path) -> Result<Vec<String>, String> {
+    let root = canonical(project_dir)?;
+    let set = session_set_of(&root, set)?;
+    let failed = |e| format!("Cannot list {}: {}", set.display(), e);
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&set).map_err(failed)? {
+        let path = entry.map_err(failed)?.path();
+        if core::is_session_set_worktree(&root, &path) {
+            names.extend(path.file_name().map(|name| name.to_string_lossy().into_owned()));
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 /// Make the set folder `set` again when it is gone, with the project's
 /// agent config in it. Returns the warnings, or `None` when it was there.
 pub fn restore_session_set_folder(project: &Project, set: &Path, branch: &str) -> Result<Option<Vec<String>>, String> {
@@ -114,6 +154,7 @@ pub fn restore_session_set_folder(project: &Project, set: &Path, branch: &str) -
     if let Some(reason) = project_write_refusal(&root, set) {
         return Err(format!("Cannot restore the session folder: {}", reason));
     }
+    refuse_linked_place(set)?;
     if fs::symlink_metadata(set).is_ok() && !super::holds_only_ds_store(set) {
         return session_set_of(&root, set).map(|_| None);
     }
@@ -153,7 +194,7 @@ pub fn remove_session_set_folder(project: &Project, set: &Path) -> Result<SetFol
     let set = session_set_of(&project_root(project)?, set)?;
     if super::holds_only_ds_store(&set) {
         // Finder can make it again after a removal.
-        fs::remove_dir_all(&set).map_err(|e| format!("Cannot remove {}: {}", set.display(), e))?;
+        clear_ds_store_folder(&set)?;
         return Ok(SetFolderRemoval::Removed);
     }
     let known = read_record(&set)?.files;
@@ -181,6 +222,11 @@ pub fn remove_session_set_folder(project: &Project, set: &Path) -> Result<SetFol
     // The record goes last, so a removal that stops part way can go on.
     files.sort_by_key(|path| path.ends_with(SET_RECORD));
     for path in &files {
+        // Read again right before it goes: it may have changed meanwhile.
+        let rel = relative(&set, path)?;
+        if !ours(&rel, path)? {
+            return Ok(SetFolderRemoval::Kept { files: vec![super::shown_path(&rel)], count: 1 });
+        }
         fs::remove_file(path).map_err(|e| format!("Cannot delete {}: {}", path.display(), e))?;
     }
     remove_empty_folders(&set)?;
@@ -380,7 +426,12 @@ fn files_not_ours(set: &Path) -> Result<HashSet<PathBuf>, String> {
 fn read_record(set: &Path) -> Result<SetRecord, String> {
     let path = set.join(SET_RECORD);
     match read_project_text(set, &path)? {
-        Some(text) => serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {}", path.display(), e)),
+        Some(text) => {
+            let mut record: SetRecord = serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {}", path.display(), e))?;
+            // An agent can write here, and only files in the set are read.
+            record.files.retain(|rel, _| Path::new(rel).components().all(|part| matches!(part, Component::Normal(_))));
+            Ok(record)
+        }
         None => Ok(SetRecord::default()),
     }
 }
@@ -419,6 +470,18 @@ fn remove_empty_folders(folder: &Path) -> Result<(), String> {
         }
     }
     fs::remove_dir(folder).map_err(failed)
+}
+
+/// Refuse `set` when a folder above it is a link, so a set is never made
+/// anywhere but its own place.
+fn refuse_linked_place(set: &Path) -> Result<(), String> {
+    let parent = set.ancestors().skip(1).find(|folder| fs::symlink_metadata(folder).is_ok());
+    match parent {
+        Some(parent) if canonical(parent)? != parent => {
+            Err(format!("Cannot make the session folder: {} is a link to another folder", parent.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Remove `folder` if it is there and empty. Anything else is left as it is:

@@ -1575,7 +1575,7 @@ pub async fn resume_live_sessions(app: AppHandle) {
         let result = match record.agent_session_id.clone() {
             // Resume makes a removed worktree again. At startup it is left
             // alone, since it was most likely removed on purpose.
-            Some(_) if record.worktree_branch.is_some() && worktree_gone(Path::new(&record.folder)) => Err(format!(
+            Some(_) if (record.worktree_branch.is_some() || record.runs_in_set()) && worktree_gone(Path::new(&record.folder)) => Err(format!(
                 "its worktree {} was removed. Resume the session to make the worktree again",
                 record.folder
             )),
@@ -2158,7 +2158,7 @@ fn notify_attention(app: &AppHandle, session_id: &str, attention: Attention) -> 
         attention,
         record.agent,
         &project_label(&record),
-        record.worktree_branch.as_deref(),
+        record.worktree_branch.as_deref().or_else(|| super::session_sets::set_branch(&record)),
     );
     // Each alert gets its own id, so a new one does not replace an earlier one still on screen.
     let alert_id = format!("{}-{}", session_id, uuid::Uuid::new_v4());
